@@ -42,11 +42,14 @@ doc_type: 'reference'
 | `vortex.time`            | [Time64](/ko/reference/data-types/time64)                                                    | `vortex.time`                                                     |
 | `List`                   | [Array](/ko/reference/data-types/array)                                                      | `List`                                                            |
 | `Struct`                 | [Tuple](/ko/reference/data-types/tuple)                                                      | `Struct`                                                          |
+| `Map`                    | [Map](/ko/reference/data-types/map)                                                          | `Map`                                                             |
 | `Null`                   | [Nullable(Nothing)](/ko/reference/data-types/special-data-types/nothing)                     | `Null`                                                            |
 
-그 밖의 타입은 지원되지 않습니다. 특히 [Map](/ko/reference/data-types/map),
-[Int128/UInt128/Int256/UInt256](/ko/reference/data-types/int-uint), [IPv6](/ko/reference/data-types/ipv6)
-및 [Interval](/ko/reference/data-types/special-data-types/interval) 컬럼은 Vortex 파일에 쓸 수 없습니다.
+그 밖의 타입은 지원되지 않습니다. 특히 [Int128/UInt128/Int256/UInt256](/ko/reference/data-types/int-uint),
+[IPv6](/ko/reference/data-types/ipv6) 및 [Interval](/ko/reference/data-types/special-data-types/interval) 컬럼은
+Vortex 파일에 쓸 수 없습니다. [Array](/ko/reference/data-types/array)나 다른 `Map`의 값 안에 직접 또는
+[Tuple](/ko/reference/data-types/tuple)을 통해 중첩된 [Map](/ko/reference/data-types/map)을 쓰면, Vortex가
+`Map` 값을 비교할 수 없기 때문에 데이터에 따라 예외가 발생할 수 있습니다.
 [String](/ko/reference/data-types/string) 컬럼은 `Utf8`로 기록되며, Vortex는 이를 `Binary`보다
 더 효율적으로 압축합니다. Vortex는 `Utf8` 값이 유효한 UTF-8일 것을 요구하지만 ClickHouse 문자열은 임의의
 바이트 시퀀스이므로, 유효한 UTF-8이 아닌 값을 쓰면 예외가 발생합니다.
@@ -89,13 +92,14 @@ SELECT * FROM numbers(3) INTO OUTFILE 'numbers.vortex' FORMAT Vortex;
 
 ## 포맷 설정 {#format-settings}
 
-| 설정                                      | 설명                                                                                                                                                                                                                                                                                                                                      | 기본값  |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| `input_format_vortex_filter_push_down`  | `WHERE` 조건 중 변환 가능한 부분을 스캔(Scan) 단계로 푸시다운하여, 선택적인 쿼리가 더 적은 데이터를 읽고 디코딩하도록 합니다. 스캔 내부에서는 조건 중 변환된 부분만 적용됩니다. 일부만 변환 가능한 조건은 일치하는 행을 하나도 빠뜨리지 않는 더 넓은 조건으로 확장되므로 일치하지 않는 행도 읽고 디코딩될 수 있으며, ClickHouse는 이후에 전체 필터(filter)를 다시 적용합니다. 현재 푸시다운은 최상위 정수(integer), floating-point, 문자열/바이너리, `Bool`, `Date`, `Date32`, `DateTime64` 컬럼을 지원합니다. | `1`  |
-| `input_format_vortex_preserve_order`    | 파일에 저장된 순서대로 행을 반환합니다. 기본적으로 파일의 행 분할 단위는 병렬로 디코딩되고 준비되는 즉시 반환되므로 행 순서가 보장되지 않습니다. 이 설정을 활성화하면 느린 분할 단위가 처리될 때까지 그 뒤의 분할 단위가 대기합니다.                                                                                                                                                                                                     | `0`  |
-| `output_format_vortex_string_as_string` | [String](/ko/reference/data-types/string) 컬럼을 `Binary` 대신 `Utf8`로 씁니다. 유효한 UTF-8이 아닌 값이 있으면 예외를 발생시킵니다. 이러한 데이터를 `Binary`로 쓰려면 이 설정을 비활성화하십시오.                                                                                                                                                                                             | `1`  |
-| `max_parsing_threads`                   | Vortex 파일을 디코딩하는 스레드 수입니다(하나의 쿼리가 병렬로 읽는 파일들이 공유합니다). `1`로 설정하면 스레드 풀이 비활성화되며, 이 경우 파일은 쿼리 파이프라인(query pipeline)의 스레드에서 `read` 내부에서 읽힙니다.                                                                                                                                                                                               | 코어 수 |
-| `max_download_threads`                  | 파일을 읽는 스레드 수입니다. `0`으로 설정하면 읽기 작업이 디코딩 스레드를 공유합니다.                                                                                                                                                                                                                                                                                      | `4`  |
+| 설정                                      | 설명                                                                                                                                                                                                                                                                                                                                      | 기본값     |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `input_format_vortex_filter_push_down`  | `WHERE` 조건 중 변환 가능한 부분을 스캔(Scan) 단계로 푸시다운하여, 선택적인 쿼리가 더 적은 데이터를 읽고 디코딩하도록 합니다. 스캔 내부에서는 조건 중 변환된 부분만 적용됩니다. 일부만 변환 가능한 조건은 일치하는 행을 하나도 빠뜨리지 않는 더 넓은 조건으로 확장되므로 일치하지 않는 행도 읽고 디코딩될 수 있으며, ClickHouse는 이후에 전체 필터(filter)를 다시 적용합니다. 현재 푸시다운은 최상위 정수(integer), floating-point, 문자열/바이너리, `Bool`, `Date`, `Date32`, `DateTime64` 컬럼을 지원합니다. | `1`     |
+| `input_format_vortex_preserve_order`    | 파일에 저장된 순서대로 행을 반환합니다. 기본적으로 파일의 행 분할 단위는 병렬로 디코딩되고 준비되는 즉시 반환되므로 행 순서가 보장되지 않습니다. 이 설정을 활성화하면 느린 분할 단위가 처리될 때까지 그 뒤의 분할 단위가 대기합니다.                                                                                                                                                                                                     | `0`     |
+| `input_format_vortex_max_block_size`    | 리더가 반환하는 블록에 포함되는 최대 행 수입니다.                                                                                                                                                                                                                                                                                                            | `65409` |
+| `output_format_vortex_string_as_string` | [String](/ko/reference/data-types/string) 컬럼을 `Binary` 대신 `Utf8`로 씁니다. 유효한 UTF-8이 아닌 값이 있으면 예외를 발생시킵니다. 이러한 데이터를 `Binary`로 쓰려면 이 설정을 비활성화하십시오.                                                                                                                                                                                             | `1`     |
+| `max_parsing_threads`                   | Vortex 파일을 디코딩하는 스레드 수입니다(하나의 쿼리가 병렬로 읽는 파일들이 공유합니다). `1`로 설정하면 스레드 풀이 비활성화되며, 이 경우 파일은 쿼리 파이프라인(query pipeline)의 스레드에서 `read` 내부에서 읽힙니다.                                                                                                                                                                                               | 코어 수    |
+| `max_download_threads`                  | 파일을 읽는 스레드 수입니다. `0`으로 설정하면 읽기 작업이 디코딩 스레드를 공유합니다.                                                                                                                                                                                                                                                                                      | `4`     |
 
 다른 컬럼형 포맷과 마찬가지로 쿼리에서 사용하는 컬럼만 파일에서 읽으며,
 파일에 없는 컬럼은 기본값으로 채워집니다.

@@ -9,6 +9,7 @@
 #include <array>
 #include <limits>
 #include <numeric>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -41,7 +42,7 @@ void parseBlock(
     if (const size_t zeros_bytes = PFor::matchZeros(pos, docs_in_block, end))
     {
         pos += zeros_bytes;
-        std::iota(doc_offsets.begin(), doc_offsets.begin() + docs_in_block, UInt64{0});
+        iota(doc_offsets.data(), docs_in_block, UInt64{0});
         total = docs_in_block;
     }
     else

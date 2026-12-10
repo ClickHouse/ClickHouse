@@ -170,7 +170,8 @@
                 </handler>
             </my_rule_21>
 
-            <!-- Table without min_time/max_time columns: /api/v1/series must ignore the time range for it. -->
+            <!-- A prefix-routed handler whose table is never created: used by test_endpoint_dispatch.py to check
+                 that requests are dispatched before the table is looked up. -->
             <my_rule_12>
                 <url_prefix>/no_bounds</url_prefix>
                 <handler>
