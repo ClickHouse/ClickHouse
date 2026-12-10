@@ -1,6 +1,7 @@
 #include <Interpreters/AdaptiveSet/AdaptiveSetBuilder.h>
 
 #include <Columns/ColumnVector.h>
+#include <Core/Defines.h>
 #include <Interpreters/AdaptiveSet/AdaptiveSet.h>
 #include <Interpreters/AdaptiveSet/Builders/AdaptiveSetBuilderBase.h>
 #include <Interpreters/AdaptiveSet/Builders/Builds/BitmapSetBuild.h>
@@ -28,6 +29,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <variant>
 
@@ -78,8 +80,9 @@ void addChange(std::atomic<size_t> & total, size_t before, size_t after)
 ///   `SmallSetBuild`), because for so few keys, routing them to buckets and then building the buckets on
 ///   several threads costs more than one thread inserting them into a table that fits its cache.
 /// - `Routed`: the fingerprints of the keys (see `FingerprintEncoding`), with repeats dropped (see
-///   `RepeatFilter`), in route buckets (see `BufferedKeys`). After all the streams finish, their bounds and
-///   counts choose the form (see `planForm`), which threads build bucket by bucket.
+///   `RepeatFilter`), in route buckets (see `BufferedKeys`). After all the streams finish, the fingerprints
+///   that they kept fill a small set when they take at most `small_set_max_key_bytes`. Otherwise their bounds
+///   and counts choose the form (see `planForm`), which threads build bucket by bucket.
 /// - `Spilled`: under memory pressure, while the streams deliver or in `finishInput`, sorted runs on disk,
 ///   and the keys become a `DiskSet`. Once `finishInput` has chosen a form in memory, the build no longer
 ///   spills.
@@ -131,7 +134,7 @@ public:
     {
         /// The bytes only grow, so when they are within the bound every stream still holds its chunks.
         if (total_key_bytes.load(std::memory_order_relaxed) <= small_set_max_key_bytes)
-            return createSmallSetBuild();
+            return createSmallSetBuildFromChunks();
 
         routeHeldStreams();
         if (spilling.load(std::memory_order_relaxed))
@@ -141,6 +144,11 @@ public:
         BufferedFingerprintsWithStats<Key, Hashes> buffered = collectBufferedFingerprints();
         if (!buffered.count)
             return nullptr;
+
+        /// The streams dropped the repeats of few keys, however much input came: these fill a small set,
+        /// which fits them, rather than a table of regions, which takes its smallest size for every region.
+        if (buffered.count * sizeof(Key) <= small_set_max_key_bytes)
+            return createSmallSetBuildFromBuffers(std::move(buffered.streams));
         const FormPlan plan = planForm(buffered);
         LOG_TRACE(
             log,
@@ -306,9 +314,9 @@ private:
     }
 
     /// Returns the build of a small set from the chunks that every stream still holds (phase `Held`).
-    std::unique_ptr<IFormBuild> createSmallSetBuild()
+    std::unique_ptr<IFormBuild> createSmallSetBuildFromChunks()
     {
-        auto for_each_column = [this](auto && consume_column)
+        return createSmallSetBuild([this](auto && consume_column)
         {
             for (auto & stream : streams)
             {
@@ -316,12 +324,31 @@ private:
                 for (const auto & chunk : chunks)
                 {
                     const ColumnPtr fingerprints = computeFingerprints(chunk.getColumns());
-                    consume_column(assert_cast<const ColumnVector<Key> &>(*fingerprints).getData());
+                    const auto & data = assert_cast<const ColumnVector<Key> &>(*fingerprints).getData();
+                    consume_column(std::span<const Key>(data.data(), data.size()));
                 }
                 chunks.clear();
             }
-        };
-        return std::make_unique<SmallSetBuild<Key, Hashes, decltype(for_each_column)>>(
+        });
+    }
+
+    /// Returns the build of a small set from the fingerprints that the streams buffer (phase `Routed`), which
+    /// it frees bucket by bucket.
+    std::unique_ptr<IFormBuild> createSmallSetBuildFromBuffers(VectorWithMemoryTracking<BufferedKeys<Key, Hashes> *> buffers)
+    {
+        return createSmallSetBuild([stream_buffers = std::move(buffers)](auto && consume_column)
+        {
+            for (auto * keys : stream_buffers)
+                keys->drain(DEFAULT_BLOCK_SIZE, consume_column);
+        });
+    }
+
+    /// Returns the build of a small set from the fingerprints that `for_each_column` passes (see
+    /// `SmallSetBuild`).
+    template <typename ForEachColumn>
+    std::unique_ptr<IFormBuild> createSmallSetBuild(ForEachColumn for_each_column) const
+    {
+        return std::make_unique<SmallSetBuild<Key, Hashes, ForEachColumn>>(
             std::move(for_each_column), set->limits.max_bytes ? set->limits.max_bytes : std::numeric_limits<size_t>::max());
     }
 

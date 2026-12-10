@@ -91,7 +91,7 @@ std::unique_ptr<HashBitFilter> fillHashFilter(const Table & table, size_t filter
 /// Builds a small set in one stage with one thread, because a table that fits the cache of one thread takes
 /// so few keys faster than routing them to buckets for several threads (see `AdaptiveSetBuilder`, phase
 /// `Held`). The stage fills the keys from the fingerprints that `for_each_column(consume)` passes as
-/// `consume(const PaddedPODArray<Key> &)`, with their repeats:
+/// `consume(std::span<const Key>)`, with their repeats:
 /// - dense fingerprints take a bitmap, as `planForm` decides for a large set;
 /// - otherwise one `HashSet`, which grows to `small_set_cells_per_key` cells per key, as far as its cells fit
 ///   half of the L2 cache and `max_bytes`, the size limit of the set. Keys with tags also get the filter of
@@ -142,7 +142,7 @@ private:
         /// With bounds, the range starts empty and the columns widen it.
         [[maybe_unused]] Key min_fingerprint = std::numeric_limits<Key>::max();
         [[maybe_unused]] Key max_fingerprint{};
-        for_each_column([&](const PaddedPODArray<Key> & fingerprints)
+        for_each_column([&](std::span<const Key> fingerprints)
         {
             if constexpr (tracks_bounds<Key, Hashes>)
             {

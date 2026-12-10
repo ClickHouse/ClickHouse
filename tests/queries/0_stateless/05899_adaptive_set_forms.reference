@@ -40,4 +40,4 @@ elements of narrow cells	28572	2857157142000
 elements of wide cells	75000	5624925000000
 elements with nulls	25914	200	-28568
 elements over the limit	28572	2857157142
-sets built in parallel	31	0
+sets built in parallel	25	0
