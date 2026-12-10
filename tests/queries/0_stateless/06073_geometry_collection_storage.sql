@@ -1,5 +1,6 @@
 -- `GeometryCollection` columns, and `Geometry` columns with collections, in tables:
 -- wide and compact parts of `MergeTree` (with and without marks of substreams), merges, mutations, subcolumns, and the engines `Memory` and `StripeLog`.
+-- The table with wide parts has only the two columns: every `Geometry` column is 48 files with data, and with more columns the test is slow on object storage.
 
 DROP TABLE IF EXISTS geo_collection_source;
 DROP TABLE IF EXISTS geo_collection_wide;
@@ -18,7 +19,7 @@ INSERT INTO geo_collection_source VALUES
     (6, readWKT('GEOMETRYCOLLECTION(MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0)),((20 20,30 20,30 30,20 20))),MULTILINESTRING((0 0,1 1),(2 2,3 3)),POINT(7 8))'), 'GEOMETRYCOLLECTION(POINT(9 10),POINT(11 12))'),
     (7, readWKT('POLYGON((0 0,10 0,10 10,0 10,0 0))'), 'GEOMETRYCOLLECTION(MULTILINESTRING((0 0,1 1)))');
 
-CREATE TABLE geo_collection_wide (id UInt32, g Geometry, c GeometryCollection, a Array(Geometry), t Tuple(g Geometry, c GeometryCollection))
+CREATE TABLE geo_collection_wide (id UInt32, g Geometry, c GeometryCollection)
     ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 CREATE TABLE geo_collection_compact (id UInt32, g Geometry, c GeometryCollection, a Array(Geometry), t Tuple(g Geometry, c GeometryCollection))
     ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = '100G', min_rows_for_wide_part = 1000000000, write_marks_for_substreams_in_compact_parts = 1;
@@ -33,31 +34,38 @@ SYSTEM STOP MERGES geo_collection_compact;
 SYSTEM STOP MERGES geo_collection_compact_no_substream_marks;
 
 -- The first part has no collection in the `Geometry` column, the second part has collections and a `NULL`, the third one has only collections.
-INSERT INTO geo_collection_wide SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source WHERE id IN (1, 5, 7);
-INSERT INTO geo_collection_wide SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source WHERE id IN (2, 4);
-INSERT INTO geo_collection_wide SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source WHERE id IN (3, 6);
+INSERT INTO geo_collection_wide SELECT id, g, readWKTGeometryCollection(c_wkt) FROM geo_collection_source WHERE id IN (1, 5, 7);
+INSERT INTO geo_collection_wide SELECT id, g, readWKTGeometryCollection(c_wkt) FROM geo_collection_source WHERE id IN (2, 4);
+INSERT INTO geo_collection_wide SELECT id, g, readWKTGeometryCollection(c_wkt) FROM geo_collection_source WHERE id IN (3, 6);
 
-INSERT INTO geo_collection_compact SELECT * FROM geo_collection_wide WHERE id IN (1, 5, 7);
-INSERT INTO geo_collection_compact SELECT * FROM geo_collection_wide WHERE id IN (2, 4);
-INSERT INTO geo_collection_compact SELECT * FROM geo_collection_wide WHERE id IN (3, 6);
+INSERT INTO geo_collection_compact SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source WHERE id IN (1, 5, 7);
+INSERT INTO geo_collection_compact SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source WHERE id IN (2, 4);
+INSERT INTO geo_collection_compact SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source WHERE id IN (3, 6);
 
-INSERT INTO geo_collection_compact_no_substream_marks SELECT * FROM geo_collection_wide WHERE id IN (1, 5, 7);
-INSERT INTO geo_collection_compact_no_substream_marks SELECT * FROM geo_collection_wide WHERE id IN (2, 4);
-INSERT INTO geo_collection_compact_no_substream_marks SELECT * FROM geo_collection_wide WHERE id IN (3, 6);
+INSERT INTO geo_collection_compact_no_substream_marks SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source WHERE id IN (1, 5, 7);
+INSERT INTO geo_collection_compact_no_substream_marks SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source WHERE id IN (2, 4);
+INSERT INTO geo_collection_compact_no_substream_marks SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source WHERE id IN (3, 6);
 
-INSERT INTO geo_collection_memory SELECT * FROM geo_collection_wide;
-INSERT INTO geo_collection_stripe_log SELECT * FROM geo_collection_wide WHERE id < 4;
-INSERT INTO geo_collection_stripe_log SELECT * FROM geo_collection_wide WHERE id >= 4;
+INSERT INTO geo_collection_memory SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source;
+INSERT INTO geo_collection_stripe_log SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source WHERE id < 4;
+INSERT INTO geo_collection_stripe_log SELECT id, g, readWKTGeometryCollection(c_wkt), [g, readWKT(c_wkt)], (g, readWKTGeometryCollection(c_wkt)) FROM geo_collection_source WHERE id >= 4;
 
 SELECT 'Types';
-SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 'geo_collection_wide' ORDER BY position;
+SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 'geo_collection_compact' ORDER BY position;
 SELECT table, part_type, count() FROM system.parts WHERE database = currentDatabase() AND table LIKE 'geo\_collection\_%' AND active GROUP BY ALL ORDER BY ALL;
 
 SELECT 'Wide parts';
-SELECT id, variantType(g), wkt(g), wkt(c), arrayMap(x -> wkt(x), a), wkt(t.g), wkt(t.c) FROM geo_collection_wide ORDER BY id;
+SELECT id, variantType(g), wkt(g), wkt(c) FROM geo_collection_wide ORDER BY id;
+
+SELECT 'Compact parts';
+SELECT id, variantType(g), wkt(g), wkt(c), arrayMap(x -> wkt(x), a), wkt(t.g), wkt(t.c) FROM geo_collection_compact ORDER BY id;
 
 SELECT 'All the tables have the same content';
-SELECT count(), sum(cityHash64(id, wkt(g), wkt(c), arrayMap(x -> wkt(x), a), wkt(t.g), wkt(t.c))) FROM geo_collection_wide;
+SELECT count(), sum(cityHash64(id, wkt(g), wkt(c))) FROM geo_collection_wide;
+SELECT count(), sum(cityHash64(id, wkt(g), wkt(c))) FROM geo_collection_compact;
+SELECT count(), sum(cityHash64(id, wkt(g), wkt(c))) FROM geo_collection_compact_no_substream_marks;
+SELECT count(), sum(cityHash64(id, wkt(g), wkt(c))) FROM geo_collection_memory;
+SELECT count(), sum(cityHash64(id, wkt(g), wkt(c))) FROM geo_collection_stripe_log;
 SELECT count(), sum(cityHash64(id, wkt(g), wkt(c), arrayMap(x -> wkt(x), a), wkt(t.g), wkt(t.c))) FROM geo_collection_compact;
 SELECT count(), sum(cityHash64(id, wkt(g), wkt(c), arrayMap(x -> wkt(x), a), wkt(t.g), wkt(t.c))) FROM geo_collection_compact_no_substream_marks;
 SELECT count(), sum(cityHash64(id, wkt(g), wkt(c), arrayMap(x -> wkt(x), a), wkt(t.g), wkt(t.c))) FROM geo_collection_memory;
@@ -97,7 +105,7 @@ OPTIMIZE TABLE geo_collection_wide FINAL;
 OPTIMIZE TABLE geo_collection_compact FINAL;
 OPTIMIZE TABLE geo_collection_compact_no_substream_marks FINAL;
 SELECT table, part_type, count() FROM system.parts WHERE database = currentDatabase() AND table LIKE 'geo\_collection\_%' AND active GROUP BY ALL ORDER BY ALL;
-SELECT count(), sum(cityHash64(id, wkt(g), wkt(c), arrayMap(x -> wkt(x), a), wkt(t.g), wkt(t.c))) FROM geo_collection_wide;
+SELECT count(), sum(cityHash64(id, wkt(g), wkt(c))) FROM geo_collection_wide;
 SELECT count(), sum(cityHash64(id, wkt(g), wkt(c), arrayMap(x -> wkt(x), a), wkt(t.g), wkt(t.c))) FROM geo_collection_compact;
 SELECT count(), sum(cityHash64(id, wkt(g), wkt(c), arrayMap(x -> wkt(x), a), wkt(t.g), wkt(t.c))) FROM geo_collection_compact_no_substream_marks;
 SELECT id, g.GeometryCollection, g.Point, g.MultiPoint, length(g.GeometryCollection), c.size0 FROM geo_collection_wide ORDER BY id;
