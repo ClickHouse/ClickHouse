@@ -4,6 +4,7 @@
 #include <Coordination/tests/gtest_coordination_common.h>
 
 #include <Coordination/KeeperLogStore.h>
+#include <Coordination/ChangelogPrefiller.h>
 #include <Disks/DiskEncrypted.h>
 #include <base/defines.h>
 #include <Common/CurrentThread.h>
@@ -38,6 +39,9 @@ namespace FailPoints
     extern const char keeper_changelog_preallocate_no_space[];
     extern const char keeper_changelog_write_thread_before_append[];
     extern const char keeper_changelog_zero_tail_truncate_error[];
+    extern const char keeper_changelog_finalize_truncate_error[];
+    extern const char keeper_changelog_prefill_write_error[];
+    extern const char keeper_changelog_prefill_before_write[];
 }
 
 namespace ErrorCodes
@@ -66,6 +70,10 @@ namespace ProfileEvents
     extern const Event KeeperLogsEntryReadFromLatestCache;
     extern const Event KeeperChangelogStartupReadEntries;
     extern const Event KeeperChangelogZeroTailTruncations;
+    extern const Event KeeperChangelogZeroFillBytes;
+    extern const Event KeeperChangelogZeroFillMicroseconds;
+    extern const Event KeeperChangelogPrefilledFiles;
+    extern const Event KeeperChangelogPrefilledFileNotReady;
 }
 
 
@@ -5082,8 +5090,8 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadOutOfScopeCompressionDoesNotFor
 }
 
 
-// Zero tail: zero bytes after the last record of a changelog file are the clean end of the file. A crash in a file that was
-// written with zeros beyond its records leaves them. The startup read cuts them off.
+// Zero tail: zero bytes after the last record of a changelog file are the clean end of the file. A crash in a prefilled file
+// (see `ChangelogPrefiller`) leaves them. The startup read cuts them off.
 
 namespace
 {
@@ -5545,7 +5553,7 @@ TYPED_TEST(CoordinationChangelogTest, EmptyFileThenCompressLogs)
 
 /// Raw zeros that are appended to a compressed file do not become a zero tail: the reader works on the decompressed stream,
 /// where they are not a record header, and `truncateZeroTail` is not reached for a compressed file (its branch for such a file
-/// is only a guard). What the
+/// is only a guard). The prefill never makes a compressed file either (`compress_logs` closes its gate). What the
 /// zstd reader (`src/IO`, not changed by this branch) makes of the zeros is not what this test is about. It pins what is certain:
 /// the start does not throw, the entries 1-7 are read, and nothing is truncated.
 TYPED_TEST(CoordinationChangelogTest, ZeroTailCompressed)
@@ -5680,5 +5688,1192 @@ TYPED_TEST(CoordinationChangelogTest, SpliceChangelogStopsAtZeroTail)
     auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
     expectZeroTailEntries(*changelog, 7);
 }
+
+#ifdef OS_LINUX
+
+// Prefill of the next file: a background thread writes zeros into a spare file (`ChangelogPrefiller`), and at a rotation the
+// writer renames the spare to the name of the new segment and writes over the zeros. A crash leaves zeros after the last record
+// of the last file, and the startup read cuts them off.
+
+namespace
+{
+
+/// Waits until the condition is true, or fails the test after 60 seconds.
+template <typename Condition>
+void waitUntilTrue(Condition && condition)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!condition())
+    {
+        ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "timeout";
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+/// `max_size` is small, so that a file is preallocated and a spare is written fast.
+DB::LogFileSettings prefillSettings(
+    uint64_t rotate_interval,
+    bool prefill_next_file = true,
+    bool compress_logs = false,
+    uint64_t max_size = 1024 * 1024,
+    uint64_t startup_wait_ms = 10000)
+{
+    return DB::LogFileSettings{
+        .force_sync = true,
+        .compress_logs = compress_logs,
+        .rotate_interval = rotate_interval,
+        .max_size = max_size,
+        .overallocate_size = 1024 * 1024,
+        .startup_read_max_streams = 4,
+        .prefill_next_file = prefill_next_file,
+        .prefill_startup_wait_ms = startup_wait_ms};
+}
+
+const char * const PREFILL_SPARE_FILE = "./logs/tmp_zero_filled_changelog.bin";
+
+UInt64 prefilledFiles()
+{
+    return profileEventValue(ProfileEvents::KeeperChangelogPrefilledFiles);
+}
+
+UInt64 prefilledFilesNotReady()
+{
+    return profileEventValue(ProfileEvents::KeeperChangelogPrefilledFileNotReady);
+}
+
+/// The file ends with zeros: its last 37 bytes are zero. A record never ends with that many zero bytes.
+bool endsWithZeroHeader(const std::string & path)
+{
+    const size_t size = fs::file_size(path);
+    if (size < ZERO_TAIL_TEST_HEADER_BYTES)
+        return false;
+
+    std::ifstream file(path, std::ios::binary);
+    file.seekg(static_cast<std::streamoff>(size - ZERO_TAIL_TEST_HEADER_BYTES));
+    std::string tail(ZERO_TAIL_TEST_HEADER_BYTES, '\1');
+    file.read(tail.data(), static_cast<std::streamsize>(tail.size()));
+    return std::all_of(tail.begin(), tail.end(), [](char c) { return c == 0; });
+}
+
+/// Entry `i` has a payload of 2 KiB.
+LogEntryPtr prefillEntry(uint64_t index)
+{
+    return getLogEntry(std::string(2048, static_cast<char>('a' + index % 26)), index * 10);
+}
+
+/// An entry with another term and another payload than `prefillEntry(index)` has.
+LogEntryPtr rewrittenEntry(uint64_t index)
+{
+    return getLogEntry(std::string(1500, 'W') + std::to_string(index), index * 10 + 7);
+}
+
+bool sameEntry(const LogEntryPtr & lhs, const LogEntryPtr & rhs)
+{
+    if (!lhs || !rhs || lhs->get_term() != rhs->get_term() || lhs->get_buf().size() != rhs->get_buf().size())
+        return false;
+    return std::memcmp(lhs->get_buf().data_begin(), rhs->get_buf().data_begin(), lhs->get_buf().size()) == 0;
+}
+
+/// Appends the entries [first, last] made by `prefillEntry`, and waits until they are durable.
+void appendPrefillEntries(DB::Changelog & changelog, uint64_t first, uint64_t last)
+{
+    ASSERT_EQ(changelog.getNextEntryIndex(), first);
+    for (uint64_t i = first; i <= last; ++i)
+        changelog.appendEntry(i, prefillEntry(i));
+    ASSERT_TRUE(changelog.flush());
+}
+
+/// The changelog has exactly the entries [1, count] made by `prefillEntry`.
+void expectPrefillEntries(const DB::Changelog & changelog, uint64_t count)
+{
+    ASSERT_EQ(changelog.size(), count);
+    for (uint64_t i = 1; i <= count; ++i)
+        EXPECT_TRUE(sameEntry(changelog.entryAt(i), prefillEntry(i))) << "index " << i;
+}
+
+/// The changelog files of the directory
+std::vector<std::string> changelogFiles(const std::string & directory)
+{
+    std::vector<std::string> result;
+    for (const auto & entry : fs::directory_iterator(directory))
+        if (entry.path().filename().string().starts_with("changelog_"))
+            result.push_back(entry.path().string());
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+}
+
+/// Every rotation that finds a spare ready uses it. After a clean close no file ends with zeros, the spare is gone, and a restart
+/// reads everything, with the setting on and off.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileUsedAtRotation)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5);
+
+    const auto prefilled_before = prefilledFiles();
+    const auto zero_fill_bytes_before = profileEventValue(ProfileEvents::KeeperChangelogZeroFillBytes);
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 5);
+
+        /// The rotation of each of the next files has a spare that is ready
+        for (uint64_t first = 6; first <= 16; first += 5)
+        {
+            waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
+            appendPrefillEntries(*changelog, first, first + 4);
+        }
+
+        EXPECT_GE(prefilledFiles(), prefilled_before + 3);
+        EXPECT_GT(profileEventValue(ProfileEvents::KeeperChangelogZeroFillBytes), zero_fill_bytes_before);
+        expectPrefillEntries(*changelog, 20);
+    }
+
+    /// The files that were finished, and the last one, have no zeros after their last record
+    const auto files = changelogFiles("./logs");
+    EXPECT_EQ(files.size(), 4u);
+    for (const auto & file : files)
+        EXPECT_FALSE(endsWithZeroHeader(file)) << file;
+    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
+
+    const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+    for (const bool prefill : {true, false})
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, prefill), /*force_serial=*/false);
+        expectPrefillEntries(*changelog, 20);
+    }
+    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
+}
+
+/// What a crash leaves: a copy of the directory of a running changelog, whose active file is a prefilled one, has zeros after the
+/// last record (and a spare file). It is read to the last record, with the setting on and off, the zeros are truncated, the spare is
+/// removed, and the writer goes on in the same file.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileCrashCopyReadsClean)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    ChangelogDirTest copy_with_prefill("./logs_crash_on");
+    ChangelogDirTest copy_without_prefill("./logs_crash_off");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/10);
+
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 10);
+
+        /// The active file is the spare that is taken at this rotation
+        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
+        const auto prefilled_before = prefilledFiles();
+        appendPrefillEntries(*changelog, 11, 14);
+        ASSERT_EQ(prefilledFiles(), prefilled_before + 1);
+
+        const std::string active_file = "./logs/changelog_11_20.bin";
+        ASSERT_TRUE(endsWithZeroHeader(active_file));
+
+        fs::copy("./logs", "./logs_crash_on", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+        fs::copy("./logs", "./logs_crash_off", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    }
+
+    /// After the clean close the file has no zeros: this is the size of the data
+    const auto data_size = fs::file_size("./logs/changelog_11_20.bin");
+    ASSERT_GT(fs::file_size("./logs_crash_on/changelog_11_20.bin"), data_size);
+    ASSERT_GT(fs::file_size("./logs_crash_off/changelog_11_20.bin"), data_size);
+
+    for (const bool prefill : {true, false})
+    {
+        SCOPED_TRACE(prefill ? "restart with prefill" : "restart without prefill");
+
+        const std::string directory = prefill ? "./logs_crash_on" : "./logs_crash_off";
+        this->setLogDirectory(directory);
+        const auto restart_settings = prefillSettings(10, prefill);
+
+        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+        {
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, restart_settings, /*force_serial=*/true);
+            expectPrefillEntries(*changelog, 14);
+            EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
+
+            /// With prefill the file is finished at the start, and has the name of the last entry that is in it
+            const std::string old_name = prefill ? "changelog_11_14.bin" : "changelog_11_20.bin";
+            EXPECT_EQ(fs::file_size(directory + "/" + old_name), data_size);
+
+            const auto status = changelogStatus(*changelog, old_name);
+            ASSERT_TRUE(status.has_value());
+            EXPECT_FALSE(status->is_broken);
+
+            /// With prefill on the file is not continued (a prefilled file is never written in append mode): the entries go to a new
+            /// file that starts after it, which is prefilled. Without it, the writer goes on in the same file.
+            const auto prefilled_before = prefilledFiles();
+            appendPrefillEntries(*changelog, 15, 16);
+            EXPECT_EQ(changelogFiles(directory).size(), prefill ? 3u : 2u);
+            if (prefill)
+            {
+                EXPECT_EQ(fs::file_size(directory + "/changelog_11_14.bin"), data_size);
+                EXPECT_TRUE(fs::exists(directory + "/changelog_15_24.bin"));
+            }
+            else
+            {
+                EXPECT_GT(fs::file_size(directory + "/changelog_11_20.bin"), data_size);
+            }
+            EXPECT_EQ(prefilledFiles(), prefilled_before);
+        }
+
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, restart_settings, /*force_serial=*/true);
+        expectPrefillEntries(*changelog, 16);
+    }
+}
+
+/// The thread of the preparer is paused: no spare is ready, and the rotations use the usual way, and are counted.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileNotReady)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    /// The rotation at the start does not wait: the thread is paused
+    const auto settings = prefillSettings(/*rotate_interval=*/5, /*prefill_next_file=*/true, /*compress_logs=*/false, 1024 * 1024, /*startup_wait_ms=*/0);
+
+    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write);
+
+    const auto prefilled_before = prefilledFiles();
+    const auto not_ready_before = prefilledFilesNotReady();
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+
+        /// Declared after the changelog, so it releases the paused thread before the changelog waits for it.
+        SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write));
+        DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_prefill_before_write);
+
+        /// 3 files: the first one at the start of the changelog, and two rotations
+        appendPrefillEntries(*changelog, 1, 12);
+        EXPECT_FALSE(changelog->isPrefilledFileReadyForTests());
+        EXPECT_GE(prefilledFilesNotReady(), not_ready_before + 3);
+        EXPECT_EQ(prefilledFiles(), prefilled_before);
+        expectPrefillEntries(*changelog, 12);
+    }
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, /*prefill_next_file=*/false), /*force_serial=*/true);
+    expectPrefillEntries(*changelog, 12);
+}
+
+/// The zeros cannot be written: no spare, no file of it is left, and the rotations work.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileError)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5);
+
+    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_prefill_write_error);
+    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_prefill_write_error));
+
+    const auto prefilled_before = prefilledFiles();
+    const auto microseconds_before = profileEventValue(ProfileEvents::KeeperChangelogZeroFillMicroseconds);
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+
+        /// The thread tried and failed. It tries again only when a rotation asks for a spare.
+        waitUntilTrue([&] { return profileEventValue(ProfileEvents::KeeperChangelogZeroFillMicroseconds) > microseconds_before; });
+        waitUntilTrue([&] { return !fs::exists(PREFILL_SPARE_FILE); });
+        EXPECT_FALSE(changelog->isPrefilledFileReadyForTests());
+
+        appendPrefillEntries(*changelog, 1, 12);
+        expectPrefillEntries(*changelog, 12);
+        EXPECT_EQ(prefilledFiles(), prefilled_before);
+    }
+
+    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, /*prefill_next_file=*/false), /*force_serial=*/true);
+    expectPrefillEntries(*changelog, 12);
+}
+
+/// A spare file that a crash left (complete, or half written, or garbage) is removed at the start, and is never read as a changelog.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileLeftoverRemovedAtStart)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, false), /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 3);
+    }
+
+    for (const bool zeros : {true, false})
+    {
+        SCOPED_TRACE(zeros ? "a spare with zeros" : "a spare with garbage");
+
+        const std::string content = zeros ? std::string(256 * 1024, '\0') : std::string(1000, '\xAB');
+        appendBytes(PREFILL_SPARE_FILE, content);
+        ASSERT_TRUE(fs::exists(PREFILL_SPARE_FILE));
+
+        /// The setting is off, so that no new spare is made: the file is removed by the start, not by the preparer
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, false), /*force_serial=*/true);
+        EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
+        expectPrefillEntries(*changelog, 3);
+    }
+
+    /// With the setting on, the leftover is removed, and a new spare is made, which is not read as a changelog either
+    appendZeroBytes(PREFILL_SPARE_FILE, 256 * 1024);
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5), /*force_serial=*/true);
+        expectPrefillEntries(*changelog, 3);
+        appendPrefillEntries(*changelog, 4, 12);
+        expectPrefillEntries(*changelog, 12);
+    }
+    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
+}
+
+/// With `compress_logs` on there is no thread and no spare, and no zeros in the files: zeros before the first record of a compressed
+/// file would be misread (after an unclosed zstd frame they decode as empty blocks).
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileOffForCompressedLogs)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5, /*prefill_next_file=*/true, /*compress_logs=*/true);
+
+    const auto prefilled_before = prefilledFiles();
+    const auto not_ready_before = prefilledFilesNotReady();
+    const auto zero_fill_bytes_before = profileEventValue(ProfileEvents::KeeperChangelogZeroFillBytes);
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 20);
+        EXPECT_FALSE(changelog->isPrefilledFileReadyForTests());
+        EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
+    }
+
+    EXPECT_EQ(prefilledFiles(), prefilled_before);
+    EXPECT_EQ(prefilledFilesNotReady(), not_ready_before);
+    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroFillBytes), zero_fill_bytes_before);
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    expectPrefillEntries(*changelog, 20);
+}
+
+/// A rotation for a path that exists already (a `write_at` at the first index of a broken file rewrites that file) does not take the
+/// spare: the file is not replaced, and it is `Rewrite` as before.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileTargetExists)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5);
+
+    /// Entries 1-3 and a torn tail in changelog_1_5.bin; after a restart the entries 4-6 are in changelog_4_8.bin.
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 3);
+    }
+    appendBytes("./logs/changelog_1_5.bin", std::string(8, '\x11') + std::string(1, '\0') + std::string(11, '\x22'));
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 4, 6);
+    }
+    ASSERT_TRUE(fs::exists("./logs/changelog_4_8.bin"));
+
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
+
+        const auto prefilled_before = prefilledFiles();
+        const auto not_ready_before = prefilledFilesNotReady();
+
+        changelog->writeAt(1, rewrittenEntry(1));
+        ASSERT_TRUE(changelog->flush());
+        for (uint64_t i = 2; i <= 3; ++i)
+            changelog->appendEntry(i, rewrittenEntry(i));
+        ASSERT_TRUE(changelog->flush());
+
+        /// The spare was not asked for, and it is still there
+        EXPECT_EQ(prefilledFiles(), prefilled_before);
+        EXPECT_EQ(prefilledFilesNotReady(), not_ready_before);
+        EXPECT_TRUE(changelog->isPrefilledFileReadyForTests());
+
+        const auto status = changelogStatus(*changelog, "changelog_1_5.bin");
+        ASSERT_TRUE(status.has_value());
+        EXPECT_TRUE(status->active);
+        EXPECT_FALSE(status->is_broken);
+        EXPECT_EQ(changelog->size(), 3);
+    }
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    ASSERT_EQ(changelog->size(), 3);
+    for (uint64_t i = 1; i <= 3; ++i)
+        EXPECT_TRUE(sameEntry(changelog->entryAt(i), rewrittenEntry(i))) << "index " << i;
+}
+
+/// A `write_at` into a previous file opens it for append. The spare that is ready is not used, and the entries with another term and
+/// payload are read back after a restart.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileWriteAtPreviousFile)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5);
+
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 5);
+        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
+        appendPrefillEntries(*changelog, 6, 12);
+        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
+
+        /// Overwrite from index 3: the file changelog_1_5.bin is opened for append, and the later files are removed. The new entries
+        /// have other terms and payloads than the old ones, so that the test sees which of them is read back.
+        const auto prefilled_before = prefilledFiles();
+        changelog->writeAt(3, rewrittenEntry(3));
+        ASSERT_TRUE(changelog->flush());
+        for (uint64_t i = 4; i <= 5; ++i)
+            changelog->appendEntry(i, rewrittenEntry(i));
+        ASSERT_TRUE(changelog->flush());
+
+        EXPECT_EQ(prefilledFiles(), prefilled_before);
+        EXPECT_TRUE(changelog->isPrefilledFileReadyForTests());
+        EXPECT_EQ(changelog->size(), 5);
+    }
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    ASSERT_EQ(changelog->size(), 5);
+    for (uint64_t i = 1; i <= 5; ++i)
+        EXPECT_TRUE(sameEntry(changelog->entryAt(i), i <= 2 ? prefillEntry(i) : rewrittenEntry(i))) << "index " << i;
+}
+
+/// If `ftruncate` of a finished prefilled file fails, the file keeps its zeros. It is marked `broken_at_end`, so that a `write_at`
+/// into it does not append after the zeros, and rotates instead; after a restart all entries are read back.
+TYPED_TEST(CoordinationChangelogTest, PrefillFinalizeTruncateFails)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5);
+
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 5);
+
+        /// changelog_6_10.bin is the spare
+        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
+        const auto prefilled_before = prefilledFiles();
+        appendPrefillEntries(*changelog, 6, 10);
+        ASSERT_EQ(prefilledFiles(), prefilled_before + 1);
+
+        const std::string prefilled_file = "./logs/changelog_6_10.bin";
+        ASSERT_TRUE(endsWithZeroHeader(prefilled_file));
+
+        /// The rotation finishes changelog_6_10.bin, and its `ftruncate` fails
+        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error);
+        SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error));
+        appendPrefillEntries(*changelog, 11, 11);
+        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error);
+
+        EXPECT_TRUE(endsWithZeroHeader(prefilled_file));
+        const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
+        ASSERT_TRUE(status.has_value());
+        EXPECT_TRUE(status->is_broken);
+
+        /// A conflict in the finished file: the new entries must not be appended after its zeros
+        changelog->writeAt(8, rewrittenEntry(8));
+        ASSERT_TRUE(changelog->flush());
+        changelog->appendEntry(9, rewrittenEntry(9));
+        ASSERT_TRUE(changelog->flush());
+        EXPECT_EQ(changelog->size(), 9);
+        EXPECT_TRUE(fs::exists("./logs/changelog_8_12.bin"));
+    }
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    ASSERT_EQ(changelog->size(), 9);
+    for (uint64_t i = 1; i <= 9; ++i)
+        EXPECT_TRUE(sameEntry(changelog->entryAt(i), i <= 7 ? prefillEntry(i) : rewrittenEntry(i))) << "index " << i;
+}
+
+/// The rotation at the start of the changelog waits for the first spare: the first file of a new changelog is prefilled, and the
+/// rotations that follow have a spare as soon as they are ready.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileFirstFileAtStart)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5);
+
+    const auto prefilled_before = prefilledFiles();
+    const auto not_ready_before = prefilledFilesNotReady();
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
+        EXPECT_EQ(prefilledFilesNotReady(), not_ready_before);
+
+        appendPrefillEntries(*changelog, 1, 3);
+
+        /// The first file is the prefilled one: it has the zeros after its records
+        EXPECT_TRUE(endsWithZeroHeader("./logs/changelog_1_5.bin"));
+        expectPrefillEntries(*changelog, 3);
+    }
+
+    EXPECT_FALSE(endsWithZeroHeader("./logs/changelog_1_5.bin"));
+}
+
+/// The wait of the rotation at the start is bounded: the thread of the preparer is paused, and the start goes on with the usual way of
+/// a rotation, and counts it.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileStartupWaitIsBounded)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5, /*prefill_next_file=*/true, /*compress_logs=*/false, 1024 * 1024, /*startup_wait_ms=*/300);
+
+    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write);
+
+    const auto prefilled_before = prefilledFiles();
+    const auto not_ready_before = prefilledFilesNotReady();
+
+    Stopwatch watch;
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    const auto elapsed_ms = watch.elapsedMilliseconds();
+
+    /// Declared after the changelog, so it releases the paused thread before the changelog waits for it.
+    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write));
+
+    /// It waited. There is no upper bound: the wall clock of the test host says nothing about the bound of the wait.
+    EXPECT_GE(elapsed_ms, 250u);
+    EXPECT_EQ(prefilledFiles(), prefilled_before);
+    EXPECT_EQ(prefilledFilesNotReady(), not_ready_before + 1);
+
+    appendPrefillEntries(*changelog, 1, 3);
+    expectPrefillEntries(*changelog, 3);
+}
+
+/// With prefill on a start does not reopen the last file that was not finished for append: it rotates into a new, prefilled file. With
+/// prefill off the file is continued, as before.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileRestartDoesNotAppend)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    for (const bool prefill : {true, false})
+    {
+        SCOPED_TRACE(prefill ? "restart with prefill" : "restart without prefill");
+
+        ChangelogDirTest test("./logs");
+        this->setLogDirectory("./logs");
+
+        {
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, /*prefill_next_file=*/false), /*force_serial=*/true);
+            appendPrefillEntries(*changelog, 1, 3);
+        }
+        const std::string old_file_name = "./logs/changelog_1_10.bin";
+        const auto old_size = fs::file_size(old_file_name);
+
+        /// With prefill the old file is finished at the start: its name has the last entry that is in it
+        const std::string old_file = prefill ? "./logs/changelog_1_3.bin" : old_file_name;
+
+        const auto prefilled_before = prefilledFiles();
+        {
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, prefill), /*force_serial=*/true);
+            expectPrefillEntries(*changelog, 3);
+            appendPrefillEntries(*changelog, 4, 6);
+
+            if (prefill)
+            {
+                /// The old file is not written, and it is a finished file: it is not active, and it is not broken. The new file
+                /// starts after the last entry of the old one, and it is prefilled.
+                EXPECT_FALSE(fs::exists(old_file_name));
+                EXPECT_EQ(fs::file_size(old_file), old_size);
+                EXPECT_TRUE(fs::exists("./logs/changelog_4_13.bin"));
+                EXPECT_TRUE(endsWithZeroHeader("./logs/changelog_4_13.bin"));
+                EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
+
+                const auto old_status = changelogStatus(*changelog, "changelog_1_3.bin");
+                ASSERT_TRUE(old_status.has_value());
+                EXPECT_FALSE(old_status->active);
+                EXPECT_FALSE(old_status->is_broken);
+                EXPECT_EQ(old_status->to_log_index, 3u);
+                EXPECT_EQ(old_status->last_entry_index, std::optional<uint64_t>(3));
+                const auto new_status = changelogStatus(*changelog, "changelog_4_13.bin");
+                ASSERT_TRUE(new_status.has_value());
+                EXPECT_TRUE(new_status->active);
+            }
+            else
+            {
+                EXPECT_GT(fs::file_size(old_file), old_size);
+                EXPECT_FALSE(fs::exists("./logs/changelog_4_13.bin"));
+                EXPECT_EQ(prefilledFiles(), prefilled_before);
+            }
+        }
+
+        /// All entries are read back, whatever the setting of the next start is
+        for (const bool prefill_next_start : {true, false})
+        {
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, prefill_next_start), /*force_serial=*/false);
+            expectPrefillEntries(*changelog, 6);
+        }
+
+        /// An entry that is written into the old file later (a `write_at`) is appended to it, and read back
+        {
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, prefill), /*force_serial=*/true);
+            changelog->writeAt(2, rewrittenEntry(2));
+            ASSERT_TRUE(changelog->flush());
+            EXPECT_EQ(changelog->size(), 2);
+        }
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, prefill), /*force_serial=*/false);
+        ASSERT_EQ(changelog->size(), 2);
+        EXPECT_TRUE(sameEntry(changelog->entryAt(1), prefillEntry(1)));
+        EXPECT_TRUE(sameEntry(changelog->entryAt(2), rewrittenEntry(2)));
+    }
+}
+
+/// A prefilled file that got no record is cut to 0 bytes at a clean close, and the next start has no zero tail to truncate.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileWithoutRecordsIsEmpty)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5);
+
+    const auto prefilled_before = prefilledFiles();
+    {
+        /// The rotation at the start takes the spare, and nothing is appended
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
+        ASSERT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
+        EXPECT_GT(fs::file_size("./logs/changelog_1_5.bin"), 0u);
+    }
+
+    ASSERT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
+    EXPECT_EQ(fs::file_size("./logs/changelog_1_5.bin"), 0u);
+
+    const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+
+    /// The file is empty and has the name that the rotation at the start has: the start still uses a spare for it
+    {
+        const auto prefilled_before_restart = prefilledFiles();
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        EXPECT_EQ(prefilledFiles(), prefilled_before_restart + 1);
+        EXPECT_EQ(changelog->size(), 0);
+    }
+    EXPECT_EQ(fs::file_size("./logs/changelog_1_5.bin"), 0u);
+
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, /*prefill_next_file=*/false), /*force_serial=*/true);
+        EXPECT_EQ(changelog->size(), 0);
+        appendPrefillEntries(*changelog, 1, 2);
+    }
+    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    expectPrefillEntries(*changelog, 2);
+}
+
+/// The spare is gone when the rotation takes it (somebody removed it): the rotation uses the usual way, a new spare is prepared, and the
+/// next rotation uses it.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileSpareIsGone)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5);
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    appendPrefillEntries(*changelog, 1, 5);
+    waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
+
+    ASSERT_TRUE(fs::remove(PREFILL_SPARE_FILE));
+
+    const auto prefilled_before = prefilledFiles();
+    const auto not_ready_before = prefilledFilesNotReady();
+    appendPrefillEntries(*changelog, 6, 10);
+    EXPECT_EQ(prefilledFiles(), prefilled_before);
+    EXPECT_EQ(prefilledFilesNotReady(), not_ready_before + 1);
+
+    /// A new spare is prepared, and the next rotation uses it
+    waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
+    appendPrefillEntries(*changelog, 11, 15);
+    EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
+    expectPrefillEntries(*changelog, 15);
+}
+
+/// The spare reserves disk space, and the writer cannot preallocate its own file (`ENOSPC`): the spare is removed, and the
+/// preallocation is tried again. The file that gets no spare here is one that exists already (a `write_at` at the start of a file).
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileNoSpaceDropsSpare)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5);
+
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 3);
+    }
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
+    ASSERT_TRUE(fs::exists(PREFILL_SPARE_FILE));
+
+    /// The first `fallocate` of the next file fails once
+    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_preallocate_no_space);
+    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_preallocate_no_space));
+
+    /// changelog_1_3.bin exists: it is opened for append, and the spare is not used for it
+    changelog->writeAt(1, rewrittenEntry(1));
+    EXPECT_TRUE(changelog->flush());
+
+    EXPECT_FALSE(changelog->isPrefilledFileReadyForTests());
+    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
+
+    appendPrefillEntries(*changelog, 2, 3);
+    ASSERT_EQ(changelog->size(), 3);
+    EXPECT_TRUE(sameEntry(changelog->entryAt(1), rewrittenEntry(1)));
+    EXPECT_TRUE(sameEntry(changelog->entryAt(2), prefillEntry(2)));
+    EXPECT_TRUE(sameEntry(changelog->entryAt(3), prefillEntry(3)));
+}
+
+/// The sizes of the zeros: `last_size * 9 / 8` rounded up to 1 MiB, at least 1 MiB, never more than the reservation; a small file gives
+/// a smaller next spare.
+TEST(ChangelogPrefiller, PrefillSizeRule)
+{
+    constexpr size_t mib = 1024 * 1024;
+    const size_t preallocate_size = 100 * mib;
+
+    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(0, preallocate_size), mib);
+    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(10 * 1024, preallocate_size), mib);
+    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(mib, preallocate_size), 2 * mib);
+    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(3 * mib, preallocate_size), 4 * mib);
+    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(50 * mib, preallocate_size), 57 * mib);
+    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(100 * mib, preallocate_size), 100 * mib);
+    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(1000 * mib, preallocate_size), 100 * mib);
+
+    /// The limit is the last step: not more than the reservation, even if it is smaller than 1 MiB
+    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(0, 512 * 1024), 512 * 1024u);
+}
+
+/// The spare that the thread prepares has the size of the rule, and the first one is seeded from the last file that is on the disk.
+TEST(ChangelogPrefiller, PrefillSpareSizes)
+{
+    constexpr size_t mib = 1024 * 1024;
+
+    ChangelogDirTest test("./logs");
+
+    const auto spare_size = [&](DB::ChangelogPrefiller & prefiller)
+    {
+        waitUntilTrue([&] { return prefiller.isReady(); });
+        return fs::file_size(PREFILL_SPARE_FILE);
+    };
+
+    {
+        /// No file on the disk: the whole `max_size`
+        DB::ChangelogPrefiller prefiller(fs::absolute("./logs").string(), 8 * mib, 8 * mib, std::nullopt);
+        EXPECT_EQ(spare_size(prefiller), 8 * mib);
+    }
+    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
+
+    DB::ChangelogPrefiller prefiller(fs::absolute("./logs").string(), 8 * mib, 8 * mib, std::optional<size_t>(10 * 1024));
+    EXPECT_EQ(spare_size(prefiller), mib);
+
+    /// The spare is renamed, and not replaced over a file that exists. The size of the finished file is told before the spare is taken, as
+    /// the writer does it: the next spare is prepared at once
+    prefiller.setLastFileSize(3 * mib);
+    const auto taken = prefiller.take("taken.bin");
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_TRUE(fs::exists(*taken));
+    EXPECT_EQ(fs::file_size(*taken), mib);
+
+    EXPECT_EQ(spare_size(prefiller), 4 * mib);
+    EXPECT_FALSE(prefiller.take("taken.bin").has_value());
+    EXPECT_TRUE(fs::exists(PREFILL_SPARE_FILE));
+    EXPECT_EQ(fs::file_size(*taken), mib);
+
+    /// A small file: the next spare is small again
+    prefiller.setLastFileSize(10 * 1024);
+    ASSERT_TRUE(prefiller.take("taken2.bin").has_value());
+    EXPECT_EQ(spare_size(prefiller), mib);
+}
+
+/// A segment that is larger than the zeros of its spare: the records go past the zeros, the positions are right, the final `ftruncate`
+/// leaves exactly the records, and a copy of the directory (a crash) is read to the last record without a zero tail.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileSegmentLargerThanPrefill)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    ChangelogDirTest copy("./logs_crash");
+    this->setLogDirectory("./logs");
+    /// The cache of the latest entries holds almost nothing, so that the entries are read by the positions that the writer recorded
+    auto settings = prefillSettings(/*rotate_interval=*/1000, /*prefill_next_file=*/true, /*compress_logs=*/false, 4 * 1024 * 1024);
+    settings.latest_logs_cache_size_threshold = 1;
+
+    /// A small last file: the first spare of the next start has 1 MiB of zeros
+    {
+        auto changelog = openZeroTailChangelog(
+            this->log, this->keeper_context, prefillSettings(1000, /*prefill_next_file=*/false, false, 4 * 1024 * 1024), /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 3);
+    }
+
+    const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+    const std::string new_file = "./logs/changelog_4_1003.bin";
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+
+        /// 700 entries of 2 KiB are 1.4 MiB
+        for (uint64_t first = 4; first <= 700; first += 100)
+            appendPrefillEntries(*changelog, first, std::min<uint64_t>(first + 99, 700));
+        expectPrefillEntries(*changelog, 700);
+
+        ASSERT_TRUE(fs::exists(new_file));
+        EXPECT_GT(fs::file_size(new_file), 1024u * 1024);
+        EXPECT_FALSE(endsWithZeroHeader(new_file));
+
+        fs::copy("./logs", "./logs_crash", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    }
+
+    /// The final size is the size of the records
+    const auto data_size = fs::file_size(new_file);
+    EXPECT_GT(data_size, 1024u * 1024);
+    EXPECT_FALSE(endsWithZeroHeader(new_file));
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
+        expectPrefillEntries(*changelog, 700);
+    }
+
+    this->setLogDirectory("./logs_crash");
+    {
+        auto copy_settings = settings;
+        copy_settings.prefill_next_file = false;
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, copy_settings, /*force_serial=*/true);
+        expectPrefillEntries(*changelog, 700);
+    }
+    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
+}
+
+/// A start with prefill finishes the last unfinished file the way a rotation does: the file has the last index that is in it in its name, so
+/// `system.keeper_changelogs` is exact and `compact` is not blocked by a name that is longer than the content.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileFinishedFileName)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/10);
+
+    /// Three starts, each of them writes a few entries: changelog_1_3.bin, changelog_4_6.bin and the file that is active
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, /*prefill_next_file=*/false), /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 3);
+    }
+    for (const auto & [first, last] : std::vector<std::pair<uint64_t, uint64_t>>{{4, 6}, {7, 8}})
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        appendPrefillEntries(*changelog, first, last);
+    }
+
+    ASSERT_TRUE(fs::exists("./logs/changelog_1_3.bin"));
+    ASSERT_TRUE(fs::exists("./logs/changelog_4_6.bin"));
+    ASSERT_TRUE(fs::exists("./logs/changelog_7_16.bin"));
+    EXPECT_FALSE(fs::exists("./logs/changelog_1_10.bin"));
+    EXPECT_FALSE(fs::exists("./logs/changelog_4_13.bin"));
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
+    expectPrefillEntries(*changelog, 8);
+
+    /// The status of the finished files is exact
+    for (const auto & [name, last_entry] :
+         std::vector<std::pair<std::string, uint64_t>>{{"changelog_1_3.bin", 3}, {"changelog_4_6.bin", 6}, {"changelog_7_8.bin", 8}})
+    {
+        const auto status = changelogStatus(*changelog, name);
+        ASSERT_TRUE(status.has_value()) << name;
+        EXPECT_FALSE(status->active);
+        EXPECT_EQ(status->to_log_index, last_entry) << name;
+        EXPECT_EQ(status->last_entry_index, std::optional<uint64_t>(last_entry)) << name;
+    }
+
+    /// `compact` past the finished files removes them, and only them
+    changelog->compact(6);
+    assertFileDeleted("./logs/changelog_1_3.bin");
+    assertFileDeleted("./logs/changelog_4_6.bin");
+    EXPECT_TRUE(fs::exists("./logs/changelog_7_8.bin"));
+    EXPECT_EQ(changelog->getStartIndex(), 7);
+    EXPECT_EQ(changelog->size(), 2);
+}
+
+/// Files with records, then starts with prefill and no append: the empty file that a start leaves is removed by the next start, and
+/// the next start still has a spare for the first file.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileStartsWithoutAppend)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/10);
+
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, /*prefill_next_file=*/false), /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 3);
+    }
+
+    for (size_t start = 0; start < 3; ++start)
+    {
+        SCOPED_TRACE("start " + std::to_string(start));
+
+        const auto prefilled_before = prefilledFiles();
+        {
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/start % 2 == 0);
+            expectPrefillEntries(*changelog, 3);
+
+            /// Each start has a prefilled file for its first file, also if the previous start left an empty one with the same name
+            EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
+        }
+
+        /// The closed file has no records and no zeros; it is the only file after changelog_1_3.bin
+        EXPECT_EQ(changelogFiles("./logs").size(), 2u);
+        EXPECT_EQ(fs::file_size("./logs/changelog_4_13.bin"), 0u);
+    }
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    appendPrefillEntries(*changelog, 4, 5);
+    expectPrefillEntries(*changelog, 5);
+}
+
+/// The size of the first spare comes from the largest of the last files, not from the newest one.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileFirstSpareSize)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    constexpr size_t mib = 1024 * 1024;
+    const auto settings = prefillSettings(/*rotate_interval=*/5, /*prefill_next_file=*/true, /*compress_logs=*/false, 8 * mib);
+
+    /// Three files of 5 entries of 300 KiB (1.5 MiB), and a newest file with one small entry
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, false, false, 8 * mib), /*force_serial=*/true);
+        for (uint64_t i = 1; i <= 15; ++i)
+            changelog->appendEntry(i, getLogEntry(std::string(300 * 1024, 'x'), i));
+        ASSERT_TRUE(changelog->flush());
+        changelog->appendEntry(16, prefillEntry(16));
+        ASSERT_TRUE(changelog->flush());
+    }
+
+    /// 1.5 MiB * 9 / 8 is 1.69 MiB, which is rounded up to 2 MiB. The newest file alone would give 1 MiB.
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    ASSERT_TRUE(fs::exists("./logs/changelog_17_21.bin"));
+    EXPECT_EQ(fs::file_size("./logs/changelog_17_21.bin"), 2 * mib);
+}
+
+/// The start finds no spare (the thread is paused, or it failed): the last unfinished file is continued, as without prefill, and a failed
+/// preparer does not make the start wait for the whole bound.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileContinuesLastFileWithoutSpare)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    for (const bool paused : {true, false})
+    {
+        SCOPED_TRACE(paused ? "the thread is paused" : "the thread fails");
+
+        ChangelogDirTest test("./logs");
+        this->setLogDirectory("./logs");
+
+        {
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, /*prefill_next_file=*/false), /*force_serial=*/true);
+            appendPrefillEntries(*changelog, 1, 3);
+        }
+        const auto old_size = fs::file_size("./logs/changelog_1_10.bin");
+
+        /// If the failed thread did not make the start give up, the start would wait for an hour: the test would not end.
+        const auto settings = prefillSettings(
+            10, /*prefill_next_file=*/true, /*compress_logs=*/false, 1024 * 1024, /*startup_wait_ms=*/paused ? 300 : 3600 * 1000);
+
+        const char * failpoint = paused ? DB::FailPoints::keeper_changelog_prefill_before_write : DB::FailPoints::keeper_changelog_prefill_write_error;
+        DB::FailPointInjection::enableFailPoint(failpoint);
+
+        const auto prefilled_before = prefilledFiles();
+        const auto not_ready_before = prefilledFilesNotReady();
+        {
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+            SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(failpoint));
+
+            EXPECT_EQ(prefilledFiles(), prefilled_before);
+            EXPECT_EQ(prefilledFilesNotReady(), not_ready_before + 1);
+
+            /// The last file is continued
+            expectPrefillEntries(*changelog, 3);
+            appendPrefillEntries(*changelog, 4, 5);
+            EXPECT_GT(fs::file_size("./logs/changelog_1_10.bin"), old_size);
+            EXPECT_EQ(changelogFiles("./logs").size(), 1u);
+        }
+        DB::FailPointInjection::disableFailPoint(failpoint);
+
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, false), /*force_serial=*/true);
+        expectPrefillEntries(*changelog, 5);
+    }
+}
+
+/// `dropSpare` while a spare is being prepared: the thread stops, and the file is removed.
+TEST(ChangelogPrefiller, PrefillDropSpareWhilePreparing)
+{
+    constexpr size_t mib = 1024 * 1024;
+
+    ChangelogDirTest test("./logs");
+
+    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write);
+    DB::ChangelogPrefiller prefiller(fs::absolute("./logs").string(), 8 * mib, 8 * mib, std::nullopt);
+    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write));
+
+    /// The thread is in `prepare`
+    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_prefill_before_write);
+
+    auto dropped = std::async(std::launch::async, [&] { return prefiller.dropSpare(); });
+    EXPECT_EQ(dropped.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout);
+
+    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write);
+    EXPECT_TRUE(dropped.get());
+
+    EXPECT_FALSE(prefiller.isReady());
+    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
+
+    /// It does not ask for a new spare, and `take` does
+    EXPECT_FALSE(prefiller.take("taken.bin").has_value());
+    waitUntilTrue([&] { return prefiller.isReady(); });
+}
+
+/// `ftruncate` of a prefilled file that has no records fails: the writer goes on.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileNoRecordsTruncateFails)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = prefillSettings(/*rotate_interval=*/5);
+
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, false), /*force_serial=*/true);
+        appendPrefillEntries(*changelog, 1, 3);
+    }
+
+    {
+        /// The start has a prefilled file for the new entries. `write_at` makes the writer leave it without a record: the cut to 0 fails,
+        /// which is a warning, and the file is marked as broken (it is removed by this `write_at` anyway, so only that nothing fails is
+        /// seen here).
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        ASSERT_TRUE(fs::exists("./logs/changelog_4_8.bin"));
+        EXPECT_GT(fs::file_size("./logs/changelog_4_8.bin"), 0u);
+
+        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error);
+        SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error));
+        changelog->writeAt(2, rewrittenEntry(2));
+        ASSERT_TRUE(changelog->flush());
+        EXPECT_EQ(changelog->size(), 2);
+    }
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    ASSERT_EQ(changelog->size(), 2);
+    EXPECT_TRUE(sameEntry(changelog->entryAt(1), prefillEntry(1)));
+    EXPECT_TRUE(sameEntry(changelog->entryAt(2), rewrittenEntry(2)));
+}
+
+/// A latest log disk that is not a local disk: no prefiller, no spare, whatever the setting says. (`force_sync` is off here, which is what
+/// a non-local latest log disk allows.)
+#if USE_SSL
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileOffForNonLocalDisk)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    auto disk_settings = std::make_unique<DB::DiskEncryptedSettings>();
+    disk_settings->wrapped_disk = std::make_shared<DB::DiskLocal>("LogDisk", "./logs");
+    disk_settings->current_algorithm = DB::FileEncryption::Algorithm::AES_128_CTR;
+    disk_settings->current_key = DB::SecretString(16, 'k');
+    disk_settings->current_key_fingerprint = DB::FileEncryption::calculateKeyFingerprint(disk_settings->current_key);
+    disk_settings->all_keys[disk_settings->current_key_fingerprint] = disk_settings->current_key;
+    this->keeper_context->setLogDisk(std::make_shared<DB::DiskEncrypted>("EncryptedLogDisk", std::move(disk_settings)));
+
+    auto settings = prefillSettings(/*rotate_interval=*/5);
+    settings.force_sync = false;
+
+    const auto prefilled_before = prefilledFiles();
+    const auto not_ready_before = prefilledFilesNotReady();
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        EXPECT_FALSE(changelog->isPrefilledFileReadyForTests());
+        appendPrefillEntries(*changelog, 1, 12);
+        EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
+        expectPrefillEntries(*changelog, 12);
+    }
+
+    EXPECT_EQ(prefilledFiles(), prefilled_before);
+    EXPECT_EQ(prefilledFilesNotReady(), not_ready_before);
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    expectPrefillEntries(*changelog, 12);
+}
+#endif
+
+/// `force_sync` is not a gate: a local latest log disk is enough. The file of a rotation is a spare, and everything is read back.
+TYPED_TEST(CoordinationChangelogTest, PrefillNextFileWithoutForceSync)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    auto settings = prefillSettings(/*rotate_interval=*/5);
+    settings.force_sync = false;
+
+    const auto prefilled_before = prefilledFiles();
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
+
+        appendPrefillEntries(*changelog, 1, 5);
+        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
+        appendPrefillEntries(*changelog, 6, 7);
+        EXPECT_EQ(prefilledFiles(), prefilled_before + 2);
+        EXPECT_TRUE(endsWithZeroHeader("./logs/changelog_6_10.bin"));
+        expectPrefillEntries(*changelog, 7);
+    }
+
+    EXPECT_FALSE(endsWithZeroHeader("./logs/changelog_6_10.bin"));
+    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
+    expectPrefillEntries(*changelog, 7);
+}
+
+#endif
 
 #endif

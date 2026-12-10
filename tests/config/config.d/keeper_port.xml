@@ -25,6 +25,10 @@
 
             <compress_logs>0</compress_logs>
 
+            <!-- Always on in tests, to cover it. A server of a version that does not have this setting does not start with it:
+                 tests/config/install.sh and ci/jobs/performance_tests.py remove it for such servers. -->
+            <changelog_prefill_next_file>1</changelog_prefill_next_file>
+
             <async_replication>1</async_replication>
 
             <latest_logs_cache_size_threshold>1073741824</latest_logs_cache_size_threshold>
