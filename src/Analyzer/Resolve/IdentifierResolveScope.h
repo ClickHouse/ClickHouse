@@ -11,6 +11,7 @@
 #include <Analyzer/Resolve/ScopeAliases.h>
 #include <Analyzer/Resolve/TableExpressionData.h>
 #include <Analyzer/Resolve/ExpressionsStack.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -188,6 +189,13 @@ struct IdentifierResolveScope
 
     /// Current scope expression in resolve process stack
     ExpressionsStack expressions_in_resolve_process_stack;
+
+    /** The aliases of enclosing scopes whose expressions are being resolved in this scope, as the scope node that owns
+      * the alias and the alias name. `tryResolveIdentifierFromAliases` resolves the expression of an outer alias in the
+      * scope where the lookup started, so it is pushed to the stack of expressions in resolve process of this scope, where
+      * it cannot be told apart from an alias of this scope with the same name. See `IdentifierResolver::tableNameIsHiddenByAlias`.
+      */
+    VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, std::string>> outer_aliases_in_resolve_process;
 
     /// Table expressions in resolve process
     std::unordered_set<const IQueryTreeNode *> table_expressions_in_resolve_process;

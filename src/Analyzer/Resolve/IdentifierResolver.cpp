@@ -1272,20 +1272,29 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
             && !inner_scope->context->getSettingsRef()[Setting::enable_global_with_statement])
             outer_aliases_are_visible = false;
 
-        /// The lookup resolves the expression of an outer alias in the scope where the lookup started, see
-        /// `tryResolveIdentifierFromAliases`, so the alias is pushed to the stack of expressions in resolve process of
-        /// that scope, not of `outer_scope`. An identifier inside its own expression, such as `x.val` in
-        /// `WITH CAST(tuple((SELECT x.val)), ...) AS x`, must see the alias as being resolved in any scope between,
-        /// or each probe of its type would resolve it once more and start another probe, without end.
+        /** The lookup rejects an alias of `outer_scope` whose expression is being resolved, as
+          * `tryResolveIdentifierFromAliases` does. It resolves the expression of an outer alias in the scope where the
+          * lookup started, so the alias is pushed to the stack of expressions in resolve process of that scope, not of
+          * `outer_scope`, and is recorded in its `outer_aliases_in_resolve_process`. An identifier inside its own
+          * expression, such as `x.val` in `WITH CAST(tuple((SELECT x.val)), ...) AS x`, must see the alias as being
+          * resolved in any scope between, or each probe of its type would resolve it once more and start another probe,
+          * without end. An alias of the same name that belongs to a scope between, such as `(SELECT ...) AS t` in the
+          * projection of an intermediate query, is a different alias and does not hide the one of `outer_scope`.
+          */
         const auto alias_is_in_resolve_process = [&]
         {
             const auto & alias_name = identifier.front();
+            if (outer_scope->expressions_in_resolve_process_stack.getExpressionWithAlias(alias_name))
+                return true;
+
+            const auto * outer_scope_node = outer_scope->scope_node.get();
             for (const auto * resolve_scope = identifier_lookup.initial_scope ? identifier_lookup.initial_scope : &scope;
                  resolve_scope;
                  resolve_scope = resolve_scope->parent_scope)
             {
-                if (resolve_scope->expressions_in_resolve_process_stack.getExpressionWithAlias(alias_name))
-                    return true;
+                for (const auto & [owner_scope_node, name] : resolve_scope->outer_aliases_in_resolve_process)
+                    if (owner_scope_node == outer_scope_node && name == alias_name)
+                        return true;
                 if (resolve_scope == outer_scope)
                     break;
             }

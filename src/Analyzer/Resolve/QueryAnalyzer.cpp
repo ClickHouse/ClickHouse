@@ -1590,6 +1590,15 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
         return {};
     }
 
+    /// The expression of the alias is resolved in another scope, where it must not be mistaken for an alias of that scope.
+    const bool resolve_in_other_scope = scope_to_resolve_alias_expression != &scope;
+    if (resolve_in_other_scope)
+        scope_to_resolve_alias_expression->outer_aliases_in_resolve_process.emplace_back(scope.scope_node.get(), identifier_bind_part);
+    SCOPE_EXIT({
+        if (resolve_in_other_scope)
+            scope_to_resolve_alias_expression->outer_aliases_in_resolve_process.pop_back();
+    });
+
     /// Resolve expression if necessary
     if (node_type == QueryTreeNodeType::IDENTIFIER)
     {
