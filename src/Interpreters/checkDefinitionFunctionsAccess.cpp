@@ -52,7 +52,7 @@ void persistName(ASTPtr & argument, const String & object_name)
         argument = make_intrusive<ASTLiteral>(object_name);
 }
 
-/// The grants of the dictionary functions and `joinGet` depend on the object named by an argument.
+/// Check the grant on the object that an argument of the dictionary functions or `joinGet` names:
 /// `checkAccessOnBuild` does not see the arguments.
 void checkObjectArgumentAccess(ASTFunction & function, const String & name, const ContextPtr & context)
 {
@@ -85,7 +85,7 @@ void checkObjectArgumentAccess(ASTFunction & function, const String & name, cons
     if (function.arguments->children.empty())
         return;
 
-    /// The function requires a constant name. It is evaluated with the user's context, so the functions computing it are checked too.
+    /// Evaluate the constant name with the user's context, so the functions computing it are checked too.
     const auto object_name = checkAndGetLiteralArgument<String>(
         evaluateConstantExpressionOrIdentifierAsLiteral(function.arguments->children[0]->clone(), context),
         fmt::format("first argument of {}", name));
@@ -99,8 +99,7 @@ void checkObjectArgumentAccess(ASTFunction & function, const String & name, cons
         return;
     }
 
-    /// `joinGet` reads the key columns of the `Join` table, which can differ between the hosts of `ON CLUSTER`.
-    /// `SELECT` on the whole table covers any of them.
+    /// Require `SELECT` on the whole `Join` table: its key columns can differ between the hosts of `ON CLUSTER`.
     /// Check by name: the database may exist only on the hosts.
     checkNameIsQualified(object_name, name, context);
     const auto qualified_name = QualifiedTableName::parseFromString(object_name);
@@ -124,7 +123,7 @@ void checkExpression(IAST * ast, const ContextPtr & context)
     for (const auto & child : ast->children)
         checkExpression(child.get(), context);
 
-    /// Not in `children`.
+    /// Walk the `GROUP BY` keys and `SET` assignments of a TTL: they are not in `children`.
     if (auto * ttl_element = ast->as<ASTTTLElement>())
     {
         for (const auto & key : ttl_element->group_by_key)
@@ -134,7 +133,7 @@ void checkExpression(IAST * ast, const ContextPtr & context)
     }
 }
 
-/// The type, codec and settings of a column are skipped: they are not expressions.
+/// Skip the type, codec and settings of a column: they are not expressions.
 void checkColumnDeclaration(IAST * ast, const ContextPtr & context)
 {
     auto * column = ast ? ast->as<ASTColumnDeclaration>() : nullptr;
@@ -145,7 +144,7 @@ void checkColumnDeclaration(IAST * ast, const ContextPtr & context)
     checkExpression(column->getTTL().get(), context);
 }
 
-/// The index type name is skipped, its arguments are checked: text index `preprocessor` and `postprocessor` are expressions.
+/// Skip the index type name, check its arguments: text index `preprocessor` and `postprocessor` are expressions.
 void checkIndexDeclaration(IAST * ast, const ContextPtr & context)
 {
     auto * index = ast ? ast->as<ASTIndexDeclaration>() : nullptr;
@@ -193,7 +192,7 @@ void checkColumns(ASTColumns * columns, const ContextPtr & context)
     checkExpression(columns->primary_key, context);
 }
 
-/// The engine name is skipped, its arguments are checked: e.g. the sharding key of `Distributed`.
+/// Skip the engine name, check its arguments: e.g. the sharding key of `Distributed`.
 void checkStorage(ASTStorage * storage, const ContextPtr & context)
 {
     if (!storage)

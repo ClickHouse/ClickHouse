@@ -2838,8 +2838,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         visitor.visit(*create.columns_list);
     }
 
-    /// The storage clauses (keys, TTL, engine arguments such as the sharding key of `Distributed`) are not visited above,
-    /// so their dictionary names are qualified here, before the access check and the handoff to other hosts or replicas.
+    /// Add the current database to unqualified dictionary names in the storage clauses (keys, TTL, engine arguments),
+    /// before the access check and the handoff to other hosts or replicas.
     {
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
         if (create.storage)
@@ -2865,8 +2865,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         checkDictionaryEngineAccess(create);
     }
 
-    /// After UDF expansion and `AS` resolution, before the handoff to `ON CLUSTER` or the `Replicated` database.
-    /// A definition rebuilt from stored metadata was checked when it was created. `RESTORE` is not checked.
+    /// Check the functions of the definition after UDF expansion and `AS` resolution, before the handoff to `ON CLUSTER`
+    /// or the `Replicated` database. Skip definitions rebuilt from stored metadata (checked when created) and `RESTORE`.
     if (isFreshDefinition(mode) && mode != LoadingStrictnessLevel::RESTORE && !getContext()->isRecoveryFromStoredMetadata())
         checkDefinitionFunctionsAccess(create, getContext());
 

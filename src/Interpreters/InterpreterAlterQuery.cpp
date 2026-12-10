@@ -110,14 +110,13 @@ namespace ErrorCodes
 namespace
 {
 
-/// The hosts of `ON CLUSTER` and the replicas of a `Replicated` database analyze the new query of `MODIFY QUERY`
-/// without the user, so it is analyzed here with the user's context, as `CREATE MATERIALIZED VIEW` does: the tables
-/// it reads, its functions and their objects are checked before the query is handed off.
+/// Analyze the new query of `MODIFY QUERY` with the user's context, as `CREATE MATERIALIZED VIEW` does, before the handoff:
+/// the hosts of `ON CLUSTER` and the replicas of a `Replicated` database analyze it without the user.
 void checkModifyQueryAccess(const ASTSelectWithUnionQuery & select, const StoragePtr & view, const ContextPtr & context)
 {
     auto select_context = Context::createCopy(context);
     select_context->setAllowCompoundTableIdentifierQualification(false);
-    /// The unqualified names of the new query are stored resolved in the database of the view.
+    /// Resolve unqualified names in the database of the view, as the stored query does.
     if (view)
         select_context->setCurrentDatabase(view->getStorageID().getDatabaseName());
 
@@ -711,7 +710,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     AddDefaultDatabaseVisitor(getContext(), getContext()->getCurrentDatabase())
         .qualifyDictionaryNames(*query_ptr->as<ASTAlterQuery &>().command_list);
 
-    /// Before the handoff to `ON CLUSTER` or the `Replicated` database.
+    /// Check the functions of the definition before the handoff to `ON CLUSTER` or the `Replicated` database.
     checkDefinitionFunctionsAccess(query_ptr->as<ASTAlterQuery &>(), getContext());
 
     if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
