@@ -10,6 +10,7 @@
 #include <Parsers/ParserSetQuery.h>
 
 #include <Common/SettingsChanges.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -152,9 +153,9 @@ bool ParserCreateWorkloadQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
     return true;
 }
 
-std::map<String, Documentation> ParserCreateWorkloadQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateWorkloadQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE WORKLOAD"] =
     {
