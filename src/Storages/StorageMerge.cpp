@@ -857,6 +857,8 @@ bool castsColumnToMergeType(const QueryTreeNodePtr & node, const QueryTreeNodePt
 /// Whether the tree reads a column of `table_expression` named in `types`. Subqueries are other scopes.
 bool readsColumn(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
 {
+    checkStackSize();
+
     if (const auto * column = node->as<ColumnNode>())
         return column->getColumnSourceOrNull() == table_expression && types.contains(column->getColumnName());
 
@@ -4072,7 +4074,8 @@ void registerStorageMerge(StorageFactory & factory)
     },
     SecretArgumentsSpec{},
     {
-        .supports_schema_inference = true
+        .supports_schema_inference = true,
+        .supports_quantized_codec = true,
     },
     Documentation{
         .description = R"DOCS_MD(
