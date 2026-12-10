@@ -391,6 +391,26 @@ def test_s3_path_filter_and_hive_partitioning_use_visible_path():
     assert [line.split("\t")[0] for line in description.splitlines()] == ["c1", "k"]
 
 
+
+def test_s3_hive_partitioning_defaults_use_visible_path():
+    """A `DEFAULT` expression that reads a hive partition column must parse the user-visible path,
+    like a direct read of that column. The internal path of the relative-root disk also contains
+    the `tenant=a/` of the disk root, so parsing it would see a duplicate `tenant` key."""
+    node_s3.query(
+        "INSERT INTO FUNCTION file('s3_hive_defaults/tenant=b/data.csv', 'CSVWithNames', 'x UInt64') "
+        "SELECT 1 SETTINGS engine_file_truncate_on_insert = 1"
+    )
+    structure = "x UInt64, tenant String, y String DEFAULT tenant"
+    settings = "SETTINGS use_hive_partitioning = 1, input_format_defaults_for_omitted_fields = 1"
+    for column in ["tenant", "y"]:
+        assert (
+            node_s3.query(
+                f"SELECT {column} FROM file('s3_hive_defaults/tenant=b/data.csv', 'CSVWithNames', "
+                f"'{structure}') {settings}"
+            ).strip()
+            == "b"
+        )
+
 def test_local_embedded_nul_rejected():
     """The containment checks see the whole path, while a local disk opens it through libc,
     which stops at the first NUL. Both the `file` table function and the scalar `file` must
@@ -2033,6 +2053,49 @@ def test_local_filesystem_database_write_needs_write_grant():
         node_local.query(f"DROP USER IF EXISTS {user}")
         node_local.exec_in_container(["bash", "-c", "rm -rf /test_user_files_disk1/fsdb_write"])
 
+
+
+def test_local_filesystem_database_materialized_view_needs_write_grant():
+    """A materialized view writes into its target through a write session, not through `write`, so
+    a `Filesystem` database table as the target must check `WRITE ON FILE` of the definer there."""
+    definer = "fsdb_mv_definer"
+    node_local.exec_in_container(
+        [
+            "bash",
+            "-c",
+            "rm -rf /test_user_files_disk1/fsdb_mv && mkdir -p /test_user_files_disk1/fsdb_mv && "
+            "echo 1 > /test_user_files_disk1/fsdb_mv/data.csv",
+        ]
+    )
+    node_local.query("DROP TABLE IF EXISTS fsdb_mv_view")
+    node_local.query("DROP TABLE IF EXISTS fsdb_mv_source")
+    node_local.query("DROP DATABASE IF EXISTS fsdb_mv")
+    node_local.query(f"DROP USER IF EXISTS {definer}")
+    try:
+        node_local.query("CREATE DATABASE fsdb_mv ENGINE = Filesystem('fsdb_mv')")
+        node_local.query("CREATE TABLE fsdb_mv_source (c1 Nullable(Int64)) ENGINE = Null")
+        node_local.query(f"CREATE USER {definer}")
+        node_local.query(f"GRANT SELECT ON default.fsdb_mv_source TO {definer}")
+        node_local.query(f"GRANT SELECT, INSERT ON fsdb_mv.* TO {definer}")
+        node_local.query(f"GRANT READ ON FILE TO {definer}")
+        node_local.query(
+            f"CREATE MATERIALIZED VIEW fsdb_mv_view TO fsdb_mv.`data.csv` "
+            f"DEFINER = {definer} SQL SECURITY DEFINER AS SELECT c1 FROM fsdb_mv_source"
+        )
+
+        err = node_local.query_and_get_error("INSERT INTO fsdb_mv_source VALUES (2)")
+        assert "ACCESS_DENIED" in err, err
+        assert node_local.query("SELECT * FROM fsdb_mv.`data.csv`").strip() == "1"
+
+        node_local.query(f"GRANT WRITE ON FILE TO {definer}")
+        node_local.query("INSERT INTO fsdb_mv_source VALUES (2)")
+        assert node_local.query("SELECT * FROM fsdb_mv.`data.csv` ORDER BY ALL").strip() == "1\n2"
+    finally:
+        node_local.query("DROP TABLE IF EXISTS fsdb_mv_view")
+        node_local.query("DROP TABLE IF EXISTS fsdb_mv_source")
+        node_local.query("DROP DATABASE IF EXISTS fsdb_mv")
+        node_local.query(f"DROP USER IF EXISTS {definer}")
+        node_local.exec_in_container(["bash", "-c", "rm -rf /test_user_files_disk1/fsdb_mv"])
 
 def test_local_file_dictionary_reload_rechecks_path():
     """A DDL-created `FILE` dictionary is checked against the policy at every load, not only on

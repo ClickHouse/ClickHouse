@@ -3972,7 +3972,10 @@ Chunk StorageFileSource::generate()
             if (columns_description.hasDefaults())
             {
                 auto hive_columns = HivePartitioningUtils::makePartitionColumnsForDefaults(
-                    hive_partition_columns_read_by_defaults, current_path, storage->format_settings, getContext());
+                    hive_partition_columns_read_by_defaults,
+                    StorageFile::getUserFilesVirtualPath(current_path, storage->user_files_volume),
+                    storage->format_settings,
+                    getContext());
                 builder.addSimpleTransform([&](const SharedHeader & header)
                 {
                     return std::make_shared<AddingDefaultsTransform>(
