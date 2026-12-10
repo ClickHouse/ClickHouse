@@ -203,10 +203,11 @@ public:
     /// read-only) by a refused coordinated drop: the dead local copy is dropped and recreated, and `set`
     /// re-populates the wrapper from the fresh nested table. Also used to hide a nested table while it is
     /// truncated and the snapshot is reloaded into it.
+    /// `has_nested` is cleared before `nested_reset_count` is incremented (see `read` for why this order matters).
     void resetNested()
     {
-        nested_reset_count.fetch_add(1);
         has_nested.store(false);
+        nested_reset_count.fetch_add(1);
     }
 
     /// Mark this wrapper as belonging to a coordinated (Keeper-managed) MaterializedPostgreSQL database,
