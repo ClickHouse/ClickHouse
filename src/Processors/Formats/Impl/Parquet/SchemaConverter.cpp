@@ -37,6 +37,7 @@ namespace DB::ErrorCodes
     extern const int TOO_DEEP_RECURSION;
     extern const int NOT_IMPLEMENTED;
     extern const int THERE_IS_NO_COLUMN;
+    extern const int ICEBERG_SPECIFICATION_VIOLATION;
 }
 
 namespace DB::Parquet
@@ -90,6 +91,40 @@ std::optional<Field> SchemaConverter::getAbsentFieldDefault(const String & field
     if (!column_mapper || !column_mapper->getIcebergInitialDefault(field) || !isAbsentFromFile(field))
         return {};
     return column_mapper->getIcebergInitialDefault(field, path, type);
+}
+
+std::optional<SchemaConverter::AbsentField> SchemaConverter::getAbsentField(
+    const TraversalNode & node, std::string_view name, const parq::SchemaElement & element) const
+{
+    /// A map or a list that is not a field of the table has no key, value or element of the table.
+    if (!column_mapper || !element.__isset.field_id || node.not_in_datalake_schema)
+        return {};
+    String field = fmt::format("{}.{}", node.getColumnMapperPath(), name);
+    const auto & encoding = column_mapper->getStorageColumnEncoding();
+    auto field_id = encoding.find(field);
+    if (field_id == encoding.end() || field_id->second == element.field_id)
+        return {};
+
+    AbsentField res;
+    res.required = !column_mapper->isIcebergOptionalPath(field);
+    res.field = std::move(field);
+    res.field_id = field_id->second;
+    res.name_in_file = element.name;
+    res.field_id_in_file = element.field_id;
+    res.column_name = node.getNameForLogging();
+    return res;
+}
+
+void SchemaConverter::AbsentField::throwIfRequired() const
+{
+    /// By the column projection rules (https://iceberg.apache.org/spec/#column-projection) a field absent from a data file
+    /// is NULL: a map key, a map value and a list element are not partition values and have no `initial-default`, and a name
+    /// mapping is for the fields without ids.
+    if (required)
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Required Iceberg field `{}` (field id {}) is missing from the Parquet file: `{}` in its place in column {} has field id {}",
+            field, field_id, name_in_file, column_name, field_id_in_file);
 }
 
 void SchemaConverter::checkHasColumns()
@@ -151,6 +186,10 @@ void SchemaConverter::prepareForReading()
     for (size_t i = 0; i < found_columns.size(); ++i)
     {
         if (found_columns[i])
+            continue;
+        /// Before the defaults of absent fields: the field that the file has in the place of a list element says nothing about
+        /// the fields of the element.
+        if (addMissingColumnOfAbsentListElement(i))
             continue;
         const auto & missing_column = sample_block->getByPosition(i);
         const String field = column_mapper ? column_mapper->getIcebergFieldPath(missing_column.name) : String{};
@@ -355,7 +394,8 @@ void SchemaConverter::processSubtree(TraversalNode & node)
         /// A column that is not in the data lake schema is never requested, and its physical name
         /// may coincide with an unrelated column of the current schema (e.g. a dropped `x` and a
         /// later re-added `x` have different field ids), so it must not be matched by name.
-        if (sample_block && !not_in_schema)
+        /// Neither is a field in the place of an absent map key, map value or list element, even if its field id is of the table.
+        if (sample_block && !not_in_schema && !node.inside_absent_field)
         {
             /// Doing this lookup on each schema element to support reading individual tuple elements.
             /// E.g.:
@@ -756,6 +796,7 @@ bool SchemaConverter::processSubtreeMap(TraversalNode & node)
     const size_t output_columns_before_map = output_columns.size();
     const size_t leaves_in_arrays_before_map = leaves_in_arrays.size();
     const size_t tuples_in_arrays_before_map = tuples_in_arrays.size();
+    const size_t absent_list_elements_before_map = absent_list_elements.size();
     processSubtree(subnode);
 
     /// The offsets of a map come from a leaf of the side that is read. If that side has no leaf in the file, read the whole map.
@@ -768,6 +809,7 @@ bool SchemaConverter::processSubtreeMap(TraversalNode & node)
         output_columns.resize(output_columns_before_map);
         leaves_in_arrays.resize(leaves_in_arrays_before_map);
         tuples_in_arrays.resize(tuples_in_arrays_before_map);
+        absent_list_elements.resize(absent_list_elements_before_map);
         subnode = node.prepareToRecurse(SchemaContext::MapTuple, array_type_hint);
         processSubtree(subnode);
     }
@@ -839,6 +881,14 @@ bool SchemaConverter::processSubtreeArrayOuter(TraversalNode & node)
         && (child.name == "array" || child.name == node.element->name + "_tuple");
     bool has_inner_group = child.num_children == 1 && !child.logicalType.__isset.FILE && !is_two_level_element;
 
+    /// The element of an Iceberg list is a field with its own id, like a field of a struct, so the field that the file has in
+    /// its place is not the element, whatever is requested of the list.
+    if (const auto absent_element = getAbsentField(node, "element", has_inner_group ? file_metadata.schema.at(schema_idx + 1) : child))
+    {
+        processSubtreeOfAbsentListElement(node, *absent_element, has_inner_group);
+        return true;
+    }
+
     TraversalNode subnode = node.prepareToRecurse(has_inner_group ? SchemaContext::ListTuple : SchemaContext::ListElement, node.type_hint);
     processSubtree(subnode);
 
@@ -848,6 +898,76 @@ bool SchemaConverter::processSubtreeArrayOuter(TraversalNode & node)
     node.output_idx = subnode.output_idx;
 
     return true;
+}
+
+void SchemaConverter::processSubtreeOfAbsentListElement(TraversalNode & node, const AbsentField & absent_element, bool has_inner_group)
+{
+    DataTypePtr element_type;
+    if (node.requested)
+    {
+        absent_element.throwIfRequired();
+        if (!node.type_hint)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Cannot read list {} without its type: Iceberg field `{}` (field id {}) is missing from the Parquet file",
+                node.getNameForLogging(), absent_element.field, absent_element.field_id);
+        const auto * array_type = typeid_cast<const DataTypeArray *>(node.type_hint.get());
+        if (!array_type)
+            throw Exception(
+                ErrorCodes::TYPE_MISMATCH,
+                "Requested type of column {} doesn't match parquet schema: parquet type is Array, requested type is {}",
+                node.getNameForLogging(), node.type_hint->getName());
+        if (!options.format.parquet.allow_missing_columns)
+            throw Exception(
+                ErrorCodes::THERE_IS_NO_COLUMN, "Requested element of list {} was not found in parquet schema", node.getNameForLogging());
+        element_type = array_type->getNestedType();
+    }
+
+    /// The field in the place of the element is not read, but the sizes of the lists are in its leaves.
+    const size_t leaves_start = leaves_in_arrays.size();
+    TraversalNode skipped = node.prepareToRecurse(has_inner_group ? SchemaContext::ListTuple : SchemaContext::ListElement, nullptr);
+    skipped.requested = false;
+    skipped.not_in_datalake_schema = true;
+    skipped.inside_absent_field = true;
+    processSubtree(skipped);
+    const size_t leaves_end = leaves_in_arrays.size();
+
+    /// With the level of the repeated field of the list, which processSubtree had for it.
+    VectorWithMemoryTracking<LevelInfo> list_levels = levels;
+    list_levels.push_back(LevelInfo {.def = UInt8(levels.back().def + 1), .rep = UInt8(levels.back().rep + 1), .is_array = true});
+    const UInt8 rep = list_levels.back().rep;
+
+    if (!node.requested)
+    {
+        /// A column inside the elements can still be requested, see addMissingColumnOfAbsentListElement.
+        if (sample_block)
+            absent_list_elements.push_back(
+                {.name = node.name, .element = absent_element, .leaves_start = leaves_start, .leaves_end = leaves_end,
+                 .levels = std::move(list_levels)});
+        return;
+    }
+
+    /// The lists have only NULL elements.
+    const size_t element_idx = output_columns.size();
+    OutputColumnInfo & missing_output = output_columns.emplace_back();
+    missing_output.name = node.name;
+    missing_output.primitive_start = primitive_columns.size();
+    missing_output.primitive_end = primitive_columns.size();
+    missing_output.input_type = element_type;
+    missing_output.output_type = element_type;
+    missing_output.is_missing_column = true;
+
+    addLevelsOnlyPrimitive(leaves_start, leaves_end, rep, node.name);
+
+    node.output_idx = output_columns.size();
+    OutputColumnInfo & array = output_columns.emplace_back();
+    array.name = node.name;
+    array.primitive_start = output_columns[element_idx].primitive_start;
+    array.primitive_end = primitive_columns.size();
+    array.input_type = node.type_hint;
+    array.output_type = array.input_type;
+    array.nested_columns = {element_idx};
+    array.rep = rep;
 }
 
 bool SchemaConverter::processSubtreeArrayInner(TraversalNode & node)
@@ -1135,8 +1255,8 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     /// levels nested below the innermost array count: a Nullable level at or before it is the
     /// optional wrapper of a LIST/MAP, whose nulls are normalized to empty collections by
     /// processRepDefLevelsForArray and never reach the inner tuple null-map.
-    ///  1. REQUIRED group: always defined, so the outer Nullable is always-non-null. Restored via
-    ///     outer_type_hint (needs_cast) as an all-non-null wrapper.
+    ///  1. REQUIRED or REPEATED group: always defined, so the outer Nullable is always-non-null.
+    ///     Restored via outer_type_hint (needs_cast) as an all-non-null wrapper.
     ///  2. OPTIONAL group with an all-REQUIRED, non-array subtree: physically nullable struct. No
     ///     descendant adds a definition level, so every leaf's def-level null map equals the group
     ///     null map. We mark the leaves and the output so the assembled ColumnTuple is wrapped in
@@ -1156,7 +1276,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     bool nullable_group = false;
     if (node.type_hint && node.type_hint->isNullable() && !has_optional_ancestor)
     {
-        if (node.element->repetition_type == parq::FieldRepetitionType::REQUIRED)
+        if (!group_is_optional)
             node.type_hint = assert_cast<const DataTypeNullable &>(*node.type_hint).getNestedType();
         else if (group_is_optional && tupleSubtreeIsAllRequired(file_metadata.schema, schema_idx - 1))
         {
@@ -1262,6 +1382,22 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
                 throw Exception(ErrorCodes::DUPLICATE_COLUMN, "Parquet tuple {} has multiple elements with name `{}`", node.getNameForLogging(), element_name);
         }
 
+        /// The key and the value of an Iceberg map are fields with their own ids, like the fields of a struct, so they are not
+        /// taken by position if the file has other fields in their places. The value is then missing, as an element of a tuple is.
+        std::optional<AbsentField> absent_field;
+        if (node.schema_context == SchemaContext::MapTuple || node.schema_context == SchemaContext::MapTupleAsPlainTuple)
+            absent_field = getAbsentField(node, i == 0 ? "key" : "value", element);
+        if (absent_field && node.requested)
+        {
+            absent_field->throwIfRequired();
+            if (!tuple_type_hint)
+                throw Exception(
+                    ErrorCodes::NOT_IMPLEMENTED,
+                    "Cannot read map {} without its type: Iceberg field `{}` (field id {}) is missing from the Parquet file",
+                    node.getNameForLogging(), absent_field->field, absent_field->field_id);
+            idx_in_output_tuple.reset();
+        }
+
         const bool skip_map_element = node.schema_context == SchemaContext::MapTuple && node.map_element_to_skip == i;
         const bool element_requested = node.requested && idx_in_output_tuple.has_value() && !skip_map_element;
 
@@ -1272,6 +1408,12 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
         TraversalNode subnode = node.prepareToRecurse(SchemaContext::None, element_type_hint);
         subnode.requested = element_requested;
         subnode.inside_skipped_map_element |= skip_map_element;
+        /// Nothing of the table is in the field that the file has in the place of the key or the value, even if the map is not requested.
+        if (absent_field)
+        {
+            subnode.not_in_datalake_schema = true;
+            subnode.inside_absent_field = true;
+        }
         if (node.schema_context == SchemaContext::MapTuple && idx_in_output_tuple == 0)
             subnode.schema_context = SchemaContext::MapKey;
 
@@ -1501,6 +1643,21 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(
     return primitive_idx;
 }
 
+/// The type of the elements of the arrays of `levels` in `type`; nullptr if `type` has no `Array` layer for one of them.
+static DataTypePtr getTypeInArrays(DataTypePtr type, const VectorWithMemoryTracking<Reader::LevelInfo> & levels)
+{
+    for (size_t i = 1; i < levels.size(); ++i)
+    {
+        if (!levels[i].is_array)
+            continue;
+        const auto * array_type = typeid_cast<const DataTypeArray *>(type.get());
+        if (!array_type)
+            return nullptr;
+        type = array_type->getNestedType();
+    }
+    return type;
+}
+
 bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
 {
     const ColumnWithTypeAndName & column = sample_block->getByPosition(pos);
@@ -1553,18 +1710,8 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
         return false;
 
     /// The requested type has an Array layer per array the tuple is in.
-    DataTypePtr element_type = column.type;
-    bool arrays_match = true;
-    for (size_t i = 1; i < tuple->levels.size() && arrays_match; ++i)
-    {
-        if (!tuple->levels[i].is_array)
-            continue;
-        const auto * array_type = typeid_cast<const DataTypeArray *>(element_type.get());
-        arrays_match = array_type != nullptr;
-        if (array_type)
-            element_type = array_type->getNestedType();
-    }
-    if (!arrays_match)
+    DataTypePtr element_type = getTypeInArrays(column.type, tuple->levels);
+    if (!element_type)
         return false;
 
     const String missing_path = tuple->column_mapper_path + "." + String(rest);
@@ -1572,10 +1719,54 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
     std::optional<Field> missing_default = getAbsentFieldDefault(missing_field, missing_path, element_type);
     if (!missing_default && !options.format.parquet.allow_missing_columns)
         return false;
+
+    return addMissingColumnInArrays(
+        pos, tuple->levels, tuple->leaves_start, tuple->leaves_end, tuple->name, element_type, std::move(missing_default));
+}
+
+bool SchemaConverter::addMissingColumnOfAbsentListElement(size_t pos)
+{
+    const ColumnWithTypeAndName & column = sample_block->getByPosition(pos);
+    if (absent_list_elements.empty())
+        return false;
+
+    /// A name can have dots, so the name of the list and a dot can also be the beginning of the name of another field of
+    /// the table, or of a subcolumn of one: the column has to be a subcolumn of the same field as the list.
+    const String field = column_mapper->getIcebergFieldPath(column.name);
+    const AbsentListElement * list = nullptr;
+    for (const auto & candidate : absent_list_elements)
+    {
+        const bool inside_elements = column.name.size() > candidate.name.size() + 1 && column.name.starts_with(candidate.name)
+            && column.name[candidate.name.size()] == '.' && column_mapper->getIcebergFieldPath(candidate.name) == field;
+        if (inside_elements && (!list || candidate.name.size() > list->name.size()))
+            list = &candidate;
+    }
+    if (!list)
+        return false;
+
+    /// The same as when the list is requested as a whole, see processSubtreeOfAbsentListElement: its elements are NULL, so the
+    /// column has the defaults of its type in them, whatever arrays are inside the elements.
+    list->element.throwIfRequired();
+    if (!options.format.parquet.allow_missing_columns)
+        throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "Column {} was not found in parquet schema", column.name);
+
+    DataTypePtr type_in_elements = getTypeInArrays(column.type, list->levels);
+    if (!type_in_elements)
+        throw Exception(
+            ErrorCodes::TYPE_MISMATCH,
+            "Requested type of nested column {} doesn't match parquet schema: parquet type is Array, requested type is {}",
+            column.name, column.type->getName());
+    return addMissingColumnInArrays(pos, list->levels, list->leaves_start, list->leaves_end, list->name, type_in_elements, {});
+}
+
+bool SchemaConverter::addMissingColumnInArrays(
+    size_t pos, const VectorWithMemoryTracking<LevelInfo> & array_levels, size_t leaves_start, size_t leaves_end,
+    const String & name, DataTypePtr element_type, std::optional<Field> missing_default)
+{
+    const ColumnWithTypeAndName & column = sample_block->getByPosition(pos);
     const bool report_as_missing = !missing_default;
 
-    std::optional<size_t> levels_only_primitive
-        = addLevelsOnlyPrimitive(tuple->leaves_start, tuple->leaves_end, tuple->levels.back().rep, tuple->name);
+    std::optional<size_t> levels_only_primitive = addLevelsOnlyPrimitive(leaves_start, leaves_end, array_levels.back().rep, name);
     if (!levels_only_primitive.has_value())
         return false;
     primitive_columns[*levels_only_primitive].idx_in_output_block = pos;
@@ -1588,9 +1779,9 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
     missing_output.is_missing_column = true;
     missing_output.missing_column_default = std::move(missing_default);
 
-    for (size_t i = tuple->levels.size() - 1; i > 0; --i)
+    for (size_t i = array_levels.size() - 1; i > 0; --i)
     {
-        if (!tuple->levels[i].is_array)
+        if (!array_levels[i].is_array)
             continue;
         DataTypePtr array_type = std::make_shared<DataTypeArray>(output_columns[output_idx].output_type);
         OutputColumnInfo & array = output_columns.emplace_back();
@@ -1600,7 +1791,7 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
         array.input_type = array_type;
         array.output_type = array_type;
         array.nested_columns = {output_idx};
-        array.rep = tuple->levels[i].rep;
+        array.rep = array_levels[i].rep;
         output_idx = output_columns.size() - 1;
     }
     output_columns[output_idx].idx_in_output_block = pos;
@@ -2269,7 +2460,8 @@ void SchemaConverter::processPrimitiveColumn(
             const TypeIndex requested_type = type_hint->getTypeId();
             const bool requested_wide_integer =
                 requested_type == TypeIndex::Int128 || requested_type == TypeIndex::UInt128
-                || requested_type == TypeIndex::Int256 || requested_type == TypeIndex::UInt256;
+                || requested_type == TypeIndex::Int256 || requested_type == TypeIndex::UInt256
+                || requested_type == TypeIndex::Int512 || requested_type == TypeIndex::UInt512;
             if (requested_wide_integer)
             {
                 if (scale != 0)
@@ -2279,9 +2471,29 @@ void SchemaConverter::processPrimitiveColumn(
                         scale,
                         type_hint->getName());
 
-                const bool requested_128 = requested_type == TypeIndex::Int128 || requested_type == TypeIndex::UInt128;
-                const bool requested_signed = requested_type == TypeIndex::Int128 || requested_type == TypeIndex::Int256;
-                const UInt32 max_precision = requested_128 ? 39 : (requested_signed ? 77 : 78);
+                /// The number of decimal digits of the largest value of the requested type.
+                UInt32 max_precision = 0;
+                switch (requested_type)
+                {
+                    case TypeIndex::Int128:
+                    case TypeIndex::UInt128:
+                        max_precision = 39;
+                        break;
+                    case TypeIndex::Int256:
+                        max_precision = 77;
+                        break;
+                    case TypeIndex::UInt256:
+                        max_precision = 78;
+                        break;
+                    case TypeIndex::Int512:
+                        max_precision = 154;
+                        break;
+                    case TypeIndex::UInt512:
+                        max_precision = 155;
+                        break;
+                    default:
+                        UNREACHABLE();
+                }
 
                 if (precision == 0 || precision > max_precision)
                     throw Exception(
@@ -2297,12 +2509,15 @@ void SchemaConverter::processPrimitiveColumn(
                     input_size = size_t(element.type_length);
 
                     /// Maximum precision for an n-byte signed fixed array is
-                    /// `floor(log10(2^(8n - 1) - 1))`. Widths above 33 bytes can represent every
+                    /// `floor(log10(2^(8n - 1) - 1))`. Widths above 65 bytes can represent every
                     /// precision accepted by a ClickHouse wide integer.
-                    static constexpr std::array<UInt8, 33> max_decimal_precision_by_width{
+                    static constexpr std::array<UInt8, 65> max_decimal_precision_by_width{
                         2, 4, 6, 9, 11, 14, 16, 18, 21, 23, 26,
                         28, 31, 33, 35, 38, 40, 43, 45, 47, 50, 52,
-                        55, 57, 59, 62, 64, 67, 69, 71, 74, 76, 79};
+                        55, 57, 59, 62, 64, 67, 69, 71, 74, 76, 79,
+                        81, 83, 86, 88, 91, 93, 96, 98, 100, 103, 105,
+                        108, 110, 112, 115, 117, 120, 122, 124, 127, 129, 132,
+                        134, 136, 139, 141, 144, 146, 149, 151, 153, 156};
                     if (input_size <= max_decimal_precision_by_width.size()
                         && precision > max_decimal_precision_by_width[input_size - 1])
                         throw Exception(
@@ -2340,6 +2555,18 @@ void SchemaConverter::processPrimitiveColumn(
                         else
                             out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<UInt256>>();
                         break;
+                    case TypeIndex::Int512:
+                        if (type == parq::Type::FIXED_LEN_BYTE_ARRAY)
+                            out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalWideIntegerConverter<Int512>>(input_size);
+                        else
+                            out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<Int512>>();
+                        break;
+                    case TypeIndex::UInt512:
+                        if (type == parq::Type::FIXED_LEN_BYTE_ARRAY)
+                            out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalWideIntegerConverter<UInt512>>(input_size);
+                        else
+                            out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<UInt512>>();
+                        break;
                     default:
                         UNREACHABLE();
                 }
@@ -2348,11 +2575,11 @@ void SchemaConverter::processPrimitiveColumn(
             }
         }
 
-        if (precision > 76)
+        if (precision > DecimalUtils::max_precision<Decimal512>)
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
-                "Parquet Decimal precision {} exceeds the maximum supported ClickHouse Decimal precision 76; an explicit compatible wide-integer structure is required",
-                precision);
+                "Parquet Decimal precision {} exceeds the maximum supported ClickHouse Decimal precision {}; an explicit compatible wide-integer structure is required",
+                precision, DecimalUtils::max_precision<Decimal512>);
 
         /// Precision of the Decimal type exactly as wide as one decoded value. Legal parquet can
         /// make it exceed `precision` (e.g. INT64 with precision 9), so it, not `precision`,
@@ -2370,8 +2597,8 @@ void SchemaConverter::processPrimitiveColumn(
         {
             size_t input_size = element.type_length;
 
-            if (input_size > 32)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet decimal value too long: {} bytes (at most 32 is supported)", input_size);
+            if (input_size > 64)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet decimal value too long: {} bytes (at most 64 is supported)", input_size);
 
             if (precision <= 9 && input_size <= 4)
             {
@@ -2389,10 +2616,15 @@ void SchemaConverter::processPrimitiveColumn(
                 max_precision = 38;
                 out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalFixedSizeConverter<Int128>>(input_size, scale);
             }
-            else
+            else if (precision <= 76 && input_size <= 32)
             {
                 max_precision = 76;
                 out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalFixedSizeConverter<Int256>>(input_size, scale);
+            }
+            else
+            {
+                max_precision = 153;
+                out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalFixedSizeConverter<Int512>>(input_size, scale);
             }
         }
         else if (type == parq::Type::BYTE_ARRAY)
@@ -2412,10 +2644,15 @@ void SchemaConverter::processPrimitiveColumn(
                 max_precision = 38;
                 out_decoder.string_converter = std::make_shared<BigEndianDecimalStringConverter<Int128>>(scale);
             }
-            else
+            else if (precision <= 76)
             {
                 max_precision = 76;
                 out_decoder.string_converter = std::make_shared<BigEndianDecimalStringConverter<Int256>>(scale);
+            }
+            else
+            {
+                max_precision = 153;
+                out_decoder.string_converter = std::make_shared<BigEndianDecimalStringConverter<Int512>>(scale);
             }
         }
         else
@@ -2585,8 +2822,8 @@ void SchemaConverter::processPrimitiveColumn(
                     return;
                 }
 
-                /// Legacy ClickHouse binary formats for [U]Int128 and [U]Int256.
-                /// These are written as FIXED_LEN_BYTE_ARRAY(16/32) but without logical types.
+                /// Legacy ClickHouse binary formats for [U]Int128 and [U]Int256, and the only one for [U]Int512.
+                /// These are written as FIXED_LEN_BYTE_ARRAY(16/32/64) but without logical types.
                 if (which.isInteger() && !which.isNativeInteger() &&
                     type_hint->getSizeOfValueInMemory() == size_t(element.type_length))
                 {
