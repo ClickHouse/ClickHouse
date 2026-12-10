@@ -8,6 +8,7 @@
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
@@ -579,10 +580,10 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             if (mutation_commands->hasNonEmptyMutationCommands())
             {
                 auto share_lock = table->lockForShare(context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-                /// Checked and validated on the storage that runs the mutation, which a view, an `Alias` or a proxy hands it to.
+                /// Checked, validated and run on the storage that a view, an `Alias` or a proxy hands the mutation to.
                 /// Before the snapshot: the walk loads a lazily loaded table, and only then does the snapshot carry the sorting
                 /// key, partition key and projections that `MutationsInterpreter` validates against.
-                std::vector<StoragePtr> mutation_chain{table};
+                VectorWithMemoryTracking<StoragePtr> mutation_chain{table};
                 while (auto next = mutation_chain.back()->getStorageForMutations(context))
                 {
                     if (std::ranges::contains(mutation_chain, next))
@@ -603,7 +604,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 validation_context->setAnalyzingBackgroundExpressions(true);
                 MutationsInterpreter(mutated_table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
                 context->onQueryExecutionStarted();
-                table->mutate(*mutation_commands, context);
+                mutated_table->mutate(*mutation_commands, context);
             }
         }
         else if (auto * partition_commands = std::get_if<PartitionCommands>(&segment))
