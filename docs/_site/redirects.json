@@ -57826,5 +57826,13 @@
   {
     "destination": "/zh/products/cloud/guides/deletion-protection",
     "source": "/zh/cloud/manage/deletion-protection"
+  },
+  {
+    "source": "/products/cloud/api-reference/service/replica-aware-routing-get",
+    "destination": "/products/cloud/api-reference/service/get-replica-aware-routing"
+  },
+  {
+    "source": "/products/cloud/api-reference/service/replica-aware-routing-update",
+    "destination": "/products/cloud/api-reference/service/update-replica-aware-routing"
   }
 ]

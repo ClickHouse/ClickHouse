@@ -84,6 +84,8 @@ def test_inactive_replica_excluded_from_parallel_replicas(start_cluster):
             query_id=query_id,
             settings={
                 "enable_parallel_replicas": 1,
+                # The test checks how parallel replicas are used, so the automatic mode must not decide against them.
+                "automatic_parallel_replicas_mode": 0,
                 "max_parallel_replicas": 3,
                 "cluster_for_parallel_replicas": db,
                 # Read the data: do not answer `sum` from the per-part statistics.
@@ -118,6 +120,7 @@ def test_inactive_replica_excluded_from_parallel_replicas(start_cluster):
         query_id=query_id,
         settings={
             "enable_parallel_replicas": 1,
+            "automatic_parallel_replicas_mode": 0,
             "max_parallel_replicas": 2,
             "cluster_for_parallel_replicas": db,
             "use_statistics_for_sum_avg_aggregation": 0,
