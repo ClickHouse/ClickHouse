@@ -63,11 +63,11 @@ ORDER BY id;
 INSERT INTO accounts VALUES (1, 1234567.89), (2, -98765.4), (3, 1000), (4, 0.5);
 ```
 
-[`toDecimalString`](/reference/functions/regular-functions/type-conversion-functions#toDecimalString) rounds a number to a fixed number of decimal places. Split its result at the decimal point and group the digits of the integer part. Then join the two parts with the decimal separator you need:
+[`round`](/reference/functions/regular-functions/rounding-functions#round) rounds a number to a fixed number of decimal places, and [`toDecimalString`](/reference/functions/regular-functions/type-conversion-functions#toDecimalString) writes it with exactly that many digits. Split the result at the decimal point and group the digits of the integer part. Then join the two parts with the decimal separator you need:
 
 ```sql
 WITH
-    splitByChar('.', toDecimalString(balance, 2)) AS parts,
+    splitByChar('.', toDecimalString(round(balance, 2), 2)) AS parts,
     concat(if(balance < 0, '-', ''), reverse(arrayStringConcat(extractAll(reverse(parts[1]), '\\d{1,3}'), ','))) AS integer_part
 SELECT
     balance,
@@ -89,6 +89,8 @@ ORDER BY id;
 
 The `en`, `ru` and `de` columns follow the English, Russian and German conventions.
 
+Call `round` before `toDecimalString`. In 26.3, `toDecimalString` alone drops the carry of a `Decimal`: `9.995` with two decimal places becomes `9.00`, not `10.00`.
+
 [`replaceAll`](/reference/functions/regular-functions/string-replace-functions#replaceAll) changes the group separator after the digits are grouped. This also works for a multi-byte separator, such as the no-break space `'\xC2\xA0'`. Passing such a separator to `arrayStringConcat` directly would break it, because `reverse` works on bytes.
 
 ## Reuse it as a function {#reuse-it-as-a-function}
@@ -99,8 +101,8 @@ Wrap the expression in a [SQL user-defined function](/reference/statements/creat
 CREATE FUNCTION formatThousands AS (x, scale, group_separator, decimal_separator) ->
     concat(
         if(x < 0, '-', ''),
-        replaceAll(reverse(arrayStringConcat(extractAll(reverse(splitByChar('.', toDecimalString(x, scale))[1]), '\\d{1,3}'), ',')), ',', group_separator),
-        if(scale = 0, '', concat(decimal_separator, splitByChar('.', toDecimalString(x, scale))[2])));
+        replaceAll(reverse(arrayStringConcat(extractAll(reverse(splitByChar('.', toDecimalString(round(x, scale), scale))[1]), '\\d{1,3}'), ',')), ',', group_separator),
+        if(scale = 0, '', concat(decimal_separator, splitByChar('.', toDecimalString(round(x, scale), scale))[2])));
 ```
 
 ```sql
@@ -121,7 +123,7 @@ ORDER BY id;
    └────────────┴──────────────┴─────────────┘
 ```
 
-With `scale` set to `0`, the function rounds to an integer and ignores `decimal_separator`. It expects a finite number, so check `nan` and `inf` values with `isFinite` first.
+With `scale` set to `0`, the function rounds to an integer and ignores `decimal_separator`. It expects a finite number, so check `nan` and `inf` values with `isFinite` first. For a `Float64` whose absolute value is `1e60` or more, `toDecimalString` throws an exception.
 
 ## Format the number in the client {#format-the-number-in-the-client}
 
