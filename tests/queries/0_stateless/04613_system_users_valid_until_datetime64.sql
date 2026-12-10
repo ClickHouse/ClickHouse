@@ -24,7 +24,7 @@ SELECT toYear(valid_until[1]), toUnixTimestamp64Second(valid_until[1]) FROM syst
 ALTER USER user_04613_valid_until VALID UNTIL 'infinity';
 SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
 
--- An interval with a term longer than the whole `DateTime64` range saturates by the sign of its total length.
+-- A deadline beyond the supported range resolves exactly to the range bound; huge terms that cancel out within it are rejected.
 ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 SECOND;
 SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
 ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 MINUTE;
@@ -48,5 +48,15 @@ SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'u
 ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 SECOND + INTERVAL -9223372036854775807 HOUR;
 SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
 ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 SECOND + INTERVAL -2562047788015215 HOUR; -- { serverError BAD_ARGUMENTS }
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 316224000001 SECOND + INTERVAL -1 HOUR;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL -316224000001 SECOND + INTERVAL 1 HOUR;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 10001 YEAR;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 100000 MONTH;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 8100 YEAR + INTERVAL -1 DAY;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
 
 DROP USER user_04613_valid_until;

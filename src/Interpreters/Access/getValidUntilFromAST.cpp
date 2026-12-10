@@ -17,6 +17,7 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/ErrnoException.h>
 #include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
 #include <algorithm>
@@ -75,7 +76,7 @@ namespace DB
             const auto interval = evaluateConstantExpressionAsColumn(ast, context);
             const auto & interval_type = interval.getType();
             DataTypes interval_types;
-            std::vector<Int64> interval_counts;
+            VectorWithMemoryTracking<Int64> interval_counts;
             if (WhichDataType(*interval_type).isInterval())
             {
                 interval_types.push_back(interval_type);
@@ -117,8 +118,13 @@ namespace DB
                         element->getName());
             }
 
-            /// `addSeconds` throws and `addMinutes`/`addHours`/`addWeeks`/`addQuarters` wrap around for a term longer
-            /// than the whole `DateTime64` range, so an interval with such a term saturates by the sign of its length.
+            /// Use the reference time supplied by the caller when available, so that all `VALID FOR`
+            /// clauses of one statement resolve against a single `now`; otherwise sample it here.
+            const time_t now_seconds = now.has_value() ? *now : getCurrentTime();
+
+            /// A deadline beyond the bounds of the clamp below is decided by the exact length alone. `addSeconds` throws and
+            /// `addMinutes`/`addHours`/`addWeeks`/`addQuarters` wrap around for a term longer than the whole `DateTime64`
+            /// range, so an interval with such a term is rejected when its deadline falls within the bounds.
             constexpr Int64 max_term_seconds = (DATE_LUT_MAX_REPRESENTABLE_YEAR - DATE_LUT_MIN_REPRESENTABLE_YEAR + 1) * 366LL * 86400;
             Int128 total_seconds = 0;
             bool has_huge_term = false;
@@ -129,21 +135,16 @@ namespace DB
                 total_seconds += term_seconds;
                 has_huge_term |= term_seconds > max_term_seconds || term_seconds < -max_term_seconds;
             }
+            const Int128 exact_deadline = static_cast<Int128>(now_seconds) + total_seconds;
+            if (exact_deadline > static_cast<Int128>(MAX_VALID_UNTIL_TIME))
+                return MAX_VALID_UNTIL_TIME;
+            if (exact_deadline < 1)
+                return 1;
             if (has_huge_term)
-            {
-                if (total_seconds > max_term_seconds)
-                    return MAX_VALID_UNTIL_TIME;
-                if (total_seconds < -max_term_seconds)
-                    return 1;
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "VALID FOR interval {} has terms that are longer than the range of supported deadlines but cancel each other out",
                     interval_type->getName());
-            }
-
-            /// Use the reference time supplied by the caller when available, so that all `VALID FOR`
-            /// clauses of one statement resolve against a single `now`; otherwise sample it here.
-            const time_t now_seconds = now.has_value() ? *now : getCurrentTime();
 
             /// The literal must stay signed: a pre-epoch clock (`now_seconds < 0`) cast to `UInt64`
             /// would become a huge value that `toDateTime64` clamps to its upper bound, turning an
