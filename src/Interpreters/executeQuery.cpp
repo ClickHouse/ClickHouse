@@ -4658,13 +4658,14 @@ String getContentTypeOfOutputFormat(
 /// `checkIfOutputFormatMayProduceRawBytes`.
 bool outputFormatProducesText(
     const String & format_name,
-    const std::optional<FormatSettings> & output_format_settings,
     const FormatSettings & format_settings,
     const Block & header)
 {
     if (FormatFactory::instance().checkIfOutputFormatMayProduceRawBytes(format_name, format_settings, header))
         return false;
-    const String content_type = FormatFactory::instance().getContentType(format_name, output_format_settings);
+    /// The content type of the settings of the query, the same as in the headers of the response:
+    /// the `Chart` format is text with `chart_output = 'unicode'`, and it is an image without the settings.
+    const String content_type = FormatFactory::instance().getContentType(format_name, format_settings);
     return content_type.starts_with("text/") || content_type.contains("charset=");
 }
 
@@ -4696,7 +4697,7 @@ FramingFormatPtr createFramingFormatIfApplicable(
     /// (for example a mistyped `default_format` on an `INSERT`, which formats no output).
     if (!carries_no_payload)
     {
-        binary_payload = !outputFormatProducesText(format_name, output_format_settings, format_settings, header);
+        binary_payload = !outputFormatProducesText(format_name, format_settings, header);
     }
 
     auto framing = createFramingFormat(

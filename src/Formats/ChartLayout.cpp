@@ -476,8 +476,15 @@ private:
         /// In a grid of cells the base line is in a whole cell: one cell is reserved for moving it there.
         if (m.cells && min_value < 0)
             span -= 1;
-        Float64 unit = span / (max_value - min_value);
-        Float64 base = values_left - min_value * unit;
+        /// The length of a bar is the share of its value in the range, multiplied by the length of the axis.
+        /// Not the value multiplied by the length of a unit: for a range of subnormal numbers that length is infinite.
+        const Float64 range = max_value - min_value;
+        auto length_of = [&](Float64 value)
+        {
+            return value / range * span;
+        };
+
+        Float64 base = values_left + length_of(-min_value);
         if (m.cells)
             base = std::ceil(base);
 
@@ -523,7 +530,7 @@ private:
                 bar.band_begin = bar_top;
                 bar.band_end = bar_top + thickness;
                 bar.base = value < 0 ? base : base + m.axis_thickness;
-                bar.tip = bar.base + value * unit;
+                bar.tip = bar.base + length_of(value);
                 bar.tooltip = makeTooltip(series, i);
 
                 if (with_values)
