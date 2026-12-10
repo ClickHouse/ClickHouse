@@ -1717,6 +1717,10 @@ size_t CachedOnDiskReadBufferFromFile::readFromFileSegment(
             }
         }
 
+        /// Only cache hits count for the efficiency window.
+        if (state.read_type == ReadType::CACHED)
+            file_segment.markRead(offset, size);
+
         if (do_download && download_current_segment_succeeded)
             chassert(file_segment.getCurrentWriteOffset() >= offset + size);
 
@@ -2250,6 +2254,27 @@ bool CachedOnDiskReadBufferFromFile::isContentCached(size_t offset, size_t size)
     /// and the range covered by this segment currently.
     const auto right_boundary = std::min(info.file_segments->back().range().right, info.read_until_position - 1);
     return isRangeContainedInSegments(offset, std::min(offset + size - 1, right_boundary), info.file_segments);
+}
+
+bool CachedOnDiskReadBufferFromFile::isRangeCachedLocally(size_t offset, size_t size) const
+{
+    if (size == 0)
+        return true;
+    if (!cache->isInitialized())
+        return false;
+    /// `get` returns a DETACHED segment for a hole and for a range larger than `bypass_cache_threshold`.
+    auto holder = cache->get(info.cache_key, offset, size, /* file_segments_limit */0, origin.user_id);
+    for (const auto & file_segment : *holder)
+    {
+        const auto segment_state = file_segment->state();
+        if (segment_state == FileSegment::State::DOWNLOADED)
+            continue;
+        /// A passive read uses only DOWNLOADED segments (see `createReadFromFileSegmentState`).
+        if (info.cache_settings.read_if_exists_otherwise_bypass || segment_state == FileSegment::State::DETACHED
+            || file_segment->getCurrentWriteOffset() < std::min(file_segment->range().right + 1, offset + size))
+            return false;
+    }
+    return true;
 }
 
 }

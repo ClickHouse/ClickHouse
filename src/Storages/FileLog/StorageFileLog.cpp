@@ -209,7 +209,8 @@ StorageFileLog::StorageFileLog(
     storage_metadata.setVirtuals(createVirtuals((*filelog_settings)[FileLogSetting::handle_error_mode]));
     setInMemoryMetadata(storage_metadata);
 
-    if (!fileOrSymlinkPathStartsWith(path, getContext()->getUserFilesPath()))
+    if (getContext()->getApplicationType() != Context::ApplicationType::LOCAL
+        && !fileOrSymlinkPathStartsWith(path, getContext()->getUserFilesPath()))
     {
         if (!isFreshDefinition(mode))
         {

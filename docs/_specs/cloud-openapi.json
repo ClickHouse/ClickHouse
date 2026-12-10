@@ -5,7 +5,7 @@
     "version": "1.0",
     "contact": {
       "name": "ClickHouse Support",
-      "url": "https://clickhouse.com/docs/en/cloud/manage/openapi?referrer=openapi-1544830",
+      "url": "https://clickhouse.com/docs/en/cloud/manage/openapi?referrer=openapi-1561324",
       "email": "support@clickhouse.com"
     }
   },
@@ -1890,6 +1890,146 @@
         ]
       }
     },
+    "/v1/organizations/{organizationId}/regions": {
+      "get": {
+        "summary": "List regions",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the public regions and the private regions open to the organization, ordered by provider and ID, and whether each one takes new services from the organization. A BYOC service or a service restored from a backup can still be created in a region that has limited capacity. Results are capped at `limit` (default and maximum 100) per page. Pass the returned `nextCursor` as `cursor` to fetch the next page, repeating until it is null.",
+        "operationId": "organizationRegionsGetList",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the requested organization.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum number of results to return.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 100
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "Opaque cursor from a previous response's `nextCursor`, marking where to resume the list.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "type": "array",
+                      "description": "List of results.",
+                      "items": {
+                        "$ref": "#/components/schemas/Region"
+                      }
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "description": "Maximum number of results returned in this page."
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Cursor for the next page, to be sent as the `cursor` query parameter. Null on the last page."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Organization"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
+      }
+    },
     "/v1/organizations/{organizationId}/services": {
       "get": {
         "summary": "List of organization services",
@@ -2585,6 +2725,123 @@
         "x-mint": {
           "content": "Information required to set up a private endpoint\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:service:view-private-endpoints` permission.\n\n</div>\n</div>"
         }
+      }
+    },
+    "/v1/organizations/{organizationId}/services/{serviceId}/byocConnectionEndpoints": {
+      "get": {
+        "summary": "Get BYOC connection endpoints",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the hostnames and ports to connect to a BYOC service through each enabled path: the public load balancer, the private load balancer, and PrivateLink. Turn the paths on and off with the BYOC infrastructure update endpoint. Returns 400 for a service that does not run on BYOC infrastructure.",
+        "operationId": "instanceByocConnectionEndpointsGet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the requested organization.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "serviceId",
+            "description": "ID of the requested service.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/ByocConnectionEndpoints"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Service"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
       }
     },
     "/v1/organizations/{organizationId}/services/{serviceId}/serviceQueryEndpoint": {
@@ -10784,7 +11041,7 @@
       },
       "patch": {
         "summary": "Update ClickPipe",
-        "description": "Update the specified ClickPipe. Source fields not present in the per-source update schemas are immutable after creation. For Kafka sources, values submitted for immutable fields (type, format, brokers, topics, consumerGroup, offset, schemaRegistry, exactlyOnce, tombstoneMode) are not applied, except schema registry credentials, which are rejected.",
+        "description": "Update the specified ClickPipe. Source fields not present in the per-source update schemas are immutable after creation. For Kafka sources, values submitted for immutable fields (type, format, brokers, topics, consumerGroup, offset, schemaRegistry, exactlyOnce, tombstoneMode) are not applied, except schema registry credentials, which are rejected. Changing how a Postgres, MySQL or MongoDB pipe connects requires credentials with a password in the same request. This covers host, port, uri, tlsHost, caCertificate, turning off TLS or certificate checks, and switching to basic authentication. Pipes using IAM_ROLE or SERVICE_ACCOUNT_WORKLOAD_IDENTITY don't need a password.",
         "operationId": "clickPipeUpdate",
         "parameters": [
           {
@@ -10910,7 +11167,7 @@
           "ClickPipes"
         ],
         "x-mint": {
-          "content": "Update the specified ClickPipe. Source fields not present in the per-source update schemas are immutable after creation. For Kafka sources, values submitted for immutable fields (type, format, brokers, topics, consumerGroup, offset, schemaRegistry, exactlyOnce, tombstoneMode) are not applied, except schema registry credentials, which are rejected.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permissions</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:service:manage-clickpipes`, `sql-console:database:access` permissions.\n\n</div>\n</div>"
+          "content": "Update the specified ClickPipe. Source fields not present in the per-source update schemas are immutable after creation. For Kafka sources, values submitted for immutable fields (type, format, brokers, topics, consumerGroup, offset, schemaRegistry, exactlyOnce, tombstoneMode) are not applied, except schema registry credentials, which are rejected. Changing how a Postgres, MySQL or MongoDB pipe connects requires credentials with a password in the same request. This covers host, port, uri, tlsHost, caCertificate, turning off TLS or certificate checks, and switching to basic authentication. Pipes using IAM_ROLE or SERVICE_ACCOUNT_WORKLOAD_IDENTITY don't need a password.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permissions</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:service:manage-clickpipes`, `sql-console:database:access` permissions.\n\n</div>\n</div>"
         }
       },
       "delete": {
@@ -17472,7 +17729,7 @@
           "Postgres"
         ],
         "x-mint": {
-          "content": "Deletes a Postgres service that belongs to the organization. Returns 409 if deletion protection is enabled for the service.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:postgres-service:manage` permission.\n\n</div>\n</div>"
+          "content": "Deletes a Postgres service that belongs to the organization. Returns 409 if deletion protection is enabled for the service.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:postgres-service:delete` permission.\n\n</div>\n</div>"
         }
       },
       "patch": {
@@ -28462,6 +28719,30 @@
           }
         }
       },
+      "TransparentDataEncryptionAzureKey": {
+        "properties": {
+          "keyVaultUri": {
+            "description": "URI of the Azure Key Vault that holds the key.",
+            "type": "string",
+            "example": "https://my-vault.vault.azure.net"
+          },
+          "keyName": {
+            "description": "Name of the key in the Key Vault.",
+            "type": "string",
+            "example": "my-tde-key"
+          },
+          "keyTenantId": {
+            "description": "ID of the Microsoft Entra tenant that owns the Key Vault.",
+            "type": "string",
+            "example": "00000000-0000-0000-0000-000000000000"
+          }
+        },
+        "required": [
+          "keyVaultUri",
+          "keyName",
+          "keyTenantId"
+        ]
+      },
       "ServiceEndpoint": {
         "properties": {
           "protocol": {
@@ -28760,9 +29041,24 @@
             "description": "The ID of the Transparent Data Encryption key used for the service. This is only available if hasTransparentDataEncryption is true.",
             "type": "string"
           },
+          "transparentDataEncryptionAzureKey": {
+            "$ref": "#/components/schemas/TransparentDataEncryptionAzureKey"
+          },
           "encryptionRoleId": {
             "description": "The ID of the IAM role used for encryption. This is only available if hasTransparentDataEncryption is true.",
             "type": "string"
+          },
+          "mcpEnabled": {
+            "description": "True if remote MCP clients can reach the service. MCP requests to a service with this off return 403.",
+            "type": "boolean"
+          },
+          "queryEndpointsEnabled": {
+            "description": "True if Query API endpoints can be managed on the service. When false, requests to create, list, get, update, or delete its Query API endpoints return 403.",
+            "type": "boolean"
+          },
+          "sqlConsoleJwtAuthEnabled": {
+            "description": "The self-serve setting for SQL console JWT sign-in. When true, SQL console signs in to the service with a JWT instead of managed credentials on ClickHouse 26.4 or later. ClickHouse Cloud can also enforce JWT sign-in on a service, and then SQL console uses a JWT even when this value is false.",
+            "type": "boolean"
           },
           "complianceType": {
             "description": "Type of regulatory compliance for service.",
@@ -28809,6 +29105,31 @@
           "privateDnsHostname": {
             "description": "Private DNS Hostname of the VPC you created",
             "type": "string"
+          }
+        }
+      },
+      "ByocConnectionEndpoints": {
+        "properties": {
+          "publicLb": {
+            "type": "array",
+            "description": "Endpoints on the public load balancer. Present only when the public load balancer is enabled on the BYOC infrastructure.",
+            "items": {
+              "$ref": "#/components/schemas/ServiceEndpoint"
+            }
+          },
+          "privateLb": {
+            "type": "array",
+            "description": "Endpoints on the private load balancer. Present only when the private load balancer is enabled on the BYOC infrastructure.",
+            "items": {
+              "$ref": "#/components/schemas/ServiceEndpoint"
+            }
+          },
+          "privateLink": {
+            "type": "array",
+            "description": "Endpoints reachable through PrivateLink. Present only when PrivateLink is enabled on the BYOC infrastructure.",
+            "items": {
+              "$ref": "#/components/schemas/ServiceEndpoint"
+            }
           }
         }
       },
@@ -29364,6 +29685,11 @@
           "isPciEnabled": {
             "description": "Whether PCI compliance is turned on for the organization. Creating a service with `complianceType` `pci` requires it, along with the Enterprise tier and a region that supports PCI.",
             "type": "boolean"
+          },
+          "isHipaaEnabled": {
+            "description": "Whether the organization has a signed HIPAA business associate agreement. Creating a service with `complianceType` `hipaa` requires it, along with the Enterprise tier and a region that supports HIPAA.",
+            "type": "boolean",
+            "readOnly": true
           },
           "hipaaContractStatus": {
             "description": "Status of the organization's HIPAA business associate agreement. Current values: 'not_requested', 'in_progress', 'signed'. New values may be added over time. Creating a service with `complianceType` `hipaa` requires `signed`. Read-only.",
@@ -31393,14 +31719,6 @@
             ],
             "example": "arn:aws:iam::123456789012:role/MyRole"
           },
-          "connectionString": {
-            "description": "Connection string for Azure Blob Storage authentication. Required when authentication is CONNECTION_STRING.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "example": "DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=mykey;EndpointSuffix=core.windows.net"
-          },
           "path": {
             "description": "Path to the file(s) within the Azure container. Used for Azure Blob Storage sources. You can specify multiple files using bash-like wildcards. For more information, see the documentation on using wildcards in path: https://clickhouse.com/docs/en/integrations/clickpipes/object-storage#limitations",
             "type": [
@@ -31532,14 +31850,6 @@
             ],
             "example": "arn:aws:iam::123456789012:role/MyRole"
           },
-          "connectionString": {
-            "description": "Connection string for Azure Blob Storage authentication. Required when authentication is CONNECTION_STRING.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "example": "DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=mykey;EndpointSuffix=core.windows.net"
-          },
           "path": {
             "description": "Path to the file(s) within the Azure container. Used for Azure Blob Storage sources. You can specify multiple files using bash-like wildcards. For more information, see the documentation on using wildcards in path: https://clickhouse.com/docs/en/integrations/clickpipes/object-storage#limitations",
             "type": [
@@ -31566,6 +31876,14 @@
               }
             ]
           },
+          "connectionString": {
+            "description": "Connection string for Azure Blob Storage authentication. Required when authentication is CONNECTION_STRING.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=mykey;EndpointSuffix=core.windows.net"
+          },
           "serviceAccountKey": {
             "description": "Base64-encoded GCP service account JSON key. Required when authentication is SERVICE_ACCOUNT.",
             "type": [
@@ -31577,21 +31895,6 @@
       },
       "ClickPipePatchObjectStorageSource": {
         "properties": {
-          "skipInitialLoad": {
-            "description": "If set to true, skips the initial load and only ingests files delivered by queue notifications. Only applicable when queueUrl is provided.",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "startAfter": {
-            "description": "Skip all files up to and including this object key during the initial load. Cannot be provided when skipInitialLoad is true.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "example": "events/2026-06-01/"
-          },
           "authentication": {
             "description": "Authentication method. IAM_USER is for S3, GCS, and DigitalOcean Spaces. IAM_ROLE is for S3 only. SERVICE_ACCOUNT is for GCS only. For GCS, SERVICE_ACCOUNT_WORKLOAD_IDENTITY is in Beta. ClickPipes uses the GCP service account returned in gcpWorkloadIdentity.principal by the operation with operationId clickPipesServiceContextGet; grant it access to the source resources. CONNECTION_STRING is for Azure Blob Storage. PUBLIC uses no authentication and is not supported for DigitalOcean Spaces or Azure Blob Storage. To create a public source, omit it or set PUBLIC. Set PUBLIC on update to switch an existing source to public access. Responses omit it for public sources. One of 'IAM_ROLE', 'IAM_USER', 'CONNECTION_STRING', 'SERVICE_ACCOUNT', 'SERVICE_ACCOUNT_WORKLOAD_IDENTITY', 'PUBLIC'.",
             "type": [
@@ -31608,30 +31911,6 @@
             ],
             "example": "arn:aws:iam::123456789012:role/MyRole"
           },
-          "connectionString": {
-            "description": "Connection string for Azure Blob Storage authentication. Required when authentication is CONNECTION_STRING.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "example": "DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=mykey;EndpointSuffix=core.windows.net"
-          },
-          "path": {
-            "description": "Path to the file(s) within the Azure container. Used for Azure Blob Storage sources. You can specify multiple files using bash-like wildcards. For more information, see the documentation on using wildcards in path: https://clickhouse.com/docs/en/integrations/clickpipes/object-storage#limitations",
-            "type": [
-              "string",
-              "null"
-            ],
-            "example": "data/logs/*.json"
-          },
-          "azureContainerName": {
-            "description": "Container name for Azure Blob Storage. Required when type is azureblobstorage.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "example": "mycontainer"
-          },
           "accessKey": {
             "oneOf": [
               {
@@ -31641,6 +31920,14 @@
                 "type": "null"
               }
             ]
+          },
+          "connectionString": {
+            "description": "Connection string for Azure Blob Storage authentication. Required when authentication is CONNECTION_STRING.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=mykey;EndpointSuffix=core.windows.net"
           },
           "serviceAccountKey": {
             "description": "Base64-encoded GCP service account JSON key. Required when authentication is SERVICE_ACCOUNT.",
@@ -33469,7 +33756,7 @@
             "$ref": "#/components/schemas/PLAIN"
           },
           "uri": {
-            "description": "MongoDB connection URI (mongodb:// or mongodb+srv://). Credentials are redacted in responses; a masked value is never saved as a credential, so a real credential equal to [REDACTED] cannot be set. To change the connection, send the full URI with real credentials; omit this field or resend the redacted value to leave it unchanged.",
+            "description": "MongoDB connection URI (mongodb:// or mongodb+srv://). Credentials are redacted in responses; a masked value is never saved as a credential, so a real credential equal to [REDACTED] cannot be set. To change the connection, send the full new URI together with the credentials field; if the stored URI embeds a username and password, the new URI must embed them too. Omit this field or resend the redacted value to leave it unchanged.",
             "type": [
               "string",
               "null"
@@ -37997,7 +38284,7 @@
             ]
           },
           "all": {
-            "description": "Set to true to select every available value rather than a fixed list, which only SOURCE_FILTER filters offer (and only for columns their source declares with allowAll). Send an empty \"values\" alongside it. Allowed values: true.",
+            "description": "Set to true to select \"All\"; `values` is then ignored, so send an empty array. Only allowed for multi-select SOURCE_FILTER filters (and only for columns their source declares with allowAll) and for filters that set allowAll. Allowed values: true.",
             "type": "boolean",
             "example": true
           }
@@ -39875,6 +40162,11 @@
               "dev"
             ]
           },
+          "allowAll": {
+            "description": "Adds an \"All\" choice to the dropdown, which selects every option. Only allowed on multi-select filters (not with maxSelections 1). With \"All\" selected, `$variableName` and `$__filter` use every option, and `$__conditionalAll` expands to 1=1.",
+            "type": "boolean",
+            "example": true
+          },
           "isBroadcastEnabled": {
             "description": "Must be false — there is no expression to broadcast. Omit it and it is false. Allowed values: false.",
             "type": "boolean",
@@ -40234,6 +40526,11 @@
             "description": "Query whose first column populates the dropdown. May use the time macros and other filters' variables. `$__sourceTable` and `$__filters` need a `sourceId`; `$__filters` expands to the dashboard's broadcast filter selections for that source.",
             "type": "string",
             "example": "SELECT DISTINCT env FROM default.envs ORDER BY env"
+          },
+          "allowAll": {
+            "description": "Adds an \"All\" choice to the dropdown, which selects every option the query returns, up to 1,000; tiles show an error above that, so add a LIMIT if the query can return more. Only allowed on multi-select filters (not with maxSelections 1). With \"All\" selected, `$variableName` and `$__filter` use every option, and `$__conditionalAll` expands to 1=1.",
+            "type": "boolean",
+            "example": true
           },
           "isBroadcastEnabled": {
             "description": "Must be false or omitted. Allowed values: false.",
@@ -41329,7 +41626,7 @@
       "ClickStackFilterSettingsColumn": {
         "properties": {
           "name": {
-            "description": "Column of the source's table that selected filter values are matched against. Also the key the selection is persisted under in links, saved searches, and dashboards.",
+            "description": "Column of the source's table, or a SQL expression over it such as `ResourceAttributes['k8s.cluster.name']`, that selected filter values are matched against. A value containing brackets, parentheses, quotes, backticks, or `::` is used as written; anything else is quoted as a column name, so wrap other expressions in parentheses. Also the key the selection is persisted under in links, saved searches, and dashboards.",
             "type": "string",
             "example": "ServiceName"
           },
@@ -43384,6 +43681,35 @@
           "docsUrl",
           "enabled",
           "canToggle"
+        ]
+      },
+      "Region": {
+        "properties": {
+          "id": {
+            "description": "Region ID to pass as `region` when creating a service. A private region ID may not appear in the `region` enum of `POST /services`. The API still accepts it.",
+            "type": "string",
+            "example": "us-east-1"
+          },
+          "provider": {
+            "description": "Cloud provider. One of 'aws', 'gcp', 'azure'.",
+            "type": "string",
+            "example": "aws"
+          },
+          "name": {
+            "description": "Display name of the region.",
+            "type": "string",
+            "example": "N. Virginia"
+          },
+          "canCreateService": {
+            "description": "Whether this region takes new services from the organization. It is false when the region has limited capacity and only takes new services from organizations that already run a service there or were given access. It is also false when the organization's marketplace subscription limits it to another cloud provider. It does not check limits that apply to the whole organization, such as its service count. Creating a service also needs the control-plane:organization:create-service permission.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "name",
+          "canCreateService"
         ]
       },
       "OrganizationQuota": {
@@ -46440,8 +46766,11 @@
             }
           },
           "transparentDataEncryptionKeyId": {
-            "description": "The id of the key to rotate",
+            "description": "The ID of the key to rotate to, for AWS and GCP services. For Azure services, use transparentDataEncryptionAzureKey. Sending both fields returns a 400.",
             "type": "string"
+          },
+          "transparentDataEncryptionAzureKey": {
+            "$ref": "#/components/schemas/TransparentDataEncryptionAzureKey"
           },
           "tags": {
             "$ref": "#/components/schemas/InstanceTagsPatch"
@@ -46452,6 +46781,18 @@
           },
           "deletionProtection": {
             "description": "When true, the service cannot be deleted: the delete endpoint returns 409 until deletion protection is turned off. Changing it in either direction requires the `control-plane:service:delete` permission on the service, in addition to `control-plane:service:manage`; sending the current value changes nothing and needs no extra permission. ClickStack services can't be updated through the API; manage their deletion protection in the console.",
+            "type": "boolean"
+          },
+          "mcpEnabled": {
+            "description": "True if remote MCP clients can reach the service. MCP requests to a service with this off return 403. Changing it requires the `control-plane:service:manage-mcp` permission on the service.",
+            "type": "boolean"
+          },
+          "queryEndpointsEnabled": {
+            "description": "True if Query API endpoints can be managed on the service. When false, requests to create, list, get, update, or delete its Query API endpoints return 403. Changing it requires the `control-plane:service:manage-query-api-endpoints` permission on the service.",
+            "type": "boolean"
+          },
+          "sqlConsoleJwtAuthEnabled": {
+            "description": "The self-serve setting for SQL console JWT sign-in. When true, SQL console signs in to the service with a JWT instead of managed credentials on ClickHouse 26.4 or later. ClickHouse Cloud can also enforce JWT sign-in on a service, and then SQL console uses a JWT even when this value is false. Changing it returns 403 on services where ClickHouse Cloud already enforces JWT sign-in.",
             "type": "boolean"
           }
         }
@@ -46766,9 +47107,24 @@
             "description": "The ID of the Transparent Data Encryption key used for the service. This is only available if hasTransparentDataEncryption is true.",
             "type": "string"
           },
+          "transparentDataEncryptionAzureKey": {
+            "$ref": "#/components/schemas/TransparentDataEncryptionAzureKey"
+          },
           "encryptionRoleId": {
             "description": "The ID of the IAM role used for encryption. This is only available if hasTransparentDataEncryption is true.",
             "type": "string"
+          },
+          "mcpEnabled": {
+            "description": "True if remote MCP clients can reach the service. MCP requests to a service with this off return 403.",
+            "type": "boolean"
+          },
+          "queryEndpointsEnabled": {
+            "description": "True if Query API endpoints can be managed on the service. When false, requests to create, list, get, update, or delete its Query API endpoints return 403.",
+            "type": "boolean"
+          },
+          "sqlConsoleJwtAuthEnabled": {
+            "description": "The self-serve setting for SQL console JWT sign-in. When true, SQL console signs in to the service with a JWT instead of managed credentials on ClickHouse 26.4 or later. ClickHouse Cloud can also enforce JWT sign-in on a service, and then SQL console uses a JWT even when this value is false.",
+            "type": "boolean"
           },
           "complianceType": {
             "description": "Type of regulatory compliance for service.",
