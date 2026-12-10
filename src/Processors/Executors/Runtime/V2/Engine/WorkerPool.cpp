@@ -172,7 +172,13 @@ WakeOutcome WorkerPool::wakeWorker()
     return workers_count.load() < max_threads ? WakeOutcome::NoSlot : WakeOutcome::AllBusy;
 }
 
-WorkerPool::WorkerPool(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, const ExecutionOptions & options_, size_t max_threads_, bool concurrency_control)
+WorkerPool::WorkerPool(
+    ExecutingPipeline & pipeline_,
+    ProcessorsProfiler & profiler_,
+    ProcessorsSpiller & spiller_,
+    const ExecutionOptions & options_,
+    size_t max_threads_,
+    bool concurrency_control)
     : pipeline(pipeline_)
     , options(options_)
     , max_threads(max_threads_)
@@ -189,7 +195,7 @@ WorkerPool::WorkerPool(ExecutingPipeline & pipeline_, ProcessorsProfiler & profi
     Wyrd::setName(poller_spawned, "pool.poller_spawned");
 
     for (size_t worker_id = 0; worker_id < max_threads; ++worker_id)
-        workers.emplace_back(*this, profiler_, worker_id);
+        workers.emplace_back(*this, profiler_, spiller_, worker_id);
 }
 
 WorkerPool::~WorkerPool()

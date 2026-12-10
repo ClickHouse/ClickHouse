@@ -32,8 +32,7 @@ public:
     ProcessorsProfiler(const ExecutionOptions & options_, size_t threads_);
 
     /// Pipeline
-    void startExecution();
-    void finishExecution(const Processors & left, std::exception_ptr exception) noexcept;
+    void finish(const Processors & left, std::exception_ptr exception) noexcept;
 
     /// Processors
     void startTask(size_t thread, IProcessor & processor);

@@ -4,6 +4,7 @@
 #include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingPipeline.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ProcessorsProfiler.h>
+#include <Processors/Executors/Runtime/V2/Pipeline/ProcessorsSpiller.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Wyrd/Facade/Mutex.h>
 
@@ -20,6 +21,7 @@ class ProcessorRunner
     /// Processor syscalls.
     void runPrepare(ExecutingProcessor & picked);
     void runWork(ExecutingProcessor & picked);
+    void runSpill(ExecutingProcessor & picked);
     void runAsyncReady(ExecutingProcessor & picked);
     void runUpdatePipeline(ExecutingProcessor & picked);
 
@@ -30,7 +32,7 @@ class ProcessorRunner
     void prepareRound(ExecutingProcessor & owner, std::unique_lock<Wyrd::Mutex> round_lock);
 
 public:
-    ProcessorRunner(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, const ExecutionOptions & options_, size_t worker_id_);
+    ProcessorRunner(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, ProcessorsSpiller & spiller_, const ExecutionOptions & options_, size_t worker_id_);
 
     void run(ExecutingProcessor & picked);
     const VectorWithMemoryTracking<ExecutingProcessor *> & getRunnable() const;
@@ -40,6 +42,7 @@ public:
 private:
     ExecutingPipeline & pipeline;
     ProcessorsProfiler & profiler;
+    ProcessorsSpiller & spiller;
     const ExecutionOptions & options;
     const size_t worker_id;
 

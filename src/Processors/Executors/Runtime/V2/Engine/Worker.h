@@ -34,7 +34,7 @@ class Worker
     void execute(ExecutingProcessor & executing);
 
 public:
-    Worker(WorkerPool & pool_, ProcessorsProfiler & profiler_, size_t worker_id_);
+    Worker(WorkerPool & pool_, ProcessorsProfiler & profiler_, ProcessorsSpiller & spiller_, size_t worker_id_);
 
     void run(WorkerSlot & slot, std::atomic_bool * yield_flag);
     const WorkerMetrics & getMetrics() const;
@@ -46,12 +46,13 @@ public:
 private:
     WorkerPool & pool;
     ProcessorsProfiler & profiler;
+    ProcessorsSpiller & spiller;
     const size_t worker_id;
-    ProcessorRunner runner;
 
-    WorkerMetrics metrics;
+    ProcessorRunner runner;
     LocalQueue local_tasks;
     std::array<ExecutingProcessor *, LocalQueue::capacity> tmp_buffer{};
+    WorkerMetrics metrics;
 
     Wyrd::Atomic<UInt32> park_futex = 0;
     bool spawn_is_pending = false;

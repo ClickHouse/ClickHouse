@@ -32,6 +32,16 @@ bool canNameProcessor(const Exception & exception)
         && exception.code() != ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT;
 }
 
+[[noreturn]] void rethrowWithProcessorName(const Exception & exception, const IProcessor & processor)
+{
+    if (!canNameProcessor(exception))
+        throw;
+
+    Exception named = exception; /// NOLINT
+    named.addMessage("While executing " + processor.getName());
+    throw named; /// NOLINT
+}
+
 }
 
 void ProcessorRunner::runPrepare(ExecutingProcessor & picked)
@@ -67,8 +77,8 @@ void ProcessorRunner::runWork(ExecutingProcessor & picked)
 {
     IProcessor & processor = *picked.processor;
 
-    profiler.startWork(worker_id, processor);
-    SCOPE_EXIT({ profiler.finishWork(worker_id, processor); });
+    profiler.startTask(worker_id, processor);
+    SCOPE_EXIT({ profiler.finishTask(worker_id, processor); });
 
     try
     {
@@ -77,12 +87,24 @@ void ProcessorRunner::runWork(ExecutingProcessor & picked)
     }
     catch (Exception & exception)
     {
-        if (!canNameProcessor(exception))
-            throw;
+        rethrowWithProcessorName(exception, processor);
+    }
+}
 
-        Exception named = exception; /// NOLINT
-        named.addMessage("While executing " + processor.getName());
-        throw named; /// NOLINT
+void ProcessorRunner::runSpill(ExecutingProcessor & picked)
+{
+    IProcessor & processor = *picked.processor;
+
+    profiler.startTask(worker_id, processor);
+    SCOPE_EXIT({ profiler.finishTask(worker_id, processor); });
+
+    try
+    {
+        spiller.spill(processor);
+    }
+    catch (Exception & exception)
+    {
+        rethrowWithProcessorName(exception, processor);
     }
 }
 
@@ -102,12 +124,18 @@ void ProcessorRunner::runUpdatePipeline(ExecutingProcessor & picked)
         if (!added->getQueryPlanStep())
             added->inheritQueryPlanStepFromParent(processor, processor.getQueryPlanStepGroup());
 
-    auto added_processors = pipeline.addProcessors(picked, update.to_add);
     if (!update.to_remove.empty())
+    {
         pipeline.submitForRemoval(update.to_remove);
+    }
 
-    for (auto * added_processor : added_processors)
-        notifyOwner(*added_processor);
+    if (!update.to_add.empty())
+    {
+        spiller.addProcessors(update.to_add);
+        auto added_processors = pipeline.addProcessors(picked, update.to_add);
+        for (auto * added_processor : added_processors)
+            notifyOwner(*added_processor);
+    }
 
     update = {};
 }
@@ -129,6 +157,7 @@ void ProcessorRunner::visitNeighbour(PortT & neighbour)
             return;
         case ExecutingProcessor::Status::Prepare:
         case ExecutingProcessor::Status::Work:
+        case ExecutingProcessor::Status::Spill:
         case ExecutingProcessor::Status::Async:
         case ExecutingProcessor::Status::AsyncReady:
         case ExecutingProcessor::Status::UpdatePipeline:
@@ -150,6 +179,7 @@ void ProcessorRunner::notifyOwner(ExecutingProcessor & owner)
             return;
         case ExecutingProcessor::Status::Prepare:
         case ExecutingProcessor::Status::Work:
+        case ExecutingProcessor::Status::Spill:
         case ExecutingProcessor::Status::Async:
         case ExecutingProcessor::Status::AsyncReady:
         case ExecutingProcessor::Status::UpdatePipeline:
@@ -189,7 +219,10 @@ void ProcessorRunner::prepareRound(ExecutingProcessor & owner, std::unique_lock<
             return;
 
         case IProcessor::Status::Ready:
-            owner.status.store(ExecutingProcessor::Status::Work);
+            if (spiller.shouldSpill(processor))
+                owner.status.store(ExecutingProcessor::Status::Spill);
+            else
+                owner.status.store(ExecutingProcessor::Status::Work);
             runnable.push_back(&owner);
             return;
 
@@ -212,9 +245,10 @@ void ProcessorRunner::prepareRound(ExecutingProcessor & owner, std::unique_lock<
     }
 }
 
-ProcessorRunner::ProcessorRunner(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, const ExecutionOptions & options_, size_t worker_id_)
+ProcessorRunner::ProcessorRunner(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, ProcessorsSpiller & spiller_, const ExecutionOptions & options_, size_t worker_id_)
     : pipeline(pipeline_)
     , profiler(profiler_)
+    , spiller(spiller_)
     , options(options_)
     , worker_id(worker_id_)
 {
@@ -233,6 +267,10 @@ void ProcessorRunner::run(ExecutingProcessor & picked)
             break;
         case ExecutingProcessor::Status::Work:
             runWork(picked);
+            runPrepare(picked);
+            break;
+        case ExecutingProcessor::Status::Spill:
+            runSpill(picked);
             runPrepare(picked);
             break;
         case ExecutingProcessor::Status::AsyncReady:

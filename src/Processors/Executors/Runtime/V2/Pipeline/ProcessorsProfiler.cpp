@@ -43,15 +43,11 @@ ProcessorsProfiler::ProcessorsProfiler(const ExecutionOptions & options_, size_t
     , collect_work_intervals(options.step_profiler && options.step_profiler->needCollectWorkIntervals())
     , threads(threads_)
 {
-}
-
-void ProcessorsProfiler::startExecution()
-{
     if (options.step_profiler)
         options.step_profiler->markExecutionStarted();
 }
 
-void ProcessorsProfiler::finishExecution(const Processors & left, std::exception_ptr exception) noexcept
+void ProcessorsProfiler::finish(const Processors & left, std::exception_ptr exception) noexcept
 {
     try
     {

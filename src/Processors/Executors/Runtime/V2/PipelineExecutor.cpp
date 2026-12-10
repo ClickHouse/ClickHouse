@@ -49,6 +49,9 @@ PipelineExecutor::PipelineExecutor(std::shared_ptr<Processors> processors_, Quer
 
 PipelineExecutor::~PipelineExecutor()
 {
+    if (spiller)
+        spiller->finish();
+
     if (process_list_element)
         process_list_element->removePipelineExecutor(this);
 }
@@ -60,9 +63,9 @@ void PipelineExecutor::start(size_t num_threads, bool concurrency_control)
     try
     {
         profiler.emplace(options, num_threads);
-        profiler->startExecution();
+        spiller.emplace(options, *processors);
         pipeline.emplace(processors);
-        pool.emplace(*pipeline, *profiler, options, num_threads, concurrency_control);
+        pool.emplace(*pipeline, *profiler, *spiller, options, num_threads, concurrency_control);
     }
     catch (Exception & exception)
     {
@@ -88,7 +91,8 @@ void PipelineExecutor::finish()
     is_finished = true;
 
     const auto exception = pool->getException();
-    profiler->finishExecution(*processors, exception);
+    spiller->finish();
+    profiler->finish(*processors, exception);
     if (exception)
         std::rethrow_exception(exception);
 

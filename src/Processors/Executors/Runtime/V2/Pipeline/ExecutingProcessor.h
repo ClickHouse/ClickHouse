@@ -23,6 +23,7 @@ struct ExecutingProcessor
         Idle,
         Prepare,
         Work,
+        Spill,
         Async,
         AsyncReady,
         UpdatePipeline,

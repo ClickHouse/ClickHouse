@@ -52,7 +52,13 @@ class WorkerPool
     WakeOutcome wakeWorker();
 
 public:
-    WorkerPool(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, const ExecutionOptions & options_, size_t max_threads_, bool concurrency_control);
+    WorkerPool(
+        ExecutingPipeline & pipeline_,
+        ProcessorsProfiler & profiler_,
+        ProcessorsSpiller & spiller_,
+        const ExecutionOptions & options_,
+        size_t max_threads_,
+        bool concurrency_control);
     ~WorkerPool();
 
     void run();

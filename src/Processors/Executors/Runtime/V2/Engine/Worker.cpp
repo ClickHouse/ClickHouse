@@ -56,11 +56,12 @@ size_t injectEarlyOffload(size_t room)
 
 }
 
-Worker::Worker(WorkerPool & pool_, ProcessorsProfiler & profiler_, size_t worker_id_)
+Worker::Worker(WorkerPool & pool_, ProcessorsProfiler & profiler_, ProcessorsSpiller & spiller_, size_t worker_id_)
     : pool(pool_)
     , profiler(profiler_)
+    , spiller(spiller_)
     , worker_id(worker_id_)
-    , runner(pool.pipeline, profiler, pool.options, worker_id)
+    , runner(pool.pipeline, profiler, spiller, pool.options, worker_id)
     , local_tasks(fmt::format("worker[{}].local_tasks", worker_id))
 {
     Wyrd::setName(park_futex, "worker[{}].park_futex", worker_id);
@@ -243,6 +244,7 @@ void Worker::execute(ExecutingProcessor & executing)
     }
 
     const auto & finished_processors = runner.getFinishedProcessors();
+    spiller.removeProcessors(finished_processors);
     pool.pipeline.recordAsFinished(finished_processors);
 
     if (runnable.size() > 1 || spawn_is_pending)
