@@ -72,6 +72,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonMetadataFilesCache.h>
 #include <Processors/Formats/Impl/ParquetMetadataCache.h>
+#include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
 #include <Storages/StreamingStorageRegistry.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
@@ -817,6 +818,9 @@ struct ContextSharedPart : boost::noncopyable
 #endif
 #if USE_PARQUET
     mutable ParquetMetadataCachePtr parquet_metadata_cache TSA_GUARDED_BY(mutex);   /// Cache of deserialized parquet metadata files.
+#endif
+#if USE_VORTEX
+    mutable Vortex::VortexMetadataCachePtr vortex_metadata_cache TSA_GUARDED_BY(mutex);   /// Cache of parsed footers of Vortex files.
 #endif
     AsynchronousMetrics * asynchronous_metrics TSA_GUARDED_BY(mutex) = nullptr;       /// Points to asynchronous metrics
     mutable PageCachePtr page_cache TSA_GUARDED_BY(mutex);                            /// Userspace page cache.
@@ -6524,6 +6528,49 @@ void Context::clearParquetMetadataCache() const
 
     /// Clear the cache without holding context mutex to avoid blocking context for a long time
     if (cache)
+        cache->clear();
+}
+#endif
+
+#if USE_VORTEX
+void Context::setVortexMetadataCache(size_t max_size_in_bytes, size_t max_entries)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (shared->vortex_metadata_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Vortex metadata cache has been already created.");
+
+    shared->vortex_metadata_cache = std::make_shared<Vortex::VortexMetadataCache>(max_size_in_bytes, max_entries);
+}
+
+void Context::updateVortexMetadataCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (!shared->vortex_metadata_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Vortex metadata cache was not created yet.");
+
+    size_t size = config.getUInt64("vortex_metadata_cache_size", DEFAULT_VORTEX_METADATA_CACHE_MAX_SIZE);
+    size_t max_entries = config.getUInt64("vortex_metadata_cache_max_entries", DEFAULT_VORTEX_METADATA_CACHE_MAX_ENTRIES);
+    if (size > max_cache_size)
+    {
+        size = max_cache_size;
+        LOG_DEBUG(shared->log, "Lowered Vortex metadata cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(size));
+    }
+    shared->vortex_metadata_cache->setMaxSizeInBytes(size);
+    shared->vortex_metadata_cache->setMaxCount(max_entries);
+}
+
+std::shared_ptr<Vortex::VortexMetadataCache> Context::tryGetVortexMetadataCache() const
+{
+    SharedLockGuard lock(shared->mutex);
+    return shared->vortex_metadata_cache;
+}
+
+void Context::clearVortexMetadataCache() const
+{
+    /// Clear the cache without holding context mutex to avoid blocking context for a long time
+    if (auto cache = tryGetVortexMetadataCache())
         cache->clear();
 }
 #endif

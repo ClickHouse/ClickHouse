@@ -40,6 +40,9 @@
 #if USE_PARQUET
 #    include <Processors/Formats/Impl/ParquetMetadataCache.h>
 #endif
+#if USE_VORTEX
+#    include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
+#endif
 #include <Storages/System/ServerSettingColumnsParams.h>
 #if ENABLE_DISTRIBUTED_CACHE
 #    include <Disks/IO/WriteBufferFromDistributedCache.h>
@@ -750,6 +753,8 @@ This setting can be modified at runtime and will take effect immediately.
     DECLARE(UInt64, parquet_metadata_cache_size, DEFAULT_PARQUET_METADATA_CACHE_MAX_SIZE, "Maximum size of parquet metadata cache in bytes. Zero means disabled.", 0) \
     DECLARE(UInt64, parquet_metadata_cache_max_entries, DEFAULT_PARQUET_METADATA_CACHE_MAX_ENTRIES, "Maximum size of parquet metadata files cache in entries. Zero means disabled.", 0) \
     DECLARE(Double, parquet_metadata_cache_size_ratio, DEFAULT_PARQUET_METADATA_CACHE_SIZE_RATIO, "The size of the protected queue (in case of SLRU policy) in the parquet metadata cache relative to the cache's total size.", 0) \
+    DECLARE(UInt64, vortex_metadata_cache_size, DEFAULT_VORTEX_METADATA_CACHE_MAX_SIZE, "Maximum size of the cache of parsed footers of Vortex files in bytes (see the setting `use_vortex_metadata_cache`). A footer counts with an estimate of the memory it keeps, also of the layouts that queries build from it later. Zero means disabled.", 0) \
+    DECLARE(UInt64, vortex_metadata_cache_max_entries, DEFAULT_VORTEX_METADATA_CACHE_MAX_ENTRIES, "Maximum number of files in the cache of parsed footers of Vortex files. Zero means no limit.", 0) \
     DECLARE(String, allowed_disks_for_table_engines, "", "List of disks allowed for use with Iceberg", 0) \
     DECLARE(String, vector_similarity_index_cache_policy, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_POLICY, "Vector similarity index cache eviction policy name. Possible values: `LRU`, `SLRU`, `SIEVE`.", 0) \
     DECLARE(UInt64, vector_similarity_index_cache_size, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_MAX_SIZE, R"(Size of cache for vector similarity indexes. Zero means disabled.
@@ -4309,6 +4314,17 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
         changeable_settings.insert(
             {"parquet_metadata_cache_max_entries",
              {std::to_string(parquet_metadata_cache->maxCount()), ChangeableWithoutRestart::Yes}});
+    }
+#endif
+#if USE_VORTEX
+    if (const auto vortex_metadata_cache = context->tryGetVortexMetadataCache())
+    {
+        changeable_settings.insert(
+            {"vortex_metadata_cache_size",
+             {std::to_string(vortex_metadata_cache->maxSizeInBytes()), ChangeableWithoutRestart::Yes}});
+        changeable_settings.insert(
+            {"vortex_metadata_cache_max_entries",
+             {std::to_string(vortex_metadata_cache->maxCount()), ChangeableWithoutRestart::Yes}});
     }
 #endif
 

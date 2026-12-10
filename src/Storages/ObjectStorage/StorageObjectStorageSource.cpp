@@ -300,11 +300,12 @@ namespace
         return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
     }
 
-    /// The identity of the credentials with which `object_storage` reads, for the key of the page cache: it serves bytes
-    /// without a request, so a reader must not get the bytes read with other credentials (e.g. a reader allowed to list
-    /// the objects but not to read them). `std::nullopt` if it is not known, then each read is authorized by a `HEAD`
-    /// request with its own credentials instead. Not used for `Web`, whose key includes the URLs and the headers.
-    std::optional<String> getCredentialsIdentityForPageCache(IObjectStorage & object_storage)
+    /// The identity of the credentials with which `object_storage` reads, for the keys of the page cache and of the
+    /// Vortex metadata cache: they serve what they keep without a request, so a reader must not get what was read with
+    /// other credentials (e.g. a reader allowed to list the objects but not to read them). `std::nullopt` if it is not
+    /// known, then a read uses these caches only after a request with its own credentials. Not used for the page cache
+    /// of `Web`, whose key includes the URLs and the headers.
+    std::optional<String> getCredentialsIdentity(IObjectStorage & object_storage)
     {
         switch (object_storage.getType())
         {
@@ -364,7 +365,8 @@ namespace
     /// Whether a read of a `Web` object can be served by any of several URLs (failover options of its URL shard, or all
     /// the URLs if the shard is not known). The metadata (`HEAD`) and the data (`GET`) are each taken from the first
     /// reachable URL, which is not recorded, and a strong ETag identifies the content only within one resource: two
-    /// hosts can serve different bytes under the same ETag. So such a read has no identity for the page cache.
+    /// hosts can serve different bytes under the same ETag. So such a read has no identity for the page cache and for
+    /// the caches of what is decoded from the object.
     bool webObjectHasSeveralURLs(const RelativePathWithMetadata & object_info, const WebObjectStorage & web_object_storage)
     {
         const auto & url_shards = web_object_storage.getURLShards();
@@ -486,6 +488,7 @@ namespace Setting
     extern const SettingsBoolAuto table_engine_read_through_distributed_cache;
     extern const SettingsUInt64 s3_path_filter_limit;
     extern const SettingsBool use_parquet_metadata_cache;
+    extern const SettingsBool use_vortex_metadata_cache;
     extern const SettingsBool use_columns_cache;
     extern const SettingsBool s3_validate_etag_on_read;
     extern const SettingsBool azure_validate_etag_on_read;
@@ -2597,20 +2600,31 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         const auto & object_format_settings = ordered_format_settings ? ordered_format_settings : format_settings;
 
         InputFormatPtr input_format;
-        /// The metadata of the object identifies its version for the Parquet metadata cache and
-        /// for the columns cache.
-        if ((context_->getSettingsRef()[Setting::use_parquet_metadata_cache] || context_->getSettingsRef()[Setting::use_columns_cache])
-            && (Poco::toLower(format_name) == "parquet")
-            && object_info->getObjectMetadata()->getContentCacheToken().has_value())
+        /// The metadata of the object identifies its version for the metadata caches of Parquet
+        /// and Vortex files and for the columns cache.
+        const auto & settings = context_->getSettingsRef();
+        const String format_name_lower = Poco::toLower(format_name);
+        const bool format_caches_by_version
+            = (format_name_lower == "parquet" && (settings[Setting::use_parquet_metadata_cache] || settings[Setting::use_columns_cache]))
+            || (format_name_lower == "vortex" && settings[Setting::use_vortex_metadata_cache]);
+        if (format_caches_by_version && object_info->getObjectMetadata()->getContentCacheToken().has_value())
         {
             std::optional<RelativePathWithMetadata> object_with_metadata = object_info->relative_path_with_metadata;
             if (object_info->isArchive())
                 object_with_metadata->relative_path = getArchiveEntryKey(object_info->getPath(), object_info->archive_entry_index);
             /// The relative path alone does not identify the object: another bucket, container or
-            /// endpoint can have an object with the same key and version token.
+            /// endpoint can have an object with the same key and version token. An object that
+            /// any of several URLs can serve has no identity, see `webObjectHasSeveralURLs`.
+            if (object_storage->getType() != ObjectStorageType::Web
+                || !webObjectHasSeveralURLs(*object_with_metadata, assert_cast<const WebObjectStorage &>(*object_storage)))
+                object_with_metadata->path_for_content_cache = getUniqueStoragePathIdentifier(*configuration, *object_info);
+            /// The metadata from a listing proves only the permission to list the objects, not to read them.
+            if (object_read_authorized)
+                object_with_metadata->credentials_identity_for_content_cache = String{};
+            else
+                object_with_metadata->credentials_identity_for_content_cache = getCredentialsIdentity(*object_storage);
             if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage_id))
             {
-                object_with_metadata->path_for_content_cache = getUniqueStoragePathIdentifier(*configuration, *object_info);
                 object_with_metadata->storage_type_for_content_cache = configuration->getType();
                 object_with_metadata->table_uuid_for_content_cache = *table_uuid;
             }
@@ -3072,7 +3086,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     String page_cache_credentials_identity;
     if (use_page_cache && object_storage->getType() != ObjectStorageType::Web)
     {
-        if (auto credentials_identity = getCredentialsIdentityForPageCache(*object_storage))
+        if (auto credentials_identity = getCredentialsIdentity(*object_storage))
         {
             page_cache_credentials_identity = std::move(*credentials_identity);
         }

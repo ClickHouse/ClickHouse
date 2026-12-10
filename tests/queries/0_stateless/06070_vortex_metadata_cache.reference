@@ -1,0 +1,28 @@
+larger than 64 KiB: 1
+first	20000	199990000	0	19999
+again	20000	199990000	0	19999
+disabled	20000	199990000	0	19999
+rewritten	20000	219990000	1000	20999
+rewritten-again	20000	219990000	1000	20999
+fresh	20000	239990000	2000	21999
+small	100	4950	0	99
+small-again	100	4950	0	99
+gzip	20000	199990000	0	19999
+gzip-again	20000	199990000	0	19999
+INCORRECT_DATA
+s3	20000	199990000	0	19999
+s3-again	20000	199990000	0	19999
+s3-rewritten	20000	259990000	3000	22999
+first	0	1
+again	1	0
+disabled	0	0
+rewritten	0	1
+rewritten-again	1	0
+fresh	0	0
+small	0	1
+small-again	0	1
+gzip	0	0
+gzip-again	0	0
+s3	0	1
+s3-again	1	0
+s3-rewritten	0	1

@@ -34,6 +34,7 @@ namespace DB::Vortex
 {
 struct VortexReadContext;
 class VortexFile;
+class VortexMetadataCache;
 }
 
 namespace DB::ArrowIPC
@@ -69,6 +70,9 @@ public:
     String getName() const override { return "VortexBlockInputFormat"; }
 
     bool isMinMaxFromStatisticsApplied() const override { return min_max_from_statistics; }
+
+    /// The footer of the file is taken from `cache` under `key`, or put there once it is read. Until `resetParser`.
+    void setMetadataCache(std::shared_ptr<Vortex::VortexMetadataCache> cache, String key);
 
     void resetParser() override;
 
@@ -234,6 +238,10 @@ private:
     FormatFilterInfoPtr format_filter_info;
     const bool is_remote_fs;
     const LoggerPtr log = getLogger("VortexBlockInputFormat");
+
+    /// See `setMetadataCache`.
+    std::shared_ptr<Vortex::VortexMetadataCache> metadata_cache;
+    String metadata_cache_key;
 
     std::atomic<int> is_stopped{0};
     bool preserve_order = false;

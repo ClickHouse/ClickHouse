@@ -197,12 +197,19 @@ struct RelativePathWithMetadata
     std::optional<String> path_for_glob_matching;
     std::optional<String> path_for_deduplication;
     bool derive_file_name_from_url_path = false;
-    /// For the caches of the decoded content of the object, such as the columns cache: the path that
-    /// identifies the object among all storages (with its namespace and connection, see
-    /// `StorageObjectStorageSource::getUniqueStoragePathIdentifier`), and the type of the storage,
-    /// which decides the source grant required to see the cached entries. Such caches are not used
-    /// for an object without them.
+    /// The path that identifies the object among all storages, with its namespace and connection
+    /// (see `StorageObjectStorageSource::getUniqueStoragePathIdentifier`). The caches of what is
+    /// decoded from the object, such as the columns cache and the Vortex metadata cache, are not
+    /// used for an object without it.
     std::optional<String> path_for_content_cache;
+    /// The identity of the credentials of the read, or an empty string if a request with them has authorized the read
+    /// or if the server reads the object with its own permissions. A reader can be allowed to list the objects but not
+    /// to read them, so the Vortex metadata cache, which answers without a request, is not used for an object without
+    /// it.
+    std::optional<String> credentials_identity_for_content_cache;
+    /// The type of the storage, which decides the source grant required to see the entries of the
+    /// columns cache. It stays `None` for an object that the columns cache does not take, see
+    /// `getColumnsCacheTableUUIDOfExternalFile`.
     ObjectStorageType storage_type_for_content_cache = ObjectStorageType::None;
     /// The table the object is read by, which decides who may see the cached entries, or the nil
     /// UUID for a table function. See `getColumnsCacheTableUUIDOfExternalFile`.

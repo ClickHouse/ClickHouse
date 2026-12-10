@@ -4796,6 +4796,7 @@ CONV_FN(SystemCommand, cmd)
         {CmdType::kStartThreadFuzzer, {"START THREAD FUZZER", true}},
         {CmdType::kStopThreadFuzzer, {"STOP THREAD FUZZER", true}},
         {CmdType::kDropParquetMetadataCache, {"DROP PARQUET METADATA CACHE", true}},
+        {CmdType::kDropVortexMetadataCache, {"DROP VORTEX METADATA CACHE", true}},
         {CmdType::kDropStatisticsCache, {"DROP STATISTICS CACHE", true}},
         {CmdType::kDropColumnsCache, {"DROP COLUMNS CACHE", true}},
         {CmdType::kDropEncryptionHeadersCache, {"DROP ENCRYPTION HEADERS CACHE", true}},

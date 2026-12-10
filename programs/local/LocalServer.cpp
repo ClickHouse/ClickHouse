@@ -217,6 +217,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 parquet_metadata_cache_size;
     extern const ServerSettingsUInt64 parquet_metadata_cache_max_entries;
     extern const ServerSettingsDouble parquet_metadata_cache_size_ratio;
+    extern const ServerSettingsUInt64 vortex_metadata_cache_size;
+    extern const ServerSettingsUInt64 vortex_metadata_cache_max_entries;
     extern const ServerSettingsUInt64 max_active_parts_loading_thread_pool_size;
     extern const ServerSettingsUInt64 max_io_thread_pool_free_size;
     extern const ServerSettingsUInt64 max_io_thread_pool_size;
@@ -1977,6 +1979,15 @@ void LocalServer::processConfig()
         LOG_INFO(log, "Lowered Parquet metadata cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(parquet_metadata_cache_size));
     }
     global_context->setParquetMetadataCache(parquet_metadata_cache_policy, parquet_metadata_cache_size, parquet_metadata_cache_max_entries, parquet_metadata_cache_size_ratio);
+#endif
+#if USE_VORTEX
+    size_t vortex_metadata_cache_size = server_settings[ServerSetting::vortex_metadata_cache_size];
+    if (vortex_metadata_cache_size > max_cache_size)
+    {
+        vortex_metadata_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered Vortex metadata cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(vortex_metadata_cache_size));
+    }
+    global_context->setVortexMetadataCache(vortex_metadata_cache_size, server_settings[ServerSetting::vortex_metadata_cache_max_entries]);
 #endif
 
     Names allowed_disks_table_engines;

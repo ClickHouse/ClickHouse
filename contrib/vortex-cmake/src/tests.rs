@@ -523,6 +523,7 @@ fn reader_options(io_concurrency: u32, coalesce: Option<(u64, u64)>) -> FFI_Vort
         io_concurrency,
         coalesce_max_gap_bytes,
         coalesce_max_read_bytes,
+        footer: ptr::null(),
     }
 }
 
@@ -1421,6 +1422,71 @@ fn ffi_read_coalescing() {
         coalesced < plain,
         "coalesced {coalesced} reads, plain {plain} reads"
     );
+}
+
+/// A file opened with the footer of an earlier reader is opened without a read, outlives that
+/// reader, and scans the same rows. The footer of a file that comes whole with its footer read is
+/// not given out, and a footer does not open a file that is too short for its segments.
+#[test]
+fn ffi_open_with_footer() {
+    let batches: Vec<RecordBatch> = (0..8)
+        .map(|batch| {
+            let ids: Vec<i64> = (0..10_000).map(|i| batch * 10_000 + i).collect();
+            let names: Vec<String> = ids.iter().map(|id| format!("{:016x}", id * 7919)).collect();
+            test_batch(ids, names.iter().map(|name| Some(name.as_str())).collect())
+        })
+        .collect();
+    let data = unsafe { write_file(batches) };
+    let host = TestHost::new(2);
+    unsafe {
+        let mut file = TestFile::new(data.clone());
+        let reader = open_reader(host.runtime(), &mut file, &reader_options(1, None));
+        let footer = vortex_ffi_reader_footer(reader);
+        assert!(!footer.is_null());
+        assert!(vortex_ffi_footer_memory_estimate(footer) > 0);
+        vortex_ffi_reader_free(reader);
+
+        let mut file = TestFile::new(data.clone());
+        let mut options = reader_options(1, None);
+        options.footer = footer;
+        let reader = open_reader(host.runtime(), &mut file, &options);
+        assert_eq!(file.reads(), 0);
+        assert_eq!(vortex_ffi_reader_row_count(reader), 80_000);
+        let consumer = run_scan(reader, &scan_options(), None, true);
+        assert_eq!(consumer.rows(), 80_000);
+        let mut chunks = consumer.chunks.lock().expect("lock");
+        chunks.sort_by_key(|(index, _)| *index);
+        let ids: Vec<i64> = chunks
+            .iter()
+            .flat_map(|(_, batch)| batch.columns[0].integers().collect::<Vec<_>>())
+            .collect();
+        assert_eq!(ids, (0..80_000).collect::<Vec<_>>());
+        drop(chunks);
+        vortex_ffi_reader_free(reader);
+
+        let mut short_file = TestFile::new(data[..data.len() / 2].to_vec());
+        let mut error: *mut c_char = ptr::null_mut();
+        let short_reader = vortex_ffi_reader_open(
+            host.runtime(),
+            short_file.context(),
+            read_from_vec,
+            short_file.data.len() as u64,
+            &options,
+            &mut error,
+        );
+        assert!(short_reader.is_null());
+        assert!(!error.is_null());
+        vortex_ffi_free_string(error);
+        vortex_ffi_footer_free(footer);
+
+        let mut small_file = TestFile::new(write_file(vec![test_batch(
+            vec![1, 2, 3],
+            vec![None, Some("a"), Some("b")],
+        )]));
+        let small_reader = open_reader(host.runtime(), &mut small_file, &reader_options(1, None));
+        assert!(vortex_ffi_reader_footer(small_reader).is_null());
+        vortex_ffi_reader_free(small_reader);
+    }
 }
 
 /// Nothing in here owns a thread: no reactor and no blocking pool may be left standing.

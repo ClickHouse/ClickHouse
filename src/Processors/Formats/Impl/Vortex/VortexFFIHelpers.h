@@ -13,6 +13,7 @@
 #include <mutex>
 
 struct FFI_VortexExpression;
+struct FFI_VortexFooter;
 struct FFI_VortexReader;
 struct FFI_VortexRuntime;
 enum class FFI_VortexComparisonOperator : int32_t;
@@ -37,6 +38,12 @@ struct VortexExpressionDeleter
     void operator()(FFI_VortexExpression * expression) const;
 };
 using VortexExpressionPtr = std::unique_ptr<FFI_VortexExpression, VortexExpressionDeleter>;
+
+struct VortexFooterDeleter
+{
+    void operator()(FFI_VortexFooter * footer) const;
+};
+using VortexFooterPtr = std::unique_ptr<FFI_VortexFooter, VortexFooterDeleter>;
 
 /// A Vortex file as the library reads it: by positioned reads. A buffer that supports concurrent positioned reads is
 /// read directly; one that can only seek is read under a lock, one read at a time; anything else is first read into
@@ -110,6 +117,8 @@ VortexExpressionPtr buildVortexExpression(Builder builder, Args... args)
     return expression;
 }
 
+/// Opens the file of `in`. With `footer`, which has to be the footer of this very file (`vortex_ffi_reader_footer`), the
+/// open does not read.
 FFI_VortexReader * openVortexReader(
     const FFI_VortexRuntime * runtime,
     ReadBuffer & in,
@@ -119,7 +128,8 @@ FFI_VortexReader * openVortexReader(
     VortexReadContext & read_context,
     std::shared_ptr<const ArrowIPC::ArrowSchema> & file_schema,
     size_t io_threads,
-    bool is_remote_fs);
+    bool is_remote_fs,
+    const FFI_VortexFooter * footer);
 
 }
 
