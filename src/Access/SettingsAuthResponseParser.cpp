@@ -48,8 +48,7 @@ SettingsAuthResponseParser::parse(const Poco::Net::HTTPResponse & response, Read
                     ReadBufferFromString buf(dump);
                     String unquoted;
                     bool is_dump = dump.starts_with('\'') && tryReadQuotedString(unquoted, buf) && buf.eof();
-                    result.settings.insert(
-                        result.settings.begin(), SettingChange{key, Field(is_dump ? std::move(unquoted) : std::move(name))});
+                    result.settings.insert(result.settings.begin(), SettingChange{key, Field(is_dump ? unquoted : name)});
                 }
                 else
                     result.settings.emplace_back(key, settingStringToValueUtil(key, value));
