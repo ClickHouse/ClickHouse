@@ -146,7 +146,7 @@ struct NumericColumn
     }
 };
 
-/// A column of a chunk whose values are shown as text.
+/// A column of a chunk whose values are categories or series.
 struct TextColumn
 {
     ColumnPtr holder;
@@ -158,13 +158,22 @@ struct TextColumn
     {
     }
 
-    /// The text of the value as it is. It tells the values apart, so it is the key of a category or of a series.
-    /// What is shown is `sanitizeChartText` of it: two different values can be shown as the same text.
-    [[nodiscard]] String get(size_t row, const FormatSettings & settings) const
+    /// What tells the values apart: the key of a category or of a series. It is the value itself, in its binary form,
+    /// and not its text: two different values can have the same text, such as the two times of the hour
+    /// that is repeated when the clocks are set back, or two strings that differ in a control character.
+    [[nodiscard]] String key(size_t row, const FormatSettings & settings) const
+    {
+        WriteBufferFromOwnString buf;
+        serialization->serializeBinary(*holder, row, buf, settings);
+        return std::move(buf.str());
+    }
+
+    /// The text of the value as it is shown.
+    [[nodiscard]] String text(size_t row, const FormatSettings & settings) const
     {
         WriteBufferFromOwnString buf;
         serialization->serializeText(*holder, row, buf, settings);
-        return std::move(buf.str());
+        return sanitizeChartText(buf.str());
     }
 };
 
@@ -393,7 +402,7 @@ void fillHeatmapData(
 
             if (y_texts)
             {
-                auto [it, inserted] = row_indices.try_emplace(y_texts->get(row, settings), data.y_categories.size());
+                auto [it, inserted] = row_indices.try_emplace(y_texts->key(row, settings), data.y_categories.size());
                 if (inserted)
                 {
                     if (data.y_categories.size() >= MAX_HEATMAP_ROWS)
@@ -401,7 +410,7 @@ void fillHeatmapData(
                             "The column `{}` has more than {} distinct values, and each of them is a row of the heatmap. "
                             "Leave fewer of its values in the query, for example, by combining the smaller ones into one",
                             header.getByPosition(columns.y.front()).name, MAX_HEATMAP_ROWS);
-                    data.y_categories.push_back(sanitizeChartText(it->first));
+                    data.y_categories.push_back(y_texts->text(row, settings));
                 }
                 y = static_cast<Float64>(it->second);
             }
@@ -409,7 +418,7 @@ void fillHeatmapData(
             size_t first_series = 0;
             if (series_texts)
             {
-                auto [it, inserted] = series_indices.try_emplace(series_texts->get(row, settings), data.series.size());
+                auto [it, inserted] = series_indices.try_emplace(series_texts->key(row, settings), data.series.size());
                 if (inserted)
                 {
                     if (data.series.size() >= MAX_SERIES)
@@ -417,7 +426,7 @@ void fillHeatmapData(
                             "The column `{}` splits the chart into more than {} series. "
                             "Leave fewer of its values in the query, for example, by combining the smaller ones into one",
                             header.getByPosition(*columns.series).name, MAX_SERIES);
-                    data.series.emplace_back().name = sanitizeChartText(it->first);
+                    data.series.emplace_back().name = series_texts->text(row, settings);
                 }
                 first_series = it->second;
             }
@@ -738,9 +747,9 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
             Float64 x = 0;
             if (x_texts)
             {
-                auto [it, inserted] = category_indices.try_emplace(x_texts->get(row, settings), data.categories.size());
+                auto [it, inserted] = category_indices.try_emplace(x_texts->key(row, settings), data.categories.size());
                 if (inserted)
-                    data.categories.push_back(sanitizeChartText(it->first));
+                    data.categories.push_back(x_texts->text(row, settings));
                 x = static_cast<Float64>(it->second);
             }
             else if (x_values)
@@ -757,8 +766,7 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
             size_t first_series = 0;
             if (series_texts)
             {
-                String key = series_texts->get(row, settings);
-                auto [it, inserted] = first_series_of_key.try_emplace(key, data.series.size());
+                auto [it, inserted] = first_series_of_key.try_emplace(series_texts->key(row, settings), data.series.size());
                 if (inserted)
                 {
                     if (data.series.size() + y_names.size() > MAX_SERIES)
@@ -767,7 +775,7 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
                             "Leave fewer of its values in the query, for example, by combining the smaller ones into one",
                             header.getByPosition(*columns.series).name, MAX_SERIES);
 
-                    String name = sanitizeChartText(key);
+                    String name = series_texts->text(row, settings);
                     for (const auto & y_name : y_names)
                         data.series.emplace_back().name = y_names.size() == 1 ? name : fmt::format("{}, {}", name, y_name);
                 }

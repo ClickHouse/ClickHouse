@@ -66,6 +66,25 @@ c │█▊ 1
   │
 d │███▍ 2
   │██████████████████████████████████ 20
+-- different values with the same text: the two times of the hour that is repeated when the clocks are set back
+text: value | category | 0 | 10 | 2026-10-25 02:30:00 | 2026-10-25 02:30:00 | 0 | x
+title: x: 0\ncategory: 2026-10-25 02:30:00\nvalue: 1 | x: 0\ncategory: 2026-10-25 02:30:00\nvalue: 10
+value 0 ░▒▓█ 10
+category
+2026-10-25 02:3… │░░░░░░░░░░░░░░░░░░░░░░
+2026-10-25 02:3… │██████████████████████
+                 └───────────┬──────────
+                             0
+                             x
+-- the same times as the series of lines
+■ 2026-10-25 02:30:00  ■ 2026-10-25 02:30:00
+5 ┤
+  │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠄
+  │⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⣉⣉⣉⣉⣉⣉⣉⣉⣉⡡⠤⠤⠤⠤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠂
+0 ┤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉
+  └┬──────────────────────┬──────────────────────┬
+   0                     0.5                     1
+                          x
 -- characters that are not text: the last two code points of a plane, U+FDD0, and a surrogate
 text: value | \ufffd | \ufffd | a\ufffdb | \ufffd | \ufffd | c\ufffd\ufffd\ufffdd | 1 | 1 | 1 | 1 | 1 | 1
 title: \ufffd: 1 | \ufffd: 1 | a\ufffdb: 1 | \ufffd: 1 | \ufffd: 1 | c\ufffd\ufffd\ufffdd: 1

@@ -68,6 +68,15 @@ echo '-- the series of bars'
 text --chart_text_width 40 --query "
     SELECT * FROM values('category String, series String, value UInt8', ('c', 'a\n', 1), ('c', 'a\t', 10), ('d', 'a\n', 2), ('d', 'a\t', 20))"
 
+echo '-- different values with the same text: the two times of the hour that is repeated when the clocks are set back'
+SAME_TIME="SELECT 0 AS x, toDateTime(1792888200 + number * 3600, 'Europe/Berlin') AS category, number * 9 + 1 AS value FROM numbers(2)"
+image --chart_type heatmap --query "$SAME_TIME"
+text --chart_type heatmap --chart_text_width 40 --query "$SAME_TIME"
+
+echo '-- the same times as the series of lines'
+text --chart_series time --chart_text_width 50 --chart_text_height 8 --query "
+    SELECT intDiv(number, 2) AS x, toDateTime(1792888200 + number % 2 * 3600, 'Europe/Berlin') AS time, number AS y FROM numbers(4)"
+
 echo '-- characters that are not text: the last two code points of a plane, U+FDD0, and a surrogate'
 NOT_TEXT="SELECT arrayJoin(['\xEF\xBF\xBF', '\xEF\xBF\xBE', 'a\xEF\xB7\x90b', '\xF0\x9F\xBF\xBF', '\xF4\x8F\xBF\xBE', 'c\xED\xA0\x80d']) AS category, 1 AS value"
 image --query "$NOT_TEXT"
