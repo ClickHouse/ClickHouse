@@ -1,4 +1,5 @@
 #include <Common/typeid_cast.h>
+#include <base/arithmeticOverflow.h>
 #include <optional>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
@@ -27,6 +28,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
+    extern const int TOO_LARGE_ARRAY_SIZE;
     extern const int TYPE_MISMATCH;
 }
 
@@ -157,7 +159,9 @@ static ColumnWithTypeAndName getArrayOfSizes(const ColumnWithTypeAndName & colum
     {
         size_t index = replicated ? replicated->getIndexes().getIndexAt(row) : row;
         UInt64 size = sizes ? sizes->getData()[index] : array->getOffsets()[index] - array->getOffsets()[static_cast<ssize_t>(index) - 1];
-        total += is_left ? std::max<UInt64>(size, 1) : size;
+        /// a forged plan can pass any UInt64 column as the sizes
+        if (common::addOverflow(total, is_left ? std::max<UInt64>(size, 1) : size, total))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "The total size of the arrays in ARRAY JOIN is too large");
         offsets[row] = total;
     }
 
