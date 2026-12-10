@@ -16,9 +16,13 @@ Collections defined in the server configuration files are rendered from the conf
 never part of a backup; restoring a backed-up collection does not overwrite a configuration-defined
 collection with the same name.
 
-The export works with every named collections storage type and every backup destination. With a
-Keeper storage shared by several hosts, one host of a `BACKUP ON CLUSTER` or `RESTORE ON CLUSTER`
-query handles the collections for all of them.
+The export works with every named collections storage type and every destination of a `BACKUP`
+query. With a Keeper storage shared by several hosts, one host of a `BACKUP ON CLUSTER` or
+`RESTORE ON CLUSTER` query handles the collections for all of them.
+
+ClickHouse Cloud backups don't support named collections yet, so restoring tables or dictionaries
+that use them fails. See [Cloud compatibility](/products/cloud/guides/cloud-compatibility#named-collections)
+for what to do if you need to restore a backup.
 
 For earlier versions, see [Versions before 26.11](#versions-before-26-11).
 
@@ -182,7 +186,8 @@ version 25.5 or later: earlier versions don't have the `source` and `create_quer
 
    `source` is `SQL` for a DDL-created collection and `CONFIG` for one from the server configuration.
 
-2. Save the DDL-created collections as SQL statements in a new directory, `nc_export`:
+2. Save the DDL-created collections as SQL statements in a new directory, `nc_export`. Run the
+   command from a directory that only you can write to, such as your home directory:
 
    ```bash
    (umask 077; mkdir nc_export && clickhouse-client --format_display_secrets_in_show_and_select=1 --query "
@@ -193,8 +198,8 @@ version 25.5 or later: earlier versions don't have the `source` and `create_quer
    The file holds the credentials in clear text. With `umask 077`, only their owner can access the
    new directory and the file. Keep the directory as protected as the server configuration.
 
-   `mkdir` fails if `nc_export` already exists, so the file is never written into an older directory
-   or one created by someone else. To run the command again, remove `nc_export` first.
+   `mkdir` fails if `nc_export` already exists, so the file is never written into an older
+   directory. To run the command again, remove `nc_export` first.
 
    The statements hold the secret values only when the server setting
    [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
@@ -213,7 +218,9 @@ version 25.5 or later: earlier versions don't have the `source` and `create_quer
 
 With the default `local` storage, each DDL-created collection is also a `<collection>.sql` file in
 the `named_collections` directory of the server's [`path`](/reference/settings/server-settings/settings/other#path),
-by default `/var/lib/clickhouse/named_collections/`. These files also hold the credentials in clear
-text. Copy them into the same directory of the restoring server while it is stopped, and make their
-owner the user the server runs as, usually `clickhouse`. The collections are loaded when it starts,
-and the source server needs no change of `display_secrets_in_show_and_select`.
+by default `/var/lib/clickhouse/named_collections/`. These files also hold the credentials in
+clear text.
+
+Copy them into the same directory of the restoring server while it is stopped. The user the server
+runs as, usually `clickhouse`, must own the copied files and the directory. The collections are
+loaded when it starts, and the source server needs no change of `display_secrets_in_show_and_select`.
