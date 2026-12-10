@@ -37,9 +37,15 @@ measure()
         SYSTEM FLUSH LOGS query_log;
         SELECT memory_usage, ProfileEvents['HashJoinFingerprintBytes'] FROM system.query_log
             WHERE type='QueryFinish' AND log_comment='output-budget' FORMAT TSV;
-    ")
-    [[ ${output%%$'\n'*} == $'2097152\t1072693248' ]] || { echo "Unexpected join result: $output" >&2; return 1; }
-    echo "${output#*$'\n'}"
+    ") || return 1
+    local expected=$'2097152\t1072693248\n'
+    local metrics=${output#"$expected"}
+    local pair=$'^[0-9]+\t[0-9]+$'
+    if [[ $metrics == "$output" || ! $metrics =~ $pair ]]; then
+        echo "Expected the join result and one QueryFinish metric row, got: $output" >&2
+        return 1
+    fi
+    echo "$metrics"
 }
 
 # Allow for build-dependent allocation sizes. The reported failure used 7,600,000
