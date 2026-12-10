@@ -10692,11 +10692,14 @@ bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel
 {
     const auto & settings_ref = getSettingsRef();
 
+    /// Only this server has the transaction of the query: other replicas would read without its snapshot. A query that
+    /// does not use parallel replicas is not rejected by their checks either, also with `enable_parallel_replicas = 2`.
     return settings_ref[Setting::allow_experimental_parallel_reading_from_replicas] > 0
         && settings_ref[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
         && (settings_ref[Setting::max_parallel_replicas] > 1
             || !settings_ref[Setting::parallel_replicas_prefer_local_replica])
-        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0);
+        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0)
+        && !merge_tree_transaction;
 }
 
 bool Context::mayUseTaskBasedParallelReplicas() const
@@ -10726,10 +10729,8 @@ bool Context::canReplaceClusterEngineWithClusterVariant() const
 
 bool Context::canUseParallelReplicasOnInitiator() const
 {
-    /// Only this server has the transaction of the query: other replicas would read without its snapshot.
     return canUseTaskBasedParallelReplicas() && !getClientInfo().collaborate_with_initiator
-        && (!is_sql_security_overridden_body || getSettingsRef()[Setting::parallel_replicas_plan_based])
-        && !merge_tree_transaction;
+        && (!is_sql_security_overridden_body || getSettingsRef()[Setting::parallel_replicas_plan_based]);
 }
 
 bool Context::canUseParallelReplicasOnFollower() const

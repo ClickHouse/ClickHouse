@@ -16,6 +16,9 @@ SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_f
 SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, parallel_replicas_plan_based = 0, log_comment = '06070_transaction_read_implicit_0';
 SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, parallel_replicas_plan_based = 1, log_comment = '06070_transaction_read_implicit_1';
 
+-- Forced parallel replicas are rejected inside a transaction, with the reason.
+SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, enable_parallel_replicas = 2; -- { serverError SUPPORT_IS_DISABLED }
+
 -- Reads in an explicit transaction that has written something stay on the initiator too. An async insert is not supported
 -- inside a transaction.
 BEGIN TRANSACTION;
