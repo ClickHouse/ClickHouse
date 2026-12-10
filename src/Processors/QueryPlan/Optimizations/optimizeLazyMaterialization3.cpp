@@ -1484,23 +1484,36 @@ NodeSet collectInputs(const ActionsDAG::NodeRawConstPtrs & nodes)
     return inputs;
 }
 
-/// The columns that a filter pushed into a read computes the columns `names` from, with `dag`, its actions. A name that is
-/// not an output of `dag` is a column the read reads after the filter, and stays as it is.
-NameSet columnsBeforeFilter(const ActionsDAG & dag, const NameSet & names)
+using OutputsByName = UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *>;
+
+/// The outputs of `dag` by name. For a repeated name, the first output is kept, as `ActionsDAG::tryFindInOutputs` finds it.
+OutputsByName outputsByName(const ActionsDAG & dag)
 {
-    NameSet columns;
-    ActionsDAG::NodeRawConstPtrs outputs;
-    for (const auto & name : names)
+    OutputsByName outputs;
+    for (const auto * output : dag.getOutputs())
+        outputs.emplace(output->result_name, output);
+    return outputs;
+}
+
+/// The columns that a filter pushed into a read computes the columns `names` from, with `outputs`, the outputs of its actions
+/// by name. A name that is not an output is a column the read reads after the filter, and stays as it is.
+NameSet columnsBeforeFilter(const OutputsByName & outputs, NameSet names)
+{
+    ActionsDAG::NodeRawConstPtrs nodes;
+    for (auto it = names.begin(); it != names.end();)
     {
-        if (const auto * output = dag.tryFindInOutputs(name))
-            outputs.push_back(output);
+        if (const auto output = outputs.find(*it); output != outputs.end())
+        {
+            nodes.push_back(output->second);
+            it = names.erase(it);
+        }
         else
-            columns.insert(name);
+            ++it;
     }
 
-    for (const auto * input : collectInputs(outputs))
-        columns.insert(input->result_name);
-    return columns;
+    for (const auto * input : collectInputs(nodes))
+        names.insert(input->result_name);
+    return names;
 }
 
 /// Whether the logical join can become a `FullSortingMergeJoin`, which outputs its rows sorted by its keys.
@@ -1546,12 +1559,14 @@ bool sortingStaysFull(const MergedPlanDAG & merged, const SortDescription & desc
             /// A filter pushed into the read can fix a column as well. The row-level filter runs before `PREWHERE`.
             const auto prewhere = merge_tree->getPrewhereInfo();
             const auto row_level_filter = merge_tree->getRowLevelFilter();
+            const auto prewhere_outputs = prewhere ? outputsByName(prewhere->prewhere_actions) : OutputsByName{};
+            const auto row_level_filter_outputs = row_level_filter ? outputsByName(row_level_filter->actions) : OutputsByName{};
             const auto columns_before_filters = [&](NameSet names)
             {
                 if (prewhere)
-                    names = columnsBeforeFilter(prewhere->prewhere_actions, names);
+                    names = columnsBeforeFilter(prewhere_outputs, std::move(names));
                 if (row_level_filter)
-                    names = columnsBeforeFilter(row_level_filter->actions, names);
+                    names = columnsBeforeFilter(row_level_filter_outputs, std::move(names));
                 return names;
             };
 
@@ -1560,7 +1575,7 @@ bool sortingStaysFull(const MergedPlanDAG & merged, const SortDescription & desc
                 for (const auto * input : collectInputs({&prewhere->prewhere_actions.findInOutputs(prewhere->prewhere_column_name)}))
                     filter_columns.insert(input->result_name);
             if (row_level_filter)
-                filter_columns.merge(columnsBeforeFilter(row_level_filter->actions, NameSet{row_level_filter->column_name}));
+                filter_columns.merge(columnsBeforeFilter(row_level_filter_outputs, NameSet{row_level_filter->column_name}));
             filter_columns = columns_before_filters(std::move(filter_columns));
 
             for (size_t position = 0; position < source.inputs.size(); ++position)
