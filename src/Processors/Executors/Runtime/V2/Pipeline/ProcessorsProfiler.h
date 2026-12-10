@@ -25,7 +25,7 @@ class ProcessorsProfiler
         WorkIntervals intervals;
         std::unique_ptr<OpenTelemetry::SpanHolder> span;
         StepWallClock * clock = nullptr;
-        UInt64 work_started_ns = 0;
+        UInt64 task_started_ns = 0;
     };
 
 public:
@@ -36,8 +36,8 @@ public:
     void finishExecution(const Processors & left, std::exception_ptr exception) noexcept;
 
     /// Processors
-    void startWork(size_t thread, IProcessor & processor);
-    void finishWork(size_t thread, IProcessor & processor);
+    void startTask(size_t thread, IProcessor & processor);
+    void finishTask(size_t thread, IProcessor & processor);
     void recordInputWait(IProcessor & processor, bool was_waiting, bool is_waiting) const;
     void recordOutputWait(IProcessor & processor, bool was_waiting, bool is_waiting) const;
     void reportRemoved(const Processors & group);

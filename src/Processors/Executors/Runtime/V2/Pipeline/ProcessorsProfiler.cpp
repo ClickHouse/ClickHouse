@@ -76,7 +76,7 @@ void ProcessorsProfiler::finishExecution(const Processors & left, std::exception
     }
 }
 
-void ProcessorsProfiler::startWork(size_t thread, IProcessor & processor)
+void ProcessorsProfiler::startTask(size_t thread, IProcessor & processor)
 {
     if (!isWorkProfiled(options))
         return;
@@ -100,29 +100,29 @@ void ProcessorsProfiler::startWork(size_t thread, IProcessor & processor)
             state.clock->onEnter();
     }
 
-    state.work_started_ns = Wyrd::monotonicNanoseconds();
+    state.task_started_ns = Wyrd::monotonicNanoseconds();
 }
 
-void ProcessorsProfiler::finishWork(size_t thread, IProcessor & processor)
+void ProcessorsProfiler::finishTask(size_t thread, IProcessor & processor)
 {
     if (!isWorkProfiled(options))
         return;
 
     auto & state = threads[thread];
 
-    const UInt64 elapsed_ns = Wyrd::monotonicNanoseconds() - state.work_started_ns;
+    const UInt64 elapsed_ns = Wyrd::monotonicNanoseconds() - state.task_started_ns;
     processor.elapsed_ns += elapsed_ns;
     if (state.span)
         state.span->addAttribute("execution_time_ms", elapsed_ns / 1000U);
     if (collect_work_intervals)
-        state.intervals.emplace_back(state.work_started_ns, elapsed_ns, processor.getQueryPlanStepIndex());
+        state.intervals.emplace_back(state.task_started_ns, elapsed_ns, processor.getQueryPlanStepIndex());
 
     if (state.clock)
         state.clock->onLeave();
 
     state.clock = nullptr;
     state.span.reset();
-    state.work_started_ns = 0;
+    state.task_started_ns = 0;
 }
 
 void ProcessorsProfiler::recordInputWait(IProcessor & processor, bool was_waiting, bool is_waiting) const
