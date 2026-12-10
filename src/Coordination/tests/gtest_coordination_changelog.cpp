@@ -21,8 +21,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <fstream>
 #include <future>
 #include <thread>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 
 namespace DB
@@ -33,6 +37,7 @@ namespace FailPoints
     extern const char keeper_changelog_removed_from_disk_set[];
     extern const char keeper_changelog_preallocate_no_space[];
     extern const char keeper_changelog_write_thread_before_append[];
+    extern const char keeper_changelog_zero_tail_truncate_error[];
 }
 
 namespace ErrorCodes
@@ -60,6 +65,7 @@ namespace ProfileEvents
     extern const Event KeeperLogsEntryReadFromCommitReadAhead;
     extern const Event KeeperLogsEntryReadFromLatestCache;
     extern const Event KeeperChangelogStartupReadEntries;
+    extern const Event KeeperChangelogZeroTailTruncations;
 }
 
 
@@ -5075,5 +5081,571 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadOutOfScopeCompressionDoesNotFor
         EXPECT_EQ(reference.termAt(i), parallel_reader.termAt(i)) << "index " << i;
 }
 
+
+// Zero tail: zero bytes after the last record of a changelog file are the clean end of the file. A crash in a file that was
+// written with zeros beyond its records leaves them. The startup read cuts them off.
+
+namespace
+{
+
+/// A record header on disk: checksum 8, version 1, index 8, term 8, value type 4 and blob size 8 bytes.
+constexpr size_t ZERO_TAIL_TEST_HEADER_BYTES = 37;
+
+UInt64 profileEventValue(ProfileEvents::Event event)
+{
+    return ProfileEvents::global_counters[event];
+}
+
+void appendBytes(const std::string & path, const std::string & bytes)
+{
+    DB::WriteBufferFromFile file(path, DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
+    file.write(bytes.data(), bytes.size());
+    file.finalize();
+}
+
+/// Appends `size` zero bytes to the end of the file.
+void appendZeroBytes(const std::string & path, size_t size)
+{
+    appendBytes(path, std::string(size, '\0'));
+}
+
+/// Overwrites `size` bytes of the file at `offset` with zeros. The size of the file does not change.
+void overwriteWithZeroBytes(const std::string & path, size_t offset, size_t size)
+{
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+    ASSERT_NE(fd, -1) << path;
+    const std::string zeros(size, '\0');
+    EXPECT_EQ(::pwrite(fd, zeros.data(), zeros.size(), static_cast<off_t>(offset)), static_cast<ssize_t>(size));
+    EXPECT_EQ(::close(fd), 0);
+}
+
+std::string readFirstBytes(const std::string & path, size_t size)
+{
+    std::ifstream file(path, std::ios::binary);
+    std::string bytes(size, '\0');
+    file.read(bytes.data(), static_cast<std::streamsize>(size));
+    EXPECT_EQ(static_cast<size_t>(file.gcount()), size) << path;
+    return bytes;
+}
+
+/// Opens a `Changelog` on the log disk of the context and reads it. The context must point to the log directory.
+std::unique_ptr<DB::Changelog> openZeroTailChangelog(
+    const LoggerPtr & log, const DB::KeeperContextPtr & context, const DB::LogFileSettings & settings, bool force_serial)
+{
+    auto changelog = std::make_unique<DB::Changelog>(log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, context);
+    changelog->setForceSerialStartupReadForTesting(force_serial);
+    changelog->readChangelogAndInitWriter(0, 0);
+    return changelog;
+}
+
+/// Appends the entries [first, last] with `appendEntry`, and waits until they are durable. Entry `i` has the term `i * 10`.
+void appendZeroTailEntries(DB::Changelog & changelog, uint64_t first, uint64_t last)
+{
+    ASSERT_EQ(changelog.getNextEntryIndex(), first);
+    for (uint64_t i = first; i <= last; ++i)
+        changelog.appendEntry(i, getLogEntry("entry_" + std::to_string(i), i * 10));
+    ASSERT_TRUE(changelog.flush());
+}
+
+/// Writes the entries [first, last] with a new `Changelog` and closes it.
+void writeZeroTailEntries(
+    const LoggerPtr & log, const DB::KeeperContextPtr & context, const DB::LogFileSettings & settings, uint64_t first, uint64_t last)
+{
+    auto changelog = openZeroTailChangelog(log, context, settings, /*force_serial=*/true);
+    appendZeroTailEntries(*changelog, first, last);
+}
+
+/// The changelog has exactly the entries [1, count] written by `appendZeroTailEntries`.
+void expectZeroTailEntries(const DB::Changelog & changelog, uint64_t count)
+{
+    ASSERT_EQ(changelog.size(), count);
+    for (uint64_t i = 1; i <= count; ++i)
+    {
+        const auto entry = changelog.entryAt(i);
+        ASSERT_NE(entry, nullptr) << "index " << i;
+        EXPECT_EQ(entry->get_term(), i * 10) << "index " << i;
+    }
+}
+
+/// The status of the changelog file with this name in `system.keeper_changelogs`.
+std::optional<DB::KeeperChangelogStatus> changelogStatus(const DB::Changelog & changelog, const std::string & file_name)
+{
+    for (const auto & status : changelog.getChangelogsStatus())
+        if (fs::path(status.path).filename() == file_name)
+            return status;
+    return std::nullopt;
+}
+
+DB::LogFileSettings zeroTailSettings(uint64_t rotate_interval, bool compress_logs = false)
+{
+    return DB::LogFileSettings{
+        .force_sync = true, .compress_logs = compress_logs, .rotate_interval = rotate_interval, .startup_read_max_streams = 4};
+}
+
+std::string serialOrParallelTrace(bool force_serial)
+{
+    return force_serial ? "serial startup read" : "parallel startup read";
+}
+
+}
+
+/// A real record never has an all-zero header: the checksum of that header is not 0, so zeros cannot pass the
+/// checksum check, and a Raft index is never 0.
+TEST(ChangelogZeroRecord, ZeroRecordChecksumIsNotZero)
+{
+    DB::ChangelogRecord record;
+    record.header.version = DB::ChangelogVersion::V0;
+    record.header.index = 0;
+    record.header.term = 0;
+    record.header.value_type = 0;
+    record.header.blob_size = 0;
+    record.blob = nullptr;
+
+    EXPECT_NE(DB::computeRecordChecksum(record), 0u);
+}
+
+TYPED_TEST(CoordinationChangelogTest, ZeroTailIsCleanEnd)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    for (const bool force_serial : {true, false})
+    {
+        SCOPED_TRACE(serialOrParallelTrace(force_serial));
+
+        ChangelogDirTest test("./logs");
+        this->setLogDirectory("./logs");
+        const auto settings = zeroTailSettings(/*rotate_interval=*/5);
+
+        /// changelog_1_5.bin has entries 1-5, changelog_6_10.bin has entries 6-7
+        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
+        const std::string last_file = "./logs/changelog_6_10.bin";
+        ASSERT_TRUE(fs::exists(last_file));
+        const auto data_size = fs::file_size(last_file);
+
+        appendZeroBytes(last_file, 1024 * 1024 + 123);
+        ASSERT_EQ(fs::file_size(last_file), data_size + 1024 * 1024 + 123);
+
+        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+        {
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+            expectZeroTailEntries(*changelog, 7);
+
+            const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
+            ASSERT_TRUE(status.has_value());
+            EXPECT_FALSE(status->is_broken);
+            EXPECT_TRUE(status->active);
+
+            EXPECT_EQ(fs::file_size(last_file), data_size);
+            EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
+
+            /// The writer continues in the same file: nothing is lost behind the zeros that were there.
+            appendZeroTailEntries(*changelog, 8, 9);
+            EXPECT_FALSE(fs::exists("./logs/changelog_8_12.bin"));
+        }
+
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+        expectZeroTailEntries(*changelog, 9);
+        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
+    }
+}
+
+/// 1-36 bytes before the end of the file that are all zero are a zero tail too, and so are exactly 37 and 38 bytes.
+TYPED_TEST(CoordinationChangelogTest, ZeroTailShort)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    for (const size_t zero_bytes : {1, 20, 36, 37, 38})
+    {
+        SCOPED_TRACE("zero_bytes=" + std::to_string(zero_bytes));
+
+        ChangelogDirTest test("./logs");
+        this->setLogDirectory("./logs");
+        const auto settings = zeroTailSettings(/*rotate_interval=*/10);
+
+        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
+        const std::string file = "./logs/changelog_1_10.bin";
+        const auto data_size = fs::file_size(file);
+        appendZeroBytes(file, zero_bytes);
+
+        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+        expectZeroTailEntries(*changelog, 7);
+
+        const auto status = changelogStatus(*changelog, "changelog_1_10.bin");
+        ASSERT_TRUE(status.has_value());
+        EXPECT_FALSE(status->is_broken);
+        EXPECT_EQ(fs::file_size(file), data_size);
+        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
+    }
+}
+
+/// A file that is not the last one is cut as well, and a `Changelog::writeAt` into it appends right after its records.
+TYPED_TEST(CoordinationChangelogTest, ZeroTailInNonLastFile)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    for (const bool force_serial : {true, false})
+    {
+        SCOPED_TRACE(serialOrParallelTrace(force_serial));
+
+        ChangelogDirTest test("./logs");
+        this->setLogDirectory("./logs");
+        const auto settings = zeroTailSettings(/*rotate_interval=*/5);
+
+        /// changelog_1_5.bin, changelog_6_10.bin, changelog_11_15.bin
+        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 12);
+        const std::string first_file = "./logs/changelog_1_5.bin";
+        const auto data_size = fs::file_size(first_file);
+        appendZeroBytes(first_file, 1024 * 1024);
+
+        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+        {
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+            expectZeroTailEntries(*changelog, 12);
+            EXPECT_EQ(fs::file_size(first_file), data_size);
+            EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
+
+            const auto status = changelogStatus(*changelog, "changelog_1_5.bin");
+            ASSERT_TRUE(status.has_value());
+            EXPECT_FALSE(status->is_broken);
+
+            /// Overwrite from index 3: the new entry goes into changelog_1_5.bin, after its last record (entry 5). The old
+            /// entries 3-5 stay in the file, and are superseded by the new one.
+            changelog->writeAt(3, getLogEntry("entry_3_rewritten", 31));
+            ASSERT_TRUE(changelog->flush());
+            EXPECT_EQ(changelog->size(), 3);
+        }
+
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+        ASSERT_EQ(changelog->size(), 3);
+        EXPECT_EQ(changelog->entryAt(1)->get_term(), 10);
+        EXPECT_EQ(changelog->entryAt(2)->get_term(), 20);
+        EXPECT_EQ(changelog->entryAt(3)->get_term(), 31);
+    }
+}
+
+/// An all-zero header followed by non-zero data is a hole where a record was written, not the end of the file.
+/// It is a read error, as on master: the file is broken at its end, and it is not truncated.
+TYPED_TEST(CoordinationChangelogTest, ZeroHoleIsNotCleanEnd)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    for (const bool force_serial : {true, false})
+    {
+        SCOPED_TRACE(serialOrParallelTrace(force_serial));
+
+        ChangelogDirTest test("./logs");
+        this->setLogDirectory("./logs");
+        const auto settings = zeroTailSettings(/*rotate_interval=*/5);
+
+        /// changelog_1_5.bin has entries 1-5, changelog_6_10.bin has entries 6-7
+        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
+        const std::string last_file = "./logs/changelog_6_10.bin";
+        const auto data_size = fs::file_size(last_file);
+
+        /// All records have the same size. Zero the header of entry 7, its blob stays.
+        ASSERT_EQ(data_size % 2, 0u);
+        overwriteWithZeroBytes(last_file, data_size / 2, ZERO_TAIL_TEST_HEADER_BYTES);
+
+        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+        {
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+            ASSERT_EQ(changelog->size(), 6);
+
+            const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
+            ASSERT_TRUE(status.has_value());
+            EXPECT_TRUE(status->is_broken);
+
+            EXPECT_EQ(fs::file_size(last_file), data_size);
+            EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
+
+            /// The broken file is not appended to: the next entry goes into a new file.
+            appendZeroTailEntries(*changelog, 7, 7);
+        }
+
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+        expectZeroTailEntries(*changelog, 7);
+        EXPECT_EQ(fs::file_size(last_file), data_size);
+        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
+    }
+}
+
+/// A torn record followed by zeros is not a zero tail: the file ends with a read error, as on master.
+TYPED_TEST(CoordinationChangelogTest, ZeroTailAfterTornRecord)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    for (const bool force_serial : {true, false})
+    {
+        SCOPED_TRACE(serialOrParallelTrace(force_serial));
+
+        ChangelogDirTest test("./logs");
+        this->setLogDirectory("./logs");
+        const auto settings = zeroTailSettings(/*rotate_interval=*/5);
+
+        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
+        const std::string last_file = "./logs/changelog_6_10.bin";
+        const auto data_size = fs::file_size(last_file);
+
+        /// The first 20 bytes of the first record (checksum, version, index and a part of the term), then zeros.
+        appendBytes(last_file, readFirstBytes("./logs/changelog_1_5.bin", 20));
+        appendZeroBytes(last_file, 1024 * 1024);
+        const auto size_with_garbage = fs::file_size(last_file);
+        ASSERT_EQ(size_with_garbage, data_size + 20 + 1024 * 1024);
+
+        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+        expectZeroTailEntries(*changelog, 7);
+
+        const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
+        ASSERT_TRUE(status.has_value());
+        EXPECT_TRUE(status->is_broken);
+        EXPECT_EQ(fs::file_size(last_file), size_with_garbage);
+        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
+    }
+}
+
+/// A zero tail before a gap in the sequence of files ends the log there, the way a read error does:
+/// the files after the gap are removed, and nothing is thrown.
+TYPED_TEST(CoordinationChangelogTest, ZeroTailBeforeGap)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    for (const bool force_serial : {true, false})
+    {
+        SCOPED_TRACE(serialOrParallelTrace(force_serial));
+
+        ChangelogDirTest test("./logs");
+        this->setLogDirectory("./logs");
+        const auto settings = zeroTailSettings(/*rotate_interval=*/5);
+
+        /// changelog_1_5.bin, changelog_6_10.bin, changelog_11_15.bin; changelog_6_10.bin is lost
+        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 12);
+        fs::remove("./logs/changelog_6_10.bin");
+        const std::string first_file = "./logs/changelog_1_5.bin";
+        const auto data_size = fs::file_size(first_file);
+        appendZeroBytes(first_file, 1024 * 1024);
+
+        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+        {
+            std::unique_ptr<DB::Changelog> changelog;
+            ASSERT_NO_THROW(changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial));
+            expectZeroTailEntries(*changelog, 5);
+            EXPECT_EQ(fs::file_size(first_file), data_size);
+            EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
+            EXPECT_FALSE(fs::exists("./logs/changelog_11_15.bin"));
+
+            /// The end of the log is not continued in the file that has the gap behind it.
+            const auto status = changelogStatus(*changelog, "changelog_1_5.bin");
+            ASSERT_TRUE(status.has_value());
+            EXPECT_TRUE(status->is_broken);
+            appendZeroTailEntries(*changelog, 6, 6);
+        }
+
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+        expectZeroTailEntries(*changelog, 6);
+    }
+}
+
+/// A crash right after a rotation leaves a new file that has zeros and no record: the zero tail starts at position 0, and the
+/// file has no entry. The start must not throw, and must not lose the entries of the previous file. The code takes this path:
+/// the file is read as an empty one (`first_read_index == 0`, it does not become the last read file), its zero tail is
+/// truncated to 0 bytes (or, if the truncation fails, the file is marked `broken_at_end`), and then the writer, which has to
+/// start a new file at index 6 because the previous one is complete, finds the description of this very file and rewrites it
+/// (`WriteMode::Rewrite`, which also clears `broken_at_end`). So the file is the active file at the end, and it is not broken.
+TYPED_TEST(CoordinationChangelogTest, ZeroTailOnlyFile)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    for (const bool force_serial : {true, false})
+    {
+        for (const bool truncate_fails : {false, true})
+        {
+            SCOPED_TRACE(serialOrParallelTrace(force_serial) + (truncate_fails ? ", truncation fails" : ", truncation works"));
+
+            ChangelogDirTest test("./logs");
+            this->setLogDirectory("./logs");
+            const auto settings = zeroTailSettings(/*rotate_interval=*/5);
+
+            /// changelog_1_5.bin is complete; changelog_6_10.bin has only zeros
+            writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 5);
+            const std::string zero_file = "./logs/changelog_6_10.bin";
+            appendZeroBytes(zero_file, 1024 * 1024);
+
+            if (truncate_fails)
+                DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error);
+            SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error));
+
+            const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+            {
+                std::unique_ptr<DB::Changelog> changelog;
+                ASSERT_NO_THROW(changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial));
+                expectZeroTailEntries(*changelog, 5);
+                EXPECT_EQ(
+                    profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations),
+                    truncations_before + (truncate_fails ? 0 : 1));
+
+                const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
+                ASSERT_TRUE(status.has_value());
+                EXPECT_TRUE(status->active);
+                EXPECT_FALSE(status->is_broken);
+                EXPECT_EQ(fs::file_size(zero_file), 0u);
+
+                /// The writer continues in this file
+                appendZeroTailEntries(*changelog, 6, 7);
+                EXPECT_GT(fs::file_size(zero_file), 0u);
+            }
+
+            DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error);
+            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
+            expectZeroTailEntries(*changelog, 7);
+        }
+    }
+}
+
+/// Raw zeros that are appended to a compressed file do not become a zero tail: the reader works on the decompressed stream,
+/// where they are not a record header, and `truncateZeroTail` is not reached for a compressed file (its branch for such a file
+/// is only a guard). What the
+/// zstd reader (`src/IO`, not changed by this branch) makes of the zeros is not what this test is about. It pins what is certain:
+/// the start does not throw, the entries 1-7 are read, and nothing is truncated.
+TYPED_TEST(CoordinationChangelogTest, ZeroTailCompressed)
+{
+    if constexpr (!TestFixture::enable_compression)
+        GTEST_SKIP() << "compressed changelogs only";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = zeroTailSettings(/*rotate_interval=*/5, /*compress_logs=*/true);
+
+    writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
+    const std::string last_file = "./logs/changelog_6_10.bin.zstd";
+    ASSERT_TRUE(fs::exists(last_file));
+    appendZeroBytes(last_file, 1024 * 1024);
+
+    const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+    {
+        std::unique_ptr<DB::Changelog> changelog;
+        ASSERT_NO_THROW(changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true));
+        expectZeroTailEntries(*changelog, 7);
+        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
+
+        appendZeroTailEntries(*changelog, 8, 9);
+    }
+
+    /// Observed, not asserted: whether entries 8 and 9 are read back after the restart.
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    std::cerr << "ZeroTailCompressed: entries after the restart: " << changelog->size() << " (9 means that 8 and 9 survived)\n";
+    this->RecordProperty("entries_after_restart", static_cast<int>(changelog->size()));
+    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
+}
+
+/// When the truncation fails, nothing may be appended after the zeros, in the last file and in the files after it:
+/// the file is `broken_at_end` as long as it keeps its zero tail.
+TYPED_TEST(CoordinationChangelogTest, ZeroTailTruncateFails)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto settings = zeroTailSettings(/*rotate_interval=*/5);
+
+    /// changelog_1_5.bin has entries 1-5, changelog_6_10.bin has entries 6-7 and then the zeros
+    writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
+    const std::string zero_tail_file = "./logs/changelog_6_10.bin";
+    const auto data_size = fs::file_size(zero_tail_file);
+    appendZeroBytes(zero_tail_file, 1024 * 1024);
+    const auto size_with_zeros = fs::file_size(zero_tail_file);
+
+    const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
+
+    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error);
+    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error));
+
+    /// Restart 1: the zero-tail file is the last one. It is broken, and the entries 8-9 go to a new file.
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
+        expectZeroTailEntries(*changelog, 7);
+
+        const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
+        ASSERT_TRUE(status.has_value());
+        EXPECT_TRUE(status->is_broken);
+
+        appendZeroTailEntries(*changelog, 8, 9);
+        EXPECT_TRUE(fs::exists("./logs/changelog_8_12.bin"));
+    }
+    EXPECT_EQ(fs::file_size(zero_tail_file), size_with_zeros);
+    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
+
+    /// Restart 2: the zero-tail file is not the last one any more, and it is still broken.
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
+        expectZeroTailEntries(*changelog, 9);
+
+        const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
+        ASSERT_TRUE(status.has_value());
+        EXPECT_TRUE(status->is_broken);
+        EXPECT_FALSE(status->active);
+    }
+    EXPECT_EQ(fs::file_size(zero_tail_file), size_with_zeros);
+    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
+
+    /// Restart 3, the failpoint is off: the next start truncates the old zero tail.
+    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error);
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
+        expectZeroTailEntries(*changelog, 9);
+
+        const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
+        ASSERT_TRUE(status.has_value());
+        EXPECT_FALSE(status->is_broken);
+    }
+    EXPECT_EQ(fs::file_size(zero_tail_file), data_size);
+    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
+}
+
+/// `Changelog::spliceChangelog` (used by `keeper-utils`) ends a source file at its zero tail, and does not copy it.
+TYPED_TEST(CoordinationChangelogTest, SpliceChangelogStopsAtZeroTail)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    ChangelogDirTest dest_dir("./logs_dest");
+    this->setLogDirectory("./logs");
+    const auto settings = zeroTailSettings(/*rotate_interval=*/10);
+
+    writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
+    const auto data_size = fs::file_size("./logs/changelog_1_10.bin");
+    appendZeroBytes("./logs/changelog_1_10.bin", 1024 * 1024);
+
+    /// The path is relative to the disk
+    auto source = DB::Changelog::getChangelogFileDescription("changelog_1_10.bin");
+    source->disk = std::make_shared<DB::DiskLocal>("Src", "./logs");
+
+    auto destination = std::make_shared<DB::ChangelogFileDescription>();
+    destination->prefix = "changelog";
+    destination->from_log_index = 1;
+    destination->to_log_index = 7;
+    destination->extension = "bin";
+    destination->is_compressed = false;
+    destination->path = "changelog_1_7.bin";
+    destination->disk = std::make_shared<DB::DiskLocal>("Dst", "./logs_dest");
+
+    DB::Changelog::spliceChangelog(source, destination);
+
+    EXPECT_EQ(fs::file_size("./logs_dest/changelog_1_7.bin"), data_size);
+
+    this->setLogDirectory("./logs_dest");
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
+    expectZeroTailEntries(*changelog, 7);
+}
 
 #endif
