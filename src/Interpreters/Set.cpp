@@ -383,7 +383,8 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
 {
     static_assert(!(build_filter && collect_new_rows));
 
-    typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
+    typename Method::State state(
+        key_columns, key_sizes, nullptr, {.skips_rows = has_null_map, .skipped_rows = has_null_map ? null_map->data() : nullptr});
 
     /// For all rows
     for (size_t i = 0; i < rows; ++i)
@@ -939,7 +940,8 @@ void NO_INLINE Set::executeImplCase(
     ConstNullMapPtr null_map) const
 {
     Arena pool;
-    typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
+    typename Method::State state(
+        key_columns, key_sizes, nullptr, {.skips_rows = has_null_map, .skipped_rows = has_null_map ? null_map->data() : nullptr});
 
     /// Clustered key columns (e.g. a primary key prefix) arrive in runs of equal consecutive
     /// rows. The consecutive-keys optimization in ColumnsHashing handles them inside `findKey`:
