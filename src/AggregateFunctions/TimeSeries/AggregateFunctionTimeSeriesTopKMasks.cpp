@@ -54,11 +54,9 @@ namespace
                             "expected an unsigned integer or an array of unsigned integers",
                             argument_types[0]->getName(), name);
 
-        /// UInt64 keys (the group numbers of PromQL queries) are handled by a fast path, keys of any other comparable type (e.g. an array of tags) are kept in a column of the state.
-        const bool is_generic_key = !isUInt64(argument_types[1]);
-        if (is_generic_key && !argument_types[1]->isComparable())
+        if (!isUInt64(argument_types[1]))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                            "Illegal type {} of 2nd argument (key) for aggregate function {}, expected a comparable type",
+                            "Illegal type {} of 2nd argument (key) for aggregate function {}, expected UInt64",
                             argument_types[1]->getName(), name);
 
         if constexpr (kind == TimeSeriesTopKMasksKind::LimitK)
@@ -79,24 +77,18 @@ namespace
                             argument_types[values_argument_index]->getName(),
                             (kind == TimeSeriesTopKMasksKind::LimitK) ? "4th" : "3rd", name);
 
-        const bool is_float64 = value_type->getTypeId() == TypeIndex::Float64;
-        if (is_generic_key)
-        {
-            if (is_float64)
-                return std::make_shared<AggregateFunctionTimeSeriesTopKMasks<kind, Float64, true>>(argument_types);
-            return std::make_shared<AggregateFunctionTimeSeriesTopKMasks<kind, Float32, true>>(argument_types);
-        }
-        if (is_float64)
-            return std::make_shared<AggregateFunctionTimeSeriesTopKMasks<kind, Float64, false>>(argument_types);
-        return std::make_shared<AggregateFunctionTimeSeriesTopKMasks<kind, Float32, false>>(argument_types);
+        if (value_type->getTypeId() == TypeIndex::Float64)
+            return std::make_shared<AggregateFunctionTimeSeriesTopKMasks<kind, Float64>>(argument_types);
+        else
+            return std::make_shared<AggregateFunctionTimeSeriesTopKMasks<kind, Float32>>(argument_types);
     }
 
     FunctionDocumentation::ReturnedValue getReturnedValueDocumentation()
     {
         return {"Returns the selected series in the order of ascending `key`, each together with its per-step mask: "
                 "`steps_mask[t] = 1` if the series is selected at time step `t`. "
-                "Series which are selected at no time step are not returned. `T` is the type of the `key` argument without `Nullable` and `LowCardinality`, as for other aggregate functions (rows with a NULL `key` are skipped).",
-                {"Array(Tuple(key T, steps_mask Array(UInt8)))"}};
+                "Series which are selected at no time step are not returned.",
+                {"Array(Tuple(key UInt64, steps_mask Array(UInt8)))"}};
     }
 }
 
@@ -109,7 +101,7 @@ Selects the time series with the k greatest values at each time step of a time g
 Each input row is one time series: `key` identifies the series and `values` contains its values aligned to a common
 time grid, so the `values` arrays of all rows must have the same size. At each time step, the series with the k greatest
 non-NULL values at that step are selected (NaN is considered smaller than any other value). Value ties are broken by
-preferring the series with the smaller `key` (keys of types other than UInt64 are compared as in `ORDER BY`).
+preferring the series with the smaller `key`.
 
 This function implements the `topk()` aggregation operator of PromQL and keeps only one bounded heap of size `k` per
 time step, so its state size does not depend on the number of aggregated series.
@@ -123,7 +115,7 @@ timeSeriesTopKMasks(k, key, values)
     )";
     FunctionDocumentation::Arguments arguments_topk = {
         {"k", "How many series to select at each time step, either one value for all time steps or an array with one value per time step. Must be the same for all rows.", {"UInt*", "Array(UInt*)"}},
-        {"key", "Identifier of the time series: a UInt64 or a value of any other comparable type, e.g. an array of tags. Keys of other types are compared as in `ORDER BY`.", {"UInt64", "Any"}},
+        {"key", "Identifier of the time series.", {"UInt64"}},
         {"values", "Values of the time series aligned to the time grid, one element per time step.", {"Array(Nullable(Float32))", "Array(Nullable(Float64))", "Array(Float32)", "Array(Float64)"}},
     };
     FunctionDocumentation::Parameters parameters = {};
@@ -155,7 +147,7 @@ Selects the time series with the k smallest values at each time step of a time g
 Each input row is one time series: `key` identifies the series and `values` contains its values aligned to a common
 time grid, so the `values` arrays of all rows must have the same size. At each time step, the series with the k smallest
 non-NULL values at that step are selected (NaN is considered greater than any other value). Value ties are broken by
-preferring the series with the smaller `key` (keys of types other than UInt64 are compared as in `ORDER BY`).
+preferring the series with the smaller `key`.
 
 This function implements the `bottomk()` aggregation operator of PromQL and keeps only one bounded heap of size `k` per
 time step, so its state size does not depend on the number of aggregated series.
@@ -192,7 +184,7 @@ Selects up to k time series at each time step of a time grid, in a deterministic
 Each input row is one time series: `key` identifies the series, `sampling_key` is a per-series hash used as the
 selection order, and `values` contains the values of the series aligned to a common time grid (so the `values` arrays
 of all rows must have the same size). At each time step, the series with the k smallest sampling keys among the series
-with non-NULL values at that step are selected. Sampling key ties are broken by preferring the series with the smaller `key` (keys of types other than UInt64 are compared as in `ORDER BY`).
+with non-NULL values at that step are selected. Sampling key ties are broken by preferring the series with the smaller `key`.
 
 This function implements the `limitk()` aggregation operator of PromQL and keeps only one bounded heap of size `k` per
 time step, so its state size does not depend on the number of aggregated series.
@@ -206,7 +198,7 @@ timeSeriesLimitKMasks(k, key, sampling_key, values)
     )";
     FunctionDocumentation::Arguments arguments_limitk = {
         {"k", "How many series to select at each time step, either one value for all time steps or an array with one value per time step. Must be the same for all rows.", {"UInt*", "Array(UInt*)"}},
-        {"key", "Identifier of the time series: a UInt64 or a value of any other comparable type, e.g. an array of tags. Keys of other types are compared as in `ORDER BY`.", {"UInt64", "Any"}},
+        {"key", "Identifier of the time series.", {"UInt64"}},
         {"sampling_key", "A per-series hash defining the selection order, e.g. `timeSeriesGroupToSamplingKey(key)`.", {"UInt64"}},
         {"values", "Values of the time series aligned to the time grid, one element per time step.", {"Array(Nullable(Float32))", "Array(Nullable(Float64))", "Array(Float32)", "Array(Float64)"}},
     };

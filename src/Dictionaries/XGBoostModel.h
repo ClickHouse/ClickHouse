@@ -11,8 +11,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <functional>
-
 namespace DB
 {
 
@@ -45,7 +43,7 @@ public:
     void addTrainingData(const Block & batch);
 
     /// Build/train the model. After this the model is ready to predict.
-    void finalizeTraining(const std::function<void()> & check_cancellation);
+    void finalizeTraining();
 
     /// Predict on a batch of feature rows. Returns a Float64 column of predictions with one element per
     /// row of `batch`.
@@ -58,7 +56,7 @@ public:
 
     /// Names of the feature columns, in the order the model was trained on. Used by the dictionary to bind
     /// the positional feature arguments of `predictXGBoost` to the columns the backend expects.
-    [[nodiscard]] const VectorWithMemoryTracking<String> & getFeatureNames() const { return feature_columns; }
+    const VectorWithMemoryTracking<String> & getFeatureNames() const { return feature_columns; }
 
     /// The checks of the prediction parameters that do not need a trained model: the accepted keys and their
     /// lower bounds. `predictXGBoost` runs them while analysing the query, so that an invalid call fails even when

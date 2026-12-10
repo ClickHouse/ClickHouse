@@ -1,4 +1,3 @@
-#include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupUtils.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
@@ -9,10 +8,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/ASTSQLSecurity.h>
-#include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Core/SettingsEnums.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -23,9 +19,6 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
-
-#include <algorithm>
-#include <ranges>
 
 
 namespace DB::BackupUtils
@@ -80,68 +73,10 @@ DDLRenamingMap makeRenamingMap(const ASTBackupQuery::Elements & elements)
 }
 
 
-namespace
-{
-    /// Whether a DATABASE or ALL element selects the data of `system.named_collections`: the element
-    /// must select the table and must not exclude its data. A table whose data is excluded (`EXCEPT
-    /// DATA FROM TABLES`) keeps only its definition in the backup, which exports no collection.
-    bool wildcardElementExportsSystemNamedCollections(const ASTBackupQuery::Element & element)
-    {
-        static const DatabaseAndTableName system_named_collections{DatabaseCatalog::SYSTEM_DATABASE, "named_collections"};
-
-        if (element.except_data_tables.contains(system_named_collections))
-            return false;
-
-        if (element.type == ASTBackupQuery::DATABASE)
-            return (element.database_name == system_named_collections.first)
-                && !element.except_tables.contains(system_named_collections);
-
-        if (element.type == ASTBackupQuery::ALL)
-            return !element.except_databases.contains(system_named_collections.first)
-                && !element.except_tables.contains(system_named_collections);
-
-        return false;
-    }
-}
-
-bool isSystemNamedCollectionsTable(const QualifiedTableName & table_name)
-{
-    return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "named_collections");
-}
-
-bool wildcardSelectionExportsSystemNamedCollections(const ASTBackupQuery::Elements & elements)
-{
-    return std::ranges::any_of(elements, wildcardElementExportsSystemNamedCollections);
-}
-
-void excludeSystemNamedCollectionsFromWildcardSelection(ASTBackupQuery::Elements & elements)
-{
-    for (auto & element : elements)
-        if (wildcardElementExportsSystemNamedCollections(element))
-            element.except_tables.emplace(DatabaseCatalog::SYSTEM_DATABASE, "named_collections");
-}
-
-bool explicitSelectionExportsSystemNamedCollections(const ASTBackupQuery::Elements & elements)
-{
-    return std::ranges::any_of(
-        elements,
-        [](const ASTBackupQuery::Element & element)
-        {
-            /// `EXCEPT DATA FROM TABLE` on the element keeps only the table's definition in the
-            /// backup, which exports no collection.
-            return (element.type == ASTBackupQuery::TABLE) && (element.database_name == DatabaseCatalog::SYSTEM_DATABASE)
-                && (element.table_name == "named_collections") && !element.except_data;
-        });
-}
-
 /// Returns access required to execute BACKUP query.
-AccessRightsElements getRequiredAccessToBackup(
-    const ASTBackupQuery::Elements & elements,
-    std::optional<bool> backup_named_collections,
-    bool backup_create_database_for_tables)
+AccessRightsElements getRequiredAccessToBackup(const ASTBackupQuery::Elements & elements)
 {
     AccessRightsElements required_access;
-    bool exports_named_collections = false;
     for (const auto & element : elements)
     {
         switch (element.type)
@@ -149,17 +84,6 @@ AccessRightsElements getRequiredAccessToBackup(
             case ASTBackupQuery::TABLE:
             {
                 required_access.emplace_back(AccessType::BACKUP, element.database_name, element.table_name);
-                /// This setting also stores the database's CREATE query, which can carry engine
-                /// credentials, so require BACKUP on the whole database, as `BACKUP DATABASE` does.
-                if (backup_create_database_for_tables)
-                    required_access.emplace_back(AccessType::BACKUP, element.database_name);
-                /// Naming the table explicitly exports the collections unless `backup_named_collections`
-                /// turns the export off (see `backupNamedCollections`) or `EXCEPT DATA FROM TABLE` keeps
-                /// only the table's definition in the backup.
-                exports_named_collections |= (backup_named_collections != false)
-                    && (element.database_name == DatabaseCatalog::SYSTEM_DATABASE)
-                    && (element.table_name == "named_collections")
-                    && !element.except_data;
                 break;
             }
 
@@ -173,11 +97,6 @@ AccessRightsElements getRequiredAccessToBackup(
             {
                 /// TODO: It's better to process `element.except_tables` somehow.
                 required_access.emplace_back(AccessType::BACKUP, element.database_name);
-                /// A DATABASE or ALL element selecting the table's data requires the rights only with
-                /// `backup_named_collections = true`: with the setting unset such an element exports
-                /// the collections only if the user holds the rights (see `backupNamedCollections`),
-                /// so nothing is required.
-                exports_named_collections |= (backup_named_collections == true) && wildcardElementExportsSystemNamedCollections(element);
                 break;
             }
 
@@ -185,31 +104,14 @@ AccessRightsElements getRequiredAccessToBackup(
             {
                 /// TODO: It's better to process `element.except_databases` & `element.except_tables` somehow.
                 required_access.emplace_back(AccessType::BACKUP);
-                exports_named_collections |= (backup_named_collections == true) && wildcardElementExportsSystemNamedCollections(element);
                 break;
             }
         }
     }
-
-    /// Exporting `system.named_collections` writes the values of all SQL-created named collections into
-    /// the backup, so it requires the same rights as reading the values (see `backupNamedCollections`,
-    /// which re-checks them on every host collecting the entries). The initiating host of a
-    /// `BACKUP ON CLUSTER` query never runs the collector, and with the default
-    /// `distributed_ddl_use_initial_user_and_roles = false` the other hosts execute the query with full
-    /// access, so this list is the only check made against the initiating user before the query is
-    /// sent to them.
-    if (exports_named_collections)
-    {
-        required_access.emplace_back(AccessFlags{AccessType::SHOW_NAMED_COLLECTIONS} | AccessFlags{AccessType::SHOW_NAMED_COLLECTIONS_SECRETS});
-        /// `SHOW NAMED COLLECTIONS SECRETS` alone does not allow reading the values back, reading them
-        /// requires `displaySecretsInShowAndSelect` with it (see `StorageSystemNamedCollections`).
-        required_access.emplace_back(AccessType::displaySecretsInShowAndSelect);
-    }
-
     return required_access;
 }
 
-bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name)
+bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context)
 {
     auto adjust_before_comparison = [&](const IAST & query) -> boost::intrusive_ptr<ASTCreateQuery>
     {
@@ -225,25 +127,6 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
         return true;
 
-    /// A dictionary that reads from this server without credentials gets the default SQL security when it is created,
-    /// and so when it is restored, if `access_control_improvements.dictionaries_without_credentials_use_sql_security`
-    /// is enabled (see `InterpreterCreateQuery`): the user who restores it becomes its definer. The backup can be older
-    /// than that, or made with the setting disabled. Only the clause that this `RESTORE` writes is ignored: an existing
-    /// dictionary with another definer, or with `SQL SECURITY NONE`, reads its source as somebody else.
-    if (query1->is_dictionary && query2->is_dictionary && query1->sql_security && !query2->sql_security
-        && !restoring_user_name.empty()
-        && global_context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
-    {
-        const auto & sql_security = query1->sql_security->as<const ASTSQLSecurity &>();
-        if (sql_security.type == SQLSecurityType::DEFINER && sql_security.definer
-            && sql_security.definer->toString() == restoring_user_name)
-        {
-            query1->reset(query1->sql_security);
-            if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
-                return true;
-        }
-    }
-
     if (query1->is_time_series_table && query2->is_time_series_table)
     {
         /// Normally queries are stored already normalized in a backup,
@@ -251,7 +134,7 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
         auto normalize_time_series = [&](ASTCreateQuery & query)
         {
             /// Use the same mode as InterpreterCreateQuery uses during RESTORE.
-            normalizeTimeSeriesDefinition(query, global_context, LoadingStrictnessLevel::RESTORE, /*is_restore_from_backup=*/true);
+            normalizeTimeSeriesDefinition(query, global_context, LoadingStrictnessLevel::SECONDARY_CREATE, /*is_restore_from_backup=*/true);
         };
         normalize_time_series(*query1);
         normalize_time_series(*query2);
@@ -262,47 +145,9 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     return false;
 }
 
-bool removeDiskOfBigLakeCatalogWithGoogleCredentials(ASTCreateQuery & create)
+bool compareRestoredDatabaseDef(const IAST & restored_database_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context)
 {
-    if (!create.storage || !create.storage->engine || !create.storage->settings)
-        return false;
-    if (create.storage->engine->name != "DataLakeCatalog" && create.storage->engine->name != "Iceberg")
-        return false;
-
-    auto & changes = create.storage->settings->as<ASTSetQuery &>().changes;
-    /// A repeated setting takes its last value, as when the database is loaded.
-    auto last_value = [&](std::string_view name) -> const Field *
-    {
-        const auto it = std::ranges::find(changes | std::views::reverse, name, &SettingChange::name);
-        return it == (changes | std::views::reverse).end() ? nullptr : &it->value;
-    };
-    const Field * catalog_type = last_value("catalog_type");
-    /// Compared as a string: a catalog type this server does not know must not fail the restore here.
-    if (!catalog_type || catalog_type->getType() != Field::Types::String
-        || catalog_type->safeGet<String>() != SettingFieldDatabaseDataLakeCatalogType(DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE).toString())
-        return false;
-
-    const bool has_google_credentials = std::ranges::any_of(
-        std::array{"google_service_account_key", "google_adc_client_id", "google_adc_client_secret", "google_adc_refresh_token"},
-        [&](const char * name)
-        {
-            const Field * value = last_value(name);
-            return value && value->getType() == Field::Types::String && !value->safeGet<String>().empty();
-        });
-
-    return has_google_credentials && std::erase_if(changes, [](const SettingChange & change) { return change.name == "disk"; }) > 0;
-}
-
-bool compareRestoredDatabaseDef(
-    const IAST & restored_database_create_query,
-    const IAST & create_query_from_backup,
-    const IAST * create_query_from_backup_with_disk,
-    const ContextPtr & global_context)
-{
-    /// A legacy BigLake database still has the `disk` that its restored definition does not, so it must have the same one.
-    return compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context)
-        || (create_query_from_backup_with_disk
-            && compareRestoredTableDef(restored_database_create_query, *create_query_from_backup_with_disk, global_context));
+    return compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context);
 }
 
 bool isInnerTable(const QualifiedTableName & table_name)

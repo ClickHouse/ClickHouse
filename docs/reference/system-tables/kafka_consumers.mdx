@@ -18,10 +18,10 @@ Applicable for [Kafka table engine](/reference/engines/table-engines/integration
 
 **Availability**
 
-`system.kafka_consumers` is present only in ClickHouse builds compiled with Kafka support (`USE_KAFKA`). On builds without it, the table does not exist and queries against it will fail with `UNKNOWN_TABLE`. You can check whether your build has it enabled with:
+`system.kafka_consumers` is present only in ClickHouse builds compiled with Kafka support (`USE_RDKAFKA`). On builds without it, the table does not exist and queries against it will fail with `UNKNOWN_TABLE`. You can check whether your build has it enabled with:
 
 ```sql
-SELECT value FROM system.build_options WHERE name = 'USE_KAFKA';
+SELECT value FROM system.build_options WHERE name = 'USE_RDKAFKA';
 ```
 
 ## Columns {#columns}
@@ -44,7 +44,7 @@ SELECT value FROM system.build_options WHERE name = 'USE_KAFKA';
 - `num_rebalance_assignments` ([UInt64](/reference/data-types/int-uint)) — Number of times the consumer was assigned to Kafka cluster.
 - `is_currently_used` ([UInt8](/reference/data-types/int-uint)) — The flag which shows whether the consumer is in use.
 - `last_used` ([DateTime64(6)](/reference/data-types/datetime64)) — The last time this consumer was in use.
-- `rdkafka_stat` ([String](/reference/data-types/string)) — The statistics of the Kafka client as JSON, in the structure of the statistics of librdkafka (the subset that the client has). Set statistics_interval_ms to 0 to disable, default is 3000 (once in three seconds).
+- `rdkafka_stat` ([String](/reference/data-types/string)) — Library internal statistic. Set statistics_interval_ms to 0 disable, default is 3000 (once in three seconds).
 - `dependencies` ([Array(Array(String))](/reference/data-types/array)) — Transitive database dependencies.
 - `missing_dependencies` ([Array(Array(String))](/reference/data-types/array)) — Missing transitive database dependencies.
 
