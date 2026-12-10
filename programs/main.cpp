@@ -637,6 +637,32 @@ static void restoreConsoleState()
     if (original_console_output_code_page != 0)
         SetConsoleOutputCP(original_console_output_code_page);
 }
+
+/// A self-extracting executable (see utils/self-extracting-executable/decompressor_windows.cpp) replaces
+/// itself with this program on its first run, and its own file remains as `<name>.compressed`: Windows
+/// does not allow deleting the file of a running program, and that first run lasts until this program has
+/// finished. So this program deletes the file when it starts the next time. Usually there is no such file,
+/// and it costs one failed system call.
+static void removeSelfExtractingExecutable()
+{
+    std::wstring path(MAX_PATH, L'\0');
+    while (true)
+    {
+        const DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (size == 0)
+            return;
+        if (size < path.size())
+        {
+            path.resize(size);
+            break;
+        }
+        path.resize(path.size() * 2);
+    }
+
+    /// It fails while the first run is in progress, which is fine: the next start will do it.
+    path += L".compressed";
+    DeleteFileW(path.c_str());
+}
 #endif
 
 /// This allows to implement assert to forbid initialization of a class in static constructors.
@@ -652,6 +678,8 @@ int main(int argc_, char ** argv_)
     SCOPE_EXIT({ inside_main = false; });
 
 #if defined(OS_WINDOWS)
+    removeSelfExtractingExecutable();
+
     /// Winsock must be started before the first socket call. Poco does that from a static
     /// initializer in `Net.cpp`, but `_poco_net` is a static library and nothing references that
     /// translation unit, so the linker is free to drop it - and then the first socket call fails

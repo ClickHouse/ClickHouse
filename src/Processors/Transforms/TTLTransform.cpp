@@ -155,6 +155,12 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
     NameSet unrecomputable_columns = columns_to_leave_alone;
     unrecomputable_columns.merge(metadata_snapshot->getStorageColumnsRequiredForKeys());
 
+    /// The arrays of a `Nested` column share their sizes, which recomputing one of them could change.
+    if ((*storage.getSettings())[MergeTreeSetting::share_nested_offsets])
+        for (const auto & column : storage_columns)
+            if (isArray(column.type) && !Nested::splitName(column.name).second.empty())
+                unrecomputable_columns.insert(column.name);
+
     VectorWithMemoryTracking<VectorWithMemoryTracking<DependentMaterializedColumn>> levels(number_of_levels);
     for (const auto & column : storage_columns)
     {
@@ -271,7 +277,7 @@ TTLTransform::TTLTransform(
         algorithms.emplace_back(std::make_unique<TTLAggregationAlgorithm>(
                 getExpressions(group_by_ttl, subqueries_for_sets, context), group_by_ttl,
                 old_ttl_infos.group_by_ttl[group_by_ttl.result_column], current_time_, force_,
-                getOutputPort().getHeader(), storage_, metadata_snapshot_));
+                getOutputPort().getHeader(), data_part->getColumns(), storage_, metadata_snapshot_));
 
     const auto column_ttls = metadata_snapshot_->getColumnTTLs();
 

@@ -10,9 +10,6 @@
 [submodule "contrib/lz4"]
 	path = contrib/lz4
 	url = https://github.com/lz4/lz4
-[submodule "contrib/librdkafka"]
-	path = contrib/librdkafka
-	url = https://github.com/ClickHouse/librdkafka
 [submodule "contrib/cctz"]
 	path = contrib/cctz
 	url = https://github.com/ClickHouse/cctz
@@ -46,9 +43,6 @@
 [submodule "contrib/snappy"]
 	path = contrib/snappy
 	url = https://github.com/ClickHouse/snappy
-[submodule "contrib/cppkafka"]
-	path = contrib/cppkafka
-	url = https://github.com/ClickHouse/cppkafka
 [submodule "contrib/brotli"]
 	path = contrib/brotli
 	url = https://github.com/ClickHouse/brotli
@@ -98,9 +92,6 @@
 [submodule "contrib/krb5"]
 	path = contrib/krb5
 	url = https://github.com/ClickHouse/krb5
-[submodule "contrib/cyrus-sasl"]
-	path = contrib/cyrus-sasl
-	url = https://github.com/ClickHouse/cyrus-sasl
 [submodule "contrib/croaring"]
 	path = contrib/croaring
 	url = https://github.com/RoaringBitmap/CRoaring
@@ -418,3 +409,6 @@
 	path = contrib/gdeflate
 	url = https://github.com/ClickHouse/libdeflate.git
 	branch = gdeflate
+[submodule "contrib/misa77"]
+	path = contrib/misa77
+	url = https://github.com/welcome-to-the-sunny-side/misa77

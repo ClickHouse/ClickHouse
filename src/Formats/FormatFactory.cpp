@@ -296,6 +296,9 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.parquet.bloom_filter_bits_per_value = settings[Setting::output_format_parquet_bloom_filter_bits_per_value];
     format_settings.parquet.bloom_filter_flush_threshold_bytes = settings[Setting::output_format_parquet_bloom_filter_flush_threshold_bytes];
     format_settings.parquet.local_read_min_bytes_for_seek = settings[Setting::input_format_parquet_local_file_min_bytes_for_seek];
+    format_settings.parquet.filesystem_cache_min_bytes_for_seek = settings[Setting::input_format_parquet_filesystem_cache_min_bytes_for_seek];
+    format_settings.parquet.filesystem_cache_min_column_chunk_bytes_for_page_read
+        = settings[Setting::input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read];
     format_settings.parquet.enable_row_group_prefetch = settings[Setting::input_format_parquet_enable_row_group_prefetch];
     format_settings.parquet.verify_checksums = settings[Setting::input_format_parquet_verify_checksums];
     format_settings.parquet.local_time_as_utc = settings[Setting::input_format_parquet_local_time_as_utc];
@@ -420,6 +423,12 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.vortex.preserve_order = settings[Setting::input_format_vortex_preserve_order];
     format_settings.vortex.max_block_size = settings[Setting::input_format_vortex_max_block_size];
     format_settings.vortex.output_string_as_string = settings[Setting::output_format_vortex_string_as_string];
+    format_settings.vortex.output_compression = settings[Setting::output_format_vortex_compression];
+    for (const auto & entry : settings[Setting::output_format_vortex_compression_by_column].value)
+    {
+        const auto & pair = entry.safeGet<Tuple>();
+        format_settings.vortex.output_compression_by_column.emplace_back(pair[0].safeGet<String>(), pair[1].safeGet<String>());
+    }
     format_settings.defaults_for_omitted_fields = settings[Setting::input_format_defaults_for_omitted_fields];
     format_settings.capn_proto.enum_comparing_mode = settings[Setting::format_capn_proto_enum_comparising_mode];
     format_settings.capn_proto.skip_fields_with_unsupported_types_in_schema_inference = settings[Setting::input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference];
@@ -446,6 +455,17 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.sql_insert.quote_names = settings[Setting::output_format_sql_insert_quote_names];
     format_settings.sqlite.input_table_name = settings[Setting::input_format_sqlite_table_name];
     format_settings.sqlite.output_table_name = settings[Setting::output_format_sqlite_table_name];
+    format_settings.excel.sheet = settings[Setting::input_format_excel_sheet];
+    format_settings.excel.range = settings[Setting::input_format_excel_range];
+    if (auto header = settings[Setting::input_format_excel_header].valueOrNullopt())
+    {
+        if (*header > 1)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of the setting 'input_format_excel_header' must be 0, 1 or 'auto', got {}", *header);
+        format_settings.excel.header = *header != 0;
+    }
+    format_settings.excel.skip_empty_rows = settings[Setting::input_format_excel_skip_empty_rows];
+    format_settings.excel.output_sheet_name = settings[Setting::output_format_xlsx_sheet_name];
+    format_settings.excel.output_write_header = settings[Setting::output_format_xlsx_write_header];
     format_settings.precise_float_parsing = settings[Setting::precise_float_parsing];
     format_settings.try_infer_integers = settings[Setting::input_format_try_infer_integers];
     format_settings.try_infer_dates = settings[Setting::input_format_try_infer_dates];
