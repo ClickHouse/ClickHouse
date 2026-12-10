@@ -96,6 +96,7 @@ extern const Metric BackgroundDistributedSchedulePoolSize;
 extern const Metric BackgroundMessageBrokerSchedulePoolSize;
 extern const Metric BackgroundStreamingSchedulePoolSize;
 extern const Metric PointInPolygonCacheSizeLimit;
+extern const Metric MultiSearchAutomatonCacheSizeLimit;
 }
 
 namespace DB
@@ -900,6 +901,7 @@ The cache can also be cleared manually, without changing this limit, with the [`
 This setting can be modified at runtime and will take effect immediately.
 </Note>
 )", 0) \
+    DECLARE(UInt64, multi_search_automaton_cache_size, DEFAULT_MULTI_SEARCH_AUTOMATON_CACHE_MAX_SIZE, R"(Sets the maximum bytes retained by the cache of compiled Aho-Corasick automata used by `multiSearchAny*` functions with large constant pattern sets. Automata larger than the remaining cache capacity are not cached. `0` disables the cache. The limit applies to retained automata only. The memory of a build is charged to the query that triggers it. The query memory limit is checked before the build against an estimate of its peak memory, and again once the build completes. This setting can be changed at runtime.)", 0) \
     DECLARE(String, query_condition_cache_policy, DEFAULT_QUERY_CONDITION_CACHE_POLICY, "Cache eviction policy for the query condition cache. Possible values: `LRU`, `SLRU`, `SIEVE`. See [`query_condition_cache_size`](#query_condition_cache_size) for cache capacity and [`query_condition_cache_size_ratio`](#query_condition_cache_size_ratio) for the protected queue size in SLRU policy.", 0) \
     DECLARE(UInt64, query_condition_cache_size, DEFAULT_QUERY_CONDITION_CACHE_MAX_SIZE, R"(
 Maximum size of the query condition cache.
@@ -4129,6 +4131,10 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"query_cache_max_entries", {cache_max_count(query_result_cache), ChangeableWithoutRestart::Yes}},
             {"query_cache_max_entry_size_in_bytes", {std::to_string(query_result_cache ? query_result_cache->maxEntrySizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
             {"point_in_polygon_cache_size", {std::to_string(CurrentMetrics::get(CurrentMetrics::PointInPolygonCacheSizeLimit)), ChangeableWithoutRestart::Yes}},
+#if USE_AHO_CORASICK
+            {"multi_search_automaton_cache_size",
+                {std::to_string(CurrentMetrics::get(CurrentMetrics::MultiSearchAutomatonCacheSizeLimit)), ChangeableWithoutRestart::Yes}},
+#endif
             {"unique_key_bitmap_cache_size_bytes",
                 {std::to_string(context->getDeleteBitmapCache() ? context->getDeleteBitmapCache()->maxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
 #if USE_ROCKSDB

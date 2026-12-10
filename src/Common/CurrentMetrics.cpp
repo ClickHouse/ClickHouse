@@ -477,6 +477,8 @@
     M(CompiledExpressionCacheCount, "Total entries in the cache of JIT-compiled machine code.") \
     M(GPUExpressionKernelCacheBytes, "Bytes of the PTX of the kernels that the GPU engine compiled for expressions and keeps loaded on the device.") \
     M(GPUExpressionKernelCacheCount, "Kernels that the GPU engine compiled for expressions and keeps loaded on the device.") \
+    M(MultiSearchAutomatonCacheBytes, "Total size in bytes of compiled Aho-Corasick automata currently retained by the multiSearch automaton cache.") \
+    M(MultiSearchAutomatonCacheSizeLimit, "Maximum size in bytes of the multiSearch automaton cache (the applied value of the `multi_search_automaton_cache_size` server setting)") \
     M(SerializationCacheBytesInMemoryAllocated, "Total size of the serialization cache in bytes including keys and overhead from empty slots") \
     M(SerializationCacheBytesInMemory, "Total size of the serialization cache in bytes including only the values") \
     M(SerializationCacheCount, "Total number of entries in the serialization cache") \

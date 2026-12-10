@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "_ch_rust_aho_corasick"
+version = "0.1.0"
+dependencies = [
+ "daachorse",
+]
+
+[[package]]
 name = "_ch_rust_chdig"
 version = "0.1.0"
 dependencies = [
@@ -77,6 +84,7 @@ dependencies = [
 name = "_ch_rust_workspace"
 version = "0.1.0"
 dependencies = [
+ "_ch_rust_aho_corasick",
  "_ch_rust_chdig",
  "_ch_rust_delta_kernel",
  "_ch_rust_dwarf",
@@ -1617,6 +1625,12 @@ dependencies = [
  "libc",
  "pin-project-lite",
 ]
+
+[[package]]
+name = "daachorse"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd10668980c9e7ba8aa2e616207d9ec52f7db66ebb47db857ed1f3c342530dad"
 
 [[package]]
 name = "darling"

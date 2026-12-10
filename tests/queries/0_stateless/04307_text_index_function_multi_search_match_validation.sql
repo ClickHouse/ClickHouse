@@ -1,12 +1,11 @@
 -- Tags: no-fasttest, use-vectorscan
 
--- Tests that the text index runs the same argument validation as `multiSearchAny` and `multiMatchAny` before it
--- prunes granules. The skip-index path can decide a predicate is false without executing the real function, but the
--- functions reject some constant arguments (more than 255 needles for `multiSearchAny`; `allow_hyperscan`, the regexp
--- length limits, the expensive-regexp rejection and any pattern Hyperscan fails to compile for `multiMatchAny`)
--- before scanning. Without the shared validation, an invalid query could prune all granules and return 0 instead of
--- raising the exception the function itself would raise. Every invalid case below must throw the same exception with
--- and without the index.
+-- Tests that the text index runs the same argument validation as `multiMatchAny` before it prunes granules.
+-- The skip-index path can decide a predicate is false without executing the real function, but `multiMatchAny` rejects
+-- some constant arguments (`allow_hyperscan`, the regexp length limits, the expensive-regexp rejection and any pattern
+-- Hyperscan fails to compile) before scanning. Without the shared validation, an invalid query could prune all granules
+-- and return 0 instead of raising the exception the function itself would raise. Every invalid `multiMatchAny` case
+-- below must throw the same exception with and without the index.
 
 DROP TABLE IF EXISTS tab;
 
@@ -21,10 +20,6 @@ ORDER BY id
 SETTINGS index_granularity = 1;
 
 INSERT INTO tab VALUES (1, 'hello world'), (2, 'foo bar baz');
-
-SELECT '-- multiSearchAny with more than 255 needles raises an exception, with and without the index';
-SELECT count() FROM tab WHERE multiSearchAny(str, arrayMap(x -> 'abc' || toString(x), range(256))) SETTINGS use_skip_indexes = 0; -- { serverError TOO_MANY_ARGUMENTS_FOR_FUNCTION }
-SELECT count() FROM tab WHERE multiSearchAny(str, arrayMap(x -> 'abc' || toString(x), range(256))) SETTINGS use_skip_indexes = 1; -- { serverError TOO_MANY_ARGUMENTS_FOR_FUNCTION }
 
 SELECT '-- 255 needles is accepted by the index';
 SELECT count() FROM tab WHERE multiSearchAny(str, arrayMap(x -> 'abc' || toString(x), range(255))) SETTINGS use_skip_indexes = 1;
