@@ -17,6 +17,7 @@
 
 #include <Parsers/Mongo/MongoConstants.h>
 #include <Parsers/Mongo/ParserMongoFilter.h>
+#include <Parsers/Mongo/ParserMongoFunction.h>
 #include <Parsers/Mongo/ParserMongoQuery.h>
 #include <Parsers/Mongo/Utils.h>
 
@@ -124,7 +125,11 @@ VectorWithMemoryTracking<ASTPtr> parseAppendedValues(const rapidjson::Value & va
     return values;
 }
 
-void parseUpdateOperator(std::string_view name, const rapidjson::Value & argument, VectorWithMemoryTracking<ASTPtr> & assignments)
+void parseUpdateOperator(
+    std::string_view name,
+    const rapidjson::Value & argument,
+    VectorWithMemoryTracking<ASTPtr> & assignments,
+    const std::shared_ptr<QueryMetadata> & metadata)
 {
     if (!argument.IsObject())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of '{}' must be a document", name);
@@ -306,14 +311,39 @@ void parseUpdateOperator(std::string_view name, const rapidjson::Value & argumen
             ASTPtr predicate;
             if (name == "$pull")
             {
-                auto constant = tryParseMongoConstant(it->value);
-                if (!constant)
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only a constant is supported as the argument of '$pull'");
-                /// `has` compares a `NULL` element equal to a `NULL` value, and any other element unequal
-                /// to it, while `notEquals` with a `NULL` on either side is `NULL`, which `arrayFilter`
-                /// takes as false: it would drop every element for a `null` value, and an element that
-                /// is `null` for any value.
-                predicate = makeASTFunction("not", makeASTFunction("has", makeASTFunction("array", constant), element));
+                if (auto constant = tryParseMongoConstant(it->value))
+                {
+                    /// `has` compares a `NULL` element equal to a `NULL` value, and any other element unequal
+                    /// to it, while `notEquals` with a `NULL` on either side is `NULL`, which `arrayFilter`
+                    /// takes as false: it would drop every element for a `null` value, and an element that
+                    /// is `null` for any value.
+                    predicate = makeASTFunction("not", makeASTFunction("has", makeASTFunction("array", constant), element));
+                }
+                else
+                {
+                    /** A document of query operators, such as `{"$gte": 5}`, removes the elements that
+                      * match it. They are translated the way the operators of `$elemMatch` are: the
+                      * element is bound to the lambda parameter, and the operators become a condition
+                      * on it. A document of field names, which matches the embedded documents of an
+                      * array of documents, has no such translation - the fields of an element are not
+                      * columns - so it is refused, as it is in `$elemMatch`. A condition that is `NULL`
+                      * for an element does not match it, so the element is kept.
+                      */
+                    if (!it->value.IsObject() || it->value.MemberCount() == 0)
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS, "The argument of '$pull' must be a constant or a non empty document of query operators");
+                    for (auto member = it->value.MemberBegin(); member != it->value.MemberEnd(); ++member)
+                        if (!stringView(member->name).starts_with("$"))
+                            throw Exception(
+                                ErrorCodes::NOT_IMPLEMENTED,
+                                "'$pull' is only supported on an array of values, not with a condition on the fields of an array of documents");
+
+                    ASTPtr condition;
+                    if (!MongoIdentityFunction(copyValue(it->value, metadata->getAllocator()), metadata, element_name).parseImpl(condition))
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot translate the argument of '$pull'");
+                    predicate = makeASTFunction(
+                        "not", makeASTFunction("ifNull", std::move(condition), make_intrusive<ASTLiteral>(Field(UInt64(0)))));
+                }
             }
             else
             {
@@ -342,7 +372,7 @@ void parseUpdateOperator(std::string_view name, const rapidjson::Value & argumen
 
 }
 
-ASTPtr parseMongoUpdateStatement(const rapidjson::Value & update)
+ASTPtr parseMongoUpdateStatement(const rapidjson::Value & update, const std::shared_ptr<QueryMetadata> & metadata)
 {
     if (!update.IsObject() || update.MemberCount() == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "An update statement must be a non empty document of update operators");
@@ -357,7 +387,7 @@ ASTPtr parseMongoUpdateStatement(const rapidjson::Value & update)
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "Replacing a whole document is not supported; the update statement must hold update operators");
-        parseUpdateOperator(name, it->value, assignments);
+        parseUpdateOperator(name, it->value, assignments, metadata);
     }
 
     /** Two operators of the same statement that write the same field are a conflict in Mongo, and
@@ -401,7 +431,7 @@ bool ParserMongoUpdateQuery::parseImpl(ASTPtr & node)
     command->children.push_back(where_condition);
     command->predicate = where_condition.get();
 
-    auto update_operation = parseMongoUpdateStatement(data[1]);
+    auto update_operation = parseMongoUpdateStatement(data[1], metadata);
     command->children.push_back(update_operation);
     command->update_assignments = update_operation.get();
 

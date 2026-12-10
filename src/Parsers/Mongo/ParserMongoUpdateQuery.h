@@ -16,7 +16,7 @@ namespace Mongo
 /** Translates the update statement of an `update`, a document of update operators such as
   * `{"$set": {"a": 1}, "$inc": {"b": 2}}`, into the assignments of an `ALTER TABLE ... UPDATE`.
   */
-ASTPtr parseMongoUpdateStatement(const rapidjson::Value & update);
+ASTPtr parseMongoUpdateStatement(const rapidjson::Value & update, const std::shared_ptr<QueryMetadata> & metadata);
 
 class ParserMongoUpdateQuery : public IMongoParser
 {
