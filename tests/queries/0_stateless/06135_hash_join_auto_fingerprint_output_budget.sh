@@ -36,7 +36,7 @@ measure()
             SETTINGS max_block_size=4096, experimental_join_fingerprint_mode=$mode, max_memory_usage=$limit, log_comment='output-budget' FORMAT TSV;
         SYSTEM FLUSH LOGS query_log;
         SELECT memory_usage, ProfileEvents['HashJoinFingerprintBytes'] FROM system.query_log
-            WHERE type='QueryFinish' AND log_comment='output-budget' FORMAT TSV;
+            WHERE current_database = currentDatabase() AND type='QueryFinish' AND log_comment='output-budget' FORMAT TSV;
     ") || return 1
     local expected=$'2097152\t1072693248\n'
     local metrics=${output#"$expected"}
