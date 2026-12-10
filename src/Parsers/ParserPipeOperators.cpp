@@ -18,6 +18,7 @@
 #include <Parsers/ParserUnionQueryElement.h>
 
 #include <optional>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -574,9 +575,9 @@ bool ParserPipeOperators::parseImpl(Pos & pos, ASTPtr & query, Expected & expect
     return true;
 }
 
-std::map<String, Documentation> ParserPipeOperators::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserPipeOperators::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["PIPE OPERATORS"] =
     {
