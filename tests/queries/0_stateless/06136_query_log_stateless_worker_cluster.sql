@@ -32,7 +32,8 @@ SELECT
     stateless_worker_cluster
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
-    AND query_id = initial_query_id AND log_comment LIKE '06136\_%'
+    AND query_id = initial_query_id
+    AND log_comment IN ('06136_default', '06136_by_name', '06136_by_alias', '06136_no_alias', '06136_plan_disabled')
 ORDER BY log_comment;
 
 DROP TABLE t_worker_cluster_log;
