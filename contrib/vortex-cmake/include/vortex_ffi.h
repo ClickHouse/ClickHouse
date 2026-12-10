@@ -116,6 +116,16 @@ enum class FFI_VortexTaskQueue
     IO = 1,
 };
 
+/// The preset of the BtrBlocks compressor.
+enum class FFI_VortexCompression : int32_t
+{
+    /// The default schemes, which are fast to write and to decode.
+    Default = 0,
+    /// Also Zstd for strings and binary and Pco for numbers. The files are smaller, and slower to
+    /// write and to decode.
+    Compact = 1,
+};
+
 struct FFI_VortexExpression;
 
 struct FFI_VortexReader;
@@ -138,6 +148,13 @@ struct FFI_VortexColumnView
     /// column writes no values. A timestamp type has no time zone.
     const char *clickhouse_type;
 };
+
+/// Returns the current value of a dynamic comparison as a new literal, which the library frees, or
+/// null while there is none. Called from the threads that run the scan, concurrently.
+using FFI_VortexDynamicValueCallback = FFI_VortexExpression*(*)(void *context);
+
+/// Frees the context of a dynamic comparison.
+using FFI_VortexDynamicReleaseCallback = void(*)(void *context);
 
 /// Reports that a task of this queue became runnable. It must not call back into the library:
 /// schedule `vortex_ffi_runtime_run` somewhere and return. Can be called on any thread, and
@@ -222,6 +239,24 @@ struct FFI_VortexScanCallbacks
 /// Consumes `length` bytes of the file being written. Returns zero on success.
 using FFI_VortexWriteCallback = int32_t(*)(void *context, const uint8_t *data, uint64_t length);
 
+/// The preset of one column.
+struct FFI_VortexColumnCompression
+{
+    /// The index of the column in the schema.
+    uint64_t column;
+    FFI_VortexCompression compression;
+};
+
+/// Zero-initialize for the defaults.
+struct FFI_VortexWriterOptions
+{
+    /// The preset of the columns that `column_compressions` does not name.
+    FFI_VortexCompression compression;
+    /// Borrowed during the creation of the writer.
+    const FFI_VortexColumnCompression *column_compressions;
+    uint64_t num_column_compressions;
+};
+
 extern "C" {
 
 /// Frees a string returned by this library, such as an error message.
@@ -299,6 +334,20 @@ FFI_VortexExpression *vortex_ffi_expr_compare(FFI_VortexComparisonOperator compa
                                               const FFI_VortexExpression *lhs,
                                               const FFI_VortexExpression *rhs,
                                               char **error);
+
+/// Creates `lhs op value` for a value that changes while the scan runs, such as the threshold of an
+/// `ORDER BY ... LIMIT`. The scan asks `value` for it each time it evaluates the comparison, for the
+/// statistics zones it prunes as well as for the rows it filters, and keeps every row while there
+/// is none. `prototype` is a literal of the type of the values. Takes over `context`, also on
+/// failure, and calls `release` once the last copy of the expression is gone, which can be after
+/// the scans that were given it are freed.
+FFI_VortexExpression *vortex_ffi_expr_dynamic_compare(FFI_VortexComparisonOperator comparison,
+                                                      const FFI_VortexExpression *lhs,
+                                                      const FFI_VortexExpression *prototype,
+                                                      FFI_VortexDynamicValueCallback value,
+                                                      FFI_VortexDynamicReleaseCallback release,
+                                                      void *context,
+                                                      char **error);
 
 /// Creates a Kleene, three-valued AND of two boolean expressions.
 FFI_VortexExpression *vortex_ffi_expr_and(const FFI_VortexExpression *lhs, const FFI_VortexExpression *rhs, char **error);
@@ -404,9 +453,13 @@ void vortex_ffi_scan_cancel(const FFI_VortexScan *scan);
 void vortex_ffi_scan_free(FFI_VortexScan *scan);
 
 /// Creates a writer for a file with the given schema, which it consumes. The bytes are sent to
-/// `write` with the given `context`. It drives a runtime of its own on the calling thread, so
-/// writing needs no threads from the caller. Returns null on failure.
-FFI_VortexWriter *vortex_ffi_writer_create(void *context, FFI_VortexWriteCallback write, ArrowSchema *schema, char **error);
+/// `write` with the given `context`; `options` may be null. It drives a runtime of its own on the
+/// calling thread, so writing needs no threads from the caller. Returns null on failure.
+FFI_VortexWriter *vortex_ffi_writer_create(void *context,
+                                           FFI_VortexWriteCallback write,
+                                           ArrowSchema *schema,
+                                           const FFI_VortexWriterOptions *options,
+                                           char **error);
 
 /// Appends one record batch, which it consumes, in the schema the writer was created with.
 /// Returns zero on success.

@@ -65,6 +65,66 @@ ATTACH TABLE t_implicit_alias_db;
 SELECT id FROM t_implicit_alias_db;
 DROP TABLE t_implicit_alias_db;
 
+-- The `Join` table is named by an identifier and its database still exists: the table is missing, then it is not a `Join` table.
+DROP TABLE IF EXISTS t_implicit_alias_tbl;
+DROP TABLE IF EXISTS j_implicit_alias_tbl;
+CREATE TABLE j_implicit_alias_tbl (k UInt64, v String) ENGINE = Join(ANY, LEFT, k);
+INSERT INTO j_implicit_alias_tbl VALUES (1, 'x');
+CREATE TABLE t_implicit_alias_tbl (id UInt64, a_join String ALIAS joinGet({CLICKHOUSE_DATABASE:Identifier}.j_implicit_alias_tbl, 'v', id))
+ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_string_columns = 1;
+INSERT INTO t_implicit_alias_tbl VALUES (1);
+DROP TABLE j_implicit_alias_tbl SETTINGS check_table_dependencies = 0;
+DETACH TABLE t_implicit_alias_tbl;
+ATTACH TABLE t_implicit_alias_tbl;
+SELECT id, (SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_implicit_alias_tbl' AND name = 'auto_minmax_index_a_join') FROM t_implicit_alias_tbl;
+CREATE TABLE j_implicit_alias_tbl (k UInt64, v String) ENGINE = Memory;
+DETACH TABLE t_implicit_alias_tbl;
+ATTACH TABLE t_implicit_alias_tbl;
+SELECT id, (SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_implicit_alias_tbl' AND name = 'auto_minmax_index_a_join') FROM t_implicit_alias_tbl;
+DROP TABLE t_implicit_alias_tbl;
+DROP TABLE j_implicit_alias_tbl;
+
+-- The `Join` table is re-created with other columns: without the value column, with another key type, with two keys.
+DROP TABLE IF EXISTS t_implicit_alias_cols;
+DROP TABLE IF EXISTS j_implicit_alias_cols;
+CREATE TABLE j_implicit_alias_cols (k UInt64, v String) ENGINE = Join(ANY, LEFT, k);
+CREATE TABLE t_implicit_alias_cols (id UInt64, a_join String ALIAS joinGet({CLICKHOUSE_DATABASE:Identifier}.j_implicit_alias_cols, 'v', id))
+ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_string_columns = 1;
+INSERT INTO t_implicit_alias_cols VALUES (1);
+DROP TABLE j_implicit_alias_cols SETTINGS check_table_dependencies = 0;
+CREATE TABLE j_implicit_alias_cols (k UInt64, w String) ENGINE = Join(ANY, LEFT, k);
+DETACH TABLE t_implicit_alias_cols;
+ATTACH TABLE t_implicit_alias_cols;
+SELECT id, (SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_implicit_alias_cols' AND name = 'auto_minmax_index_a_join') FROM t_implicit_alias_cols;
+DROP TABLE j_implicit_alias_cols SETTINGS check_table_dependencies = 0;
+CREATE TABLE j_implicit_alias_cols (k String, v String) ENGINE = Join(ANY, LEFT, k);
+DETACH TABLE t_implicit_alias_cols;
+ATTACH TABLE t_implicit_alias_cols;
+SELECT id, (SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_implicit_alias_cols' AND name = 'auto_minmax_index_a_join') FROM t_implicit_alias_cols;
+DROP TABLE j_implicit_alias_cols SETTINGS check_table_dependencies = 0;
+CREATE TABLE j_implicit_alias_cols (k UInt64, k2 UInt64, v String) ENGINE = Join(ANY, LEFT, k, k2);
+DETACH TABLE t_implicit_alias_cols;
+ATTACH TABLE t_implicit_alias_cols;
+SELECT id, (SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_implicit_alias_cols' AND name = 'auto_minmax_index_a_join') FROM t_implicit_alias_cols;
+DROP TABLE t_implicit_alias_cols;
+DROP TABLE j_implicit_alias_cols;
+
+-- An ALIAS over a missing `Join` table is still rejected when the table is created.
+CREATE TABLE t_implicit_alias_bad (id UInt64, a_join String ALIAS joinGet({CLICKHOUSE_DATABASE:Identifier}.j_implicit_alias_missing, 'v', id))
+ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_string_columns = 1; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+-- A `Join` table named by an unqualified identifier, in the database of the table.
+DROP TABLE IF EXISTS t_implicit_alias_unq;
+DROP TABLE IF EXISTS j_implicit_alias_unq;
+CREATE TABLE j_implicit_alias_unq (k UInt64, v String) ENGINE = Join(ANY, LEFT, k);
+INSERT INTO j_implicit_alias_unq VALUES (1, 'x');
+CREATE TABLE t_implicit_alias_unq (id UInt64, a_join String ALIAS joinGet(j_implicit_alias_unq, 'v', id))
+ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_string_columns = 1;
+INSERT INTO t_implicit_alias_unq VALUES (1);
+SELECT id, a_join, (SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_implicit_alias_unq' AND name = 'auto_minmax_index_a_join') FROM t_implicit_alias_unq;
+DROP TABLE t_implicit_alias_unq;
+DROP TABLE j_implicit_alias_unq;
+
 DROP TABLE t_implicit_alias_dict;
 DROP DICTIONARY d_implicit_alias_dict;
 DROP TABLE t_implicit_alias_dict_src;
