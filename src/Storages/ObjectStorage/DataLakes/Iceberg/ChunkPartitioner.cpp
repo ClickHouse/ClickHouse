@@ -117,7 +117,13 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
     if (!chunk.hasRows())
         return {};
 
-    const auto block = sample_block->cloneWithColumns(chunk.getColumns());
+    /// Mutation chunks append virtual columns such as `_row_number` after the physical columns.
+    /// Use the physical prefix for partition keys, but retain all columns for scattering below.
+    auto block = *sample_block;
+    for (size_t column_index = 0; column_index < block.columns(); ++column_index)
+    {
+        block.getByPosition(column_index).column = chunk.getColumns().at(column_index);
+    }
 
     ColumnRawPtrs raw_columns;
     Columns functions_columns;
