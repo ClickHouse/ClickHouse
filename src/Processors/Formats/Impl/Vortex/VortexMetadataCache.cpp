@@ -38,13 +38,13 @@ VortexMetadataCache::VortexMetadataCache(size_t max_size_in_bytes, size_t max_co
 
 std::optional<String> VortexMetadataCache::makeKey(const RelativePathWithMetadata & object)
 {
-    if (!object.metadata || !object.path_for_content_cache)
+    if (!object.metadata || !object.path_for_content_cache || !object.credentials_identity_for_content_cache)
         return std::nullopt;
     auto token = object.metadata->getContentCacheToken();
     if (!token)
         return std::nullopt;
-    /// A path cannot have a zero byte, so the key splits into the path and the token in one way only.
-    return *object.path_for_content_cache + '\0' + *token;
+    /// Neither a path nor an identity has a zero byte, so the key splits into its parts in one way only.
+    return *object.path_for_content_cache + '\0' + *object.credentials_identity_for_content_cache + '\0' + *token;
 }
 
 VortexMetadataCache::MappedPtr VortexMetadataCache::getFooter(const String & key)

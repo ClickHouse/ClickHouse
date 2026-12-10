@@ -300,11 +300,12 @@ namespace
         return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
     }
 
-    /// The identity of the credentials with which `object_storage` reads, for the key of the page cache: it serves bytes
-    /// without a request, so a reader must not get the bytes read with other credentials (e.g. a reader allowed to list
-    /// the objects but not to read them). `std::nullopt` if it is not known, then each read is authorized by a `HEAD`
-    /// request with its own credentials instead. Not used for `Web`, whose key includes the URLs and the headers.
-    std::optional<String> getCredentialsIdentityForPageCache(IObjectStorage & object_storage)
+    /// The identity of the credentials with which `object_storage` reads, for the keys of the page cache and of the
+    /// Vortex metadata cache: they serve what they keep without a request, so a reader must not get what was read with
+    /// other credentials (e.g. a reader allowed to list the objects but not to read them). `std::nullopt` if it is not
+    /// known, then a read uses these caches only after a request with its own credentials. Not used for the page cache
+    /// of `Web`, whose key includes the URLs and the headers.
+    std::optional<String> getCredentialsIdentity(IObjectStorage & object_storage)
     {
         switch (object_storage.getType())
         {
@@ -2617,6 +2618,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             if (object_storage->getType() != ObjectStorageType::Web
                 || !webObjectHasSeveralURLs(*object_with_metadata, assert_cast<const WebObjectStorage &>(*object_storage)))
                 object_with_metadata->path_for_content_cache = getUniqueStoragePathIdentifier(*configuration, *object_info);
+            /// The metadata from a listing proves only the permission to list the objects, not to read them.
+            if (object_read_authorized)
+                object_with_metadata->credentials_identity_for_content_cache = String{};
+            else
+                object_with_metadata->credentials_identity_for_content_cache = getCredentialsIdentity(*object_storage);
             if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage_id))
             {
                 object_with_metadata->storage_type_for_content_cache = configuration->getType();
@@ -3080,7 +3086,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     String page_cache_credentials_identity;
     if (use_page_cache && object_storage->getType() != ObjectStorageType::Web)
     {
-        if (auto credentials_identity = getCredentialsIdentityForPageCache(*object_storage))
+        if (auto credentials_identity = getCredentialsIdentity(*object_storage))
         {
             page_cache_credentials_identity = std::move(*credentials_identity);
         }

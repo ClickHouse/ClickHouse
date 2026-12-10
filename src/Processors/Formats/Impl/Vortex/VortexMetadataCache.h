@@ -41,7 +41,9 @@ public:
     /// version token does (`ObjectMetadata::getContentCacheToken`), so for example a local file modified in the last
     /// seconds is not cached. The key has the path that identifies the object among all storages
     /// (`RelativePathWithMetadata::path_for_content_cache`), because an object of another bucket or endpoint can have
-    /// the same relative path and the same version token.
+    /// the same relative path and the same version token. It also has the identity of the credentials of the read
+    /// (`RelativePathWithMetadata::credentials_identity_for_content_cache`), because a hit answers without a request
+    /// with them.
     static std::optional<String> makeKey(const RelativePathWithMetadata & object);
 
     /// The footer under `key`, or null. Counts the hit or the miss.
