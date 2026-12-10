@@ -1,0 +1,9 @@
+write ts 204
+write ts_plain 204
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"requests","job":"a"},"exemplars":[{"labels":{"trace_id":"a2"},"value":"2","timestamp":1724112000.002}]}]}
+200 {"status":"success","data":[]}
+-- the time series stored in the table with exemplars
+requests
+requests	2	[('2024-08-20 00:00:00.002',2,{'trace_id':'a2'})]
+-- the time series stored in the table without exemplars
+requests

@@ -55,6 +55,8 @@ namespace DB
 ///       integer and float histograms keep their own count types, the buckets are pairs of the bucket index and the count.
 ///       The outer column `histograms` and the setting `native_histogram_bucket_limit` were introduced. Tables of earlier
 ///       versions store no histograms.
+///  13 - The optional "exemplars" target table (`.inner_id.exemplars.<uuid>`, the keyword `EXEMPLARS`, the `store_exemplars` setting, off by
+///       default) stores one row per exemplar, and the outer column `exemplars` exists with it. Tables of earlier versions store no exemplars.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -119,11 +121,14 @@ namespace TimeSeriesVersion
     /// the settings of the histograms: an older server wouldn't understand them.
     constexpr UInt64 MIN_WITH_NATIVE_HISTOGRAMS = 12;
 
+    /// The first version which can have the "exemplars" target table (see the version history above).
+    constexpr UInt64 MIN_WITH_EXEMPLARS_TARGET = 13;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 12;
+    constexpr UInt64 LATEST = 13;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -136,6 +141,7 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_NATIVE_HISTOGRAMS <= LATEST);
     static_assert(MIN_WITHOUT_EXTERNAL_TARGETS <= LATEST);
     static_assert(MIN_WITH_BUCKETED_SAMPLES <= LATEST);
+    static_assert(MIN_WITH_EXEMPLARS_TARGET <= LATEST);
     static_assert((MIN_WITH_ID_TYPE_SETTING <= MIN_WITHOUT_ID_SETTINGS) && (MIN_WITHOUT_ID_SETTINGS <= LATEST));
 
     static_assert(MIN_SUPPORTED <= LATEST);

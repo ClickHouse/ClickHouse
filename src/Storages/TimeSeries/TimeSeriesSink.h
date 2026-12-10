@@ -24,8 +24,8 @@ struct TimeSeriesSettings;
 using TimeSeriesSettingsPtr = std::shared_ptr<const TimeSeriesSettings>;
 
 /// Sink for inserting data into the TimeSeries table engine.
-/// Transforms outer columns (samples, histograms, metric_name, tags, metric_family, type, unit, help)
-/// into blocks for the target tables (Tags, TimeRanges, Samples, RecentSamples, MetricFamilies).
+/// Transforms outer columns (samples, histograms, metric_name, tags, metric_family, type, unit, help, exemplars)
+/// into blocks for the target tables (Tags, TimeRanges, Samples, RecentSamples, MetricFamilies, Exemplars).
 /// For a table with buckets of samples (see `TimeSeriesSettings::hasBucketedSamples`) the samples of a series are sorted,
 /// deduplicated and split into time buckets, each bucket makes a row of the samples tables with the columns
 /// `id`, `samples`, `bucket`, `min_time`, `max_time`; a table of an earlier version gets a row per sample (`id`, `timestamp`, `value`).
@@ -133,6 +133,7 @@ private:
     std::unique_ptr<TargetPipeline> time_ranges_pipeline;
     std::unique_ptr<TargetPipeline> samples_pipeline;
     std::unique_ptr<TargetPipeline> recent_samples_pipeline;
+    std::unique_ptr<TargetPipeline> exemplars_pipeline;
     std::unique_ptr<TargetPipeline> metric_families_pipeline;
 
     /// Skip the rows already written to the "tags" and "metric families" tables, null if the corresponding cache is disabled.
