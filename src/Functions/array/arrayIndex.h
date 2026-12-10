@@ -943,9 +943,41 @@ private:
         ColumnPtr null_map_column;
     };
 
+    /// Whether `row` is marked NULL by `mask`, a null map that may be absent.
+    static bool isMasked(const ColumnPtr & mask, size_t row)
+    {
+        return mask && assert_cast<const ColumnUInt8 &>(*mask).getData()[row];
+    }
+
+    /// The one global discriminator the rows not hidden by `hidden_rows` carry, NULL_DISCRIMINATOR
+    /// when they hold only NULLs, or nothing when they disagree.
+    static std::optional<ColumnVariant::Discriminator> visibleAlternative(const ColumnVariant & variant_column, const ColumnPtr & hidden_rows)
+    {
+        const auto & local_discriminators = variant_column.getLocalDiscriminators();
+        std::optional<ColumnVariant::Discriminator> alternative;
+
+        for (size_t row = 0, rows = variant_column.size(); row < rows; ++row)
+        {
+            auto local = local_discriminators[row];
+            if (local == ColumnVariant::NULL_DISCRIMINATOR || isMasked(hidden_rows, row))
+                continue;
+
+            auto global = variant_column.globalDiscriminatorByLocal(local);
+            if (!alternative)
+                alternative = global;
+            else if (*alternative != global)
+                return {};
+        }
+
+        return alternative.value_or(ColumnVariant::NULL_DISCRIMINATOR);
+    }
+
     /// Replace a Dynamic/Variant operand by the one concrete alternative it holds, or return nothing
     /// so the caller declines. Mirrors the two fast paths of FunctionVariantAdaptor.
-    static std::optional<PeeledOperand> tryPeelErased(const ColumnWithTypeAndName & operand)
+    /// Rows marked in `hidden_rows` are NULL at an outer wrapper level, which decides them on its
+    /// own, so the alternative they retain underneath does not count: `nullIf` over a Tuple keeps
+    /// the value beneath its NULL, and that value must not make a row look heterogeneous.
+    static std::optional<PeeledOperand> tryPeelErased(const ColumnWithTypeAndName & operand, const ColumnPtr & hidden_rows)
     {
         if (!isDynamic(operand.type) && !isVariant(operand.type))
             return {};
@@ -978,6 +1010,19 @@ private:
             return PeeledOperand{{nullptr, operand.type, operand.name}, ColumnUInt8::create(variant_column->size(), UInt8(1))};
 
         auto discriminator = variant_column->getGlobalDiscriminatorOfOneNoneEmptyVariant();
+        if ((!discriminator || discriminator == shared_variant_discriminator) && hidden_rows)
+        {
+            auto visible = visibleAlternative(*variant_column, hidden_rows);
+            if (!visible)
+                return {};
+
+            /// Every row holding a value is hidden, so nullness alone decides them all.
+            if (*visible == ColumnVariant::NULL_DISCRIMINATOR)
+                return PeeledOperand{{nullptr, operand.type, operand.name}, ColumnUInt8::create(variant_column->size(), UInt8(1))};
+
+            discriminator = *visible;
+        }
+
         if (!discriminator || discriminator == shared_variant_discriminator)
             return {};
 
@@ -1027,8 +1072,10 @@ private:
     /// `path`, or nothing when the column shape does not match the type. Used to read a row's
     /// discriminators at the site the peel will act on. `holder` keeps the returned column alive: a
     /// level of the descent may materialise a temporary, which the caller must outlive.
+    /// `hidden_rows` receives the rows a Nullable wrapper on the way marks NULL: that wrapper decides
+    /// them, so the alternatives they retain underneath must not count, just as in tryPeelErased.
     static const ColumnVariant * findVariantAtPath(
-        const IColumn & elements, const VectorWithMemoryTracking<size_t> & path, ColumnPtr & holder)
+        const IColumn & elements, const VectorWithMemoryTracking<size_t> & path, ColumnPtr & holder, ColumnPtr & hidden_rows)
     {
         const IColumn * current = &elements;
         auto held = current->getPtr();
@@ -1038,7 +1085,10 @@ private:
             held = current->convertToFullColumnIfConst();
             const auto * as_nullable = checkAndGetColumn<ColumnNullable>(held.get());
             if (as_nullable)
+            {
+                foldNullMapInto(hidden_rows, as_nullable->getNullMapColumnPtr());
                 held = as_nullable->getNestedColumnPtr();
+            }
 
             const auto * as_tuple = checkAndGetColumn<ColumnTuple>(held.get());
             if (!as_tuple || position >= as_tuple->tupleSize())
@@ -1102,6 +1152,8 @@ private:
         VectorWithMemoryTracking<ColumnPtr> holders;
         VectorWithMemoryTracking<DataTypes> alternative_types;
         VectorWithMemoryTracking<std::optional<ColumnVariant::Discriminator>> shared_variant_discriminators;
+        /// The rows a Nullable wrapper above the site marks NULL, or nullptr when there are none.
+        VectorWithMemoryTracking<ColumnPtr> hidden_rows;
     };
 
     /// The type reached by descending `type` through the Tuple positions of `path`.
@@ -1126,11 +1178,13 @@ private:
         sites.holders.reserve(paths.size());
         sites.alternative_types.reserve(paths.size());
         sites.shared_variant_discriminators.reserve(paths.size());
+        sites.hidden_rows.reserve(paths.size());
 
         for (const auto & path : paths)
         {
             ColumnPtr holder;
-            const auto * variant_column = findVariantAtPath(column, path, holder);
+            ColumnPtr hidden_rows;
+            const auto * variant_column = findVariantAtPath(column, path, holder, hidden_rows);
             if (!variant_column || variant_column->size() != expected_size)
                 return {};
 
@@ -1153,6 +1207,7 @@ private:
 
             sites.variants.push_back(variant_column);
             sites.holders.push_back(std::move(holder));
+            sites.hidden_rows.push_back(std::move(hidden_rows));
         }
 
         return sites;
@@ -1168,8 +1223,9 @@ private:
 
     /// The one global discriminator every one of `positions` carries, NULL_DISCRIMINATOR when they
     /// hold only NULLs, or nothing when they disagree. NULLs are skipped: the peel answers those
-    /// from the null maps.
-    static std::optional<ColumnVariant::Discriminator> rowAlternative(const ColumnVariant & variant_column, const Positions & positions)
+    /// from the null maps. So are the positions in `hidden_rows`, NULL at an enclosing wrapper.
+    static std::optional<ColumnVariant::Discriminator> rowAlternative(
+        const ColumnVariant & variant_column, const Positions & positions, const ColumnPtr & hidden_rows)
     {
         const auto & local_discriminators = variant_column.getLocalDiscriminators();
         std::optional<ColumnVariant::Discriminator> alternative;
@@ -1177,7 +1233,7 @@ private:
         for (size_t position : positions)
         {
             auto local = local_discriminators[position];
-            if (local == ColumnVariant::NULL_DISCRIMINATOR)
+            if (local == ColumnVariant::NULL_DISCRIMINATOR || isMasked(hidden_rows, position))
                 continue;
 
             auto global = variant_column.globalDiscriminatorByLocal(local);
@@ -1201,7 +1257,8 @@ private:
         for (size_t site = 0; site < sites.variants.size(); ++site)
         {
             const auto & variant_column = *sites.variants[site];
-            auto alternative = rowAlternative(variant_column, positions);
+            const auto & hidden_rows = sites.hidden_rows[site];
+            auto alternative = rowAlternative(variant_column, positions, hidden_rows);
             if (!alternative)
                 return false;
 
@@ -1225,7 +1282,7 @@ private:
             Positions nested_positions;
             nested_positions.reserve(positions.size());
             for (size_t position : positions)
-                if (local_discriminators[position] == local_discriminator)
+                if (local_discriminators[position] == local_discriminator && !isMasked(hidden_rows, position))
                     nested_positions.push_back(variant_column.offsetAt(position));
 
             if (!appendAlternatives(*nested_sites, nested_positions, alternatives))
@@ -1354,8 +1411,13 @@ private:
     /// Fold `equals` over `elements` against `needles` into a match bitmap. Nothing means the pair
     /// cannot be compared, so the caller must abandon the call rather than combine a partial result.
     /// Tuples are decomposed here because ColumnTuple has no isNullAt to report a NULL nested in one.
+    /// `elements_hidden` and `needles_hidden` mark the rows an enclosing level already found NULL:
+    /// that level decides them, so what they hold here must not make a peel decline.
     [[nodiscard]] std::optional<ColumnUInt8::MutablePtr> evaluateElementwiseEquality(
-        const ColumnWithTypeAndName & elements, const ColumnWithTypeAndName & needles) const
+        const ColumnWithTypeAndName & elements,
+        const ColumnWithTypeAndName & needles,
+        const ColumnPtr & elements_hidden = nullptr,
+        const ColumnPtr & needles_hidden = nullptr) const
     {
         checkStackSize();
 
@@ -1367,8 +1429,14 @@ private:
         auto bare_elements = unwrapNullable(elements, elements_null_map_column);
         auto bare_needles = unwrapNullable(needles, needles_null_map_column);
 
+        /// The rows NULL at this level or at an enclosing one.
+        ColumnPtr elements_hidden_here = elements_hidden;
+        foldNullMapInto(elements_hidden_here, elements_null_map_column);
+        ColumnPtr needles_hidden_here = needles_hidden;
+        foldNullMapInto(needles_hidden_here, needles_null_map_column);
+
         /// Peel before decomposing, so an erased operand holding a Tuple reaches the branch below.
-        if (auto peeled_elements = tryPeelErased(bare_elements))
+        if (auto peeled_elements = tryPeelErased(bare_elements, elements_hidden_here))
         {
             bare_elements = peeled_elements->operand;
             foldNullMapInto(elements_null_map_column, peeled_elements->null_map_column);
@@ -1376,13 +1444,18 @@ private:
         else if (isDynamic(bare_elements.type) || isVariant(bare_elements.type))
             return {};
 
-        if (auto peeled_needles = tryPeelErased(bare_needles))
+        if (auto peeled_needles = tryPeelErased(bare_needles, needles_hidden_here))
         {
             bare_needles = peeled_needles->operand;
             foldNullMapInto(needles_null_map_column, peeled_needles->null_map_column);
         }
         else if (isDynamic(bare_needles.type) || isVariant(bare_needles.type))
             return {};
+
+        /// What the Tuple positions below must ignore: the rows hidden above, plus the rows this
+        /// level found NULL, including those the peel just exposed as holding no value.
+        foldNullMapInto(elements_hidden_here, elements_null_map_column);
+        foldNullMapInto(needles_hidden_here, needles_null_map_column);
 
         /// A Nothing-typed operand carries no value either, and comparing one is rejected outright
         /// unless the result is Nothing too, so mark it the same way a fully-NULL erased column is.
@@ -1408,7 +1481,8 @@ private:
                     && !element_parts->empty())
             {
                 /// A tuple matches iff every position does.
-                auto matches = evaluateElementwiseEquality((*element_parts)[0], (*needle_parts)[0]);
+                auto matches = evaluateElementwiseEquality(
+                    (*element_parts)[0], (*needle_parts)[0], elements_hidden_here, needles_hidden_here);
                 if (!matches)
                     return {};
 
@@ -1416,7 +1490,8 @@ private:
 
                 for (size_t i = 1, size = element_parts->size(); i < size; ++i)
                 {
-                    auto part_matches = evaluateElementwiseEquality((*element_parts)[i], (*needle_parts)[i]);
+                    auto part_matches = evaluateElementwiseEquality(
+                        (*element_parts)[i], (*needle_parts)[i], elements_hidden_here, needles_hidden_here);
                     if (!part_matches)
                         return {};
 
@@ -1587,12 +1662,152 @@ private:
         const auto & array = assert_cast<const ColumnArray &>(*full_array);
         auto full_needle = arguments[1].column->convertToFullColumnIfConst();
 
+        if constexpr (!ConcreteAction::resume_execution)
+        {
+            if (auto res = executeErasedEqualityEarlyExit(array, full_needle, element_type, needle_type))
+                return res;
+        }
+
         if (auto matches = evaluateElementwiseEquality(
                 {array.getDataPtr(), element_type, "elements"},
                 {full_needle->replicate(array.getOffsets()), needle_type, "needle"}))
             return foldMatchesPerRow((*matches)->getData(), array.getOffsets());
 
         return executeErasedEqualityPerRowGroup(arguments, result_type, array, full_needle, element_type, needle_type);
+    }
+
+    /// Whether `column`, a plain Dynamic or Variant column, holds values of one alternative only,
+    /// which peeling takes as it is: not the shared variant, not a container, and not one erasing
+    /// again inside. Such a column peels the same way in every subset of its rows.
+    static bool hasOneFlatAlternative(const IColumn & column, const DataTypePtr & type)
+    {
+        const ColumnVariant * variant_column = nullptr;
+        DataTypes alternative_types;
+        std::optional<ColumnVariant::Discriminator> shared_variant_discriminator;
+
+        if (const auto * dynamic_column = checkAndGetColumn<ColumnDynamic>(&column))
+        {
+            variant_column = &dynamic_column->getVariantColumn();
+            alternative_types = assert_cast<const DataTypeVariant &>(*dynamic_column->getVariantInfo().variant_type).getVariants();
+            shared_variant_discriminator = dynamic_column->getSharedVariantDiscriminator();
+        }
+        else if (const auto * as_variant = checkAndGetColumn<ColumnVariant>(&column); as_variant && isVariant(type))
+        {
+            variant_column = as_variant;
+            alternative_types = assert_cast<const DataTypeVariant &>(*type).getVariants();
+        }
+        else
+            return false;
+
+        auto discriminator = variant_column->getGlobalDiscriminatorOfOneNoneEmptyVariant();
+        if (!discriminator || discriminator == shared_variant_discriminator)
+            return false;
+
+        const auto & alternative_type = *alternative_types[*discriminator];
+        return !hasContainer(alternative_type) && !hasTypeErasingElement(alternative_type);
+    }
+
+    /// `has` and `indexOf` stop at a row's first match, which the generic search exploits by comparing
+    /// one element at a time. Comparing every element at once with `equals` would make an early match
+    /// cost as much as an absent one, so the rows are searched in windows of positions doubling in
+    /// length, and a row leaves the search at its first match: an early match costs about one
+    /// comparison and an absent one about as much as a single pass over the row.
+    /// Only taken when every row resolves to the same single alternative as the whole block, so each
+    /// window is answered exactly as the whole block would be. Returns nullptr otherwise, or when a
+    /// window cannot be compared at all, leaving the call to the eager evaluation.
+    [[nodiscard]] ColumnPtr executeErasedEqualityEarlyExit(
+        const ColumnArray & array,
+        const ColumnPtr & full_needle,
+        const DataTypePtr & element_type,
+        const DataTypePtr & needle_type) const
+    {
+        if (!hasOneFlatAlternative(array.getData(), element_type))
+            return nullptr;
+
+        if (hasTypeErasingElement(*removeNullable(recursiveRemoveLowCardinality(needle_type)))
+            && !hasOneFlatAlternative(*full_needle, needle_type))
+            return nullptr;
+
+        const auto & offsets = array.getOffsets();
+        const size_t rows = offsets.size();
+        const auto & elements = array.getDataPtr();
+
+        auto col_result = ResultColumnType::create(rows, ResultType(0));
+        auto & result_data = col_result->getData();
+
+        /// The rows whose search goes on: a row leaves at its first match or at its end.
+        IColumn::Filter pending(rows);
+        for (size_t row = 0; row < rows; ++row)
+            pending[row] = offsets[row] != offsets[row - 1];
+
+        auto element_selector = ColumnUInt64::create();
+        auto needle_selector = ColumnUInt64::create();
+        auto & element_selector_data = element_selector->getData();
+        auto & needle_selector_data = needle_selector->getData();
+        /// The rows searched in the current window, in order, and where each one's window ends.
+        VectorWithMemoryTracking<size_t> window_rows;
+        VectorWithMemoryTracking<size_t> window_ends;
+
+        for (size_t start = 0, length = 1;; start += length, length *= 2)
+        {
+            element_selector_data.clear();
+            needle_selector_data.clear();
+            window_rows.clear();
+            window_ends.clear();
+
+            for (size_t row = 0; row < rows; ++row)
+            {
+                if (!pending[row])
+                    continue;
+
+                const size_t row_begin = offsets[row - 1];
+                const size_t row_size = offsets[row] - row_begin;
+                if (row_size <= start)
+                {
+                    pending[row] = 0;
+                    continue;
+                }
+
+                const size_t window_size = std::min(length, row_size - start);
+                for (size_t position = row_begin + start; position < row_begin + start + window_size; ++position)
+                {
+                    element_selector_data.push_back(position);
+                    needle_selector_data.push_back(row);
+                }
+
+                window_rows.push_back(row);
+                window_ends.push_back(element_selector_data.size());
+            }
+
+            if (window_rows.empty())
+                break;
+
+            const size_t window_elements = element_selector_data.size();
+            auto matches = evaluateElementwiseEquality(
+                {elements->index(*element_selector, window_elements), element_type, "elements"},
+                {full_needle->index(*needle_selector, window_elements), needle_type, "needle"});
+            if (!matches)
+                return nullptr;
+
+            const auto & matches_data = (*matches)->getData();
+            size_t window_begin = 0;
+            for (size_t i = 0; i < window_rows.size(); ++i)
+            {
+                const size_t row = window_rows[i];
+                for (size_t position = window_begin; position < window_ends[i]; ++position)
+                {
+                    if (!matches_data[position])
+                        continue;
+
+                    ConcreteAction::apply(result_data[row], start + position - window_begin);
+                    pending[row] = 0;
+                    break;
+                }
+                window_begin = window_ends[i];
+            }
+        }
+
+        return col_result;
     }
 
     /// Pairs the needles against a constant array in batches, so the temporary stays proportional to a
