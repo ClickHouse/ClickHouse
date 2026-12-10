@@ -250,3 +250,31 @@ FROM
 )
 SETTINGS enable_lazy_columns_replication = 1, max_threads = 1, enable_parallel_replicas = 0, compile_expressions = 0
 FORMAT TabSeparatedRaw;
+
+-- Guarded branches must not validate NULL entries or keys on unselected rows.
+DROP TABLE IF EXISTS map_from_entries_short_circuit;
+CREATE TABLE map_from_entries_short_circuit
+(
+    id UInt8,
+    entries Array(Nullable(Tuple(String, UInt8))),
+    nullable_keys Array(Tuple(Nullable(String), UInt8))
+)
+ENGINE = Memory;
+
+INSERT INTO map_from_entries_short_circuit VALUES
+    (1, [('a', 1)], [('b', 2)]),
+    (2, [NULL], [(NULL, 3)]);
+
+SELECT id, if(arrayAll(e -> isNotNull(e), entries), mapFromEntries(entries), map())
+FROM map_from_entries_short_circuit
+ORDER BY id
+SETTINGS short_circuit_function_evaluation = 'enable'
+FORMAT TabSeparatedRaw;
+
+SELECT id, if(arrayAll(e -> isNotNull(e.1), nullable_keys), mapFromEntries(nullable_keys), map())
+FROM map_from_entries_short_circuit
+ORDER BY id
+SETTINGS short_circuit_function_evaluation = 'enable'
+FORMAT TabSeparatedRaw;
+
+DROP TABLE map_from_entries_short_circuit;

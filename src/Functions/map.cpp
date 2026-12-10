@@ -400,18 +400,18 @@ public:
     static constexpr auto name = "mapFromEntries";
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionMapFromEntries>(); }
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
 
-    /// Invalid keys and entries raise errors for individual rows.
-    std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    bool useDefaultImplementationForNulls() const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    /// Invalid keys and entries raise errors for individual rows, so guarded branches must be evaluated lazily.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (arguments.size() != 1)
             throw Exception(
@@ -452,7 +452,7 @@ public:
         return std::make_shared<DataTypeMap>(removeNullableOrLowCardinalityNullable(key_type), value_type);
     }
 
-    ColumnPtr executeImpl(
+    [[nodiscard]] ColumnPtr executeImpl(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & /* result_type */, size_t /* input_rows_count */) const override
     {
         ColumnPtr holder = arguments[0].column->convertToFullColumnIfConst();
@@ -834,7 +834,7 @@ The function infers the key and value types from the input, unlike casting an ar
         {"Basic usage", "SELECT mapFromEntries([('a', 1), ('b', 2)])", "{'a':1,'b':2}"},
         {"With mapEntries", "SELECT mapFromEntries(mapEntries(map('a', 1, 'b', 2)))", "{'a':1,'b':2}"}
     };
-    FunctionDocumentation::IntroducedIn introduced_in_mapFromEntries = {26, 10};
+    FunctionDocumentation::IntroducedIn introduced_in_mapFromEntries = {26, 12};
     FunctionDocumentation::Category category_mapFromEntries = FunctionDocumentation::Category::Map;
     FunctionDocumentation documentation_mapFromEntries = {description_mapFromEntries, syntax_mapFromEntries, arguments_mapFromEntries, {}, returned_value_mapFromEntries, examples_mapFromEntries, introduced_in_mapFromEntries, category_mapFromEntries};
     factory.registerFunction<FunctionMapFromEntries>(documentation_mapFromEntries);
