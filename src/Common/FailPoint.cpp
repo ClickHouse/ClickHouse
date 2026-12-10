@@ -537,16 +537,17 @@ namespace DB
     ONCE(distributed_plan_record_failure_while_starting_tasks) \
     ONCE(distributed_plan_local_start_stage_fails_after_first_task) \
     ONCE(stateless_worker_fail_after_registering_task) \
-    ONCE(distributed_plan_status_poll_snapshot_fault) \
-    PAUSEABLE_ONCE(distributed_plan_status_poll_pause_before_snapshot) \
+    ONCE(distributed_plan_status_poll_fault_before_request) \
+    PAUSEABLE_ONCE(distributed_plan_status_poll_pause_before_request) \
     ONCE(distributed_plan_delay_root_cause_report) \
     ONCE(distributed_plan_delay_failed_task_release) \
     PAUSEABLE(stateless_worker_pause_before_start_task) \
     PAUSEABLE_ONCE(stateless_worker_pause_task_cancel) \
     ONCE(stateless_worker_open_query_reply_lost) \
     PAUSEABLE(stateless_worker_pause_before_open_query) \
+    ONCE(stateless_worker_status_reply_lost) \
+    REGULAR(stateless_worker_status_poll_fails) \
     REGULAR(stateless_worker_expire_queries) \
-    REGULAR(stateless_worker_short_query_lease) \
     ONCE(distributed_plan_cancel_query_lost) \
     REGULAR(distributed_plan_runtime_filter_receive_branch_fails_before_connect) \
     PAUSEABLE_ONCE(distributed_plan_runtime_filter_merge_pause_before_finalize) \

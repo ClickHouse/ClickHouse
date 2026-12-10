@@ -42,7 +42,7 @@ public:
     /// Hands the queued batches to the senders and returns without waiting for a worker's reply.
     void flush();
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
-    /// Cancels and forgets the query's tasks on their workers.
+    /// Cancels the query's tasks on their workers and cleans the query up there.
     void cleanup();
 
 private:
@@ -93,6 +93,8 @@ private:
     RemoteTaskTracker running_tasks;
     const bool batch_dispatch;
     const std::optional<UInt64> stages_per_flush;
+    /// How long a worker keeps the query without a request from the coordinator.
+    const UInt64 query_lease_ms;
     /// Stages queued since `enqueueStage` last flushed; query thread only.
     size_t stages_since_flush = 0;
     /// The batches `enqueueStage` built and `flush` has not handed over yet; query thread only.

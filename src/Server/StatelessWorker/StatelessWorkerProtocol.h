@@ -3,6 +3,7 @@
 #include <base/types.h>
 #include <Core/Block.h>
 #include <Core/Types_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>
 #include <string_view>
@@ -18,7 +19,7 @@ class ReadBuffer;
 /// `BlockInfo` and no custom serialization, and every build reads it.
 constexpr UInt64 STATELESS_WORKER_PAYLOAD_NATIVE_REVISION = 0;
 
-/// Payload tags of a `get_status` reply. A new payload shape gets a new tag; unknown tags are skipped by length.
+/// Payload tags of a task status. A new payload shape gets a new tag; unknown tags are skipped by length.
 constexpr UInt64 TASK_STATUS_PAYLOAD_END = 0;
 constexpr UInt64 TASK_STATUS_PAYLOAD_LOGS = 1;
 
@@ -45,9 +46,7 @@ struct TaskLogsPayload
 
 struct DistributedQueryTaskStatus
 {
-    /// `Running`, `Failing`, `Finished`, `Cancelled`, `Failed` or `Unknown task`. A `Failing` task has
-    /// failed and still frees its resources. An older coordinator takes it as `Failed` and forgets the
-    /// task, which then ends on its own.
+    /// `Running`, `Failing`, `Finished` or `Failed`. A `Failing` task has failed and still frees its resources.
     String status;
     String error_message;
     Progress progress;
@@ -85,7 +84,7 @@ void writeTaskLogsPayload(const TaskLogsPayload & logs, WriteBuffer & out);
 /// Reads the counters by column name; unknown columns are ignored, missing ones default to 0.
 TaskLogsPayload readTaskLogsPayload(ReadBuffer & in);
 
-/// The body of a `get_statuses` request: the count, then the tasks' unique ids.
+/// The body of a `get_statuses` request: the count, then the ids of the ended tasks whose final status the initiator has.
 void writeTaskIds(const Strings & task_ids, WriteBuffer & out);
 Strings readTaskIds(ReadBuffer & in);
 
@@ -98,9 +97,16 @@ struct DistributedQueryTaskStatusEntry
     TaskCollectors collectors;
 };
 
-/// A `get_statuses` reply: the count, then per task its id and its status as `get_status` writes it, length-prefixed,
-/// since that reply ends with the body.
-void writeTaskStatuses(const std::vector<DistributedQueryTaskStatusEntry> & entries, WriteBuffer & out);
-std::vector<DistributedQueryTaskStatusEntry> readTaskStatuses(ReadBuffer & in);
+/// A `get_statuses` reply: `Ok` or `Query lost`, the count, then per task its id and its status, length-prefixed, since a status
+/// reads until the end of its body.
+struct DistributedQueryTaskStatuses
+{
+    /// False when the worker does not know the query under the token: it restarted, or the query expired or was cleaned up.
+    bool query_known = true;
+    VectorWithMemoryTracking<DistributedQueryTaskStatusEntry> entries;
+
+    void write(WriteBuffer & out) const;
+    void read(ReadBuffer & in);
+};
 
 }

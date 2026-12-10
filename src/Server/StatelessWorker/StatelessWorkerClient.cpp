@@ -99,6 +99,68 @@ String doSendTask(const String & endpoint_uri, const String & unique_query_id, c
     return s;
 }
 
+/// Sends a request about the query `unique_query_id` with no body and returns the reply's body. It can belong to the teardown
+/// of a query that is already killed, so it skips the query cancellation check.
+String sendQueryOperation(const String & endpoint_uri, const String & operation, const String & unique_query_id, const String & token,
+    UInt64 timeout_seconds, size_t max_tries, const ContextPtr & context, const Poco::URI::QueryParameters & extra_parameters = {})
+{
+    Poco::Net::HTTPBasicCredentials creds{};
+    fillInterserverCredentials(creds, context);
+
+    ConnectionTimeouts timeouts;
+    timeouts.connection_timeout = Poco::Timespan(100 * 1000);
+    timeouts.send_timeout = Poco::Timespan(timeout_seconds * 1000 * 1000);
+    timeouts.receive_timeout = Poco::Timespan(timeout_seconds * 1000 * 1000);
+    ReadSettings read_settings;
+    read_settings.http_settings.max_tries = max_tries;
+    read_settings.http_settings.retry_initial_backoff_ms = 200;
+    read_settings.http_settings.retry_max_backoff_ms = 1000;
+
+    Poco::URI uri(endpoint_uri);
+    uri.addQueryParameter("operation", operation);
+    uri.addQueryParameter("compress",  "false");
+    uri.addQueryParameter("query_id",  unique_query_id);
+    if (!token.empty())
+        uri.addQueryParameter("token", token);
+    for (const auto & [name, value] : extra_parameters)
+        uri.addQueryParameter(name, value);
+
+    auto in = BuilderRWBufferFromHTTP(uri)
+        .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+        .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
+        .withTimeouts(timeouts)
+        .withSettings(read_settings)
+        .withDelayInit(false)
+        .withoutQueryCancellationCheck()
+        .create(creds);
+
+    std::string reply;
+    readStringUntilEOF(reply, *in);
+    return reply;
+}
+
+}
+
+String openQuery(const String & endpoint_uri, const String & unique_query_id, UInt64 lease_ms, const ContextPtr & context)
+{
+    const String reply = sendQueryOperation(endpoint_uri, "open_query", unique_query_id, /*token=*/ "", /*timeout_seconds=*/ 10,
+        /*max_tries=*/ 3, context, {{"lease_ms", std::to_string(lease_ms)}});
+    ReadBufferFromString in(reply);
+    String token;
+    readStringBinary(token, in);
+    if (token.empty() || !in.eof())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected reply of {} to opening query {}", endpoint_uri, unique_query_id);
+    return token;
+}
+
+void cancelQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context)
+{
+    sendQueryOperation(endpoint_uri, "cancel_query", unique_query_id, token, /*timeout_seconds=*/ 5, /*max_tries=*/ 3, context);
+}
+
+void cleanupQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context)
+{
+    sendQueryOperation(endpoint_uri, "cleanup_query", unique_query_id, token, /*timeout_seconds=*/ 5, /*max_tries=*/ 3, context);
 }
 
 String sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, const String & token, const DistributedQueryTaskBatch & batch,
@@ -138,6 +200,43 @@ String sendTaskBatch(const String & endpoint_uri, const String & unique_query_id
     }
 }
 
+DistributedQueryTaskStatuses getTaskStatuses(const String & endpoint_uri, const String & unique_query_id, const String & token,
+    UInt64 wait_for_ms, UInt64 receive_timeout_ms, const Strings & acknowledged, const ContextPtr & context)
+{
+    Poco::Net::HTTPBasicCredentials creds{};
+    fillInterserverCredentials(creds, context);
+
+    ConnectionTimeouts timeouts;
+    timeouts.connection_timeout = Poco::Timespan(100 * 1000);
+    timeouts.send_timeout = Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(receive_timeout_ms) * 1000);
+    timeouts.receive_timeout = Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(receive_timeout_ms) * 1000);
+    ReadSettings read_settings;
+    read_settings.http_settings.max_tries = 1;
+
+    Poco::URI uri(endpoint_uri);
+    uri.addQueryParameter("operation",   "get_statuses");
+    uri.addQueryParameter("compress",    "false");
+    uri.addQueryParameter("wait_for_ms", std::to_string(wait_for_ms));
+    uri.addQueryParameter("query_id",    unique_query_id);
+    uri.addQueryParameter("token",       token);
+
+    auto in = BuilderRWBufferFromHTTP(uri)
+        .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+        .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
+        .withTimeouts(timeouts)
+        .withSettings(read_settings)
+        .withOutCallback([&acknowledged](WriteBuffer & out) { writeTaskIds(acknowledged, out); })
+        .withDelayInit(false)
+        .withoutQueryCancellationCheck()
+        .create(creds);
+
+    DistributedQueryTaskStatuses result;
+    result.read(*in);
+    if (!in->eof())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected trailing data in a stateless worker statuses reply");
+    return result;
+}
+
 String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, const ContextPtr & context)
 {
     const String default_endpoint = context->getConfigRef().getString("stateless_worker_server.endpoint", "localhost");
@@ -149,140 +248,6 @@ String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, const Co
     uri.setPort(port);
     uri.addQueryParameter("endpoint", endpoint);
     return uri.toString();
-}
-
-namespace
-{
-
-/// Sends `operation` with the task ids in the body. A teardown request is sent although the query can already be killed.
-std::unique_ptr<ReadWriteBufferFromHTTP> sendTaskIds(const String & endpoint_uri, const String & operation, const Strings & task_ids,
-    std::optional<UInt32> wait_for_ms, const ConnectionTimeouts & timeouts, const ReadSettings & read_settings, bool for_teardown,
-    const ContextPtr & context, const String & unique_query_id, const String & token)
-{
-    Poco::Net::HTTPBasicCredentials creds{};
-    fillInterserverCredentials(creds, context);
-
-    Poco::URI uri(endpoint_uri);
-    uri.addQueryParameter("operation", operation);
-    uri.addQueryParameter("compress", "false");
-    if (wait_for_ms)
-        uri.addQueryParameter("wait_for_ms", std::to_string(*wait_for_ms));
-    uri.addQueryParameter("query_id", unique_query_id);
-    uri.addQueryParameter("token", token);
-
-    auto builder = BuilderRWBufferFromHTTP(uri);
-    builder.withConnectionGroup(HTTPConnectionGroupType::HTTP)
-        .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
-        .withTimeouts(timeouts)
-        .withSettings(read_settings)
-        .withOutCallback([&task_ids](WriteBuffer & out) { writeTaskIds(task_ids, out); })
-        .withDelayInit(false);
-    if (for_teardown)
-        builder.withoutQueryCancellationCheck();
-    return builder.create(creds);
-}
-
-}
-
-std::vector<DistributedQueryTaskStatusEntry> getTaskStatuses(const String & endpoint_uri, const Strings & task_ids, UInt32 wait_for_ms,
-    const ContextPtr & context, const String & unique_query_id, const String & token, bool for_cleanup)
-{
-    ConnectionTimeouts timeouts;
-    timeouts.connection_timeout = Poco::Timespan(100 * 1000);
-    ReadSettings read_settings;
-    if (for_cleanup)
-    {
-        timeouts.send_timeout = Poco::Timespan(2 * 1000 * 1000);
-        timeouts.receive_timeout = Poco::Timespan((wait_for_ms + 2000) * 1000);
-        read_settings.http_settings.max_tries = 1;
-    }
-    else
-    {
-        timeouts.send_timeout = Poco::Timespan(100 * 1000 * 1000);
-        timeouts.receive_timeout = Poco::Timespan(100 * 1000 * 1000);
-        /// Retrying is fine: a retry can lose the drained log lines and progress of the tasks, which is accepted.
-        read_settings.http_settings.max_tries = 3;
-        read_settings.http_settings.retry_initial_backoff_ms = 200;
-        read_settings.http_settings.retry_max_backoff_ms = 1000;
-    }
-
-    auto in = sendTaskIds(endpoint_uri, "get_statuses", task_ids, wait_for_ms, timeouts, read_settings, for_cleanup, context, unique_query_id, token);
-    auto entries = readTaskStatuses(*in);
-    if (!in->eof())
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected trailing data in a stateless worker statuses response");
-    if (entries.size() != task_ids.size())
-        throw Exception(ErrorCodes::INCORRECT_DATA, "A stateless worker returned {} statuses for {} tasks", entries.size(), task_ids.size());
-    return entries;
-}
-
-namespace
-{
-
-/// Sends a request about the query `unique_query_id` with no body and returns the reply's body. It can belong to the teardown
-/// of a query that is already killed, so it skips the query cancellation check.
-String sendQueryOperation(const String & endpoint_uri, const String & operation, const String & unique_query_id, const String & token,
-    UInt64 timeout_seconds, size_t max_tries, const ContextPtr & context)
-{
-    Poco::Net::HTTPBasicCredentials creds{};
-    fillInterserverCredentials(creds, context);
-
-    ConnectionTimeouts timeouts;
-    timeouts.connection_timeout = Poco::Timespan(100 * 1000);
-    timeouts.send_timeout = Poco::Timespan(timeout_seconds * 1000 * 1000);
-    timeouts.receive_timeout = Poco::Timespan(timeout_seconds * 1000 * 1000);
-    ReadSettings read_settings;
-    read_settings.http_settings.max_tries = max_tries;
-    read_settings.http_settings.retry_initial_backoff_ms = 200;
-    read_settings.http_settings.retry_max_backoff_ms = 1000;
-
-    Poco::URI uri(endpoint_uri);
-    uri.addQueryParameter("operation", operation);
-    uri.addQueryParameter("compress",  "false");
-    uri.addQueryParameter("query_id",  unique_query_id);
-    if (!token.empty())
-        uri.addQueryParameter("token", token);
-
-    auto in = BuilderRWBufferFromHTTP(uri)
-        .withConnectionGroup(HTTPConnectionGroupType::HTTP)
-        .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
-        .withTimeouts(timeouts)
-        .withSettings(read_settings)
-        .withDelayInit(false)
-        .withoutQueryCancellationCheck()
-        .create(creds);
-
-    std::string reply;
-    readStringUntilEOF(reply, *in);
-    return reply;
-}
-
-}
-
-OpenedQuery openQuery(const String & endpoint_uri, const String & unique_query_id, const ContextPtr & context)
-{
-    const String reply = sendQueryOperation(endpoint_uri, "open_query", unique_query_id, /*token=*/ "", /*timeout_seconds=*/ 10, /*max_tries=*/ 3, context);
-    ReadBufferFromString in(reply);
-    OpenedQuery opened;
-    readStringBinary(opened.token, in);
-    readVarUInt(opened.lease_ms, in);
-    if (opened.token.empty() || !in.eof())
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected reply of {} to opening query {}", endpoint_uri, unique_query_id);
-    return opened;
-}
-
-void cancelQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context)
-{
-    sendQueryOperation(endpoint_uri, "cancel_query", unique_query_id, token, /*timeout_seconds=*/ 5, /*max_tries=*/ 3, context);
-}
-
-void cleanupQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context)
-{
-    sendQueryOperation(endpoint_uri, "cleanup_query", unique_query_id, token, /*timeout_seconds=*/ 5, /*max_tries=*/ 3, context);
-}
-
-bool renewQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context)
-{
-    return sendQueryOperation(endpoint_uri, "renew_query", unique_query_id, token, /*timeout_seconds=*/ 5, /*max_tries=*/ 1, context) == "Renewed";
 }
 
 }

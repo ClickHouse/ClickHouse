@@ -194,14 +194,17 @@ namespace
 {
 
 /// More than any query has tasks on one worker; bounds what a malformed body makes the reader allocate.
-constexpr UInt64 MAX_TASK_IDS_IN_REQUEST = 100000;
+constexpr UInt64 MAX_TASKS_IN_STATUSES_MESSAGE = 100000;
+
+constexpr std::string_view STATUSES_QUERY_KNOWN = "Ok";
+constexpr std::string_view STATUSES_QUERY_LOST = "Query lost";
 
 UInt64 readTaskCount(ReadBuffer & in)
 {
     UInt64 count = 0;
     readVarUInt(count, in);
-    if (count > MAX_TASK_IDS_IN_REQUEST)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Too many tasks in a stateless worker request: {}", count);
+    if (count > MAX_TASKS_IN_STATUSES_MESSAGE)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Too many tasks in a stateless worker status message: {}", count);
     return count;
 }
 
@@ -222,8 +225,9 @@ Strings readTaskIds(ReadBuffer & in)
     return task_ids;
 }
 
-void writeTaskStatuses(const std::vector<DistributedQueryTaskStatusEntry> & entries, WriteBuffer & out)
+void DistributedQueryTaskStatuses::write(WriteBuffer & out) const
 {
+    writeStringBinary(query_known ? STATUSES_QUERY_KNOWN : STATUSES_QUERY_LOST, out);
     writeVarUInt(entries.size(), out);
     for (const auto & entry : entries)
     {
@@ -235,9 +239,14 @@ void writeTaskStatuses(const std::vector<DistributedQueryTaskStatusEntry> & entr
     }
 }
 
-std::vector<DistributedQueryTaskStatusEntry> readTaskStatuses(ReadBuffer & in)
+void DistributedQueryTaskStatuses::read(ReadBuffer & in)
 {
-    std::vector<DistributedQueryTaskStatusEntry> entries(readTaskCount(in));
+    String state;
+    readStringBinary(state, in);
+    if (state != STATUSES_QUERY_KNOWN && state != STATUSES_QUERY_LOST)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown state of a stateless worker statuses reply: {}", state);
+    query_known = state == STATUSES_QUERY_KNOWN;
+    entries.resize(readTaskCount(in));
     for (auto & entry : entries)
     {
         readStringBinary(entry.task_id, in);
@@ -248,7 +257,6 @@ std::vector<DistributedQueryTaskStatusEntry> readTaskStatuses(ReadBuffer & in)
         if (!status_in.eof())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected trailing data in the status of stateless worker task {}", entry.task_id);
     }
-    return entries;
 }
 
 }

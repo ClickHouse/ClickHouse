@@ -4,6 +4,7 @@
 #include <Server/StatelessWorker/WorkerQueryController.h>
 #include <IO/Progress.h>
 #include <Common/ThreadPool.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/OpenTelemetryTracingContext.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <base/types.h>
@@ -27,17 +28,13 @@ class QueryStatus;
 class StatelessTaskExecutor
 {
 public:
-    /// A query not renewed within `query_lease_ms_` is cancelled and dropped; 0: queries do not expire.
-    StatelessTaskExecutor(size_t max_queries_, UInt64 query_lease_ms_);
+    explicit StatelessTaskExecutor(size_t max_queries_);
     virtual ~StatelessTaskExecutor();
 
     enum Result
     {
-        Ok = 0,
-        UnknownTaskId = 1,
         TaskRunnig = 2,
         TaskFinished = 3,
-        TaskCancelled = 4,
         TaskFailed = 5,
         /// The task has failed and still frees its resources, e.g. removes its spilled data.
         TaskFailing = 6,
@@ -53,7 +50,7 @@ public:
         /// Log lines drained on this poll together with the loss counters; set only when the task
         /// collects logs (see `setupTask`).
         std::optional<TaskLogsPayload> logs;
-        /// What the coordinator asked to collect at `start_tasks`; empty for an unknown task id.
+        /// What the coordinator asked to collect at `start_tasks`.
         TaskCollectors collectors;
     };
 
@@ -72,20 +69,10 @@ public:
         UInt64 count TSA_GUARDED_BY(mutex) = 0;
     };
 
-    struct OpenedQuery
-    {
-        String token;
-        /// 0: the query does not expire.
-        UInt64 lease_ms = 0;
-    };
-
     /// Opens the query `unique_query_id` on this worker and returns the token its tasks start under: a new one on every call, so a
-    /// retried open leaves the earlier one unused until it expires. Nullopt when `max_queries` queries are open here already.
-    std::optional<OpenedQuery> openQuery(const String & unique_query_id);
-
-    /// Extends the lease of the query open under `token`; false when the worker does not know the token: it restarted, or the
-    /// query expired or was cleaned up.
-    bool renewQuery(const String & unique_query_id, const String & token);
+    /// retried open leaves the earlier one unused until it expires. A query not renewed for `lease_ms` is cancelled and dropped.
+    /// Nullopt when `max_queries` queries are open here already.
+    std::optional<String> openQuery(const String & unique_query_id, UInt64 lease_ms);
 
     enum class StartResult
     {
@@ -98,9 +85,24 @@ public:
     /// task that cannot be scheduled fails the call; the tasks scheduled before it keep running.
     StartResult startTasks(const String & unique_query_id, const String & token, DistributedQueryTaskBatch batch,
         const String & unique_temp_file_path, const TaskCollectors & collectors);
-    /// Waits up to `wait_milliseconds` until one of the tasks is unknown or ends, then returns the status of
-    /// each, in order.
-    std::vector<TaskStatus> getStatuses(const Strings & task_ids, UInt64 wait_milliseconds);
+
+    struct TaskStatusEntry
+    {
+        String task_id;
+        TaskStatus status;
+    };
+
+    struct QueryStatuses
+    {
+        /// False when the token is unknown, released or expired: the worker restarted, or the query was cleaned up or expired.
+        bool query_known = true;
+        /// The tasks with news since the last reply, ended ones first.
+        VectorWithMemoryTracking<TaskStatusEntry> tasks;
+    };
+
+    /// Renews the query, erases its `acknowledged` tasks, which must have ended, and returns its tasks with news; waits up to
+    /// `wait_milliseconds` for a task to end or fail or for the query to close, unless one has ended or failed unreported already.
+    QueryStatuses getStatuses(const String & unique_query_id, const String & token, UInt64 wait_milliseconds, const Strings & acknowledged);
     /// Closes `token` to new starts and cancels its tasks; an unknown token is ignored.
     void cancelQuery(const String & unique_query_id, const String & token);
     /// Closes `token`, cancels its tasks still running and drops them once they have ended; the query's slot is free once none is
@@ -169,21 +171,16 @@ private:
         String token;
         /// Set under `tasks_mutex` by a `forget` that came while the task was running.
         bool forget_when_ended = false;
+        /// The wake-up of the task's query.
+        WorkerQueryWakeupPtr query_wakeup;
+        /// A status reply has carried the task's failure.
+        std::atomic<bool> failure_reported = false;
     };
 
     using TaskStatePtr = std::shared_ptr<TaskState>;
 
     /// The status of a task now; `completion_future` is the caller's copy, since one future object is not shared by threads.
     static TaskStatus currentStatus(const TaskState & task_state, const std::shared_future<std::optional<TaskFailure>> & completion_future);
-
-    /// Wakes `getStatuses` when a task ends. Shared with the tasks, which can end after `shutdown`.
-    struct StatusChanges
-    {
-        std::mutex mutex;
-        std::condition_variable changed;
-
-        void notify();
-    };
 
     /// The query context and the rest of what a task needs besides its description.
     struct TaskSetup;
@@ -198,6 +195,9 @@ private:
 
     /// The controller of `token` if it belongs to `unique_query_id` and is not released, nullptr otherwise.
     WorkerQueryController * findQueryLocked(const String & unique_query_id, const String & token) TSA_REQUIRES(tasks_mutex);
+
+    /// Whether a status poll of the query replies at once: one of its tasks has ended, or has failed and the failure is not reported.
+    bool hasUrgentNewsLocked(const WorkerQueryController & query) TSA_REQUIRES(tasks_mutex);
 
     /// Closes the query and returns the cancellations of its registered tasks, to be called outside the lock.
     std::vector<std::shared_ptr<TaskCancellation>> closeQueryLocked(WorkerQueryController & query) TSA_REQUIRES(tasks_mutex);
@@ -227,14 +227,12 @@ private:
 
     /// The most queries open on this worker at once.
     const size_t max_queries;
-    const UInt64 query_lease_ms;
     /// One thread per task up to the global pool's size, so a task never queues behind a running one.
     ThreadPool thread_pool;
 
     std::unordered_map<String, TaskStatePtr> tasks TSA_GUARDED_BY(tasks_mutex);
     /// By token. Only `openQuery` creates one, so a start under an unknown token is refused however late it arrives.
     std::unordered_map<String, WorkerQueryControllerPtr> query_controllers TSA_GUARDED_BY(tasks_mutex);
-    std::shared_ptr<StatusChanges> status_changes = std::make_shared<StatusChanges>();
     std::mutex tasks_mutex;
 
     std::mutex expiry_mutex;

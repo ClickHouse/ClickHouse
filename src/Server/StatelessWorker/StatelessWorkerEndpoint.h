@@ -13,7 +13,7 @@ class StatelessTaskExecutor;
 class StatelessWorkerEndpoint final : public InterserverIOEndpoint, private boost::noncopyable
 {
 public:
-    StatelessWorkerEndpoint(size_t max_queries, UInt64 query_lease_ms);
+    explicit StatelessWorkerEndpoint(size_t max_queries);
     ~StatelessWorkerEndpoint() override;
 
     std::string getId(const std::string & path) const override;

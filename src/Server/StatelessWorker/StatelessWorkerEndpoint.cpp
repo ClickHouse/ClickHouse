@@ -31,12 +31,14 @@ namespace FailPoints
     extern const char stateless_worker_pause_before_start_task[];
     extern const char stateless_worker_open_query_reply_lost[];
     extern const char stateless_worker_pause_before_open_query[];
+    extern const char stateless_worker_status_reply_lost[];
+    extern const char stateless_worker_status_poll_fails[];
 }
 
-StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_queries, UInt64 query_lease_ms)
+StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_queries)
     : endpoint_name("stateless_worker/")
     , log(Poco::Logger::getShared("StatelessWorkerEndpoint"))
-    , task_runner(std::make_shared<StatelessTaskExecutor>(max_queries, query_lease_ms))
+    , task_runner(std::make_shared<StatelessTaskExecutor>(max_queries))
 {
 }
 
@@ -331,41 +333,29 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
 namespace
 {
 
-/// The reply for one task; false when the executor returned a result that is no task status.
-bool makeTaskStatusReply(StatelessTaskExecutor::TaskStatus status, DistributedQueryTaskStatus & reply)
+DistributedQueryTaskStatus makeTaskStatusReply(StatelessTaskExecutor::TaskStatus status)
 {
+    DistributedQueryTaskStatus reply;
     reply.progress = std::move(status.progress);
     reply.logs = std::move(status.logs);
+    reply.error_message = std::move(status.message);
+    reply.error_code = status.error_code;
     switch (status.result)
     {
         case StatelessTaskExecutor::TaskRunnig:
             reply.status = "Running";
-            return true;
+            break;
         case StatelessTaskExecutor::TaskFailing:
             reply.status = "Failing";
-            reply.error_message = status.message;
-            reply.error_code = status.error_code;
-            return true;
+            break;
         case StatelessTaskExecutor::TaskFinished:
             reply.status = "Finished";
-            return true;
-        case StatelessTaskExecutor::TaskCancelled:
-            reply.status = "Cancelled";
-            return true;
+            break;
         case StatelessTaskExecutor::TaskFailed:
             reply.status = "Failed";
-            reply.error_message = status.message;
-            reply.error_code = status.error_code;
-            return true;
-        case StatelessTaskExecutor::UnknownTaskId:
-            /// A gone task is a normal status answer, not a transport error: it has already finished and been reclaimed, or
-            /// was never started. The coordinator treats "Unknown task" as terminal.
-            reply.status = "Unknown task";
-            return true;
-        default:
-            reply.status = fmt::format("Unexpected task status: {}", static_cast<int>(status.result));
-            return false;
+            break;
     }
+    return reply;
 }
 
 }
@@ -376,11 +366,12 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
     if (operation == "open_query")
     {
         auto unique_query_id = params.get("query_id");
+        const UInt64 lease_ms = parse<UInt64>(params.get("lease_ms"));
         body->ignoreAll();
         body.reset();
         FailPointInjection::pauseFailPoint(FailPoints::stateless_worker_pause_before_open_query);
-        const auto opened = task_runner->openQuery(unique_query_id);
-        if (!opened)
+        const auto token = task_runner->openQuery(unique_query_id, lease_ms);
+        if (!token)
         {
             /// The coordinator reads 429 as a busy server (`RECEIVED_ERROR_TOO_MANY_REQUESTS`).
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_TOO_MANY_REQUESTS);
@@ -391,60 +382,21 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of the reply to opening query {}", unique_query_id);
         });
-        writeStringBinary(opened->token, out);
-        writeVarUInt(opened->lease_ms, out);
+        writeStringBinary(*token, out);
         return;
     }
-    if (operation == "cancel_query" || operation == "cleanup_query" || operation == "renew_query")
+    if (operation == "cancel_query" || operation == "cleanup_query")
     {
         auto unique_query_id = params.get("query_id");
         auto token = params.get("token");
-        /// Read the rest of the body, otherwise the keep-alive connection is closed.
         body->ignoreAll();
         body.reset();
         if (operation == "cancel_query")
             task_runner->cancelQuery(unique_query_id, token);
-        else if (operation == "cleanup_query")
-            task_runner->cleanupQuery(unique_query_id, token);
         else
-            writeString(task_runner->renewQuery(unique_query_id, token) ? "Renewed" : "Unknown query", out);
+            task_runner->cleanupQuery(unique_query_id, token);
         return;
     }
-    if (operation == "get_statuses")
-    {
-        Strings task_ids = readTaskIds(*body);
-        /// Read the rest of the body, otherwise the keep-alive connection is closed.
-        body->ignoreAll();
-        body.reset();
-
-        std::vector<DistributedQueryTaskStatusEntry> entries(task_ids.size());
-        /// The poll renews its query, and learns when the worker lost it.
-        if (!task_runner->renewQuery(params.get("query_id"), params.get("token")))
-        {
-            for (size_t i = 0; i < task_ids.size(); ++i)
-            {
-                entries[i].task_id = task_ids[i];
-                entries[i].status.status = "Query lost";
-                entries[i].status.error_message = "The stateless worker does not know the query any more: it restarted, or the query expired";
-            }
-            writeTaskStatuses(entries, out);
-            return;
-        }
-
-        UInt64 wait_milliseconds = 0;
-        if (params.has("wait_for_ms"))
-            wait_milliseconds = parse<UInt64>(params.get("wait_for_ms"));
-        auto statuses = task_runner->getStatuses(task_ids, wait_milliseconds);
-        for (size_t i = 0; i < statuses.size(); ++i)
-        {
-            entries[i].task_id = task_ids[i];
-            entries[i].collectors = statuses[i].collectors;
-            makeTaskStatusReply(std::move(statuses[i]), entries[i].status);
-        }
-        writeTaskStatuses(entries, out);
-        return;
-    }
-
     if (operation == "start_tasks")
     {
         auto unique_query_id = params.get("query_id");
@@ -469,6 +421,39 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT);
             writeString(fmt::format("The query {} is not open on this stateless worker", unique_query_id), out);
         }
+        return;
+    }
+
+    if (operation == "get_statuses")
+    {
+        fiu_do_on(FailPoints::stateless_worker_status_poll_fails,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of a status poll");
+        });
+        auto unique_query_id = params.get("query_id");
+        auto token = params.get("token");
+        const UInt64 wait_milliseconds = parse<UInt64>(params.get("wait_for_ms"));
+        const Strings acknowledged = readTaskIds(*body);
+        /// Read the rest of the body, otherwise the keep-alive connection is closed.
+        body->ignoreAll();
+        body.reset();
+
+        auto statuses = task_runner->getStatuses(unique_query_id, token, wait_milliseconds, acknowledged);
+        DistributedQueryTaskStatuses reply;
+        reply.query_known = statuses.query_known;
+        bool has_ended_task = false;
+        for (auto & [task_id, status] : statuses.tasks)
+        {
+            has_ended_task |= status.result == StatelessTaskExecutor::TaskFinished || status.result == StatelessTaskExecutor::TaskFailed;
+            const auto collectors = status.collectors;
+            reply.entries.push_back({.task_id = task_id, .status = makeTaskStatusReply(std::move(status)), .collectors = collectors});
+        }
+        if (has_ended_task)
+            fiu_do_on(FailPoints::stateless_worker_status_reply_lost,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of a status reply with an ended task of query {}", unique_query_id);
+            });
+        reply.write(out);
         return;
     }
 
