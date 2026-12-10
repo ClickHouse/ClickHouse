@@ -34,8 +34,21 @@ SettingsAuthResponseParser::parse(const Poco::Net::HTTPResponse & response, Read
         Poco::JSON::Object::Ptr settings_obj = obj->getObject(settings_key);
 
         if (settings_obj)
+        {
             for (const auto & [key, value] : *settings_obj)
-                result.settings.emplace_back(key, settingStringToValueUtil(key, value));
+            {
+                /// A JSON object has no order, so `profile` goes first for its constraints to bind the other settings.
+                if (key == "profile")
+                {
+                    String name = value.convert<String>();
+                    /// The dump form `'name'` is accepted too.
+                    Field profile = name.starts_with('\'') ? Field::restoreFromDump(name) : Field(name);
+                    result.settings.insert(result.settings.begin(), SettingChange{key, std::move(profile)});
+                }
+                else
+                    result.settings.emplace_back(key, settingStringToValueUtil(key, value));
+            }
+        }
     }
     catch (...)
     {

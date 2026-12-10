@@ -10,6 +10,17 @@ USER_RESPONSES = {
     "test_user_3": "",
     "test_user_4": "not json string",
 }
+# `profile` is not a setting, so it is never in `query_log.Settings`: keep these out of `USER_RESPONSES`.
+PROFILE_USER_RESPONSES = {
+    "profile_user": {"settings": {"profile": "auth_profile"}},
+    "profile_and_value_user": {
+        "settings": {"profile": "auth_profile", "max_threads": "7"}
+    },
+    "bounded_profile_user": {
+        "settings": {"profile": "auth_profile_bounded", "max_threads": "7"}
+    },
+    "quoted_profile_user": {"settings": {"profile": "'auth_profile'"}},
+}
 # The responses to this user start with an interim `103 Early Hints` response.
 EARLY_HINTS_USER = "early_hints_user"
 # The client rejects the first response to each user with this prefix.
@@ -37,7 +48,7 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
 
     def do_ACCESS_GRANTED(self, user: str) -> None:
         self.send_response(http.HTTPStatus.OK)
-        response = USER_RESPONSES.get(user)
+        response = USER_RESPONSES.get(user, PROFILE_USER_RESPONSES.get(user))
 
         if isinstance(response, dict):
             body = json.dumps(response)

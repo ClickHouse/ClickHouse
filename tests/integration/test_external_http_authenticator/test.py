@@ -11,6 +11,7 @@ from helpers.test_tools import wait_condition
 from .http_auth_server import (
     EARLY_HINTS_USER,
     GOOD_PASSWORD,
+    PROFILE_USER_RESPONSES,
     RETRY_USER,
     USER_RESPONSES,
 )
@@ -192,3 +193,45 @@ def test_retry_after_rejected_response(started_cluster: ClickHouseCluster):
         )
     finally:
         instance.query(f"DROP USER {user}")
+
+
+def test_profile_from_auth_response(started_cluster: ClickHouseCluster):
+    """A `profile` in the settings of the response switches the profile like `SET profile`:
+    it is applied first, and its constraints bind the other settings."""
+    instance.query(
+        "CREATE SETTINGS PROFILE OR REPLACE auth_profile SETTINGS max_threads = 3, max_block_size = 1234"
+    )
+    instance.query(
+        "CREATE SETTINGS PROFILE OR REPLACE auth_profile_bounded SETTINGS max_threads = 3 MAX 4"
+    )
+    for user in PROFILE_USER_RESPONSES:
+        instance.query(
+            f"CREATE USER OR REPLACE {user} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+        )
+    query = "SELECT getSetting('max_threads'), getSetting('max_block_size')"
+    try:
+        for user, expected in [
+            ("profile_user", "3\t1234\n"),
+            ("profile_and_value_user", "7\t1234\n"),
+            ("quoted_profile_user", "3\t1234\n"),
+        ]:
+            assert instance.query(query, user=user, password=GOOD_PASSWORD) == expected
+            assert (
+                instance.http_query(query, user=user, password=GOOD_PASSWORD)
+                == expected
+            )
+
+        user = "bounded_profile_user"
+        error = "Setting max_threads shouldn't be greater than 4"
+        assert error in instance.query_and_get_error(
+            query, user=user, password=GOOD_PASSWORD
+        )
+        assert error in instance.http_query_and_get_error(
+            query, user=user, password=GOOD_PASSWORD
+        )
+    finally:
+        for user in PROFILE_USER_RESPONSES:
+            instance.query(f"DROP USER IF EXISTS {user}")
+        instance.query(
+            "DROP SETTINGS PROFILE IF EXISTS auth_profile, auth_profile_bounded"
+        )
