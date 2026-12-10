@@ -4,6 +4,7 @@
 
 #include <Common/Exception.h>
 #include <IO/HTTP/HTTPClientIO.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
 #include <Poco/Net/HTTPBasicStreamBuf.h>
@@ -153,7 +154,7 @@ protected:
         return body;
     }
 
-    /// Reads the whole body on a server thread while `write_body` sends it, then sends `answer`.
+    /// Reads the whole body on a server thread while `write_body` sends it, then sends `answer`, if any.
     void readBodyThenAnswer(const std::string & answer, const std::function<void()> & write_body)
     {
         std::exception_ptr server_exception;
@@ -171,7 +172,8 @@ protected:
                             throw Poco::IOException("The request body ended early");
                         received += static_cast<size_t>(n);
                     }
-                    peer.sendBytes(answer.data(), static_cast<int>(answer.size()));
+                    if (!answer.empty())
+                        peer.sendBytes(answer.data(), static_cast<int>(answer.size()));
                 }
                 catch (...)
                 {
@@ -331,6 +333,28 @@ TYPED_TEST(HTTPEarlyResponseTest, StatusLineAloneDoesNotStopTheBody)
     EXPECT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
     EXPECT_FALSE(body->stoppedByResponse());
     EXPECT_TRUE(this->session->isRequestBodyComplete());
+}
+
+
+/// A success that arrives before the body does not stop it: the client sends the whole body, and then
+/// reads the response. The bytes of the response body that arrived with the header wait in the session.
+TYPED_TEST(HTTPEarlyResponseTest, EarlySuccessIsReadAfterTheBody)
+{
+    auto body = this->sendAndAnswer("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
+    this->readBodyThenAnswer("", [&]
+    {
+        DB::writeString(std::string(this->body_size, 'x'), *body);
+        body->finalize();
+    });
+    EXPECT_FALSE(body->stoppedByResponse());
+    EXPECT_TRUE(this->session->isRequestBodyComplete());
+
+    Poco::Net::HTTPResponse response;
+    auto response_body = DB::receiveHTTPResponse(*this->session, response);
+    EXPECT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_OK);
+    std::string text;
+    DB::readStringUntilEOF(text, *response_body);
+    EXPECT_EQ(text, "OK");
 }
 
 
