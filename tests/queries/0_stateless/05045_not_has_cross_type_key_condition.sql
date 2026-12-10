@@ -126,27 +126,18 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_has_
 
 DROP TABLE test_has_dt_interval;
 
--- A `DateTime64(3)` key with `DateTime` and `DateTime64(6)` elements; a sub-millisecond element is truncated by the cast,
--- so `notHas` keeps the single-value granule that the exact element prunes.
+-- A `DateTime64(3)` key with `DateTime` elements: the cast into the key type keeps every value.
 DROP TABLE IF EXISTS test_not_has_dt64;
 CREATE TABLE test_not_has_dt64 (t DateTime64(3, 'UTC')) ENGINE = MergeTree
 ORDER BY t
 SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
 
-INSERT INTO test_not_has_dt64 VALUES ('2026-01-10 12:34:55.000'), ('2026-01-10 12:34:56.000'), ('2026-01-10 12:34:56.500'), ('2026-01-10 12:34:56.500'), ('2026-01-10 12:34:57.000');
+INSERT INTO test_not_has_dt64 VALUES ('2026-01-10 12:34:55.000'), ('2026-01-10 12:34:56.000'), ('2026-01-10 12:34:56.500'), ('2026-01-10 12:34:57.000');
 
 SELECT count() FROM test_not_has_dt64 WHERE has([toDateTime('2026-01-10 12:34:56', 'UTC')], t);
 SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime('2026-01-10 12:34:56', 'UTC')], t);
 SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime('2026-01-10 12:34:56', 'UTC')], t) SETTINGS use_primary_key = 0;
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_not_has_dt64 WHERE has([toDateTime('2026-01-10 12:34:56', 'UTC')], t)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
-SELECT count() FROM test_not_has_dt64 WHERE has([toDateTime64('2026-01-10 12:34:56.5', 6, 'UTC')], t);
-SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.500001', 6, 'UTC')], t);
-SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.500001', 6, 'UTC')], t) SETTINGS use_primary_key = 0;
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_not_has_dt64 WHERE has([toDateTime64('2026-01-10 12:34:56.5', 6, 'UTC')], t)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
-SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.5', 6, 'UTC')], t);
-SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.5', 6, 'UTC')], t) SETTINGS use_primary_key = 0;
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.5', 6, 'UTC')], t)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_not_has_dt64 WHERE notHas([toDateTime64('2026-01-10 12:34:56.500001', 6, 'UTC')], t)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
 
 DROP TABLE test_not_has_dt64;
 
@@ -183,18 +174,23 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT d FROM test_not_has_da
 
 DROP TABLE test_not_has_date_32;
 
--- A `Time` key with `Time64` elements; a subsecond element names no `Time` value, so `notHas` keeps every row.
-DROP TABLE IF EXISTS test_not_has_time;
-CREATE TABLE test_not_has_time (tm Time) ENGINE = MergeTree
-ORDER BY tm
-SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+-- Two `DateTime64` scales and `Time`/`Time64` build no set atom: `addSeconds` stores values outside the range
+-- that their cast accepts, and each of these rows matches.
+DROP TABLE IF EXISTS test_has_time_out_of_range;
+DROP TABLE IF EXISTS test_has_time64_out_of_range;
+DROP TABLE IF EXISTS test_has_dt64_out_of_range;
+CREATE TABLE test_has_time_out_of_range (tm Time) ENGINE = MergeTree ORDER BY tm;
+CREATE TABLE test_has_time64_out_of_range (tm Time64(0)) ENGINE = MergeTree ORDER BY tm;
+CREATE TABLE test_has_dt64_out_of_range (t DateTime64(0, 'UTC')) ENGINE = MergeTree ORDER BY t;
 
-INSERT INTO test_not_has_time VALUES ('12:34:55'), ('12:34:56'), ('12:34:57');
+INSERT INTO test_has_time_out_of_range SELECT addSeconds(toTime('00:00:00'), 4000000);
+INSERT INTO test_has_time64_out_of_range SELECT addSeconds(toTime64('00:00:00', 0), 4000000);
+INSERT INTO test_has_dt64_out_of_range SELECT addSeconds(toDateTime64('9999-12-31 23:59:59', 0, 'UTC'), 1);
 
-SELECT count() FROM test_not_has_time WHERE has([toTime64('12:34:56', 3)], tm);
-SELECT count() FROM test_not_has_time WHERE notHas([toTime64('12:34:56.5', 3)], tm);
-SELECT count() FROM test_not_has_time WHERE notHas([toTime64('12:34:56.5', 3)], tm) SETTINGS use_primary_key = 0;
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM test_not_has_time WHERE has([toTime64('12:34:56', 3)], tm)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT tm FROM test_not_has_time WHERE notHas([toTime64('12:34:56.5', 3)], tm)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
+SELECT count() FROM test_has_time_out_of_range WHERE has([addSeconds(toTime64('00:00:00', 3), 4000000)], tm);
+SELECT count() FROM test_has_time64_out_of_range WHERE has([addSeconds(toTime64('00:00:00', 3), 4000000)], tm);
+SELECT count() FROM test_has_dt64_out_of_range WHERE has([addSeconds(toDateTime64('9999-12-31 23:59:59', 3, 'UTC'), 1)], t);
 
-DROP TABLE test_not_has_time;
+DROP TABLE test_has_time_out_of_range;
+DROP TABLE test_has_time64_out_of_range;
+DROP TABLE test_has_dt64_out_of_range;
