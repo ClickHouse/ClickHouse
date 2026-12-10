@@ -674,6 +674,11 @@ void MergeTreeDataPartWriterWide::writeColumn(
     {
         auto serialize_settings = getSerializationSettings();
         serialize_settings.getter = createStreamGetter(name_and_type, offset_substreams);
+        if (settings.product_quantization_codebooks)
+        {
+            if (auto codebook = settings.product_quantization_codebooks->find(name); codebook != settings.product_quantization_codebooks->end())
+                serialize_settings.product_quantization_codebook = &codebook->second;
+        }
         /// Use the sample column (from block_sample) for the state prefix because
         /// serializeBinaryBulkStatePrefix only reads column structure and statistics
         /// (not actual row data) to determine things like the number of Map buckets.

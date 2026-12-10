@@ -369,6 +369,9 @@ public:
         /// Type of MergeTree data part we serialize data from if any.
         /// Some serializations may differ from type part for more optimal deserialization.
         MergeTreeDataPartType data_part_type = MergeTreeDataPartType::Unknown;
+
+        /// The codebook a `Quantized('product', ...)` column encodes the part with instead of training one (MergeTree only).
+        const VectorWithMemoryTracking<float> * product_quantization_codebook = nullptr;
     };
 
     struct DeserializeBinaryBulkSettings

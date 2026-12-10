@@ -5,6 +5,7 @@
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/MergeTree/MergeTask.h>
 #include <Storages/MergeTree/MergedPartOffsets.h>
+#include <Storages/MergeTree/ProductQuantizationCodebooks.h>
 #include <Storages/ColumnsDescription.h>
 
 #include <memory>
@@ -1440,6 +1441,17 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
     global_ctx->rows_written = finished_columns ? finished_columns->index_granularity->getTotalRows() : 0;
 
+    /// A TTLDrop short circuit writes no rows, and a resumed merge writes no merging column.
+    ProductQuantizationCodebooksPtr product_quantization_codebooks;
+    if (!global_ctx->ttl_drop_short_circuit && !finished_columns)
+        product_quantization_codebooks = getProductQuantizationCodebooksForMerge(
+            *global_ctx->data,
+            global_ctx->storage_snapshot,
+            global_ctx->future_part->parts,
+            global_ctx->alter_conversions,
+            global_ctx->merging_columns,
+            [&my_ctx = *global_ctx] { my_ctx.checkOperationIsNotCanceled(); });
+
     global_ctx->to = std::make_shared<MergedBlockOutputStream>(
         global_ctx->new_data_part,
         merge_tree_settings,
@@ -1456,7 +1468,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         &global_ctx->written_offset_substreams,
         /*try_adaptive_codec=*/ !global_ctx->is_explicit_recompression,
         global_ctx->stream_base_manifest,
-        std::move(finished_columns));
+        std::move(finished_columns),
+        std::move(product_quantization_codebooks));
 
     ctx->initial_reservation = global_ctx->space_reservation ? global_ctx->space_reservation->getSize() : 0;
 
@@ -2489,6 +2502,14 @@ void MergeTask::VerticalMergeStage::prepareVerticalMergeForOneColumn() const
 
     NamesAndTypesList columns_list = {*ctx->it_name_and_type};
 
+    auto product_quantization_codebooks = getProductQuantizationCodebooksForMerge(
+        *global_ctx->data,
+        global_ctx->storage_snapshot,
+        global_ctx->future_part->parts,
+        global_ctx->alter_conversions,
+        columns_list,
+        [&my_ctx = *global_ctx] { my_ctx.checkOperationIsNotCanceled(); });
+
     /// The horizontal `global_ctx->to` writer owns this part's `skp_idx.packed`. Share its
     /// `PackedFilesWriter` with this per-column writer so the per-column packed substreams land
     /// in the same in-memory archive instead of racing on the on-disk file. The horizontal
@@ -2506,7 +2527,8 @@ void MergeTask::VerticalMergeStage::prepareVerticalMergeForOneColumn() const
         &global_ctx->written_offset_substreams,
         /*try_adaptive_codec=*/ !global_ctx->is_explicit_recompression,
         global_ctx->to->getSkipIndicesPackedWriter(),
-        global_ctx->stream_base_manifest);
+        global_ctx->stream_base_manifest,
+        std::move(product_quantization_codebooks));
 
     ctx->column_elems_written = 0;
 }

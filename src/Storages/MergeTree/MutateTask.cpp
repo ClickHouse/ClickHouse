@@ -14,6 +14,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeDataPartTTLInfo.h>
 #include <Storages/MergeTree/MutateTask.h>
+#include <Storages/MergeTree/ProductQuantizationCodebooks.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnConst.h>
@@ -1553,8 +1554,9 @@ static DataTypePtr getTypeForNewDataPart(const DataTypePtr & header_type, const 
     return header_type;
 }
 
-/// Get the columns list of the resulting part in the same order as storage_columns.
-static std::tuple<NamesAndTypesList, SerializationInfoByName, ColumnsSubstreams>
+/// Get the columns list of the resulting part in the same order as storage_columns, and the columns of the source part
+/// their data comes from (`live_source_names`, only for the columns that come from one).
+static std::tuple<NamesAndTypesList, SerializationInfoByName, ColumnsSubstreams, NameToNameMap>
 getColumnsForNewDataPart(
     MergeTreeData::DataPartPtr source_part,
     const Block & updated_header,
@@ -1638,6 +1640,21 @@ getColumnsForNewDataPart(
         if (serialization_infos.isMissingColumn(original_name))
             removed_columns.insert(command.column_name);
     }
+
+    auto get_live_source_names = [&](const NamesAndTypesList & new_part_columns)
+    {
+        NameToNameMap live_source_names;
+        for (const auto & column : new_part_columns)
+        {
+            auto it = renamed_columns_to_from.find(column.name);
+            if (it == renamed_columns_to_from.end() && renamed_columns_from_to.contains(column.name))
+                continue;
+            const String & source_name = it != renamed_columns_to_from.end() ? it->second : column.name;
+            if (part_columns.has(source_name) && !removed_columns.contains(source_name))
+                live_source_names.emplace(column.name, source_name);
+        }
+        return live_source_names;
+    };
 
     for (const auto & [name, type] : persistent_virtuals)
     {
@@ -1836,7 +1853,8 @@ getColumnsForNewDataPart(
             if (storage_type != storage_types.end())
                 column = NameAndTypePair{column.name, getTypeForNewDataPart(column.type, storage_type->second)};
         }
-        return {new_columns, new_serialization_infos, {}};
+        auto live_source_names = get_live_source_names(new_columns);
+        return {new_columns, new_serialization_infos, ColumnsSubstreams{}, std::move(live_source_names)};
     }
 
     const auto & source_columns = source_part->getColumns();
@@ -1984,7 +2002,8 @@ getColumnsForNewDataPart(
         }
     }
 
-    return {storage_columns, new_serialization_infos, new_columns_substreams};
+    auto live_source_names = get_live_source_names(storage_columns);
+    return {storage_columns, new_serialization_infos, new_columns_substreams, std::move(live_source_names)};
 }
 
 
@@ -3106,6 +3125,7 @@ struct MutationContext
     std::unique_ptr<PullingPipelineExecutor> mutating_executor;
     ProgressCallback progress_callback;
     Block updated_header;
+    ProductQuantizationCodebooksPtr product_quantization_codebooks;
 
     std::unique_ptr<MutationsInterpreter> interpreter;
     /// The rows deleted by each command, if the part is replaced by an empty one without the interpreter.
@@ -4201,7 +4221,9 @@ private:
             getWriteSettingsForMergeOrMutation(ctx->context->getWriteSettings(), ctx->data->supportsReplication()),
             static_cast<WrittenOffsetSubstreams *>(nullptr),
             /*try_adaptive_codec=*/ !ctx->is_explicit_recompression,
-            ctx->stream_base_manifest);
+            ctx->stream_base_manifest,
+            /*finished_columns=*/ std::nullopt,
+            ctx->product_quantization_codebooks);
 
         ctx->mutating_pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
         ctx->mutating_pipeline.setProgressCallback(ctx->progress_callback);
@@ -4611,7 +4633,8 @@ private:
                     static_cast<WrittenOffsetSubstreams *>(nullptr),
                     /*try_adaptive_codec=*/ !ctx->is_explicit_recompression,
                     /*external_packed_skip_indices_writer=*/ nullptr,
-                    ctx->stream_base_manifest);
+                    ctx->stream_base_manifest,
+                    ctx->product_quantization_codebooks);
             }
 
             /// Carry surviving in-archive entries that aren't being recomputed into the writer's
@@ -5784,8 +5807,8 @@ bool MutateTask::prepare()
     const bool rewrites_all_columns = !ctx->recalculate_ttl_only && MutationHelpers::rewritesAllPartColumns(
         ctx->source_part, ctx->commands_for_part, ctx->interpreter.get(), ctx->future_part->part_format.storage_type);
 
-    auto [new_columns, new_infos, new_columns_substreams] = ctx->recalculate_ttl_only
-        ? std::make_tuple(ctx->source_part->getColumns(), ctx->source_part->getSerializationInfos(), ctx->source_part->getColumnsSubstreams())
+    auto [new_columns, new_infos, new_columns_substreams, live_source_names] = ctx->recalculate_ttl_only
+        ? std::make_tuple(ctx->source_part->getColumns(), ctx->source_part->getSerializationInfos(), ctx->source_part->getColumnsSubstreams(), NameToNameMap{})
         : MutationHelpers::getColumnsForNewDataPart(
             ctx->source_part, ctx->updated_header, ctx->storage_columns, ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
             ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames,
@@ -5803,6 +5826,23 @@ bool MutateTask::prepare()
     if (!new_columns_substreams.empty())
         ctx->new_data_part->setColumnsSubstreams(new_columns_substreams);
     ctx->new_data_part->partition.assign(ctx->source_part->partition);
+
+    /// The columns the mutation writes, see `MutateSomePartColumnsTask`.
+    if (!ctx->recalculate_ttl_only)
+    {
+        NamesAndTypesList columns_to_write;
+        for (const auto & column : new_columns)
+            if (rewrites_all_columns || ctx->updated_header.has(column.name))
+                columns_to_write.push_back(column);
+        ctx->product_quantization_codebooks = getProductQuantizationCodebooksForMutation(
+            *ctx->data,
+            ctx->storage_snapshot,
+            ctx->source_part,
+            alter_conversions,
+            columns_to_write,
+            live_source_names,
+            [&my_ctx = *ctx] { my_ctx.checkOperationIsNotCanceled(); });
+    }
 
     /// Re-home the part-lifetime metadata assigned above (partition, ttl_infos) into the dedicated
     /// arena; `setColumns` / `setColumnsSubstreams` already self-scope. Everything below is transient

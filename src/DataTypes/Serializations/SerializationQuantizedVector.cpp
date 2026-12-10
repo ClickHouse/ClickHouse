@@ -7,6 +7,7 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnsNumber.h>
 #include <IO/ReadBuffer.h>
+#include <Common/CurrentThread.h>
 #include <Common/ProductQuantizer.h>
 #include <Common/VectorQuantizer.h>
 #include <Common/Exception.h>
@@ -25,6 +26,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
+    extern const int LOGICAL_ERROR;
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
 }
@@ -72,19 +74,21 @@ void readVectorRow(const ColumnArray & col_arr, size_t row, float uint8_shift, s
             "Column with a Quantize codec must be Array(Float32|Float64|BFloat16|Int8|UInt8)");
 }
 
-/// Maximum number of vectors used for training the per-part codebook (bounds the costs for k-means; assumes that the part's
-/// first block is a representative sample)
+/// Maximum number of vectors used for training the per-part codebook (bounds the costs for k-means)
 constexpr size_t PRODUCT_QUANTIZATION_MAX_TRAINING_VECTORS = 100'000;
 
 /// Maximum number of training sample by a byte budget
 constexpr size_t PRODUCT_QUANTIZATION_MAX_TRAINING_BYTES = 256 * 1024 * 1024;
 
-/// Write state for the `product` method: the codebook is trained from the first block and reused for the whole part, then
-/// written once at the suffix.
+/// Number of vectors a codebook is trained on, within the caps above: a larger sample costs k-means time for little recall.
+constexpr size_t PRODUCT_QUANTIZATION_TRAINING_SAMPLE_SIZE = 16'384;
+
+/// Write state for the `product` method: the codebook is trained from the first block (or passed by a merge or a
+/// mutation) and reused for the whole part, then written once at the suffix.
 struct SerializedStateProductQuantization : public ISerialization::SerializeBinaryBulkState
 {
     ISerialization::SerializeBinaryBulkStatePtr nested; /// the full-precision array's own write state
-    std::vector<float> codebook;
+    VectorWithMemoryTracking<float> codebook;
     bool trained = false;
 };
 
@@ -262,6 +266,14 @@ void SerializationQuantizedVector::serializeBinaryBulkStatePrefix(
 
     auto state_pq = std::make_shared<SerializedStateProductQuantization>();
     nested_serialization->serializeBinaryBulkStatePrefix(column, settings, state_pq->nested);
+    if (const auto * codebook = settings.product_quantization_codebook)
+    {
+        if (codebook->size() * sizeof(float) != codebook_bytes)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Passed a PQ codebook of {} floats for a codebook of {} bytes",
+                codebook->size(), codebook_bytes);
+        state_pq->codebook = *codebook;
+        state_pq->trained = true;
+    }
     state = std::move(state_pq);
 }
 
@@ -290,10 +302,10 @@ void SerializationQuantizedVector::serializeBinaryBulkWithMultipleStreams(
     const float * codebook = nullptr;
     if (is_product_quantization)
     {
-        /// Train the codebook once, from the part's first block, then reuse it for every subsequent block.
+        /// Train the codebook once, on rows spread over the part's first block (an INSERT's whole block), then reuse it.
         if (!state_pq->trained)
         {
-            state_pq->codebook = trainCodebook(column, offset, count);
+            state_pq->codebook = trainCodebook(column, offset, column.size() - offset);
             state_pq->trained = true;
         }
         codebook = state_pq->codebook.data();
@@ -377,30 +389,59 @@ void SerializationQuantizedVector::serializeBinaryBulkStateSuffix(
     codebook_serialization->serializeBinaryBulkWithMultipleStreams(*codebook_column, 0, 1, settings, codebook_state);
 }
 
-std::vector<float> SerializationQuantizedVector::trainCodebook(const IColumn & column, size_t offset, size_t count) const
+size_t SerializationQuantizedVector::getMaxTrainingVectors() const
+{
+    const size_t budget_vectors = std::max<size_t>(1, PRODUCT_QUANTIZATION_MAX_TRAINING_BYTES / (params.dimensions * sizeof(float)));
+    return std::min(PRODUCT_QUANTIZATION_MAX_TRAINING_VECTORS, budget_vectors);
+}
+
+size_t SerializationQuantizedVector::getTrainingSampleSize() const
+{
+    return std::min(getMaxTrainingVectors(), PRODUCT_QUANTIZATION_TRAINING_SAMPLE_SIZE);
+}
+
+size_t SerializationQuantizedVector::appendTrainingVector(const IColumn & column, size_t row, VectorWithMemoryTracking<float> & out) const
 {
     /// A constant vector expression (e.g. `INSERT INTO t SELECT [1., ...] FROM numbers(N)`) could reach the serializer as
-    /// a `ColumnConst`; materialize it so the `ColumnArray` cast succeeds (a no-op for an already-full column).
-    const auto full = column.convertToFullColumnIfConst();
-    const auto * col_arr = typeid_cast<const ColumnArray *>(full.get());
+    /// a `ColumnConst`: all its rows are the one value of its nested column.
+    const IColumn * data = &column;
+    size_t data_row = row;
+    if (const auto * col_const = typeid_cast<const ColumnConst *>(&column))
+    {
+        data = &col_const->getDataColumn();
+        data_row = 0;
+    }
+    const auto * col_arr = typeid_cast<const ColumnArray *>(data);
     if (!col_arr)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column with a Quantized codec must be an Array");
 
-    const size_t budget_vectors = std::max<size_t>(1, PRODUCT_QUANTIZATION_MAX_TRAINING_BYTES / (params.dimensions * sizeof(float)));
-    const size_t n = std::min({count, PRODUCT_QUANTIZATION_MAX_TRAINING_VECTORS, budget_vectors});
-    std::vector<float> flat(n * params.dimensions);
     std::vector<float> buf;
     const float uint8_shift = quantizedCodecShiftsUInt8(params.method) ? QUANTIZED_CODEC_UINT8_SHIFT : 0.0f;
+    readVectorRow(*col_arr, data_row, uint8_shift, buf);
+    if (buf.size() == params.dimensions)
+        out.insert(out.end(), buf.begin(), buf.end());
+    return buf.size();
+}
+
+VectorWithMemoryTracking<float> SerializationQuantizedVector::trainCodebook(const float * vectors, size_t n, const std::function<void()> & check_cancelled) const
+{
+    return ProductQuantizer::trainCodebook(vectors, n, params.dimensions, params.m, params.bits, /*seed=*/ 0, check_cancelled);
+}
+
+VectorWithMemoryTracking<float> SerializationQuantizedVector::trainCodebook(const IColumn & column, size_t offset, size_t rows) const
+{
+    const size_t n = std::min(rows, getTrainingSampleSize());
+    VectorWithMemoryTracking<float> flat;
+    flat.reserve(n * params.dimensions);
     for (size_t i = 0; i < n; ++i)
     {
-        readVectorRow(*col_arr, offset + i, uint8_shift, buf);
-        if (buf.size() != params.dimensions)
+        const size_t row = offset + i * rows / n;
+        if (const size_t size = appendTrainingVector(column, row, flat); size != params.dimensions)
             throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
                 "Vector at row {} has {} elements but the Quantize codec was declared with {} dimensions",
-                offset + i, buf.size(), params.dimensions);
-        std::memcpy(flat.data() + i * params.dimensions, buf.data(), params.dimensions * sizeof(float));
+                row, size, params.dimensions);
     }
-    return ProductQuantizer::trainCodebook(flat.data(), n, params.dimensions, params.m, params.bits);
+    return trainCodebook(flat.data(), n, [] { CurrentThread::checkIfNotCancelled(); });
 }
 
 ColumnPtr SerializationQuantizedVector::encodeCodes(const IColumn & column, size_t offset, size_t count, const float * codebook) const

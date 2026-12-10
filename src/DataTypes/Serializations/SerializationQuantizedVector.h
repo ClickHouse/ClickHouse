@@ -3,6 +3,7 @@
 #include <DataTypes/Serializations/SerializationWrapper.h>
 #include <Compression/CompressionCodecQuantized.h>
 #include <Core/NamesAndTypes.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -63,6 +64,25 @@ public:
         DeserializeBinaryBulkStatePtr & state,
         SubstreamsCache * cache) const override;
 
+    bool isProductQuantization() const { return is_product_quantization; }
+    size_t getDimensions() const { return params.dimensions; }
+    size_t getBytesPerVector() const { return bytes_per_vector; }
+
+    /// The rest is `pq` only.
+    size_t getCodebookBytes() const { return codebook_bytes; }
+
+    /// The maximum number of training vectors (by count and by bytes).
+    size_t getMaxTrainingVectors() const;
+
+    /// The number of vectors a codebook is trained on, if available: 16384, at most `getMaxTrainingVectors`.
+    size_t getTrainingSampleSize() const;
+
+    /// Append the `dimensions` floats of the vector at `row` of `column`, converted as for encoding, if it has that many
+    /// elements. Returns its number of elements.
+    size_t appendTrainingVector(const IColumn & column, size_t row, VectorWithMemoryTracking<float> & out) const;
+
+    VectorWithMemoryTracking<float> trainCodebook(const float * vectors, size_t n, const std::function<void()> & check_cancelled) const;
+
 private:
     QuantizedCodecParams params;
     bool is_product_quantization;         /// trained Product Quantization (codebook + codes) vs data-independent codes
@@ -79,8 +99,8 @@ private:
     /// trained centroids (`ProductQuantization`); for the data-independent methods it is null.
     ColumnPtr encodeCodes(const IColumn & column, size_t offset, size_t count, const float * codebook) const;
 
-    /// `pq` only: train a codebook from up to `count` vectors starting at `offset` (the part's first block).
-    std::vector<float> trainCodebook(const IColumn & column, size_t offset, size_t count) const;
+    /// `pq` only: train a codebook on up to `getTrainingSampleSize` vectors spread evenly over rows [offset, offset + rows).
+    VectorWithMemoryTracking<float> trainCodebook(const IColumn & column, size_t offset, size_t rows) const;
 };
 
 /// Throws ILLEGAL_COLUMN if a column, or a type nested in it, has the serialization of a `Quantized` codec.
