@@ -56,6 +56,20 @@ namespace
 /// that the same data takes the same path on every machine.
 constexpr size_t small_set_max_key_bytes = 1 << 20;
 
+/// A held chunk counts this many bytes besides its key columns, for the objects of the chunk and of its
+/// columns. So chunks whose columns take few bytes, such as constants or empty tuples, cannot pile up while
+/// the set could still be small.
+constexpr size_t held_chunk_overhead_bytes = 256;
+
+/// Changes `total` by `after - before`, which can be negative.
+void addChange(std::atomic<size_t> & total, size_t before, size_t after)
+{
+    if (after >= before)
+        total.fetch_add(after - before, std::memory_order_relaxed);
+    else
+        total.fetch_sub(before - after, std::memory_order_relaxed);
+}
+
 /// Builds the keys of a `Set` from the chunks of several streams, and chooses how the set holds them once it
 /// has seen all of them (see `IAdaptiveSetBuilder` for the order of the calls). Each stream keeps the keys of
 /// its chunks in one phase after the other:
@@ -84,7 +98,7 @@ public:
 
     void consume(size_t stream_index, Chunk chunk) override
     {
-        const size_t key_bytes = addKeyBytes(chunk.bytes());
+        const size_t key_bytes = addKeyBytes(chunk.bytes() + (chunk.getNumRows() ? held_chunk_overhead_bytes : 0));
 
         Stream & stream = streams[stream_index];
         std::lock_guard lock(stream.mutex);
