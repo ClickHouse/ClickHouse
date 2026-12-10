@@ -155,5 +155,9 @@ $CLICKHOUSE_CLIENT -q "GRANT SELECT(k, v) ON $db.j TO $user"
 run "joinGet with column grants" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT joinGet('$db.j', 'v', toUInt64(1))"
 $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.j TO $user"
 run "joinGet with the privilege" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT joinGet('$db.j', 'v', toUInt64(1))"
+# A computed name is stored as the name that was checked: `currentDatabase()` gives another database in the global
+# context that evaluates the sharding key later.
+run "Computed joinGet name" "CREATE TABLE $db.t_cd (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, joinGet(currentDatabase() || '.j', 'v', toUInt64(1)))"
+$CLICKHOUSE_CLIENT -q "SELECT extract(engine_full, 'joinGet[(][^,]*') FROM system.tables WHERE database = '$db' AND name = 't_cd'" | sed "s/$CLICKHOUSE_DATABASE/db/g"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $user"

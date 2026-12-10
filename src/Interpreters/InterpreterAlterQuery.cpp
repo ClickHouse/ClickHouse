@@ -676,7 +676,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         .qualifyDictionaryNames(*query_ptr->as<ASTAlterQuery &>().command_list);
 
     /// Before the handoff to `ON CLUSTER` or the `Replicated` database.
-    checkDefinitionFunctionsAccess(query_ptr->as<const ASTAlterQuery &>(), getContext());
+    checkDefinitionFunctionsAccess(query_ptr->as<ASTAlterQuery &>(), getContext());
 
     if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
         normalizeLegacyToTimeInAlterMetadataDefinitions(query_ptr->as<ASTAlterQuery &>());

@@ -44,9 +44,17 @@ void checkNameIsQualified(const String & object_name, const String & name, const
             "The name {} in function {} of a table definition must be qualified with a database", backQuote(object_name), name);
 }
 
+/// A name computed by an expression is replaced with its value, so that the stored definition names the object that was
+/// checked: this makes context-dependent expressions like `currentDatabase()` consistent.
+void persistName(ASTPtr & argument, const String & object_name)
+{
+    if (argument->as<ASTFunction>())
+        argument = make_intrusive<ASTLiteral>(object_name);
+}
+
 /// The grants of the dictionary functions and `joinGet` depend on the object named by an argument.
 /// `checkAccessOnBuild` does not see the arguments.
-void checkObjectArgumentAccess(const ASTFunction & function, const String & name, const ContextPtr & context)
+void checkObjectArgumentAccess(ASTFunction & function, const String & name, const ContextPtr & context)
 {
     if (!function.arguments)
         return;
@@ -61,8 +69,10 @@ void checkObjectArgumentAccess(const ASTFunction & function, const String & name
         const auto & value = centroids->as<const ASTLiteral &>().value;
         if (value.getType() == Field::Types::String)
         {
-            checkNameIsQualified(value.safeGet<String>(), name, context);
-            std::ignore = context->getExternalDictionariesLoader().resolveDictionaryCheckingAccess(value.safeGet<String>(), context);
+            const auto & dictionary_name = value.safeGet<String>();
+            checkNameIsQualified(dictionary_name, name, context);
+            std::ignore = context->getExternalDictionariesLoader().resolveDictionaryCheckingAccess(dictionary_name, context);
+            persistName(function.arguments->children[1], dictionary_name);
         }
         return;
     }
@@ -79,6 +89,7 @@ void checkObjectArgumentAccess(const ASTFunction & function, const String & name
     const auto object_name = checkAndGetLiteralArgument<String>(
         evaluateConstantExpressionOrIdentifierAsLiteral(function.arguments->children[0]->clone(), context),
         fmt::format("first argument of {}", name));
+    persistName(function.arguments->children[0], object_name);
 
     if (is_dictionary_function)
     {
@@ -96,12 +107,12 @@ void checkObjectArgumentAccess(const ASTFunction & function, const String & name
     context->checkAccess(AccessType::SELECT, context->resolveDatabase(qualified_name.database), qualified_name.table);
 }
 
-void checkExpression(const IAST * ast, const ContextPtr & context)
+void checkExpression(IAST * ast, const ContextPtr & context)
 {
     if (!ast)
         return;
 
-    if (const auto * function = ast->as<ASTFunction>())
+    if (auto * function = ast->as<ASTFunction>())
     {
         if (auto resolver = FunctionFactory::instance().tryGet(function->name, context))
         {
@@ -114,7 +125,7 @@ void checkExpression(const IAST * ast, const ContextPtr & context)
         checkExpression(child.get(), context);
 
     /// Not in `children`.
-    if (const auto * ttl_element = ast->as<ASTTTLElement>())
+    if (auto * ttl_element = ast->as<ASTTTLElement>())
     {
         for (const auto & key : ttl_element->group_by_key)
             checkExpression(key.get(), context);
@@ -124,9 +135,9 @@ void checkExpression(const IAST * ast, const ContextPtr & context)
 }
 
 /// The type, codec and settings of a column are skipped: they are not expressions.
-void checkColumnDeclaration(const IAST * ast, const ContextPtr & context)
+void checkColumnDeclaration(IAST * ast, const ContextPtr & context)
 {
-    const auto * column = ast ? ast->as<ASTColumnDeclaration>() : nullptr;
+    auto * column = ast ? ast->as<ASTColumnDeclaration>() : nullptr;
     if (!column)
         return;
 
@@ -135,9 +146,9 @@ void checkColumnDeclaration(const IAST * ast, const ContextPtr & context)
 }
 
 /// The index type name is skipped, its arguments are checked: text index `preprocessor` and `postprocessor` are expressions.
-void checkIndexDeclaration(const IAST * ast, const ContextPtr & context)
+void checkIndexDeclaration(IAST * ast, const ContextPtr & context)
 {
-    const auto * index = ast ? ast->as<ASTIndexDeclaration>() : nullptr;
+    auto * index = ast ? ast->as<ASTIndexDeclaration>() : nullptr;
     if (!index)
         return;
 
@@ -146,19 +157,19 @@ void checkIndexDeclaration(const IAST * ast, const ContextPtr & context)
         checkExpression(type->arguments.get(), context);
 }
 
-void checkConstraintDeclaration(const IAST * ast, const ContextPtr & context)
+void checkConstraintDeclaration(IAST * ast, const ContextPtr & context)
 {
-    if (const auto * constraint = ast ? ast->as<ASTConstraintDeclaration>() : nullptr)
+    if (auto * constraint = ast ? ast->as<ASTConstraintDeclaration>() : nullptr)
         checkExpression(constraint->expr, context);
 }
 
-void checkProjectionDeclaration(const IAST * ast, const ContextPtr & context)
+void checkProjectionDeclaration(IAST * ast, const ContextPtr & context)
 {
-    if (const auto * projection = ast ? ast->as<ASTProjectionDeclaration>() : nullptr)
+    if (auto * projection = ast ? ast->as<ASTProjectionDeclaration>() : nullptr)
         checkExpression(projection->query, context);
 }
 
-void checkColumns(const ASTColumns * columns, const ContextPtr & context)
+void checkColumns(ASTColumns * columns, const ContextPtr & context)
 {
     if (!columns)
         return;
@@ -183,7 +194,7 @@ void checkColumns(const ASTColumns * columns, const ContextPtr & context)
 }
 
 /// The engine name is skipped, its arguments are checked: e.g. the sharding key of `Distributed`.
-void checkStorage(const ASTStorage * storage, const ContextPtr & context)
+void checkStorage(ASTStorage * storage, const ContextPtr & context)
 {
     if (!storage)
         return;
@@ -201,7 +212,7 @@ void checkStorage(const ASTStorage * storage, const ContextPtr & context)
 
 }
 
-void checkDefinitionFunctionsAccess(const ASTCreateQuery & create, const ContextPtr & context)
+void checkDefinitionFunctionsAccess(ASTCreateQuery & create, const ContextPtr & context)
 {
     checkColumns(create.columns_list, context);
     checkStorage(create.storage, context);
@@ -216,11 +227,11 @@ void checkDefinitionFunctionsAccess(const ASTCreateQuery & create, const Context
     }
 }
 
-void checkDefinitionFunctionsAccess(const ASTAlterQuery & alter, const ContextPtr & context)
+void checkDefinitionFunctionsAccess(ASTAlterQuery & alter, const ContextPtr & context)
 {
     for (const auto & child : alter.command_list->children)
     {
-        const auto & command = child->as<const ASTAlterCommand &>();
+        auto & command = child->as<ASTAlterCommand &>();
         checkColumnDeclaration(command.col_decl, context);
         checkIndexDeclaration(command.index_decl, context);
         checkConstraintDeclaration(command.constraint_decl, context);

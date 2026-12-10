@@ -97,3 +97,6 @@ joinGet with column grants
 ACCESS_DENIED
 joinGet with the privilege
 OK
+Computed joinGet name
+OK
+joinGet(\'db.j\'
