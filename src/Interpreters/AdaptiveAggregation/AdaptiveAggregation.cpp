@@ -11,6 +11,7 @@
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Common/PaddedSpan.h>
 
 namespace ProfileEvents
 {
@@ -120,6 +121,15 @@ void Aggregator::accountStagedBatch(
     chassert(replaced <= total && replaced_bytes.key_bytes <= staged.key_bytes);
     const size_t records = total - replaced;
     adaptive.total_staged_records += records;
+    adaptive.total_staged_record_bytes += staged.record_bytes;
+    chassert(adaptive.total_staged_record_bytes >= replaced_bytes.record_bytes);
+    adaptive.total_staged_record_bytes -= replaced_bytes.record_bytes;
+
+    /// The routing hash of a staged record is the hash of its key in the producer's table (see
+    /// `AdaptiveDistinctKeyCounter`).
+    if (adaptive.distinct_key_counter)
+        for (size_t i = 0; i < total; ++i)
+            adaptive.distinct_key_counter->add(hashes[i]);
 
     /// The thaw evidence of the thread (see `adaptiveStagingRepeats`). A batch updates:
     ///
@@ -225,7 +235,23 @@ bool Aggregator::advanceAdaptiveProducer(
     if (adaptive.isFrozen() && adaptiveStagingRepeats(adaptive) && !adaptiveTopKPruningFreesStaging(result, adaptive))
         thawAdaptive(result, adaptive);
     if (adaptive.isBaseline())
+    {
+        /// A thawed producer stages no more keys, and its table takes back the staged keys as they repeat.
+        /// Once the keys outside the table are within the error margin of the counter, the exact check of
+        /// the table takes over: a producer over the limit by more than them has a table over the limit.
+        const size_t table_keys = result.sizeWithoutOverflowRow();
+        if (adaptive.distinct_key_counter)
+        {
+            const UInt64 keys = adaptive.distinct_key_counter->getCount();
+            if (keys <= table_keys || keys - table_keys <= adaptive.distinct_key_counter->getErrorMargin())
+            {
+                LOG_TRACE(
+                    log, "Adaptive aggregation: dropped the distinct key counter at {} table keys, estimated {}", table_keys, keys);
+                adaptive.distinct_key_counter.reset();
+            }
+        }
         return false;
+    }
 
     /// In place of the baseline's two-level conversion, a learning table freezes at its own bounds: from then on it
     /// only updates the keys it already holds, so it stays single-level and bounded, and the frozen kernel pairs it
@@ -405,6 +431,9 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     shared.estimated_merge_work += estimated_merge_work;
     ++shared.finished_producers;
     shared.table_cells += local_variants.sizeWithoutOverflowRow();
+    shared.table_arena_bytes += local_variants.usedArenaBytes();
+    shared.staged_records += adaptive.total_staged_records;
+    shared.staged_record_bytes += adaptive.total_staged_record_bytes;
     shared.top_k_floor = std::max(shared.top_k_floor, top_k_floor);
     if (null_key_rank)
         shared.top_k_null_key.addProducerRank(*null_key_rank);
@@ -494,9 +523,12 @@ bool Aggregator::mergePrunesByTopK(
     return adaptiveTopKPrunesWithoutFreeze() && shared.table_cells >= min_table_cells;
 }
 
-UInt32 AdaptiveAggregationSession::bucketToMerge(UInt32 claim) const
+UInt32 AdaptiveAggregationSession::bucketToMerge(UInt32 claim, UInt32 buckets_per_claim) const
 {
-    return top_k_pruning ? top_k_pruning->bucketToMerge(claim) : claim;
+    if (!top_k_pruning)
+        return claim * buckets_per_claim;
+    chassert(buckets_per_claim == 1);
+    return top_k_pruning->bucketToMerge(claim);
 }
 
 void Aggregator::spillAdaptiveTable(
@@ -671,7 +703,7 @@ UInt64 AdaptiveAggregationSession::SpilledPartition::append(
     return bytes;
 }
 
-void AdaptiveAggregationSession::SpilledPartition::readBack(const std::function<bool(const PaddedPODArray<char> &)> & callback)
+void AdaptiveAggregationSession::SpilledPartition::readBack(const std::function<bool(PaddedSpan<const char>)> & callback)
 {
     if (!stream)
         return;
