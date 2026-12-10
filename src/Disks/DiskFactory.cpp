@@ -169,6 +169,8 @@ void DiskFactory::applyNewSettings(
             tracked_config->markAsUsed(key);
     }
 
+    markObsoleteSettingsAsUsed(config, config_prefix, *tracked_config);
+
     /// `type` is read by the factory, not by the disk itself.
     const auto disk_type = tracked_config->getString(config_prefix + ".type", "local");
 
