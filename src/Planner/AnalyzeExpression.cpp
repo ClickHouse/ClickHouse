@@ -53,6 +53,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/StorageDummy.h>
+#include <TableFunctions/TableFunctionFactory.h>
 
 #include <algorithm>
 #include <unordered_map>
@@ -266,7 +267,11 @@ public:
 };
 
 /// Whether the expression has something that `rewrite_in_to_join` can rewrite: a subquery,
-/// or `IN` whose right side is not a set of constants and so can name a table.
+/// or `IN` whose right side can name a table - an identifier or a table function. Any other right
+/// side (a literal, `tuple`, `array`, or a constant expression such as `range(3)` or
+/// `CAST([1, 2], 'Array(UInt8)')`) is a set of values, which the setting does not affect. Disabling
+/// the setting for such an expression would only change what `getSetting('rewrite_in_to_join')`
+/// returns inside it.
 static bool hasSubqueryOrInOverTable(const IAST & ast)
 {
     checkStackSize();
@@ -278,9 +283,10 @@ static bool hasSubqueryOrInOverTable(const IAST & ast)
         function && functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
     {
         const auto & set = function->arguments->children[1];
-        const auto * set_function = set->as<ASTFunction>();
-        bool is_set_of_constants = set->as<ASTLiteral>() || (set_function && (set_function->name == "tuple" || set_function->name == "array"));
-        if (!is_set_of_constants)
+        if (set->as<ASTIdentifier>())
+            return true;
+        if (const auto * set_function = set->as<ASTFunction>();
+            set_function && TableFunctionFactory::instance().isTableFunctionName(set_function->name))
             return true;
     }
 
