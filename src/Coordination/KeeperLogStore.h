@@ -66,9 +66,6 @@ public:
     /// Call fsync to the stored data
     bool flush() override;
 
-    /// Stop background cleanup thread in change
-    void shutdownChangelog();
-
     /// Flush logstore and call shutdown of background thread in changelog
     bool flushChangelogAndShutdown();
 
