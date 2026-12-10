@@ -210,7 +210,7 @@ The tokenizers are available since these versions:
 | `splitByRegexp`   | 26.8 (argument `match_tokens` since 26.9)  |
 | `keyValuePairs`   | 26.9                                       |
 
-Text indexes are experimental in versions 25.10 to 25.12 and beta in version 26.1.
+Text indexes are experimental up to version 25.11 and beta in versions 25.12 and 26.1.
 They are generally available since version 26.2.
 
 ### Japanese tokenizer dictionary {#japanese-tokenizer-dictionary}
@@ -758,7 +758,7 @@ ENGINE = MergeTree
 ORDER BY key;
 ```
 
-A query uses an index only if it searches the index expression:
+Each query uses the index of the expression it searches:
 
 ```sql
 SELECT count() FROM tab WHERE hasToken(str, 'ClickHouse'); -- uses idx_words
