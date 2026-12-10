@@ -81,14 +81,17 @@ struct ArrayAggregateResultImpl<ArrayElement, AggregateOperation::sum>
         std::conditional_t<std::is_same_v<ArrayElement, UInt128>, UInt128,
         std::conditional_t<std::is_same_v<ArrayElement, Int256>, Int256,
         std::conditional_t<std::is_same_v<ArrayElement, UInt256>, UInt256,
+        std::conditional_t<std::is_same_v<ArrayElement, Int512>, Int512,
+        std::conditional_t<std::is_same_v<ArrayElement, UInt512>, UInt512,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal32>, Decimal128,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal64>, Decimal128,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal128>, Decimal128,
         std::conditional_t<std::is_same_v<ArrayElement, Decimal256>, Decimal256,
+        std::conditional_t<std::is_same_v<ArrayElement, Decimal512>, Decimal512,
         std::conditional_t<std::is_same_v<ArrayElement, DateTime64>, Decimal128,
         std::conditional_t<is_floating_point<ArrayElement>, Float64,
         std::conditional_t<std::is_signed_v<ArrayElement>, Int64,
-            UInt64>>>>>>>>>>>;
+            UInt64>>>>>>>>>>>>>>;
 };
 
 template <typename ArrayElement, AggregateOperation operation>
@@ -171,7 +174,7 @@ struct ArrayAggregateImpl
     template <typename Element>
     requires(has_find_extreme_implementation<Element> || underlying_has_find_extreme_implementation<Element>)
     static bool executeMinOrMaxFindExtreme(
-        const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, const IDataType & result_type, ColumnPtr & res_ptr)
+        const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, const IDataType & result_type, ColumnPtr & res_ptr)
     {
         using ColVecType = ColumnVectorOrDecimal<Element>;
 
@@ -247,7 +250,7 @@ struct ArrayAggregateImpl
     template <AggregateOperation op = aggregate_operation>
     requires(op == AggregateOperation::min || op == AggregateOperation::max)
     static void executeMinOrMax(
-        const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, const IDataType & result_type, ColumnPtr & res_ptr)
+        const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, const IDataType & result_type, ColumnPtr & res_ptr)
     {
         const bool trivial_default = result_type.isDefaultInsertTrivial();
 
@@ -346,7 +349,7 @@ struct ArrayAggregateImpl
     }
 
     template <typename Element>
-    static NO_SANITIZE_UNDEFINED bool executeType(const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, ColumnPtr & res_ptr)
+    static NO_SANITIZE_UNDEFINED bool executeType(const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, ColumnPtr & res_ptr)
     {
         /// Min and Max are implemented in a different function
         static_assert(aggregate_operation != AggregateOperation::min && aggregate_operation != AggregateOperation::max);
@@ -542,7 +545,7 @@ struct ArrayAggregateImpl
 
     static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped, const DataTypePtr & result_type)
     {
-        const IColumn::Offsets & offsets = array.getOffsets();
+        IColumn::OffsetsView offsets = array.getOffsets();
         ColumnPtr res;
 
         if constexpr (aggregate_operation == AggregateOperation::min || aggregate_operation == AggregateOperation::max)
@@ -558,12 +561,14 @@ struct ArrayAggregateImpl
                 executeType<UInt64>(mapped, offsets, res) ||
                 executeType<UInt128>(mapped, offsets, res) ||
                 executeType<UInt256>(mapped, offsets, res) ||
+                executeType<UInt512>(mapped, offsets, res) ||
                 executeType<Int8>(mapped, offsets, res) ||
                 executeType<Int16>(mapped, offsets, res) ||
                 executeType<Int32>(mapped, offsets, res) ||
                 executeType<Int64>(mapped, offsets, res) ||
                 executeType<Int128>(mapped, offsets, res) ||
                 executeType<Int256>(mapped, offsets, res) ||
+                executeType<Int512>(mapped, offsets, res) ||
                 executeType<BFloat16>(mapped, offsets, res) ||
                 executeType<Float32>(mapped, offsets, res) ||
                 executeType<Float64>(mapped, offsets, res) ||
@@ -571,6 +576,7 @@ struct ArrayAggregateImpl
                 executeType<Decimal64>(mapped, offsets, res) ||
                 executeType<Decimal128>(mapped, offsets, res) ||
                 executeType<Decimal256>(mapped, offsets, res) ||
+                executeType<Decimal512>(mapped, offsets, res) ||
                 executeType<DateTime64>(mapped, offsets, res))
             {
                 return res;

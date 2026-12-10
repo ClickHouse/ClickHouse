@@ -131,7 +131,7 @@ namespace
             {
                 const IColumn & tag_names = tuple_column->getColumn(0);
                 const IColumn & tag_values = tuple_column->getColumn(1);
-                const IColumn::Offsets & offsets = array_column->getOffsets();
+                IColumn::OffsetsView offsets = array_column->getOffsets();
                 bool tag_names_are_fixed_strings = isFixedStringColumn(tag_names);
                 bool tag_values_are_fixed_strings = isFixedStringColumn(tag_values);
                 for (size_t i = 0; i != num_rows; ++i)
@@ -242,10 +242,6 @@ namespace
     /// The function also removes tags with empty values.
     void sortTagsAndRemoveDuplicates(std::string_view function_name, VectorWithMemoryTracking<TagNamesAndValues> & tags_vector)
     {
-        auto less_by_tag_name = [](const std::pair<String, String> & left, const std::pair<String, String> & right)
-        {
-            return left.first < right.first;
-        };
         auto equal_by_tag_name = [](const std::pair<String, String> & left, const std::pair<String, String> & right)
         {
             return left.first == right.first;
@@ -263,7 +259,7 @@ namespace
             if (std::find_if(tags.begin(), tags.end(), is_tag_name_empty) != tags.end())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} must not be called with an empty tag name", function_name);
 
-            std::sort(tags.begin(), tags.end(), less_by_tag_name);
+            std::sort(tags.begin(), tags.end());
             tags.erase(std::unique(tags.begin(), tags.end()), tags.end());
 
             /// A tag with an empty value means the tag is absent, so drop such tags before checking for

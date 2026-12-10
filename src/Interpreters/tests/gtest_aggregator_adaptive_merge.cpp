@@ -213,6 +213,7 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
                     task,
                     /*final=*/true,
                     bucket,
+                    /*buckets=*/1,
                     aggregator.parallelMergeThreshold(session.get(), /*workers=*/1),
                     cancelled,
                     /*updater=*/nullptr,
@@ -287,7 +288,7 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
     for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
     {
         const auto chunks = aggregator.mergeAndConvertAdaptiveBucket(
-            prepared, *session, task, /*final=*/true, static_cast<Int32>(bucket),
+            prepared, *session, task, /*final=*/true, static_cast<Int32>(bucket), /*buckets=*/1,
             aggregator.parallelMergeThreshold(session.get(), /*workers=*/1), cancelled, /*updater=*/nullptr,
             /*merged_group_count=*/nullptr);
         for (const auto & converted : chunks)
