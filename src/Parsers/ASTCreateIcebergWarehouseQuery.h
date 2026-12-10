@@ -25,10 +25,6 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
-
-private:
-    /// Values of these settings are hidden in logs.
-    static bool isSecretSetting(std::string_view name);
 };
 
 }

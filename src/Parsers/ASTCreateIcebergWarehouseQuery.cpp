@@ -3,6 +3,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
 #include <Common/quoteString.h>
+#include <Databases/DataLake/DataLakeConstants.h>
 #include <IO/Operators.h>
 #include <Parsers/formatSettingName.h>
 
@@ -12,9 +13,16 @@
 namespace DB
 {
 
-bool ASTCreateIcebergWarehouseQuery::isSecretSetting(std::string_view name)
+namespace
 {
-    return name == "external_id" || name == "role_session_name";
+
+/// Values of these settings are hidden in logs.
+bool isSecretSetting(std::string_view name)
+{
+    static const auto secret_settings = DataLake::settingsToHide();
+    return secret_settings.contains(String(name));
+}
+
 }
 
 ASTPtr ASTCreateIcebergWarehouseQuery::clone() const
