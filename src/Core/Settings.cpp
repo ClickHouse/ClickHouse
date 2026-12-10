@@ -10652,6 +10652,28 @@ Possible values:
 `key_lookup` trades isolation for performance. From the amount of data a query reads, the user can learn if the rows that the view hides contain a given value of a key column. Do not use it if the values of the key columns are confidential.
 
 The value that the user who reads the view sets is ignored. The setting works only in the settings of the definer of the view, or in the default profile for a `SQL SECURITY NONE` view.
+
+Since version 26.10, ClickHouse treats every `SQL SECURITY DEFINER` or `NONE` normal view as a view that hides rows, except a view that meets all of these conditions:
+- its query only selects stored columns, by name or as `*` of a table without `ALIAS` columns, from one table of the `MergeTree` family;
+- the query has no other clause or modifier, such as `WHERE`, `FINAL`, `SAMPLE`, `GROUP BY` or `LIMIT`, and no computed column;
+- no row policy of the definer applies to the table;
+- no row policy of the user who reads the view applies to the view.
+
+Since version 26.10.5, a `SQL SECURITY DEFINER` view is not read in full for a query of its definer if all of these hold:
+- the query is an initial query, not one that another server sends, for example to a shard of a distributed query;
+- it runs with exactly the default roles of the definer;
+- the authentication method of the session does not limit its `GRANTS`;
+- no row policy of the definer applies to the view.
+
+With `opaque`, every other query reads the whole view:
+- `max_rows_to_read` and `max_bytes_to_read` apply to all the data the view reads.
+- An expression of the view is computed on all rows of the view, also on the rows that the conditions of the query skip. For example, a `CAST` of a `NULL` value to a type that is not `Nullable` fails.
+
+`key_lookup` does not apply to a view with `GROUP BY`, and it does not apply range conditions such as `key > constant`.
+
+A `SQL SECURITY INVOKER` view is never read in full this way, but the user who reads it needs the `SELECT` grant on the tables that the view reads.
+
+This setting is available since versions 26.10.26, 26.11.14 and 26.12.
 )", 0, \
         {"26.12", "opaque", "opaque", "New setting"}) \
     DECLARE(Bool, distributed_index_analysis, false, R"(
