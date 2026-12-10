@@ -6,6 +6,7 @@
 #include <Disks/DiskType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Databases/DatabasesCommon.h>
 #include <Databases/DataLake/Common.h>
@@ -568,6 +569,21 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     if (settings_temporary_storage)
     {
         args.insert(args.end(), std::move(settings_temporary_storage));
+    }
+
+    /// The `SETTINGS` clause of the query is applied on the other nodes after the settings that come with it,
+    /// so it overrides both them and the same settings that the reading query has in its own `SETTINGS` clause.
+    if (auto forced_settings = configuration->getSettingsToForceOnClusterNodes(); !forced_settings.empty())
+    {
+        auto & select_query = query->as<ASTSelectQuery &>();
+        if (!select_query.settings())
+        {
+            auto settings_ast = make_intrusive<ASTSetQuery>();
+            settings_ast->is_standalone = false;
+            select_query.setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings_ast));
+        }
+        for (const auto & change : forced_settings)
+            select_query.settings()->as<ASTSetQuery &>().changes.setSetting(change.name, change.value);
     }
 }
 

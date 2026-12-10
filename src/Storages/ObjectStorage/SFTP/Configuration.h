@@ -105,6 +105,7 @@ public:
     [[nodiscard]] String getDataSourceDescription() const override { return endpoint; }
 
     [[nodiscard]] StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const override;
+    [[nodiscard]] SettingsChanges getSettingsToForceOnClusterNodes() const override;
 
     void check(ContextPtr context) override;
 

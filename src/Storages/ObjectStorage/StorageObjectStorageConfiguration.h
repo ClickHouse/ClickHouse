@@ -19,6 +19,7 @@
 #include <optional>
 #include <Databases/DataLake/StorageCredentials.h>
 #include <Storages/MergeTree/BackgroundJobsAssignee.h>
+#include <Common/SettingsChanges.h>
 #include <Common/SharedMutex.h>
 
 namespace DB
@@ -240,6 +241,10 @@ public:
 
     /// Request settings given as explicit arguments, which `update` keeps over the server config.
     virtual std::map<String, String> getExplicitRequestSettings() const { return {}; }
+
+    /// The settings that the other nodes of a cluster must use when they read this storage for the query of the initiator,
+    /// whatever the settings of that query are. They are put into the `SETTINGS` clause of the query that is sent to them.
+    virtual SettingsChanges getSettingsToForceOnClusterNodes() const { return {}; }
     virtual void lazyInitializeIfNeeded(ObjectStoragePtr object_storage, ContextPtr local_context);
 
     /// For a table created on top of a server disk: the config section of the disk that holds the

@@ -512,9 +512,8 @@ ObjectStoragePtr StorageSFTPConfiguration::createObjectStorage(
     /// the settings of the session that has created it. Its connections are shared by the queries that read it,
     /// so the choice of one of them would become the choice of all. So a table always verifies the host key.
     ///
-    /// It is about the server that has the table. If a table that is created from a table function is read on a cluster,
-    /// the other servers get the call of the table function with the settings of the reading query, as for any call of
-    /// `sftpCluster`, and they do not know that it comes from a table. A definition with `host_key` holds there as well.
+    /// If a table is read on a cluster, the other servers get the call of the table function, and they do not know that
+    /// it comes from a table. So the query that is sent to them enables the setting (see `getSettingsToForceOnClusterNodes`).
     parameters.strict_host_key_checking_is_forced = belongs_to_table;
     parameters.strict_host_key_checking = belongs_to_table || settings[Setting::sftp_strict_host_key_checking];
 
@@ -532,6 +531,14 @@ ObjectStoragePtr StorageSFTPConfiguration::createObjectStorage(
 
     return std::make_shared<SFTPObjectStorage>(
         std::move(parameters), SFTPObjectStorage::getClientSettings(context), endpoint, context->getSchedulePool());
+}
+
+SettingsChanges StorageSFTPConfiguration::getSettingsToForceOnClusterNodes() const
+{
+    /// A table always verifies the host key, on every server that reads it, whatever the reading query has set.
+    if (belongs_to_table)
+        return {SettingChange{"sftp_strict_host_key_checking", true}};
+    return {};
 }
 
 StorageObjectStorageQuerySettings StorageSFTPConfiguration::getQuerySettings(const ContextPtr & context) const
