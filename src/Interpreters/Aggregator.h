@@ -299,14 +299,16 @@ public:
         /// that is why it also matters for merge-only aggregators (`convertBlockToTwoLevel`).
         bool enable_packed_string_keys = true;
 
-        /// Use the `KeysAndPackedStringHashTable`-based hash tables for fixed-width keys and one
-        /// `String` key (`keys32_packed_string`, `keys64_packed_string`, `keys128_packed_string`); if false, fall
-        /// back to `prealloc_serialized`. As for `enable_packed_string_keys`, the methods hash keys differently,
-        /// so all participants of a distributed query must agree on this value.
+        /// Use the `KeysAndPackedStringHashTable`-based hash tables for fixed-width keys and one `String` key
+        /// (`keys32_packed_string`, `keys64_packed_string`, `keys128_packed_string`); if false, fall back to
+        /// a serialized method (see `AggregatedDataVariants::serializedMethodOfKeysAndPackedString`). As for
+        /// `enable_packed_string_keys`, the methods hash keys differently, so all participants of a
+        /// distributed query must agree on this value.
         bool enable_fixed_and_packed_string_keys = true;
 
-        /// Whether these methods take nullable keys. Nullable keys that they do not take use `nullable_prealloc_serialized`.
-        /// False only for a deserialized step whose plan lacks `enable_nullable_keys_in_fixed_and_packed_string_aggregation`.
+        /// Whether these methods take nullable keys; nullable keys that they do not take fall back as above.
+        /// False only for a deserialized step whose plan lacks
+        /// `enable_nullable_keys_in_fixed_and_packed_string_aggregation`.
         bool enable_nullable_fixed_and_packed_string_keys = true;
 
         /// Set for aggregation in order (`AggregatingInOrderTransform`). In that mode a fresh
@@ -846,6 +848,10 @@ private:
     const ColumnNumbersList aggregates_positions;
     /// Types of key columns from the input header.
     const DataTypes key_types;
+    /// Whether a key column is nullable, also as `LowCardinality(Nullable)`. The methods of fixed-width keys
+    /// and one `String` key serve nullable and other keys alike, so their serialized replacement and the
+    /// width of their staged keys depend on it.
+    const bool has_nullable_keys;
     /// Types of aggregate function states (DataTypeAggregateFunction), one per aggregate.
     const DataTypes aggregate_state_types;
     Params params;
@@ -856,8 +862,7 @@ private:
     /// Set with the layout when every aggregate selects one row of its group by one ordering column, so the
     /// misses of a key combine into one record (see `AdaptiveRowSelection`).
     std::unique_ptr<const AdaptiveRowSelection> adaptive_row_selection;
-    /// The sum of `key_sizes`, plus the byte of null flags of the methods of fixed-width keys and one `String` key when
-    /// a key is nullable, from which the staged records take the stored width of a packed key (see
+    /// The sum of `key_sizes`, from which the staged records take the stored width of a packed key (see
     /// `stagedFixedKeyBytes`).
     size_t adaptive_packed_key_bytes = 0;
     /// Per-query aggregate metadata used to estimate the cost of retaining states and merging them.

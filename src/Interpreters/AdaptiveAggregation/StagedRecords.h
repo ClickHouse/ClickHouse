@@ -360,18 +360,20 @@ struct StagedFixedKey
     Key mask;
 };
 
-/// The stored width of `Method`'s fixed-width keys (see `StagedFixedKey`), where `packed_key_bytes` is the sum of the
-/// sizes of the key columns. `AggregationMethodKeysFixed` packs its keys, and the method is chosen only where they fit
-/// in its key together with their null flags. The methods of fixed-width keys and one `String` key pack the fixed-width
-/// part of their keys plus, with a nullable key, a byte of null flags, and the size of the string key counts as 0.
+/// The stored width of `Method`'s fixed-width keys (see `StagedFixedKey`), where `packed_key_bytes` is the
+/// sum of the sizes of the key columns and `has_nullable_keys` tells whether one of them is nullable.
+/// `AggregationMethodKeysFixed` packs its keys, and the method is chosen only where they fit in its key
+/// together with their null flags. The methods of fixed-width keys and one `String` key pack the fixed-width
+/// part of their keys, followed by a byte of null flags when a key is nullable (see `KeysAndPackedString`),
+/// and the size of the string key counts as 0 in the sum.
 template <typename Method>
-size_t stagedFixedKeyBytes(size_t packed_key_bytes)
+size_t stagedFixedKeyBytes(size_t packed_key_bytes, bool has_nullable_keys)
 {
     using Key = AdaptiveRecordKey<Method>;
     if constexpr (requires { Method::has_nullable_keys; })
         return packed_key_bytes + (Method::has_nullable_keys ? std::tuple_size_v<KeysNullMap<Key>> : 0);
     else if constexpr (is_keys_and_packed_string<Key>)
-        return packed_key_bytes;
+        return packed_key_bytes + (has_nullable_keys ? keys_and_packed_string_null_flags_bytes : 0);
     else
         return sizeof(Key);
 }
@@ -1161,13 +1163,14 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
 /// The argument formats of `visitStagedRecordFormat`, which hold the multiplicity of their records as
 /// `multiplicity` says.
 template <typename Method, StagedMultiplicity multiplicity, typename F>
-ALWAYS_INLINE decltype(auto) visitStagedArgumentRecordFormat(const AdaptiveArgumentLayout & layout, size_t packed_key_bytes, F && f)
+ALWAYS_INLINE decltype(auto) visitStagedArgumentRecordFormat(
+    const AdaptiveArgumentLayout & layout, size_t packed_key_bytes, bool has_nullable_keys, F && f)
 {
     using Key = AdaptiveRecordKey<Method>;
     if constexpr (is_keys_and_packed_string<Key>)
     {
         using Table = AdaptiveBucketTable<Method>;
-        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes);
+        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes, has_nullable_keys);
         if (layout.variable_fields_are_strings)
             return f(StagedKeysAndPackedStringArgumentRecord<Table, /*stores_record_size=*/false, multiplicity>(layout, key_bytes));
         return f(StagedKeysAndPackedStringArgumentRecord<Table, /*stores_record_size=*/true, multiplicity>(layout, key_bytes));
@@ -1181,7 +1184,7 @@ ALWAYS_INLINE decltype(auto) visitStagedArgumentRecordFormat(const AdaptiveArgum
     }
     else
     {
-        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes);
+        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes, has_nullable_keys);
         if (layout.variable_fields.empty())
             return f(StagedFixedKeyFixedArgumentRecord<Key, multiplicity>(layout, key_bytes));
         if (layout.variable_fields_are_strings)
@@ -1198,21 +1201,21 @@ ALWAYS_INLINE decltype(auto) visitStagedArgumentRecordFormat(const AdaptiveArgum
 /// one of two argument formats, which know at compile time whether every record carries one, so a loop over
 /// the records holds no test for it. With `multiplicity_from_layout`, it gets one format, which checks the
 /// layout at every read, so `f` is compiled once: the writer's lean loop takes the two formats, and the
-/// merge's walks, whose hash table insert per record outweighs the test, take the one. `packed_key_bytes` is
-/// the sum of the sizes of the key columns (see `stagedFixedKeyBytes`). The writer and every reader of the
+/// merge's walks, whose hash table insert per record outweighs the test, take the one. `packed_key_bytes` and
+/// `has_nullable_keys` describe the keys (see `stagedFixedKeyBytes`). The writer and every reader of the
 /// records dispatch through it, so they agree on the format. It is inlined with `f` into the caller, so the
 /// caller's loops keep their state in registers.
 template <typename Method, bool multiplicity_from_layout = false, typename F>
 ALWAYS_INLINE decltype(auto) visitStagedRecordFormat(
-    const AdaptiveArgumentLayout * layout, bool is_simple_count, size_t packed_key_bytes, F && f)
+    const AdaptiveArgumentLayout * layout, bool is_simple_count, size_t packed_key_bytes, bool has_nullable_keys, F && f)
 {
     using Key = AdaptiveRecordKey<Method>;
     if constexpr (is_keys_and_packed_string<Key>)
     {
-        /// A key of fixed-width values and a string has formats of its own, which store its packed values in
-        /// the bytes that the key columns fill, and its 32-bit hash only with a non-empty string.
+        /// A key of fixed-width values and a string has formats of its own, which store its packed values and
+        /// their null flags in `key_bytes`, and its 32-bit hash only with a non-empty string.
         using Table = AdaptiveBucketTable<Method>;
-        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes);
+        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes, has_nullable_keys);
         if (is_simple_count)
             return f(StagedKeysAndPackedStringRecord<Table, /*with_count_=*/true>(key_bytes));
         if (!layout)
@@ -1228,19 +1231,19 @@ ALWAYS_INLINE decltype(auto) visitStagedRecordFormat(
     }
     else
     {
-        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes);
+        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes, has_nullable_keys);
         if (is_simple_count)
             return f(StagedFixedKeyRecord<Key, /*with_count_=*/true>(key_bytes));
         if (!layout)
             return f(StagedFixedKeyRecord<Key, /*with_count_=*/false>(key_bytes));
     }
     if constexpr (multiplicity_from_layout)
-        return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::from_layout>(*layout, packed_key_bytes, f);
+        return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::from_layout>(*layout, packed_key_bytes, has_nullable_keys, f);
     else
     {
         if (layout->multiplicity_offset)
-            return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::every_record>(*layout, packed_key_bytes, f);
-        return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::none>(*layout, packed_key_bytes, f);
+            return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::every_record>(*layout, packed_key_bytes, has_nullable_keys, f);
+        return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::none>(*layout, packed_key_bytes, has_nullable_keys, f);
     }
 }
 

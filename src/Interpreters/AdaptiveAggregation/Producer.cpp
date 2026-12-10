@@ -1522,6 +1522,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         adaptive_argument_layout.get(),
         is_simple_count,
         adaptive_packed_key_bytes,
+        has_nullable_keys,
         [&]<typename Record>(const Record & format) ALWAYS_INLINE
         {
             const auto append = [&]<bool with_positions>(std::bool_constant<with_positions> positions) ALWAYS_INLINE

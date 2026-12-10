@@ -634,6 +634,12 @@ struct AggregatedDataVariants : private boost::noncopyable
     /// `keys64_packed_string`, `keys128_packed_string`, their key-only forms (`_void`) or a two-level form of
     /// them.
     static bool isKeysAndPackedString(Type type);
+    /// The serialized method that replaces the single-level method `type` of fixed-width keys and one
+    /// `String` key: `nullable_prealloc_serialized` when a key is nullable, which serializes the null maps,
+    /// `prealloc_serialized` otherwise, and their key-only forms for a key-only `type`. The caller passes
+    /// whether a key is nullable, because one method of the family serves both (see
+    /// `AggregationMethodKeysAndPackedString`).
+    static Type serializedMethodOfKeysAndPackedString(Type type, bool has_nullable_keys);
     void convertToTwoLevel();
     /// Builds the cell index of the single-level table (see `AggregationCellIndex`): its cells grouped by
     /// `partition_of(hash)`, so that a merge reads the cells of any run of consecutive partitions without

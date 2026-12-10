@@ -330,6 +330,23 @@ bool AggregatedDataVariants::isKeysAndPackedString(Type type_)
     }
 }
 
+AggregatedDataVariants::Type AggregatedDataVariants::serializedMethodOfKeysAndPackedString(Type type_, bool has_nullable_keys)
+{
+    switch (type_)
+    {
+        case Type::keys32_packed_string:
+        case Type::keys64_packed_string:
+        case Type::keys128_packed_string:
+            return has_nullable_keys ? Type::nullable_prealloc_serialized : Type::prealloc_serialized;
+        case Type::keys32_packed_string_void:
+        case Type::keys64_packed_string_void:
+        case Type::keys128_packed_string_void:
+            return has_nullable_keys ? Type::nullable_prealloc_serialized_void : Type::prealloc_serialized_void;
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Not a single-level method of fixed-width keys and one String key.");
+    }
+}
+
 void AggregatedDataVariants::resetToSingleLevel()
 {
     chassert(!hasData());
@@ -525,12 +542,20 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
         }
     }
 
-    /// The methods of fixed-width keys and one string key (see below). A nullable key adds a byte of null flags, so at
-    /// most 8 keys, all numbers or strings as for the Aggregator's fallback `nullable_prealloc_serialized`.
-    const auto choose_keys_and_packed_string = [&](size_t null_flags_bytes) -> std::optional<Type>
+    /// If fixed-width keys of 1, 2, 4, 8 or 16 bytes and one string key - will use a hash table keyed by the
+    /// fixed-width values packed into 32, 64 or 128 bits and a packed reference to the string, which keeps
+    /// strings of up to 15 bytes inline after 32 bits and of up to 11 bytes otherwise (see
+    /// `KeysAndPackedString`). The string key is the one with value size 0. With a nullable key, a byte of
+    /// null flags follows the values, with one bit per key. The Aggregator may remap this to a serialized
+    /// method (see `Params::enable_fixed_and_packed_string_keys`). `LowCardinality` keys take these methods
+    /// as well (see `HashMethodKeysAndPackedString`): with another method, the shards of a distributed query
+    /// that store a column as `String` and as `LowCardinality(String)` would number the two-level buckets
+    /// differently and return a group once per numbering.
+    const auto choose_keys_and_packed_string = [&](bool nullable) -> std::optional<Type>
     {
-        if (keys_size <= 1 || num_fixed_contiguous_keys + 1 != keys_size || keys_bytes + null_flags_bytes > 16
-            || (null_flags_bytes && (keys_size > 8 || !all_keys_are_numbers_or_strings)))
+        const size_t packed_bytes = keys_bytes + (nullable ? keys_and_packed_string_null_flags_bytes : 0);
+        if (keys_size <= 1 || num_fixed_contiguous_keys + 1 != keys_size || packed_bytes > 16
+            || (nullable && keys_size > keys_and_packed_string_max_keys_with_null_flags))
             return {};
 
         std::optional<size_t> string_key;
@@ -547,9 +572,9 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
             return {};
 
         out_key_sizes[*string_key] = 0;
-        if (keys_bytes + null_flags_bytes <= 4)
+        if (packed_bytes <= 4)
             return Type::keys32_packed_string;
-        if (keys_bytes + null_flags_bytes <= 8)
+        if (packed_bytes <= 8)
             return Type::keys64_packed_string;
         return Type::keys128_packed_string;
     };
@@ -612,7 +637,8 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
                 return Type::low_cardinality_key_fixed_string;
         }
 
-        if (const auto type = choose_keys_and_packed_string(/*null_flags_bytes=*/1))
+        /// Fixed-width keys and one string key, with null flags (see `choose_keys_and_packed_string`).
+        if (const auto type = choose_keys_and_packed_string(/*nullable=*/true))
             return *type;
 
         if (keys_size > 1 && all_keys_are_numbers_or_strings)
@@ -702,15 +728,8 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
         return Type::key_packed_string;
     }
 
-    /// If fixed-width keys of 1, 2, 4, 8 or 16 bytes and one string key - will use a hash table keyed by the
-    /// fixed-width values packed into 32, 64 or 128 bits and a packed reference to the string, which keeps
-    /// strings of up to 15 bytes inline after 32 bits and of up to 11 bytes otherwise (see
-    /// `KeysAndPackedString`). The string key is the one with value size 0. The Aggregator may remap this to
-    /// `prealloc_serialized` (see `Params::enable_fixed_and_packed_string_keys`). `LowCardinality` keys take
-    /// these methods as well (see `HashMethodKeysAndPackedString`): with another method, the shards of a
-    /// distributed query that store a column as `String` and as `LowCardinality(String)` would number the
-    /// two-level buckets differently and return a group once per numbering.
-    if (const auto type = choose_keys_and_packed_string(/*null_flags_bytes=*/0))
+    /// Fixed-width keys and one string key (see `choose_keys_and_packed_string`).
+    if (const auto type = choose_keys_and_packed_string(/*nullable=*/false))
         return *type;
 
     if (keys_size > 1 && all_keys_are_numbers_or_strings)
