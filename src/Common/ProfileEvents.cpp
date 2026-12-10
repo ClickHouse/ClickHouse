@@ -492,6 +492,10 @@
     M(DistributedConnectionTries, "Total count of distributed connection attempts.", ValueType::Number) \
     M(DistributedConnectionUsable, "Total count of successful distributed connections to a usable server (with required table, but maybe stale).", ValueType::Number) \
     M(DistributedConnectionFailTry, "Total count when distributed connection fails with retry.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesRemoved, "Number of temporary files of distributed queries that were removed.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesRemovedByQuery, "Number of temporary files of distributed queries that a query removed itself, because the background removal was off or had too many files to remove.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesRemoveFailed, "Number of temporary files of distributed queries that could not be removed.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesNotRemovedAtShutdown, "Number of temporary files of distributed queries that waited for removal when the server stopped.", ValueType::Number) \
     M(DistributedConnectionMissingTable, "Number of times we rejected a replica from a distributed query, because it did not contain a table needed for the query.", ValueType::Number) \
     M(ParallelReplicasExcludedReplicaWithChangedTableSchema, "Number of times a replica of plan-based parallel replicas was excluded from a query, because its table had a different schema from the one in the shipped plan.", ValueType::Number) \
     M(DistributedConnectionStaleReplica, "Number of times we rejected a replica from a distributed query, because some table needed for a query had replication lag higher than the configured threshold.", ValueType::Number) \
