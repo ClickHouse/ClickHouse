@@ -5,6 +5,7 @@
 #include <Interpreters/AdaptiveSet/Builders/FormPlan.h>
 #include <Interpreters/AdaptiveSet/Builders/Builds/IFormBuild.h>
 #include <Interpreters/AdaptiveSet/Prefilter/FilteredKeys.h>
+#include <Interpreters/AdaptiveSet/Prefilter/HashFilter.h>
 #include <Interpreters/AdaptiveSet/Prefilter/TagFilter.h>
 #include <Common/HashTable/BitmapSet.h>
 #include <Common/PODArray.h>
@@ -43,30 +44,32 @@ void growSmallSet(Table & table, size_t max_bytes)
         table.reserveCells(wanted);
 }
 
-/// Returns the bits of the filter of hashes in front of `table`, a `HashSet`, or 0 for none (see
-/// `HashBitFilter`). A table of `small_set_cells_per_key` cells per key needs none, because absent keys
-/// mostly find their home cell empty. A table that could not grow so far gets one.
+/// Returns the form of the filter of hashes in front of `table`, a `HashSet` (see `HashFilter::choose`). A
+/// table of `small_set_cells_per_key` cells per key needs none, because absent keys mostly find their home
+/// cell empty. A table that could not grow so far gets one.
 template <typename Table>
-size_t chooseSmallSetFilterBits(const Table & table)
+HashFilter::Plan chooseSmallSetFilter(const Table & table)
 {
     const size_t cells = table.getBufferSizeInCells();
     if (cells >= small_set_cells_per_key * table.size())
-        return 0;
-    return HashBitFilter::chooseBits(cells, /*min_bits=*/0);
+        return {};
+    return HashFilter::choose(table.size(), cells, /*bucket_bits=*/0);
 }
 
-/// Returns the filter of hashes of `filter_bits` bits of the keys of `table`, a `HashSet`, that have no tag,
+/// Returns the filter of hashes of the form `plan` of the keys of `table`, a `HashSet`, that have no tag,
 /// filled on this thread.
 template <typename Hashes, typename Table>
-std::unique_ptr<HashBitFilter> fillHashFilter(const Table & table, size_t filter_bits)
+std::unique_ptr<HashFilter> fillHashFilter(const Table & table, HashFilter::Plan plan)
 {
     using Keys = FilteredKeys<Table, Hashes>;
-    auto hash_filter = std::make_unique<HashBitFilter>(filter_bits);
-    table.forEachValue([&](typename Table::key_type fingerprint)
+    auto hash_filter = std::make_unique<HashFilter>(plan);
+    HashFilter::Batch batch;
+    table.forEachValue([&](typename Table::key_type key)
     {
-        if (!Keys::hasTag(fingerprint))
-            Keys::addToHashFilter(*hash_filter, fingerprint);
+        if (!Keys::hasTag(key))
+            Keys::addToHashFilter(*hash_filter, batch, key);
     });
+    hash_filter->flush(batch);
     return hash_filter;
 }
 
@@ -171,12 +174,12 @@ private:
         if constexpr (Hashes::has_tags)
             tag_filter = TagFilter::createFilled(table->getBufferSizeInCells(), {tags.data(), tags.size()});
 
-        std::unique_ptr<HashBitFilter> hash_filter;
+        std::unique_ptr<HashFilter> hash_filter;
         if constexpr (Hashes::has_untagged_keys)
         {
-            if (const size_t filter_bits = chooseSmallSetFilterBits(*table))
+            if (const HashFilter::Plan filter_plan = chooseSmallSetFilter(*table))
             {
-                hash_filter = fillHashFilter<Hashes>(*table, filter_bits);
+                hash_filter = fillHashFilter<Hashes>(*table, filter_plan);
                 form_name = "a small set behind a filter";
             }
         }

@@ -1,8 +1,9 @@
 #pragma once
 
+#include <Interpreters/AdaptiveSet/Prefilter/HashFilter.h>
 #include <Interpreters/AdaptiveSet/Prefilter/TagFilter.h>
-#include <Common/HashTable/HashBitFilter.h>
 #include <Common/PODArray.h>
+#include <base/defines.h>
 
 #include <algorithm>
 #include <memory>
@@ -17,8 +18,9 @@ namespace DB
 /// table. Each key is in the filter of its kind (see `hasTag`):
 /// - a key with a tag, in the filter of tags (`TagFilter`), which probes test before they compute their
 ///   fingerprints (see `FingerprintEncoding::containsTagged`); only hash policies with tags have one;
-/// - any other key, in the filter of hashes (`HashBitFilter`) by its region hash, when the build gives one. A
-///   probe with a tag passes this filter without reading it.
+/// - any other key, in the filter of hashes (`HashFilter`) by its region hash, when the build gives one. A
+///   probe with a tag passes this filter, which does not hold such keys, because the filter of tags has
+///   tested it before.
 ///
 /// The table alone answers every probe. A batch goes through the filter of hashes only when the filter
 /// settles most of a sample of the batch (see `pays`), because when most lookups find their key, the filter
@@ -32,9 +34,10 @@ public:
     using key_type = typename Table::key_type;
 
     /// The keys of `table` behind `hash_filter` and `tag_filter`, either null when the build gives none. The
-    /// caller guarantees that each filter holds the keys of `table` of its kind, added with `addToHashFilter`
-    /// or noted with their tags, and that the filter of tags finished its fill.
-    FilteredKeys(std::unique_ptr<Table> table_, std::unique_ptr<HashBitFilter> hash_filter_, std::unique_ptr<TagFilter> tag_filter_)
+    /// caller guarantees that each filter holds the keys of `table` of its kind: the filter of hashes by
+    /// their region hashes, the filter of tags by their tags, whose fill has finished.
+    FilteredKeys(
+        std::unique_ptr<Table> table_, std::unique_ptr<HashFilter> hash_filter_, std::unique_ptr<TagFilter> tag_filter_)
         : table(std::move(table_))
         , hash_filter(std::move(hash_filter_))
         , tag_filter(std::move(tag_filter_))
@@ -51,9 +54,13 @@ public:
             return false;
     }
 
-    /// Sets the bit of `key`, a key without a tag, in `filter`. Threads may add keys at the same time only to
-    /// different words of the filter (see `HashBitFilter::set`).
-    static void addToHashFilter(HashBitFilter & filter, key_type key) { filter.set(Hashes::regionHash(key)); }
+    /// Adds `key`, a key without a tag, to `filter` through `batch`, the batch of the calling thread. The
+    /// filter takes the region hash of the key, whose top bits name its route bucket, so the threads that
+    /// fill different buckets add keys at the same time (see `HashFilter`).
+    static void addToHashFilter(HashFilter & filter, HashFilter::Batch & batch, key_type key)
+    {
+        filter.add(batch, Hashes::regionHash(key));
+    }
 
     void containsBatch(std::span<const key_type> keys, std::span<UInt8> found) const
     {
@@ -96,18 +103,26 @@ private:
     /// passes.
     static constexpr size_t block_rows = 4096;
 
-    /// Whether `key` may be a key of the table: it has a tag, or the filter of hashes has its bit.
-    [[nodiscard]] bool passes(key_type key) const { return hasTag(key) || hash_filter->passes(Hashes::regionHash(key)); }
+    /// Lists in `rows` the keys `key_at(0 .. count - 1)` that may be keys of the table, which have a tag or
+    /// which the filter of hashes may hold, and returns their number.
+    template <typename KeyAt>
+    size_t listPassed(size_t count, KeyAt && key_at, UInt32 * rows) const
+    {
+        return hash_filter->listPassed(
+            count,
+            [&](size_t i) ALWAYS_INLINE { return Hashes::regionHash(key_at(i)); },
+            [&](size_t i) ALWAYS_INLINE { return hasTag(key_at(i)); },
+            rows);
+    }
 
-    /// Returns whether the filter of hashes settles more than half of `samples` keys spread over `keys`.
+    /// Returns whether the filter of hashes settles more than half of up to `samples` keys spread over
+    /// `keys`.
     [[nodiscard]] bool pays(std::span<const key_type> keys) const
     {
         const size_t step = std::max<size_t>(1, keys.size() / samples);
-        size_t sampled = 0;
-        size_t passed = 0;
-        for (size_t i = 0; i < keys.size(); i += step, ++sampled)
-            passed += passes(keys[i]);
-        return 2 * passed < sampled;
+        const size_t sampled = std::min(samples, keys.size());
+        UInt32 rows[samples];
+        return 2 * listPassed(sampled, [&](size_t i) ALWAYS_INLINE { return keys[i * step]; }, rows) < sampled;
     }
 
     /// Sets `found[i]` to whether `keys[i]` is a key of the table, in blocks of `block_rows` keys and two
@@ -116,24 +131,20 @@ private:
     /// in the cache.
     void lookUpPassed(std::span<const key_type> keys, std::span<UInt8> found) const
     {
-        PaddedPODArray<UInt32> candidate_rows(std::min(keys.size(), block_rows));
+        const size_t block_capacity = std::min(keys.size(), block_rows);
+        PaddedPODArray<UInt32> candidate_rows(block_capacity);
         PaddedPODArray<key_type> candidates;
         PaddedPODArray<UInt8> candidate_found;
-        candidates.reserve(candidate_rows.size());
-        candidate_found.reserve(candidate_rows.size());
+        candidates.reserve(block_capacity);
+        candidate_found.reserve(block_capacity);
+        UInt32 * rows = candidate_rows.data();
         for (size_t begin = 0; begin < keys.size(); begin += block_rows)
         {
             const size_t count = std::min(block_rows, keys.size() - begin);
             const auto found_block = found.subspan(begin, count);
             std::fill(found_block.begin(), found_block.end(), UInt8(0));
-            UInt32 * __restrict rows = candidate_rows.data();
             const key_type * __restrict block = keys.data() + begin;
-            size_t num_candidates = 0;
-            for (size_t i = 0; i < count; ++i)
-            {
-                rows[num_candidates] = static_cast<UInt32>(i);
-                num_candidates += passes(block[i]);
-            }
+            const size_t num_candidates = listPassed(count, [&](size_t i) ALWAYS_INLINE { return block[i]; }, rows);
             candidates.resize_assume_reserved(num_candidates);
             candidate_found.resize_assume_reserved(num_candidates);
             for (size_t j = 0; j < num_candidates; ++j)
@@ -145,7 +156,7 @@ private:
     }
 
     std::unique_ptr<Table> table;
-    std::unique_ptr<HashBitFilter> hash_filter;
+    std::unique_ptr<HashFilter> hash_filter;
     std::unique_ptr<TagFilter> tag_filter;
 };
 

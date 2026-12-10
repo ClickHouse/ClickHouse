@@ -7,7 +7,8 @@ namespace DB
 {
 
 /// A Bloom filter made of 32-byte blocks. A key sets one bit in each of the 8 words of the block that its hash
-/// selects, so a lookup reads one block.
+/// selects, so a lookup reads one block. The block is the high 32 bits of the hash scaled to the number of
+/// blocks, so hashes that share their top bits select blocks in one contiguous range.
 class SplitBlockBloomFilter
 {
 public:

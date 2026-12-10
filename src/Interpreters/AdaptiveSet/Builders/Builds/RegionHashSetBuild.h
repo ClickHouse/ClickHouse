@@ -5,6 +5,7 @@
 #include <Interpreters/AdaptiveSet/BufferedKeys.h>
 #include <Interpreters/AdaptiveSet/Utils/RouteBuckets.h>
 #include <Interpreters/AdaptiveSet/Prefilter/FilteredKeys.h>
+#include <Interpreters/AdaptiveSet/Prefilter/HashFilter.h>
 #include <Interpreters/AdaptiveSet/Prefilter/TagFilter.h>
 #include <Common/HashTable/RegionHashSet.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -25,8 +26,8 @@ namespace DB
 
 /// Builds a `RegionHashSet` of stored fingerprints (see `FingerprintEncoding`) in stages:
 /// - Stage 0: a thread takes a claim of route buckets at a time (see `RouteBucketClaims`) and fills their
-///   regions. It also notes the tags of the new keys that have one, and sets the bits of the others in the
-///   filter of hashes, when the plan gave it bits.
+///   regions. It also notes the tags of the new keys that have one, and adds the others to the filter of
+///   hashes, when the plan gave one.
 /// - Stage 1, only for keys with tags: a thread takes a segment of the tag filter at a time and fills it from
 ///   the notes (see `TagFilter`).
 template <typename Key, typename Cell, typename Hashes>
@@ -38,14 +39,14 @@ public:
     RegionHashSetBuild(
         VectorWithMemoryTracking<BufferedKeys<Key, Hashes> *> streams_,
         RegionHashLayout layout,
-        size_t hash_filter_bits,
+        HashFilter::Plan hash_filter_plan,
         Key min_fingerprint,
         Key max_fingerprint,
         size_t fingerprints_bytes)
         : streams(std::move(streams_))
         , table(std::make_unique<Table>(layout, min_fingerprint, max_fingerprint))
         , tag_filter(Hashes::has_tags ? std::make_unique<TagFilter>(layout.numCells()) : nullptr)
-        , hash_filter(hash_filter_bits ? std::make_unique<HashBitFilter>(hash_filter_bits) : nullptr)
+        , hash_filter(hash_filter_plan ? std::make_unique<HashFilter>(hash_filter_plan) : nullptr)
         , bucket_claims(fingerprints_bytes)
     {
     }
@@ -96,8 +97,8 @@ private:
     static constexpr size_t tag_filter_stage = 1;
 
     /// Fills the regions of `bucket` with its fingerprints in every stream, and frees them. Each new key of
-    /// the bucket goes to one filter: a key with a tag notes its tag for the filter of tags, another key sets
-    /// its bit in the filter of hashes.
+    /// the bucket goes to one filter: a key with a tag notes its tag for the filter of tags, another key goes
+    /// to the filter of hashes.
     void buildBucket(size_t bucket)
     {
         size_t num_fingerprints = 0;
@@ -105,6 +106,7 @@ private:
             num_fingerprints += fingerprints->getBucketKeyCount(bucket);
 
         [[maybe_unused]] TagFilter::BucketTags bucket_tags;
+        HashFilter::Batch hash_batch;
         table->fillBucket(
             bucket,
             num_fingerprints,
@@ -121,11 +123,11 @@ private:
                         return;
                     }
                 }
-                /// The plan gives the filter at least a word per region, so the threads that fill different
-                /// buckets set bits in different words (see `planForm`).
                 if (hash_filter)
-                    Keys::addToHashFilter(*hash_filter, fingerprint);
+                    Keys::addToHashFilter(*hash_filter, hash_batch, fingerprint);
             });
+        if (hash_filter)
+            hash_filter->flush(hash_batch);
         if constexpr (Hashes::has_tags)
             tag_filter->keep(std::move(bucket_tags));
     }
@@ -135,8 +137,8 @@ private:
 
     /// Only for keys with tags: the filter of their tags.
     std::unique_ptr<TagFilter> tag_filter;
-    /// The filter of the hashes of the keys without tags in front of the table, when the plan gave it bits.
-    std::unique_ptr<HashBitFilter> hash_filter;
+    /// The filter of the hashes of the keys without tags in front of the table, when the plan gave one.
+    std::unique_ptr<HashFilter> hash_filter;
     RouteBucketClaims bucket_claims;
     std::atomic<size_t> next_tag_filter_segment{0};
 };

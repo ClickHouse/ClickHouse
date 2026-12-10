@@ -34,4 +34,8 @@
          threads fill the regions. -->
     <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(number) IN (SELECT toString(number * 1000) FROM numbers(50000)) FORMAT Null</query>
     <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(number) IN (SELECT toString(number * 1000) FROM numbers(200000)) FORMAT Null</query>
+    <!-- 4M tuples of two numbers packed into one key, probed by tuples that the set almost never has. Each number is
+         stored in its own bytes of the key, and a split block Bloom filter in the shared cache settles the probes that
+         would read the table from memory. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE (toUInt32(number % 10000), intHash64(number)) IN (SELECT toUInt32(number % 10000), intHash64(number * 8) FROM numbers_mt(4000000)) FORMAT Null</query>
 </test>
