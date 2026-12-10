@@ -20,6 +20,7 @@
 
 #include <array>
 #include <cmath>
+#include <optional>
 
 namespace DB
 {
@@ -419,13 +420,13 @@ public:
         Columns converted_arguments = convertMandatoryArguments(arguments, mandatory_argument_names);
 
         /// Optional fraction argument
-        const ColumnVector<Float64>::Container * fraction_data = nullptr;
+        std::optional<ColumnVector<Float64>::ContainerView> fraction_data;
         if (arguments.size() >= mandatory_argument_names.size() + 1)
         {
             ColumnPtr fraction_column = castColumn(arguments[mandatory_argument_names.size()], std::make_shared<DataTypeFloat64>());
             fraction_column = fraction_column->convertToFullColumnIfConst();
             converted_arguments.push_back(fraction_column);
-            fraction_data = &typeid_cast<const ColumnFloat64 &>(*converted_arguments[6]).getData();
+            fraction_data = typeid_cast<const ColumnFloat64 &>(*converted_arguments[6]).getData();
         }
 
         auto res_column = ColumnDateTime64::create(input_rows_count, static_cast<UInt32>(precision));

@@ -693,7 +693,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     {
         auto filter_col = buildAdditionalFilter(data.batch_first_row, selected_rows, row_replicate_offset, added_columns);
 
-        const PaddedPODArray<UInt8> & filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
+        PaddedSpan<const UInt8> filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
 
         if (added_columns.match_stats) [[unlikely]]
             for (size_t row = 0; row < selected_rows.size(); ++row)
