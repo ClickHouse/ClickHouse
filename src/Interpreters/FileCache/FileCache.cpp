@@ -57,12 +57,19 @@ namespace ProfileEvents
     extern const Event FilesystemCacheFreeSpaceKeepingThreadRun;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadErrors;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadNothingToEvict;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadNoCandidates;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadCollectedBatches;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments;
     extern const Event FilesystemCacheFailToReserveSpaceBecauseOfCacheResize;
     extern const Event FilesystemCacheFailToReserveSpaceBecauseOfLockContention;
     extern const Event FilesystemCacheBackgroundEvictedFileSegments;
     extern const Event FilesystemCacheBackgroundEvictedBytes;
     extern const Event FilesystemCacheEvictedFileSegments;
     extern const Event FilesystemCacheEvictedBytes;
+    extern const Event FilesystemCacheEvictedNoHitBytes;
     extern const Event FilesystemCacheCheckCorrectness;
     extern const Event FilesystemCacheCheckCorrectnessMicroseconds;
     extern const Event FilesystemCacheIdleClientEvictions;
@@ -122,6 +129,7 @@ namespace FileCacheSetting
     extern const FileCacheSettingsDouble keep_free_space_elements_ratio;
     extern const FileCacheSettingsUInt64 keep_free_space_remove_batch;
     extern const FileCacheSettingsNonZeroUInt64 keep_free_space_eviction_threads;
+    extern const FileCacheSettingsUInt64 keep_free_space_state_lock_timeout_ms;
     extern const FileCacheSettingsBool enable_bypass_cache_with_threshold;
     extern const FileCacheSettingsUInt64 bypass_cache_threshold;
     extern const FileCacheSettingsUInt64 cache_hits_threshold;
@@ -142,6 +150,7 @@ namespace FileCacheSetting
     extern const FileCacheSettingsBool expose_prometheus_eviction_metrics;
     extern const FileCacheSettingsBool expose_prometheus_eviction_metrics_per_user;
     extern const FileCacheSettingsNonZeroUInt64 drop_cache_threads;
+    extern const FileCacheSettingsUInt64 efficiency_window_sec;
 }
 
 namespace
@@ -154,7 +163,8 @@ namespace
     }
 
     const HistogramMetrics::Buckets hits_buckets = {0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 1024, 8192};
-    const HistogramMetrics::Buckets size_buckets = {4_KiB, 16_KiB, 64_KiB, 256_KiB, 1_MiB, 4_MiB, 16_MiB, 64_MiB};
+    /// The bounds of `FileCacheSegmentSizes`.
+    const HistogramMetrics::Buckets size_buckets(FileCacheSegmentSizes::BOUNDS.begin(), FileCacheSegmentSizes::BOUNDS.end());
 
     DimensionalMetrics::MetricFamily & filesystem_cache_evictions_total = DimensionalMetrics::Factory::instance().registerMetric(
         "filesystem_cache_evictions_total",
@@ -246,6 +256,12 @@ void FileCacheReserveStat::update(size_t size, FileSegmentKind kind, State state
             ++local_stat.invalidated_count;
             break;
         }
+        case State::LockedKey:
+        {
+            ++total_stat.locked_key_count;
+            ++local_stat.locked_key_count;
+            break;
+        }
     }
 }
 
@@ -259,6 +275,7 @@ std::string FileCacheReserveStat::Stat::toString() const
     wb << "evicting count: " << evicting_count << ", ";
     wb << "moving count: " << moving_count << ", ";
     wb << "invalidated count: " << invalidated_count << ", ";
+    wb << "locked key count: " << locked_key_count << ", ";
     wb << "candidates iteration steps: " << candidates_iteration_steps << ", ";
     wb << "clients iterated: " << clients_iterated;
     return wb.str();
@@ -314,6 +331,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , keep_current_elements_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_elements_ratio])
     , keep_up_free_space_remove_batch(settings[FileCacheSetting::keep_free_space_remove_batch])
     , keep_up_free_space_eviction_threads(settings[FileCacheSetting::keep_free_space_eviction_threads])
+    , keep_up_free_space_state_lock_timeout_ms(settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms])
     , drop_cache_threads(settings[FileCacheSetting::drop_cache_threads])
     , maintenance_task(*Context::getGlobalContextInstance()->getSchedulePool(), "FileCacheBackgroundMaintenance")
     , idle_client_ttl_sec(settings[FileCacheSetting::idle_client_ttl_sec])
@@ -325,6 +343,8 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , skip_cache_on_disk_failure(settings[FileCacheSetting::skip_cache_on_disk_failure])
     , expose_eviction_metrics(settings[FileCacheSetting::expose_prometheus_eviction_metrics])
     , expose_eviction_metrics_per_user(settings[FileCacheSetting::expose_prometheus_eviction_metrics_per_user])
+    , segment_sizes(boundary_alignment)
+    , efficiency(settings[FileCacheSetting::efficiency_window_sec], segment_sizes)
     , name(cache_name)
     , log(getLogger("FileCache(" + cache_name + ")"))
     , metadata(settings[FileCacheSetting::path],
@@ -676,19 +696,17 @@ void FileCache::initializeImpl(bool load_metadata)
         throw;
     }
 
-    if (keep_current_size_to_max_ratio != 1 || keep_current_elements_to_max_ratio != 1)
-    {
-        eviction_pool = std::make_unique<ThreadPool>(
-            CurrentMetrics::FilesystemCacheEvictionThreads,
-            CurrentMetrics::FilesystemCacheEvictionThreadsActive,
-            CurrentMetrics::FilesystemCacheEvictionThreadsScheduled,
-            /* max_threads */keep_up_free_space_eviction_threads,
-            /* max_free_threads */0,
-            /* queue_size */keep_up_free_space_eviction_threads);
+    eviction_pool = std::make_unique<ThreadPool>(
+        CurrentMetrics::FilesystemCacheEvictionThreads,
+        CurrentMetrics::FilesystemCacheEvictionThreadsActive,
+        CurrentMetrics::FilesystemCacheEvictionThreadsScheduled,
+        /* max_threads */keep_up_free_space_eviction_threads,
+        /* max_free_threads */0,
+        /* queue_size */keep_up_free_space_eviction_threads);
 
-        keep_up_free_space_ratio_task = Context::getGlobalContextInstance()->getSchedulePool()->createTask(StorageID::createEmpty(), log->name(), [this] { freeSpaceRatioKeepingThreadFunc(); });
+    keep_up_free_space_ratio_task = Context::getGlobalContextInstance()->getSchedulePool()->createTask(StorageID::createEmpty(), log->name(), [this] { freeSpaceRatioKeepingThreadFunc(); });
+    if (isFreeSpaceRatioKeepingEnabled())
         keep_up_free_space_ratio_task->schedule();
-    }
 
     if (drop_cache_threads > 1)
     {
@@ -1481,11 +1499,15 @@ bool FileCache::doTryReserve(
             if (aligned_delta)
                 main_priority_iterator->incrementSize(aligned_delta, lock);
 
-            file_segment.reserved_size += size;
+            file_segment.addReservedSize(static_cast<Int64>(size));
             chassert(file_segment.getDiskAccountedSize() == main_priority_iterator->getEntry()->size);
             return true;
         }
     }
+
+    /// The cache is full, so background eviction did not keep up with the writes.
+    if (main_eviction_info->requiresEviction())
+        requestFreeSpaceRatioKeepingRun();
 
     EvictionCandidates eviction_candidates(main_priority->getOnEvictCallback());
 
@@ -1573,7 +1595,7 @@ bool FileCache::doTryReserve(
     if (added_new_main_entry)
         file_segment.setQueueIterator(main_priority_iterator);
 
-    file_segment.reserved_size += size;
+    file_segment.addReservedSize(static_cast<Int64>(size));
     chassert(file_segment.getDiskAccountedSize() == main_priority_iterator->getEntry()->size);
 
     return true;
@@ -1659,10 +1681,9 @@ bool FileCache::doEviction(
 
 namespace
 {
-/// Reschedule delays (ms) and the state-lock acquire timeout for background free-space keeping.
+/// Reschedule delays for background free-space keeping.
 constexpr size_t free_space_keeping_reschedule_ms = 5000;
 constexpr size_t free_space_keeping_retry_reschedule_ms = 1000;
-constexpr size_t free_space_keeping_state_lock_timeout_ms = 1000;
 
 /// A batch handed to a remover: file segments to delete.
 struct EvictionBatch
@@ -1672,9 +1693,28 @@ struct EvictionBatch
 using EvictionBatchPtr = std::shared_ptr<EvictionBatch>;
 }
 
+bool FileCache::isFreeSpaceRatioKeepingEnabled() const
+{
+    return keep_current_size_to_max_ratio != 1 || keep_current_elements_to_max_ratio != 1;
+}
+
+void FileCache::requestFreeSpaceRatioKeepingRun()
+{
+    if (!isFreeSpaceRatioKeepingEnabled())
+        return;
+
+    if (free_space_keeping_wake_state.load(std::memory_order_relaxed) == FreeSpaceKeepingWakeState::Allowed
+        && free_space_keeping_wake_state.exchange(FreeSpaceKeepingWakeState::Requested, std::memory_order_relaxed) == FreeSpaceKeepingWakeState::Allowed)
+        keep_up_free_space_ratio_task->schedule();
+}
+
 void FileCache::freeSpaceRatioKeepingThreadFunc()
 {
     if (shutdown)
+        return;
+
+    /// Not rescheduled here: a settings reload which sets a ratio schedules the task again.
+    if (!isFreeSpaceRatioKeepingEnabled())
         return;
 
     fiu_do_on(FailPoints::file_cache_stall_free_space_ratio_keeping_thread,
@@ -1688,9 +1728,10 @@ void FileCache::freeSpaceRatioKeepingThreadFunc()
 
     /// The task must never throw out: otherwise it stops being rescheduled and background
     /// keeping dies for the lifetime of the cache.
+    size_t evicted_elements = 0;
     try
     {
-        freeSpaceRatioImpl(reschedule_ms);
+        evicted_elements = freeSpaceRatioImpl(reschedule_ms);
     }
     catch (...)
     {
@@ -1698,11 +1739,19 @@ void FileCache::freeSpaceRatioKeepingThreadFunc()
         tryLogCurrentException(log, "Error in free space ratio keeping thread");
     }
 
+    /// A requested run which evicted nothing blocks the wakes until the end of the next run.
+    /// Otherwise a full cache which this task cannot help would make it rerun without a pause.
+    const auto wake_state = free_space_keeping_wake_state.load(std::memory_order_relaxed);
+    if (evicted_elements || wake_state == FreeSpaceKeepingWakeState::BlockedUntilNextRun)
+        free_space_keeping_wake_state.store(FreeSpaceKeepingWakeState::Allowed, std::memory_order_relaxed);
+    else if (wake_state == FreeSpaceKeepingWakeState::Requested)
+        free_space_keeping_wake_state.store(FreeSpaceKeepingWakeState::BlockedUntilNextRun, std::memory_order_relaxed);
+
     watch.stop();
     ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds, watch.elapsedMilliseconds());
 
-    [[maybe_unused]] bool scheduled = keep_up_free_space_ratio_task->scheduleAfter(reschedule_ms);
-    chassert(scheduled);
+    /// Returns false if a settings reload or a reservation has scheduled the task during this run; it then reruns at once.
+    keep_up_free_space_ratio_task->scheduleAfter(reschedule_ms);
 }
 
 std::unique_ptr<EvictionInfo> FileCache::collectFreeSpaceEvictionInfo(
@@ -1720,8 +1769,9 @@ std::unique_ptr<EvictionInfo> FileCache::collectFreeSpaceEvictionInfo(
     const size_t projected_size = current_size > in_flight_size ? current_size - in_flight_size : 0;
     const size_t projected_elements = current_elements > in_flight_elements ? current_elements - in_flight_elements : 0;
 
-    const size_t size_to_evict = projected_size > desired_size ? projected_size - desired_size : 0;
-    const size_t elements_to_evict = projected_elements > desired_elements ? projected_elements - desired_elements : 0;
+    /// A limit of 0 means unlimited, so there is no free space target for it.
+    const size_t size_to_evict = size_limit && projected_size > desired_size ? projected_size - desired_size : 0;
+    const size_t elements_to_evict = elements_limit && projected_elements > desired_elements ? projected_elements - desired_elements : 0;
 
     if (!size_to_evict && !elements_to_evict)
         return nullptr;
@@ -1736,22 +1786,26 @@ std::unique_ptr<EvictionInfo> FileCache::collectFreeSpaceEvictionInfo(
     return eviction_info;
 }
 
-void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
+size_t FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
 {
     /// First eviction info, collected against the live size (nothing in flight yet).
     /// Kept and reused for the first loop iteration below instead of being recomputed.
     std::unique_ptr<EvictionInfo> eviction_info;
     {
-        auto lock = cache_state_guard.tryLockFor(std::chrono::milliseconds(free_space_keeping_state_lock_timeout_ms));
+        auto lock = cache_state_guard.tryLockFor(std::chrono::milliseconds(keep_up_free_space_state_lock_timeout_ms.load(std::memory_order_relaxed)));
         if (!lock)
         {
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts);
             reschedule_ms = free_space_keeping_retry_reschedule_ms;
-            return;
+            return 0;
         }
         eviction_info = collectFreeSpaceEvictionInfo(lock, 0, 0);
     }
     if (!eviction_info)
-        return;
+    {
+        ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadNothingToEvict);
+        return 0;
+    }
 
     ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadRun);
 
@@ -1760,7 +1814,8 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     /// - CANNOT_EVICT: bailed out early (could not acquire the state lock, or shutdown).
     auto status = IFileCachePriority::CollectStatus::SUCCESS;
 
-    const size_t queue_capacity = std::max<size_t>(2 * keep_up_free_space_eviction_threads, 2);
+    const size_t eviction_threads = keep_up_free_space_eviction_threads.load(std::memory_order_relaxed);
+    const size_t queue_capacity = std::max<size_t>(2 * eviction_threads, 2);
     /// Pipeline: the collector (this thread) pushes candidate batches to pending_eviction_queue;
     /// N removers evict them (delete files) and forward to pending_finalization_queue, which the
     /// collector drains and finalizes.
@@ -1778,41 +1833,50 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     size_t evicted_size = 0;
     size_t evicted_elements = 0;
 
+    auto finalize_batch = [&](const EvictionBatchPtr & batch)
+    {
+        /// Subtract the full size, failures included: failed entries are still in `current_size`,
+        /// so the next pass targets them again. While a batch is in flight its failures are
+        /// unknown, so the projection is optimistic for at most one iteration.
+        in_flight_size -= batch->candidates->bytes();
+        in_flight_elements -= batch->candidates->size();
+        try
+        {
+            batch->candidates->afterEvictWrite();
+            batch->candidates->afterEvictState(cache_state_guard.lock());
+
+            /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
+            /// Here we only sum the actually removed amount (failures excluded) for the log.
+            const auto failed = batch->candidates->getFailedCandidates();
+            evicted_size += batch->candidates->bytes() - failed.total_cache_size;
+            evicted_elements += batch->candidates->size() - failed.total_cache_elements;
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments, failed.total_cache_elements);
+        }
+        catch (...)
+        {
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
+            tryLogCurrentException(log, "Failed to finalize evicted file segments");
+            chassert(false);
+        }
+    };
+
     auto finalize_removed = [&](bool blocking)
     {
         EvictionBatchPtr batch;
         while (blocking ? pending_finalization_queue.pop(batch) : pending_finalization_queue.tryPop(batch))
-        {
-            /// Subtract the full footprint, failures included: at this point we know what failed, and
-            /// those bytes are still in `current_size` (their queue entries were never invalidated),
-            /// so dropping them from `in_flight` puts them back into the projection and the next pass
-            /// re-targets them. While a batch is in flight its failures are unknown, so the projection
-            /// is optimistic for at most one iteration; the periodic reschedule self-corrects.
-            in_flight_size -= batch->candidates->bytes();
-            in_flight_elements -= batch->candidates->size();
-            try
-            {
-                batch->candidates->afterEvictWrite();
-                batch->candidates->afterEvictState(cache_state_guard.lock());
-
-                /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
-                /// Here we only sum the actually removed amount (failures excluded) for the log.
-                const auto failed = batch->candidates->getFailedCandidates();
-                evicted_size += batch->candidates->bytes() - failed.total_cache_size;
-                evicted_elements += batch->candidates->size() - failed.total_cache_elements;
-            }
-            catch (...)
-            {
-                ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
-                tryLogCurrentException(log, "Failed to finalize evicted file segments");
-                chassert(false);
-            }
-        }
+            finalize_batch(batch);
     };
 
     try
     {
-        for (size_t i = 0; i < keep_up_free_space_eviction_threads; ++i)
+        if (const size_t pool_threads = eviction_pool->getMaxThreads(); pool_threads != eviction_threads)
+        {
+            eviction_pool->setMaxThreads(eviction_threads);
+            eviction_pool->setQueueSize(eviction_threads);
+            LOG_DEBUG(log, "Resized the eviction pool from {} to {} threads", pool_threads, eviction_pool->getMaxThreads());
+        }
+
+        for (size_t i = 0; i < eviction_threads; ++i)
         {
             eviction_pool->scheduleOrThrowOnError([&]
             {
@@ -1865,9 +1929,10 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
                 /// Finalize what the removers have deleted, then re-evaluate against the live size.
                 finalize_removed(/* blocking */false);
 
-                auto lock = cache_state_guard.tryLockFor(std::chrono::milliseconds(free_space_keeping_state_lock_timeout_ms));
+                auto lock = cache_state_guard.tryLockFor(std::chrono::milliseconds(keep_up_free_space_state_lock_timeout_ms.load(std::memory_order_relaxed)));
                 if (!lock)
                 {
+                    ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts);
                     reschedule_ms = free_space_keeping_retry_reschedule_ms;
                     status = IFileCachePriority::CollectStatus::CANNOT_EVICT;
                     break;
@@ -1896,9 +1961,19 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
             const size_t batch_size = batch->candidates->size();
             if (batch_size == 0)
             {
+                /// Entries of a key locked by a remover are skipped while collecting,
+                /// so retry once a removal in flight is finalized.
+                EvictionBatchPtr removed_batch;
+                if (in_flight_elements && stat.total_stat.locked_key_count && pending_finalization_queue.pop(removed_batch))
+                {
+                    finalize_batch(removed_batch);
+                    continue;
+                }
+
                 /// Eviction was required (`eviction_info` was non-null) but nothing could be
                 /// collected: the cache is still above the target with no releasable candidates.
                 /// Report CANNOT_EVICT so the final log line does not claim the target was drained.
+                ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadNoCandidates);
                 status = IFileCachePriority::CollectStatus::CANNOT_EVICT;
                 break;
             }
@@ -1919,6 +1994,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
             }
             if (!pushed)
             {
+                ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts);
                 LOG_WARNING(
                     log, "Background eviction workers take too much time to evict "
                     "(max_push_attempts: {}, push_timeout_ms: {})",
@@ -1929,6 +2005,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
                 break;
             }
 
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadCollectedBatches);
             in_flight_size += batch_bytes;
             in_flight_elements += batch_size;
         }
@@ -1955,6 +2032,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
               status, evicted_elements, evicted_size);
 
     assertCacheCorrectness();
+    return evicted_elements;
 }
 
 void FileCache::runIdleClientEvictionJob(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time)
@@ -2662,7 +2740,9 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
                     segment.cache_it,
                     /* size_in_filename */segment.size_in_filename);
 
-                inserted = key_metadata->emplaceUnlocked(segment.offset, std::make_shared<FileSegmentMetadata>(std::move(file_segment))).second;
+                inserted = key_metadata->emplaceUnlocked(segment.offset, std::make_shared<FileSegmentMetadata>(FileSegmentPtr(file_segment))).second;
+                if (inserted)
+                    file_segment->onLoadedIntoCache();
             }
             catch (...)
             {
@@ -2730,6 +2810,8 @@ void FileCache::onSegmentEvicted(const FileSegment & segment, size_t disk_accoun
     /// `getDiskAccountedSize` would then fall back to the raw reserved size. Without the mode the
     /// captured value equals the raw reserved size, so this is a no-op for the default path.
     ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictedBytes, disk_accounted_size);
+    if (efficiency.isEnabled() && !segment.wasServedFromCache())
+        ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictedNoHitBytes, disk_accounted_size);
 
     if (!expose_eviction_metrics.load(std::memory_order_relaxed))
         return;
@@ -2905,6 +2987,33 @@ void FileCache::assertCacheCorrectness()
 #endif
 }
 
+namespace
+{
+/// Calls `apply` with the new value of `setting` if it differs from the actual one. `apply` may
+/// return false to say that nothing was changed. Returns whether the new value was applied.
+template <typename Setting, typename Apply>
+bool applyChangedSetting(
+    const Setting & setting, std::string_view setting_name,
+    const FileCacheSettings & new_settings, FileCacheSettings & actual_settings,
+    const LoggerPtr & log, Apply && apply)
+{
+    if (new_settings[setting] == actual_settings[setting])
+        return false;
+
+    const auto & new_value = new_settings[setting].value;
+    if constexpr (std::is_void_v<std::invoke_result_t<Apply, decltype(new_value)>>)
+        apply(new_value);
+    else if (!apply(new_value))
+        return false;
+
+    LOG_INFO(log, "Changed {} from {} to {}",
+             setting_name, actual_settings[setting].value, new_value);
+
+    actual_settings[setting] = new_settings[setting];
+    return true;
+}
+}
+
 void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, FileCacheSettings & actual_settings)
 {
     if (!is_initialized || shutdown || new_settings == actual_settings)
@@ -2912,60 +3021,36 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
 
     std::lock_guard lock(apply_settings_mutex);
 
-    if (new_settings[FileCacheSetting::background_download_queue_size_limit] != actual_settings[FileCacheSetting::background_download_queue_size_limit]
-        && metadata.setBackgroundDownloadQueueSizeLimit(new_settings[FileCacheSetting::background_download_queue_size_limit]))
-    {
-        LOG_INFO(log, "Changed background_download_queue_size from {} to {}",
-                 actual_settings[FileCacheSetting::background_download_queue_size_limit].value,
-                 new_settings[FileCacheSetting::background_download_queue_size_limit].value);
+    applyChangedSetting(
+        FileCacheSetting::background_download_queue_size_limit, "background_download_queue_size_limit",
+        new_settings, actual_settings, log,
+        [&](size_t value) { return metadata.setBackgroundDownloadQueueSizeLimit(value); });
 
-        actual_settings[FileCacheSetting::background_download_queue_size_limit] = new_settings[FileCacheSetting::background_download_queue_size_limit];
-    }
-
-    if (new_settings[FileCacheSetting::background_download_threads] != actual_settings[FileCacheSetting::background_download_threads])
-    {
-        bool updated = false;
-        try
+    applyChangedSetting(
+        FileCacheSetting::background_download_threads, "background_download_threads",
+        new_settings, actual_settings, log,
+        [&](size_t value)
         {
-            updated = metadata.setBackgroundDownloadThreads(new_settings[FileCacheSetting::background_download_threads]);
-        }
-        catch (...)
-        {
-            actual_settings[FileCacheSetting::background_download_threads] = metadata.getBackgroundDownloadThreads();
-            throw;
-        }
+            try
+            {
+                return metadata.setBackgroundDownloadThreads(value);
+            }
+            catch (...)
+            {
+                actual_settings[FileCacheSetting::background_download_threads] = metadata.getBackgroundDownloadThreads();
+                throw;
+            }
+        });
 
-        if (updated)
-        {
-            LOG_INFO(log, "Changed background_download_threads from {} to {}",
-                    actual_settings[FileCacheSetting::background_download_threads].value,
-                    new_settings[FileCacheSetting::background_download_threads].value);
+    applyChangedSetting(
+        FileCacheSetting::background_download_max_file_segment_size, "background_download_max_file_segment_size",
+        new_settings, actual_settings, log,
+        [&](size_t value) { background_download_max_file_segment_size = value; });
 
-            actual_settings[FileCacheSetting::background_download_threads] = new_settings[FileCacheSetting::background_download_threads];
-        }
-    }
-
-    if (new_settings[FileCacheSetting::background_download_max_file_segment_size] != actual_settings[FileCacheSetting::background_download_max_file_segment_size])
-    {
-        background_download_max_file_segment_size = new_settings[FileCacheSetting::background_download_max_file_segment_size];
-
-        LOG_INFO(log, "Changed background_download_max_file_segment_size from {} to {}",
-                actual_settings[FileCacheSetting::background_download_max_file_segment_size].value,
-                new_settings[FileCacheSetting::background_download_max_file_segment_size].value);
-
-        actual_settings[FileCacheSetting::background_download_max_file_segment_size] = new_settings[FileCacheSetting::background_download_max_file_segment_size];
-    }
-
-    if (new_settings[FileCacheSetting::reserve_granularity] != actual_settings[FileCacheSetting::reserve_granularity])
-    {
-        reserve_granularity.store(new_settings[FileCacheSetting::reserve_granularity], std::memory_order_relaxed);
-
-        LOG_INFO(log, "Changed reserve_granularity from {} to {}",
-                actual_settings[FileCacheSetting::reserve_granularity].value,
-                new_settings[FileCacheSetting::reserve_granularity].value);
-
-        actual_settings[FileCacheSetting::reserve_granularity] = new_settings[FileCacheSetting::reserve_granularity];
-    }
+    applyChangedSetting(
+        FileCacheSetting::reserve_granularity, "reserve_granularity",
+        new_settings, actual_settings, log,
+        [&](size_t value) { reserve_granularity.store(value, std::memory_order_relaxed); });
 
     {
         SizeLimits desired_limits{
@@ -3020,20 +3105,17 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
         }
     }
 
-    if (new_settings[FileCacheSetting::max_file_segment_size] != actual_settings[FileCacheSetting::max_file_segment_size])
+    applyChangedSetting(
+        FileCacheSetting::max_file_segment_size, "max_file_segment_size",
+        new_settings, actual_settings, log,
+        [&](size_t value) { max_file_segment_size = value; });
+
+    if (applyChangedSetting(
+            FileCacheSetting::idle_client_ttl_sec, "idle_client_ttl_sec",
+            new_settings, actual_settings, log,
+            [&](UInt64 value) { idle_client_ttl_sec.store(value); }))
     {
-        max_file_segment_size = actual_settings[FileCacheSetting::max_file_segment_size] = new_settings[FileCacheSetting::max_file_segment_size];
-    }
-
-    if (new_settings[FileCacheSetting::idle_client_ttl_sec] != actual_settings[FileCacheSetting::idle_client_ttl_sec])
-    {
-        const UInt64 new_ttl = new_settings[FileCacheSetting::idle_client_ttl_sec];
-        idle_client_ttl_sec.store(new_ttl);
-
-        LOG_INFO(log, "Changed idle_client_ttl_sec from {} to {}",
-                 actual_settings[FileCacheSetting::idle_client_ttl_sec].value, new_ttl);
-        actual_settings[FileCacheSetting::idle_client_ttl_sec] = new_settings[FileCacheSetting::idle_client_ttl_sec];
-
+        const UInt64 new_ttl = idle_client_ttl_sec.load();
         if (new_ttl > 0 && !client_tracking_possible)
             LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                              "per-client usage; idle-client eviction is disabled");
@@ -3042,45 +3124,68 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
             idle_client_eviction_job.wake();
     }
 
-    if (new_settings[FileCacheSetting::idle_client_check_interval_sec] != actual_settings[FileCacheSetting::idle_client_check_interval_sec])
+    if (applyChangedSetting(
+            FileCacheSetting::idle_client_check_interval_sec, "idle_client_check_interval_sec",
+            new_settings, actual_settings, log,
+            [&](UInt64 value) { idle_client_check_interval_sec.store(value); }))
     {
-        idle_client_check_interval_sec.store(new_settings[FileCacheSetting::idle_client_check_interval_sec]);
-
-        LOG_INFO(log, "Changed idle_client_check_interval_sec from {} to {}",
-                 actual_settings[FileCacheSetting::idle_client_check_interval_sec].value,
-                 new_settings[FileCacheSetting::idle_client_check_interval_sec].value);
-        actual_settings[FileCacheSetting::idle_client_check_interval_sec] = new_settings[FileCacheSetting::idle_client_check_interval_sec];
-
         /// The job waits for a time computed from the old interval; wake it so that the new interval applies now.
         if (client_tracking_possible)
             idle_client_eviction_job.wake();
     }
 
-    if (new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold]
-        || new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms]
-        || new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch])
-    {
-        LOG_INFO(log, "Changed the cleanup of invalidated entries: threshold {}, interval_ms {}, remove_batch {}",
-                 new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold].value,
-                 new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms].value,
-                 new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch].value);
+    applyChangedSetting(
+        FileCacheSetting::keep_free_space_state_lock_timeout_ms, "keep_free_space_state_lock_timeout_ms",
+        new_settings, actual_settings, log,
+        [&](size_t value) { keep_up_free_space_state_lock_timeout_ms.store(value, std::memory_order_relaxed); });
+
+    applyChangedSetting(
+        FileCacheSetting::keep_free_space_remove_batch, "keep_free_space_remove_batch",
+        new_settings, actual_settings, log,
+        [&](size_t value) { keep_up_free_space_remove_batch.store(value, std::memory_order_relaxed); });
+
+    applyChangedSetting(
+        FileCacheSetting::keep_free_space_eviction_threads, "keep_free_space_eviction_threads",
+        new_settings, actual_settings, log,
+        [&](size_t value) { keep_up_free_space_eviction_threads.store(value, std::memory_order_relaxed); });
+
+    const bool size_ratio_changed = applyChangedSetting(
+        FileCacheSetting::keep_free_space_size_ratio, "keep_free_space_size_ratio",
+        new_settings, actual_settings, log,
+        [&](double value) { keep_current_size_to_max_ratio.store(1 - value); });
+
+    const bool elements_ratio_changed = applyChangedSetting(
+        FileCacheSetting::keep_free_space_elements_ratio, "keep_free_space_elements_ratio",
+        new_settings, actual_settings, log,
+        [&](double value) { keep_current_elements_to_max_ratio.store(1 - value); });
+
+    /// Starts the task if it was not running, and makes a running one apply the new ratio now.
+    if ((size_ratio_changed || elements_ratio_changed) && isFreeSpaceRatioKeepingEnabled())
+        keep_up_free_space_ratio_task->schedule();
+
+    /// These three are applied together by the priority queue, which reads them from `new_settings`.
+    const auto applied_by_priority = [](size_t) {};
+    bool invalidated_entries_cleanup_changed = applyChangedSetting(
+        FileCacheSetting::invalidated_entries_cleanup_threshold, "invalidated_entries_cleanup_threshold",
+        new_settings, actual_settings, log, applied_by_priority);
+    invalidated_entries_cleanup_changed |= applyChangedSetting(
+        FileCacheSetting::invalidated_entries_cleanup_interval_ms, "invalidated_entries_cleanup_interval_ms",
+        new_settings, actual_settings, log, applied_by_priority);
+    invalidated_entries_cleanup_changed |= applyChangedSetting(
+        FileCacheSetting::invalidated_entries_cleanup_remove_batch, "invalidated_entries_cleanup_remove_batch",
+        new_settings, actual_settings, log, applied_by_priority);
+    if (invalidated_entries_cleanup_changed)
         main_priority->reloadSettings(new_settings);
-        actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] = new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold];
-        actual_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms] = new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms];
-        actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] = new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch];
-    }
 
-    if (new_settings[FileCacheSetting::expose_prometheus_eviction_metrics] != actual_settings[FileCacheSetting::expose_prometheus_eviction_metrics])
-    {
-        expose_eviction_metrics.store(new_settings[FileCacheSetting::expose_prometheus_eviction_metrics], std::memory_order_relaxed);
-        actual_settings[FileCacheSetting::expose_prometheus_eviction_metrics] = new_settings[FileCacheSetting::expose_prometheus_eviction_metrics];
-    }
+    applyChangedSetting(
+        FileCacheSetting::expose_prometheus_eviction_metrics, "expose_prometheus_eviction_metrics",
+        new_settings, actual_settings, log,
+        [&](bool value) { expose_eviction_metrics.store(value, std::memory_order_relaxed); });
 
-    if (new_settings[FileCacheSetting::expose_prometheus_eviction_metrics_per_user] != actual_settings[FileCacheSetting::expose_prometheus_eviction_metrics_per_user])
-    {
-        expose_eviction_metrics_per_user.store(new_settings[FileCacheSetting::expose_prometheus_eviction_metrics_per_user], std::memory_order_relaxed);
-        actual_settings[FileCacheSetting::expose_prometheus_eviction_metrics_per_user] = new_settings[FileCacheSetting::expose_prometheus_eviction_metrics_per_user];
-    }
+    applyChangedSetting(
+        FileCacheSetting::expose_prometheus_eviction_metrics_per_user, "expose_prometheus_eviction_metrics_per_user",
+        new_settings, actual_settings, log,
+        [&](bool value) { expose_eviction_metrics_per_user.store(value, std::memory_order_relaxed); });
 }
 
 FileCache::SizeLimits FileCache::doDynamicResize(const SizeLimits & prev_limits, const SizeLimits & desired_limits)

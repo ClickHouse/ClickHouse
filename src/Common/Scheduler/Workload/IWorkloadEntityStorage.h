@@ -129,6 +129,9 @@ struct ImplicitWorkloadEntitiesConfig
 
     /// `max_memory` of the root workload, in bytes.
     Int64 memory_bytes = unlimited;
+
+    /// `max_memory_to_spill_ratio` of the root workload, set together with `memory_bytes`; `0` means none.
+    Float64 memory_to_spill_ratio = 0;
 };
 
 /// Interface for a storage of workload entities (WORKLOAD and RESOURCE).
@@ -148,6 +151,9 @@ public:
 
     /// Replaces the implicit entities. Does nothing for storages without an implicit layer.
     virtual void updateImplicitEntities(const ImplicitWorkloadEntitiesConfig & /*config*/) {}
+
+    /// The configuration of the implicit entities in effect.
+    [[nodiscard]] virtual ImplicitWorkloadEntitiesConfig getImplicitEntitiesConfig() const { return {}; }
 
     /// Get visible entity. Throws if there is no such entity.
     [[nodiscard]] virtual ASTPtr get(WorkloadEntityType entity_type, const String & entity_name) const = 0;

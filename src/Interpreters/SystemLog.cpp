@@ -721,7 +721,7 @@ constexpr String getLowerCaseAndRemoveUnderscores(const String & name)
 }
 }
 
-void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors)
+void SystemLogs::flushImpl(const VectorWithMemoryTracking<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors)
 {
     std::vector<std::pair<ISystemLog *, ISystemLog::Index>> logs_to_wait;
 
@@ -830,7 +830,7 @@ void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names,
     }
 }
 
-void SystemLogs::flush(const std::vector<std::pair<String, String>> & names)
+void SystemLogs::flush(const VectorWithMemoryTracking<std::pair<String, String>> & names)
 {
     flushImpl(names, /*should_prepare_tables_anyway=*/ true, /*ignore_errors=*/ false);
 }
@@ -912,8 +912,12 @@ SystemLogImpl::SystemLogImpl(
     , flush_memory_tracker_description("System log flush of " + table_id.getFullTableName())
     , flush_policy(std::make_unique<DefaultSystemLogFlushPolicy>(getSystemTableSkipAliasColumnsOption(context_->getConfigRef())))
 {
+    /// The columns are taken once, not in every iteration of the loop: with `-fstrict-vtable-pointers`, clang deletes
+    /// the second iteration of a loop that creates an object with a vtable in every iteration,
+    /// see https://github.com/llvm/llvm-project/issues/247718
+    const ColumnsDescription columns = log_element.getColumnsDescription();
     for (const auto * column : {"clickhouse_version", "system_processor"})
-        if (!log_element.getColumnsDescription().has(column))
+        if (!columns.has(column))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "System log {} does not declare the common column {}", table_id.getNameForLogs(), column);
 
     create_query = getCreateTableQuery()->formatWithSecretsOneLine();
@@ -1317,6 +1321,7 @@ void SystemLogImpl::prepareTable()
         auto create_query_ast = getCreateTableQuery();
         InterpreterCreateQuery interpreter(create_query_ast, query_context);
         interpreter.setInternal(true);
+        interpreter.setIsSystemLogTable(true);
         interpreter.execute();
 
         table = DatabaseCatalog::instance().getTable(table_id, getContext());

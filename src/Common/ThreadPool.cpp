@@ -754,6 +754,16 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
 
         auto pred = [this] { return !queue_size || scheduled_jobs < queue_size || finished; };
 
+        ++waiting_schedulers;
+        /// A freed slot wakes only one scheduler, so pass the wakeup on while slots remain free.
+        /// A scheduler that fails without taking the slot also releases a thread that stayed for it.
+        SCOPE_EXIT(
+            --waiting_schedulers;
+            if (queue_size && scheduled_jobs < queue_size)
+                slot_freed.notify_one();
+            wakeUpExcessIdleThreadsNoLock();
+        );
+
         /// Wait for available threads or timeout
         if (wait_microseconds)  /// Check for optional. Condition is true if the optional is set. Even if the value is zero.
         {
@@ -767,13 +777,6 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
         }
         else
             slot_freed.wait(lock, pred);
-
-        /// A freed slot wakes only one scheduler, so pass the wakeup on while slots remain free.
-        /// This covers a scheduler that fails without taking the slot.
-        SCOPE_EXIT(
-            if (queue_size && scheduled_jobs < queue_size)
-                slot_freed.notify_one();
-        );
 
         if (finished)
             return on_error([] { return "finished"; });
@@ -1527,9 +1530,15 @@ void ThreadPoolImpl<Thread>::wakeUpAllIdleThreadsNoLock()
 }
 
 template <typename Thread>
+size_t ThreadPoolImpl<Thread>::threadsToKeepNoLock() const
+{
+    return std::min(max_threads, scheduled_jobs + waiting_schedulers + max_free_threads);
+}
+
+template <typename Thread>
 void ThreadPoolImpl<Thread>::wakeUpExcessIdleThreadsNoLock()
 {
-    const size_t target = std::min(max_threads, scheduled_jobs + max_free_threads);
+    const size_t target = threadsToKeepNoLock();
     if (threads.size() <= target)
         return;
     const size_t excess = threads.size() - target;
@@ -1801,7 +1810,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                 && !initial_job
                 && !returns_when_idle
                 && !parent_pool.finished
-                && parent_pool.threads.size() <= std::min(parent_pool.max_threads, parent_pool.scheduled_jobs + parent_pool.max_free_threads))
+                && parent_pool.threads.size() <= parent_pool.threadsToKeepNoLock())
             {
                 /// An idle worker of a local pool keeps its thread of the global pool, so it takes a slot of
                 /// the global pool while it is idle (see the constructor). It never takes the last slot: a
@@ -1855,7 +1864,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                         || initial_job
                         || !parent_pool.jobs.empty()
                         || parent_pool.finished
-                        || parent_pool.threads.size() > std::min(parent_pool.max_threads, parent_pool.scheduled_jobs + parent_pool.max_free_threads);
+                        || parent_pool.threads.size() > parent_pool.threadsToKeepNoLock();
                 };
 
                 /// While it holds a slot of the global pool, the worker is linked into the list of such workers,
@@ -1902,7 +1911,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
             }
             else
             {
-            if (parent_pool.jobs.empty() || parent_pool.threads.size() > std::min(parent_pool.max_threads, parent_pool.scheduled_jobs + parent_pool.max_free_threads))
+            if (parent_pool.jobs.empty() || parent_pool.threads.size() > parent_pool.threadsToKeepNoLock())
             {
                 // We enter here if:
                 //  - either this thread is not needed anymore due to max_free_threads excess;
