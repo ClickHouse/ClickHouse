@@ -56,7 +56,7 @@ public:
 
     void disconnect() override;
 
-    void sendCancel() override;
+    void sendCancel(bool no_wait) override;
 
     Packet drain() override;
 

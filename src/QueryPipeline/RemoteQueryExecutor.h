@@ -457,8 +457,8 @@ private:
 
     /// If wasn't sent yet, send request to cancel all connections to replicas
     void cancelUnlocked() TSA_REQUIRES(was_cancelled_mutex);
-    /// `reason` goes to the log
-    void tryCancel(const char * reason) TSA_REQUIRES(was_cancelled_mutex);
+    /// `reason` goes to the log. `wait_for_packet_in_flight` keeps the connections on a packet boundary, for `finish` to drain.
+    void tryCancel(const char * reason, bool wait_for_packet_in_flight) TSA_REQUIRES(was_cancelled_mutex);
 
     /// Returns true if query was sent
     bool isQueryPending() const;
