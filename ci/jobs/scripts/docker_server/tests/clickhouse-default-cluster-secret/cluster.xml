@@ -1,0 +1,12 @@
+<clickhouse>
+  <remote_servers>
+    <default>
+      <shard>
+        <replica>
+          <user>reader</user>
+          <password>reader_password</password>
+        </replica>
+      </shard>
+    </default>
+  </remote_servers>
+</clickhouse>
