@@ -1342,6 +1342,23 @@ void Connection::sendCancel()
     out->next();
 }
 
+void Connection::sendCancelNoWait()
+{
+    if (!out || !socket)
+        return;
+
+    if (!socket->poll(0, Poco::Net::Socket::SELECT_WRITE))
+    {
+        LOG_DEBUG(log_wrapper.get(), "Did not send Cancel to {}: the socket is not writable", getDescription());
+        return;
+    }
+
+    /// A few bytes written to a writable socket do not wait.
+    out->setAsyncCallback({});
+    SCOPE_EXIT(out->setAsyncCallback(async_callback));
+    sendCancel();
+}
+
 
 void Connection::sendData(const Block & block, const String & name, bool scalar)
 {
