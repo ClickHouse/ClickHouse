@@ -141,6 +141,33 @@ NO_INLINE void expandResultsOfEnumHaystack(
     }
 }
 
+/// Returns the number of the first row whose stored code of an `Enum` has no name: the code is outside of
+/// `value_to_index` or its slot holds `undefined_index` (see `buildEnumHaystackDictionary`).
+/// Returns `rows` if every code has a name.
+///
+/// It is a function of its own that is not inlined, and what it reads is passed by value, for the same reason as
+/// `expandResultsOfEnumHaystack`. As a part of `executeImpl`, next to the call that reports the code, the loop had
+/// the pointer to the codes and the number of rows in stack slots, with two loads for every row: `NOT LIKE` over
+/// an `Enum8` was 15% slower on x86-64.
+template <typename EnumValue>
+NO_INLINE size_t findEnumCodeWithoutName(
+    const EnumValue * enum_data,
+    size_t rows,
+    const UInt32 * value_to_index,
+    size_t value_to_index_size,
+    Int64 min_value,
+    UInt32 undefined_index)
+{
+    for (size_t i = 0; i < rows; ++i)
+    {
+        /// A code below `min_value` gives a large number, so one comparison checks both bounds.
+        const size_t shifted = static_cast<size_t>(static_cast<Int64>(enum_data[i]) - min_value);
+        if (shifted >= value_to_index_size || value_to_index[shifted] == undefined_index)
+            return i;
+    }
+    return rows;
+}
+
 template <typename Impl,
          ExecutionErrorPolicy execution_error_policy = ExecutionErrorPolicy::Throw,
          HaystackNeedleOrderIsConfigurable haystack_needle_order_is_configurable = HaystackNeedleOrderIsConfigurable::No>
@@ -333,16 +360,13 @@ public:
                     /// Validate the stored codes eagerly, exactly where `castColumn(..., String)` would
                     /// have validated them (undefined codes can arrive through binary deserialization,
                     /// see `enum_undefined_index`).
-                    const Int64 enum_max_shifted = static_cast<Int64>(enum_value_to_index.size()) - 1;
-                    for (size_t i = 0; i < enum_data.size(); ++i)
+                    const size_t first_without_name = findEnumCodeWithoutName(
+                        enum_data.data(), enum_data.size(), enum_value_to_index.data(), enum_value_to_index.size(),
+                        enum_min_value, enum_undefined_index);
+                    if (first_without_name != enum_data.size())
                     {
-                        const Int64 shifted = static_cast<Int64>(enum_data[i]) - enum_min_value;
-                        if (shifted < 0 || shifted > enum_max_shifted
-                            || enum_value_to_index[static_cast<size_t>(shifted)] == enum_undefined_index)
-                        {
-                            /// Throws `UNKNOWN_ELEMENT_OF_ENUM`, matching the `castColumn` behavior.
-                            (void)enum_type.getNameForValue(enum_data[i]);
-                        }
+                        /// Throws `UNKNOWN_ELEMENT_OF_ENUM`, matching the `castColumn` behavior.
+                        (void)enum_type.getNameForValue(enum_data[first_without_name]);
                     }
 
                     enum_source_column = column_haystack;
