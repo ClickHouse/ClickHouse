@@ -56,7 +56,7 @@ ORDER BY number ASC NULLS LAST;
 -- inner expression could pick up the outer query's nullable-key entry and
 -- wrongly convert the middle table's column to `Nullable`.
 SELECT a.number,
-       (SELECT (SELECT b.number) FROM numbers(2) AS b LIMIT 1) AS val
+       (SELECT (SELECT b.number) FROM numbers(2) AS b ORDER BY b.number LIMIT 1) AS val
 FROM numbers(3) AS a
 GROUP BY a.number
 WITH ROLLUP
