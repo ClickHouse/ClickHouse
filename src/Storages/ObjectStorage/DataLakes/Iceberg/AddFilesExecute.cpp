@@ -1146,6 +1146,8 @@ AnalyzedFile analyzeFile(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is inconsistent", registration_path);
     result.top_level_is_group = schema_info.top_level_is_group;
     const auto struct_depths = collectStructDepthsByFieldId(schema_fields);
+    /// The table field of each leaf, by the same attribution for the type checks and for the statistics below.
+    std::vector<std::optional<Int32>> leaf_table_field_ids(leaf_columns.size());
     for (size_t leaf = 0; leaf < leaf_columns.size(); ++leaf)
     {
         const auto & descriptor = leaf_columns[leaf];
@@ -1170,6 +1172,7 @@ AnalyzedFile analyzeFile(
                 "add_files: column '{}' of file {} has the parquet field id {}, but the table column of that name has the "
                 "Iceberg field id {}",
                 descriptor.path, registration_path, *parquet_field_id, static_cast<Int64>(field_it->second));
+        leaf_table_field_ids[leaf] = static_cast<Int32>(field_it->second);
         if (!schema_info.leaf_field_ids[leaf])
             result.lacks_field_ids = true;
         auto type_it = iceberg_type_by_field_id.find(field_it->second);
@@ -1224,10 +1227,9 @@ AnalyzedFile analyzeFile(
         for (size_t col = 0; col < leaf_columns.size(); ++col)
         {
             const auto & column = footer->columnChunk(rg, col);
-            auto field_it = column_path_to_field_id.find(leaf_columns[col].path);
-            if (field_it == column_path_to_field_id.end())
+            if (!leaf_table_field_ids[col])
                 continue;
-            Int32 field_id = static_cast<Int32>(field_it->second);
+            const Int32 field_id = *leaf_table_field_ids[col];
 
             addFooterCount(column_sizes[field_id], column.total_compressed_size, "column size", registration_path);
             addFooterCount(value_counts[field_id], column.num_values, "value count", registration_path);
