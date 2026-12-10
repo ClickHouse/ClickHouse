@@ -27,6 +27,8 @@ struct IcebergDataSnapshot
     Poco::JSON::Array::Ptr partition_specs;
     /// The `statistics` of `metadata.json`, which hold the statistics files of all snapshots; null when absent.
     Poco::JSON::Array::Ptr statistics;
+    /// `format-version` of the metadata file this snapshot was read from.
+    Int32 format_version;
     /// Of the `metadata.json` that the snapshot is read from: see `IcebergSchemaProcessor::LegacySchemaScope`.
     IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope;
     /// The table property `schema.name-mapping.default` of the same `metadata.json`; null when absent.

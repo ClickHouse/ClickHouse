@@ -5200,7 +5200,9 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
     if (output_info.needs_cast)
     {
         ColumnWithTypeAndName column{std::move(res), output_info.input_type, output_info.name};
-        const auto * null_map = rows_without_values ? &assert_cast<const ColumnUInt8 &>(*rows_without_values).getData() : nullptr;
+        std::optional<NullMapView> null_map;
+        if (rows_without_values)
+            null_map = assert_cast<const ColumnUInt8 &>(*rows_without_values).getData();
         if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
             castColumnToRequestedType(column, output_info.output_type, *null_map);
         else
@@ -5348,7 +5350,7 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
 
         ColumnPtr filter_column = block.getByName(step.filter_column_name.value()).column;
         filter_column = FilterDescription::preprocessFilterColumn(std::move(filter_column));
-        const IColumnFilter & filter = typeid_cast<const ColumnUInt8 &>(*filter_column).getData();
+        IColumnFilterView filter = typeid_cast<const ColumnUInt8 &>(*filter_column).getData();
         chassert(filter.size() == row_subgroup.filter.rows_pass);
         size_t rows_pass = countBytesInFilter(filter.data(), 0, filter.size());
         if (rows_pass == 0 || !row_group.need_to_process)
