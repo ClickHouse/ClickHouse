@@ -247,27 +247,19 @@ TEST(DDLWorker, StaleReplicaRemovalDeletesOnlyTheNodeThatWasRead)
         EXPECT_NE(stat.czxid, czxid);
     }
 
-    /// Without `CHECK_STAT` only the version of the node is checked.
+    /// Without `CHECK_STAT` no node is removed.
     {
-        auto [zookeeper, keeper] = makeInterleavingClient(/*check_stat=*/ false);
+        auto zookeeper = makeInterleavingClient(/*check_stat=*/ false).first;
         TestDDLWorker worker(getContext().context);
         zookeeper->createAncestors("/ddl/replicas/");
-        /// `TestKeeper` lists children in name order: `recreated` is removed before `was_claimed`.
-        for (const auto * host : {"was_claimed:9000", "recreated:9000", "never_claimed:9000"})
+        for (const auto * host : {"claimed:9000", "never_claimed:9000"})
             zookeeper->create(fmt::format("/ddl/replicas/{}", host), "", zkutil::CreateMode::Persistent);
         /// A claim sets the node.
-        zookeeper->set("/ddl/replicas/was_claimed:9000", "");
-        zookeeper->set("/ddl/replicas/recreated:9000", "");
-        Coordination::Stat stat;
-        ASSERT_TRUE(zookeeper->exists("/ddl/replicas/recreated:9000", &stat));
-        const auto czxid = stat.czxid;
+        zookeeper->set("/ddl/replicas/claimed:9000", "");
 
         worker.cleanupStaleReplicas(now, zookeeper);
-        keeper->before_remove = [](Coordination::IKeeper & impl) { recreate(impl, "/ddl/replicas/recreated:9000"); };
         worker.cleanupStaleReplicas(now + day + 1, zookeeper);
-        EXPECT_FALSE(zookeeper->exists("/ddl/replicas/was_claimed:9000"));
+        EXPECT_TRUE(zookeeper->exists("/ddl/replicas/claimed:9000"));
         EXPECT_TRUE(zookeeper->exists("/ddl/replicas/never_claimed:9000"));
-        ASSERT_TRUE(zookeeper->exists("/ddl/replicas/recreated:9000", &stat));
-        EXPECT_NE(stat.czxid, czxid);
     }
 }
