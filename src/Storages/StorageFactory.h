@@ -140,8 +140,8 @@ public:
     void checkEngineFeatures(
         const ASTCreateQuery & query, const ColumnsDescription & columns, LoadingStrictnessLevel mode, const ContextPtr & local_context) const;
 
-    /// Throw if a fresh definition has an encryption codec on a stored column of an on-disk engine that ignores column codecs.
-    void checkEncryptionCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, LoadingStrictnessLevel mode,
+    /// Throw if a fresh definition has a codec on a stored column of an on-disk engine that ignores column codecs.
+    void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, LoadingStrictnessLevel mode,
         const ASTCreateQuery & query, const ContextPtr & local_context) const;
 
     /// Register a table engine by its name.

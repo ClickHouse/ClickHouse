@@ -7,9 +7,6 @@
 #include <Interpreters/Context.h>
 #include <Disks/DiskFromAST.h>
 #include <Disks/IStoragePolicy.h>
-#include <Compression/CompressionFactory.h>
-#include <Compression/ICompressionCodec.h>
-#include <DataTypes/Serializations/ISerialization.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/DDLTask.h>
@@ -64,29 +61,6 @@ void checkAllTypesAreAllowedInTable(const NamesAndTypesList & names_and_types)
     for (const auto & elem : names_and_types)
         if (elem.type->cannotBeStoredInTables())
             throw Exception(ErrorCodes::DATA_TYPE_CANNOT_BE_USED_IN_TABLES, "Data type {} of column '{}' cannot be used in tables", elem.type->getName(), elem.name);
-}
-
-
-namespace
-{
-
-/// Whether `codec` encrypts a stream of `type`; as in `MergeTree`, structural streams keep only the generic codecs.
-bool isEncryptingCodec(const ASTPtr & codec, const DataTypePtr & type)
-{
-    bool result = false;
-    ISerialization::StreamCallback callback = [&](const auto & substream_path)
-    {
-        if (result)
-            return;
-        const bool is_data_substream = ISerialization::isSpecialCompressionAllowed(substream_path);
-        result = CompressionCodecFactory::instance().get(
-            codec, is_data_substream ? substream_path.back().data.type.get() : nullptr, /*current_default=*/ nullptr,
-            /*only_generic=*/ !is_data_substream)->isEncryption();
-    };
-    type->getDefaultSerialization()->enumerateStreams(callback, type);
-    return result;
-}
-
 }
 
 
@@ -291,7 +265,7 @@ void StorageFactory::checkEngineFeatures(
             "TTL clause",
             [](StorageFeatures features) { return features.supports_ttl; });
 
-    checkEncryptionCodecsAreApplied(name, columns, mode, query, local_context);
+    checkColumnCodecsAreApplied(name, columns, mode, query, local_context);
 
     if (query.columns_list && query.columns_list->indices && !query.columns_list->indices->children.empty())
         check_feature(
@@ -310,7 +284,7 @@ void StorageFactory::checkEngineFeatures(
 }
 
 
-void StorageFactory::checkEncryptionCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns,
+void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns,
     LoadingStrictnessLevel mode, const ASTCreateQuery & query, const ContextPtr & local_context) const
 {
     auto it = storages.find(engine_name);
@@ -319,10 +293,10 @@ void StorageFactory::checkEncryptionCodecsAreApplied(const String & engine_name,
     if (isReplayedTableDefinition(mode, query, local_context) || local_context->getParentTable())
         return;
     for (const auto & column : columns)
-        if (column.codec && columns.hasPhysical(column.name) && isEncryptingCodec(column.codec, column.type))
+        if (column.codec && columns.hasPhysical(column.name))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-                "Engine {} doesn't support the encryption codec of column {}, because it doesn't apply column codecs",
-                engine_name, backQuote(column.name));
+                "Engine {} doesn't apply column codecs, so column {} cannot have {}",
+                engine_name, backQuote(column.name), column.codec->formatForErrorMessage());
 }
 
 

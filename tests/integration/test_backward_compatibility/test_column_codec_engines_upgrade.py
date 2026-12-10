@@ -4,7 +4,7 @@ from helpers.cluster import CLICKHOUSE_CI_MIN_TESTED_VERSION, ClickHouseCluster
 from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
-# Older versions accept the encryption codecs in these engines and store the column unencrypted.
+# Older versions accept column codecs in these engines and ignore them, so an encrypted column is stored unencrypted.
 node = cluster.add_instance(
     "node",
     main_configs=["configs/encryption_codecs.xml"],
@@ -34,7 +34,7 @@ def started_cluster():
 def test_existing_tables_load_and_refresh(started_cluster):
     for name, engine in ENGINES.items():
         node.query(
-            f"CREATE TABLE t_{name} (k UInt64, s String CODEC(AES_128_GCM_SIV)) ENGINE = {engine}"
+            f"CREATE TABLE t_{name} (k UInt64 CODEC(ZSTD(1)), s String CODEC(AES_128_GCM_SIV)) ENGINE = {engine}"
         )
         node.query(
             f"INSERT INTO t_{name} SELECT number, toString(number) FROM numbers(3)"
@@ -63,5 +63,5 @@ def test_existing_tables_load_and_refresh(started_cluster):
     assert node.query("SELECT count() FROM rmv") == "3\n"
 
     assert "ILLEGAL_COLUMN" in node.query_and_get_error(
-        "CREATE TABLE t_new (k UInt64, s String CODEC(AES_128_GCM_SIV)) ENGINE = StripeLog"
+        "CREATE TABLE t_new (k UInt64 CODEC(ZSTD(1))) ENGINE = StripeLog"
     )

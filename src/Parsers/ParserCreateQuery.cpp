@@ -2888,9 +2888,12 @@ You can't decompress ClickHouse database files with external utilities like `lz4
 Compression is supported for the following table engines:
 
 - [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family. Supports column compression codecs and selecting the default compression method by [compression](/reference/settings/server-settings/settings/other#compression) settings.
-- [Log](/reference/engines/table-engines/log-family/index) family. Uses `ZSTD(3)` by default and supports column compression codecs.
+- [Log](/reference/engines/table-engines/log-family/index) family. Uses `ZSTD(3)` by default. `Log` and `TinyLog` support column compression codecs, `StripeLog` supports only the default compression.
 - [Set](/reference/engines/table-engines/special/set). Only supported the default compression.
 - [Join](/reference/engines/table-engines/special/join). Only supported the default compression.
+
+Since version 26.12, `StripeLog`, `Set`, `Join`, `File` and `EmbeddedRocksDB` tables refuse column codecs, because they don't apply them.
+Tables created by earlier versions still load.
 
 ClickHouse supports general purpose codecs and specialized codecs.
 
@@ -3239,16 +3242,6 @@ These codecs use a fixed nonce and encryption is therefore deterministic. This m
 
 <Note>
 Most engines including the "\*MergeTree" family create index files on disk without applying codecs. This means plaintext will appear on disk if an encrypted column is indexed.
-</Note>
-
-<Note>
-`MergeTree`, `Log` and `TinyLog` tables encrypt the column with these codecs.
-Since version 26.12, other table engines that store data on disk refuse them, because they would store the column unencrypted:
-
-- `StripeLog`
-- `Set` and `Join`
-- `File`
-- `EmbeddedRocksDB`
 </Note>
 
 <Note>

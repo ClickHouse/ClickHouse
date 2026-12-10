@@ -3457,7 +3457,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
 
         if (const String engine = table_function->getEngineNameForAccessCheck(); !engine.empty())
-            StorageFactory::instance().checkEncryptionCodecsAreApplied(engine, properties.columns, mode, create, getContext());
+            StorageFactory::instance().checkColumnCodecsAreApplied(engine, properties.columns, mode, create, getContext());
 
         /// Classify the table function before executing it: with a static structure it returns the final storage
         /// directly, which may not have enough information to decide (e.g. `url` with a relative URL resolved
