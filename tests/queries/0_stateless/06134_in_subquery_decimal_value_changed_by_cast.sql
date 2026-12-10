@@ -13,6 +13,7 @@ INSERT INTO t_decimal_in_minmax VALUES ('1', 20), ('1', 30), ('1.000000000000000
 
 SELECT count() FROM t_decimal_in_minmax WHERE d IN (SELECT toBool(1));
 SELECT count() FROM t_decimal_in_minmax WHERE d IN (SELECT toBool(1)) SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_decimal_in_minmax WHERE d IN (SELECT toBool(1)) SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'i';
 SELECT count() FROM t_decimal_in_minmax WHERE d NOT IN (SELECT toBool(1)) SETTINGS use_skip_indexes = 0;
 SELECT count() FROM t_decimal_in_minmax WHERE d IN (SELECT toUInt8(1)) SETTINGS use_skip_indexes = 0;
 
@@ -47,6 +48,12 @@ SELECT count() FROM t_decimal_in_key WHERE d IN (SELECT toDecimal32('1.2', 1));
 SELECT count() FROM t_decimal_in_key WHERE d NOT IN (SELECT toInt8(1));
 SELECT count() FROM t_decimal_in_key WHERE d IN (SELECT toInt8(1)) SETTINGS rewrite_in_to_join = 1;
 SELECT count() FROM t_decimal_in_key WHERE [d, 2] IN (SELECT CAST([1, 2], 'QBit(Int8, 2)')) SETTINGS rewrite_in_to_join = 1;
+SELECT 'rewrite Int8', countIf(explain LIKE '%Join%') > 0, countIf(explain LIKE '%Set%') > 0
+FROM (EXPLAIN SELECT count() FROM t_decimal_in_key WHERE d IN (SELECT toInt8(1)) SETTINGS rewrite_in_to_join = 1, transform_null_in = 0);
+SELECT 'rewrite QBit', countIf(explain LIKE '%Join%') > 0, countIf(explain LIKE '%Set%') > 0
+FROM (EXPLAIN SELECT count() FROM t_decimal_in_key WHERE [d, 2] IN (SELECT CAST([1, 2], 'QBit(Int8, 2)')) SETTINGS rewrite_in_to_join = 1, transform_null_in = 0);
+SELECT 'rewrite same type', countIf(explain LIKE '%Join%') > 0
+FROM (EXPLAIN SELECT count() FROM t_decimal_in_key WHERE d IN (SELECT toDecimal64(1, 2)) SETTINGS rewrite_in_to_join = 1, transform_null_in = 0);
 
 SELECT 'constants', toDecimal64('2', 2) IN (SELECT true), toDecimal64('1.25', 2) IN (SELECT toUInt8(1)), toDecimal64('1', 2) IN (SELECT true);
 SELECT 'UInt256', materialize(toDecimal256('5.5', 2)) IN (SELECT toUInt256(5)), materialize(toDecimal256('5', 2)) IN (SELECT toUInt256(5));

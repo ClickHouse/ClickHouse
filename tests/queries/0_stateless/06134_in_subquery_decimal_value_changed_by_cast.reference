@@ -1,5 +1,6 @@
 2
 2
+2
 3
 2
 true	[1]	[-1.5,-1,0,0.5,1.2,1.25,2]
@@ -24,6 +25,9 @@ QBit	[1]
 7
 1
 1
+rewrite Int8	0	1
+rewrite QBit	0	1
+rewrite same type	1
 constants	0	0	1
 UInt256	0	1
 Int512	0	1
