@@ -1,5 +1,7 @@
 -- Tests the aggregate function `timeSeriesIntegralToGrid`: the area under a series over a window, in value x seconds,
--- for every point of a grid. The expected values are the results of the PromQL function `integral` in Prometheus 3.16.0.
+-- for every point of a grid. Where PromQL can express the case, the expected values are the results of the PromQL
+-- function `integral` in Prometheus 3.16.0. A strategy per grid point, merged and stored states, samples as an array
+-- of pairs and nanosecond timestamps exist only here.
 --
 -- The parameters are the start, the end and the step of the grid, and the window, all in seconds.
 -- A grid with one point has the same start and end, and a step of 0.
