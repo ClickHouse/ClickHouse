@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <algorithm>
 #include <limits>
 #include <thread>
@@ -79,6 +80,7 @@ namespace ServerSetting
 namespace RefreshSetting
 {
     extern const RefreshSettingsBool all_replicas;
+    extern const RefreshSettingsBool allow_refresh;
     extern const RefreshSettingsUInt64 refresh_coordination_jitter_ms;
     extern const RefreshSettingsInt64 refresh_retries;
     extern const RefreshSettingsUInt64 refresh_retry_initial_backoff_ms;
@@ -196,9 +198,10 @@ std::vector<StorageID> parseRefreshDependencies(const ASTRefreshStrategy & strat
 }
 
 RefreshTask::RefreshTask(
-    StorageMaterializedView * view_, ContextPtr context, const DB::ASTRefreshStrategy & strategy, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup)
+    StorageMaterializedView * view_, ContextPtr context, const DB::ASTRefreshStrategy & strategy, SettingsChanges settings_overrides_, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup)
     : view(view_)
     , refresh_schedule(strategy)
+    , settings_overrides(std::move(settings_overrides_))
     , initial_dependencies(std::move(initial_dependencies_))
     , refresh_mode(strategy.mode)
     , start_paused(start_paused_)
@@ -207,7 +210,9 @@ RefreshTask::RefreshTask(
 
     auto component_guard = Coordination::setCurrentComponent("RefreshTask::RefreshTask");
     if (strategy.settings != nullptr)
-        refresh_settings.applyChanges(strategy.settings->changes);
+        definition_settings = strategy.settings->changes;
+    refresh_settings.applyChanges(definition_settings);
+    refresh_settings.applyChanges(settings_overrides);
 
     /// The first znode write has to carry a random offset for replicas running older versions.
     coordination.root_znode.randomness_obsolete = drawRandomness();
@@ -347,6 +352,7 @@ OwnedRefreshTask RefreshTask::create(
     StorageMaterializedView * view,
     ContextMutablePtr context,
     const DB::ASTRefreshStrategy & strategy,
+    SettingsChanges settings_overrides,
     bool attach,
     bool coordinated,
     bool empty,
@@ -355,7 +361,7 @@ OwnedRefreshTask RefreshTask::create(
 {
     std::vector<StorageID> deps = parseRefreshDependencies(strategy, view->getStorageID().database_name);
 
-    auto task = std::make_shared<RefreshTask>(view, context, strategy, std::move(deps), attach, coordinated, empty, start_paused, is_restore_from_backup);
+    auto task = std::make_shared<RefreshTask>(view, context, strategy, std::move(settings_overrides), std::move(deps), attach, coordinated, empty, start_paused, is_restore_from_backup);
 
     task->scheduling_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshSched",
         [self = task.get()] { self->doScheduling(/*is_shutdown=*/ false); });
@@ -632,9 +638,10 @@ void RefreshTask::alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy
 
         scheduleRefresh(guard);
 
+        definition_settings = new_strategy.settings != nullptr ? new_strategy.settings->changes : SettingsChanges{};
         refresh_settings = {};
-        if (new_strategy.settings != nullptr)
-            refresh_settings.applyChanges(new_strategy.settings->changes);
+        refresh_settings.applyChanges(definition_settings);
+        refresh_settings.applyChanges(settings_overrides);
         /// Redraw a pending `refresh_coordination_jitter_ms` delay with the new settings.
         scheduling.jitter_drawn_for_version = -1;
 
@@ -648,6 +655,21 @@ void RefreshTask::alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy
         const auto & refresh_set = Context::getGlobalContextInstance()->getRefreshSet();
         refresh_set.notifyDependents(view_storage_id);
     }
+}
+
+void RefreshTask::setSettingsOverrides(SettingsChanges overrides, bool apply)
+{
+    std::lock_guard guard(mutex);
+    settings_overrides = std::move(overrides);
+    if (!apply)
+        return;
+
+    refresh_settings = {};
+    refresh_settings.applyChanges(definition_settings);
+    refresh_settings.applyChanges(settings_overrides);
+    /// Redraw a pending `refresh_coordination_jitter_ms` delay with the new settings.
+    scheduling.jitter_drawn_for_version = -1;
+    scheduleRefresh(guard);
 }
 
 RefreshTask::Info RefreshTask::getInfo() const
@@ -839,8 +861,8 @@ void RefreshTask::wait(const ContextPtr & context)
         {
             if (!view || coordination.pending_requests.empty())
                 return true;
-            /// A coordinated view's request is run by any replica, so being Disabled here doesn't rule it out.
-            return state == RefreshState::Disabled
+            /// A coordinated view's request is run by any replica, so being unable to refresh here doesn't rule it out.
+            return (state == RefreshState::Disabled || state == RefreshState::RefreshNotAllowed)
                 && (!coordination.coordinated || coordination.unavailable || coordination.paused_znode_exists);
         });
     /// Wait for currently running refresh to complete.
@@ -1388,6 +1410,13 @@ void RefreshTask::doScheduling(bool is_shutdown)
         if (scheduling.stop_requested || coordination.paused_znode_exists || view->getContext()->getRefreshSet().refreshesStopped() || coordination.read_only)
         {
             setState(RefreshState::Disabled, lock);
+            return;
+        }
+
+        if (!refresh_settings[RefreshSetting::allow_refresh])
+        {
+            /// Bookkeeping above still observes a refresh running on another replica.
+            setState(RefreshState::RefreshNotAllowed, lock);
             return;
         }
 
@@ -2286,7 +2315,7 @@ RefreshTask::LocalStateLocation RefreshTask::resolveLocalStateLocation(const Sto
         return {};
 
     /// Replicas sharing an object-storage database disk hold the same view UUID, yet schedule separately.
-    const String path = DatabaseCatalog::getStoreDirPath(id.uuid) / fmt::format("refresh_state.{}.txt", server_uuid);
+    const String path = pathToGenericString(DatabaseCatalog::getStoreDirPath(id.uuid) / fmt::format("refresh_state.{}.txt", server_uuid));
     return {std::move(disk), path};
 }
 
@@ -2323,7 +2352,7 @@ bool RefreshTask::saveLocalCoordinationState(const ContextPtr & context, const L
     const String tmp_path = location.path + ".tmp";
     try
     {
-        location.disk->createDirectories(fs::path(location.path).parent_path());
+        location.disk->createDirectories(pathToGenericString(pathFromString(location.path).parent_path()));
         writeMetadataFile(location.disk, tmp_path, data, context->getSettingsRef()[Setting::fsync_metadata]);
         try
         {
