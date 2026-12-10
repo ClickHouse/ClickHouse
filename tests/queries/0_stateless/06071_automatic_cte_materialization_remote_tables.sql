@@ -2,6 +2,8 @@
 -- a CTE reading a plain table is materialized, but not one reading a view with `WITH TOTALS` or a table function on the shards.
 
 SET enable_analyzer = 1;
+-- With parallel replicas, CTEs are not materialized automatically.
+SET enable_parallel_replicas = 0;
 SET enable_materialized_cte = 0;
 SET enable_automatic_cte_materialization = 1;
 SET serialize_query_plan = 0;

@@ -1,6 +1,8 @@
 -- Automatic CTE materialization must not change the result of the query, nor make it do more work.
 
 SET enable_analyzer = 1;
+-- With parallel replicas, CTEs are not materialized automatically.
+SET enable_parallel_replicas = 0;
 SET enable_materialized_cte = 0;
 SET enable_automatic_cte_materialization = 1;
 SET serialize_query_plan = 0;

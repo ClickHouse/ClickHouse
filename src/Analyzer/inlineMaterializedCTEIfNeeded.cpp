@@ -512,6 +512,18 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
     if (std::ranges::none_of(use_count, [&](const auto & entry) { return is_candidate(entry.first); }))
         return;
 
+    /// With parallel replicas, the query reading a local table may be sent to the replicas when the plan is built,
+    /// after the CTE was replaced by a temporary table here. The replicas analyze it again, and the identifiers
+    /// of the sets and columns do not match the header of the initiator: `NOT_FOUND_COLUMN_IN_BLOCK`,
+    /// see https://github.com/ClickHouse/ClickHouse/issues/120179. So automatic materialization is not used then.
+    if (context->mayUseTaskBasedParallelReplicas() || context->canUseParallelReplicasCustomKey())
+    {
+        for (const auto & [materialized_cte, _] : use_count)
+            if (materialized_cte->is_automatic)
+                materialized_cte->must_inline = true;
+        return;
+    }
+
     /// The reference to an automatically materialized CTE that is the source of the column, if any.
     auto get_referenced_cte = [](const ColumnNode & column_node) -> const TableNode *
     {

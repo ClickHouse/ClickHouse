@@ -2,6 +2,8 @@
 -- it is executed once, so both references see the same result of a non-deterministic subquery.
 
 SET enable_analyzer = 1;
+-- With parallel replicas, CTEs are not materialized automatically.
+SET enable_parallel_replicas = 0;
 SET enable_materialized_cte = 0;
 
 SELECT '-- aggregation, referenced twice: materialized';
