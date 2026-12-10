@@ -223,7 +223,7 @@ struct IcebergIterator::TopKFileOrder
     bool stopped = false;
     std::exception_ptr exception;
 
-    File makeFile(Iceberg::ProcessedManifestFileEntryPtr entry) const
+    [[nodiscard]] File makeFile(Iceberg::ProcessedManifestFileEntryPtr entry) const
     {
         File file{std::move(entry), Field(), true};
         /// The statistics of a file matched by unconfirmed names may describe other columns.
@@ -251,7 +251,7 @@ struct IcebergIterator::TopKFileOrder
         return file;
     }
 
-    bool canBeSkipped(const File & file) const
+    [[nodiscard]] bool canBeSkipped(const File & file) const
     {
         if (file.bound.isNull() || (file.may_have_nulls && (nulls_first || !sort_column_is_nullable)))
             return false;
