@@ -409,7 +409,7 @@ void registerStorageMMDB(StorageFactory & factory)
             auto settings = std::make_unique<MMDBSettings>();
             settings->loadFromQuery(*args.storage_def);
             auto source = std::make_unique<MMDBSource>(
-                args.engine_args, local_context, args.table_id, isFreshTableDefinition(args.mode, args.query.attach_short_syntax));
+                args.engine_args, local_context, args.table_id, isFreshDefinition(args.mode));
             return std::make_shared<StorageMMDB>(
                 args.table_id,
                 std::move(source),
