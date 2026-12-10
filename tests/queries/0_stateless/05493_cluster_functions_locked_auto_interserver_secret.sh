@@ -16,7 +16,7 @@ set -eu
 
 S3_DIR="http://localhost:11111/test/${CLICKHOUSE_DATABASE}/05493"
 SECRET="test_cluster_interserver_secret"
-PLAIN="test_cluster_one_shard_three_replicas_localhost"
+PLAIN="test_cluster_two_shards"
 NC="nc_${CLICKHOUSE_DATABASE}_05493"
 QID="${CLICKHOUSE_DATABASE}_05493"
 COLLECTIONS="url_structure url_structure_rev url_format s3_structure s3_format s3_structure_json s3_write url_late s3_late"
