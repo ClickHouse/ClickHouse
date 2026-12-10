@@ -363,7 +363,7 @@ Exactly-once delivery is significantly slower than at-least-once delivery. On a 
 If an exactly-once ClickPipe can't keep up with your topic:
 
 - **Decrease the `Streaming max insert wait time`** in the [advanced settings](/integrations/clickpipes/home#clickpipes-advanced-settings-streaming) (5 seconds by default). A shorter wait means messages are acknowledged sooner, and Pub/Sub delivers faster in return. The trade-off is smaller, more frequent inserts, which create more parts in the destination table.
-- **Check your Pub/Sub quotas.** Exactly-once delivery counts against [regional quotas](https://cloud.google.com/pubsub/quotas) of the Google Cloud project that owns the subscription.
+- **Check your Pub/Sub quotas.** Pub/Sub applies regional quotas to exactly-once delivery. The project they count against depends on the credentials the ClickPipe uses, and can differ from the project that owns the topic. See [Pub/Sub quotas](https://cloud.google.com/pubsub/quotas) for the limits and for how quota usage is attributed.
 - **Consider at-least-once delivery.** If your workload tolerates occasional duplicates, at-least-once delivery is much faster and still deduplicates redeliveries.
 
 **Limitations**
