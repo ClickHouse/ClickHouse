@@ -17,6 +17,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/FieldToDataType.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
@@ -152,7 +153,11 @@ bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal)
 
     /// The same value of another type is another argument: `a + 1.0` is not `a + 1`.
     /// `IDataType::equals` does not tell `Bool` from `UInt8`, the names do.
-    if (applyVisitor(FieldToDataType(), literal)->getName() != node.result_type->getName())
+    const auto literal_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal);
+    if (literal_type->getName() != node.result_type->getName())
+        return false;
+    /// Nor does the name tell a `UInt64` literal that fits `Int64` from a `UInt64` cast: `if(c, a, 5607475129431807682)` is `Int64` only for the literal.
+    if (isUInt64ThatCanBeInt64(literal_type) != isUInt64ThatCanBeInt64(node.result_type))
         return false;
 
     const Field value = const_col->getField();
