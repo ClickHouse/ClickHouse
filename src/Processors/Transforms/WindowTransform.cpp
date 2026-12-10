@@ -68,6 +68,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -551,8 +552,12 @@ WindowTransform::WindowTransform(SharedHeader input_header_,
                 return chooseCalendarOffsetComparator(*column, time_zone);
 
             /// The arithmetic comparator casts the offset to the value type of the key, so an offset that
-            /// does not fit is rejected, as a numeric offset is.
+            /// does not fit is rejected.
             offset = convertFieldToTypeOrThrow(offset, *entry.type, nullptr, {}, /*convert_inexact_floats=*/true);
+            /// In this release `convertFieldToTypeOrThrow` does not range-check a `DateTime`.
+            if (WhichDataType(key_type).isDateTime() && offset.safeGet<UInt64>() > std::numeric_limits<UInt32>::max())
+                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+                    "Window frame offset {} does not fit the {} ORDER BY column", offset, key_type->getName());
             return compare_values_with_offset;
         };
 
