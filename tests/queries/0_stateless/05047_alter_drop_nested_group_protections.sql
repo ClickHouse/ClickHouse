@@ -354,3 +354,43 @@ FORMAT Null;
 
 SYSTEM START MERGES nested_drop_dynamic_json_mutation;
 DROP TABLE nested_drop_dynamic_json_mutation;
+
+-- Dropping a whole Nested group whose removed member has a default referring to another removed member must succeed
+DROP TABLE IF EXISTS nested_drop_internal_default_dep;
+
+CREATE TABLE nested_drop_internal_default_dep
+(
+    `n.a` UInt64,
+    `n.b` UInt64 DEFAULT `n.a` + 1,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY x;
+
+ALTER TABLE nested_drop_internal_default_dep DROP COLUMN n;
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'nested_drop_internal_default_dep' ORDER BY name;
+DROP TABLE nested_drop_internal_default_dep;
+
+-- Dropping a Nested group whose name also matches a Tuple subcolumn must still protect MV dependencies on the group's columns
+DROP VIEW IF EXISTS nested_drop_shadowed_subcolumn_mv;
+DROP TABLE IF EXISTS nested_drop_shadowed_subcolumn_src;
+
+CREATE TABLE nested_drop_shadowed_subcolumn_src
+(
+    `n.a.b` UInt64,
+    n Tuple(a UInt64),
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY x;
+
+CREATE MATERIALIZED VIEW nested_drop_shadowed_subcolumn_mv
+ENGINE = Null
+AS SELECT `n.a.b` FROM nested_drop_shadowed_subcolumn_src;
+
+ALTER TABLE nested_drop_shadowed_subcolumn_src DROP COLUMN `n.a`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+INSERT INTO nested_drop_shadowed_subcolumn_src (`n.a.b`, n, x) VALUES (42, (1,), 1);
+SELECT `n.a.b`, n, x FROM nested_drop_shadowed_subcolumn_src;
+
+DROP VIEW nested_drop_shadowed_subcolumn_mv;
+DROP TABLE nested_drop_shadowed_subcolumn_src;

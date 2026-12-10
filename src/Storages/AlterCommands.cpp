@@ -2634,6 +2634,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)
                         {
+                            /// Columns removed by this same group drop will not survive with a dangling default.
+                            if (dropped_column_names.contains(column.name))
+                                continue;
+
                             if (const auto & default_expression = column.default_desc.expression)
                             {
                                 auto expression = buildQueryTree(default_expression->clone(), execution_context);
@@ -2999,8 +3003,8 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
 
 Names getColumnNamesAffectedByDrop(const ColumnsDescription & columns, const String & column_name, bool share_nested_offsets)
 {
-    if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
-        return {column->getNameInStorage()};
+    if (columns.has(column_name))
+        return {column_name};
 
     if (share_nested_offsets && columns.hasNested(column_name))
     {
@@ -3009,6 +3013,9 @@ Names getColumnNamesAffectedByDrop(const ColumnsDescription & columns, const Str
             nested_column_names.push_back(nested_column.name);
         return nested_column_names;
     }
+
+    if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
+        return {column->getNameInStorage()};
 
     return {column_name};
 }
