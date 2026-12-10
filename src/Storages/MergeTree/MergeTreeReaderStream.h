@@ -209,6 +209,10 @@ private:
     MarkRangesPtr request_map;
 };
 
+/// The end of the compressed bytes that a generic stream of a single column reads for granules [0, right_mark),
+/// 0 < right_mark < marks_count.
+size_t getRightOffsetOfGranules(const MergeTreeMarksGetter & marks, size_t right_mark, size_t marks_count, size_t file_size);
+
 /// Class for reading a single column (or index) from file
 /// that contains a single column (for wide parts).
 class MergeTreeReaderStreamSingleColumn : public MergeTreeReaderStream

@@ -301,6 +301,35 @@ size_t findNextDifferentMark(const MergeTreeMarksGetter & marks, size_t from, si
 
 }
 
+size_t getRightOffsetOfGranules(const MergeTreeMarksGetter & marks, size_t right_mark, size_t marks_count, size_t file_size)
+{
+    /// This is a good scenario. The compressed block is finished within the right mark,
+    /// and previous mark was different.
+    if (marks.getMark(right_mark, 0).offset_in_decompressed_block == 0
+        && marks.getMark(right_mark, 0) != marks.getMark(right_mark - 1, 0))
+        return marks.getMark(right_mark, 0).offset_in_compressed_file;
+
+    /// If right_mark has non-zero offset in decompressed block, we have to
+    /// read its compressed block in a whole, because it may consist of data from previous granule.
+    ///
+    /// For example:
+    /// Mark 6, points to [42336, 2255]
+    /// Mark 7, points to [84995, 7738]  <--- right_mark
+    /// Mark 8, points to [84995, 7738]
+    /// Mark 9, points to [126531, 8637] <--- what we are looking for
+    ///
+    /// Since mark 7 starts from offset in decompressed block 7738,
+    /// it has some data from mark 6 and we have to read
+    /// compressed block  [84995; 126531 in a whole.
+
+    size_t next_different_mark = findNextDifferentPosition(right_mark, marks_count,
+        [&](size_t index) { return marks.getMark(index, 0).offset_in_compressed_file; });
+    if (next_different_mark != marks_count)
+        return marks.getMark(next_different_mark, 0).offset_in_compressed_file;
+
+    return file_size;
+}
+
 bool MergeTreeReaderStream::hasAtMostNDistinctMarks(size_t max_transitions) const
 {
     /// All marks of an empty file point to its beginning, so there is at most one distinct mark,
@@ -613,31 +642,7 @@ size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)
     if (settings.is_single_value_per_part)
         return file_size;
 
-    /// This is a good scenario. The compressed block is finished within the right mark,
-    /// and previous mark was different.
-    if (marks_getter->getMark(right_mark, 0).offset_in_decompressed_block == 0
-        && marks_getter->getMark(right_mark, 0) != marks_getter->getMark(right_mark - 1, 0))
-        return marks_getter->getMark(right_mark, 0).offset_in_compressed_file;
-
-    /// If right_mark has non-zero offset in decompressed block, we have to
-    /// read its compressed block in a whole, because it may consist of data from previous granule.
-    ///
-    /// For example:
-    /// Mark 6, points to [42336, 2255]
-    /// Mark 7, points to [84995, 7738]  <--- right_mark
-    /// Mark 8, points to [84995, 7738]
-    /// Mark 9, points to [126531, 8637] <--- what we are looking for
-    ///
-    /// Since mark 7 starts from offset in decompressed block 7738,
-    /// it has some data from mark 6 and we have to read
-    /// compressed block  [84995; 126531 in a whole.
-
-    size_t next_different_mark = findNextDifferentPosition(right_mark, marks_count,
-        [&](size_t index) { return marks_getter->getMark(index, 0).offset_in_compressed_file; });
-    if (next_different_mark != marks_count)
-        return marks_getter->getMark(next_different_mark, 0).offset_in_compressed_file;
-
-    return file_size;
+    return getRightOffsetOfGranules(*marks_getter, right_mark, marks_count, file_size);
 }
 
 std::optional<size_t> MergeTreeReaderStreamSingleColumn::getLeftOffset(size_t mark)

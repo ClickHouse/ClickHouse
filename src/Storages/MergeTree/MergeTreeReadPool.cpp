@@ -1,16 +1,22 @@
 #include <Storages/MergeTree/ColumnsCache.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
+#include <Storages/MergeTree/MergeTreeMarksLoader.h>
+#include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeReadPool.h>
+#include <DataTypes/IDataType.h>
 #include <base/arithmeticOverflow.h>
 #include <base/range.h>
 #include <Interpreters/Context.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Storages/MergeTree/RequestResponse.h>
+#include <IO/ReadPipeline.h>
 
 
 namespace ProfileEvents
@@ -35,6 +41,202 @@ namespace ErrorCodes
 extern const int CANNOT_SCHEDULE_TASK;
 extern const int LOGICAL_ERROR;
 extern const int BAD_ARGUMENTS;
+}
+
+namespace
+{
+
+/// The marks of the parts are loaded in one parallel round before the shares are cut by bytes.
+constexpr size_t MAX_PARTS_FOR_BYTE_SHARES = 4;
+
+/// The names and sizes of the data files of a column.
+using ColumnStreams = VectorWithMemoryTracking<std::pair<String, UInt64>>;
+
+/// The data streams of the one column a part is read from, if every task of the part reads all of them in full.
+std::optional<ColumnStreams> findColumnStreams(const MergeTreeReadTaskInfo & info)
+{
+    /// Only a single stage is read for every row, and only a dense column without patches reads every granule of it.
+    const auto & task_columns = info.task_columns;
+    if (task_columns.pre_columns.size() + !task_columns.columns.empty() != 1 || info.delete_bitmap || !info.patch_parts.empty())
+        return std::nullopt;
+
+    const auto & stage = task_columns.pre_columns.empty() ? task_columns.columns : task_columns.pre_columns.front();
+    if (stage.size() != 1)
+        return std::nullopt;
+
+    const auto & column = stage.front();
+    const auto & part = *info.data_part_info;
+    if (column.isSubcolumn() || !WhichDataType(column.getTypeInStorage()).isString() || !part.isWidePart())
+        return std::nullopt;
+
+    const auto column_in_part = part.tryGetColumn(column.name);
+    if (!column_in_part || !column_in_part->type->equals(*column.type))
+        return std::nullopt;
+
+    const auto serialization = part.getSerialization(column);
+    if (serialization->getKindStack() != ISerialization::KindStack{ISerialization::Kind::DEFAULT})
+        return std::nullopt;
+
+    ColumnStreams streams;
+    bool all_generic = true;
+    serialization->enumerateStreams([&](const ISerialization::SubstreamPath & path)
+    {
+        if (ISerialization::isEphemeralSubcolumn(path, path.size()))
+            return;
+
+        auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
+            column, path, IMergeTreeDataPart::DATA_FILE_EXTENSION, part.getChecksums(), part.getStorageSettings());
+        if (!stream_name || ISerialization::isMetadataStream(path) || ISerialization::isSingleValuePerPartStream(path)
+            || ISerialization::isLowCardinalityDictionarySubcolumn(path))
+        {
+            all_generic = false;
+            return;
+        }
+        streams.emplace_back(*stream_name, part.getFileSizeOrZero(*stream_name + IMergeTreeDataPart::DATA_FILE_EXTENSION));
+    });
+
+    if (!all_generic || streams.empty())
+        return std::nullopt;
+    return streams;
+}
+
+/// Whether the shares of a read may be cut by bytes; the ranges refiner and `MergeTreeReadPool::allowSharesByBytes` are
+/// known only at the first task.
+bool mayCutSharesByBytes(
+    const MergeTreeReaderSettings & reader_settings,
+    size_t threads,
+    const RangesInDataParts & parts_ranges,
+    const std::vector<MergeTreeReadTaskInfoPtr> & per_part_infos,
+    const std::vector<bool> & is_part_on_remote_disk,
+    const MarkCachePtr & mark_cache,
+    const ColumnsCachePtr & columns_cache)
+{
+    if (!ReadPipeline::usesReaderExecutorForObjectStorage(reader_settings.read_settings) || threads <= 1
+        || parts_ranges.empty() || parts_ranges.size() > MAX_PARTS_FOR_BYTE_SHARES || columns_cache
+        || !mark_cache || mark_cache->maxSizeInBytes() == 0 || !reader_settings.save_marks_in_cache)
+        return false;
+
+    for (size_t i = 0; i < parts_ranges.size(); ++i)
+    {
+        if (!is_part_on_remote_disk[i] || parts_ranges[i].ranges.size() != 1 || !findColumnStreams(*per_part_infos[i]))
+            return false;
+    }
+    return true;
+}
+
+/// The marks of the streams of a part.
+struct PartStreams
+{
+    struct Stream
+    {
+        MergeTreeMarksGetterPtr marks;
+        UInt64 file_size = 0;
+    };
+
+    VectorWithMemoryTracking<Stream> streams;
+    size_t marks_count = 0;
+
+    /// The bytes that the reader requests from the streams for the marks [begin, end).
+    UInt64 bytes(size_t begin, size_t end) const
+    {
+        UInt64 result = 0;
+        for (const auto & stream : streams)
+        {
+            const UInt64 left = begin == marks_count ? stream.file_size : stream.marks->getMark(begin, 0).offset_in_compressed_file;
+            const UInt64 right = end == marks_count ? stream.file_size : getRightOffsetOfGranules(*stream.marks, end, marks_count, stream.file_size);
+            result += right - left;
+        }
+        return result;
+    }
+};
+
+VectorWithMemoryTracking<PartStreams> loadPartStreams(
+    const std::vector<MergeTreeReadTaskInfoPtr> & per_part_infos,
+    MarkCache * mark_cache,
+    const MergeTreeReaderSettings & reader_settings,
+    ThreadPool * load_marks_threadpool)
+{
+    VectorWithMemoryTracking<ColumnStreams> streams_per_part;
+    for (const auto & info : per_part_infos)
+    {
+        auto streams = findColumnStreams(*info);
+        if (!streams)
+            return {};
+        streams_per_part.push_back(std::move(*streams));
+    }
+
+    /// Created as `MergeTreeReaderWide` creates them, so the readers find these marks in the cache.
+    VectorWithMemoryTracking<std::unique_ptr<MergeTreeMarksLoader>> loaders;
+    for (size_t i = 0; i < per_part_infos.size(); ++i)
+    {
+        const auto & part = per_part_infos[i]->data_part_info;
+        for (const auto & [stream_name, file_size] : streams_per_part[i])
+        {
+            loaders.push_back(std::make_unique<MergeTreeMarksLoader>(
+                part,
+                mark_cache,
+                part->getIndexGranularityInfo().getMarksFilePath(stream_name),
+                part->getMarksCount(),
+                part->getIndexGranularityInfo(),
+                reader_settings.save_marks_in_cache,
+                reader_settings.read_settings,
+                load_marks_threadpool,
+                /*num_columns_in_mark=*/ 1,
+                reader_settings.use_streaming_marks_compression));
+            loaders.back()->startAsyncLoad();
+        }
+    }
+
+    VectorWithMemoryTracking<PartStreams> result(per_part_infos.size());
+    size_t loader_idx = 0;
+    for (size_t i = 0; i < per_part_infos.size(); ++i)
+    {
+        result[i].marks_count = per_part_infos[i]->data_part_info->getMarksCount();
+        for (const auto & [stream_name, file_size] : streams_per_part[i])
+            result[i].streams.push_back({loaders[loader_idx++]->loadMarks(), file_size});
+    }
+    return result;
+}
+
+UInt64 bytesInRanges(const PartStreams & part, const MarkRanges & ranges)
+{
+    UInt64 result = 0;
+    for (const auto & range : ranges)
+        result += part.bytes(range.begin, range.end);
+    return result;
+}
+
+/// The number of marks at the front of `ranges` that hold `need` bytes (all of them if they hold less), at least 1.
+size_t marksFromFrontForBytes(const PartStreams & part, const MarkRanges & ranges, UInt64 need)
+{
+    size_t marks = 0;
+    UInt64 got = 0;
+    for (const auto & range : ranges)
+    {
+        const UInt64 in_range = part.bytes(range.begin, range.end);
+        if (got + in_range < need)
+        {
+            got += in_range;
+            marks += range.end - range.begin;
+            continue;
+        }
+
+        /// The fewest marks from the begin of the range that hold the rest.
+        size_t low = range.begin + 1;
+        size_t high = range.end;
+        while (low < high)
+        {
+            const size_t mid = (low + high) / 2;
+            if (part.bytes(range.begin, mid) >= need - got)
+                high = mid;
+            else
+                low = mid + 1;
+        }
+        return marks + (low - range.begin);
+    }
+    return std::max<size_t>(marks, 1);
+}
+
 }
 
 MergeTreeReadPool::MergeTreeReadPool(
@@ -96,7 +298,11 @@ MergeTreeReadPool::MergeTreeReadPool(
         }
     }
 
-    fillPerThreadInfo(pool_settings.threads, pool_settings.sum_marks);
+    /// A read that may be cut by bytes loads marks, so it is cut at the first task, when the ranges refiner is known.
+    if (!mayCutSharesByBytes(
+            reader_settings, pool_settings.threads, parts_ranges, per_part_infos, is_part_on_remote_disk, owned_mark_cache,
+            owned_columns_cache))
+        std::call_once(shares_cut, [this] { fillPerThreadInfo(pool_settings.threads, pool_settings.sum_marks); });
 }
 
 /// The number of marks to take from the beginning of `range` to take about `marks` of them and
@@ -115,6 +321,8 @@ static size_t alignMarksToColumnsCacheStripes(const MarkRange & range, size_t ma
 
 MergeTreeReadTaskPtr MergeTreeReadPool::getTask(size_t task_idx, MergeTreeReadTask * previous_task)
 {
+    std::call_once(shares_cut, [this] { fillPerThreadInfo(pool_settings.threads, pool_settings.sum_marks); });
+
     while (true)
     {
         size_t part_idx = 0;
@@ -345,9 +553,22 @@ void MergeTreeReadPool::fillPerThreadInfo(size_t threads, size_t sum_marks)
     if (threads > 1000000ull)
         throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Too many threads ({}) requested", threads);
 
+    VectorWithMemoryTracking<PartStreams> part_streams;
+    if (shares_by_bytes_allowed && !ranges_refiner
+        && mayCutSharesByBytes(
+            reader_settings, threads, parts_ranges, per_part_infos, is_part_on_remote_disk, owned_mark_cache, owned_columns_cache))
+        part_streams = loadPartStreams(
+            per_part_infos,
+            owned_mark_cache.get(),
+            reader_settings,
+            reader_settings.load_marks_asynchronously ? &getContext()->getLoadMarksThreadpool() : nullptr);
+
     std::lock_guard lock(mutex);
 
-    threads_tasks.resize(threads);
+    /// A cut that has thrown is retried from nothing.
+    threads_tasks.assign(threads, {});
+    remaining_thread_tasks.clear();
+    remaining_marks = 0;
     if (parts_ranges.empty())
         return;
 
@@ -381,11 +602,19 @@ void MergeTreeReadPool::fillPerThreadInfo(size_t threads, size_t sum_marks)
 
     const size_t min_marks_per_thread = (sum_marks - 1) / threads + 1;
 
+    /// With the marks of the streams of every part, each share holds the same bytes instead of the same marks.
+    UInt64 total_bytes = 0;
+    for (size_t i = 0; i < part_streams.size(); ++i)
+        total_bytes += bytesInRanges(part_streams[i], parts_ranges[i].ranges);
+    const bool by_bytes = !part_streams.empty() && total_bytes >= threads;
+    const UInt64 bytes_per_thread = by_bytes ? (total_bytes - 1) / threads + 1 : 0;
+
     for (size_t i = 0; i < threads && !parts_queue.empty(); ++i)
     {
         auto need_marks = min_marks_per_thread;
+        UInt64 need_bytes = i + 1 == threads ? std::numeric_limits<UInt64>::max() : bytes_per_thread;
 
-        while (need_marks > 0 && !parts_queue.empty())
+        while ((by_bytes ? need_bytes > 0 : need_marks > 0) && !parts_queue.empty())
         {
             auto & current_parts = parts_queue.front();
             auto & part_with_ranges = current_parts.back().part;
@@ -396,6 +625,9 @@ void MergeTreeReadPool::fillPerThreadInfo(size_t threads, size_t sum_marks)
             if (min_marks_per_task == 0)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS, "Chosen number of marks to read is zero (likely because of weird interference of settings)");
+
+            if (by_bytes)
+                need_marks = marksFromFrontForBytes(part_streams[part_idx], part_with_ranges.ranges, need_bytes);
 
             /// Do not get too few rows from part.
             if (marks_in_part >= min_marks_per_task && need_marks < min_marks_per_task)
@@ -449,6 +681,8 @@ void MergeTreeReadPool::fillPerThreadInfo(size_t threads, size_t sum_marks)
                 }
             }
 
+            if (by_bytes)
+                need_bytes -= std::min(need_bytes, bytesInRanges(part_streams[part_idx], ranges_to_get_from_part));
             threads_tasks[i].parts_and_ranges.push_back({part_idx, ranges_to_get_from_part});
             threads_tasks[i].sum_marks_in_parts.push_back(marks_in_ranges);
             remaining_marks += marks_in_ranges;

@@ -45,6 +45,10 @@ public:
     bool preservesOrderOfRanges() const override { return false; }
     MergeTreeReadTaskPtr getTask(size_t task_idx, MergeTreeReadTask * previous_task) override;
 
+    /// Whether the read has no limit that makes eager setup costly and no index or lazy materialization filter in front
+    /// of its readers, so that its shares may be cut by bytes, see `fillPerThreadInfo`. Must be called before `getTask`.
+    void allowSharesByBytes(bool value) { shares_by_bytes_allowed = value; }
+
     /** Each worker could call this method and pass information about read performance.
       * If read performance is too low, pool could decide to lower number of threads: do not assign more tasks to several threads.
       * This allows to overcome excessive load to disk subsystem, when reads are not from page cache.
@@ -113,6 +117,10 @@ private:
     std::set<size_t> remaining_thread_tasks TSA_GUARDED_BY(mutex);
     /// The marks of all threads that no task has taken yet.
     size_t remaining_marks TSA_GUARDED_BY(mutex) = 0;
+
+    /// Set once the shares of the threads are cut, see `fillPerThreadInfo`.
+    std::once_flag shares_cut;
+    bool shares_by_bytes_allowed = false;
 
     /// Returns the size of the tasks that are cut now from a part whose task size is `min_marks_per_task`:
     /// that size, or `PoolSettings::min_marks_per_task_at_read_end`, if it is set, once at most one task per
