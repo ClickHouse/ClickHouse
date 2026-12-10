@@ -202,6 +202,11 @@ bool SFTPSession::lastErrorIsStatus() const
     /// while a timeout or a lost connection leaves the code that was reset before the request.
     if (!isConnected())
         return false;
+    /// `libssh` also sets `SSH_FX_FAILURE` locally, e.g. when a reply of the server cannot be parsed
+    /// (then together with `SSH_FATAL` or `SSH_ERROR` on the session), while a status reply of the server
+    /// always comes with `SSH_REQUEST_DENIED`. A reply that cannot be parsed must not be taken for an answer.
+    if (ssh_get_error_code(ssh) != SSH_REQUEST_DENIED)
+        return false;
     switch (sftp_get_error(sftp))
     {
         case SSH_FX_NO_SUCH_FILE:
@@ -419,7 +424,7 @@ SFTPSessionPtr SFTPSessionPool::get()
 
     if (!session)
     {
-        UInt64 failures_before;
+        UInt64 failures_before = 0;
         {
             std::lock_guard lock(mutex);
             failures_before = connect_failures;
