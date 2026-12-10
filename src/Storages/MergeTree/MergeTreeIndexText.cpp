@@ -2836,18 +2836,20 @@ VectorWithMemoryTracking<std::pair<ASTPtr, NamesAndTypesList>> getTextIndexTrans
     VectorWithMemoryTracking<std::pair<ASTPtr, NamesAndTypesList>> res;
     auto options = convertArgumentsToOptionsMap(index.arguments);
 
-    auto add = [&](const String & option, const String & placeholder_name, const DataTypePtr & placeholder_type)
-    {
-        ASTPtr ast = extractASTOption(options, option, false);
-        if (!ast)
-            return;
-        ast = ast->clone();
-        replaceExpressionToIdentifier(ast, getIndexExpressionNames(index), placeholder_name);
-        res.emplace_back(std::move(ast), NamesAndTypesList{{placeholder_name, placeholder_type}});
-    };
+    /// The preprocessor is applied to each element of an `Array` index, see `MergeTreeIndexTextPreprocessor`.
+    if (ASTPtr preprocessor = extractASTOption(options, ARGUMENT_PREPROCESSOR, false))
+        res.emplace_back(
+            MergeTreeIndexTextPreprocessor::getExpressionASTForIndexColumn(preprocessor, index),
+            NamesAndTypesList{{MergeTreeIndexTextPreprocessor::getIndexColumnPlaceholderName(), index.data_types.front()}});
 
-    add(ARGUMENT_PREPROCESSOR, "__text_index_column", index.data_types.front());
-    add(ARGUMENT_POSTPROCESSOR, "__text_index_token", std::make_shared<DataTypeString>());
+    /// The postprocessor is applied to each token.
+    if (ASTPtr postprocessor = extractASTOption(options, ARGUMENT_POSTPROCESSOR, false))
+    {
+        constexpr auto token_name = "__text_index_token";
+        postprocessor = postprocessor->clone();
+        replaceExpressionToIdentifier(postprocessor, getIndexExpressionNames(index), token_name);
+        res.emplace_back(std::move(postprocessor), NamesAndTypesList{{token_name, std::make_shared<DataTypeString>()}});
+    }
     return res;
 }
 

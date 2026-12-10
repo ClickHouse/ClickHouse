@@ -2666,7 +2666,17 @@ public:
 
         /// The elements of arrays are calculated by another function, which is built for the types of the elements.
         if (array_element_function)
-            return array_element_function->getStability({});
+        {
+            ColumnsWithTypeAndName element_arguments;
+            for (const auto & argument : arguments)
+            {
+                if (const auto * array_type = typeid_cast<const DataTypeArray *>(argument.type.get()))
+                    element_arguments.push_back({nullptr, array_type->getNestedType(), argument.name});
+                else
+                    element_arguments.push_back(argument);
+            }
+            return array_element_function->getStability(element_arguments);
+        }
 
         /// The elements of tuples are calculated by another function, such as `tuplePlus`, which builds a function
         /// for each pair of the elements.

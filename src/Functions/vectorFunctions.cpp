@@ -652,6 +652,33 @@ public:
         return res_type;
     }
 
+    /// The intervals are added by the functions built for the date or the time and each interval, like `d + INTERVAL 1 DAY`,
+    /// which can depend on a time zone. If the arguments are not known, the answer is for any arguments of the function.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.size() != 2)
+            return FunctionStability::DependsOnDefaultTimeZone;
+
+        const auto * cur_tuple = checkAndGetDataType<DataTypeTuple>(arguments[1].type.get());
+        if (!cur_tuple)
+            return FunctionStability::DependsOnDefaultTimeZone;
+        const auto & cur_types = cur_tuple->getElements();
+        Columns cur_elements = arguments[1].column ? getTupleElements(*arguments[1].column) : Columns();
+
+        auto plus = FunctionFactory::instance().get(Impl::func_name, context);
+        FunctionStability res = FunctionStability::Stable;
+        ColumnWithTypeAndName left = arguments[0];
+        for (size_t i = 0; i < cur_types.size(); ++i)
+        {
+            ColumnWithTypeAndName right{cur_elements.empty() ? nullptr : cur_elements[i], cur_types[i], {}};
+            ColumnsWithTypeAndName element_arguments{left, right};
+            auto elem_plus = plus->build(element_arguments);
+            res = std::max(res, elem_plus->getStability(element_arguments));
+            left = ColumnWithTypeAndName{nullptr, elem_plus->getResultType(), {}};
+        }
+        return res;
+    }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const auto * cur_tuple = checkAndGetDataType<DataTypeTuple>(arguments[1].type.get());

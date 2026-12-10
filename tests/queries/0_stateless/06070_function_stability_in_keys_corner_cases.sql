@@ -28,6 +28,11 @@ CREATE TABLE t_stability (id UInt64, t DateTime) ENGINE = MergeTree ORDER BY id 
 -- The arithmetic of tuples applies the operator to their elements.
 CREATE TABLE t_stability (d DateTime) ENGINE = MergeTree ORDER BY toUInt32((tuple(d) + tuple(INTERVAL 1 DAY)).1); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_stability (d DateTime) ENGINE = MergeTree ORDER BY toUInt32((tuple(d) - tuple(INTERVAL 1 MONTH)).1); -- { serverError BAD_ARGUMENTS }
+-- The arithmetic of arrays applies the operator to their elements.
+CREATE TABLE t_stability (d DateTime) ENGINE = MergeTree ORDER BY toUInt32(([tuple(d)] + [tuple(INTERVAL 1 DAY)])[1].1); -- { serverError BAD_ARGUMENTS }
+-- The intervals of a tuple are added one by one.
+CREATE TABLE t_stability (d DateTime) ENGINE = MergeTree ORDER BY toUInt32(addTupleOfIntervals(d, tuple(INTERVAL 1 DAY))); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_stability (d DateTime) ENGINE = MergeTree ORDER BY toUInt32(subtractTupleOfIntervals(d, tuple(INTERVAL 1 MONTH))); -- { serverError BAD_ARGUMENTS }
 -- The preprocessor and the postprocessor of a text index determine the stored tokens.
 CREATE TABLE t_stability (s String, INDEX i s TYPE text(tokenizer = splitByNonAlpha, preprocessor = removeGarbageParametersFromURL(s)))
     ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
@@ -54,6 +59,22 @@ CREATE TABLE t_stability (d DateTime('UTC')) ENGINE = MergeTree ORDER BY toUInt3
 DROP TABLE t_stability;
 CREATE TABLE t_stability (s String, INDEX i s TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(s), postprocessor = upper(s)))
     ENGINE = MergeTree ORDER BY tuple();
+DROP TABLE t_stability;
+CREATE TABLE t_stability (a Array(DateTime('UTC'))) ENGINE = MergeTree ORDER BY a + [INTERVAL 1 DAY];
+DROP TABLE t_stability;
+CREATE TABLE t_stability (d DateTime('UTC')) ENGINE = MergeTree ORDER BY toUInt32(addTupleOfIntervals(d, tuple(INTERVAL 1 DAY)));
+DROP TABLE t_stability;
+-- The preprocessor of an `Array` index is applied to each element.
+CREATE TABLE t_stability (a Array(String), INDEX i a TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(a)))
+    ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_stability ADD INDEX j a TYPE text(tokenizer = splitByNonAlpha, preprocessor = upper(a));
+DROP TABLE t_stability;
+-- The privileges to use the functions of a transform are not checked again when the index is kept.
+SET allow_introspection_functions = 1;
+CREATE TABLE t_stability (s String, INDEX i s TYPE text(tokenizer = splitByNonAlpha, postprocessor = demangle(s)))
+    ENGINE = MergeTree ORDER BY tuple();
+SET allow_introspection_functions = 0;
+ALTER TABLE t_stability RENAME COLUMN s TO s2;
 DROP TABLE t_stability;
 
 SELECT 'an index that is dropped is not analyzed';

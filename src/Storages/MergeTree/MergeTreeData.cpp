@@ -2544,6 +2544,8 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
     /// the query does not enable.
     auto analysis_context = Context::createCopy(local_context);
     analysis_context->setCheckAggregateFunctionsAgainstSettings(false);
+    auto transform_analysis_context = Context::createCopy(Context::getGlobalContextInstance());
+    transform_analysis_context->setCheckAggregateFunctionsAgainstSettings(false);
 
     using Violations = VectorWithMemoryTracking<std::pair<String, UnstableFunction>>;
     /// With `only_common`, only a key or an index that `other_metadata` has as well is analyzed: the violations of the old
@@ -2620,12 +2622,15 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
                 && format(other_index->expression_list_ast) == format(index.expression_list_ast))
                 return;
 
+            /// The transforms are analyzed under the global context, as the index compiles them (the privileges to use
+            /// their functions are checked when the index is declared, see `checkTextIndexPreAndPostProcessorPermissions`),
+            /// so that an `ALTER` that keeps them, such as a rename of the column, does not check the privileges again.
             for (const auto & [transform_ast, transform_columns] : getTextIndexTransformExpressions(index))
             {
-                const auto transform_dag = analyzeExpressionToActionsDAG(transform_ast, transform_columns, analysis_context);
+                const auto transform_dag = analyzeExpressionToActionsDAG(transform_ast, transform_columns, transform_analysis_context);
                 for (auto & function : collectUnstableFunctions(transform_dag))
                     add_function(owner, std::move(function));
-                for (auto & function : collectUnstableFunctionsInFoldedConstants(transform_ast, transform_columns, analysis_context))
+                for (auto & function : collectUnstableFunctionsInFoldedConstants(transform_ast, transform_columns, transform_analysis_context))
                     add_function(owner, std::move(function));
             }
         };
