@@ -15,6 +15,11 @@ namespace ErrorCodes
     extern const int CANNOT_PARSE_PROTOBUF_SCHEMA;
 }
 
+ProtobufSchemas::ProtobufSchemas()
+    : max_entries(FormatSchemaInfo::DEFAULT_CACHE_MAX_ENTRIES)
+{
+}
+
 ProtobufSchemas & ProtobufSchemas::instance()
 {
     static ProtobufSchemas instance;
@@ -25,6 +30,24 @@ void ProtobufSchemas::clear()
 {
     std::lock_guard lock(mutex);
     importers.clear();
+    lru.clear();
+}
+
+void ProtobufSchemas::setMaxEntries(size_t max_entries_)
+{
+    std::lock_guard lock(mutex);
+    max_entries = max_entries_;
+    evictIfNeeded(lock);
+}
+
+void ProtobufSchemas::evictIfNeeded(std::lock_guard<std::mutex> &)
+{
+    /// An evicted importer stays alive while a `DescriptorHolder` of a running query refers to it.
+    while (max_entries && importers.size() > max_entries)
+    {
+        importers.erase(lru.back());
+        lru.pop_back();
+    }
 }
 
 class ProtobufSchemas::ImporterWithSourceTree : public google::protobuf::compiler::MultiFileErrorCollector
@@ -39,7 +62,8 @@ public:
 
     ~ImporterWithSourceTree() override = default;
 
-    const google::protobuf::Descriptor * import(const String & schema_path, const String & message_name)
+    /// Compiles the file, throws if it cannot be compiled.
+    const google::protobuf::FileDescriptor * importFile(const String & schema_path)
     {
         const auto * file_descriptor = importer.Import(schema_path);
         if (error)
@@ -61,6 +85,12 @@ public:
                 "Cannot parse '{}' file",
                 schema_path);
 
+        return file_descriptor;
+    }
+
+    const google::protobuf::Descriptor * findMessage(
+        const google::protobuf::FileDescriptor * file_descriptor, const String & schema_path, const String & message_name) const
+    {
         if (with_envelope == WithEnvelope::Yes)
         {
             const auto * envelope_descriptor = file_descriptor->FindMessageTypeByName("Envelope");
@@ -120,20 +150,38 @@ ProtobufSchemas::getMessageTypeForFormatSchema(const FormatSchemaInfo & info, Wi
     if (info.isGenerated())
     {
         auto import = std::make_shared<ImporterWithSourceTree>(info.schemaDirectory(), google_protos_path, with_envelope);
-        return DescriptorHolder(import, import->import(info.schemaPath(), info.messageName()));
+        const auto * file_descriptor = import->importFile(info.schemaPath());
+        return DescriptorHolder(import, import->findMessage(file_descriptor, info.schemaPath(), info.messageName()));
     }
 
     std::lock_guard lock(mutex);
     auto key = ImporterKey{info.schemaDirectory(), info.schemaPath(), with_envelope};
     auto it = importers.find(key);
     if (it == importers.end())
-        it = importers
-                 .emplace(
-                     key,
-                     std::make_shared<ImporterWithSourceTree>(info.schemaDirectory(), google_protos_path, with_envelope))
-                 .first;
-    auto * importer = it->second.get();
-    return DescriptorHolder(it->second, importer->import(info.schemaPath(), info.messageName()));
+    {
+        /// Compile first, so that a schema which fails to compile leaves nothing in the cache.
+        auto import = std::make_shared<ImporterWithSourceTree>(info.schemaDirectory(), google_protos_path, with_envelope);
+        const auto * file_descriptor = import->importFile(info.schemaPath());
+
+        lru.push_front(key);
+        try
+        {
+            it = importers.emplace(key, Entry{std::move(import), file_descriptor, lru.begin()}).first;
+        }
+        catch (...)
+        {
+            lru.pop_front();
+            throw;
+        }
+        evictIfNeeded(lock);
+    }
+    else
+    {
+        lru.splice(lru.begin(), lru, it->second.lru_position);
+    }
+
+    const auto & entry = it->second;
+    return DescriptorHolder(entry.importer, entry.importer->findMessage(entry.file_descriptor, info.schemaPath(), info.messageName()));
 }
 
 }

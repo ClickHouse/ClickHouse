@@ -34,6 +34,15 @@ public:
 
     inline static const String CACHE_DIR_NAME = "__cache__";
 
+    /// The default of the server setting `format_schema_cache_max_entries`.
+    static constexpr size_t DEFAULT_CACHE_MAX_ENTRIES = 1000;
+
+    /// Bounds the number of schema files in `CACHE_DIR_NAME` and of compiled Protobuf schemas, 0 means no limit.
+    static void setCacheMaxEntries(size_t max_entries);
+
+    /// Deletes the files of `CACHE_DIR_NAME` in `format_schema_path`, returns their number.
+    static size_t clearCachedFiles(const String & format_schema_path);
+
     /// Returns path to the schema file.
     [[nodiscard]] const String & schemaPath() const { return schema_path; }
     [[nodiscard]] String absoluteSchemaPath() const { return schema_directory + schema_path; }
