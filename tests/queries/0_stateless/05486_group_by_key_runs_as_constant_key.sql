@@ -1,3 +1,5 @@
+-- Random settings limits: index_granularity=(100, None)
+
 -- Blocks whose only `GROUP BY` key, of 2, 4 or 8 bytes or a `FixedString(1)`, holds one value or a few long runs of values
 -- are aggregated like a constant key.
 -- Most cells compare the result with `optimize_group_by_constant_keys = 0` by `EXCEPT ALL` in both directions and print 0.
