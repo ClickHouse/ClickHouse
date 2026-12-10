@@ -1,3 +1,5 @@
+import os
+
 from praktika import Workflow
 
 from ci.defs.defs import (
@@ -18,6 +20,11 @@ builds_for_release_branch = [
 
 clickhouse_binaries_with_tags = with_long_retention_tags(
     ArtifactConfigs.clickhouse_binaries
+)
+
+# Reports and CIDB are public; only a build in the public repository may write to them.
+is_public_repository = (
+    os.getenv("GITHUB_REPOSITORY", "ClickHouse/ClickHouse") == "ClickHouse/ClickHouse"
 )
 
 workflow = Workflow.Config(
@@ -63,8 +70,8 @@ workflow = Workflow.Config(
     secrets=SECRETS + LOOM_SECRETS,
     enable_job_filtering_by_changes=True,
     enable_cache=True,
-    enable_report=True,
-    enable_cidb=True,
+    enable_report=is_public_repository,
+    enable_cidb=is_public_repository,
     enable_commit_status_on_failure=True,
     enable_slack_feed=True,
     pre_hooks=[

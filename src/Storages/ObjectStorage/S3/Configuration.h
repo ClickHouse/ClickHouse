@@ -11,10 +11,16 @@
 #include <Storages/ObjectStorage/S3/Serde.h>
 #endif
 #include <Parsers/IAST_fwd.h>
+#include <Common/SecretString.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
+
+#include <span>
+#include <string_view>
 
 namespace DB
 {
+
+struct Settings;
 
 struct S3StorageParsedArguments : private StorageParsedArguments
 {
@@ -83,10 +89,24 @@ struct S3StorageParsedArguments : private StorageParsedArguments
     HTTPHeaderEntries headers_from_ast;
     String path_suffix;
 
+    /// Set by the native GCS configuration (`StorageGCSConfiguration`): a URL on the virtual-hosted form
+    /// of the default GCS host, `https://<bucket>.storage.googleapis.com/<key>`, takes the bucket from the
+    /// host and the key from the whole path. The generic `S3::URI` parser does not know this host and would
+    /// take the first path component as the bucket (and validate it as one). The host is compared case-insensitively,
+    /// and the bucket is validated by the GCS naming rules rather than the S3 ones.
+    bool recognize_gcs_virtual_hosted_urls = false;
+
+    /// Key-value arguments that a derived configuration reads itself after `fromAST`, accepted on top of the `s3` ones.
+    std::span<const std::string_view> extra_key_value_argument_names;
+
+    /// `endpoint_settings_url` receives the URL to select the `<s3>` endpoint section by: the URL as written (after
+    /// `url_scheme_mappers`), even when the bucket and the key were taken from a rewritten form of it.
+    S3::URI parseURI(const String & url_str, const Settings & settings, String & endpoint_settings_url) const;
+
 public:
     void fromNamedCollection(const NamedCollection & collection, ContextPtr context);
     void fromDisk(const DiskPtr & disk, ASTs & args, ContextPtr context, bool with_structure);
-    void fromAST(ASTs & args, ContextPtr context, bool with_structure);
+    void fromAST(ASTs & args, ContextPtr context, bool with_structure, bool is_replayed_definition);
     S3StorageParsedArguments() = default;
 };
 
@@ -102,7 +122,7 @@ public:
     StorageS3Configuration() = default;
 
     void setInitializationAsBigLake(
-        const String & client_id_, const String & client_secret_, const String & refresh_token_, const String & service_account_key_)
+        const String & client_id_, std::string_view client_secret_, std::string_view refresh_token_, std::string_view service_account_key_)
     {
         biglake_adc_client_id = client_id_;
         biglake_adc_client_secret = client_secret_;
@@ -110,33 +130,33 @@ public:
         biglake_service_account_key = service_account_key_;
     }
 
-    ObjectStorageType getType() const override { return type; }
+    [[nodiscard]] ObjectStorageType getType() const override { return type; }
 
-    std::string getTypeName() const override { return type_name; }
-    std::string getEngineName() const override { return url.storage_name; }
-    std::string getNamespaceType() const override { return namespace_name; }
+    [[nodiscard]] std::string getTypeName() const override { return type_name; }
+    [[nodiscard]] std::string getEngineName() const override { return url.storage_name; }
+    [[nodiscard]] std::string getNamespaceType() const override { return namespace_name; }
 
-    bool supportsFullyQualifiedPaths() const override { return isDataLakeConfiguration(); }
+    [[nodiscard]] bool supportsFullyQualifiedPaths() const override { return isDataLakeConfiguration(); }
 
-    const S3::S3AuthSettings & getAuthSettings() const { return s3_settings->auth_settings; }
+    [[nodiscard]] const S3::S3AuthSettings & getAuthSettings() const { return s3_settings->auth_settings; }
 
-    std::map<String, String> getExplicitRequestSettings() const override { return explicit_request_settings; }
+    [[nodiscard]] std::map<String, String> getExplicitRequestSettings() const override { return explicit_request_settings; }
 
-    Path getRawPath() const override { return url.key; }
+    [[nodiscard]] Path getRawPath() const override { return url.key; }
     void setRawPath(const Path & path) override { url.key = path.path; }
-    const String & getRawURI() const override { return url.uri_str; }
+    [[nodiscard]] std::string_view getRawURI() const override { return url.uri_str; }
 
-    String getNamespace() const override { return url.bucket; }
-    String getDataSourceDescription() const override;
-    String getDataSourceDescriptionForNamespace(const String & object_namespace) const override;
-    StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const override;
+    [[nodiscard]] String getNamespace() const override { return url.bucket; }
+    [[nodiscard]] String getDataSourceDescription() const override;
+    [[nodiscard]] String getDataSourceDescriptionForNamespace(const String & object_namespace) const override;
+    [[nodiscard]] StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const override;
 
-    bool isArchive() const override { return url.archive_pattern.has_value(); }
-    std::string getPathInArchive() const override;
+    [[nodiscard]] bool isArchive() const override { return url.archive_pattern.has_value(); }
+    [[nodiscard]] std::string getPathInArchive() const override;
 
     void check(ContextPtr context) override;
     void validateNamespace(const String & name) const override;
-    bool isStaticConfiguration() const override { return static_configuration; }
+    [[nodiscard]] bool isStaticConfiguration() const override { return static_configuration; }
 
     ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) override;
 
@@ -164,11 +184,16 @@ public:
     bool static_configuration = true;
 
     String biglake_adc_client_id;
-    String biglake_adc_client_secret;
-    String biglake_adc_refresh_token;
-    String biglake_service_account_key;
+    SecretString biglake_adc_client_secret;
+    SecretString biglake_adc_refresh_token;
+    SecretString biglake_service_account_key;
 
 protected:
+    /// See `S3StorageParsedArguments::recognize_gcs_virtual_hosted_urls`.
+    bool recognize_gcs_virtual_hosted_urls = false;
+    /// See `S3StorageParsedArguments::extra_key_value_argument_names`.
+    std::span<const std::string_view> extra_key_value_argument_names;
+
     const Paths & getPathsImpl() const override TSA_REQUIRES_SHARED(paths_mutex) { return keys; }
     void setPathsImpl(const Paths & paths) override TSA_REQUIRES(paths_mutex)
     {
@@ -177,12 +202,12 @@ protected:
 
     void fromDisk(const String & disk_name, ASTs & args, ContextPtr context, bool with_structure) override;
 
-private:
-    void initializeFromParsedArguments(S3StorageParsedArguments && parsed_arguments);
+    void fromAST(ASTs & args, ContextPtr context, bool with_structure) override;
 
     void fromNamedCollection(const NamedCollection & collection, ContextPtr context) override;
 
-    void fromAST(ASTs & args, ContextPtr context, bool with_structure) override;
+private:
+    void initializeFromParsedArguments(S3StorageParsedArguments && parsed_arguments);
 };
 }
 

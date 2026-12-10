@@ -26,10 +26,10 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ExpressionAnalyzer.h>
-#include <Interpreters/TreeRewriter.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/Context.h>
 #include <IO/ReadBufferFromString.h>
+#include <IO/parseURI.h>
 #include <Disks/IO/getThreadPoolReader.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -245,9 +245,9 @@ public:
                         if (thread_pool_read)
                         {
                             auto buf = std::make_unique<ReadBufferFromHDFS>(
+                                createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRef()),
                                 hdfs_namenode_url,
                                 current_path,
-                                getContext()->getGlobalContext()->getConfigRef(),
                                 getContext()->getReadSettings(),
                                 /* read_until_position */0,
                                 /* use_external_buffer */true);
@@ -257,9 +257,9 @@ public:
                         }
 
                         return std::make_unique<ReadBufferFromHDFS>(
+                            createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRef()),
                             hdfs_namenode_url,
                             current_path,
-                            getContext()->getGlobalContext()->getConfigRef(),
                             getContext()->getReadSettings());
 
                     };
@@ -435,7 +435,7 @@ StorageHive::StorageHive(
     , storage_settings(std::move(storage_settings_))
 {
     /// Check hive metastore url.
-    getContext()->getRemoteHostFilter().checkURL(Poco::URI(hive_metastore_url));
+    getContext()->getRemoteHostFilter().checkURL(parseURI(hive_metastore_url));
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
@@ -511,8 +511,7 @@ void StorageHive::initMinMaxIndexExpression()
     ASTPtr partition_key_expr_list = extractKeyExpressionList(partition_by_ast);
     if (!partition_key_expr_list->children.empty())
     {
-        auto syntax_result = TreeRewriter(getContext()).analyze(partition_key_expr_list, metadata_snapshot->getColumns().getAllPhysical());
-        partition_key_expr = ExpressionAnalyzer(partition_key_expr_list, syntax_result, getContext()).getActions(false);
+        partition_key_expr = analyzeExpressionToActions(partition_key_expr_list, metadata_snapshot->getColumns().getAllPhysical(), getContext());
 
         /// Add all columns used in the partition key to the min-max index.
         partition_name_types = partition_key_expr->getRequiredColumnsWithTypes();
@@ -586,7 +585,7 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFilesFromPartition(
     const Apache::Hadoop::Hive::Partition & partition,
     const ActionsDAG * filter_actions_dag,
     const HiveTableMetadataPtr & hive_table_metadata,
-    const HDFSFSPtr & fs,
+    const HDFS::ClientPtr & hdfs_client,
     const ContextPtr & context_,
     PruneLevel prune_level) const
 {
@@ -661,7 +660,7 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFilesFromPartition(
     }
 
     HiveFilesWithSkipSplits hive_files;
-    auto file_infos = listDirectory(partition.sd.location, hive_table_metadata, fs);
+    auto file_infos = listDirectory(partition.sd.location, hive_table_metadata, hdfs_client);
     hive_files.reserve(file_infos.size());
     for (const auto & file_info : file_infos)
     {
@@ -681,9 +680,9 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFilesFromPartition(
 }
 
 std::vector<StorageHive::FileInfo>
-StorageHive::listDirectory(const String & path, const HiveTableMetadataPtr & hive_table_metadata, const HDFSFSPtr & fs)
+StorageHive::listDirectory(const String & path, const HiveTableMetadataPtr & hive_table_metadata, const HDFS::ClientPtr & hdfs_client)
 {
-    return hive_table_metadata->getFilesByLocation(fs, path);
+    return hive_table_metadata->getFilesByLocation(hdfs_client, path);
 }
 
 /// The `hive_files_cache` lives on the per-remote-table `HiveTableMetadata`, so it is shared by every
@@ -812,7 +811,7 @@ bool StorageHive::supportsSubsetOfColumns() const
 class ReadFromHive : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromHive"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromHive"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     ReadFromHive(
@@ -823,8 +822,7 @@ public:
         Block header,
         std::shared_ptr<StorageHive> storage_,
         std::shared_ptr<StorageHiveSource::SourcesInfo> sources_info_,
-        HDFSBuilderWrapper builder_,
-        HDFSFSPtr fs_,
+        HDFS::ClientPtr hdfs_client_,
         HiveMetastoreClient::HiveTableMetadataPtr hive_table_metadata_,
         Block requested_columns_header_,
         Block requested_virtuals_header_,
@@ -834,8 +832,7 @@ public:
         : SourceStepWithFilter(std::make_shared<const Block>(std::move(header)), column_names_, query_info_, storage_snapshot_, context_)
         , storage(std::move(storage_))
         , sources_info(std::move(sources_info_))
-        , builder(std::move(builder_))
-        , fs(std::move(fs_))
+        , hdfs_client(std::move(hdfs_client_))
         , hive_table_metadata(std::move(hive_table_metadata_))
         , requested_columns_header(std::move(requested_columns_header_))
         , requested_virtuals_header(std::move(requested_virtuals_header_))
@@ -848,8 +845,7 @@ public:
 private:
     std::shared_ptr<StorageHive> storage;
     std::shared_ptr<StorageHiveSource::SourcesInfo> sources_info;
-    HDFSBuilderWrapper builder;
-    HDFSFSPtr fs;
+    HDFS::ClientPtr hdfs_client;
     HiveMetastoreClient::HiveTableMetadataPtr hive_table_metadata;
     Block requested_columns_header;
     Block requested_virtuals_header;
@@ -868,7 +864,7 @@ void ReadFromHive::createFiles()
     if (hive_files)
         return;
 
-    hive_files = storage->collectHiveFiles(num_streams, filter_actions_dag ? &*filter_actions_dag : nullptr, hive_table_metadata, fs, context);
+    hive_files = storage->collectHiveFiles(num_streams, filter_actions_dag ? &*filter_actions_dag : nullptr, hive_table_metadata, hdfs_client, context);
     LOG_INFO(log, "Collect {} hive files to read", hive_files->size());
 }
 
@@ -884,8 +880,7 @@ void StorageHive::read(
 {
     lazyInitialize();
 
-    HDFSBuilderWrapper builder = createHDFSBuilder(hdfs_namenode_url, context_->getGlobalContext()->getConfigRef());
-    HDFSFSPtr fs = createHDFSFS(builder.get());
+    HDFS::ClientPtr hdfs_client = createHDFSClient(hdfs_namenode_url, context_->getGlobalContext()->getConfigRef());
     auto hive_metastore_client = HiveMetastoreClientFactory::instance().getOrCreate(hive_metastore_url);
     auto hive_table_metadata = hive_metastore_client->getTableMetadata(hive_database, hive_table);
 
@@ -939,8 +934,7 @@ void StorageHive::read(
         StorageHiveSource::getHeader(requested_columns_header, requested_virtuals_header),
         std::move(this_ptr),
         std::move(sources_info),
-        std::move(builder),
-        std::move(fs),
+        std::move(hdfs_client),
         std::move(hive_table_metadata),
         std::move(requested_columns_header),
         std::move(requested_virtuals_header),
@@ -994,7 +988,7 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFiles(
     size_t max_threads,
     const ActionsDAG * filter_actions_dag,
     const HiveTableMetadataPtr & hive_table_metadata,
-    const HDFSFSPtr & fs,
+    const HDFS::ClientPtr & hdfs_client,
     const ContextPtr & context_,
     PruneLevel prune_level) const
 {
@@ -1022,7 +1016,7 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFiles(
                 [&]()
                 {
                     auto hive_files_in_partition
-                        = collectHiveFilesFromPartition(partition, filter_actions_dag, hive_table_metadata, fs, context_, prune_level);
+                        = collectHiveFilesFromPartition(partition, filter_actions_dag, hive_table_metadata, hdfs_client, context_, prune_level);
                     if (!hive_files_in_partition.empty())
                     {
                         std::lock_guard lock(hive_files_mutex);
@@ -1042,7 +1036,7 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFiles(
     }
     else /// Partition keys is empty but still have files
     {
-        auto file_infos = listDirectory(hive_table_metadata->getTable()->sd.location, hive_table_metadata, fs);
+        auto file_infos = listDirectory(hive_table_metadata->getTable()->sd.location, hive_table_metadata, hdfs_client);
         for (const auto & file_info : file_infos)
         {
             /// Capture `file_info` by value: `file_infos` is scoped to this `else` block and is destroyed
@@ -1096,9 +1090,8 @@ StorageHive::totalRowsImpl(const Settings & settings, const ActionsDAG * filter_
 
     auto hive_metastore_client = HiveMetastoreClientFactory::instance().getOrCreate(hive_metastore_url);
     auto hive_table_metadata = hive_metastore_client->getTableMetadata(hive_database, hive_table);
-    HDFSBuilderWrapper builder = createHDFSBuilder(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRef());
-    HDFSFSPtr fs = createHDFSFS(builder.get());
-    HiveFilesWithSkipSplits hive_files = collectHiveFiles(settings[Setting::max_threads], filter_actions_dag, hive_table_metadata, fs, context_, prune_level);
+    HDFS::ClientPtr hdfs_client = createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRef());
+    HiveFilesWithSkipSplits hive_files = collectHiveFiles(settings[Setting::max_threads], filter_actions_dag, hive_table_metadata, hdfs_client, context_, prune_level);
 
     UInt64 total_rows = 0;
     for (const auto & hive_file : hive_files)
@@ -1161,8 +1154,6 @@ void registerStorageHive(StorageFactory & factory)
         },
         Documentation{
             .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # Hive table engine
 
 <CloudNotSupportedBadge/>

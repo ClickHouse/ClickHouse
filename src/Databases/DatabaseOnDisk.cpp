@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Databases/DatabaseOnDisk.h>
 
 #include <filesystem>
@@ -18,7 +19,6 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteSettings.h>
-#include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -91,27 +91,6 @@ namespace ErrorCodes
 }
 
 
-void qualifyNamesFromLegacyMetadata(ASTCreateQuery & ast_create_query, const String & database_name, ContextPtr context)
-{
-    /// Metadata written before the table names were qualified at CREATE time — in particular the
-    /// names introduced by SQL UDF expansion into a view SELECT, a column DEFAULT expression or a
-    /// constraint — can contain unqualified names. They have to resolve against the database owning
-    /// the table and not against the current database of the loading context, which is unrelated to
-    /// this table: the analysis of the constraints executes their scalar subqueries, and the view
-    /// SELECT and the column defaults are kept in the metadata of the storage and are later resolved
-    /// under the context of the reading or inserting query.
-    /// The dictionary definitions are left alone: the nested `QUERY` of their source deliberately
-    /// resolves against the default database of the server (see `DDLDependencyVisitor`).
-    if (ast_create_query.is_dictionary)
-        return;
-
-    AddDefaultDatabaseVisitor visitor(context, database_name);
-    if (ast_create_query.select && ast_create_query.isView())
-        visitor.visitTableExpressions(*ast_create_query.select);
-    if (ast_create_query.columns_list)
-        visitor.visitTableExpressions(*ast_create_query.columns_list);
-}
-
 std::pair<String, StoragePtr> createTableFromAST(
     ASTCreateQuery ast_create_query,
     const String & database_name,
@@ -138,15 +117,11 @@ std::pair<String, StoragePtr> createTableFromAST(
     if (ast_create_query.select && ast_create_query.isView())
         ApplyWithSubqueryVisitor::visit(*ast_create_query.select, /*max_expanded_ast_elements=*/ 0); /// Bounded when it was created.
 
-    /// The dependency graphs were built out of exactly the same repaired names, see
-    /// `TablesLoader::buildDependencyGraph`.
-    qualifyNamesFromLegacyMetadata(ast_create_query, database_name, context);
-
     if (ast_create_query.as_table_function)
     {
         const auto & factory = TableFunctionFactory::instance();
         auto table_function_ast = ast_create_query.as_table_function->ptr();
-        auto table_function = factory.get(table_function_ast, context);
+        auto table_function = factory.get(table_function_ast, context, /* is_replayed_definition = */ true, /* creates_table = */ true);
         ColumnsDescription columns;
         if (ast_create_query.columns_list && ast_create_query.columns_list->columns)
             columns = InterpreterCreateQuery::getColumnsDescription(*ast_create_query.columns_list, context, mode);
@@ -312,10 +287,10 @@ void DatabaseOnDisk::createTable(
         return;
     }
 
-    if (!create.attach)
+    if (!create.attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
         checkMetadataFilenameAvailability(table_name);
 
-    const bool metadata_exists = create.attach && db_disk->existsFileOrDirectory(table_metadata_path);
+    const bool metadata_exists = create.attach && db_disk->existsFileOrDirectory(table_metadata_path); // STYLE_CHECK_ALLOW_ATTACH_FLAG
     if (metadata_exists)
     {
         ASTPtr ast_detached = parseQueryFromMetadata(log, local_context, db_disk, table_metadata_path);
@@ -359,7 +334,7 @@ void DatabaseOnDisk::removeDetachedPermanentlyFlag(ContextPtr, const String & ta
     try
     {
         fs::path detached_permanently_flag(table_metadata_path + detached_suffix);
-        db_disk->removeFileIfExists(detached_permanently_flag);
+        db_disk->removeFileIfExists(pathToGenericString(detached_permanently_flag));
     }
     catch (Exception & e)
     {
@@ -414,7 +389,7 @@ void DatabaseOnDisk::detachTablePermanently(ContextPtr query_context, const Stri
     try
     {
         auto db_disk = getDisk();
-        db_disk->createFile(detached_permanently_flag);
+        db_disk->createFile(pathToGenericString(detached_permanently_flag));
 
         std::lock_guard lock(mutex);
         const auto it = snapshot_detached_tables.find(table_name);
@@ -472,7 +447,7 @@ void DatabaseOnDisk::dropTable(ContextPtr local_context, const String & table_na
 
     for (const auto & [disk_name, disk] : getContext()->getDisksMap())
     {
-        if (disk->isReadOnly() || !disk->existsDirectory(table_data_path_relative))
+        if (disk->isBroken() || disk->isReadOnly() || !disk->existsDirectory(table_data_path_relative))
             continue;
 
         LOG_INFO(log, "Removing data directory from disk {} with path {} for dropped table {} ", disk_name, table_data_path_relative, table_name);
@@ -495,7 +470,7 @@ void DatabaseOnDisk::checkMetadataFilenameAvailabilityUnlocked(const String & to
     {
         fs::path detached_permanently_flag(table_metadata_path + detached_suffix);
 
-        if (db_disk->existsFile(detached_permanently_flag))
+        if (db_disk->existsFile(pathToGenericString(detached_permanently_flag)))
             throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS,
                             "Table {}.{} already exists (detached permanently)",
                             backQuote(database_name), backQuote(to_table_name));
@@ -546,7 +521,7 @@ void DatabaseOnDisk::renameTable(
     auto component_guard = Coordination::setCurrentComponent("DatabaseOnDisk::renameTable");
     bool from_ordinary_to_atomic = false;
     bool from_atomic_to_ordinary = false;
-    if (typeid(*this) != typeid(to_database))
+    if (!typeidEquals(typeid(*this), typeid(to_database)))
     {
         if (typeid_cast<DatabaseOrdinary *>(this) && typeid_cast<DatabaseAtomic *>(&to_database))
             from_ordinary_to_atomic = true;
@@ -610,11 +585,9 @@ void DatabaseOnDisk::renameTable(
         if (auto * target_db = dynamic_cast<DatabaseOnDisk *>(&to_database))
             target_db->checkMetadataFilenameAvailability(to_table_name);
 
-        /// This place is actually quite dangerous. Since data directory is moved to store/
-        /// DatabaseCatalog may try to clean it up as unused. We add UUID mapping to avoid this.
-        /// However, we may fail after data directory move, but before metadata file creation in the destination db.
-        /// In this case nothing will protect data directory (except 30-days timeout).
-        /// But this situation (when table in Ordinary database is partially renamed) require manual intervention anyway.
+        /// The data directory is moved to store/, so the UUID must be marked as used first (see `DatabaseCatalog::addUUIDMapping`).
+        /// We may fail after data directory move, but before metadata file creation in the destination db.
+        /// This situation (when table in Ordinary database is partially renamed) requires manual intervention.
         if (from_ordinary_to_atomic)
         {
             DatabaseCatalog::instance().addUUIDMapping(create.uuid);
@@ -699,7 +672,7 @@ ASTPtr DatabaseOnDisk::getCreateDatabaseQueryImpl() const
     const auto & settings = getContext()->getSettingsRef();
     {
         auto metadata_file_path = DatabaseCatalog::getMetadataFilePath(database_name);
-        ast = parseQueryFromMetadata(log, getContext(), default_db_disk, metadata_file_path, true);
+        ast = parseQueryFromMetadata(log, getContext(), default_db_disk, pathToGenericString(metadata_file_path), true);
         auto & ast_create_query = ast->as<ASTCreateQuery &>();
         ast_create_query.attach = false;
         ast_create_query.setDatabase(database_name);
@@ -797,7 +770,7 @@ void DatabaseOnDisk::iterateMetadataFiles(const IteratingFunction & process_meta
         static const char * tmp_drop_ext = ".sql.tmp_drop";
         const std::string object_name = file_name.substr(0, file_name.size() - strlen(tmp_drop_ext));
 
-        if (db_disk->existsFileOrDirectory(fs::path(data_path) / object_name))
+        if (db_disk->existsFileOrDirectory(pathToGenericString(pathFromString(data_path) / pathFromString(object_name))))
         {
             db_disk->replaceFile(getMetadataPath() + file_name, getMetadataPath() + object_name + ".sql");
             LOG_WARNING(log, "Object {} was not dropped previously and will be restored", backQuote(object_name));
@@ -815,7 +788,7 @@ void DatabaseOnDisk::iterateMetadataFiles(const IteratingFunction & process_meta
 
     for (const auto it = db_disk->iterateDirectory(metadata_path); it->isValid(); it->next())
     {
-        auto sub_path = fs::path(it->path());
+        auto sub_path = pathFromString(it->path());
         String file_name = it->name();
         /// For '.svn', '.gitignore' directory and similar.
         if (!file_name.empty() && file_name.at(0) == '.')
@@ -837,14 +810,14 @@ void DatabaseOnDisk::iterateMetadataFiles(const IteratingFunction & process_meta
         else if (endsWith(file_name, ".tmp_move_from") || endsWith(file_name, ".tmp_move_to"))
         {
             /// There are temp files generated in MetadataStorageFromPlainObjectStorageMoveFileOperation
-            LOG_INFO(log, "Removing file {}", sub_path.string());
-            db_disk->removeFileIfExists(sub_path);
+            LOG_INFO(log, "Removing file {}", pathToString(sub_path));
+            db_disk->removeFileIfExists(pathToGenericString(sub_path));
         }
         else if (endsWith(file_name, ".sql.tmp"))
         {
             /// There are files .sql.tmp - delete
-            LOG_INFO(log, "Removing file {}", sub_path.string());
-            db_disk->removeFileIfExists(sub_path);
+            LOG_INFO(log, "Removing file {}", pathToString(sub_path));
+            db_disk->removeFileIfExists(pathToGenericString(sub_path));
         }
         else if (endsWith(file_name, ".sql"))
         {
@@ -917,6 +890,7 @@ void DatabaseOnDisk::iterateMetadataFiles(const IteratingFunction & process_meta
     {
         std::span batch{it, std::min(std::next(it, batch_size), metadata_files.end())};
         pool.scheduleOrThrow(
+            NamedJob{ThreadName::DATABASE_ON_DISK,
             [batch, &process_metadata_file, &process_tmp_drop_metadata_file]() mutable
             {
                 DB::setThreadName(ThreadName::DATABASE_ON_DISK);
@@ -925,7 +899,7 @@ void DatabaseOnDisk::iterateMetadataFiles(const IteratingFunction & process_meta
                         process_metadata_file(file.first);
                     else
                         process_tmp_drop_metadata_file(file.first);
-            },
+            }},
             Priority{},
             getContext()->getSettingsRef()[Setting::lock_acquire_timeout].totalMicroseconds());
     }
@@ -1000,7 +974,7 @@ ASTPtr DatabaseOnDisk::parseQueryFromMetadata(
     auto & create = ast->as<ASTCreateQuery &>();
     if (create.table && create.uuid != UUIDHelpers::Nil)
     {
-        String table_name = unescapeForFileName(fs::path(metadata_file_path).stem());
+        String table_name = unescapeForFileName(pathToGenericString(pathFromString(metadata_file_path).stem()));
 
         if (create.getTable() != TABLE_WITH_UUID_NAME_PLACEHOLDER && logger)
             LOG_WARNING(
@@ -1106,11 +1080,11 @@ void DatabaseOnDisk::modifySettingsMetadata(const SettingsChanges & settings_cha
     auto default_db_disk = getContext()->getDatabaseDisk();
     writeMetadataFile(
         default_db_disk,
-        /*file_path=*/metadata_tmp_file_path,
+        pathToGenericString(metadata_tmp_file_path),
         /*content=*/statement,
         getContext()->getSettingsRef()[Setting::fsync_metadata]);
 
-    default_db_disk->replaceFile(metadata_tmp_file_path, metadata_file_path);
+    default_db_disk->replaceFile(pathToGenericString(metadata_tmp_file_path), pathToGenericString(metadata_file_path));
 }
 
 void DatabaseOnDisk::checkTablesLimit(size_t tables_to_add) const

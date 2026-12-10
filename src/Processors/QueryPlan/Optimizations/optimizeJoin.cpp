@@ -1,4 +1,9 @@
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Common/safe_cast.h>
 
@@ -47,6 +52,7 @@
 #include <unordered_set>
 #include <vector>
 #include <base/types.h>
+#include <Common/StackWithMemoryTracking.h>
 
 namespace ProfileEvents
 {
@@ -79,13 +85,13 @@ struct RuntimeHashStatisticsContext
     /// where the contribution hashes the parent join's equi-key columns on the side N sits on.
     /// Populated for every node by `calculateHashTableCacheKeys`; mutated during join reorder
     /// to reflect the post-reorder parent of each node.
-    std::unordered_map<const QueryPlan::Node *, UInt64> cache_keys;
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> cache_keys;
     /// Bottom-up hash of the subtree rooted at the node — does NOT include any parent-join
     /// contribution, so it identifies "what data" but not "what hash table keyed how". Used
     /// by join-reorder code in `chooseJoinOrder` to derive cache keys for sub-join nodes
     /// built during reorder, where the post-reorder parent's contribution differs from
     /// whatever was originally stamped into `cache_keys` during the pre-reorder walk.
-    std::unordered_map<const QueryPlan::Node *, UInt64> raw_hashes;
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
     StatsCollectingParams params;
 
     RuntimeHashStatisticsContext(const QueryPlanOptimizationSettings & optimization_settings, const QueryPlan::Node & root_node)
@@ -103,6 +109,9 @@ struct RuntimeHashStatisticsContext
 
     UInt64 getCachedKey(const QueryPlan::Node * node)
     {
+        /// A sub-plan without a raw hash has no `HashTablesStatistics` entry, see `calculateHashTableCacheKeys`.
+        if (!getRawHash(node))
+            return 0;
         if (auto it = cache_keys.find(node); it != cache_keys.end())
             return it->second;
         return 0;
@@ -154,8 +163,9 @@ struct RuntimeHashStatisticsContext
 
         UInt64 raw_left = getRawHash(left_child_node);
         UInt64 raw_right = getRawHash(right_child_node);
-        UInt64 left_key = raw_left ^ calculateJoinStepCacheKeyContribution(join_step, JoinTableSide::Left);
-        UInt64 right_key = raw_right ^ calculateJoinStepCacheKeyContribution(join_step, JoinTableSide::Right);
+        /// A child without a raw hash gets no key, and neither does a join above it.
+        UInt64 left_key = raw_left ? raw_left ^ calculateJoinStepCacheKeyContribution(join_step, JoinTableSide::Left) : 0;
+        UInt64 right_key = raw_right ? raw_right ^ calculateJoinStepCacheKeyContribution(join_step, JoinTableSide::Right) : 0;
 
         /// Update cache_keys to reflect the new parent for these children (in case any
         /// downstream code reads them back via getCachedKey).
@@ -168,7 +178,7 @@ struct RuntimeHashStatisticsContext
         SipHash node_hash;
         node_hash.update(left_key);
         node_hash.update(right_key);
-        UInt64 raw_new = node_hash.get64();
+        UInt64 raw_new = left_key && right_key ? node_hash.get64() : 0;
         raw_hashes[&new_node] = raw_new;
         cache_keys[&new_node] = raw_new;
 
@@ -187,11 +197,11 @@ struct RuntimeHashStatisticsContext
             condition.getNode()->updateHash(output_hash);
         }
 
-        return {right_key, output_hash.get64()};
+        return {right_key, raw_new ? output_hash.get64() : 0};
     }
 };
 
-bool optimizeJoinLegacy(QueryPlan::Node & node, QueryPlan::Nodes & /*nodes*/, const QueryPlanOptimizationSettings &)
+bool optimizeJoinLegacy(QueryPlan::Node & node, QueryPlan::Nodes & /*nodes*/, const QueryPlanOptimizationSettings & optimization_settings)
 {
     auto * join_step = typeid_cast<JoinStep *>(node.step.get());
     if (!join_step || node.children.size() != 2 || join_step->isOptimized())
@@ -218,8 +228,12 @@ bool optimizeJoinLegacy(QueryPlan::Node & node, QueryPlan::Nodes & /*nodes*/, co
     bool need_swap = false;
     if (!join_step->swap_join_tables.has_value())
     {
-        auto lhs_extimation = estimateReadRowsCount(*node.children[0]).estimated_rows;
-        auto rhs_extimation = estimateReadRowsCount(*node.children[1]).estimated_rows;
+        auto lhs_extimation = estimateReadRowsCount(
+            *node.children[0], RelationStatsOptions{.find_single_node_read = &optimization_settings.find_single_node_read})
+            .estimated_rows;
+        auto rhs_extimation = estimateReadRowsCount(
+            *node.children[1], RelationStatsOptions{.find_single_node_read = &optimization_settings.find_single_node_read})
+            .estimated_rows;
         LOG_TRACE(getLogger("optimizeJoinLegacy"), "Left table estimation: {}, right table estimation: {}",
             lhs_extimation ? toString(lhs_extimation.value()) : "unknown",
             rhs_extimation ? toString(rhs_extimation.value()) : "unknown");
@@ -287,25 +301,25 @@ struct QueryGraphBuilder
 {
     JoinExpressionActions expression_actions;
 
-    std::vector<RelationStats> relation_stats;
-    std::vector<QueryPlan::Node *> inputs;
+    VectorWithMemoryTracking<RelationStats> relation_stats;
+    VectorWithMemoryTracking<QueryPlan::Node *> inputs;
 
-    std::vector<JoinActionRef> join_edges;
+    VectorWithMemoryTracking<JoinActionRef> join_edges;
     /// See QueryGraph::edge_conflict_ops
-    std::vector<size_t> join_edge_ops;
+    VectorWithMemoryTracking<size_t> join_edge_ops;
 
     /// Outer joined relation should be joined after all other relations involved in its join expressions.
     /// It is joined with specified join kind.
     /// The `join_kinds` maps (join relation index) -> (set of relations it depends on, join kind)
-    std::unordered_map<size_t, std::pair<BitSet, JoinKind>> join_kinds;
-    std::unordered_map<size_t, ActionsDAG::NodeRawConstPtrs> type_changes;
+    UnorderedMapWithMemoryTracking<size_t, std::pair<BitSet, JoinKind>> join_kinds;
+    UnorderedMapWithMemoryTracking<size_t, ActionsDAG::NodeRawConstPtrs> type_changes;
     /// ON-clause predicates of outer joins, see QueryGraph::outer_join_conditions
-    std::unordered_map<JoinActionRef, BitSet> outer_join_conditions;
+    UnorderedMapWithMemoryTracking<JoinActionRef, BitSet> outer_join_conditions;
     /// See QueryGraph::null_supplying_subtree_relations and QueryGraph::requires_conflict_detector
     BitSet null_supplying_subtree_relations;
     bool requires_conflict_detector = false;
     /// See QueryGraph::cross_product_links
-    std::vector<std::pair<BitSet, BitSet>> cross_product_links;
+    VectorWithMemoryTracking<std::pair<BitSet, BitSet>> cross_product_links;
 
     /// Whether the disjunction push-down already ran on the joins this graph was built from. Reordering
     /// rebuilds the join steps, and a fresh step would let the push-down run a second time and add the
@@ -316,7 +330,7 @@ struct QueryGraphBuilder
     /// One record per binary join operator of the original tree, captured for the optional conflict
     /// detector (CD-A/CD-C). Relation ids are local to this (sub)graph and shifted in `uniteGraphs`.
     /// See QueryGraph::conflict_ops / ConflictJoinOp.
-    std::vector<ConflictJoinOp> conflict_ops;
+    VectorWithMemoryTracking<ConflictJoinOp> conflict_ops;
 
     struct BuilderContext
     {
@@ -360,7 +374,7 @@ struct QueryGraphBuilder
         : context(std::make_shared<BuilderContext>(optimization_settings_, root_node, join_settings_, sorting_settings_))
     {}
 
-    bool hasCompatibleSettings(const JoinStepLogical & join_step) const
+    [[nodiscard]] bool hasCompatibleSettings(const JoinStepLogical & join_step) const
     {
         return context && join_step.getJoinSettings() == context->join_settings; // && join_step.getSortingSettings() == context->sorting_settings;
     }
@@ -463,7 +477,7 @@ static bool conflictDetectorReordersSemiAnti(const QueryPlanOptimizationSettings
 /// expression a second time, so such an expression must not be merged into a join graph.
 static bool hasOutputShadowingInputName(const ActionsDAG & dag)
 {
-    std::unordered_set<std::string_view> input_names;
+    UnorderedSetWithMemoryTracking<std::string_view> input_names;
     for (const auto * input : dag.getInputs())
         input_names.insert(input->result_name);
 
@@ -501,8 +515,14 @@ static bool canMergeExpressionIntoJoinGraph(const ActionsDAG & dag, bool merge_e
 /// Whether a child join step may be flattened into the group of tables to reorder. Without a
 /// conflict detector only plain inner and one-sided outer joins can. For the conflict detector,
 /// which describes each operator by its two whole subtrees, semi/anti and `FULL` joins can too.
-static bool isFlattenableChildJoin(JoinKind kind, JoinStrictness strictness, bool for_conflict_detector)
+static bool isFlattenableChildJoin(const JoinOperator & join_operator, bool for_conflict_detector)
 {
+    /// A set-operation join must see the whole rows of its arms.
+    if (join_operator.set_operation != JoinSetOperation::None)
+        return false;
+
+    const auto kind = join_operator.kind;
+    const auto strictness = join_operator.strictness;
     const bool kind_allowed = isInnerOrCross(kind) || isLeft(kind) || isRight(kind) || (for_conflict_detector && isFull(kind));
     const bool strictness_allowed = strictness == JoinStrictness::All
         || (for_conflict_detector && (strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti));
@@ -591,8 +611,7 @@ static size_t addChildQueryGraph(
             /// Normally only plain joins enter the group of tables we reorder. For the conflict
             /// detector semi/anti and `FULL` joins come along too, so DPsub can reorder them as well.
             bool allow_child_join_kind = isFlattenableChildJoin(
-                child_join_step->getJoinOperator().kind, child_join_step->getJoinOperator().strictness,
-                graph.context->allow_semi_anti_flattening);
+                child_join_step->getJoinOperator(), graph.context->allow_semi_anti_flattening);
             /// Do not flatten joins that have type-changing sides (e.g., LEFT JOIN
             /// with `join_use_nulls` making right-side columns Nullable). Flattening
             /// such joins allows the optimizer to reorder them, which can separate
@@ -638,7 +657,8 @@ static size_t addChildQueryGraph(
     }
 
     graph.inputs.push_back(node);
-    RelationStats stats = estimateReadRowsCount(*node);
+    RelationStats stats = estimateReadRowsCount(
+        *node, RelationStatsOptions{.find_single_node_read = &graph.context->optimization_settings.find_single_node_read});
 
     std::optional<size_t> num_rows_from_cache = graph.context->statistics_context.getCachedHint(node);
     if (graph.context->join_settings.use_hash_table_stats_for_join_reordering && num_rows_from_cache
@@ -647,6 +667,8 @@ static size_t addChildQueryGraph(
         /// A measured row count beats statistics: take the minimum and mark it a precise cache value.
         stats.estimated_rows = num_rows_from_cache;
         stats.imprecise_estimate = false;
+        /// A previous run's count, not necessarily this one's.
+        stats.rows_exact = false;
         stats.source = RowEstimateSource::HashTableCache;
     }
 
@@ -670,7 +692,7 @@ static size_t addChildQueryGraph(
 /// one. It excludes NULL-blocking functions on purpose (`coalesce`, `ifNull`, `assumeNotNull`, ...).
 static bool isNullPropagatingFunction(const ActionsDAG::Node & node)
 {
-    static const std::unordered_set<std::string_view> names = {
+    static const UnorderedSetWithMemoryTracking<std::string_view> names = {
         /// comparisons (the atoms of equi/theta-join predicates)
         "equals", "notEquals", "less", "greater", "lessOrEquals", "greaterOrEquals",
         /// arithmetic that may wrap a column inside a comparison, e.g. `a.x + 1 = b.y`
@@ -771,6 +793,9 @@ static BitSet predicateNullRejectingRelations(const ActionsDAG::Node * node, con
 
 void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit)
 {
+    /// Recurses through `addChildQueryGraph` and `optimizeJoinLogicalImpl` once per JOIN of a chain.
+    checkStackSize();
+
     auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
     if (!join_step)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "JoinStepLogical expected");
@@ -980,12 +1005,12 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Residual filter is not supported in join reorder");
 }
 
-static std::vector<DPJoinEntry *> getJoinTreePostOrderSequence(DPJoinEntryPtr root)
+static VectorWithMemoryTracking<DPJoinEntry *> getJoinTreePostOrderSequence(DPJoinEntryPtr root)
 {
-    std::vector<DPJoinEntry *> result;
+    VectorWithMemoryTracking<DPJoinEntry *> result;
     result.reserve(root->relations.count() * 2);
 
-    std::vector<DPJoinEntry *> stack;
+    VectorWithMemoryTracking<DPJoinEntry *> stack;
     stack.push_back(root.get());
 
     while (!stack.empty())
@@ -1053,42 +1078,49 @@ constexpr bool isSwapOnlyJoinStrictness(JoinStrictness strictness)
     return strictness == JoinStrictness::Any || strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti;
 }
 
-/// Whether the column `name` of `node` is the column `column` of the read below, only renamed by expressions and filters: a
-/// key `optimizeJoinByShards` can split by, which matches it to the primary key exactly, not through a monotonic function.
-static bool isReadColumn(const QueryPlan::Node & node, const QueryPlan::Node & reading, String name, const String & column)
+/// The first node at or below `node` that is not an expression or filter, renaming `name` along; nullptr if the column is computed.
+static const QueryPlan::Node * findColumnThroughRenames(const QueryPlan::Node & node, String & name)
 {
-    for (const auto * current = &node; current != &reading; current = current->children.front())
+    const auto * current = &node;
+    while (true)
     {
-        if (current->children.size() != 1)
-            return false;
         const ActionsDAG * dag = nullptr;
         if (const auto * expression = typeid_cast<const ExpressionStep *>(current->step.get()))
             dag = &expression->getExpression();
         else if (const auto * filter = typeid_cast<const FilterStep *>(current->step.get()))
             dag = &filter->getExpression();
         else
-            return false;
+            return current;
+        if (current->children.size() != 1)
+            return nullptr;
 
         const auto * output = dag->tryFindInOutputs(name);
         if (!output)
-            return false;
+            return nullptr;
         while (output->type == ActionsDAG::ActionType::ALIAS)
             output = output->children.front();
         if (output->type != ActionsDAG::ActionType::INPUT)
-            return false;
+            return nullptr;
         name = output->result_name;
+        current = current->children.front();
     }
-    return name == column;
+}
+
+/// Whether the column `name` of `node` is the column `column` of the read below, only renamed by expressions and filters: a
+/// key `optimizeJoinByShards` can split by, which matches it to the primary key exactly, not through a monotonic function.
+static bool isReadColumn(const QueryPlan::Node & node, const QueryPlan::Node & reading, String name, const String & column)
+{
+    return findColumnThroughRenames(node, name) == &reading && name == column;
 }
 
 /// For each input, the longest sequence of its `candidates` columns that `optimizeReadInOrder` could read it in order of.
-static std::vector<QueryGraph::ReadInOrder> findReadInOrderPrefixes(
-    const std::vector<QueryPlan::Node *> & inputs, const SortingStep::Settings & sorting_settings, const std::vector<NameSet> & candidates)
+static VectorWithMemoryTracking<QueryGraph::ReadInOrder> findReadInOrderPrefixes(
+    const VectorWithMemoryTracking<QueryPlan::Node *> & inputs, const SortingStep::Settings & sorting_settings, const VectorWithMemoryTracking<NameSet> & candidates)
 {
     /// A longer sequence only matters for a join on all of its columns, and joins on more keys are rare.
     constexpr size_t max_prefix_size = 8;
 
-    std::vector<QueryGraph::ReadInOrder> prefixes(inputs.size());
+    VectorWithMemoryTracking<QueryGraph::ReadInOrder> prefixes(inputs.size());
     for (size_t i = 0; i < inputs.size() && i < candidates.size(); ++i)
     {
         const auto & header = inputs[i]->step->getOutputHeader();
@@ -1099,7 +1131,23 @@ static std::vector<QueryGraph::ReadInOrder> findReadInOrderPrefixes(
         if (columns.empty())
             continue;
         auto * reading_node = findReadingStepForReadInOrder(*inputs[i], /*read_in_order_through_join=*/ false);
-        auto * reading = reading_node ? typeid_cast<ReadFromMergeTree *>(reading_node->step.get()) : nullptr;
+        if (!reading_node)
+        {
+            std::ranges::sort(columns);
+            for (const auto & column : columns)
+            {
+                String name = column;
+                const auto * join_node = findColumnThroughRenames(*inputs[i], name);
+                const auto * join = join_node ? typeid_cast<const JoinStepLogical *>(join_node->step.get()) : nullptr;
+                if (!join || !join->getPlannedMergeOrder() || join->getPlannedMergeOrder()->column != name)
+                    continue;
+                const auto & order = *join->getPlannedMergeOrder();
+                prefixes[i] = {.prefix = {column}, .primary_key_prefix = static_cast<size_t>(order.sharded), .from_join = true};
+                break;
+            }
+            continue;
+        }
+        auto * reading = typeid_cast<ReadFromMergeTree *>(reading_node->step.get());
         if (!reading || reading->isParallelReadingFromReplicas())
             continue;
 
@@ -1150,7 +1198,7 @@ static std::vector<QueryGraph::ReadInOrder> findReadInOrderPrefixes(
     return prefixes;
 }
 
-static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, QueryPlan::Nodes & nodes, JoinStrictness join_strictness)
+static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, QueryPlan::Nodes & nodes, JoinStrictness join_strictness, JoinSetOperation set_operation)
 {
     const bool disjunctions_optimization_applied = query_graph_builder.disjunctions_optimization_applied;
 
@@ -1187,15 +1235,15 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
         /// `CreateSetAndFilterOnTheFlyStep` (`max_rows_in_set_to_optimize_join`) prevents reading in order.
         if (query_graph.use_interesting_orders && context.optimization_settings.read_in_order && join_settings.max_rows_in_set_to_optimize_join == 0)
             query_graph.find_read_in_order_prefixes = [inputs = query_graph_builder.inputs, sorting_settings = context.sorting_settings](
-                const std::vector<NameSet> & candidates) { return findReadInOrderPrefixes(inputs, sorting_settings, candidates); };
+                const VectorWithMemoryTracking<NameSet> & candidates) { return findReadInOrderPrefixes(inputs, sorting_settings, candidates); };
     }
 
     LOG_DEBUG(&Poco::Logger::get("QueryPlanOptimizations"), "Optimizing join order for query graph with {} relations", query_graph.relation_stats.size());
 
-    std::unordered_map<BitSet, RelationEstimateInfo> relation_infos;
+    UnorderedMapWithMemoryTracking<BitSet, RelationEstimateInfo> relation_infos;
     Strings relations_without_statistics;
     Strings relations_estimated_from_data_lake_metadata;
-    std::vector<UInt8> leaf_imprecise(query_graph.relation_stats.size());
+    VectorWithMemoryTracking<UInt8> leaf_imprecise(query_graph.relation_stats.size());
     for (size_t i = 0; i < query_graph.relation_stats.size(); ++i)
     {
         const auto & rel = query_graph.relation_stats[i];
@@ -1206,6 +1254,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             .estimated_rows = rel.estimated_rows,
             .source = rel.source,
             .imprecise_estimate = rel.imprecise_estimate,
+            .rows_exact = rel.rows_exact,
             .composite = rel.composite,
             .column_stats = rel.column_stats};
 
@@ -1250,9 +1299,9 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
     /// Mapping from node to maximal step position where it is used
     /// It's used to drop unused expressions
-    std::unordered_map<const ActionsDAG::Node *, size_t> usage_level_map;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> usage_level_map;
     {
-        std::deque<std::pair<const ActionsDAG::Node *, size_t>> stack;
+        DequeWithMemoryTracking<std::pair<const ActionsDAG::Node *, size_t>> stack;
 
         /// Join expressions used by i-th join step
         for (size_t i = 0; i < sequence.size(); ++i)
@@ -1283,7 +1332,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
         }
     }
 
-    std::stack<QueryPlan::Node *> node_stack;
+    StackWithMemoryTracking<QueryPlan::Node *> node_stack;
     auto & input_nodes = query_graph_builder.inputs;
 
     if (!query_graph_builder.context)
@@ -1297,10 +1346,10 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     /// Each next step uses mapped columns as inputs
 
     /// Input in global dag -> it's position
-    std::unordered_map<const ActionsDAG::Node *, size_t> input_node_map;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> input_node_map;
 
     /// input_position -> (relation no, input)
-    std::vector<std::pair<size_t, const ActionsDAG::Node *>> current_input_nodes;
+    VectorWithMemoryTracking<std::pair<size_t, const ActionsDAG::Node *>> current_input_nodes;
 
     const auto & global_inputs = global_actions_dag->getInputs();
     for (size_t input_idx = 0; input_idx < global_inputs.size(); ++input_idx)
@@ -1348,6 +1397,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             node_stack.pop();
 
             auto join_operator = std::move(entry->join_operator);
+            /// The join operator is rebuilt, and a set-operation join is always the only join of its graph.
+            join_operator.set_operation = set_operation;
             /// See `graph_has_mixed_strictness` above: keep each entry's own strictness in a mixed
             /// graph, otherwise stamp the graph's single strictness.
             if (!graph_has_mixed_strictness)
@@ -1415,7 +1466,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             ActionsDAG::NodeRawConstPtrs required_output_nodes;
 
             /// input pos -> new input node
-            std::unordered_map<size_t, const ActionsDAG::Node *> current_step_type_changes;
+            UnorderedMapWithMemoryTracking<size_t, const ActionsDAG::Node *> current_step_type_changes;
 
             /// NULL padding applies where the relation is joined alone; other type changes only after all predicates on original columns.
             const bool is_last_step = entry_idx + 1 == sequence.size();
@@ -1530,10 +1581,10 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                     if (mapped_it == join_expression_map.end())
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "Column '{}' not found in join expression map", output_node->result_name);
                     dag_outputs.push_back(mapped_it->second);
-                    /// Include COLUMN Const nodes (like `__join_result_dummy`) in actions_after_join.
-                    /// These are `fromNone` and will be placed in left_dag, ensuring the left pre-join
-                    /// always produces at least one output column (so blocks have correct row count).
-                    if (mapped_it->second->type == ActionsDAG::ActionType::COLUMN)
+                    /// The join returns only the dummy constant (it keeps the row count of its blocks); other constants are
+                    /// computed after the join, which pads a returned column with defaults for the rows without a match.
+                    if (mapped_it->second->type == ActionsDAG::ActionType::COLUMN
+                        && JoinStepLogical::isDummyResultColumn(*mapped_it->second))
                         actions_after_join.push_back(mapped_it->second);
                 }
             }
@@ -1565,7 +1616,10 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             join_step->setDisjunctionsOptimizationApplied(disjunctions_optimization_applied);
             /// The physical join runs it, with the user's `join_algorithm` list as its fallback.
             if (entry->join_method == JoinMethod::Merge)
+            {
                 join_step->setPlannedAlgorithm(JoinAlgorithm::FULL_SORTING_MERGE);
+                join_step->setPlannedMergeOrder({entry->merge_order_column, entry->sharded});
+            }
 
             /// Diagnostic only: a join is imprecise if any of its leaves was (see `leaf_imprecise` above).
             bool imprecise_estimate = false;
@@ -1614,7 +1668,7 @@ static void collectJoinGraphRelationHeaders(
     int join_steps_limit,
     const JoinSettings & join_settings,
     bool merge_expression_into_join,
-    std::vector<SharedHeader> & relation_headers,
+    VectorWithMemoryTracking<SharedHeader> & relation_headers,
     bool allow_semi_anti_children,
     bool below_null_supplying);
 
@@ -1627,7 +1681,7 @@ static void collectJoinGraphRelationHeadersForJoin(
     int join_steps_limit,
     const JoinSettings & join_settings,
     bool merge_expression_into_join,
-    std::vector<SharedHeader> & relation_headers,
+    VectorWithMemoryTracking<SharedHeader> & relation_headers,
     bool allow_semi_anti_children,
     bool below_null_supplying = false)
 {
@@ -1663,7 +1717,7 @@ static void collectJoinGraphRelationHeaders(
     int join_steps_limit,
     const JoinSettings & join_settings,
     bool merge_expression_into_join,
-    std::vector<SharedHeader> & relation_headers,
+    VectorWithMemoryTracking<SharedHeader> & relation_headers,
     bool allow_semi_anti_children,
     bool below_null_supplying)
 {
@@ -1680,8 +1734,7 @@ static void collectJoinGraphRelationHeaders(
         child_join_step && !child_join_step->isOptimized())
     {
         /// Keep in sync with `addChildQueryGraph`.
-        const bool allow_child_join_kind = isFlattenableChildJoin(
-                child_join_step->getJoinOperator().kind, child_join_step->getJoinOperator().strictness, allow_semi_anti_children)
+        const bool allow_child_join_kind = isFlattenableChildJoin(child_join_step->getJoinOperator(), allow_semi_anti_children)
             && child_join_step->typeChangingSides().empty();
 
         if (child_join_step->getJoinSettings() == join_settings && join_steps_limit > 1 && allow_child_join_kind)
@@ -1710,10 +1763,10 @@ static bool joinGraphHasOverlappingColumnNames(
     bool merge_expression_into_join,
     bool allow_semi_anti_children)
 {
-    std::vector<SharedHeader> relation_headers;
+    VectorWithMemoryTracking<SharedHeader> relation_headers;
     collectJoinGraphRelationHeadersForJoin(join_node, join_steps_limit, join_settings, merge_expression_into_join, relation_headers, allow_semi_anti_children);
 
-    std::unordered_set<std::string_view> seen_names;
+    UnorderedSetWithMemoryTracking<std::string_view> seen_names;
     for (const auto & header : relation_headers)
     {
         if (!header)
@@ -1725,6 +1778,46 @@ static bool joinGraphHasOverlappingColumnNames(
         }
     }
     return false;
+}
+
+void markJoinInputsSortedByKey(QueryPlan::Node & node)
+{
+    auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
+    if (!join_step || node.children.size() != 2)
+        return;
+
+    /// Whether the input can be read in the order of its column: the sorting key of its table starts with it, possibly after
+    /// columns that a filter fixes.
+    auto is_sorted_by = [&](QueryPlan::Node & input, const String & column)
+    {
+        auto * reading_node = findReadingStepForReadInOrder(input, /*read_in_order_through_join=*/ false);
+        auto * reading = reading_node ? typeid_cast<ReadFromMergeTree *>(reading_node->step.get()) : nullptr;
+        if (!reading)
+            return false;
+        SortDescription sort_description;
+        sort_description.emplace_back(column);
+        SortingStep sorting(input.step->getOutputHeader(), std::move(sort_description), 0, join_step->getSortingSettings());
+        auto order = getInputOrderIfReadInOrderIsUseful(sorting, reading->getStorageMetadata()->getSortingKey(), input);
+        return order && !order->sort_description_for_merging.empty();
+    };
+
+    for (const auto & condition : join_step->getJoinOperator().expression)
+    {
+        auto [op, lhs, rhs] = condition.asBinaryPredicate();
+        if (op != JoinConditionOperator::Equals)
+            continue;
+        if (lhs.fromRight())
+            std::swap(lhs, rhs);
+        lhs = lhs.resolveAliases();
+        rhs = rhs.resolveAliases();
+        if (lhs.fromLeft() && rhs.fromRight() && lhs.getNode()->type == ActionsDAG::ActionType::INPUT
+            && rhs.getNode()->type == ActionsDAG::ActionType::INPUT
+            && is_sorted_by(*node.children[0], lhs.getColumnName()) && is_sorted_by(*node.children[1], rhs.getColumnName()))
+        {
+            join_step->setInputsSortedByKey(true);
+            return;
+        }
+    }
 }
 
 void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
@@ -1752,6 +1845,7 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     auto strictness = join_operator.strictness;
     auto kind = join_operator.kind;
     auto locality = join_operator.locality;
+    const auto set_operation = join_operator.set_operation;
     if (!optimization_settings.query_plan_optimize_join_order_limit
         || (strictness != JoinStrictness::All && !isSwapOnlyJoinStrictness(strictness))
         || locality != JoinLocality::Unspecified
@@ -1770,10 +1864,12 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     /// group, and it turns down more tables than `DPSUB_MAX_RELATIONS`. So count the tables the group
     /// would end up with, and build it the ordinary way when there are too many: greedy can then take
     /// it over, whole, instead of it being cut down to a size DPsub accepts.
-    bool reorder_semi_anti = conflictDetectorReordersSemiAnti(optimization_settings);
+    /// A set-operation join must see the whole rows of its arms, so it is not flattened together with the joins inside
+    /// the arms: with ANY and ANTI strictness it can only be swapped.
+    bool reorder_semi_anti = set_operation == JoinSetOperation::None && conflictDetectorReordersSemiAnti(optimization_settings);
     if (reorder_semi_anti)
     {
-        std::vector<SharedHeader> flattened_relations;
+        VectorWithMemoryTracking<SharedHeader> flattened_relations;
         collectJoinGraphRelationHeadersForJoin(
             node, query_graph_size_limit, join_step->getJoinSettings(),
             optimization_settings.merge_expression_into_join, flattened_relations, /*allow_semi_anti_children=*/ true);
@@ -1805,7 +1901,7 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     query_graph_builder.context->allow_semi_anti_flattening = reorder_semi_anti;
 
     buildQueryGraph(query_graph_builder, node, nodes, query_graph_size_limit);
-    node = chooseJoinOrder(std::move(query_graph_builder), nodes, strictness);
+    node = chooseJoinOrder(std::move(query_graph_builder), nodes, strictness, set_operation);
 }
 
 }
