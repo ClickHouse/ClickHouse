@@ -703,8 +703,16 @@ void addAvroUnion(
             types.push_back(branch);
     if (types.size() != 1)
         throw unsupportedAvroType(schema, fmt::format("a union of {} types", types.size()));
+
     const bool has_null = types.size() != branches->size();
-    addAvroType(schema, types.front(), name, has_null ? parq::FieldRepetitionType::OPTIONAL : repetition, enclosing_namespace);
+    if (has_null)
+    {
+        addAvroType(schema, types.front(), name, parq::FieldRepetitionType::OPTIONAL, enclosing_namespace);
+        return;
+    }
+    /// The Avro writer of Hudi writes a union of one type without `null` as a group that has this type as an optional `member0`.
+    addElement(schema, name, repetition).__set_num_children(1);
+    addAvroType(schema, types.front(), "member0", parq::FieldRepetitionType::OPTIONAL, enclosing_namespace);
 }
 
 void addAvroPrimitive(

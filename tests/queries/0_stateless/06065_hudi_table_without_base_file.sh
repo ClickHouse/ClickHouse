@@ -150,6 +150,18 @@ echo "A union with null is the same type whether null is a name or an object"
 created null_forms "hoodie.table.create.schema=$(schema '{"name":"as_name","type":["null","long"]}' '{"name":"as_object","type":[{"type":"null"},"long"]}')\n"
 describe null_forms
 
+echo "A union of one type without null is a group with this type as member0, as the Avro writer of Hudi writes it"
+created union_of_one "hoodie.table.create.schema=$(schema '{"name":"one","type":["long"]}')\n"
+describe union_of_one
+${CLICKHOUSE_CLIENT} -q "CREATE TABLE hudi_engine_union ENGINE = Hudi(s3_conn, filename='${TABLE_PATH}/union_of_one/')"
+${CLICKHOUSE_CLIENT} -q "
+    INSERT INTO FUNCTION s3(s3_conn, filename='${TABLE_PATH}/union_of_one/a_0-0-0_20260101000000000.parquet')
+    SETTINGS s3_truncate_on_insert = 1
+    SELECT CAST(tuple(42), 'Tuple(member0 Nullable(Int64))') AS one"
+${CLICKHOUSE_CLIENT} -q "
+    SELECT one FROM hudi_engine_union;
+    DROP TABLE hudi_engine_union"
+
 echo "A schema that cannot be written to a Parquet file is refused"
 created union "hoodie.table.create.schema=$(schema '{"name":"either","type":["int","string"]}')\n"
 describe union 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1

@@ -45,6 +45,9 @@ c	Tuple(x FixedString(4), y FixedString(8))
 A union with null is the same type whether null is a name or an object
 as_name	Nullable(Int64)
 as_object	Nullable(Int64)
+A union of one type without null is a group with this type as member0, as the Avro writer of Hudi writes it
+one	Tuple(member0 Nullable(Int64))
+(42)
 A schema that cannot be written to a Parquet file is refused
 NOT_IMPLEMENTED
 NOT_IMPLEMENTED
