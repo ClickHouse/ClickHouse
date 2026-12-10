@@ -990,6 +990,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, NormalizationIsIdempotent)
     const std::vector<std::pair<String, NormalizeTimeSeriesDefinitionParams>> definitions =
     {
         {"CREATE TABLE db.ts ENGINE = TimeSeries", {}},
+        {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS ttl_seconds = 86400", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 12", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 11", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 10", {}},
@@ -1557,4 +1558,107 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, ConvertsDefinitionsOfOlderVersions)
     {
         normalizeNewTable("CREATE TABLE db.ts (`id` UInt64, `timestamp` DateTime64(3), `value` Float64) ENGINE = TimeSeries");
     }), ErrorCodes::INCORRECT_QUERY);
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, TTLSetting)
+{
+    const String earlier_version_setting = versionSetting(TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS - 1);
+    auto has_ttl_seconds_setting = [](const String & text)
+    {
+        return text.contains("SETTINGS ttl_seconds") || text.contains(", ttl_seconds");
+    };
+
+    /// By default `ttl_seconds` is 0 and is not pinned into `SETTINGS`; neither `SAMPLES` nor `TAGS` gets a `TTL`.
+    auto definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries");
+    EXPECT_FALSE(has_ttl_seconds_setting(definition)) << definition;
+    EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"), DEFAULT_SAMPLES_ENGINE);
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"), DEFAULT_TAGS_ENGINE);
+
+    /// An explicit `ttl_seconds = 0` stays in `SETTINGS`, generates no `TTL`, and keeps declared `TTL`s of the inner tables.
+    definition = normalizeNewTable(
+        "CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS ttl_seconds = 0 "
+        "SAMPLES ENGINE = AggregatingMergeTree TTL toDateTime(bucket) + INTERVAL 7 DAY "
+        "TAGS ENGINE = ReplacingMergeTree TTL toDateTime(bucket) + INTERVAL 8 DAY");
+    EXPECT_TRUE(definition.contains("ttl_seconds = 0")) << definition;
+    EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
+        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) "
+        "TTL toDateTime(bucket) + toIntervalDay(7) SETTINGS index_granularity = 256, index_granularity_bytes = 262144");
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "TTL toDateTime(bucket) + toIntervalDay(8) SETTINGS index_granularity = 8192");
+
+    /// A non-zero `ttl_seconds` sets `TTL toDateTime(bucket) + toIntervalSecond(ttl_seconds + <bucket_step>)`
+    /// and `ttl_only_drop_parts = 1` on both `SAMPLES` (step 3600) and `TAGS` (step 86400).
+    definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS ttl_seconds = 2592000");
+    EXPECT_TRUE(definition.contains("ttl_seconds = 2592000")) << definition;
+    EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
+        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) "
+        "TTL toDateTime(bucket) + toIntervalSecond(2595600) SETTINGS index_granularity = 256, index_granularity_bytes = 262144, ttl_only_drop_parts = 1");
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "TTL toDateTime(bucket) + toIntervalSecond(2678400) SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1");
+    EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"), DEFAULT_RECENT_SAMPLES_ENGINE);
+
+    /// Custom bucket steps adjust each generated `TTL`, declared `TTL`s are overridden, and an explicit `ttl_only_drop_parts = 0` is kept.
+    definition = normalizeNewTable(
+        "CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS ttl_seconds = 86400, samples_bucket_step_seconds = 600, tags_bucket_step_seconds = 7200 "
+        "SAMPLES ENGINE = AggregatingMergeTree TTL toDateTime(bucket) + INTERVAL 1 HOUR SETTINGS ttl_only_drop_parts = 0 "
+        "TAGS ENGINE = ReplacingMergeTree TTL toDateTime(bucket) + INTERVAL 1 HOUR SETTINGS ttl_only_drop_parts = 0");
+    EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
+        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) "
+        "TTL toDateTime(bucket) + toIntervalSecond(87000) SETTINGS ttl_only_drop_parts = 0, index_granularity = 256, index_granularity_bytes = 262144");
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "TTL toDateTime(bucket) + toIntervalSecond(93600) SETTINGS ttl_only_drop_parts = 0, index_granularity = 8192");
+
+    /// A non-MergeTree tags engine is rejected when `ttl_seconds` is non-zero, values above UInt32::max are rejected,
+    /// and earlier versions reject the setting.
+    EXPECT_EQ(getExceptionCode([]
+    {
+        normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS ttl_seconds = 86400 TAGS ENGINE = Memory");
+    }), ErrorCodes::INVALID_SETTING_VALUE);
+    EXPECT_EQ(getExceptionCode([]
+    {
+        normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS ttl_seconds = 4294967296");
+    }), ErrorCodes::INVALID_SETTING_VALUE);
+    EXPECT_EQ(getExceptionCode([&]
+    {
+        normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + earlier_version_setting + ", ttl_seconds = 86400");
+    }), ErrorCodes::INVALID_SETTING_VALUE);
+    EXPECT_EQ(getExceptionCode([&]
+    {
+        normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + earlier_version_setting + ", ttl_seconds = 0");
+    }), ErrorCodes::INVALID_SETTING_VALUE);
+
+    /// `CREATE ... AS` recomputes the generated `TTL`s when bucket steps or `ttl_seconds` change, strips them when reset to 0 or DEFAULT,
+    /// and strips them when pinned to an earlier version, while keeping customized engine settings.
+    const String src = normalizeNewTable(
+        "CREATE TABLE db.src ENGINE = TimeSeries SETTINGS ttl_seconds = 86400 "
+        "TAGS ENGINE = ReplacingMergeTree SETTINGS min_bytes_for_wide_part = 0");
+
+    definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 3600", src);
+    EXPECT_TRUE(extractInnerEngine(definition, "SAMPLES").contains("TTL toDateTime(bucket) + toIntervalSecond(90000)")) << definition;
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "TTL toDateTime(bucket) + toIntervalSecond(90000) SETTINGS min_bytes_for_wide_part = 0, index_granularity = 8192, ttl_only_drop_parts = 1");
+
+    definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS ttl_seconds = 0", src);
+    EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"), DEFAULT_SAMPLES_ENGINE);
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "SETTINGS min_bytes_for_wide_part = 0, index_granularity = 8192");
+
+    definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS ttl_seconds = DEFAULT", src);
+    EXPECT_FALSE(has_ttl_seconds_setting(definition)) << definition;
+    EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"), DEFAULT_SAMPLES_ENGINE);
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "SETTINGS min_bytes_for_wide_part = 0, index_granularity = 8192");
+
+    definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS " + earlier_version_setting, src);
+    EXPECT_FALSE(has_ttl_seconds_setting(definition)) << definition;
+    EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"), DEFAULT_SAMPLES_ENGINE);
+    EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
+        "ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS min_bytes_for_wide_part = 0, index_granularity = 8192");
 }
