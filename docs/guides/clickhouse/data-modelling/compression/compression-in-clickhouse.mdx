@@ -30,13 +30,12 @@ Using the following query, we can measure the compressed and uncompressed size o
 
 ```sql
 SELECT name,
-   formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-   formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-   round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
+   formatReadableSize(data_compressed_bytes) AS compressed_size,
+   formatReadableSize(data_uncompressed_bytes) AS uncompressed_size,
+   round(data_uncompressed_bytes / data_compressed_bytes, 2) AS ratio
 FROM system.columns
 WHERE table = 'posts'
-GROUP BY name
-ORDER BY sum(data_compressed_bytes) DESC
+ORDER BY data_compressed_bytes DESC
 LIMIT 10
 ```
 
@@ -61,7 +60,7 @@ Compact parts don't report per-column sizes, so `compressed_size` and `uncompres
 
 We show both a compressed and uncompressed size here. Both are important. The compressed size equates to what we will need to read off disk - something we want to minimize for query performance (and storage cost). This data will need to be decompressed prior to reading. The size of this uncompressed size will be dependent on the data type used in this case. Minimizing this size will reduce memory overhead of queries and the amount of data which has to be processed by the query, improving utilization of caches and ultimately query times.
 
-To compare the total size of `posts` with `posts_v3`, the table with optimized types and an ordering key, we can group by table instead:
+To compare the total size of `posts` with `posts_v3`, the table with optimized types and an ordering key, we can sum the columns of each table:
 
 ```sql
 SELECT table,
@@ -85,12 +84,11 @@ The uncompressed size drops by 4 GiB, while the compressed size barely moves. `B
 
 ```sql
 SELECT table, name,
-   formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-   formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-   round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
+   formatReadableSize(data_compressed_bytes) AS compressed_size,
+   formatReadableSize(data_uncompressed_bytes) AS uncompressed_size,
+   round(data_uncompressed_bytes / data_compressed_bytes, 2) AS ratio
 FROM system.columns
 WHERE table IN ('posts', 'posts_v3') AND name IN ('CreationDate', 'LastActivityDate', 'PostTypeId', 'ContentLicense')
-GROUP BY table, name
 ORDER BY name, table
 ```
 
@@ -111,7 +109,7 @@ The right type makes a column smaller before any compression. `DateTime` takes h
 
 ## Choosing the right column compression codec {#choosing-the-right-column-compression-codec}
 
-In most cases you don't have to choose. A column without a `CODEC` clause gets the default codec. [Adaptive codec selection](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) then tries a lightweight codec on every block and keeps the smallest result.
+In most cases you don't have to choose. A column without a `CODEC` clause gets the default codec. During merges, [adaptive codec selection](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) then gives blocks a lightweight codec where that makes them smaller. Inserts are not slowed.
 
 General-purpose codecs, such as `LZ4` and `ZSTD`, compress any bytes. Lightweight codecs, such as `Delta`, `T64` and `ALP`, use properties of the data type and are usually followed by a general-purpose codec. The [`CODEC` reference](/reference/statements/create/table/codec#specialized-codecs) lists these codecs, with others, as specialized codecs.
 
