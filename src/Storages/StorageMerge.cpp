@@ -793,6 +793,19 @@ OrderBreakingConversions findOrderBreakingConversions(const ColumnsDescription &
     return result;
 }
 
+/// The context a `Merge` table reads its children in. With `merge_table_cast_columns_in_children`, a `Merge` table under it,
+/// reached directly or through a table such as `Alias` or `Buffer`, would let its own children evaluate the query in its
+/// types, which this table casts to its own types only when one of its conversions breaks the order. So the tables under a
+/// `Merge` table are read without the setting, as by default (see also `ReadFromMerge::createChildrenPlans`).
+ContextPtr getContextForChildren(const ContextPtr & context)
+{
+    if (!context->getSettingsRef()[Setting::merge_table_cast_columns_in_children])
+        return context;
+    auto children_context = Context::createCopy(context);
+    children_context->setSetting("merge_table_cast_columns_in_children", Field(false));
+    return children_context;
+}
+
 /// Whether the tree passes a column of `table_expression` named in `types` to `_CAST` with its `Merge` type as target.
 bool castsColumnToMergeType(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
 {
@@ -949,6 +962,7 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     /// same snapshot builds the common header (see `read`). Aliases cross that boundary as well, so
     /// they are compared too; `Ephemeral` is not, since it is never read from a source table.
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
+    const auto children_context = getContextForChildren(local_context);
 
     for (const auto & iterator : database_table_iterators)
     {
@@ -964,7 +978,7 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
                 const auto table_metadata = table->getInMemoryMetadataPtr(local_context, false);
                 stage_in_source_tables = std::max(
                     stage_in_source_tables,
-                    table->getQueryProcessingStage(local_context, to_stage,
+                    table->getQueryProcessingStage(children_context, to_stage,
                         table->getStorageSnapshot(table_metadata, local_context), query_info));
 
                 const auto conversions = findOrderBreakingConversions(table_metadata->getColumns(), declared_columns);
@@ -996,9 +1010,11 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     /// Gated on the effective stage, not on `to_stage`: a single-node `Distributed` child returns
     /// `Complete` even for a `FetchColumns` request, and that is deliberately kept above.
     /// With `merge_table_cast_columns_in_children` the children evaluate the query with those columns cast
-    /// to the `Merge` types (see `ReadFromMerge::createChildrenPlans`), which needs the analyzer's query tree.
+    /// to the `Merge` types (see `ReadFromMerge::createChildrenPlans`), which needs the analyzer's query tree. The casts do
+    /// not reach into the expression of an `ALIAS` column of the `Merge` table, which the children would evaluate.
     const bool cast_in_children = local_context->getSettingsRef()[Setting::merge_table_cast_columns_in_children]
-        && query_info.query_tree && query_info.table_expression && all_order_breaking_conversions_castable;
+        && query_info.query_tree && query_info.table_expression && all_order_breaking_conversions_castable
+        && declared_columns.getAliases().empty();
     if (stage > QueryProcessingStage::FetchColumns && any_child_conversion_breaks_order && !cast_in_children)
         return QueryProcessingStage::FetchColumns;
 
@@ -1544,7 +1560,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
     /// an unconvertible aggregate state, every child casts all its drifted columns.
     bool cast_drifted_columns = false;
     if (common_processed_stage > QueryProcessingStage::FetchColumns && settings[Setting::merge_table_cast_columns_in_children]
-        && query_info.query_tree && query_info.table_expression)
+        && query_info.query_tree && query_info.table_expression
+        && merge_storage_snapshot->metadata->getColumns().getAliases().empty())
     {
         const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
         for (const auto & table : selected_tables)
@@ -1624,6 +1641,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             auto modified_context = Context::createCopy(context);
             /// A child is read by its bound identity: names generated for it and its stored definitions are read as written.
             modified_context->setAllowCompoundTableIdentifierQualification(false);
+            /// As in `StorageMerge::getQueryProcessingStage`, see `getContextForChildren`.
+            if (settings[Setting::merge_table_cast_columns_in_children])
+                modified_context->setSetting("merge_table_cast_columns_in_children", Field(false));
             /// See `getChildPlanOptimizationSettings`: a child plan must never use parallel
             /// replicas. The setting is cleared in the context as well, because the
             /// parallel-replicas conversion re-checks `canUseParallelReplicasOnInitiator` against

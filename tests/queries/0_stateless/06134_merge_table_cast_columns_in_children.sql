@@ -25,6 +25,15 @@ DROP TABLE IF EXISTS m_alias;
 DROP TABLE IF EXISTS m_al;
 DROP TABLE IF EXISTS m_sub;
 DROP TABLE IF EXISTS m_tup;
+DROP TABLE IF EXISTS m_ma;
+DROP TABLE IF EXISTS t_nested;
+DROP TABLE IF EXISTS dist_nested;
+DROP TABLE IF EXISTS m_inner;
+DROP TABLE IF EXISTS alias_inner;
+DROP TABLE IF EXISTS buffer_inner;
+DROP TABLE IF EXISTS m_outer;
+DROP TABLE IF EXISTS m_outer_alias;
+DROP TABLE IF EXISTS m_outer_buffer;
 
 -- Four values per millisecond in `t_ns`, so the conversion collapses them.
 CREATE TABLE t_ns (ts DateTime64(9, 'UTC'), n UInt64, c String) ENGINE = MergeTree ORDER BY (ts, c);
@@ -71,6 +80,22 @@ CREATE TABLE dist_tup_new AS t_tup_new ENGINE = Distributed('test_cluster_two_sh
 CREATE TABLE m_tup (ts DateTime64(3, 'UTC'), a Tuple(UInt8, String), b Array(Tuple(UInt8, String)), c Map(String, Tuple(UInt8, String)))
     ENGINE = Merge(currentDatabase(), '^(t_tup_old|dist_tup_new)$');
 
+-- An `ALIAS` column of the `Merge` table itself, over the order-breaking column: the casts do not reach into its
+-- expression, so this `Merge` table keeps the default read.
+CREATE TABLE m_ma (ts DateTime64(3, 'UTC'), n UInt64, a String ALIAS toString(ts)) ENGINE = Merge(currentDatabase(), '^dist_ns$');
+
+-- A `Merge` table under a `Merge` table, directly and through `Alias` and `Buffer`, with an order-breaking conversion
+-- below it and an order-preserving one above it: the tables under a `Merge` table are read without the setting.
+CREATE TABLE t_nested (n Int16) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_nested VALUES (1);
+CREATE TABLE dist_nested AS t_nested ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_nested);
+CREATE TABLE m_inner (n UInt8) ENGINE = Merge(currentDatabase(), '^dist_nested$');
+CREATE TABLE alias_inner ENGINE = Alias('m_inner');
+CREATE TABLE buffer_inner (n UInt8) ENGINE = Buffer(currentDatabase(), m_inner, 1, 10, 100, 10000, 1000000, 10000000, 100000000);
+CREATE TABLE m_outer (n UInt64) ENGINE = Merge(currentDatabase(), '^m_inner$');
+CREATE TABLE m_outer_alias (n UInt64) ENGINE = Merge(currentDatabase(), '^alias_inner$');
+CREATE TABLE m_outer_buffer (n UInt64) ENGINE = Merge(currentDatabase(), '^buffer_inner$');
+
 SELECT '-- default: the children only return their columns';
 SET merge_table_cast_columns_in_children = 0;
 SELECT 'children process the query';
@@ -80,6 +105,7 @@ SELECT 'an ALIAS column, or a tuple padded by position, keeps the default';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_alias ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_al ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_tup ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_ma ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() FROM m WHERE toString(ts) = '2026-01-01 00:00:00.000';
 SELECT count() FROM m WHERE ts = '2026-01-01 00:00:00.000';
 SELECT toString(ts), toTypeName(ts) FROM m ORDER BY ts, n LIMIT 3;
@@ -103,6 +129,11 @@ SELECT sum(a), count() FROM m_al;
 SELECT a, n FROM m_al ORDER BY a, n;
 SELECT a, b, c FROM m_tup ORDER BY ts;
 SELECT toString(ts), a FROM m_tup ORDER BY a;
+SELECT count() FROM m_ma WHERE a = '2026-01-01 00:00:00.000';
+SELECT a, count() FROM m_ma GROUP BY a ORDER BY a LIMIT 2;
+SELECT count() FROM m_outer WHERE bitNot(n) > 1000;
+SELECT count() FROM m_outer_alias WHERE bitNot(n) > 1000;
+SELECT count() FROM m_outer_buffer WHERE bitNot(n) > 1000;
 
 SELECT '-- cast: the children evaluate the query in the `Merge` types, and every answer is the same';
 SET merge_table_cast_columns_in_children = 1;
@@ -113,6 +144,7 @@ SELECT 'an ALIAS column, or a tuple padded by position, keeps the default';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_alias ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_al ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_tup ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_ma ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() FROM m WHERE toString(ts) = '2026-01-01 00:00:00.000';
 SELECT count() FROM m WHERE ts = '2026-01-01 00:00:00.000';
 SELECT toString(ts), toTypeName(ts) FROM m ORDER BY ts, n LIMIT 3;
@@ -136,7 +168,21 @@ SELECT sum(a), count() FROM m_al;
 SELECT a, n FROM m_al ORDER BY a, n;
 SELECT a, b, c FROM m_tup ORDER BY ts;
 SELECT toString(ts), a FROM m_tup ORDER BY a;
+SELECT count() FROM m_ma WHERE a = '2026-01-01 00:00:00.000';
+SELECT a, count() FROM m_ma GROUP BY a ORDER BY a LIMIT 2;
+SELECT count() FROM m_outer WHERE bitNot(n) > 1000;
+SELECT count() FROM m_outer_alias WHERE bitNot(n) > 1000;
+SELECT count() FROM m_outer_buffer WHERE bitNot(n) > 1000;
 
+DROP TABLE m_outer_buffer;
+DROP TABLE m_outer_alias;
+DROP TABLE m_outer;
+DROP TABLE buffer_inner;
+DROP TABLE alias_inner;
+DROP TABLE m_inner;
+DROP TABLE dist_nested;
+DROP TABLE t_nested;
+DROP TABLE m_ma;
 DROP TABLE m_tup;
 DROP TABLE m_sub;
 DROP TABLE m_al;

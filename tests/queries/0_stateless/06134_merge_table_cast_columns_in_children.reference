@@ -6,6 +6,7 @@ an ALIAS column, or a tuple padded by position, keeps the default
 0
 0
 0
+0
 8
 8
 2026-01-01 00:00:00.000	DateTime64(3, \'UTC\')
@@ -53,6 +54,12 @@ an ALIAS column, or a tuple padded by position, keeps the default
 2026-01-01 00:00:00.000	(7,'')
 2026-01-01 00:00:01.000	(8,'x')
 2026-01-01 00:00:01.000	(8,'x')
+8
+2026-01-01 00:00:00.000	8
+2026-01-01 00:00:00.001	8
+1
+1
+1
 -- cast: the children evaluate the query in the `Merge` types, and every answer is the same
 children process the query
 1
@@ -61,6 +68,7 @@ an ALIAS column, or a tuple padded by position, keeps the default
 0
 0
 0
+0
 8
 8
 2026-01-01 00:00:00.000	DateTime64(3, \'UTC\')
@@ -108,3 +116,9 @@ an ALIAS column, or a tuple padded by position, keeps the default
 2026-01-01 00:00:00.000	(7,'')
 2026-01-01 00:00:01.000	(8,'x')
 2026-01-01 00:00:01.000	(8,'x')
+8
+2026-01-01 00:00:00.000	8
+2026-01-01 00:00:00.001	8
+1
+1
+1
