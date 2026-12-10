@@ -31,6 +31,9 @@ public:
 
     [[nodiscard]] bool empty() const { return pending.empty(); }
 
+    /// Returns the bytes of the buffer of the keys that are not in a run yet.
+    [[nodiscard]] size_t allocatedBytes() const { return pending.allocated_bytes(); }
+
 private:
     const size_t keys_in_run;
 

@@ -4,6 +4,7 @@
 #include <Interpreters/DiskSet/RunMerge.h>
 #include <Common/PODArray.h>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -69,6 +70,9 @@ public:
     /// the runs that a concurrent `addSortedRun` took out to write are written by that call, possibly after
     /// this one returns.
     void flushSortedRuns();
+
+    /// Returns the bytes of the sorted runs that wait in memory. Threads may call it while others add runs.
+    [[nodiscard]] size_t getBytesInMemoryRuns() const { return bytes_in_memory_runs.load(std::memory_order_relaxed); }
 
     /// Whether no keys were added. Call after every `add`, `addSortedRun` and `flushSortedRuns` has returned.
     bool empty() const { return run_builder.empty() && memory_runs.empty() && file_runs.empty(); }
@@ -140,9 +144,10 @@ private:
     /// `flushSortedRuns`.
     std::mutex mutex;
 
-    /// Runs of sorted distinct keys, and the bytes that the runs in memory take.
+    /// Runs of sorted distinct keys, and the bytes that the runs in memory take, which threads read without
+    /// the lock (see `getBytesInMemoryRuns`).
     std::vector<Run> memory_runs;
-    size_t bytes_in_memory_runs = 0;
+    std::atomic<size_t> bytes_in_memory_runs = 0;
     std::vector<FileRun> file_runs;
 };
 

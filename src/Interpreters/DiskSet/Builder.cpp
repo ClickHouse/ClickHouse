@@ -144,6 +144,7 @@ public:
     void addSortedRun(ColumnPtr keys) override;
     void flushSortedRuns() override { sorter.flushSortedRuns(); }
     [[nodiscard]] size_t getBytesInSortedRun(size_t num_threads) const override;
+    [[nodiscard]] size_t getBytesInMemoryRuns() const override { return sorter.getBytesInMemoryRuns(); }
     std::unique_ptr<DiskSet> finish() override;
     [[nodiscard]] bool isTruncated() const override { return truncated; }
 

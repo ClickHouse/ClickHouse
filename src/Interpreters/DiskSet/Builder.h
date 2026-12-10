@@ -53,6 +53,10 @@ public:
     /// the one buffer of `add` does. The caller supplies a positive number of threads.
     [[nodiscard]] virtual size_t getBytesInSortedRun(size_t num_threads) const = 0;
 
+    /// Returns the bytes of the sorted runs that wait in memory for a write to a temporary file. Threads may
+    /// call it while others add runs.
+    [[nodiscard]] virtual size_t getBytesInMemoryRuns() const = 0;
+
     /// Writes each distinct key once, up to the size limits. Call once, after every `add`, `addSortedRun` and
     /// `flushSortedRuns` has returned.
     virtual std::unique_ptr<DiskSet> finish() = 0;

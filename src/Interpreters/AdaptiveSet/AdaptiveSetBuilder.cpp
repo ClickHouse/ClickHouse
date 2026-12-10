@@ -26,6 +26,7 @@
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 
+#include <atomic>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -184,8 +185,11 @@ public:
             return {};
 
         /// An automatic spill drains only the stream that trips the threshold, so the buffers of the other
-        /// streams stay spillable.
-        const size_t bytes = buffered_bytes.load(std::memory_order_relaxed);
+        /// streams stay spillable. Once the streams spill, so do the runs that they sort and the runs that
+        /// wait for a write.
+        size_t bytes = buffered_bytes.load(std::memory_order_relaxed) + run_bytes.load(std::memory_order_relaxed);
+        if (spilling.load(std::memory_order_acquire))
+            bytes += disk_set_builder->getBytesInMemoryRuns();
         if (!bytes)
             return {};
 
@@ -200,20 +204,26 @@ public:
     size_t spill() override
     {
         std::unique_lock request_lock(spill_request_mutex, std::try_to_lock);
-        if (!request_lock.owns_lock() || !getMemoryStats().spillable_memory_bytes)
+        if (!request_lock.owns_lock())
+            return 0;
+        const size_t bytes = getMemoryStats().spillable_memory_bytes;
+        if (!bytes)
             return 0;
 
         startSpilling("memory scheduler request", /*requested=*/true);
-        size_t bytes = 0;
         for (auto & stream : streams)
         {
             std::lock_guard lock(stream.mutex);
             /// A run builder takes the memory of a whole run with its first keys, so a request to free memory
             /// sizes the run to what the stream buffers, and drops the builder once its run is handed over.
-            bytes += spillStream(stream, std::min(spill_run_bytes, bufferedBytes(stream)));
+            spillStream(stream, std::min(spill_run_bytes, bufferedBytes(stream)));
             finishRuns(stream);
             if (auto * spilled = std::get_if<Spilled>(&stream.phase))
+            {
+                const size_t bytes_before = runBytes(stream);
                 spilled->run_builder.reset();
+                accountRunBytes(stream, bytes_before);
+            }
         }
 
         /// The reservation expects to reclaim memory when this job returns, so the runs below the normal
@@ -263,6 +273,13 @@ private:
     {
         const auto * routed = std::get_if<Routed>(&stream.phase);
         return routed && routed->keys ? routed->keys->getByteCount() + routed->filter->getByteCount() : 0;
+    }
+
+    /// Returns the bytes of the run that `stream` sorts after it spilled.
+    static size_t runBytes(const Stream & stream)
+    {
+        const auto * spilled = std::get_if<Spilled>(&stream.phase);
+        return spilled && spilled->run_builder ? spilled->run_builder->allocatedBytes() : 0;
     }
 
     /// Routes the chunks of the streams that finished while the set could still be small. They take at most
@@ -389,11 +406,9 @@ private:
             set->limits.check(distinct_keys, 0, "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
     }
 
-    /// Updates the shared total after a stream changes its buffers. Unsigned addition handles decreases.
-    void accountBufferedBytes(const Stream & stream, size_t before)
-    {
-        buffered_bytes.fetch_add(bufferedBytes(stream) - before, std::memory_order_relaxed);
-    }
+    /// Updates the shared totals after a stream changes its buffers or its run.
+    void accountBufferedBytes(const Stream & stream, size_t before) { addChange(buffered_bytes, before, bufferedBytes(stream)); }
+    void accountRunBytes(const Stream & stream, size_t before) { addChange(run_bytes, before, runBytes(stream)); }
 
     void spillStreamIfNeeded(Stream & stream)
     {
@@ -469,14 +484,14 @@ private:
         ProfileEvents::increment(ProfileEvents::SetsSpilledToDisk);
     }
 
-    /// Moves `stream` to the `Spilled` phase. Its buffered fingerprints go to runs of `run_bytes`, which go
-    /// to the disk builder as they complete. Returns the bytes of the fingerprints. A stream that holds its
-    /// chunks keeps them. The caller holds the mutex of the stream, or no stream is active.
-    size_t spillStream(Stream & stream, size_t run_bytes)
+    /// Moves `stream` to the `Spilled` phase. Its buffered fingerprints go to runs of `bytes_in_run`, which
+    /// go to the disk builder as they complete. A stream that holds its chunks keeps them. The caller holds
+    /// the mutex of the stream, or no stream is active.
+    void spillStream(Stream & stream, size_t bytes_in_run)
     {
         auto * routed = std::get_if<Routed>(&stream.phase);
         if (!routed)
-            return 0;
+            return;
 
         const std::unique_ptr<RepeatFilter<Key, Hashes>> filter = std::move(routed->filter);
         const std::unique_ptr<BufferedKeys<Key, Hashes>> keys = std::move(routed->keys);
@@ -484,7 +499,7 @@ private:
         const size_t bytes = keys ? keys->getByteCount() + filter->getByteCount() : 0;
         if (keys && (keys->getKeyCount() || filter->getLocalDistinctCount()))
         {
-            spilled.run_builder.emplace(run_bytes);
+            spilled.run_builder.emplace(bytes_in_run);
             const size_t block_size = std::max<size_t>(1, set->getSpillSettings().max_block_size);
             const auto add_to_runs = [&](std::span<const Key> fingerprints) { addToRuns(stream, fingerprints); };
 
@@ -493,7 +508,6 @@ private:
             keys->drain(block_size, add_to_runs);
         }
         buffered_bytes.fetch_sub(bytes, std::memory_order_relaxed);
-        return bytes;
     }
 
     /// Adds fingerprints to the run of `stream`, and gives the run that they complete to the disk builder.
@@ -501,9 +515,12 @@ private:
     void addToRuns(Stream & stream, std::span<const Key> fingerprints)
     {
         auto & run_builder = std::get<Spilled>(stream.phase).run_builder;
+        const size_t bytes_before = runBytes(stream);
         if (!run_builder)
             run_builder.emplace(spill_run_bytes);
-        if (auto run = run_builder->add(fingerprints))
+        auto run = run_builder->add(fingerprints);
+        accountRunBytes(stream, bytes_before);
+        if (run)
             addRunToDisk(std::move(*run));
     }
 
@@ -514,7 +531,10 @@ private:
         auto * spilled = std::get_if<Spilled>(&stream.phase);
         if (!spilled || !spilled->run_builder)
             return;
-        if (auto run = spilled->run_builder->finish())
+        const size_t bytes_before = runBytes(stream);
+        auto run = spilled->run_builder->finish();
+        accountRunBytes(stream, bytes_before);
+        if (run)
             addRunToDisk(std::move(*run));
     }
 
@@ -543,6 +563,10 @@ private:
 
     /// The bytes of the fingerprints that the streams buffer, for the spill decisions.
     std::atomic<size_t> buffered_bytes{0};
+
+    /// The bytes of the runs that the streams sort after they spilled, for the spill requests of the memory
+    /// scheduler.
+    std::atomic<size_t> run_bytes{0};
 
     /// Set once the fingerprints go to disk. `disk_set_builder` and `spill_run_bytes`, the bytes of the runs
     /// that each stream sorts, are set with it under `start_spill_mutex`, which is taken after the mutex of a
