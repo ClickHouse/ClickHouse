@@ -55,9 +55,7 @@ public:
 
     virtual void parseArgumentsImpl(ASTs & args, const ContextPtr & context)
     {
-        auto configuration_to_initialize = getConfiguration(context);
-        configuration_to_initialize->arguments_from_stored_definition = arguments_from_stored_definition;
-        StorageObjectStorageConfiguration::initialize(*configuration_to_initialize, args, context, true);
+        StorageObjectStorageConfiguration::initialize(*getConfiguration(context), args, context, true);
     }
 
     static void updateStructureAndFormatArgumentsIfNeeded(
@@ -87,7 +85,7 @@ protected:
         bool is_insert_query) const override;
 
     const char * getStorageEngineName() const override { return Definition::storage_engine_name; }
-    std::string_view getFunctionURI() const override { return configuration->getRawURI(); }
+    const String & getFunctionURI() const override { return configuration->getRawURI(); }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
@@ -99,7 +97,6 @@ protected:
 
     mutable StorageObjectStorageConfigurationPtr configuration;
     mutable ObjectStoragePtr object_storage;
-    mutable bool object_storage_is_readonly = false;
     ColumnsDescription structure_hint;
     std::shared_ptr<Settings> settings;
 

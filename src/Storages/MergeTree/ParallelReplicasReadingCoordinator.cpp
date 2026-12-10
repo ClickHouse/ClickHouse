@@ -1,5 +1,4 @@
 #include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
-#include <Common/SetWithMemoryTracking.h>
 
 #include <algorithm>
 #include <iterator>
@@ -21,7 +20,6 @@
 #include <fmt/format.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
-#include <Common/OpenTelemetryTraceContext.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
@@ -109,7 +107,7 @@ struct Part
     mutable RangesInDataPartDescription description;
     // FIXME: This is needed to put this struct in set
     // and modify through iterator
-    mutable SetWithMemoryTracking<size_t> replicas;
+    mutable std::set<size_t> replicas;
 
     bool operator<(const Part & rhs) const { return description.info < rhs.description.info; }
 };
@@ -218,7 +216,7 @@ public:
     /// spurious `false` only costs one exact scan, and a spurious `true` only misses an early
     /// release and falls back to the previous behaviour. The default is deliberately the latter.
     virtual bool mayHaveUnassignedRanges() const { return true; }
-    virtual bool initializedWithEmptyRanges() const = 0;
+    virtual bool initializedWithEmptyRanges() const { return false; }
     /// The working set of parts for this stream — what the coordinator will actually serve in
     /// handleRequest. Captured from the first announcement (in the snapshot-pinned topology that
     /// is the initiator's own pre-split parts list, so this is exactly the per-split assignment)
@@ -383,9 +381,6 @@ private:
         RangesInDataPartsDescription & description);
 
     size_t computeConsistentHash(const std::string & part_name, size_t segment_begin, ScanMode scan_mode) const;
-    /// The replica allowed to steal the segment from its owner: one of the other replicas, so that a slow owner
-    /// cannot keep its segments to itself. Equals the owner only when there is a single replica.
-    size_t computeStealer(const std::string & part_name, size_t segment_begin) const;
 
     void tryToTakeFromDistributionQueue(
         size_t replica_num, size_t min_marks_per_request, size_t & current_marks_amount, RangesInDataPartsDescription & description);
@@ -693,7 +688,7 @@ void DefaultCoordinator::tryToStealFromQueue(
             {
                 chassert(owner >= 0);
                 const size_t segment_begin = roundDownToMultiple(range.begin, mark_segment_size);
-                can_take = computeStealer(part_ranges.getPartOrProjectionName(), segment_begin) == replica_num;
+                can_take = computeConsistentHash(part_ranges.getPartOrProjectionName(), segment_begin, scan_mode) == replica_num;
             }
             else
             {
@@ -837,8 +832,10 @@ void DefaultCoordinator::enqueueToStealerOrStealingQueue(const RangesInDataPartD
     auto && range = RangesInDataPartDescription{.info = description.info, .ranges = {segment},
                                                 .projection_name = description.projection_name,
                                                 .min_marks_per_task = description.min_marks_per_task};
-    const auto stealer_by_hash
-        = computeStealer(description.getPartOrProjectionName(), roundDownToMultiple(segment.begin, mark_segment_size));
+    const auto stealer_by_hash = computeConsistentHash(
+        description.getPartOrProjectionName(),
+        roundDownToMultiple(segment.begin, mark_segment_size),
+        ScanMode::TakeWhatsMineForStealing);
     if (possiblyCanReadPart(stealer_by_hash, description))
     {
         distribution_by_hash_queue[stealer_by_hash].insert(std::move(range));
@@ -859,22 +856,6 @@ size_t DefaultCoordinator::computeConsistentHash(const std::string & part_name, 
     hash.update(segment_begin);
     hash.update(scan_mode);
     return ConsistentHashing(hash.get64(), replicas_count);
-}
-
-size_t DefaultCoordinator::computeStealer(const std::string & part_name, size_t segment_begin) const
-{
-    const size_t owner = computeConsistentHash(part_name, segment_begin, ScanMode::TakeWhatsMineByHash);
-    if (replicas_count == 1)
-        return owner;
-
-    chassert(segment_begin % mark_segment_size == 0);
-    auto hash = SipHash();
-    hash.update(part_name);
-    hash.update(segment_begin);
-    hash.update(ScanMode::TakeWhatsMineForStealing);
-    /// Choose among the other `replicas_count - 1` replicas, skipping the owner.
-    const size_t stealer = ConsistentHashing(hash.get64(), replicas_count - 1);
-    return stealer >= owner ? stealer + 1 : stealer;
 }
 
 ParallelReadResponse DefaultCoordinator::handleRequest(ParallelReadRequest request)
@@ -1003,13 +984,6 @@ public:
     void doHandleInitialAllRangesAnnouncement([[maybe_unused]] InitialAllRangesAnnouncement announcement) override;
     void markReplicaAsUnavailable(size_t replica_number) override;
     bool isReadingCompleted() const override;
-
-    /// An in-order stream whose announcement carried no parts is as empty as a `Default` one. Saying
-    /// otherwise - the base class answers `false` for anything that does not override this - makes a
-    /// fragment whose streams were all pruned away look like it still had ranges to hand out, and the
-    /// release of the replicas that got nothing then trips over its own "someone must have been used"
-    /// check.
-    bool initializedWithEmptyRanges() const override { return state_initialized && all_parts_to_read.empty(); }
 
     RangesInDataPartsDescription getRegisteredParts() const override
     {
@@ -1236,20 +1210,6 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
     ProfileEvents::increment(ProfileEvents::ParallelReplicasNumRequests);
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ParallelReplicasHandleAnnouncementMicroseconds);
 
-    OpenTelemetry::SpanHolder span("ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement");
-    if (span.isTraceEnabled())
-    {
-        span.addAttribute("clickhouse.replica_num", announcement.replica_num);
-        span.addAttributeIfNotEmpty("clickhouse.stream_id", announcement.stream_id);
-        span.addAttribute("clickhouse.mode", magic_enum::enum_name(announcement.mode));
-        span.addAttribute("clickhouse.parts", announcement.description.size());
-
-        size_t marks_announced = 0;
-        for (const auto & part : announcement.description)
-            marks_announced += part.ranges.getNumberOfMarks();
-        span.addAttribute("clickhouse.marks", marks_announced);
-    }
-
     InitialAllRangesAnnouncementResponse response;
     response.stream_id = announcement.stream_id;
 
@@ -1293,8 +1253,6 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
     }
 
     const bool first_announcement_for_stream = !stream_to_coordinator.contains(announcement.stream_id);
-    /// A `Default` mode replica discards the parts list unless it asked for the analyzed ranges.
-    const bool needs_parts = announcement.mode != CoordinationMode::Default || announcement.wants_analyzed_ranges;
 
     auto coordinator = getOrCreateCoordinator(announcement.stream_id, announcement.mode);
 
@@ -1311,9 +1269,6 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
     if (first_announcement_for_stream)
         stream_to_registered_parts[response.stream_id] = coordinator->getRegisteredParts();
 
-    if (!needs_parts)
-        return response;
-
     if (auto it = stream_to_registered_parts.find(response.stream_id); it != stream_to_registered_parts.end())
         response.parts = it->second;
 
@@ -1325,21 +1280,13 @@ ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelR
     ProfileEvents::increment(ProfileEvents::ParallelReplicasNumRequests);
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ParallelReplicasHandleRequestMicroseconds);
 
-    OpenTelemetry::SpanHolder span("ParallelReplicasReadingCoordinator::handleRequest");
-    if (span.isTraceEnabled())
-    {
-        span.addAttribute("clickhouse.replica_num", request.replica_num);
-        span.addAttributeIfNotEmpty("clickhouse.stream_id", request.stream_id);
-        span.addAttribute("clickhouse.mode", magic_enum::enum_name(request.mode));
-    }
-
     ParallelReadResponse response;
     response.finish = true;
 
     if (is_reading_completed)
         return response;
 
-    SetWithMemoryTracking<size_t> replicas_to_exclude;
+    std::set<size_t> replicas_to_exclude;
     bool reading_assignment_has_been_completed = false;
     {
         std::lock_guard lock(mutex);
@@ -1483,40 +1430,14 @@ ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelR
         }
     }
 
-    if (span.isTraceEnabled())
-    {
-        size_t marks_assigned = 0;
-        for (const auto & part : response.description)
-            marks_assigned += part.ranges.getNumberOfMarks();
-        span.addAttribute("clickhouse.marks_assigned", marks_assigned);
-        span.addAttribute("clickhouse.finish", static_cast<UInt64>(response.finish));
-    }
-
     return response;
 }
 
 void ParallelReplicasReadingCoordinator::markReplicaAsUnavailable(size_t replica_number)
 {
-    std::lock_guard lock(mutex);
-    markReplicaAsUnavailableLocked(replica_number);
-}
-
-bool ParallelReplicasReadingCoordinator::markReplicaAsUnavailableIfUnused(size_t replica_number)
-{
-    std::lock_guard lock(mutex);
-    if (replicas_used.contains(replica_number))
-        return false;
-
-    if (!unavailable_replicas.contains(replica_number) && unavailable_replicas.size() + 1 == replicas_count)
-        return false;
-
-    markReplicaAsUnavailableLocked(replica_number);
-    return true;
-}
-
-void ParallelReplicasReadingCoordinator::markReplicaAsUnavailableLocked(size_t replica_number)
-{
     ProfileEvents::increment(ProfileEvents::ParallelReplicasUnavailableCount);
+
+    std::lock_guard lock(mutex);
 
     auto [_, inserted] = unavailable_replicas.insert(replica_number);
     if (!inserted)
@@ -1598,29 +1519,6 @@ ParallelReplicasReadingCoordinator::~ParallelReplicasReadingCoordinator()
 {
     // the profile event is not in constructor to check that coordinator is destroyed
     ProfileEvents::increment(ProfileEvents::ParallelReplicasQueryCount);
-
-    /// The span itself is emitted by the member's destructor.
-    if (summary_span.isTraceEnabled())
-    {
-        summary_span.addAttribute("clickhouse.replicas_count", replicas_count);
-        summary_span.addAttribute("clickhouse.replicas_used", replicas_used.size());
-        summary_span.addAttribute("clickhouse.unavailable_replicas", unavailable_replicas.size());
-        summary_span.addAttribute("clickhouse.streams", stream_to_coordinator.size());
-        summary_span.addAttribute("clickhouse.reading_completed", static_cast<UInt64>(is_reading_completed.load()));
-
-        size_t total_requests = 0;
-        size_t total_marks_assigned = 0;
-        for (const auto & [_, coordinator] : stream_to_coordinator)
-        {
-            for (const auto & stat : coordinator->stats)
-            {
-                total_requests += stat.number_of_requests;
-                total_marks_assigned += stat.sum_marks;
-            }
-        }
-        summary_span.addAttribute("clickhouse.requests", total_requests);
-        summary_span.addAttribute("clickhouse.marks_assigned", total_marks_assigned);
-    }
 }
 
 void ParallelReplicasReadingCoordinator::setProgressCallback(ProgressCallback callback)

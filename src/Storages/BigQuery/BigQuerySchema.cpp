@@ -193,17 +193,6 @@ BigQueryField parseField(const Poco::JSON::Object::Ptr & field_object)
     if (field_object->has("scale"))
         field.scale = field_object->get("scale").convert<UInt64>();
 
-    if (field_object->has("collation"))
-        field.collation = field_object->getValue<String>("collation");
-
-    if (field.type == BigQueryField::Type::Range)
-    {
-        /// {"type": "RANGE", "rangeElementType": {"type": "DATE"}}
-        auto element_type = field_object->getObject("rangeElementType");
-        if (element_type && element_type->has("type"))
-            field.range_element_type = parseFieldType(element_type->getValue<String>("type"));
-    }
-
     if (field.type == BigQueryField::Type::Record)
     {
         auto children = field_object->getArray("fields");
@@ -271,8 +260,7 @@ bool bigQueryFieldsIdentical(const BigQueryField & lhs, const BigQueryField & rh
     /// `has_default` is deliberately not compared either: a `defaultValueExpression` only affects fields
     /// a row omits, not how the written columns are encoded, so adding or dropping a default is not drift.
     if (lhs.name != rhs.name || lhs.type != rhs.type || lhs.repeated != rhs.repeated || lhs.required != rhs.required
-        || lhs.precision != rhs.precision || lhs.scale != rhs.scale || lhs.range_element_type != rhs.range_element_type
-        || lhs.children.size() != rhs.children.size())
+        || lhs.precision != rhs.precision || lhs.scale != rhs.scale || lhs.children.size() != rhs.children.size())
         return false;
 
     /// A RECORD's children are positional in the response, so their order matters as well.

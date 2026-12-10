@@ -27,12 +27,6 @@ concept is_native_uint = is_any_of<T, UInt8, UInt16, UInt32, UInt64>;
 template <typename T>
 concept is_big_uint = is_any_of<T, UInt128, UInt256>;
 
-template <typename T>
-concept is_native_int = is_any_of<T, Int8, Int16, Int32, Int64>;
-
-template <typename T>
-concept is_signed_int = is_native_int<T> || is_any_of<T, Int128, Int256>;
-
 namespace detail
 {
 
@@ -156,9 +150,8 @@ UInt64 hornerMod(const T & num, UInt64 modulus)
 {
     static_assert(std::is_same_v<T, UInt128> || std::is_same_v<T, UInt256>);
     UInt64 remainder = 0;
-    for (size_t i = std::size(num.items); i > 0;)
+    for (size_t i = std::size(num.items); i-- > 0;)
     {
-        --i;
         __uint128_t accumulator = (static_cast<__uint128_t>(remainder) << 64) | num.items[i];
         remainder = static_cast<UInt64>(accumulator % modulus);
     }
@@ -246,23 +239,6 @@ UInt8 isProbablePrime(const T & num, unsigned rounds, const std::function<void()
     pcg64 rng(DefaultHash<T>{}(num));
 
     return boost::multiprecision::miller_rabin_test(boost_num, rounds, rng);
-}
-
-/// Negative numbers are not prime.
-template <is_native_int T>
-inline UInt8 isPrime(T num)
-{
-    if (num <= 0)
-        return 0;
-    return isPrime(static_cast<make_unsigned_t<T>>(num));
-}
-
-template <is_signed_int T>
-UInt8 isProbablePrime(const T & num, unsigned rounds, const std::function<void()> & check_cancellation = {})
-{
-    if (num <= 0)
-        return 0;
-    return isProbablePrime(static_cast<make_unsigned_t<T>>(num), rounds, check_cancellation);
 }
 
 }

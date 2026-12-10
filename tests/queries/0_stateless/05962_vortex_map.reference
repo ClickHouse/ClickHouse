@@ -1,7 +1,0 @@
-m	Map(String, UInt64)					
-nullable_values	Map(Int32, Nullable(String))					
-array_values	Map(String, Array(UInt64))					
-in_tuple	Tuple(\n    `1` Map(String, UInt64))					
-{}	{0:'0'}	{'x':[]}	({'t':0})
-{'0':0}	{1:NULL}	{'x':[0]}	({'t':1})
-{'0':0,'1':1}	{2:'2'}	{'x':[0,1]}	({'t':2})
