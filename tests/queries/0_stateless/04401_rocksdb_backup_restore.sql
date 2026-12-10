@@ -1,4 +1,4 @@
--- Tags: use-rocksdb, no-fasttest
+-- Tags: use-rocksdb, no-fasttest, no-ordinary-database
 -- Tag no-fasttest: rocksdb engine is not enabled in fasttest build (ENABLE_LIBRARIES=0)
 
 -- EmbeddedRocksDB used to back up only table metadata, silently dropping all data on restore.
@@ -190,3 +190,18 @@ RESTORE TABLE 04401_rocksdb_rmv_target FROM Memory('04401_rocksdb_rmv_replace_ba
 SELECT count() FROM 04401_rocksdb_rmv_target;
 
 DROP TABLE 04401_rocksdb_rmv_target SYNC;
+
+-- Such a backup can also be restored into an existing table of another engine, which keeps its rows.
+DROP TABLE IF EXISTS 04401_rocksdb_xeng_src SYNC;
+DROP TABLE IF EXISTS 04401_rocksdb_xeng_dst SYNC;
+
+CREATE TABLE 04401_rocksdb_xeng_src (k UInt64, v String) ENGINE = EmbeddedRocksDB PRIMARY KEY k;
+CREATE TABLE 04401_rocksdb_xeng_dst (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
+INSERT INTO 04401_rocksdb_xeng_src VALUES (1, 'a'), (2, 'b');
+INSERT INTO 04401_rocksdb_xeng_dst VALUES (5, 'e');
+BACKUP TABLE 04401_rocksdb_xeng_src EXCEPT DATA FROM TABLE 04401_rocksdb_xeng_src TO Memory('04401_rocksdb_xeng_backup') FORMAT Null;
+RESTORE TABLE 04401_rocksdb_xeng_src AS 04401_rocksdb_xeng_dst FROM Memory('04401_rocksdb_xeng_backup') SETTINGS allow_different_table_def = 1 FORMAT Null;
+SELECT count() FROM 04401_rocksdb_xeng_dst;
+
+DROP TABLE 04401_rocksdb_xeng_src SYNC;
+DROP TABLE 04401_rocksdb_xeng_dst SYNC;

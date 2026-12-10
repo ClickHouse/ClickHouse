@@ -606,8 +606,15 @@ bool StorageEmbeddedRocksDB::optimize(
 /// are identical to a plain scan/write.
 static constexpr std::string_view rocksdb_backup_data_filename = "data.bin";
 
-/// Written instead of data.bin when the backup leaves the data of the table out (see backupWithoutData()).
-static constexpr std::string_view rocksdb_backup_no_data_filename = "no_data.txt";
+/// Written instead of data.bin when the backup leaves the data of the table out (see backupWithoutData()). It is
+/// next to the data folder, not in it: other engines and older servers take any file in that folder for data.
+static String getNoDataMarkerPath(const String & data_path_in_backup)
+{
+    std::string_view path = data_path_in_backup;
+    while (path.ends_with('/'))
+        path.remove_suffix(1);
+    return String{path} + ".no_data";
+}
 
 /// Small companion file recording the source table's ttl argument. The backed-up value bytes are
 /// ttl-format-dependent (a ttl > 0 table is a DBWithTTL whose values carry a trailing 4-byte creation
@@ -793,8 +800,7 @@ void StorageEmbeddedRocksDB::backupData(BackupEntriesCollector & backup_entries_
 void StorageEmbeddedRocksDB::backupWithoutData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup)
 {
     /// Not registered with addRocksDBTable(): a table without data must not be elected to dump a shared rocksdb_dir.
-    backup_entries_collector.addBackupEntry(
-        fs::path(data_path_in_backup) / rocksdb_backup_no_data_filename, std::make_shared<BackupEntryFromMemory>(String{}));
+    backup_entries_collector.addBackupEntry(getNoDataMarkerPath(data_path_in_backup), std::make_shared<BackupEntryFromMemory>(String{}));
 }
 
 /// backupData() always writes data.bin (holding zero records for an empty table). Peeking at the
@@ -810,12 +816,13 @@ void StorageEmbeddedRocksDB::restoreDataFromBackup(RestorerFromBackup & restorer
     auto backup = restorer.getBackup();
 
     /// A backup that keeps the data of the table has data.bin (even for an empty table), one that leaves it out has
-    /// no_data.txt. Having neither means a structure_only backup, a metadata-only backup made before #109213 was fixed, or a
-    /// corrupted backup: restoring it as data would silently recreate an empty table, so fail closed.
+    /// a `.no_data` file next to the data folder. Having neither means a structure_only backup, a metadata-only backup
+    /// made before #109213 was fixed, or a corrupted backup: restoring it as data would silently recreate an empty
+    /// table, so fail closed.
     String data_file = fs::path(data_path_in_backup) / rocksdb_backup_data_filename;
     if (!backup->fileExists(data_file))
     {
-        if (backup->fileExists(fs::path(data_path_in_backup) / rocksdb_backup_no_data_filename))
+        if (backup->fileExists(getNoDataMarkerPath(data_path_in_backup)))
             return;
         throw Exception(
             ErrorCodes::CANNOT_RESTORE_TABLE,

@@ -844,7 +844,12 @@ void StorageTimeSeries::backupData(BackupEntriesCollector & backup_entries_colle
         if (isInnerTable(target_kind))
         {
             auto table = getTargetTable(target_kind, backup_entries_collector.getContext());
-            table->backupData(backup_entries_collector, getTargetDataPathInBackup(target_kind, data_path_in_backup), {});
+            String kind_str{magic_enum::enum_name(target_kind)};
+            boost::algorithm::to_lower(kind_str);
+            /// A table of an older version keeps the folder name "metrics", so an older server can restore the backup.
+            if (target_kind == ViewTarget::MetricFamilies && getVersion() < TimeSeriesVersion::MIN_WITH_METRIC_FAMILIES_TARGET_NAME)
+                kind_str = "metrics";
+            table->backupData(backup_entries_collector, joinBackupPath(data_path_in_backup, kind_str), {});
         }
     }
 }
@@ -859,19 +864,13 @@ void StorageTimeSeries::backupWithoutData(BackupEntriesCollector & backup_entrie
         if (isInnerTable(target_kind))
         {
             if (auto table = tryGetTargetTable(target_kind, backup_entries_collector.getContext()))
-                table->backupWithoutData(backup_entries_collector, getTargetDataPathInBackup(target_kind, data_path_in_backup));
+            {
+                String kind_str{magic_enum::enum_name(target_kind)};
+                boost::algorithm::to_lower(kind_str);
+                table->backupWithoutData(backup_entries_collector, joinBackupPath(data_path_in_backup, kind_str));
+            }
         }
     }
-}
-
-String StorageTimeSeries::getTargetDataPathInBackup(ViewTarget::Kind target_kind, const String & data_path_in_backup) const
-{
-    String kind_str{magic_enum::enum_name(target_kind)};
-    boost::algorithm::to_lower(kind_str);
-    /// A table of an older version keeps the folder name "metrics", so an older server can restore the backup.
-    if (target_kind == ViewTarget::MetricFamilies && getVersion() < TimeSeriesVersion::MIN_WITH_METRIC_FAMILIES_TARGET_NAME)
-        kind_str = "metrics";
-    return joinBackupPath(data_path_in_backup, kind_str);
 }
 
 void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> &)
@@ -881,6 +880,7 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
     if (!hasInnerTables())
         return;
 
+    auto backup = restorer.getBackup();
     for (auto target_kind : getTargetKinds())
     {
         /// We restore the target table's data only if it's inner.
@@ -891,10 +891,12 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
             boost::algorithm::to_lower(kind_str);
             String target_data_path = joinBackupPath(data_path_in_backup, kind_str);
             /// Support legacy backups where the samples folder was named "data" instead of "samples".
-            if (target_kind == ViewTarget::Samples && !restorer.getBackup()->hasFiles(target_data_path))
+            if (target_kind == ViewTarget::Samples && !backup->hasFiles(target_data_path)
+                && backup->hasFiles(joinBackupPath(data_path_in_backup, "data")))
                 target_data_path = joinBackupPath(data_path_in_backup, "data");
             /// Support backups where the metric families folder was named "metrics" instead of "metricfamilies".
-            if (target_kind == ViewTarget::MetricFamilies && !restorer.getBackup()->hasFiles(target_data_path))
+            if (target_kind == ViewTarget::MetricFamilies && !backup->hasFiles(target_data_path)
+                && backup->hasFiles(joinBackupPath(data_path_in_backup, "metrics")))
                 target_data_path = joinBackupPath(data_path_in_backup, "metrics");
             table->restoreDataFromBackup(restorer, target_data_path, {});
         }

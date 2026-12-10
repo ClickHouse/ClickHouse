@@ -157,9 +157,6 @@ private:
     /// Auxiliary recent samples and time ranges targets do not count as owned data targets.
     bool hasInnerRequiredTables() const;
 
-    /// Returns the folder of the inner target table of the given kind in a backup of this table.
-    String getTargetDataPathInBackup(ViewTarget::Kind target_kind, const String & data_path_in_backup) const;
-
     /// Implementation for getTargetTable() and tryGetTargetTable().
     StoragePtr getTargetTableImpl(ViewTarget::Kind target_kind, const ContextPtr & local_context, bool throw_if_not_found) const;
 
