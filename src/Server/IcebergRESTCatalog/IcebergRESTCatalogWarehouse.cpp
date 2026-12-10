@@ -123,6 +123,8 @@ String getSTSEndpointForWebIdentity(const S3::Client & warehouse_s3_client)
 /// The same values that the S3 client of the warehouse uses.
 S3::ResolvedWebIdentitySettings getWebIdentityOfServer()
 {
+    /// Initializes AWS SDK. Profile lookup below needs it.
+    S3::ClientFactory::instance();
     auto web_identity = S3::resolveWebIdentitySettingsFromEnvironmentAndProfile(/*role_arn_*/ "");
     if (web_identity.role_arn.empty() || web_identity.token_file.empty())
         throw Exception(

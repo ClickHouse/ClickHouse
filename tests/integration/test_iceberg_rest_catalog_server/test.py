@@ -847,9 +847,15 @@ def test_survives_server_restart(started_cluster):
     ns = f"restart_{uuid.uuid4().hex[:8]}"
     create_namespace([ns], properties={"owner": "asya"})
     create_namespace([ns, "eu"])
+    server_warehouse_name = f"server_{uuid.uuid4().hex[:8]}"
+    create_server_warehouse(server_warehouse_name)
 
     # A full restart drops all server state, so the namespaces must come back from Keeper.
     restart_node()
+
+    # A `server` warehouse loads as the first S3 operation after the restart.
+    assert catalog_request("GET", f"/v1/{server_warehouse_name}/namespaces").json()["namespaces"] == []
+    delete_warehouse(server_warehouse_name)
 
     assert [ns] in list_namespaces()
     assert list_namespaces(parent=ns) == [[ns, "eu"]]
