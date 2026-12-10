@@ -1,5 +1,6 @@
 #include <list>
 #include <iostream>
+#include <Common/EventNotifier.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
@@ -28,6 +29,7 @@ try
         return 1;
     }
 
+    DB::EventNotifier::init();
     auto zookeeper = zkutil::ZooKeeper::createWithoutKillingPreviousSessions(options.at("address").as<std::string>());
 
     DB::ReadBufferFromFileDescriptor in(STDIN_FILENO);
