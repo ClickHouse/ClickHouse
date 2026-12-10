@@ -1351,6 +1351,8 @@ void logExceptionBeforeStart(
     bool log_as_internal,
     bool charge_quota)
 {
+    /// Setup can leave the retained context above its limit. Logging must preserve the original exception.
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
     auto query_end_time = std::chrono::system_clock::now();
 
     /// Exception before the query execution.
