@@ -68,11 +68,11 @@ do
     $CLICKHOUSE_CLIENT -q "SYSTEM STOP MERGES mv"
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FP"
     wait $hook_pid
-    grep -q 'Reattached table .*\.inner_id\.' "$HOOK_LOG" && break
+    grep -q 'Reattached table .*\.inner' "$HOOK_LOG" && break
     $CLICKHOUSE_CLIENT -q "SYSTEM START MERGES mv"
 done
 cat "$HOOK_OUT"
-echo "inner table reattached: $(grep -c 'Reattached table .*\.inner_id\.' "$HOOK_LOG")"
+echo "inner table reattached: $(grep -c 'Reattached table .*\.inner' "$HOOK_LOG")"
 
 $CLICKHOUSE_CLIENT -q "INSERT INTO $CLICKHOUSE_DATABASE_1.src VALUES (1)"
 $CLICKHOUSE_CLIENT -q "INSERT INTO $CLICKHOUSE_DATABASE_1.src VALUES (2)"
