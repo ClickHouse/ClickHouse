@@ -15,6 +15,7 @@
 #include <cstring>
 #include <numeric>
 #include <type_traits>
+#include <utility>
 
 #ifndef NDEBUG
 #include <sys/mman.h>
@@ -115,6 +116,10 @@ struct NoBorrowedMemoryHolder
 {
 };
 
+/// Drops the reference that an array had to the holder of its borrowed memory.
+/// Not inlined: the arrays only test a pointer in the code that is repeated wherever an array is destroyed or modified.
+void releaseBorrowedMemoryHolder(const IBorrowedMemoryHolder * holder) noexcept;
+
 }
 
 /** Base class that depend only on size of element, not on element itself.
@@ -150,10 +155,12 @@ protected:
     /// have nothing in place of the holder and no code for it.
     static constexpr bool can_borrow = pad_left_ != 0 && pad_right_ != 0 && std::is_same_v<TAllocator, Allocator<false>>;
 
-    /// Not empty if the array refers to memory that it does not own. Then the memory is [c_start, c_end),
+    /// Not null if the array refers to memory that it does not own. Then the memory is [c_start, c_end),
     /// and c_end_of_storage is equal to c_start: the array has no capacity, so every method that appends
     /// or reserves goes to `realloc`, which copies the elements to memory of the array's own.
-    [[no_unique_address]] std::conditional_t<can_borrow, BorrowedMemoryHolderPtr, PODArrayDetails::NoBorrowedMemoryHolder> borrowed_memory_holder;
+    /// The array has one reference to the holder. It is a plain pointer, not `BorrowedMemoryHolderPtr`,
+    /// so that the code repeated at every place that destroys an array is a test of the pointer, see `dealloc`.
+    [[no_unique_address]] std::conditional_t<can_borrow, const IBorrowedMemoryHolder *, PODArrayDetails::NoBorrowedMemoryHolder> borrowed_memory_holder{};
 
     void alloc_for_num_elements(size_t num_elements) /// NOLINT
     {
@@ -178,13 +185,42 @@ protected:
         if (c_start == null)
             return;
 
+        if constexpr (can_borrow)
+        {
+            /// The arrays of columns are destroyed in a lot of places, so the code repeated there is this call.
+            deallocImpl();
+        }
+        else
+        {
+            unprotect();
+            TAllocator::free(c_start - pad_left, allocated_bytes());
+        }
+    }
+
+    /// For `dealloc` of an array that has memory, its own or borrowed.
+    NO_INLINE void deallocImpl()
+    {
         unprotect();
 
-        /// Borrowed memory is released by its holder.
-        if (isBorrowed())
-            return;
+        if constexpr (can_borrow)
+        {
+            if (borrowed_memory_holder) [[unlikely]]
+            {
+                /// Borrowed memory is released by its holder. An array that refers to it does not point
+                /// to the static memory of empty arrays, so no other place looks at the holder when an array goes away.
+                releaseBorrowedMemory();
+                return;
+            }
+        }
 
         TAllocator::free(c_start - pad_left, allocated_bytes());
+    }
+
+    /// The array no longer refers to the borrowed memory. The caller sets the pointers.
+    void releaseBorrowedMemory()
+    {
+        if constexpr (can_borrow)
+            PODArrayDetails::releaseBorrowedMemoryHolder(std::exchange(borrowed_memory_holder, nullptr));
     }
 
     /// Copies the elements from the borrowed memory to newly allocated memory of at least `bytes` bytes
@@ -209,7 +245,13 @@ protected:
         memcpy(c_start, borrowed_start, size_in_bytes);
 
         /// After the copy: this may free the borrowed memory.
-        borrowed_memory_holder.reset();
+        releaseBorrowedMemory();
+    }
+
+    /// For `makeOwned`, which is inlined into every non-constant accessor of a column: only the test stays there.
+    NO_INLINE void makeOwnedImpl()
+    {
+        reallocBorrowed(roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(size(), ELEMENT_SIZE, pad_left, pad_right)));
     }
 
     template <typename ... TAllocatorParams>
@@ -223,7 +265,7 @@ protected:
 
         if constexpr (can_borrow)
         {
-            if (borrowed_memory_holder)
+            if (borrowed_memory_holder) [[unlikely]]
             {
                 reallocBorrowed(bytes, std::forward<TAllocatorParams>(allocator_params)...);
                 return;
@@ -257,7 +299,7 @@ protected:
     void swapBorrowedMemoryHolder(PODArrayBase & rhs)
     {
         if constexpr (can_borrow)
-            borrowed_memory_holder.swap(rhs.borrowed_memory_holder);
+            std::swap(borrowed_memory_holder, rhs.borrowed_memory_holder);
     }
 
     /// NO_INLINE functions for slow paths of otherwise fast small inlinable functions.
@@ -383,7 +425,7 @@ public:
     [[nodiscard]] bool isBorrowed() const
     {
         if constexpr (can_borrow)
-            return static_cast<bool>(borrowed_memory_holder);
+            return borrowed_memory_holder != nullptr;
         else
             return false;
     }
@@ -395,7 +437,7 @@ public:
         if constexpr (can_borrow)
         {
             if (borrowed_memory_holder) [[unlikely]]
-                reallocBorrowed(roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(size(), ELEMENT_SIZE, pad_left, pad_right)));
+                makeOwnedImpl();
         }
     }
 
@@ -520,8 +562,8 @@ public:
 
         size_t borrowed_bytes = PODArrayDetails::byte_size(borrowed_size, sizeof(T));
 
+        /// This also drops the reference to the holder of the memory that the array referred to before.
         this->dealloc();
-        this->borrowed_memory_holder.reset();
         this->c_start = Base::null;
         this->c_end = Base::null;
         this->c_end_of_storage = Base::null;
@@ -532,7 +574,8 @@ public:
         this->c_start = const_cast<char *>(reinterpret_cast<const char *>(borrowed_begin));
         this->c_end = this->c_start + borrowed_bytes;
         this->c_end_of_storage = this->c_start;
-        this->borrowed_memory_holder = std::move(holder);
+        /// The reference of `holder` becomes the reference of the array.
+        this->borrowed_memory_holder = holder.detach();
     }
 
     /// What keeps the borrowed memory alive, or nullptr if the array owns its memory.
@@ -540,7 +583,7 @@ public:
     [[nodiscard]] BorrowedMemoryHolderPtr getBorrowedMemoryHolder() const
     {
         if constexpr (Base::can_borrow)
-            return this->borrowed_memory_holder;
+            return BorrowedMemoryHolderPtr(this->borrowed_memory_holder);
         else
             return nullptr;
     }

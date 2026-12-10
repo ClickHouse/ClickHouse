@@ -28,6 +28,11 @@ void throw_alloc_error()
     throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Amount of memory requested to allocate is more than allowed");
 }
 
+void releaseBorrowedMemoryHolder(const IBorrowedMemoryHolder * holder) noexcept
+{
+    intrusive_ptr_release(holder);
+}
+
 }
 
 
