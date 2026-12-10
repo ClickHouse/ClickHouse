@@ -4,6 +4,7 @@
 #include <Storages/StorageMergeTree.h>
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/PreparedSets.h>
 #include <Common/ErrorCodes.h>
 #include <Common/FailPoint.h>
 #include <Common/ThreadStatus.h>
@@ -78,9 +79,10 @@ void MutatePlainMergeTreeTask::prepare()
     if (task_context->getSettingsRef()[Setting::enable_sharing_sets_for_mutations])
     {
         /// If we have a prepared sets cache for this mutations, we will use it.
+        /// The task gets a cache of its own on top of it, so that it never waits for a set that it builds itself.
         auto mutation_id = future_part->part_info.mutation;
         auto prepared_sets_cache_for_mutation = storage.getPreparedSetsCache(mutation_id);
-        task_context->setPreparedSetsCache(prepared_sets_cache_for_mutation);
+        task_context->setPreparedSetsCache(std::make_shared<PreparedSetsCache>(prepared_sets_cache_for_mutation));
     }
 
     mutate_task = storage.merger_mutator.mutatePartToTemporaryPart(
@@ -132,6 +134,9 @@ bool MutatePlainMergeTreeTask::executeStep()
 
                 FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_before_rename_part);
 
+                /// Taken before the commit: it allocates, and an exception after the commit would report a committed part as failed.
+                const auto affected_rows = mutate_task->getAffectedRows();
+
                 MergeTreeData::Transaction transaction(storage, merge_mutate_entry->txn.get());
 
                 /// `waitForMutation` considers the mutation done as soon as the mutated part is visible,
@@ -155,6 +160,9 @@ bool MutatePlainMergeTreeTask::executeStep()
                 }
 
                 mutate_task->updateProfileEvents();
+
+                /// Add the rows affected by each mutation command in this part to the mutation entries.
+                storage.addAffectedRowsToMutationEntries(affected_rows);
 
                 /// Write the part log entry before reporting the mutation as done, otherwise a
                 /// synchronous mutation (mutations_sync) may return to the client before the

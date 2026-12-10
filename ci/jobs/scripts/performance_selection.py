@@ -37,6 +37,7 @@ from ci.jobs.scripts.test_selection_config import (
     INTEGRATION_SELECTION_CONFIG,
     SELECTION_CONFIG,
 )
+from ci.praktika.utils import Utils
 
 VERSION = "performance-combined-query300-header300-fixed196-v1"
 FIXED_TESTS = Path(__file__).with_name("performance_fixed_tests.json")
@@ -585,12 +586,9 @@ class PerformanceSelection(Targeting):
                 "Changed files or setting default changes are unavailable"
             )
         snapshots, covered_tests, binary_sha = self.snapshot()
-        metadata = self._github_get(f"pulls/{self.pr_number}").json()
-        if metadata["head"]["sha"] != self.info.sha:
-            raise ValueError("PR head changed before performance selection")
-        compare = f"compare/{metadata['base']['sha']}...{self.info.sha}"
-        base = self._github_get(compare).json()["merge_base_commit"]["sha"]
-        diff = self._github_get(compare, accept="application/vnd.github.diff").text
+        change_diff = self.get_change_diff()
+        base = change_diff["merge_base_sha"]
+        diff = change_diff["diff"]
         self.fetch_revisions(base, binary_sha)
         # Added files have no old text. They are explicitly recorded as unmapped,
         # not attributed to arbitrary nearby code or a fabricated full-suite rule.
@@ -706,7 +704,7 @@ class PerformanceSelection(Targeting):
         selected_files = sorted(available[name] for name in selected)
         return selected_files, set(selected_files)
 
-    def shard_tests(self, test_files, shard, shards, arch, directory=Path("tests/performance")):
+    def shard_tests(self, test_files, shards, arch, directory=Path("tests/performance")):
         # Selected tests run all their queries; balance the runtimes of the earlier PR runs that did too.
         # Every attempt of the run reads the same rows, so a rerun of some shards with the same selection keeps the assignment of the others.
         start = datetime.fromtimestamp(self.info.workflow_start_time, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -747,4 +745,75 @@ class PerformanceSelection(Targeting):
             "weighted_tests": len(timings["tests"]),
             "predicted_seconds": plan["predicted_job_seconds"],
         }
-        return sorted(path.name for path in buckets[shard])
+        return [sorted(path.name for path in bucket) for bucket in buckets]
+
+
+# Where the `perf_select_tests_hook` pre-hook leaves the selection it ran on the
+# host (where the privileged CIDB connection is reachable), and the in-docker job
+# reads it from - never the secret. Mirrors `PREHOOK_SELECTION_MANIFEST` of the
+# targeted stateless/integration selection.
+PERF_SELECTION_PREHOOK_MANIFEST = Path("ci/tmp/perf_selection_prehook.json")
+
+
+def run_perf_prehook_selection(info, shards):
+    """Run the PR performance selection and return the manifest payload.
+
+    Runs on the host in `perf_select_tests_hook`, where `_ci_db` can resolve the
+    privileged CIDB connection. Classifies the same failures the in-docker
+    `PerformanceSelection.select` raised so the job reproduces its skip/rerun/error
+    handling from the payload."""
+    from ci.jobs.scripts.find_tests import GitHubUnavailableError
+    from ci.praktika.cidb import CIDBTimeoutError
+
+    selector = PerformanceSelection(info)
+    try:
+        test_files = test_discovery.list_test_files("./tests/performance/")
+        selected, _ = selector.select(test_files)
+        placement = selector.shard_tests(selected, shards, "arm" if Utils.is_arm() else "amd")
+        return {
+            "status": "ok",
+            "selected": selected,
+            "placement": placement,
+            "selection_diagnostics": selector.selection_diagnostics,
+        }
+    except CIDBTimeoutError as ex:
+        return {"status": "cidb_timeout", "message": str(ex)}
+    except GitHubUnavailableError as ex:
+        return {"status": "github_unavailable", "message": str(ex)}
+    except Exception as ex:  # noqa: BLE001 - classified and handed to the job
+        import traceback
+
+        return {
+            "status": "error",
+            "message": f"{ex}\n{traceback.format_exc()}",
+            "selection_diagnostics": selector.selection_diagnostics,
+        }
+
+
+def load_perf_prehook_selection():
+    """Return `(placement, selection_diagnostics)` the `perf_select_tests_hook`
+    pre-hook computed host-side, `placement[i]` being the selected tests of shard
+    `i`, re-raising the same exception types the in-docker
+    `PerformanceSelection.select` raised so the job's handling is unchanged.
+
+    On the error path the (partial) diagnostics travel on the raised exception's
+    `selection_diagnostics` attribute, so the job can still write them."""
+    from ci.jobs.scripts.find_tests import GitHubUnavailableError
+    from ci.praktika.cidb import CIDBTimeoutError
+
+    if not PERF_SELECTION_PREHOOK_MANIFEST.is_file():
+        raise RuntimeError(
+            f"Performance selection pre-hook left no manifest at [{PERF_SELECTION_PREHOOK_MANIFEST}]"
+        )
+    payload = json.loads(PERF_SELECTION_PREHOOK_MANIFEST.read_text())
+    status = payload.get("status")
+    if status == "ok":
+        return payload["placement"], payload["selection_diagnostics"]
+    message = payload.get("message", "")
+    if status == "cidb_timeout":
+        raise CIDBTimeoutError(message or "CIDB timed out during performance selection")
+    if status == "github_unavailable":
+        raise GitHubUnavailableError(message or "GitHub API failed during performance selection")
+    error = RuntimeError(message or f"Performance selection pre-hook failed (status [{status}])")
+    error.selection_diagnostics = payload.get("selection_diagnostics", {})
+    raise error
