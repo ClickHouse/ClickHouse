@@ -25,6 +25,7 @@
 #include <base/unit.h>
 #include <base/unaligned.h>
 #include <Common/StringValueFilter.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
 
@@ -543,7 +544,7 @@ public:
 
     /// Appends the positions of the codes in `[begin, end)` that can be (the end of) an occurrence of the chosen gram.
     /// `begin` is a boundary of the values, so a bigram with the previous code is not in the same value.
-    void findCandidateCodes(const CompressionCodecFSST::EncodedBlock & block, size_t begin, size_t end, std::vector<UInt32> & result) const
+    void findCandidateCodes(const CompressionCodecFSST::EncodedBlock & block, size_t begin, size_t end, VectorWithMemoryTracking<UInt32> & result) const
     {
         const UInt8 * codes = block.codes;
         /// The class of the previous code.
@@ -804,7 +805,8 @@ static NO_INLINE void deserializeBinaryFilteredFromFSST(
     /// Constructed at the first block encoded by `FSST`: a read of a column with another codec must not pay for them.
     std::optional<FSSTBlockExactConditions> exact_conditions;
     std::optional<FSSTBlockScanner> scanner;
-    std::vector<UInt32> candidate_codes;
+    /// Tracked: it can be as large as the codes of a block, and the memory limit must be enforced for it.
+    VectorWithMemoryTracking<UInt32> candidate_codes;
 
     /// The values that are too short for a needle (or not of its size, for `Equals`) are rejected by their size.
     size_t min_size = 0;
