@@ -297,7 +297,8 @@ private:
 
     std::optional<bool> tryExtractConstantConditionBeforeResolution(const QueryTreeNodePtr & condition, IdentifierResolveScope & scope);
 
-    bool lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node, const std::string & argument_name, IdentifierResolveScope & scope);
+    bool lambdaBodyMayDependOnArgument(
+        const QueryTreeNodePtr & node, const std::string & argument_name, IdentifierResolveScope & scope, const Names & bound_names);
 
     bool expandMatchersInsideProjectionExpression(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
@@ -326,7 +327,8 @@ private:
         bool allow_niladic_functions = true,
         bool is_top_level_projection = false);
 
-    ProjectionNames resolveExpressionNodeList(QueryTreeNodePtr & node_list, IdentifierResolveScope & scope, bool allow_lambda_expression, bool allow_table_expression, bool allow_niladic_functions = true, bool is_top_level_projection = false);
+    /// `resolved_sizes`, if not null, receives the number of the resolved nodes for each node of the list.
+    ProjectionNames resolveExpressionNodeList(QueryTreeNodePtr & node_list, IdentifierResolveScope & scope, bool allow_lambda_expression, bool allow_table_expression, bool allow_niladic_functions = true, bool is_top_level_projection = false, std::vector<size_t> * resolved_sizes = nullptr);
 
     ProjectionNames resolveSortNodeList(QueryTreeNodePtr & sort_node_list, IdentifierResolveScope & scope);
 

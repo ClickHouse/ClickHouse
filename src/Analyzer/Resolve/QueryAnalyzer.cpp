@@ -3953,7 +3953,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     const auto & lambda_before_aggregation = expression_node->as<LambdaNode &>();
                     /// Only matters if the preceding transformer failed, see `resolve_before_aggregation`.
                     const bool lambda_may_depend_on_argument = !exception_before_aggregation || lambdaBodyMayDependOnArgument(
-                        lambda_before_aggregation.getExpression(), lambda_before_aggregation.getArguments().getNames().front(), scope);
+                        lambda_before_aggregation.getExpression(), lambda_before_aggregation.getArguments().getNames().front(), scope,
+                        lambda_before_aggregation.getArguments().getNames());
 
                     resolve_before_aggregation(lambda_may_depend_on_argument, [&]
                     {
@@ -4000,7 +4001,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             const auto & lambda_argument_names = lambda_node->getArguments().getNames();
                             const size_t input_position = apply_function.getArguments().getNodes().size();
                             if (input_position < lambda_argument_names.size())
-                                function_may_depend_on_input = lambdaBodyMayDependOnArgument(lambda_node->getExpression(), lambda_argument_names[input_position], scope);
+                                function_may_depend_on_input = lambdaBodyMayDependOnArgument(
+                                    lambda_node->getExpression(), lambda_argument_names[input_position], scope, lambda_argument_names);
                         }
                     }
 
@@ -4750,14 +4752,137 @@ std::optional<bool> QueryAnalyzer::tryExtractConstantConditionBeforeResolution(c
   * A nested lambda with an equally named argument shadows it, as the inner `x` in `x -> arrayMap(x -> x, [0])`.
   * The unreachable branches of `if` and `multiIf` with constant conditions are not looked into, as `x` in `if(1, 0, x)`,
   * and neither are the arguments of a called lambda or SQL user defined function that its body does not depend on,
-  * as `x` in `f(x)` with `(y -> 0) AS f`. The expressions of the aliases are looked into, as `v` in `WITH x + 1 AS v`.
+  * as `x` in `f(x)` with `(y -> 0) AS f`. The expressions of the aliases are looked into, as `v` in `WITH x + 1 AS v`,
+  * including the aliases defined inside the body itself, as `z` in `if(1, z, (x AS z))`.
+  * A condition or an argument of a called lambda that refers to a constant alias is constant as well, as `b` in `WITH 1 AS b`.
+  * `bound_names` are the other arguments of the lambda: they shadow the aliases of the scope.
   */
-bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node, const std::string & argument_name, IdentifierResolveScope & scope)
+bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
+    const QueryTreeNodePtr & node, const std::string & argument_name, IdentifierResolveScope & scope, const Names & bound_names)
 {
+    /// Recursive lambdas and aliases are treated conservatively.
+    static constexpr size_t max_depth = 32;
+
+    /** The aliases defined inside the lambda bodies that are looked into. They are collected from all the branches
+      * and the nested lambdas, which can only make the result more conservative.
+      */
+    std::unordered_map<std::string, QueryTreeNodes> local_aliases;
+    auto collect_local_aliases = [&](this auto && self, const QueryTreeNodePtr & current) -> void
+    {
+        if (!current)
+            return;
+        if (current->hasAlias())
+            local_aliases[current->getAlias()].push_back(current);
+        if (current->as<QueryNode>() || current->as<UnionNode>())
+            return;
+        for (const auto & child : current->getChildren())
+            self(child);
+    };
+    collect_local_aliases(node);
+
+    /// The names of the lambda arguments visible at the current point of the walk, with multiplicity.
+    std::unordered_map<std::string, size_t> visible_lambda_arguments;
+    auto bind_names = [&](const Names & names)
+    {
+        for (const auto & bound_name : names)
+            ++visible_lambda_arguments[bound_name];
+    };
+    auto unbind_names = [&](const Names & names)
+    {
+        for (const auto & bound_name : names)
+        {
+            auto it = visible_lambda_arguments.find(bound_name);
+            if (--it->second == 0)
+                visible_lambda_arguments.erase(it);
+        }
+    };
+    bind_names(bound_names);
+    bind_names({argument_name});
+
+    /// The nearest scope that defines the alias shadows the parent scopes.
+    auto find_scope_alias = [&](const std::string & alias_name) -> QueryTreeNodePtr
+    {
+        for (const auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
+        {
+            for (const auto * aliases : {&alias_scope->aliases, &alias_scope->global_with_aliases})
+            {
+                auto alias_it = aliases->alias_name_to_expression_node.find(alias_name);
+                if (alias_it != aliases->alias_name_to_expression_node.end())
+                    return alias_it->second;
+            }
+        }
+        return {};
+    };
+
+    /// Whether the short identifier `identifier_name` may refer to something other than an alias of the scope.
+    const bool prefer_column_name_to_alias = scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias];
+    auto may_refer_not_to_scope_alias = [&](const std::string & identifier_name)
+    {
+        if (prefer_column_name_to_alias || visible_lambda_arguments.contains(identifier_name) || local_aliases.contains(identifier_name))
+            return true;
+        for (const auto * argument_scope = &scope; argument_scope; argument_scope = argument_scope->parent_scope)
+        {
+            if (argument_scope->expression_argument_name_to_node.contains(identifier_name))
+                return true;
+        }
+        return false;
+    };
+
+    /** Replace the identifiers of the aliases of the scope by the copies of their expressions, in place, so that
+      * `b` in `if(b, 0, x)` with `WITH 1 AS b` is known to be constant. An alias is resolved where it is used,
+      * so the identifiers in its expression are replaced in the same way.
+      */
+    auto bind_scope_aliases = [&](this auto && self, QueryTreeNodePtr & current, size_t depth) -> void
+    {
+        if (!current || depth > max_depth)
+            return;
+
+        if (const auto * identifier_node = current->as<IdentifierNode>())
+        {
+            const auto & identifier = identifier_node->getIdentifier();
+            if (!identifier.isShort() || may_refer_not_to_scope_alias(identifier.getFullName()))
+                return;
+            auto alias_expression = find_scope_alias(identifier.getFullName());
+            if (!alias_expression)
+                return;
+            auto alias_expression_copy = alias_expression->clone();
+            alias_expression_copy->removeAlias();
+            self(alias_expression_copy, depth + 1);
+            current = std::move(alias_expression_copy);
+            return;
+        }
+
+        if (current->as<QueryNode>() || current->as<UnionNode>() || current->as<LambdaNode>())
+            return;
+
+        for (auto & child : current->getChildren())
+            self(child, depth + 1);
+    };
+
+    auto try_get_called_lambda = [&](const FunctionNode & called_function) -> QueryTreeNodePtr
+    {
+        return tryResolveIdentifier({Identifier{called_function.getFunctionName()}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
+    };
+
+    auto try_extract_constant_condition = [&](const QueryTreeNodePtr & condition) -> std::optional<bool>
+    {
+        auto condition_copy = condition->clone();
+        bind_scope_aliases(condition_copy, 0);
+        return tryExtractConstantConditionBeforeResolution(condition_copy, scope);
+    };
+
+    /// A copy of the argument of a call if it is constant before resolution, as `equals(1, 1)` or `b` with `WITH 1 AS b`.
+    auto try_get_constant_argument = [&](const QueryTreeNodePtr & argument) -> QueryTreeNodePtr
+    {
+        auto argument_copy = argument->clone();
+        bind_scope_aliases(argument_copy, 0);
+        if (isSelfContainedConstantExpression(argument_copy, try_get_called_lambda, {}))
+            return argument_copy;
+        return {};
+    };
+
     auto may_depend = [&](this auto && self, const QueryTreeNodePtr & current, const std::string & name, size_t depth) -> bool
     {
-        /// Recursive lambdas are treated conservatively.
-        static constexpr size_t max_depth = 32;
         if (depth > max_depth)
             return true;
 
@@ -4770,18 +4895,24 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node,
             if (identifier_name == name)
                 return true;
 
-            /** An alias is resolved where it is used, so its expression may refer to the argument, as `v` in
-              * `WITH x + 1 AS v SELECT * APPLY (x -> v)`. The nearest scope that defines the alias shadows the parent scopes.
-              */
-            for (const auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
+            /// An alias defined inside the body, as `z` in `x -> if(1, z, (x AS z))`, shadows the aliases of the scope.
+            if (auto local_alias_it = local_aliases.find(identifier_name); local_alias_it != local_aliases.end())
             {
-                for (const auto * aliases : {&alias_scope->aliases, &alias_scope->global_with_aliases})
+                /// The expressions are copied, because the walk below may collect more aliases.
+                auto alias_expressions = local_alias_it->second;
+                for (const auto & alias_expression : alias_expressions)
                 {
-                    auto alias_it = aliases->alias_name_to_expression_node.find(identifier_name);
-                    if (alias_it != aliases->alias_name_to_expression_node.end())
-                        return self(alias_it->second, name, depth + 1);
+                    if (self(alias_expression, name, depth + 1))
+                        return true;
                 }
+                return false;
             }
+
+            /** An alias is resolved where it is used, so its expression may refer to the argument, as `v` in
+              * `WITH x + 1 AS v SELECT * APPLY (x -> v)`.
+              */
+            if (auto alias_expression = find_scope_alias(identifier_name))
+                return self(alias_expression, name, depth + 1);
             return false;
         }
 
@@ -4797,6 +4928,8 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node,
             const auto & nested_argument_names = lambda_node->getArguments().getNames();
             if (std::ranges::find(nested_argument_names, name) != nested_argument_names.end())
                 return false;
+            bind_names(nested_argument_names);
+            SCOPE_EXIT({ unbind_names(nested_argument_names); });
             return self(lambda_node->getExpression(), name, depth + 1);
         }
 
@@ -4822,7 +4955,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node,
         }
 
         /// As in `resolveFunction`, a lambda alias shadows a SQL user defined function.
-        auto called = tryResolveIdentifier({Identifier{function_node->getFunctionName()}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
+        auto called = try_get_called_lambda(*function_node);
         if (!called)
         {
             if (auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_node->getFunctionName()))
@@ -4840,14 +4973,14 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node,
                 return any_child_may_depend();
 
             /** The constant arguments of the call are bound in the body, so that the conditions of `if` and `multiIf`
-              * over them are known, as `b` in `f(1, x)` with `((b, y) -> if(b, 0, y)) AS f`.
+              * over them are known, as `b` in `f(1, x)` or `f(equals(1, 1), x)` with `((b, y) -> if(b, 0, y)) AS f`.
               */
             QueryTreeNodePtr called_body = called_lambda->getExpression();
             std::unordered_map<std::string, QueryTreeNodePtr> constant_arguments;
             for (size_t i = 0; i < arguments.size(); ++i)
             {
-                if (arguments[i]->as<ConstantNode>())
-                    constant_arguments.emplace(called_argument_names[i], arguments[i]);
+                if (auto constant_argument = try_get_constant_argument(arguments[i]))
+                    constant_arguments.emplace(called_argument_names[i], std::move(constant_argument));
             }
             if (!constant_arguments.empty())
             {
@@ -4855,9 +4988,19 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node,
                 bindShortIdentifiers(called_body, constant_arguments);
             }
 
+            /// The arguments of the call are in the scope of the caller, unlike the body of the called lambda.
+            std::vector<bool> argument_may_depend(arguments.size());
+            for (size_t i = 0; i < arguments.size(); ++i)
+                argument_may_depend[i] = self(arguments[i], name, depth + 1);
+
+            /// The aliases defined inside the body of the called lambda are looked into as well.
+            collect_local_aliases(called_body);
+            bind_names(called_argument_names);
+            SCOPE_EXIT({ unbind_names(called_argument_names); });
+
             for (size_t i = 0; i < arguments.size(); ++i)
             {
-                if (self(arguments[i], name, depth + 1) && self(called_body, called_argument_names[i], depth + 1))
+                if (argument_may_depend[i] && self(called_body, called_argument_names[i], depth + 1))
                     return true;
             }
 
@@ -4868,10 +5011,6 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node,
 
         if (function_node->getFunctionName() == "if" || function_node->getFunctionName() == "multiIf")
         {
-            auto try_extract_constant_condition = [&](const QueryTreeNodePtr & condition)
-            {
-                return tryExtractConstantConditionBeforeResolution(condition, scope);
-            };
             if (auto order = getConstantConditionalResolutionOrder(*function_node, try_extract_constant_condition))
             {
                 const auto & [arguments_order, unreachable] = *order;
@@ -4931,6 +5070,11 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
     /// As in `resolveFunction`: a lambda bound to the function name by an alias disables the special handling
     /// of the builtin functions, and its arguments are resolved from left to right.
     const bool is_lambda_call = isLambdaCall(*function_node, scope);
+
+    /// As in `resolveFunction`: the arguments of a lambda named as an aggregate or the `grouping` function,
+    /// as `sum` in `WITH (x -> x) AS sum SELECT sum(t.* APPLY isNull)`, are not the arguments of an aggregate function.
+    if (is_lambda_call)
+        scope.expressions_in_resolve_process_stack.setTopIsNotAggregateOrGroupingFunction();
 
     const bool drops_unqualified_matchers = !is_lambda_call && functionDropsUnqualifiedMatcherArgument(function_node->getFunctionName());
 
@@ -6332,11 +6476,18 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
     bool allow_lambda_expression,
     bool allow_table_expression,
     bool allow_niladic_functions,
-    bool is_top_level_projection
+    bool is_top_level_projection,
+    std::vector<size_t> * resolved_sizes
 )
 {
     auto & node_list_typed = node_list->as<ListNode &>();
     size_t node_list_size = node_list_typed.getNodes().size();
+
+    if (resolved_sizes)
+    {
+        resolved_sizes->clear();
+        resolved_sizes->reserve(node_list_size);
+    }
 
     QueryTreeNodes result_nodes;
     result_nodes.reserve(node_list_size);
@@ -6364,6 +6515,9 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
                 "Expression nodes list expected {} projection names. Actual: {}",
                 expected_projection_names_size,
                 expression_node_projection_names.size());
+
+        if (resolved_sizes)
+            resolved_sizes->push_back(expected_projection_names_size);
 
         result_projection_names.insert(result_projection_names.end(), expression_node_projection_names.begin(), expression_node_projection_names.end());
         expression_node_projection_names.clear();
@@ -7250,18 +7404,24 @@ NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(QueryTreeNodePt
         }
     }
 
-    ProjectionNames projection_names = resolveExpressionNodeList(projection_node_list, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, true /*allow_niladic_functions*/, true /*is_top_level_projection*/);
+    std::vector<size_t> resolved_sizes;
+    ProjectionNames projection_names = resolveExpressionNodeList(projection_node_list, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, true /*allow_niladic_functions*/, true /*is_top_level_projection*/, &resolved_sizes);
 
     auto projection_nodes = projection_node_list->as<ListNode &>().getNodes();
     size_t projection_nodes_size = projection_nodes.size();
 
-    /// A projection item resolved to a list of nodes shifts the positions, so the names are not taken then.
-    if (names_of_expanded_matcher_nodes.size() == projection_nodes_size && projection_names.size() == projection_nodes_size)
+    /** A projection item resolved to a list of nodes, as `untuple(tuple(1, 2))`, shifts the positions of the following items.
+      * The name is taken only for an item resolved to a single node.
+      */
+    if (!names_of_expanded_matcher_nodes.empty() && resolved_sizes.size() == names_of_expanded_matcher_nodes.size()
+        && projection_names.size() == projection_nodes_size)
     {
-        for (size_t i = 0; i < projection_nodes_size; ++i)
+        size_t position = 0;
+        for (size_t i = 0; i < resolved_sizes.size(); ++i)
         {
-            if (names_of_expanded_matcher_nodes[i])
-                projection_names[i] = *names_of_expanded_matcher_nodes[i];
+            if (names_of_expanded_matcher_nodes[i] && resolved_sizes[i] == 1)
+                projection_names[position] = *names_of_expanded_matcher_nodes[i];
+            position += resolved_sizes[i];
         }
     }
 
