@@ -605,6 +605,10 @@ void TopologySplitter::Impl::splitLineByPoints(PointsView line, const GeometryVi
                 std::swap(piece_boxes[j - base], piece_boxes.back());
                 --count;
                 piece_boxes.pop_back();
+                /// The memory of the piece that was cut is where the next second half is made: if it stayed in the list,
+                /// the next first half would take it, and every short piece would keep the memory of a long one
+                /// (a line cut by its own points in order would hold memory quadratic in its length).
+                std::swap(result[count].points, second_half.points);
             }
         }
     }
