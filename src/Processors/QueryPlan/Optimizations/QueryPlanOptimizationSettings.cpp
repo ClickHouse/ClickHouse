@@ -11,8 +11,10 @@
 #include <QueryPipeline/DistributedPlanExecutor.h>
 
 #include <Common/SipHash.h>
+#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
+#include <limits>
 #include <string_view>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
@@ -112,6 +114,7 @@ namespace Setting
     extern const SettingsBool query_plan_remove_redundant_sorting;
     extern const SettingsBool query_plan_use_shuffle_for_order_by_rand;
     extern const SettingsBool query_plan_remove_unused_columns;
+    extern const SettingsBool query_plan_remove_unused_subcolumns;
     extern const SettingsBool query_plan_remove_unused_joins;
     extern const SettingsBool query_plan_reuse_storage_ordering_for_window_functions;
     extern const SettingsBool query_plan_split_filter;
@@ -145,14 +148,16 @@ namespace Setting
     extern const SettingsString distributed_plan_force_exchange_kind;
     extern const SettingsString force_optimize_projection_name;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
-    extern const SettingsUInt64 automatic_parallel_replicas_min_bytes_per_replica;
+    extern const SettingsUInt64Auto automatic_parallel_replicas_min_bytes_per_replica;
     extern const SettingsFloat automatic_parallel_replicas_max_duplicated_read_ratio;
+    extern const SettingsUInt64 automatic_parallel_replicas_max_counted_ranges;
     extern const SettingsFloat automatic_parallel_replicas_statistics_drift_ratio;
     extern const SettingsBool automatic_parallel_replicas_remember_boundary;
     extern const SettingsUInt64 automatic_parallel_replicas_undecided_retry_after_executions;
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
     extern const SettingsUInt64 merge_tree_min_bytes_per_task_for_remote_reading;
     extern const SettingsBool automatic_parallel_replicas_ignore_thresholds;
+    extern const SettingsUInt64 automatic_parallel_replicas_min_bytes_per_replica_thread;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsUInt64 distributed_plan_default_reader_bucket_count;
     extern const SettingsNonZeroUInt64 distributed_plan_min_rows_per_reader;
@@ -276,8 +281,9 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     propagate_predicate_across_join = from[Setting::query_plan_enable_optimizations]
         && from[Setting::query_plan_propagate_predicate_across_join];
     fuse_filter_into_array_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_fuse_filter_into_array_join];
-    lower_array_join_function = from[Setting::query_plan_lower_array_join_function];
-    legacy_array_join_function_nondeterministic_evaluation = from[Setting::legacy_array_join_function_nondeterministic_evaluation];
+    /// the old evaluation is the function inside the expression
+    lower_array_join_function = from[Setting::query_plan_lower_array_join_function]
+        && !from[Setting::legacy_array_join_function_nondeterministic_evaluation];
     enable_lazy_columns_replication = from[Setting::enable_lazy_columns_replication];
     short_circuit_function_evaluation_disabled = from[Setting::short_circuit_function_evaluation] == ShortCircuitFunctionEvaluation::DISABLE;
     push_down_volume_reducing_functions
@@ -339,6 +345,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
         : std::make_optional(from[Setting::query_plan_join_swap_table].base);
     use_join_disjunctions_push_down = from[Setting::query_plan_enable_optimizations] && from[Setting::use_join_disjunctions_push_down];
     remove_unused_columns = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_remove_unused_columns];
+    remove_unused_subcolumns = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_remove_unused_subcolumns];
 
     optimize_prewhere = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_move_to_prewhere];
     optimize_prewhere_after_pushdown = optimize_prewhere && from[Setting::optimize_prewhere_after_pushdown];
@@ -495,8 +502,19 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     max_threads = from[Setting::max_threads];
 
     automatic_parallel_replicas_mode = Context::getAutomaticParallelReplicasMode(from);
-    automatic_parallel_replicas_min_bytes_per_replica = from[Setting::automatic_parallel_replicas_min_bytes_per_replica];
+    automatic_parallel_replicas_ignore_thresholds = from[Setting::automatic_parallel_replicas_ignore_thresholds];
+    const auto & min_bytes_per_replica = from[Setting::automatic_parallel_replicas_min_bytes_per_replica];
+    automatic_parallel_replicas_min_bytes_per_replica = min_bytes_per_replica.valueOr(0);
+    /// What a read has to give a replica grows with the threads the replica reads with: below about this much for
+    /// each of them, distributing the read costs more than it saves.
+    if (min_bytes_per_replica.is_auto && !automatic_parallel_replicas_ignore_thresholds)
+    {
+        const size_t per_thread = from[Setting::automatic_parallel_replicas_min_bytes_per_replica_thread];
+        if (common::mulOverflow(per_thread, std::max<size_t>(max_threads, 1), automatic_parallel_replicas_min_bytes_per_replica))
+            automatic_parallel_replicas_min_bytes_per_replica = std::numeric_limits<size_t>::max();
+    }
     automatic_parallel_replicas_max_duplicated_read_ratio = from[Setting::automatic_parallel_replicas_max_duplicated_read_ratio];
+    automatic_parallel_replicas_max_counted_ranges = from[Setting::automatic_parallel_replicas_max_counted_ranges];
     automatic_parallel_replicas_statistics_drift_ratio = from[Setting::automatic_parallel_replicas_statistics_drift_ratio];
     automatic_parallel_replicas_remember_boundary = from[Setting::automatic_parallel_replicas_remember_boundary];
     automatic_parallel_replicas_undecided_retry_after_executions = from[Setting::automatic_parallel_replicas_undecided_retry_after_executions];
@@ -506,7 +524,6 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
 
     // It doesn't have to be equal to this setting, it just appears to be a better value than hardcoded 2Mi
     min_bytes_per_task_for_reading = from[Setting::merge_tree_min_bytes_per_task_for_remote_reading];
-    automatic_parallel_replicas_ignore_thresholds = from[Setting::automatic_parallel_replicas_ignore_thresholds];
 }
 
 QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)

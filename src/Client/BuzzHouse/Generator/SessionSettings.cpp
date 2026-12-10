@@ -500,6 +500,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"enable_parallel_single_level_merge_by_index", trueOrFalseSetting},
        {"enable_producing_buckets_out_of_order_in_aggregation", trueOrFalseSetting},
        {"enable_robin_hood_hash_for_joins", trueOrFalseSetting},
+       {"enable_robin_hood_hash_under_memory_pressure", trueOrFalseSetting},
        {"enable_software_prefetch_in_join", trueOrFalseSetting},
        {"external_storage_push_down_limit", trueOrFalseSetting},
        {"group_by_top_k_optimization_shared_boundary", trueOrFalseSetting},
@@ -711,6 +712,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"query_plan_push_down_limit", trueOrFalseSetting},
        {"query_plan_push_down_limit_below_limit_by", trueOrFalseSetting},
        {"query_plan_push_down_volume_reducing_functions", trueOrFalseSetting},
+       {"query_plan_remove_unused_subcolumns", trueOrFalseSetting},
        {"query_plan_push_limit_by_into_sort", trueOrFalseSetting},
        {"query_plan_remove_redundant_distinct", trueOrFalseSetting},
        {"query_plan_remove_redundant_sorting", trueOrFalseSetting},
@@ -1956,6 +1958,15 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          [](RandomGenerator & rg, FuzzConfig &)
          {
              static const DB::Strings choices = {"'table'", "'t0'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"output_format_vortex_compression",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"'default'", "'compact'"};
              return rg.pickRandomly(choices);
          },
          {},

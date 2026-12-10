@@ -138,7 +138,8 @@ void ReadFromObjectStorageStep::applyFilters(ActionDAGNodes added_filter_nodes)
 
 bool ReadFromObjectStorageStep::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!boost::iequals(configuration->format, "Parquet"))
+    if (!formatSupportsTopKDynamicFilter(
+            configuration->format, sort_column.type, format_settings ? *format_settings : getFormatSettings(getContext())))
         return false;
 
     return info.formatReturnsColumnUnchanged(sort_column.name, sort_column.type) && !info.defaultsDependOnTheirBlock(getContext());
@@ -219,6 +220,7 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            /*count_in_one_chunk_=*/ false,
             /*lazy_row_index_registry_=*/ nullptr,
             top_k_query_condition_cache_key,
             shared_reader_pool));
@@ -387,6 +389,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         return;
     }
 
+    const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         auto source = std::make_shared<StorageObjectStorageSource>(
@@ -403,6 +407,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            count_in_one_chunk,
             lazy_row_index_registry,
             top_k_query_condition_cache_key);
 
@@ -472,7 +477,8 @@ void ReadFromObjectStorageStep::createIterator()
 
                 RuntimeFilterIndexAnalysisDescriptors format_descriptors;
                 for (const auto & descriptor : join_runtime_filters_for_file_pruning)
-                    if (info.formatReturnsColumnUnchanged(descriptor.key_column_name, descriptor.key_column_type))
+                    if (const auto * key_column = descriptor.tryGetKeyColumn();
+                        key_column && info.formatReturnsColumnUnchanged(key_column->result_name, key_column->result_type))
                         format_descriptors.push_back(descriptor);
                 if (format_descriptors.size() == join_runtime_filters_for_file_pruning.size())
                     format_join_runtime_filter_predicate = join_runtime_filter_predicate;

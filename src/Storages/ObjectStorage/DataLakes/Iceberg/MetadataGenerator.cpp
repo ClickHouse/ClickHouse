@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <limits>
 #include <optional>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -119,6 +120,22 @@ bool checkValidSchemaEvolution(Poco::Dynamic::Var old_type, Poco::Dynamic::Var n
     if (!old_type.isString() || !new_type.isString())
         return false;
     return Iceberg::IcebergSchemaProcessor::allowPrimitiveTypeConversion(old_type.extract<String>(), new_type.extract<String>());
+}
+
+void assignIdAndAppendSchema(Poco::JSON::Object::Ptr & metadata, Poco::JSON::Array::Ptr & schemas, Poco::JSON::Object::Ptr & schema)
+{
+    /// Another writer can make an older schema current without removing newer schemas.
+    Int32 max_schema_id = 0;
+    for (UInt32 i = 0; i < schemas->size(); ++i)
+        max_schema_id = std::max(max_schema_id, schemas->getObject(i)->getValue<Int32>(Iceberg::f_schema_id));
+
+    if (max_schema_id == std::numeric_limits<Int32>::max())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "No more Iceberg schema IDs are available");
+
+    const auto new_schema_id = max_schema_id + 1;
+    schema->set(Iceberg::f_schema_id, new_schema_id);
+    schemas->add(schema);
+    metadata->set(Iceberg::f_current_schema_id, new_schema_id);
 }
 
 }
@@ -272,10 +289,13 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     auto parent_snapshot = getParentSnapshot(parent_snapshot_id);
     Poco::JSON::Object::Ptr summary = new Poco::JSON::Object;
     /// A merge-on-read DELETE writes position-delete files (num_deleted_rows != 0): per the Iceberg
-    /// spec that snapshot is an `overwrite`, not an `append`. Compaction passes `Replace` explicitly.
+    /// spec that snapshot is an `overwrite`, not an `append`. Compaction passes `Replace` explicitly,
+    /// and TRUNCATE passes `Delete`.
     const char * operation_name = Iceberg::f_append;
     if (operation == SnapshotOperation::Replace)
         operation_name = Iceberg::f_replace;
+    else if (operation == SnapshotOperation::Delete)
+        operation_name = Iceberg::f_delete;
     else if (num_deleted_rows != 0)
         operation_name = Iceberg::f_overwrite;
     summary->set(Iceberg::f_operation, operation_name);
@@ -305,15 +325,36 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
         summary->set(Iceberg::f_removed_position_deletes, std::to_string(removals.position_deletes));
     }
 
-    setSnapshotTotals(
-        summary,
-        parent_snapshot,
-        /*added_records=*/added_records - removals.records,
-        /*added_files_size=*/added_files_size - removals.files_size,
-        /*added_data_files=*/added_files - removals.data_files,
-        /*added_delete_files=*/added_delete_files - removals.position_delete_files,
-        /*added_position_deletes=*/num_deleted_rows - removals.position_deletes,
-        /*added_equality_deletes=*/0);
+    if (operation == SnapshotOperation::Delete)
+    {
+        /// TRUNCATE drops every row the parent held, so report what was removed and reset all
+        /// table-wide totals to 0. `readParentTotal` already yields nullopt when there is no parent
+        /// or the parent omits the counter, and 0 is the correct answer in both cases.
+        const auto deleted_records = readParentTotal(parent_snapshot, Iceberg::f_total_records).value_or(0);
+        const auto deleted_data_files = readParentTotal(parent_snapshot, Iceberg::f_total_data_files).value_or(0);
+        summary->set(Iceberg::f_deleted_records, std::to_string(deleted_records));
+        summary->set(Iceberg::f_deleted_data_files, std::to_string(deleted_data_files));
+        for (const auto * field : {
+                 Iceberg::f_total_records,
+                 Iceberg::f_total_files_size,
+                 Iceberg::f_total_data_files,
+                 Iceberg::f_total_delete_files,
+                 Iceberg::f_total_position_deletes,
+                 Iceberg::f_total_equality_deletes})
+            summary->set(field, std::to_string(0));
+    }
+    else
+    {
+        setSnapshotTotals(
+            summary,
+            parent_snapshot,
+            /*added_records=*/added_records - removals.records,
+            /*added_files_size=*/added_files_size - removals.files_size,
+            /*added_data_files=*/added_files - removals.data_files,
+            /*added_delete_files=*/added_delete_files - removals.position_delete_files,
+            /*added_position_deletes=*/num_deleted_rows - removals.position_deletes,
+            /*added_equality_deletes=*/0);
+    }
     new_snapshot->set(Iceberg::f_summary, summary);
 
     new_snapshot->set(Iceberg::f_schema_id, metadata_object->getValue<Int32>(Iceberg::f_current_schema_id));
@@ -471,7 +512,6 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateManifestOnlySna
 void MetadataGenerator::generateDropColumnMetadata(const String & column_name)
 {
     auto current_schema_id = metadata_object->getValue<Int32>(Iceberg::f_current_schema_id);
-    metadata_object->set(Iceberg::f_current_schema_id, current_schema_id + 1);
 
     Poco::JSON::Object::Ptr current_schema;
     auto schemas = metadata_object->getArray(Iceberg::f_schemas);
@@ -501,8 +541,7 @@ void MetadataGenerator::generateDropColumnMetadata(const String & column_name)
     if (index_to_drop == fields->size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found column {}", column_name);
     current_schema->getArray(Iceberg::f_fields)->remove(index_to_drop);
-    current_schema->set(Iceberg::f_schema_id, current_schema_id + 1);
-    metadata_object->getArray(Iceberg::f_schemas)->add(current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
 }
 
 void MetadataGenerator::generateAddColumnMetadata(const String & column_name, DataTypePtr type)
@@ -510,7 +549,6 @@ void MetadataGenerator::generateAddColumnMetadata(const String & column_name, Da
     if (!type->isNullable() && !Iceberg::isIcebergVariantType(type))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg spec doesn't allow to add non-nullable columns");
     auto current_schema_id = metadata_object->getValue<Int32>(Iceberg::f_current_schema_id);
-    metadata_object->set(Iceberg::f_current_schema_id, current_schema_id + 1);
 
     Poco::JSON::Object::Ptr current_schema;
     auto schemas = metadata_object->getArray(Iceberg::f_schemas);
@@ -551,14 +589,12 @@ void MetadataGenerator::generateAddColumnMetadata(const String & column_name, Da
     new_field->set(Iceberg::f_type, new_type.first);
 
     current_schema->getArray(Iceberg::f_fields)->add(new_field);
-    current_schema->set(Iceberg::f_schema_id, current_schema_id + 1);
-    metadata_object->getArray(Iceberg::f_schemas)->add(current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
 }
 
 void MetadataGenerator::generateModifyColumnMetadata(const String & column_name, DataTypePtr type)
 {
     auto current_schema_id = metadata_object->getValue<Int32>(Iceberg::f_current_schema_id);
-    metadata_object->set(Iceberg::f_current_schema_id, current_schema_id + 1);
 
     Poco::JSON::Object::Ptr current_schema;
     auto schemas = metadata_object->getArray(Iceberg::f_schemas);
@@ -615,8 +651,7 @@ void MetadataGenerator::generateModifyColumnMetadata(const String & column_name,
     if (!found)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found column {}", column_name);
 
-    current_schema->set(Iceberg::f_schema_id, current_schema_id + 1);
-    metadata_object->getArray(Iceberg::f_schemas)->add(current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
 }
 
 void MetadataGenerator::generateRenameColumnMetadata(const String & column_name, const String & new_column_name)
@@ -661,9 +696,7 @@ void MetadataGenerator::generateRenameColumnMetadata(const String & column_name,
     if (!found)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found column {}", column_name);
 
-    metadata_object->set(Iceberg::f_current_schema_id, current_schema_id + 1);
-    current_schema->set(Iceberg::f_schema_id, current_schema_id + 1);
-    metadata_object->getArray(Iceberg::f_schemas)->add(current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
 }
 
 }
