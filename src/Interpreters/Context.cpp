@@ -3745,7 +3745,9 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
                 sql_security->definer = make_intrusive<ASTUserNameWithHost>(*view_metadata->definer);
             create.set(create.sql_security, sql_security);
 
+            create.set(create.function_dependencies, view_metadata->getSelectQuery().function_dependencies);
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
+            view_metadata->getSelectQuery().checkFunctionDependencies(view_context);
             /// The view body is stored SQL: read table names in it as written.
             view_context->setAllowCompoundTableIdentifierQualification(false);
             if (hasQueryContext())
@@ -4041,7 +4043,9 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
         sql_security->definer = make_intrusive<ASTUserNameWithHost>(*original_view_metadata->definer);
     create.set(create.sql_security, sql_security);
 
+    create.set(create.function_dependencies, original_view_metadata->getSelectQuery().function_dependencies);
     auto view_context = original_view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
+    original_view_metadata->getSelectQuery().checkFunctionDependencies(view_context);
     /// The view body is stored SQL: read table names in it as written.
     view_context->setAllowCompoundTableIdentifierQualification(false);
     if (hasQueryContext())

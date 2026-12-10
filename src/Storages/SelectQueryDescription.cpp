@@ -2,6 +2,8 @@
 
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Interpreters/checkFunctionAccess.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
@@ -18,6 +20,7 @@ SelectQueryDescription::SelectQueryDescription(const SelectQueryDescription & ot
     : select_table_id(other.select_table_id)
     , select_query(other.select_query ? other.select_query->clone() : nullptr)
     , inner_query(other.inner_query ? other.inner_query->clone() : nullptr)
+    , function_dependencies(other.function_dependencies ? other.function_dependencies->clone() : nullptr)
 {
 }
 
@@ -27,6 +30,7 @@ SelectQueryDescription & SelectQueryDescription::SelectQueryDescription::operato
         return *this;
 
     select_table_id = other.select_table_id;
+    function_dependencies = other.function_dependencies ? other.function_dependencies->clone() : nullptr;
     if (other.select_query)
         select_query = other.select_query->clone();
     else
@@ -39,6 +43,13 @@ SelectQueryDescription & SelectQueryDescription::SelectQueryDescription::operato
     return *this;
 }
 
+
+void SelectQueryDescription::checkFunctionDependencies(const ContextPtr & context) const
+{
+    if (function_dependencies)
+        for (const auto & name : function_dependencies->children)
+            checkFunctionAccess(context, name->as<ASTIdentifier &>().name());
+}
 
 namespace
 {

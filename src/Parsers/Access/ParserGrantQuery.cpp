@@ -1077,6 +1077,11 @@ requires the grant for that inner function. When a setting makes a call execute 
 is required for that one: under `use_legacy_to_time` a call of `toTime` executes `toTimeWithFixedDate`. To
 restrict some functionality, list every function that provides it.
 
+Ordinary views created while this list is enabled retain the names of the SQL UDFs they expand, including
+nested calls. Reads check the current grant for those names under the view's SQL security user, even if
+the UDF has since changed or been dropped. To apply this to older views, recreate them from their original
+SQL with the list enabled. Their saved SELECT contains only the expanded expressions.
+
 This includes the functions which the server adds to a query itself, for example `if` around the expressions
 of `INSERT ... VALUES` and of `ALTER TABLE ... UPDATE`. So do not list basic functions such as `if`, `in`,
 `tuple` or `equals`: ordinary queries would require their grants.

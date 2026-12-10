@@ -458,6 +458,8 @@ ASTPtr ASTCreateQuery::clone() const
             res->set(res->select, select->clone());
         if (targets)
             res->set(res->targets, targets->clone());
+        if (function_dependencies)
+            res->set(res->function_dependencies, function_dependencies->clone());
     }
     else if (database && !table)
     {
@@ -602,6 +604,7 @@ void ASTCreateQuery::writeJSON(WriteBuffer & out) const
 
     w.writeChild("comment", comment);
     w.writeChild("sql_security", sql_security);
+    w.writeChild("function_dependencies", function_dependencies);
     w.writeChild("table_overrides", table_overrides);
     w.writeChild("dictionary_attributes_list", dictionary_attributes_list);
     w.writeChild("dictionary", dictionary);
@@ -789,6 +792,21 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "`sql_security` is only valid for a view, a table definition without `AS` or a dictionary during AST JSON deserialization");
         set(sql_security, child);
+    }
+
+    child = r.readChildOfType<ASTExpressionList>("function_dependencies");
+    if (child)
+    {
+        if (!is_ordinary_view || child->children.empty() || child->as<ASTExpressionList &>().getSeparator() != ',')
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "A nonempty list of function dependencies is only valid for an ordinary view");
+        for (const auto & element : child->children)
+        {
+            const auto * name = element ? element->as<ASTIdentifier>() : nullptr;
+            if (!name || name->as<ASTTableIdentifier>() || !name->isShort() || name->isParam()
+                || name->name().empty() || !name->tryGetAlias().empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a function name in view function dependencies");
+        }
+        set(function_dependencies, child);
     }
 
     child = r.readChildOfType<ASTTableOverrideList>("table_overrides");
@@ -1247,6 +1265,12 @@ void ASTCreateQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
     {
         ostr << settings.nl_or_ws;
         sql_security->format(ostr, settings, state, frame);
+    }
+
+    if (function_dependencies)
+    {
+        ostr << settings.nl_or_ws << "DEPENDS ON FUNCTION ";
+        function_dependencies->format(ostr, settings, state, frame);
     }
 
     if (comment)

@@ -352,6 +352,7 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
 ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage_snapshot, const StorageView * view, const ASTPtr & view_query)
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
+    storage_snapshot->metadata->getSelectQuery().checkFunctionDependencies(view_context);
     if (context->hasQueryContext())
         context->getQueryContext()->addSQLSecurityOverriddenBody(view->getStorageID(), view_context, view_query);
 
@@ -671,6 +672,8 @@ StorageView::StorageView(
     SelectQueryDescription description;
 
     description.inner_query = query.select->ptr();
+    if (query.function_dependencies)
+        description.function_dependencies = query.function_dependencies->ptr();
 
     NormalizeSelectWithUnionQueryVisitor::Data data{SetOperationMode::Unspecified};
     NormalizeSelectWithUnionQueryVisitor{data}.visit(description.inner_query);
@@ -700,6 +703,8 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
     if (isSealed(*metadata_snapshot, context))
         return nullptr;
+    if (metadata_snapshot->getSelectQuery().function_dependencies)
+        metadata_snapshot->getSelectQuery().checkFunctionDependencies(metadata_snapshot->getSQLSecurityOverriddenContext(context));
 
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
 
@@ -891,6 +896,8 @@ StoragePtr StorageView::tryGetUnderlyingDistributed(const StorageSnapshotPtr & s
     {
         return nullptr;
     }
+    /// The pushed-down read uses the underlying storage directly.
+    snapshot->metadata->getSelectQuery().checkFunctionDependencies(context);
     return underlying;
 }
 
@@ -1140,6 +1147,7 @@ Used for implementing views (for more information, see the `CREATE VIEW query`).
 ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const StorageSnapshotPtr &storage_snapshot)
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
+    storage_snapshot->metadata->getSelectQuery().checkFunctionDependencies(view_context);
     Settings view_settings = view_context->getSettingsCopy();
     view_settings[Setting::max_result_rows] = 0;
     view_settings[Setting::max_result_bytes] = 0;

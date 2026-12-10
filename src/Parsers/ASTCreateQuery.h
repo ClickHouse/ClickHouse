@@ -120,6 +120,7 @@ public:
     IAST * as_table_function = nullptr;
     ASTSelectWithUnionQuery * select = nullptr;
     ASTViewTargets * targets = nullptr;
+    ASTExpressionList * function_dependencies = nullptr; /// Names of SQL functions expanded in a stored view.
     IAST * comment = nullptr;
     IAST * sql_security = nullptr;
     ASTTableOverrideList * table_overrides = nullptr; /// For CREATE DATABASE with engines that automatically create tables
@@ -224,6 +225,7 @@ protected:
         f(reinterpret_cast<IAST **>(&select), nullptr);
         f(&comment, nullptr);
         f(&sql_security, nullptr);
+        f(reinterpret_cast<IAST **>(&function_dependencies), nullptr);
         f(reinterpret_cast<IAST **>(&refresh_strategy), nullptr);
         f(reinterpret_cast<IAST **>(&table_overrides), nullptr);
         f(reinterpret_cast<IAST **>(&dictionary_attributes_list), nullptr);

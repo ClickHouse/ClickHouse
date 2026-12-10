@@ -2540,6 +2540,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     bool is_secondary_query = getContext()->getZooKeeperMetadataTransaction() && !getContext()->getZooKeeperMetadataTransaction()->isInitialQuery();
     auto mode = getTableLoadingStrictnessLevel(create);
 
+    if (create.function_dependencies && !AccessControl::hasFunctionsRequiringGrant()
+        && (isFreshDefinition(mode) || mode == LoadingStrictnessLevel::SECONDARY_CREATE))
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Creating a view with function dependencies requires access_control_improvements.functions_requiring_grant");
+
     /// A replayed definition stays loadable with the setting off.
     if (isFreshDefinition(mode))
         checkXGBoostLayoutIsAllowed(create, getContext());
@@ -2782,7 +2787,23 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     // substitute possible UDFs with their definitions
     if (!UserDefinedSQLFunctionFactory::instance().empty())
-        UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
+    {
+        SetWithMemoryTracking<String> expanded_functions;
+        const bool remember_functions = create.is_ordinary_view && AccessControl::hasFunctionsRequiringGrant();
+        UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext(), remember_functions ? &expanded_functions : nullptr);
+        if (!expanded_functions.empty())
+        {
+            /// An attached or restored definition may already contain dependencies for expanded calls.
+            if (create.function_dependencies)
+                for (const auto & name : create.function_dependencies->children)
+                    expanded_functions.insert(name->as<ASTIdentifier &>().name());
+
+            auto dependencies = make_intrusive<ASTExpressionList>();
+            for (const auto & name : expanded_functions)
+                dependencies->children.push_back(make_intrusive<ASTIdentifier>(name));
+            create.setOrReplace(create.function_dependencies, dependencies);
+        }
+    }
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);

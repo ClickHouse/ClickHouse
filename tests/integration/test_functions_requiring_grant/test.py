@@ -432,3 +432,63 @@ def test_listed_executable_udf_requires_grant():
         instance.query("SELECT listed_executable_udf(toUInt64(1))", user="A")
         == "Key 1\n"
     )
+
+
+def test_stored_view_keeps_sql_udf_dependencies():
+    instance.query("CREATE USER A")
+    instance.query("CREATE FUNCTION listed_udf AS x -> x + 1")
+    instance.query("CREATE FUNCTION wrap_hex AS x -> listed_udf(x)")
+    try:
+        instance.query(
+            "CREATE VIEW grant_view SQL SECURITY INVOKER DEPENDS ON FUNCTION wrap_hex "
+            "AS SELECT wrap_hex(41) AS result"
+        )
+        definition = instance.query("SHOW CREATE TABLE grant_view")
+        assert "DEPENDS ON FUNCTION" in definition and "listed_udf" in definition
+        instance.query("GRANT SELECT ON default.grant_view TO A")
+        instance.query("GRANT FUNCTION ON listed_udf TO A")
+        instance.query("CREATE VIEW nested_grant_view SQL SECURITY INVOKER AS SELECT result FROM grant_view")
+        instance.query("GRANT SELECT ON default.nested_grant_view TO A")
+        instance.query("ALTER TABLE grant_view MODIFY SQL SECURITY INVOKER")
+        instance.query("DROP FUNCTION wrap_hex")
+        instance.query("DROP FUNCTION listed_udf")
+        instance.restart_clickhouse()
+        for inline in (0, 1):
+            settings = {"analyzer_inline_views": inline}
+            assert (
+                instance.query("SELECT result FROM nested_grant_view", user="A", settings=settings)
+                == "42\n"
+            )
+            instance.query("REVOKE FUNCTION ON listed_udf FROM A")
+            error = instance.query_and_get_error(
+                "SELECT result FROM nested_grant_view", user="A", settings=settings
+            )
+            assert "FUNCTION ON listed_udf" in error
+            instance.query("GRANT FUNCTION ON listed_udf TO A")
+    finally:
+        instance.query("DROP VIEW IF EXISTS nested_grant_view")
+        instance.query("DROP VIEW IF EXISTS grant_view")
+
+
+def test_parameterized_view_keeps_sql_udf_dependencies():
+    instance.query("CREATE USER A")
+    instance.query("CREATE FUNCTION listed_udf AS x -> x + 1")
+    try:
+        instance.query(
+            "CREATE VIEW grant_param_view SQL SECURITY INVOKER COMMENT 'parameterized' "
+            "AS SELECT listed_udf({n:UInt64}) AS result"
+        )
+        definition = instance.query(
+            "SELECT formatQueryFromJSON(parseQueryToJSON(create_table_query)) FROM system.tables "
+            "WHERE database = currentDatabase() AND name = 'grant_param_view'"
+        )
+        assert "DEPENDS ON FUNCTION" in definition and "listed_udf" in definition
+        assert "parameterized" in definition and "{n:UInt64}" in definition
+        instance.query("GRANT SELECT ON default.grant_param_view TO A")
+        instance.query("GRANT FUNCTION ON listed_udf TO A")
+        read_view = "SELECT result FROM grant_param_view(n = 41)"
+        assert instance.query(read_view, user="A") == "42\n"
+        instance.query("REVOKE FUNCTION ON listed_udf FROM A")
+        assert "FUNCTION ON listed_udf" in instance.query_and_get_error(read_view, user="A")
+    finally:
+        instance.query("DROP VIEW IF EXISTS grant_param_view")

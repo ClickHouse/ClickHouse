@@ -1628,6 +1628,14 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     if (!sql_security)
         sql_security_p.parse(pos, sql_security, expected);
 
+    ASTPtr function_dependencies;
+    if (is_ordinary_view && ParserKeyword(Keyword::DEPENDS_ON).ignore(pos, expected))
+    {
+        if (!ParserKeyword(Keyword::FUNCTION).ignore(pos, expected)
+            || !ParserAliasesExpressionList().parse(pos, function_dependencies, expected))
+            return false;
+    }
+
     /// Accept both "POPULATE/EMPTY COMMENT" and "COMMENT POPULATE/EMPTY" orderings for materialized views.
     auto try_parse_populate_or_empty = [&]()
     {
@@ -1791,6 +1799,7 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     tryGetIdentifierNameInto(as_table, query->as_table);
     query->set(query->select, select);
     query->set(query->targets, targets);
+    query->set(query->function_dependencies, function_dependencies);
 
     return true;
 }
@@ -3372,9 +3381,12 @@ Syntax:
 ```sql
 CREATE [OR REPLACE] VIEW [IF NOT EXISTS] [db.]table_name [(alias1 [, alias2 ...])] [ON CLUSTER cluster_name]
 [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER | NONE }]
+[DEPENDS ON FUNCTION name [, ...]]
 AS SELECT ...
 [COMMENT 'comment']
 ```
+
+When the [FUNCTION privilege](/sql-reference/statements/grant#function) is enabled, ClickHouse records expanded SQL UDF calls in `DEPENDS ON FUNCTION`. The stored query keeps their definitions as they were at creation time.
 
 Normal views do not store any data. They just perform a read from another table on each access. In other words, a normal view is nothing more than a saved query. When reading from a view, this saved query is used as a subquery in the [FROM](/reference/statements/select/from) clause.
 

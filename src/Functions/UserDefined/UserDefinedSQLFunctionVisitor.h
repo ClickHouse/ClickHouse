@@ -2,6 +2,7 @@
 
 #include <Interpreters/Aliases.h>
 #include <Interpreters/InDepthNodeVisitor.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 
@@ -24,7 +25,7 @@ class ASTFunction;
 class UserDefinedSQLFunctionVisitor
 {
 public:
-    static void visit(ASTPtr & ast, ContextPtr context_);
+    static void visit(ASTPtr & ast, ContextPtr context_, SetWithMemoryTracking<String> * expanded_functions = nullptr);
 
 private:
     /// What the names of the parameters of a SQL function mean in a part of its body.
@@ -35,6 +36,7 @@ private:
         const ASTFunction & function,
         UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
         ContextPtr context_,
+        SetWithMemoryTracking<String> * expanded_functions,
         const Scope * outer_scope = nullptr);
 
     /// Replaces the parameters with the arguments and the calls of SQL functions with their bodies in the children of `node`.
@@ -42,7 +44,8 @@ private:
         const ASTPtr & node,
         const Scope & scope,
         UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
-        ContextPtr context_);
+        ContextPtr context_,
+        SetWithMemoryTracking<String> * expanded_functions);
 };
 
 }
