@@ -3,6 +3,7 @@
 #include <Common/DNSResolver.h>
 #include <Common/DateLUT.h>
 #include <Common/Exception.h>
+#include <Common/assert_cast.h>
 #include <Common/NetException.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -535,9 +536,8 @@ void Connection::connectTo(const String & host, UInt16 port, const Stopwatch & w
     socket.setReceiveTimeout(parameters.connect_timeout);
     socket.setSendTimeout(parameters.connect_timeout);
 
-    auto new_socket_in = std::make_unique<ReadBufferFromPocoSocket>(socket);
-    socket_in_with_timeout = new_socket_in.get();
-    socket_in = std::move(new_socket_in);
+    socket_in = std::make_unique<ReadBufferFromPocoSocket>(socket);
+    socket_in_with_timeout = assert_cast<ReadBufferFromPocoSocket *>(socket_in.get());
     socket_out = std::make_unique<WriteBufferFromPocoSocket>(socket);
 
     /// The whole login has to fit into what is left of the timeout of the connection, also if the server

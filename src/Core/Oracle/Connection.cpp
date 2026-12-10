@@ -8,6 +8,7 @@
 #include <Common/DNSResolver.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/assert_cast.h>
 #include <Common/config_version.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
@@ -319,9 +320,8 @@ void Transport::createBuffers()
 {
     if (out)
         out->cancel();
-    auto new_in = std::make_unique<ReadBufferFromPocoSocket>(*socket);
-    socket_in = new_in.get();
-    in = std::move(new_in);
+    in = std::make_unique<ReadBufferFromPocoSocket>(*socket);
+    socket_in = assert_cast<ReadBufferFromPocoSocket *>(in.get());
     out = std::make_unique<WriteBufferFromPocoSocket>(*socket);
 
     /// The reads that wait inside the TLS layer are limited by the timeouts of the socket.
