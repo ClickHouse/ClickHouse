@@ -15,11 +15,14 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/misc.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/RPNBuilder.h>
+#include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Formats/ParseError.h>
 #include <Functions/IFunction.h>
 
@@ -396,17 +399,10 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
             return true;
         }
 
-        /// A lossless conversion of a column, e.g. `toFloat64(x)` of a `Float64` `x`, is estimated as the column.
-        const auto compared_column_name = [&](size_t i)
-        {
-            return unwrapLosslessConversion(func.getArgumentAt(i), /*allow_drop_nullable=*/ true, /*allow_conversion_functions=*/ true)
-                .getColumnName();
-        };
-
         if (num_args == 1)
         {
             /// `isNull(col)` / `isNotNull(col)` — populate the corresponding null-check set.
-            column_name = compared_column_name(0);
+            column_name = func.getArgumentAt(0).getColumnName();
             if (metadata && !metadata->getColumns().tryGet(column_name))
                 return false;
             atom_it->second(out, column_name, Field{});
@@ -463,7 +459,7 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
                 {
                     chassert(is_in_operator);
                     const bool negative = func_name != "in";
-                    const auto lhs_name = compared_column_name(0);
+                    const auto lhs_name = func.getArgumentAt(0).getColumnName();
                     const DataTypePtr & set_type = prepared_set->getElementsTypes().front();
 
                     /// An expression rather than a column (`lower(col) IN (...)`) has no statistics to
@@ -487,7 +483,7 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
                 /// only to turn it back into ranges below: for a large set that dominates planning,
                 /// and each consumer of the same set derives an identical result.
                 set_for_ranges = prepared_set;
-                column_name = compared_column_name(0);
+                column_name = func.getArgumentAt(0).getColumnName();
             }
             else if (func.getArgumentAt(1).tryGetConstant(const_value, const_type))
             {
@@ -496,7 +492,7 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
                     out.function = RPNElement::ALWAYS_FALSE;
                     return true;
                 }
-                column_name = compared_column_name(0);
+                column_name = func.getArgumentAt(0).getColumnName();
             }
             else if (func.getArgumentAt(0).tryGetConstant(const_value, const_type))
             {
@@ -506,7 +502,7 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
                     return true;
                 }
 
-                column_name = compared_column_name(1);
+                column_name = func.getArgumentAt(1).getColumnName();
                 if (func_name == "less")
                     func_name = "greater";
                 else if (func_name == "greater")
@@ -518,6 +514,10 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
             }
             else
                 return false;
+
+            /// Not for a set: `KeyCondition` would copy and sort all its elements.
+            if (!set_for_ranges && decideByColumnBounds(metadata, node, column_name, out))
+                return true;
 
             /// `<col>.null != 0` is a truthiness test of the stored NULL map, so it selects exactly
             /// the rows `IS NULL` does, and `= 0` the rows `IS NOT NULL` does. Recognising them keeps
@@ -853,6 +853,61 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
             = std::min(selectivity.true_sel, static_cast<Float64>(set_size) / static_cast<Float64>(cardinality));
 
     return negative ? selectivity.applyNot() : selectivity;
+}
+
+bool ConditionSelectivityEstimator::decideByColumnBounds(
+    const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, const String & compared_name, RPNElement & out) const
+{
+    const auto * predicate = node.getDAGNode();
+    if (!predicate)
+        return false;
+
+    /// Not a boolean context: the estimate of the atom is negated by `NOT`, so NULL and FALSE must stay apart.
+    ActionsDAGWithInversionPushDown filter_dag(predicate, node.getContext(), /*boolean_context=*/ false);
+    if (!filter_dag.dag)
+        return false;
+
+    const NamesAndTypesList inputs = filter_dag.dag->getRequiredColumns();
+    if (inputs.size() != 1 || inputs.front().name == compared_name)
+        return false;
+    const String & column_name = inputs.front().name;
+
+    auto it = column_estimators.find(column_name);
+    if (it == column_estimators.end() || !isCompatibleStatistics(metadata, it->second.stats, column_name))
+        return false;
+
+    const ColumnStatisticsPtr & stats = it->second.stats;
+    const Estimate estimate = stats->getEstimate();
+    if (!estimate.min_max_covers_all_values || !estimate.null_count_covers_all_rows || stats->getNumRows() < described_rows)
+        return false;
+
+    /// Statistics of another type predate an ALTER. `equals` ignores the time zone, so `KeyCondition` gets the input's type.
+    const DataTypePtr type = inputs.front().type;
+    if (!type->equals(*stats->getDataType()))
+        return false;
+    const auto range = createRangeFromEstimate(estimate, isNullableOrLowCardinalityNullable(type));
+    if (!range)
+        return false;
+
+    KeyCondition condition(
+        filter_dag, node.getContext(), Names{column_name},
+        std::make_shared<ExpressionActions>(ActionsDAG(NamesAndTypesList{{column_name, type}})),
+        /*single_point_=*/ false, /*skip_analysis_=*/ false, /*require_ready_sets_=*/ true);
+    const BoolMask mask = condition.checkInHyperrectangle(Hyperrectangle(1, *range), DataTypes{type});
+
+    std::optional<PlainRanges> ranges;
+    if (!mask.can_be_false && !condition.isRelaxed())
+        ranges = PlainRanges::makeUniverse();
+    /// The bounds skip NaN, which a function can map to a matching value. Counting NaN as matching is what the bare
+    /// column's estimate does too, so only the claim that no row matches needs a type without NaN.
+    else if (!mask.can_be_true && !KeyCondition::typeMayHideNaN(type))
+        ranges = PlainRanges::makeBlank();
+    else
+        return false;
+
+    out.function = RPNElement::FUNCTION_IN_RANGE;
+    out.column_ranges.emplace(column_name, std::move(*ranges));
+    return true;
 }
 
 const ConditionSelectivityEstimator::AtomMap ConditionSelectivityEstimator::atom_map

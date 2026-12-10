@@ -475,7 +475,7 @@ public:
         if (centroids.size() == 1)
         {
             for (size_t result_num = 0; result_num < size; ++result_num)
-                result[result_num] = static_cast<ResultType>(centroids.front().mean);
+                result[result_num] = checkOverflow<ResultType>(centroids.front().mean);
             return;
         }
 
@@ -499,11 +499,11 @@ public:
                 while (current_x >= x)
                 {
                     if (x <= left)
-                        result[levels_permutation[result_num]] = static_cast<ResultType>(prev_mean);
+                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(prev_mean);
                     else if (x >= right)
-                        result[levels_permutation[result_num]] = static_cast<ResultType>(c.mean);
+                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(c.mean);
                     else
-                        result[levels_permutation[result_num]] = static_cast<ResultType>(interpolate(
+                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(interpolate(
                             static_cast<Value>(x), static_cast<Value>(left), prev_mean, static_cast<Value>(right), c.mean));
 
                     ++result_num;
@@ -522,7 +522,7 @@ public:
 
         auto rest_of_results = centroids.back().mean;
         for (; result_num < size; ++result_num)
-            result[levels_permutation[result_num]] = static_cast<ResultType>(rest_of_results);
+            result[levels_permutation[result_num]] = checkOverflow<ResultType>(rest_of_results);
     }
 
     T get(Float64 level)
@@ -551,7 +551,7 @@ private:
     {
         ResultType result;
         /// strict=false: range check only. A fractional quantile is truncated to an
-        /// integer ResultType (as getManyImpl does), not rejected for being non-integer.
+        /// integer ResultType, not rejected for being non-integer.
         if (accurate::convertNumeric<Value, ResultType, false>(val, result))
             return result;
         throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow");

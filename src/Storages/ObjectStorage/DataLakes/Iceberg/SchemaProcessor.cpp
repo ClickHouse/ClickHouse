@@ -1227,6 +1227,7 @@ void IcebergSchemaProcessor::checkTableSchemas(const Poco::JSON::Object & metada
 
 void IcebergSchemaProcessor::dropCachedSchema(Int32 schema_id)
 {
+    processed_metadata_json_cells.clear();
     iceberg_table_schemas_by_ids.erase(schema_id);
     clickhouse_table_schemas_by_ids.erase(schema_id);
     std::erase_if(transform_dags_by_ids, [schema_id](const auto & item) { return item.first.first == schema_id || item.first.second == schema_id; });
@@ -1836,6 +1837,31 @@ Poco::JSON::Object::Ptr IcebergSchemaProcessor::getIcebergTableSchemaById(Int32 
     return it->second;
 }
 
+bool IcebergSchemaProcessor::isMetadataJSONProcessed(const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell) const
+{
+    SharedLockGuard lock(mutex);
+    return std::ranges::any_of(
+        processed_metadata_json_cells,
+        [&](const auto & processed_cell) { return !processed_cell.owner_before(metadata_cell) && !metadata_cell.owner_before(processed_cell); });
+}
+
+void IcebergSchemaProcessor::processMetadataJSONOnce(
+    const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell, const std::function<void()> & process)
+{
+    if (isMetadataJSONProcessed(metadata_cell))
+        return;
+
+    std::lock_guard processing_lock(metadata_json_processing_mutex);
+    if (isMetadataJSONProcessed(metadata_cell))
+        return;
+
+    process();
+
+    std::lock_guard lock(mutex);
+    std::erase_if(processed_metadata_json_cells, [](const auto & processed_cell) { return processed_cell.expired(); });
+    processed_metadata_json_cells.push_back(metadata_cell);
+}
+
 void IcebergSchemaProcessor::registerSnapshotWithSchemaId(Int64 snapshot_id, Int32 schema_id)
 {
     std::lock_guard lock(mutex);
@@ -1945,7 +1971,7 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
         }
     }
 
-    const auto specs = metadata_object->getArray(f_partition_specs);
+    const auto specs = tryGetPartitionSpecs(metadata_object);
     if (!specs)
         return;
     for (UInt32 i = 0; i < specs->size(); ++i)
@@ -2020,6 +2046,26 @@ std::vector<std::optional<Int32>> getPartitionSpecFieldIds(const Poco::JSON::Arr
         for (size_t i = 0; i < result.size(); ++i)
             result[i] = static_cast<Int32>(1000 + i);
     return result;
+}
+
+Poco::JSON::Array::Ptr tryGetPartitionSpecs(const Poco::JSON::Object::Ptr & metadata)
+{
+    if (metadata->has(f_partition_specs))
+        return metadata->getArray(f_partition_specs);
+
+    if (tryGetInt32Value(metadata, f_format_version) != 1)
+        return nullptr;
+
+    auto fields = metadata->getArray(f_partition_spec);
+    if (!fields)
+        return nullptr;
+
+    Poco::JSON::Object::Ptr spec = new Poco::JSON::Object;
+    spec->set(f_spec_id, 0);
+    spec->set(f_fields, fields);
+    Poco::JSON::Array::Ptr specs = new Poco::JSON::Array;
+    specs->add(spec);
+    return specs;
 }
 
 

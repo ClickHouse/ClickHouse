@@ -36,9 +36,11 @@ public:
         setInMemoryMetadata(cached_metadata);
     }
 
+    /// Does not take `nested_mutex`, which `getNestedImpl` holds while the table function is executed:
+    /// a query that looks at every table must not wait for a remote source that another query waits for.
     StoragePtr tryGetNested() const override
     {
-        std::lock_guard lock{nested_mutex};
+        std::lock_guard lock{resolved_nested_mutex};
         return nested;
     }
 
@@ -112,6 +114,13 @@ public:
     {
         auto storage = nestedIfResolved();
         return storage ? storage->totalRows(query_context) : std::nullopt;
+    }
+
+    std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    {
+        auto storage = nestedIfResolved();
+        return storage ? storage->getMinMaxCountStatistics(columns, nullptr, query_context) : std::nullopt;
     }
 
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override
@@ -323,10 +332,11 @@ public:
 private:
     /// The nested storage if the table function has already been resolved, otherwise null.
     /// Never forward while holding `nested_mutex`: a nested size query can read remote metadata,
-    /// and every read and write of this table takes the same mutex.
+    /// and every read and write of this table takes the same mutex. Do not wait for it either:
+    /// it is held while the table function is executed.
     StoragePtr nestedIfResolved() const
     {
-        std::lock_guard lock{nested_mutex};
+        std::lock_guard lock{resolved_nested_mutex};
         return nested;
     }
 
