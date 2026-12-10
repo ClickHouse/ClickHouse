@@ -13,9 +13,10 @@
 #
 # The workload below is what makes the renewals block. Its token bucket allows
 # "max_cpus * delta + max_burst_cpu_seconds CPU seconds" of CPU in any interval of `delta` seconds
-# (same document, "CPU throttling"). With max_cpus = 0.2 and no burst, the single query thread
-# wants a whole core but is granted a fifth of one, so after the first quanta it is always ahead of
-# its budget and the renewals have to wait for the bucket to refill.
+# (same document, "CPU throttling"). With max_cpus = 0.01 and no burst, the single query thread is
+# granted a hundredth of a core, so after the first quanta it is ahead of its budget and the renewals
+# have to wait for the bucket to refill. The budget is that small so that this holds even on a loaded
+# machine, where the thread may get only a few percent of a core.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -25,7 +26,7 @@ $CLICKHOUSE_CLIENT -nm -q "
     DROP WORKLOAD IF EXISTS 05902_wl;
     DROP RESOURCE IF EXISTS 05902_cpu;
     CREATE RESOURCE 05902_cpu (MASTER THREAD, WORKER THREAD);
-    CREATE WORKLOAD 05902_wl SETTINGS max_cpus = 0.2, max_burst_cpu_seconds = 0;
+    CREATE WORKLOAD 05902_wl SETTINGS max_cpus = 0.01, max_burst_cpu_seconds = 0;
 "
 
 # Own trace, so that only the spans of the query below are counted.
@@ -37,7 +38,7 @@ span_filter="finish_date >= yesterday() AND trace_id = UUIDNumToString(toFixedSt
 $CLICKHOUSE_CLIENT --opentelemetry-traceparent "00-$trace_id-0000000000000073-01" \
     --workload=05902_wl --max_threads=1 --use_concurrency_control=1 \
     --opentelemetry_trace_cpu_scheduling=1 \
-    -q "SELECT count() FROM numbers(8000000) WHERE sipHash64(number) % 2 IN (0, 1)"
+    -q "SELECT count() FROM numbers(4000000) WHERE sipHash64(number) % 2 IN (0, 1)"
 
 # The spans are written by the query threads and flushed by a background thread; poll for them.
 poll_delay=0.3
