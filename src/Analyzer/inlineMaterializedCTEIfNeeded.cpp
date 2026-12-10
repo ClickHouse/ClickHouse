@@ -437,24 +437,57 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
     if (!query_node)
         return false;
 
-    /// Conservatively, a column can be used by other clauses of the subquery.
-    if (query_node->isDistinct() || query_node->hasOrderBy() || query_node->hasLimitBy() || query_node->hasHaving()
-        || query_node->hasQualify() || query_node->hasInterpolate()
+    /// `DISTINCT` uses all columns. Conservatively, `WITH FILL`, `INTERPOLATE` and grouping sets can use any column.
+    if (query_node->isDistinct() || query_node->hasInterpolate()
         || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube() || query_node->isGroupByWithGroupingSets())
         return false;
+
+    if (query_node->hasOrderBy())
+    {
+        for (const auto & sort_node : query_node->getOrderBy().getNodes())
+            if (sort_node->as<SortNode &>().withFill())
+                return false;
+    }
 
     const auto & projection_nodes = query_node->getProjection().getNodes();
     if (column_index >= projection_nodes.size())
         return false;
 
+    const auto & column = projection_nodes[column_index];
+
     if (query_node->hasGroupBy())
     {
         for (const auto & key : query_node->getGroupBy().getNodes())
-            if (key->isEqual(*projection_nodes[column_index], {.compare_aliases = false}))
+            if (key->isEqual(*column, {.compare_aliases = false}))
                 return false;
     }
 
-    return true;
+    /// The column is calculated anyway if other clauses of the subquery or other columns use its expression
+    /// (a reference to an alias is resolved to that expression), e.g. `ORDER BY` of this column.
+    /// The other clauses, e.g. `ORDER BY` of another column, do not need it.
+    bool is_used_elsewhere = false;
+    auto find_column = [&](const QueryTreeNodePtr & clause)
+    {
+        traverseQueryTree(clause, ExceptSubqueries{}, [&](const QueryTreeNodePtr & node)
+        {
+            if (!is_used_elsewhere && node.get() != column.get() && node->isEqual(*column, {.compare_aliases = false}))
+                is_used_elsewhere = true;
+        });
+    };
+
+    for (size_t other_index = 0; other_index < projection_nodes.size(); ++other_index)
+        if (other_index != column_index)
+            find_column(projection_nodes[other_index]);
+    if (query_node->hasOrderBy())
+        find_column(query_node->getOrderByNode());
+    if (query_node->hasLimitBy())
+        find_column(query_node->getLimitByNode());
+    if (query_node->hasHaving())
+        find_column(query_node->getHaving());
+    if (query_node->hasQualify())
+        find_column(query_node->getQualify());
+
+    return !is_used_elsewhere;
 }
 
 /// An automatically materialized CTE (see the setting `enable_automatic_cte_materialization`) must not make the query
