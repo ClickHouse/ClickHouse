@@ -477,12 +477,15 @@ Chunk PCAPBlockInputFormat::read()
     /// A NULL, such as the port of an ICMP packet, read into a non-Nullable column is the default of the column
     /// with `input_format_null_as_default`, as in the other input formats.
     const RequestedTypeCastSettings cast_settings{.null_as_default = format_settings.null_as_default};
+    /// The `DEFAULT` expression of the column replaces such a NULL only with `input_format_defaults_for_omitted_fields`;
+    /// otherwise the row keeps the default of the requested type.
+    BlockMissingValues * missing_values = format_settings.defaults_for_omitted_fields ? &block_missing_values : nullptr;
     for (size_t column_i = 0; column_i < header.columns(); ++column_i)
     {
         const auto & requested = header.getByPosition(column_i);
         size_t idx = getColumnIdx(requested.name);
         ColumnWithTypeAndName column(built[idx], native_types[idx], requested.name);
-        castColumnToRequestedType(column, requested.type, cast_settings, column_i, &block_missing_values);
+        castColumnToRequestedType(column, requested.type, cast_settings, column_i, missing_values);
         cols.push_back(std::move(column.column));
     }
 
