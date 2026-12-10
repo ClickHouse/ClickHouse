@@ -1,8 +1,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
 
-#include <Common/Geometry/Overlay.h>
-
+#include <boost/geometry.hpp>
+#include <boost/geometry/geometries/point_xy.hpp>
 
 #include <Common/logger_useful.h>
 
@@ -15,10 +15,15 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+}
+
 namespace
 {
 
-template <typename CoordinateSystem>
+template <typename Point>
 class FunctionPolygonsIntersection final : public IFunction
 {
 public:
@@ -55,22 +60,41 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
-        MultiPolygonSerializer serializer;
+        MultiPolygonSerializer<Point> serializer;
 
-        const GeometryKind left_kind = getGeometryKind(arguments[0].type);
-        const GeometryKind right_kind = getGeometryKind(arguments[1].type);
-        checkGeometryArgumentsAreAreal(left_kind, right_kind, getName());
-
-        const RingCorrection correction = ringCorrectionFor<CoordinateSystem>();
-        ColumnGeometries first(arguments[0].column, left_kind, correction, input_rows_count);
-        ColumnGeometries second(arguments[1].column, right_kind, correction, input_rows_count);
-
-        Geo::FlatMultiPolygon result;
-        for (size_t i = 0; i < input_rows_count; ++i)
+        callOnTwoGeometryDataTypes<Point>(arguments[0].type, arguments[1].type, [&](const auto & left_type, const auto & right_type)
         {
-            Geo::intersectionOf<CoordinateSystem>(first.get(i), second.get(i), result);
-            serializer.add(result);
-        }
+            using LeftConverterType = std::decay_t<decltype(left_type)>;
+            using RightConverterType = std::decay_t<decltype(right_type)>;
+
+            using LeftConverter = typename LeftConverterType::Type;
+            using RightConverter = typename RightConverterType::Type;
+
+            if constexpr (std::is_same_v<ColumnToPointsConverter<Point>, LeftConverter> || std::is_same_v<ColumnToPointsConverter<Point>, RightConverter>)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", getName());
+            else if constexpr (std::is_same_v<ColumnToLineStringsConverter<Point>, LeftConverter> || std::is_same_v<ColumnToLineStringsConverter<Point>, RightConverter>)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be LineString", getName());
+            else if constexpr (std::is_same_v<ColumnToMultiLineStringsConverter<Point>, LeftConverter> || std::is_same_v<ColumnToMultiLineStringsConverter<Point>, RightConverter>)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be MultiLineString", getName());
+            else if constexpr (std::is_same_v<ColumnToMultiPointsConverter<Point>, LeftConverter> || std::is_same_v<ColumnToMultiPointsConverter<Point>, RightConverter>)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be MultiPoint", getName());
+            else
+            {
+                CorrectedGeometries<LeftConverter> first(arguments[0].column);
+                CorrectedGeometries<RightConverter> second(arguments[1].column);
+
+                /// We are not interested in some pitfalls in third-party libraries
+                /// NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign)
+                for (size_t i = 0; i < input_rows_count; ++i)
+                {
+                    MultiPolygon<Point> intersection{};
+                    /// Main work here.
+                    boost::geometry::intersection(first.get(i), second.get(i), intersection);
+
+                    serializer.add(intersection);
+                }
+            }
+        });
 
         return serializer.finalize();
     }
@@ -82,10 +106,10 @@ public:
 };
 
 template <>
-const char * FunctionPolygonsIntersection<Geo::Cartesian>::name = "polygonsIntersectionCartesian";
+const char * FunctionPolygonsIntersection<CartesianPoint>::name = "polygonsIntersectionCartesian";
 
 template <>
-const char * FunctionPolygonsIntersection<Geo::Spherical>::name = "polygonsIntersectionSpherical";
+const char * FunctionPolygonsIntersection<SphericalPoint>::name = "polygonsIntersectionSpherical";
 
 }
 
@@ -116,7 +140,7 @@ MULTIPOLYGON(((1 2.9,2 2.6,2.6 2,2.9 1,1 1,1 2.9)))
     FunctionDocumentation::Category category_cartesian = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_cartesian = {description_cartesian, syntax_cartesian, arguments_cartesian, {}, returned_value_cartesian, examples_cartesian, introduced_in_cartesian, category_cartesian};
 
-    factory.registerFunction<FunctionPolygonsIntersection<Geo::Cartesian>>(function_documentation_cartesian);
+    factory.registerFunction<FunctionPolygonsIntersection<CartesianPoint>>(function_documentation_cartesian);
 
     FunctionDocumentation::Description description_spherical = R"(
 Calculates the intersection (AND) between polygons, coordinates are spherical.
@@ -143,7 +167,7 @@ MULTIPOLYGON(((4.366605 50.843374,4.360242 50.843563,4.349556 50.853588,4.35268 
     FunctionDocumentation::Category category_spherical = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_spherical = {description_spherical, syntax_spherical, arguments_spherical, {}, returned_value_spherical, examples_spherical, introduced_in_spherical, category_spherical};
 
-    factory.registerFunction<FunctionPolygonsIntersection<Geo::Spherical>>(function_documentation_spherical);
+    factory.registerFunction<FunctionPolygonsIntersection<SphericalPoint>>(function_documentation_spherical);
 }
 
 }

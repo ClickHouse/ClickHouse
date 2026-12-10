@@ -19,8 +19,7 @@ python3 - "$PORT_FILE" <<'EOF' &
 import os
 import sys
 import urllib.parse
-from http.server import BaseHTTPRequestHandler
-from socketserver import ThreadingTCPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -88,8 +87,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-# Not `ThreadingHTTPServer`: it looks up the host name of its address, which takes 35 s in the Tart VM of the macOS fast test.
-class Server(ThreadingTCPServer):
+class Server(ThreadingHTTPServer):
     # A failed parallel read resets the connections of its other readers.
     def handle_error(self, request, client_address):
         if not isinstance(sys.exc_info()[1], ConnectionError):

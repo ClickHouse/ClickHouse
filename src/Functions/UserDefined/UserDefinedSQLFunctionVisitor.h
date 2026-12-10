@@ -27,22 +27,8 @@ public:
     static void visit(ASTPtr & ast, ContextPtr context_);
 
 private:
-    /// What the names of the parameters of a SQL function mean in a part of its body.
-    struct Scope;
+    static ASTPtr tryToReplaceFunction(const ASTFunction & function, UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process, ContextPtr context_);
 
-    /// `outer_scope` is the scope of the place of the call, if the call is in the body of another SQL function.
-    static ASTPtr tryToReplaceFunction(
-        const ASTFunction & function,
-        UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
-        ContextPtr context_,
-        const Scope * outer_scope = nullptr);
-
-    /// Replaces the parameters with the arguments and the calls of SQL functions with their bodies in the children of `node`.
-    static void replaceInChildren(
-        const ASTPtr & node,
-        const Scope & scope,
-        UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
-        ContextPtr context_);
 };
 
 }

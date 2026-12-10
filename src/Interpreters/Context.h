@@ -73,7 +73,6 @@ namespace DB
 {
 
 struct FormatSettings;
-struct CollectedStatistics;
 class ASTSelectQuery;
 
 class SystemLogs;
@@ -119,7 +118,6 @@ class Compiler;
 class MarkCache;
 class UniqueKeyIndexCache;
 class DeleteBitmapCache;
-class UniqueKeySSTReaderCache;
 class PrimaryIndexCache;
 class StatisticsCache;
 class PageCache;
@@ -153,7 +151,6 @@ struct FileProgress;
 class Clusters;
 class QueryResultCache;
 class QueryConditionCache;
-class AICallResultCache;
 class EncryptionHeaderCache;
 class ISystemLog;
 class QueryLog;
@@ -281,6 +278,7 @@ struct NamedSession;
 struct BackgroundTaskSchedulingSettings;
 
 #if USE_NLP
+    class SynonymsExtensions;
     class Lemmatizers;
 #endif
 
@@ -681,15 +679,6 @@ protected:
     bool skip_forced_projection_check = false;
     /// True when this context belongs to the inner query of an expanded view.
     bool is_view_inner_query = false;
-
-    /// Whether a compound table identifier `a.b` may also be read as table `a.b` of the current database.
-    /// False in contexts of stored definitions such as view bodies and mutations: table names in them are read as written.
-    /// The analyzer can also take the restriction as an argument (`QueryAnalysisPass`); then only nested query contexts get it.
-    bool allow_compound_table_identifier_qualification = true;
-    /// False in contexts that analyze a stored definition (a default, a projection, a TTL), which was checked against the settings
-    /// of the query that defined it: the aggregates in it are not checked against the settings of the current query
-    /// (`IAggregateFunction::checkAllowedBySettings`). The settings themselves are kept, they are visible to the expression.
-    bool check_aggregate_functions_against_settings = true;
     /// Set for the query of a `SQL SECURITY DEFINER` / `NONE` view or materialized view. It must not hand its reads to parallel
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
@@ -705,11 +694,14 @@ protected:
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
     bool totals_without_storage_access = false;
-    /// Whether an input format may interpret SQL expressions in the data it reads (see `ValuesBlockInputFormat`): only where
-    /// the access rights of a user apply to them (`setUser`, or the client side of a program reading its own user's data).
-    /// Elsewhere (a streaming engine consuming, a dictionary source) there is no user, so they would run with full access.
-    /// It is a context field rather than a setting on purpose: no setting of a table or a profile may turn it on.
-    bool allow_expressions_in_input_data = false;
+    /// False in the context a streaming table engine (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, ...)
+    /// consumes data with on its own, to push it to the materialized views, and in the context the source of a dictionary
+    /// is read with. Such a context is a copy of the global one: it has no user, so nothing in it is checked against
+    /// access rights, while the data comes from whoever can write to the stream or to the source. An input format must not
+    /// interpret SQL expressions found in the data it reads with such a context (see `ValuesBlockInputFormat`),
+    /// otherwise the data would run as code with unrestricted access.
+    /// It is a context field rather than a setting on purpose: no setting of a table or a profile may turn it back on.
+    bool allow_expressions_in_input_data = true;
 
     /// Defined out of line: a definition in the header gives every shared object its own copy.
     static ContextPtr global_context_instance;
@@ -952,7 +944,6 @@ public:
         JEMALLOC_PERCPU_ARENA_DISABLED,
         OBSOLETE_MONGO_TABLE_DEFINITION,
         OBSOLETE_SETTINGS,
-        OBSOLETE_SETTINGS_USED,
         PROCESS_USER_MATCHES_DATA_OWNER,
         RABBITMQ_UNSUPPORTED_COLUMNS,
         REPLICATED_DB_WITH_ALL_GROUPS_CLUSTER_PREFIX,
@@ -993,12 +984,10 @@ public:
     void setUserScriptsPath(const String & path);
     void setDynamicUserDefinedExecutableFunctionsPath(const String & path);
 
-    /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for.
-    void enablePlanLogCapture(const CollectedStatistics & collected);
+    void enablePlanLogCapture();
     QueryPlanLogCapturePtr getPlanLogCapture() const;
 
-    /// With `fallback_policy_name`, the temporary data that the cache has no space for is written to the volume of that policy.
-    void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name = {});
+    void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size);
     void setTemporaryStoragePolicy(const String & policy_name, size_t max_size);
     void setTemporaryStoragePath(const String & path, size_t max_size);
 #if !ENABLE_DISTRIBUTED_CACHE
@@ -1154,11 +1143,6 @@ public:
     /// Get callback for reading data for input()
     InputBlocksReader getInputBlocksReaderCallback() const;
     void resetInputCallbacks();
-
-    /// Clears the callbacks that a protocol handler sets for one request: they can refer to the stack of the handler.
-    /// Call it for a context copy that works after the request has ended, for example for `BACKUP ... ASYNC`.
-    void resetClientRequestCallbacks();
-
     /// Clear cached table function results (e.g. StorageInput) to avoid stale state across queries.
     void clearTableFunctionResults();
 
@@ -1175,7 +1159,6 @@ public:
     void setClientConnectionId(uint32_t connection_id);
     void setScriptQueryAndLineNumber(uint32_t query_number, uint32_t line_number);
     void setHTTPClientInfo(const Poco::Net::HTTPRequest & request);
-    void setTLSServerNameIndication(const String & tls_sni);
     void setForwardedFor(const String & forwarded_for);
     void setQueryKind(ClientInfo::QueryKind query_kind);
     void setQueryKindInitial();
@@ -1245,8 +1228,6 @@ public:
     /// Mapping between identifiers and time series tags collected in the context of the currently executed query.
     std::shared_ptr<const ContextTimeSeriesTagsCollector> getTimeSeriesTagsCollector() const;
     std::shared_ptr<ContextTimeSeriesTagsCollector> getTimeSeriesTagsCollector();
-    /// Whether a function of the query took the collector: the functions over time series tags do so when they are built.
-    bool hasTimeSeriesTagsCollector() const;
 
     const QueryAccessInfo & getQueryAccessInfo() const { return *getQueryAccessInfoPtr(); }
     QueryAccessInfoPtr getQueryAccessInfoPtr() const { return query_access_info; }
@@ -1449,11 +1430,6 @@ public:
     /// Reset settings to the default in effect for them, which under an active `compatibility` is the value of that version.
     void resetSettingsToDefaultValue(const std::vector<String> & names);
 
-    /// Reports the obsolete settings among the ones a query reset to the default (e.g. `SET name = DEFAULT`),
-    /// as `applySettingChange` does for the changed ones. Not done by `resetSettingsToDefaultValue` itself,
-    /// because it is also used for internal resets, such as on scratch copies during constraint checks.
-    void reportObsoleteSettingsReset(const std::vector<String> & names) const;
-
     /// Returns the current constraints (can return null).
     std::shared_ptr<const SettingsConstraintsAndProfileIDs> getSettingsConstraintsAndCurrentProfiles() const;
     void setSettingsConstraintsAndCurrentProfiles(std::shared_ptr<const SettingsConstraintsAndProfileIDs> constraints_and_profiles);
@@ -1489,6 +1465,7 @@ public:
     WasmModuleManager & getWasmModuleManager() const;
 
 #if USE_NLP
+    SynonymsExtensions & getSynonymsExtensions() const;
     Lemmatizers & getLemmatizers() const;
 #endif
 
@@ -1829,13 +1806,6 @@ public:
     std::shared_ptr<DeleteBitmapCache> getDeleteBitmapCache() const;
     void clearDeleteBitmapCache() const;
 
-    /// UNIQUE KEY SST reader cache: shares opened SST readers across INSERT dedup
-    /// probes. Size 0 leaves it unregistered (callers get `nullptr`).
-    void setUniqueKeySSTReaderCache(const String & cache_policy, size_t max_cache_size_in_bytes, double size_ratio);
-    void updateUniqueKeySSTReaderCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
-    std::shared_ptr<UniqueKeySSTReaderCache> getUniqueKeySSTReaderCache() const;
-    void clearUniqueKeySSTReaderCache() const;
-
     void setPrimaryIndexCache(const String & cache_policy, size_t max_cache_size_in_bytes, double size_ratio);
     void updatePrimaryIndexCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<PrimaryIndexCache> getPrimaryIndexCache() const;
@@ -1931,11 +1901,6 @@ public:
     void updateQueryConditionCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<QueryConditionCache> getQueryConditionCache() const;
     void clearQueryConditionCache() const;
-
-    void setAICallResultCache(size_t max_size_in_bytes, UInt64 ttl_seconds);
-    void updateAICallResultCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
-    std::shared_ptr<AICallResultCache> getAICallResultCache() const;
-    void clearAICallResultCache() const;
 
     void setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio);
     void updateEncryptionHeaderCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
@@ -2162,14 +2127,6 @@ public:
     bool isAnalyzingBackgroundExpressions() const { return is_analyzing_background_expressions; }
     void setAnalyzingBackgroundExpressions(bool value) { is_analyzing_background_expressions = value; }
 
-    bool isCompoundTableIdentifierQualificationAllowed() const { return allow_compound_table_identifier_qualification; }
-    void setAllowCompoundTableIdentifierQualification(bool value) { allow_compound_table_identifier_qualification = value; }
-
-    /// Whether the aggregates analyzed in this context are checked against its settings (`IAggregateFunction::checkAllowedBySettings`).
-    /// Not without a query context: key and default expressions of a table are analyzed under the global context.
-    bool shouldCheckAggregateFunctionsAgainstSettings() const { return check_aggregate_functions_against_settings && hasQueryContext(); }
-    void setCheckAggregateFunctionsAgainstSettings(bool value) { check_aggregate_functions_against_settings = value; }
-
     bool isViewInnerQuery() const { return is_view_inner_query; }
     void setIsViewInnerQuery(bool value) { is_view_inner_query = value; }
 
@@ -2191,9 +2148,9 @@ public:
     [[nodiscard]] bool totalsWithoutStorageAccess() const { return totals_without_storage_access; }
     void setTotalsWithoutStorageAccess(bool value) { totals_without_storage_access = value; }
 
-    /// See `allow_expressions_in_input_data`. Copies of the context inherit it.
+    /// See `allow_expressions_in_input_data`. It can only be turned off, and the copies of the context inherit it.
     [[nodiscard]] bool areExpressionsInInputDataAllowed() const { return allow_expressions_in_input_data; }
-    void allowExpressionsInInputData() { allow_expressions_in_input_data = true; }
+    void forbidExpressionsInInputData() { allow_expressions_in_input_data = false; }
 
     ActionLocksManagerPtr getActionLocksManager() const;
 
@@ -2358,8 +2315,6 @@ public:
     /// automatic mode off. Read the mode through it rather than from the setting.
     static UInt64 getAutomaticParallelReplicasMode(const Settings & settings_ref);
     bool canUseTaskBasedParallelReplicas() const;
-    /// Whether the settings let a query read with parallel replicas, if the automatic mode (when it is on) decides so.
-    bool mayUseTaskBasedParallelReplicas() const;
     /// Whether a cluster engine (`s3`, `url`, a table of a data lake catalog, ...) may be replaced by its `*Cluster`
     /// variant over `cluster_for_parallel_replicas`, which ships the query text to the replicas.
     bool canReplaceClusterEngineWithClusterVariant() const;
@@ -2440,10 +2395,6 @@ private:
 
     void applySettingChangeWithLock(const SettingChange & change, const std::lock_guard<ContextSharedMutex> & lock);
 
-    /// Remembers an obsolete setting changed by a query or a settings profile for `system.warnings`, and logs a warning.
-    void reportObsoleteSettingChange(const SettingChange & change) const;
-    void reportObsoleteSettingUse(const String & name, const String & new_value) const;
-
     void applySettingsChangesWithLock(const SettingsChanges & changes, const std::lock_guard<ContextSharedMutex> & lock);
 
     void setUserIDWithLock(const UUID & user_id_, const std::lock_guard<ContextSharedMutex> & lock);
@@ -2492,9 +2443,6 @@ private:
     void checkCanBeDropped(const String & database, const String & table, const size_t & size, const size_t & max_size_to_drop) const;
 
     StoragePolicySelectorPtr getStoragePolicySelector(std::lock_guard<std::mutex> & lock) const;
-
-    /// The volume of a storage policy for temporary data, with the old temporary files removed from its disks.
-    VolumePtr getVolumeForTemporaryData(const String & policy_name) const;
 
     DiskSelectorPtr getDiskSelector(std::lock_guard<std::mutex> & lock) const;
 

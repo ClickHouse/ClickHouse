@@ -12,10 +12,7 @@ sys.path.append(str(repo_path / "ci"))
 from ci.defs.defs import ToolSet
 from ci.jobs.scripts.clickhouse_proc import ClickHouseProc
 from ci.jobs.scripts.find_tests import Targeting
-from ci.jobs.scripts.functional_tests_results import (
-    ABORTED_RUN_EXIT_CODES,
-    FTResultsProcessor,
-)
+from ci.jobs.scripts.functional_tests_results import FTResultsProcessor
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.settings import Settings
@@ -40,6 +37,7 @@ def clone_submodules():
         "contrib/magic_enum",
         "contrib/abseil-cpp",
         "contrib/boost",
+        "contrib/zlib-ng",
         "contrib/libxml2",
         "contrib/fmtlib",
         "contrib/cctz",
@@ -48,14 +46,13 @@ def clone_submodules():
         "contrib/llvm-project",
         "contrib/lz4",
         "contrib/zstd",
-        # The Kafka protocol client (src/Storages/Kafka/Clients) links it unconditionally.
-        "contrib/crc32c",
         "contrib/zxc",
         "contrib/gdeflate",
         "contrib/re2",
         "contrib/sparsehash-c11",
         "contrib/croaring",
         "contrib/miniselect",
+        "contrib/xz",
         "contrib/zmij",
         "contrib/fast_float",
         "contrib/NuRaft",
@@ -77,9 +74,6 @@ def clone_submodules():
         "contrib/heks",
         "contrib/sql-console",
         "contrib/optimized-routines",
-        # The server uses OpenSSL for SHA-1 and MD5 (passwords, Keeper ACL digests), so the fast test
-        # builds with it as every other build does.
-        "contrib/openssl",
         # Parquet: the native reader and writer need the Thrift-generated structures from Arrow's
         # source tree and the Thrift runtime; the Arrow formats need FlatBuffers. Snappy (with crc32c,
         # which it requires) is the default compression of Parquet files written by other tools.
@@ -272,17 +266,12 @@ def main():
     # builds (pr_number == 0) are allowed to write entries.
     if info.pr_number > 0:
         os.environ["SCCACHE_S3_RW_MODE"] = "READ_ONLY"
-        # Read-only builds in the main repo use the bucket anonymously; writers and other repos keep credentials.
-        if info.repo_name == "ClickHouse/ClickHouse":
-            os.environ["SCCACHE_S3_NO_CREDENTIALS"] = "true"
     if info.is_local_run:
         print("NOTE: It's a local run")
         if os.environ.get("SCCACHE_ENDPOINT"):
             print(f"NOTE: Using custom sccache endpoint: {os.environ['SCCACHE_ENDPOINT']}")
         if os.environ.get("AWS_ACCESS_KEY_ID"):
             print("NOTE: Using custom AWS credentials for sccache")
-            # Explicit credentials and anonymous access are mutually exclusive.
-            os.environ.pop("SCCACHE_S3_NO_CREDENTIALS", None)
         else:
             os.environ["SCCACHE_S3_NO_CREDENTIALS"] = "true"
 
@@ -324,7 +313,7 @@ def main():
                 -DBUILD_STRIPPED_BINARY=1 \
                 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 \
                 -DENABLE_JEMALLOC=1 -DENABLE_LIBURING=1 -DENABLE_YAML_CPP=1 -DENABLE_RUST=1 \
-                -DENABLE_PARQUET=1 -DENABLE_EMBEDDED_CA_CERTIFICATES=0 \
+                -DENABLE_PARQUET=1 \
                 -B {build_dir_normalized}",
                 workdir=repo_path_normalized,
             )
@@ -444,13 +433,6 @@ def main():
         test_results = FTResultsProcessor(wd=Settings.OUTPUT_DIR).run(
             runner_exit_code=test_exit_code,
         )
-        if test_exit_code in ABORTED_RUN_EXIT_CODES:
-            # The crash that aborted the run is only in the server logs.
-            crash_results = [
-                r for r in CH.check_fatal_messages_in_logs() if r.is_failure()
-            ]
-            if crash_results:
-                test_results.extend_sub_results(crash_results)
         fail_slow_new_tests(test_results, info.get_kv_data("new_stateless_test_files"))
         if test_exit_code != 0:
             attach_debug = True

@@ -19,8 +19,6 @@ public:
     void connect(const Poco::Net::SocketAddress & address) override;
     void connect(const Poco::Net::SocketAddress & address, const Poco::Timespan & timeout) override;
     bool pollImpl(Poco::Timespan & timeout, int mode) override;
-    /// Suspends the fiber, not the thread.
-    int waitForSendOrReceive(Poco::Timespan & timeout, int mode) override;
     int sendBytes(const void * buffer, int length, int flags) override;
     int receiveBytes(void * buffer, int length, int flags) override;
     void setBlocking(bool flag) override;
@@ -28,9 +26,6 @@ public:
     bool supportsNonBlocking() const override { return false; }
 
 };
-
-/// Throws the Poco error for a failed fiber IO call, naming the call unless Poco prints the argument as the peer.
-void throwIoError(int code, const char * operation);
 
 }
 

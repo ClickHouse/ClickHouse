@@ -41,11 +41,6 @@
 namespace DB
 {
 
-namespace Setting
-{
-    extern const SettingsBool parallel_replicas_plan_based;
-}
-
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
@@ -276,13 +271,6 @@ void ReadFromUserQueryLog::initializePipeline(QueryPipelineBuilder & pipeline, c
     settings_changes.removeSetting("additional_table_filters");
     settings_changes.removeSetting("additional_result_filter");
     inner_context->applySettingsChanges(settings_changes);
-
-    /// Parallel replicas without a query plan send the text of the internal query to the other replicas, and a replica
-    /// analyzes it with the access of the user it runs the query as: over a cluster with a `secret` this is the initial
-    /// user, who has no access to the query log table. The full access of this context does not travel with the text,
-    /// so the internal query is not distributed this way. A plan-based read is: its plan is built here, with this access.
-    if (!inner_context->getSettingsRef()[Setting::parallel_replicas_plan_based])
-        inner_context->setSetting("enable_parallel_replicas", Field{0});
 
     String select_columns;
     for (const auto & name : requiredSourceColumns())
