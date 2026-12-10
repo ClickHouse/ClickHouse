@@ -70,6 +70,18 @@ SELECT '$.v[0]', countIf(toString(JSONRemove(j, '$.v[0]')) != toString(CAST(JSON
 SELECT 'several paths';
 SELECT countIf(toString(JSONRemove(j, '$.d[0]', '$.d[0]', '$.e[0].f', '$.a')) != toString(CAST(JSONRemove(j::String, '$.d[0]', '$.d[0]', '$.e[0].f', '$.a'), toTypeName(j)))) FROM t_remove;
 SELECT countIf(toString(JSONRemove(j, '$.v', '$.e[0]', '$.z.y[1]', '$.k7[2].b')) != toString(CAST(JSONRemove(j::String, '$.v', '$.e[0]', '$.z.y[1]', '$.k7[2].b'), toTypeName(j)))) FROM t_remove;
+-- Every value is read back once, after all the paths, as by the cast of the formula.
+DROP TABLE IF EXISTS t_remove_overlap;
+CREATE TABLE t_remove_overlap (j JSON(t Tuple(Int64, String), u Tuple(String, Int64), w Tuple(String, Int64, String), a Array(Tuple(Int64, String)), n JSON(t Tuple(Int64, String)))) ENGINE = Memory;
+INSERT INTO t_remove_overlap VALUES ('{"t":[1,"a"],"u":["b",2],"w":["c",3,"d"],"a":[[4,"e"],[5,"f"]],"n":{"t":[6,"g"]},"k":[1,[2,3]]}');
+SELECT '$.t[0], $.t', toString(JSONRemove(j, '$.t[0]', '$.t')) = toString(CAST(JSONRemove(j::String, '$.t[0]', '$.t'), toTypeName(j))) FROM t_remove_overlap;
+SELECT '$.t, $.t[0]', toString(JSONRemove(j, '$.t', '$.t[0]')) = toString(CAST(JSONRemove(j::String, '$.t', '$.t[0]'), toTypeName(j))) FROM t_remove_overlap;
+SELECT '$.u, $.u[0]', toString(JSONRemove(j, '$.u', '$.u[0]')) = toString(CAST(JSONRemove(j::String, '$.u', '$.u[0]'), toTypeName(j))) FROM t_remove_overlap;
+SELECT '$.w[1], $.w[1]', toString(JSONRemove(j, '$.w[1]', '$.w[1]')) = toString(CAST(JSONRemove(j::String, '$.w[1]', '$.w[1]'), toTypeName(j))) FROM t_remove_overlap;
+SELECT '$.a[0][0], $.a[0]', toString(JSONRemove(j, '$.a[0][0]', '$.a[0]')) = toString(CAST(JSONRemove(j::String, '$.a[0][0]', '$.a[0]'), toTypeName(j))) FROM t_remove_overlap;
+SELECT '$.n.t[0], $.n.t', toString(JSONRemove(j, '$.n.t[0]', '$.n.t')) = toString(CAST(JSONRemove(j::String, '$.n.t[0]', '$.n.t'), toTypeName(j))) FROM t_remove_overlap;
+SELECT '$.k[1][0], $.k[0]', toString(JSONRemove(j, '$.k[1][0]', '$.k[0]')) = toString(CAST(JSONRemove(j::String, '$.k[1][0]', '$.k[0]'), toTypeName(j))) FROM t_remove_overlap;
+SELECT JSONRemove(j, '$.w[1]', '$.w[1]').w, JSONRemove(j, '$.a[0][0]', '$.a[0]').a FROM t_remove_overlap;
 
 SELECT 'typed paths';
 DROP TABLE IF EXISTS t_remove_typed;
@@ -298,3 +310,4 @@ DROP TABLE t_remove_layout_copy;
 DROP TABLE t_remove_mt;
 DROP TABLE t_remove_qcc;
 DROP TABLE t_remove_parser;
+DROP TABLE t_remove_overlap;

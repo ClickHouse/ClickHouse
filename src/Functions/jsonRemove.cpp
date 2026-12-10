@@ -663,22 +663,23 @@ bool mayChangeValue(const DataTypePtr & type, const PathStep & step)
     }
 }
 
-bool mayChangeDynamicValues(const ColumnDynamic & column, const PathStep & step)
+bool mayChangeValue(const DataTypePtr & type, const ParsedPaths & paths)
+{
+    return std::ranges::any_of(paths, [&](const ParsedPath & path) { return mayChangeValue(type, path.front()); });
+}
+
+bool mayChangeDynamicValues(const ColumnDynamic & column, const ParsedPaths & paths)
 {
     const auto & variants = assert_cast<const DataTypeVariant &>(*column.getVariantInfo().variant_type).getVariants();
     return !column.getSharedVariant().empty()
-        || std::ranges::any_of(variants, [&](const DataTypePtr & variant) { return mayChangeValue(variant, step); });
+        || std::ranges::any_of(variants, [&](const DataTypePtr & variant) { return mayChangeValue(variant, paths); });
 }
 
-/// Removes the steps from the text of a value, as the `String` overload does.
+/// Removes the paths from the text of a value, as the `String` overload does.
 class ValueTextRemover
 {
 public:
-    explicit ValueTextRemover(std::span<const PathStep> steps)
-        : paths{ParsedPath(steps.begin(), steps.end())}
-        , processor(paths)
-    {
-    }
+    explicit ValueTextRemover(ParsedPaths paths_) : paths(std::move(paths_)), processor(paths) {}
 
     /// Returns false if the steps do not change the value.
     [[nodiscard]] bool remove(const ColumnString::Chars & text, ColumnString::Chars & result)
@@ -694,8 +695,80 @@ private:
     JSONRemoveProcessor processor;
 };
 
-/// Removes a constant path from a column of the `JSON` data type, keeping its type and its number of rows.
-/// The result is `CAST(JSONRemove(CAST(json AS String), path) AS <type>)`, built from the stored paths: only a value
+/// The stored paths of a `JSON` column that one path removes or changes.
+struct PathSelection
+{
+    std::span<const PathStep> steps;
+    StringWithMemoryTracking full_path;
+    size_t first_key_size = 0;
+    bool remove_subtree = false;
+
+    /// 0: the stored path is removed. N > 0: the stored path is the path of the first N steps, the rest of the steps change its value.
+    std::optional<size_t> classify(std::string_view stored_path) const
+    {
+        const std::string_view full = full_path;
+        if (remove_subtree && (stored_path == full || isDescendantPath(stored_path, full)))
+            return 0;
+        if (stored_path == full || isDescendantPath(full, stored_path))
+        {
+            const size_t depth = 1 + static_cast<size_t>(std::ranges::count(stored_path, '.'));
+            if (depth < steps.size())
+                return depth;
+        }
+        return std::nullopt;
+    }
+};
+
+/// Only the leading member steps that are keys of the document select stored paths. With escaping, a stored key
+/// is written with `%2E` unescaped, so a member name spelled with `%2E` is no key of the document.
+std::optional<PathSelection> selectPath(std::span<const PathStep> steps, bool escape_dots_in_keys)
+{
+    PathSelection selection{.steps = steps, .full_path = {}, .first_key_size = 0, .remove_subtree = false};
+    size_t num_members = 0;
+    for (; num_members < steps.size() && steps[num_members].type == PathStep::Type::Member; ++num_members)
+    {
+        const auto & name = steps[num_members].member_name;
+        const String key = escape_dots_in_keys ? escapeDotInJSONKey(name) : name;
+        if (escape_dots_in_keys && unescapeDotInJSONKey(key) != name)
+            break;
+
+        if (num_members)
+            selection.full_path += '.';
+        selection.full_path += key;
+        if (!num_members)
+            selection.first_key_size = selection.full_path.size();
+    }
+    if (num_members == 0)
+        return std::nullopt;
+    selection.remove_subtree = num_members == steps.size();
+    return selection;
+}
+
+/// What all the paths do to one stored path, in their order, as the formula's single cast sees it: removing it wins,
+/// otherwise every path that goes into its value is applied to the value at once.
+struct StoredPathChange
+{
+    bool removed = false;
+    ParsedPaths value_paths;
+};
+
+StoredPathChange getStoredPathChange(std::span<const PathSelection> selections, std::string_view stored_path)
+{
+    StoredPathChange change;
+    for (const auto & selection : selections)
+    {
+        const auto depth = selection.classify(stored_path);
+        if (!depth)
+            continue;
+        if (*depth == 0)
+            return {.removed = true, .value_paths = {}};
+        change.value_paths.emplace_back(selection.steps.begin() + *depth, selection.steps.end());
+    }
+    return change;
+}
+
+/// Removes constant paths, in their order, from a column of the `JSON` data type, keeping its type and its number of rows.
+/// The result is `CAST(JSONRemove(CAST(json AS String), paths...) AS <type>)`, built from the stored paths: only a value
 /// the path goes into (an array element, a member of a typed `Tuple` or `Map`) is rewritten through its text.
 template <typename Parser>
 class ObjectPathRemover
@@ -712,47 +785,18 @@ public:
     }
 
     /// Returns `column` itself if nothing changes.
-    [[nodiscard]] ColumnPtr removePath(const ColumnPtr & column, const DataTypeObject & type, std::span<const PathStep> steps)
+    [[nodiscard]] ColumnPtr removePaths(const ColumnPtr & column, const DataTypeObject & type, std::span<const ParsedPath> paths)
     {
         checkStackSize();
         const auto & column_object = assert_cast<const ColumnObject &>(*column);
 
-        /// Only the leading member steps that are keys of the document select stored paths. With escaping, a stored key
-        /// is written with `%2E` unescaped, so a member name spelled with `%2E` is no key of the document.
-        StringWithMemoryTracking selected_path;
-        size_t first_key_size = 0;
-        size_t num_members = 0;
-        for (; num_members < steps.size() && steps[num_members].type == PathStep::Type::Member; ++num_members)
-        {
-            const auto & name = steps[num_members].member_name;
-            const String key = escape_dots_in_keys ? escapeDotInJSONKey(name) : name;
-            if (escape_dots_in_keys && unescapeDotInJSONKey(key) != name)
-                break;
-
-            if (num_members)
-                selected_path += '.';
-            selected_path += key;
-            if (!num_members)
-                first_key_size = selected_path.size();
-        }
-        if (num_members == 0)
+        VectorWithMemoryTracking<PathSelection> selections;
+        selections.reserve(paths.size());
+        for (const auto & path : paths)
+            if (auto selection = selectPath(path, escape_dots_in_keys))
+                selections.push_back(std::move(*selection));
+        if (selections.empty())
             return column;
-
-        const std::string_view full_path = selected_path;
-        const bool remove_subtree = num_members == steps.size();
-        /// 0: the stored path is removed. N > 0: the stored path is the path of the first N steps, the rest of the steps change its value.
-        auto classify = [&](std::string_view stored_path) -> std::optional<size_t>
-        {
-            if (remove_subtree && (stored_path == full_path || isDescendantPath(stored_path, full_path)))
-                return 0;
-            if (stored_path == full_path || isDescendantPath(full_path, stored_path))
-            {
-                const size_t depth = 1 + static_cast<size_t>(std::ranges::count(stored_path, '.'));
-                if (depth < steps.size())
-                    return depth;
-            }
-            return std::nullopt;
-        };
 
         bool changed = false;
         UnorderedMapWithMemoryTracking<String, ColumnPtr> typed_paths;
@@ -761,18 +805,20 @@ public:
         {
             const ColumnPtr & old_column = path_column;
             ColumnPtr new_column = old_column;
-            if (const auto depth = classify(path))
+            const auto change = getStoredPathChange(selections, path);
+            if (change.removed)
             {
                 const auto & path_type = type.getTypedPaths().at(path);
-                if (*depth == 0)
+                auto defaults = path_type->createColumn();
+                path_type->insertManyDefaultsInto(*defaults, old_column->size());
+                new_column = std::move(defaults);
+            }
+            else if (!change.value_paths.empty())
+            {
+                const auto & path_type = type.getTypedPaths().at(path);
+                if (path_type->getTypeId() == TypeIndex::Object)
                 {
-                    auto defaults = path_type->createColumn();
-                    path_type->insertManyDefaultsInto(*defaults, old_column->size());
-                    new_column = std::move(defaults);
-                }
-                else if (path_type->getTypeId() == TypeIndex::Object)
-                {
-                    new_column = removePath(old_column, assert_cast<const DataTypeObject &>(*path_type), steps.subspan(*depth));
+                    new_column = removePaths(old_column, assert_cast<const DataTypeObject &>(*path_type), change.value_paths);
                 }
                 else
                 {
@@ -783,7 +829,7 @@ public:
                             node = buildJSONExtractTree<Parser>(path_type, "JSONRemove");
                         return *node;
                     };
-                    new_column = rewriteValues(old_column, path_type, get_node, steps.subspan(*depth), path, true);
+                    new_column = rewriteValues(old_column, path_type, get_node, change.value_paths, path, true);
                 }
             }
             changed |= new_column != old_column;
@@ -804,19 +850,21 @@ public:
         for (const auto & [path, path_column] : column_object.getDynamicPaths())
         {
             const ColumnPtr & old_column = path_column;
-            const auto depth = classify(path);
-            if (depth && *depth == 0)
+            const auto change = getStoredPathChange(selections, path);
+            if (change.removed)
             {
                 changed = true;
                 continue;
             }
 
-            ColumnPtr new_column = depth ? rewriteValues(old_column, dynamic_type, get_dynamic_node, steps.subspan(*depth), path, false) : old_column;
+            ColumnPtr new_column = change.value_paths.empty()
+                ? old_column
+                : rewriteValues(old_column, dynamic_type, get_dynamic_node, change.value_paths, path, false);
             changed |= new_column != old_column;
             dynamic_paths.emplace(path, std::move(new_column));
         }
 
-        ColumnPtr shared_data = removeFromSharedData(column_object, full_path.substr(0, first_key_size), classify, get_dynamic_node, steps);
+        ColumnPtr shared_data = removeFromSharedData(column_object, selections, get_dynamic_node);
         changed |= shared_data != column_object.getSharedDataPtr();
         if (!changed)
             return column;
@@ -877,15 +925,15 @@ private:
         const ColumnPtr & column,
         const DataTypePtr & value_type,
         GetNode & get_node,
-        std::span<const PathStep> steps,
+        const ParsedPaths & value_paths,
         std::string_view path,
         bool is_typed_path)
     {
         const auto * column_dynamic = typeid_cast<const ColumnDynamic *>(column.get());
-        if (column_dynamic ? !mayChangeDynamicValues(*column_dynamic, steps.front()) : !mayChangeValue(value_type, steps.front()))
+        if (column_dynamic ? !mayChangeDynamicValues(*column_dynamic, value_paths) : !mayChangeValue(value_type, value_paths))
             return column;
 
-        ValueTextRemover text_remover(steps);
+        ValueTextRemover text_remover(value_paths);
         const auto serialization = value_type->getDefaultSerialization();
         /// The parser fills a column with dynamic subcolumns in row order, reusing the variants created by earlier rows,
         /// so the changed values go through one fresh column instead of a copy that keeps the variants of the old values.
@@ -895,7 +943,7 @@ private:
         for (size_t row = 0; row < column->size(); ++row)
         {
             bool row_changed = false;
-            if (!column_dynamic || isChangeableDynamicValue(column_dynamic->getTypeAt(row), steps.front()))
+            if (!column_dynamic || isChangeableDynamicValue(column_dynamic->getTypeAt(row), value_paths))
             {
                 writeText([&](WriteBuffer & out) { serialization->serializeTextJSON(*column, row, out, format_settings); });
                 row_changed = text_remover.remove(text, new_text);
@@ -947,18 +995,16 @@ private:
         return result;
     }
 
-    static bool isChangeableDynamicValue(const DataTypePtr & type, const PathStep & step)
+    static bool isChangeableDynamicValue(const DataTypePtr & type, const ParsedPaths & paths)
     {
-        return type && mayChangeValue(type, step);
+        return type && mayChangeValue(type, paths);
     }
 
-    template <typename Classify, typename GetNode>
+    template <typename GetNode>
     [[nodiscard]] ColumnPtr removeFromSharedData(
         const ColumnObject & column_object,
-        std::string_view first_key,
-        const Classify & classify,
-        GetNode & get_node,
-        std::span<const PathStep> steps)
+        std::span<const PathSelection> selections,
+        GetNode & get_node)
     {
         const auto & shared_data = column_object.getSharedDataPtr();
         const auto [paths, values] = column_object.getSharedDataPathsAndValues();
@@ -969,9 +1015,17 @@ private:
         for (size_t row = 0; row < offsets.size() && !has_candidates; ++row)
         {
             const size_t end = offsets[row];
-            const size_t lower_bound
-                = ColumnObject::findPathLowerBoundInSharedData(first_key, *paths, offsets[static_cast<ssize_t>(row) - 1], end);
-            has_candidates = lower_bound < end && paths->getDataAt(lower_bound).starts_with(first_key);
+            for (const auto & selection : selections)
+            {
+                const std::string_view first_key = std::string_view(selection.full_path).substr(0, selection.first_key_size);
+                const size_t lower_bound
+                    = ColumnObject::findPathLowerBoundInSharedData(first_key, *paths, offsets[static_cast<ssize_t>(row) - 1], end);
+                if (lower_bound < end && paths->getDataAt(lower_bound).starts_with(first_key))
+                {
+                    has_candidates = true;
+                    break;
+                }
+            }
         }
         if (!has_candidates)
             return shared_data;
@@ -980,7 +1034,8 @@ private:
         auto [new_paths, new_values, new_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets(*new_shared_data);
         new_offsets->reserve(offsets.size());
         const auto dynamic_type = column_object.getDynamicType();
-        VectorWithMemoryTracking<std::unique_ptr<ValueTextRemover>> text_removers(steps.size());
+        /// The change of a stored path depends only on its name; the names are views into the paths of the input.
+        UnorderedMapWithMemoryTracking<std::string_view, std::unique_ptr<ValueTextRemover>> text_removers;
         bool changed = false;
         for (size_t row = 0; row < offsets.size(); ++row)
         {
@@ -988,19 +1043,19 @@ private:
             {
                 const auto path = paths->getDataAt(i);
                 const auto value = values->getDataAt(i);
-                const auto depth = classify(path);
-                if (depth && *depth == 0)
+                const auto change = getStoredPathChange(selections, path);
+                if (change.removed)
                 {
                     changed = true;
                     continue;
                 }
 
-                if (depth)
+                if (!change.value_paths.empty())
                 {
-                    auto & text_remover = text_removers[*depth];
+                    auto & text_remover = text_removers[path];
                     if (!text_remover)
-                        text_remover = std::make_unique<ValueTextRemover>(steps.subspan(*depth));
-                    if (rewriteSharedValue(path, value, steps[*depth], *text_remover, get_node, dynamic_type, *new_paths, *new_values))
+                        text_remover = std::make_unique<ValueTextRemover>(change.value_paths);
+                    if (rewriteSharedValue(path, value, change.value_paths, *text_remover, get_node, dynamic_type, *new_paths, *new_values))
                     {
                         changed = true;
                         continue;
@@ -1024,7 +1079,7 @@ private:
     [[nodiscard]] bool rewriteSharedValue(
         std::string_view path,
         std::string_view value,
-        const PathStep & first_step,
+        const ParsedPaths & value_paths,
         ValueTextRemover & text_remover,
         GetNode & get_node,
         const DataTypePtr & dynamic_type,
@@ -1032,7 +1087,7 @@ private:
         ColumnString & new_values)
     {
         ReadBufferFromMemory buf(value);
-        if (!mayChangeValue(decodeDataType(buf), first_step))
+        if (!mayChangeValue(decodeDataType(buf), value_paths))
             return false;
 
         writeText([&](WriteBuffer & out) { SerializationDynamic::serializeBinaryEncodedValueTextJSON(value, out, format_settings, false, 0); });
@@ -1162,12 +1217,11 @@ private:
         const auto & type = assert_cast<const DataTypeObject &>(*argument.type);
         ObjectPathRemover<Parser> remover(format_settings);
         const auto * column_const = typeid_cast<const ColumnConst *>(argument.column.get());
-        ColumnPtr result = column_const ? column_const->getDataColumnPtr() : argument.column;
+        ParsedPaths object_paths;
+        object_paths.reserve(paths.size());
         for (const auto & path : paths)
-        {
-            const auto object_path = convertPathForObject(path, format_settings.json.json_type_escape_dots_in_keys);
-            result = remover.removePath(result, type, object_path);
-        }
+            object_paths.push_back(convertPathForObject(path, format_settings.json.json_type_escape_dots_in_keys));
+        ColumnPtr result = remover.removePaths(column_const ? column_const->getDataColumnPtr() : argument.column, type, object_paths);
 
         if (column_const)
             return ColumnConst::create(result, input_rows_count);
@@ -1216,9 +1270,9 @@ The result is compacted. Invalid JSON causes an exception.
 Since version 26.12, `json` can also be a value of the [`JSON`](/reference/data-types/newjson) data type.
 Then the result has the same `JSON` type, and it is built from the stored paths without converting the whole value to text:
 
-- The result is the same as `CAST(JSONRemove(CAST(json AS String), path), toTypeName(json))`.
+- The result is the same as `CAST(JSONRemove(CAST(json AS String), path[, path ...]), toTypeName(json))`.
 - A removed typed path gets the default value of its type.
-- A dot in a member name separates keys, as on insert: `$."a.b"` is `$.a.b`.
+- A dot in a member name separates keys: `$."a.b"` is `$.a.b`, also inside a typed `Map`, whose keys keep their dots on insert.
 - With `json_type_escape_dots_in_keys = 1`, `$."a.b"` is the single key `a.b`, as the value written as text spells it.
 - Values that the paths do not change keep their stored types and values, such as `-0` or `NaN` in a `Float64`, while the cast reads them back from their text.
 - The types inside `Dynamic`, and which paths are dynamic paths or in shared data, can differ from the cast.
