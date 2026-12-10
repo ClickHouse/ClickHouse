@@ -203,7 +203,7 @@ void RedisSink::consume(Chunk & chunk)
         size_t idx = 0;
         for (const auto & elem : block)
         {
-            elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, getDefaultFormatSettings());
+            elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, {});
             ++idx;
         }
         data.add(wb_key.str());
@@ -240,7 +240,7 @@ VirtualColumnsDescription StorageRedis::createVirtuals()
 class ReadFromRedis : public SourceStepWithFilter
 {
 public:
-    [[nodiscard]] std::string getName() const override { return "ReadFromRedis"; }
+    std::string getName() const override { return "ReadFromRedis"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void describeActions(FormatSettings & format_settings) const override;
@@ -385,7 +385,7 @@ namespace
 
             configuration.host = named_collection->getAny<String>({"host", "hostname"});
             configuration.port = static_cast<uint32_t>(named_collection->getOrDefault<UInt64>("port", 6379));
-            configuration.password = named_collection->getOrDefault<SecretString>("password", SecretString());
+            configuration.password = named_collection->getOrDefault<String>("password", DEFAULT_REDIS_PASSWORD);
             configuration.db_index = static_cast<uint32_t>(named_collection->getOrDefault<UInt64>("db_index", DEFAULT_REDIS_DB_INDEX));
             configuration.pool_size = static_cast<uint32_t>(named_collection->getOrDefault<UInt64>("pool_size", DEFAULT_REDIS_POOL_SIZE));
         }
@@ -406,7 +406,7 @@ namespace
             if (engine_args.size() > 2)
                 configuration.password = checkAndGetLiteralArgument<String>(engine_args[2], "password");
             else
-                configuration.password.clear();
+                configuration.password = DEFAULT_REDIS_PASSWORD;
             if (engine_args.size() > 3)
                 configuration.pool_size = static_cast<uint32_t>(checkAndGetLiteralArgument<UInt64>(engine_args[3], "pool_size"));
             else
@@ -675,7 +675,7 @@ void StorageRedis::mutate(const MutationCommands & commands, ContextPtr context_
             for (size_t i = 0; i < size; ++i)
             {
                 wb_key.restart();
-                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, getDefaultFormatSettings());
+                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, {});
                 keys.add(wb_key.str());
             }
             multiDelete(keys);
@@ -716,8 +716,7 @@ void registerStorageRedis(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::REDIS,
     };
 
-    /// Redis('host:port', 'db_index', 'password', 'pool_size')
-    factory.registerStorage("Redis", createStorageRedis, SecretArgumentsSpec{.positional_secret_slots = {2}, .secret_keys = {"password"}}, features, Documentation{
+    factory.registerStorage("Redis", createStorageRedis, features, Documentation{
         .description = R"DOCS_MD(
 This engine allows integrating ClickHouse with [Redis](https://redis.io/). For Redis takes kv model, we strongly recommend you only query it in a point way, such as `where k=xx` or `where k in (xx, xx)`.
 
