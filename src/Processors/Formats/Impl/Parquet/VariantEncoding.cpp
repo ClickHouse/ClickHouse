@@ -1748,4 +1748,9 @@ void encodeVariantColumn(
     }
 }
 
+void checkVariantMembersCanBeReadBack(const DataTypeVariant & type, std::string_view column_name)
+{
+    getWrittenTypesOfVariantMembers(type, column_name);
+}
+
 }

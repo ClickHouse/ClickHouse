@@ -21,6 +21,7 @@
 namespace DB
 {
 struct FormatSettings;
+class DataTypeVariant;
 }
 
 namespace DB::Parquet
@@ -160,5 +161,10 @@ void encodeVariantColumn(
     ColumnString & metadata,
     ColumnString & value,
     PaddedPODArray<UInt8> * null_map);
+
+/// Throws if the values of the members of an ordinary `Variant` written as a `Parquet` `VARIANT` cannot be read
+/// back into the members they came from: a member cannot be restored, or several members are written as the
+/// same type and none of them is of exactly this type.
+void checkVariantMembersCanBeReadBack(const DataTypeVariant & type, std::string_view column_name);
 
 }

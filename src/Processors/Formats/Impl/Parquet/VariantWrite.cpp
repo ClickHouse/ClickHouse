@@ -39,13 +39,13 @@
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/NestedUtils.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <base/arithmeticOverflow.h>
+#include <fmt/ranges.h>
 
 #include <algorithm>
 #include <cmath>
@@ -170,109 +170,53 @@ void checkVariantWriteDepth(const FormatSettings & format_settings, size_t depth
     }
 }
 
-const SerializationPtr & getVariantDynamicSerialization()
+/// Splits a `JSON` path into its keys. Every dot separates two keys, so an empty key (a leading, trailing or
+/// doubled dot) is preserved: the path `a.` is the key `a` holding the empty key, and `..` is three nested empty keys.
+/// The empty path is the root itself and has no keys.
+VectorWithMemoryTracking<String> splitVariantObjectPath(std::string_view path)
 {
-    static thread_local const SerializationPtr serialization = DataTypeDynamic().getDefaultSerialization();
-    return serialization;
-}
+    VectorWithMemoryTracking<String> segments;
+    if (path.empty())
+        return segments;
 
-Field deserializeVariantObjectSharedDataValue(const ColumnString * shared_data_values, size_t index)
-{
-    auto value_data = shared_data_values->getDataAt(index);
-    ReadBufferFromMemory buf(value_data);
-    Field value;
-    getVariantDynamicSerialization()->deserializeBinary(value, buf, FormatSettings());
-    return value;
-}
-
-void collectVariantObjectKeysFromField(
-    const Field & field,
-    UnorderedSetWithMemoryTracking<String> & unique_keys,
-    const FormatSettings & format_settings,
-    size_t depth)
-{
-    checkVariantWriteDepth(format_settings, depth);
-
-    switch (field.getType())
+    size_t begin = 0;
+    while (true)
     {
-        case Field::Types::Object:
+        size_t dot = path.find('.', begin);
+        if (dot == std::string_view::npos)
         {
-            const auto & object = field.safeGet<Object>();
-            for (const auto & [key, child] : object)
-            {
-                unique_keys.emplace(key);
-                collectVariantObjectKeysFromField(child, unique_keys, format_settings, depth + 1);
-            }
-            return;
+            segments.emplace_back(unescapeDotInJSONKey(String(path.substr(begin))));
+            return segments;
         }
-        case Field::Types::Array:
-        {
-            const auto & array = field.safeGet<Array>();
-            for (const auto & child : array)
-                collectVariantObjectKeysFromField(child, unique_keys, format_settings, depth + 1);
-            return;
-        }
-        case Field::Types::Tuple:
-        {
-            const auto & tuple = field.safeGet<Tuple>();
-            for (const auto & child : tuple)
-                collectVariantObjectKeysFromField(child, unique_keys, format_settings, depth + 1);
-            return;
-        }
-        case Field::Types::Map:
-        {
-            const auto & map = field.safeGet<Map>();
-            for (const auto & entry : map)
-            {
-                if (entry.getType() != Field::Types::Tuple)
-                    continue;
 
-                const auto & tuple = entry.safeGet<Tuple>();
-                if (tuple.size() != 2 || tuple[0].getType() != Field::Types::String)
-                    continue;
-
-                unique_keys.emplace(tuple[0].safeGet<String>());
-                collectVariantObjectKeysFromField(tuple[1], unique_keys, format_settings, depth + 1);
-            }
-            return;
-        }
-        default:
-            return;
+        segments.emplace_back(unescapeDotInJSONKey(String(path.substr(begin, dot - begin))));
+        begin = dot + 1;
     }
+}
+
+/// Path components of an object leaf. Unlike a prefix, a leaf path always names a key, so the empty
+/// path is the empty key `""` at the root rather than the root itself.
+VectorWithMemoryTracking<String> splitVariantObjectLeafPath(std::string_view path)
+{
+    if (path.empty())
+        return {String()};
+    return splitVariantObjectPath(path);
 }
 
 using VariantFlatPathKeysCache = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>>;
 
+/// Adds the keys of the stored `ColumnObject` leaf path `path` to `unique_keys`.
 void collectVariantObjectKeysFromFlatPath(
     std::string_view path,
     UnorderedSetWithMemoryTracking<String> & unique_keys,
-    VariantFlatPathKeysCache * cache = nullptr)
+    VariantFlatPathKeysCache & cache)
 {
-    if (cache)
-    {
-        auto [it, inserted] = cache->try_emplace(String(path));
-        if (inserted)
-        {
-            std::string_view current_path = it->first;
-            while (!current_path.empty())
-            {
-                auto [head, tail] = Nested::splitName(current_path);
-                it->second.emplace_back(unescapeDotInJSONKey(String(head)));
-                current_path = tail;
-            }
-        }
+    auto [it, inserted] = cache.try_emplace(String(path));
+    if (inserted)
+        it->second = splitVariantObjectLeafPath(path);
 
-        for (const auto & key : it->second)
-            unique_keys.emplace(key);
-        return;
-    }
-
-    while (!path.empty())
-    {
-        auto [head, tail] = Nested::splitName(path);
-        unique_keys.emplace(unescapeDotInJSONKey(String(head)));
-        path = tail;
-    }
+    for (const auto & key : it->second)
+        unique_keys.emplace(key);
 }
 
 bool variantSharedDataTypeMayContainObjectKeys(const DataTypePtr & type)
@@ -305,59 +249,13 @@ bool variantSharedDataValueMayContainObjectKeys(std::string_view value_data)
     return variantSharedDataTypeMayContainObjectKeys(decodeDataType(buf));
 }
 
+/// Collects the union of the object keys of `object_column` for the metadata dictionary, defined after the
+/// columnar analysis walk that it uses.
 void collectVariantObjectKeysForWrite(
     const ColumnObject & object_column,
     const DataTypeObject & object_type,
     UnorderedSetWithMemoryTracking<String> & unique_keys,
-    const FormatSettings & format_settings)
-{
-    VariantFlatPathKeysCache flat_path_keys_cache;
-
-    for (const auto & [path, column] : object_column.getTypedPaths())
-    {
-        collectVariantObjectKeysFromFlatPath(path, unique_keys, &flat_path_keys_cache);
-
-        /// A typed-path value can itself contain nested objects (e.g. a path declared as
-        /// `Array(JSON)` holding `[{'x': 2}]`). When such a path is not shredded into
-        /// `typed_value` it spills into the residual `value` encoder, which needs the nested
-        /// object keys in the metadata dictionary.
-        auto type_it = object_type.getTypedPaths().find(path);
-        if (type_it != object_type.getTypedPaths().end() && variantSharedDataTypeMayContainObjectKeys(type_it->second))
-        {
-            for (size_t row = 0; row < object_column.size(); ++row)
-                collectVariantObjectKeysFromField((*column)[row], unique_keys, format_settings, 1);
-        }
-    }
-
-    for (const auto & [path, column] : object_column.getDynamicPathsPtrs())
-    {
-        collectVariantObjectKeysFromFlatPath(path, unique_keys, &flat_path_keys_cache);
-        for (size_t row = 0; row < object_column.size(); ++row)
-        {
-            if (!column->isNullAt(row))
-                collectVariantObjectKeysFromField((*column)[row], unique_keys, format_settings, 1);
-        }
-    }
-
-    const auto & shared_data_offsets = object_column.getSharedDataOffsets();
-    const auto [shared_data_paths, shared_data_values] = object_column.getSharedDataPathsAndValues();
-    for (size_t row = 0; row < object_column.size(); ++row)
-    {
-        size_t begin = row == 0 ? 0 : shared_data_offsets[row - 1];
-        size_t end = shared_data_offsets[row];
-        for (size_t i = begin; i != end; ++i)
-        {
-            collectVariantObjectKeysFromFlatPath(shared_data_paths->getDataAt(i), unique_keys, &flat_path_keys_cache);
-            auto value_data = shared_data_values->getDataAt(i);
-            if (variantSharedDataValueMayContainObjectKeys(value_data))
-                collectVariantObjectKeysFromField(
-                    deserializeVariantObjectSharedDataValue(shared_data_values, i),
-                    unique_keys,
-                    format_settings,
-                    1);
-        }
-    }
-}
+    const FormatSettings & format_settings);
 
 DataTypePtr removeNullableForVariantWrite(const DataTypePtr & type)
 {
@@ -365,28 +263,6 @@ DataTypePtr removeNullableForVariantWrite(const DataTypePtr & type)
         return nullable->getNestedType();
 
     return type;
-}
-
-VectorWithMemoryTracking<String> splitVariantObjectPath(std::string_view path)
-{
-    VectorWithMemoryTracking<String> segments;
-    while (!path.empty())
-    {
-        auto [head, tail] = Nested::splitName(path);
-        segments.emplace_back(unescapeDotInJSONKey(String(head)));
-        path = tail;
-    }
-
-    return segments;
-}
-
-/// Path components of an object leaf. Unlike a prefix, a leaf path always names a key, so the empty
-/// path is the empty key `""` at the root rather than the root itself.
-VectorWithMemoryTracking<String> splitVariantObjectLeafPath(std::string_view path)
-{
-    if (path.empty())
-        return {String()};
-    return splitVariantObjectPath(path);
 }
 
 size_t getVariantScalarEncodedSizeFromColumn(
@@ -906,8 +782,43 @@ std::optional<Field> tryNormalizeVariantTemporalScalarToString(
 /// share their width's carrier, and enums are plain integers. For such target types a value is accepted
 /// into the shredded leaf only when its source type guarantees a lossless conversion (the same type, or a
 /// widening such as `Float32` to `Float64`); otherwise it is kept in the residual `value`.
+/// Likewise, dates, date-times and integers all have integral carriers, so a value goes into a temporal or an
+/// integral leaf only when its source type has the same meaning: a day number must not be written into an
+/// integer leaf, and an integer must not be read back as a date.
 bool isLosslessVariantShreddedSourceType(const DataTypePtr & normalized_target, const DataTypePtr & source_type)
 {
+    DataTypePtr normalized_source = source_type ? unwrapVariantTypeHint(source_type) : nullptr;
+
+    if (isBool(normalized_target))
+        return normalized_source && isBool(normalized_source);
+
+    switch (normalized_target->getTypeId())
+    {
+        case TypeIndex::Date:
+            return normalized_source && normalized_source->getTypeId() == TypeIndex::Date;
+        case TypeIndex::Date32:
+            return normalized_source
+                && (normalized_source->getTypeId() == TypeIndex::Date32 || normalized_source->getTypeId() == TypeIndex::Date);
+        case TypeIndex::DateTime:
+            /// The value is the same instant whatever the time zone of the type is.
+            return normalized_source && normalized_source->getTypeId() == TypeIndex::DateTime;
+        case TypeIndex::Int8:
+        case TypeIndex::Int16:
+        case TypeIndex::Int32:
+        case TypeIndex::Int64:
+        case TypeIndex::Int128:
+        case TypeIndex::Int256:
+        case TypeIndex::UInt8:
+        case TypeIndex::UInt16:
+        case TypeIndex::UInt32:
+        case TypeIndex::UInt64:
+        case TypeIndex::UInt128:
+        case TypeIndex::UInt256:
+            return normalized_source && isInteger(normalized_source) && !isBool(normalized_source);
+        default:
+            break;
+    }
+
     switch (normalized_target->getTypeId())
     {
         case TypeIndex::Float32:
@@ -926,7 +837,6 @@ bool isLosslessVariantShreddedSourceType(const DataTypePtr & normalized_target, 
             return true;
     }
 
-    DataTypePtr normalized_source = source_type ? unwrapVariantTypeHint(source_type) : nullptr;
     if (!normalized_source)
         return false;
 
@@ -1061,8 +971,62 @@ std::optional<Field> tryConvertVariantScalarToShreddedField(const Field & field,
 }
 
 
-void addVariantAnalyzeScalarType(VariantWriteAnalysisNode & node, const DataTypePtr & type)
+/// The shredded value types of `VARIANT` (https://github.com/apache/parquet-format/blob/master/VariantShredding.md#shredded-value-types)
+/// have no unsigned integers, and readers such as Apache Iceberg reject an unsigned `INTEGER` annotation on a
+/// `typed_value` leaf. So an unsigned leaf is shredded as the narrowest signed type holding its whole range, the same
+/// primitive the residual `value` encoding uses for it. A `UInt64` has none: it is shredded as `Int64`, and a value
+/// above the `Int64` range stays in the residual `value` (as a `DECIMAL16`), see `tryConvertVariantScalarToShreddedField`.
+DataTypePtr makeVariantShreddedLeafTypeSigned(const DataTypePtr & type)
 {
+    if (isBool(type))
+        return type;
+
+    switch (type->getTypeId())
+    {
+        case TypeIndex::UInt8:
+        {
+            static const DataTypePtr int16_type = std::make_shared<DataTypeInt16>();
+            return int16_type;
+        }
+        case TypeIndex::UInt16:
+        {
+            static const DataTypePtr int32_type = std::make_shared<DataTypeInt32>();
+            return int32_type;
+        }
+        case TypeIndex::UInt32:
+        case TypeIndex::UInt64:
+            return getVariantInt64Type();
+        default:
+            return type;
+    }
+}
+
+DataTypePtr makeVariantShreddedTypeLeavesSigned(const DataTypePtr & type)
+{
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
+        return std::make_shared<DataTypeNullable>(makeVariantShreddedTypeLeavesSigned(nullable_type->getNestedType()));
+
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+        return std::make_shared<DataTypeArray>(makeVariantShreddedTypeLeavesSigned(array_type->getNestedType()));
+
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        DataTypes elements;
+        elements.reserve(tuple_type->getElements().size());
+        for (const auto & element : tuple_type->getElements())
+            elements.push_back(makeVariantShreddedTypeLeavesSigned(element));
+
+        if (tuple_type->hasExplicitNames())
+            return std::make_shared<DataTypeTuple>(elements, tuple_type->getElementNames());
+        return std::make_shared<DataTypeTuple>(elements);
+    }
+
+    return makeVariantShreddedLeafTypeSigned(type);
+}
+
+void addVariantAnalyzeScalarType(VariantWriteAnalysisNode & node, const DataTypePtr & original_type)
+{
+    const DataTypePtr type = makeVariantShreddedLeafTypeSigned(original_type);
     auto & [count, stored_type] = node.scalar_types[type->getName()];
     ++count;
     if (!stored_type)
@@ -1267,7 +1231,9 @@ DataTypePtr constructShreddedType(
 
             for (const auto & [name, child_node] : node.object_fields)
             {
-                if (isParquetVariantWrapperFieldName(name))
+                /// A field with an empty key is not shredded: the shredded object is a named `Tuple`,
+                /// whose element names cannot be empty. It stays in the residual `value` of the object.
+                if (name.empty() || isParquetVariantWrapperFieldName(name))
                     continue;
 
                 String child_path = appendVariantJSONPath(current_path, name);
@@ -1595,11 +1561,10 @@ bool tryEncodeVariantScalarFromColumnUsingTypeHint(
             if (!tryRescaleVariantTemporalValue(static_cast<Int64>(converted), 0, 6, micros))
                 throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Cannot encode `DateTime` value as `Parquet` `VARIANT` timestamp");
 
-            const auto & date_time_type = assert_cast<const DataTypeDateTime &>(*normalized_type);
-            writeVariantSignedIntegralPrimitive(
-                date_time_type.hasExplicitTimeZone() ? VariantPrimitiveType::TimestampMicros : VariantPrimitiveType::TimestampNtzMicros,
-                micros,
-                sink);
+            /// The value is an instant (seconds since the epoch in UTC) whether the type names a time zone
+            /// or uses the default one, so it is always written as a UTC-adjusted timestamp, like the shredded
+            /// `typed_value` leaf and the ordinary `Variant` encoding.
+            writeVariantSignedIntegralPrimitive(VariantPrimitiveType::TimestampMicros, micros, sink);
             return true;
         }
         case TypeIndex::DateTime64:
@@ -1615,10 +1580,8 @@ bool tryEncodeVariantScalarFromColumnUsingTypeHint(
             if (!tryRescaleVariantTemporalValue(raw.value, date_time_type.getScale(), target_scale, scaled))
                 throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Cannot encode `DateTime64` value as `Parquet` `VARIANT` timestamp");
 
-            const VariantPrimitiveType primitive_type = target_scale == 6
-                ? (date_time_type.hasExplicitTimeZone() ? VariantPrimitiveType::TimestampMicros : VariantPrimitiveType::TimestampNtzMicros)
-                : (date_time_type.hasExplicitTimeZone() ? VariantPrimitiveType::TimestampNanos : VariantPrimitiveType::TimestampNtzNanos);
-
+            /// An instant regardless of the time zone of the type, see `DateTime` above.
+            const VariantPrimitiveType primitive_type = target_scale == 6 ? VariantPrimitiveType::TimestampMicros : VariantPrimitiveType::TimestampNanos;
             writeVariantSignedIntegralPrimitive(primitive_type, scaled, sink);
             return true;
         }
@@ -1730,6 +1693,18 @@ bool tryEncodeVariantScalarFromColumnUsingTypeHint(
         default:
             return false;
     }
+}
+
+/// Encodes the value of a `String` or `FixedString`, which may hold arbitrary bytes, while `VARIANT` strings must be
+/// UTF-8. `output_format_parquet_string_as_string = 0` requests binary output, as for the shredded `typed_value`.
+/// Both the measure and the write sinks go through here, so the measured size always matches the written one.
+template <typename Sink>
+void writeVariantStringCarrierValue(std::string_view value, const FormatSettings & format_settings, Sink & sink)
+{
+    if (format_settings.parquet.output_string_as_string)
+        sink.writeString(value);
+    else
+        sink.writeBinary(value);
 }
 
 /// Encodes one residual scalar value read directly from `(column, row)`: first the type-hint stage
@@ -1863,20 +1838,11 @@ void encodeVariantScalarFromColumn(
             return;
         }
         case TypeIndex::String:
-        {
-            /// `output_format_parquet_string_as_string = 0` requests binary output, as for the shredded
-            /// `typed_value`: a `String` may hold arbitrary bytes, while `VARIANT` strings must be UTF-8.
-            if (format_settings.parquet.output_string_as_string)
-                sink.writeString(assert_cast<const ColumnString &>(column).getDataAt(row));
-            else
-                sink.writeBinary(assert_cast<const ColumnString &>(column).getDataAt(row));
+            writeVariantStringCarrierValue(assert_cast<const ColumnString &>(column).getDataAt(row), format_settings, sink);
             return;
-        }
         case TypeIndex::FixedString:
-        {
-            sink.writeString(assert_cast<const ColumnFixedString &>(column).getDataAt(row));
+            writeVariantStringCarrierValue(assert_cast<const ColumnFixedString &>(column).getDataAt(row), format_settings, sink);
             return;
-        }
         case TypeIndex::UUID:
         {
             sink.writePrimitiveHeader(VariantPrimitiveType::UUID);
@@ -3662,12 +3628,13 @@ void analyzeVariantColumnarValue(
             {
                 checkVariantWriteDepth(context.format_settings, depth + object_level + 1);
 
+                /// A leaf whose path ends above this level while a sibling descends through the same key
+                /// means a key is used both as a scalar and as a sub-object (e.g. `{"b":1,"b":{"c":2}}`).
                 if (lvs[pos].segments.size() <= object_level)
                     throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "`Parquet` `VARIANT` object leaf has {} path components, expected more than {}",
-                        lvs[pos].segments.size(),
-                        object_level);
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot prepare `Object` path {} for `Parquet` `VARIANT` writing because it conflicts with another value",
+                        fmt::join(lvs[pos].segments, "."));
                 const String & key = lvs[pos].segments[object_level];
                 size_t next = pos + 1;
                 while (next < e && lvs[next].segments.size() > object_level && lvs[next].segments[object_level] == key)
@@ -3783,6 +3750,74 @@ void analyzeVariantColumnarValue(
     }
 }
 
+void collectVariantObjectKeysForWrite(
+    const ColumnObject & object_column,
+    const DataTypeObject & object_type,
+    UnorderedSetWithMemoryTracking<String> & unique_keys,
+    const FormatSettings & format_settings)
+{
+    /// The keys of the stored paths are collected once per path. Values that can contain objects themselves are
+    /// walked by the columnar analysis, which reads them from their columns and types: a `Field` would lose the
+    /// element names of a named `Tuple`, which the residual encoder writes as object keys.
+    VariantFlatPathKeysCache flat_path_keys_cache;
+    static const UnorderedMapWithMemoryTracking<String, UInt32> empty_dictionary;
+    static const DataTypePtr dynamic_type = std::make_shared<DataTypeDynamic>();
+    const size_t num_rows = object_column.size();
+
+    auto collect_value_keys = [&](const IColumn & column, const DataTypePtr & type, size_t row)
+    {
+        /// A fresh arena for each value, so that the materialized shared-variant values do not pile up.
+        VariantColumnarTransientArena arena;
+        const VariantColumnarCursorContext context{.dictionary = empty_dictionary, .format_settings = format_settings, .arena = &arena};
+        analyzeVariantColumnarValue(column, type, row, false, context, 1, nullptr, &unique_keys);
+    };
+
+    for (const auto & [path, column] : object_column.getTypedPaths())
+    {
+        collectVariantObjectKeysFromFlatPath(path, unique_keys, flat_path_keys_cache);
+
+        /// A typed-path value can itself contain nested objects (e.g. a path declared as
+        /// `Array(JSON)` holding `[{'x': 2}]`). When such a path is not shredded into
+        /// `typed_value` it spills into the residual `value` encoder, which needs the nested
+        /// object keys in the metadata dictionary.
+        auto type_it = object_type.getTypedPaths().find(path);
+        if (type_it != object_type.getTypedPaths().end() && variantSharedDataTypeMayContainObjectKeys(type_it->second))
+        {
+            for (size_t row = 0; row < num_rows; ++row)
+                collect_value_keys(*column, type_it->second, row);
+        }
+    }
+
+    for (const auto & [path, column] : object_column.getDynamicPathsPtrs())
+    {
+        collectVariantObjectKeysFromFlatPath(path, unique_keys, flat_path_keys_cache);
+        for (size_t row = 0; row < num_rows; ++row)
+        {
+            if (!column->isNullAt(row))
+                collect_value_keys(*column, dynamic_type, row);
+        }
+    }
+
+    const auto & shared_data_offsets = object_column.getSharedDataOffsets();
+    const auto [shared_data_paths, shared_data_values] = object_column.getSharedDataPathsAndValues();
+    for (size_t row = 0; row < num_rows; ++row)
+    {
+        size_t begin = row == 0 ? 0 : shared_data_offsets[row - 1];
+        size_t end = shared_data_offsets[row];
+        for (size_t i = begin; i != end; ++i)
+        {
+            collectVariantObjectKeysFromFlatPath(shared_data_paths->getDataAt(i), unique_keys, flat_path_keys_cache);
+            if (variantSharedDataValueMayContainObjectKeys(shared_data_values->getDataAt(i)))
+            {
+                VariantColumnarTransientArena arena;
+                const VariantColumnarCursorContext context{.dictionary = empty_dictionary, .format_settings = format_settings, .arena = &arena};
+                auto [blob_column, blob_type] = materializeVariantSharedBlob(*shared_data_values, i, arena);
+                analyzeVariantColumnarValue(*blob_column, blob_type, 0, true, context, 1, nullptr, &unique_keys);
+            }
+        }
+    }
+}
+
 }
 
 PreparedVariantColumns prepareVariantColumnsForWrite(
@@ -3798,6 +3833,10 @@ PreparedVariantColumns prepareVariantColumnsForWrite(
 
     const size_t num_rows = full_column.size();
     const bool need_inference = !shredded_type && out_shredded_type;
+    /// A declared shredded type mirrors the source types, which may have unsigned leaves; the inferred
+    /// one is built from `addVariantAnalyzeScalarType`, which already maps them.
+    if (shredded_type)
+        shredded_type = makeVariantShreddedTypeLeavesSigned(shredded_type);
     if (!need_inference)
     {
         if (auto prepared = tryPrepareObjectVariantColumnsFast(full_column, type, format_settings, shredded_type))
@@ -3950,7 +3989,8 @@ bool isSupportedVariantShreddedScalarLeafType(const IDataType & type)
 {
     /// Keep in sync with `tryConvertVariantScalarToShreddedField` (the value conversion) and
     /// `preparePrimitiveColumn` (the `Parquet` leaf mapping): a type is a valid shredded leaf
-    /// only if both support it. `Bool` is covered by `TypeIndex::UInt8`.
+    /// only if both support it. `Bool` is covered by `TypeIndex::UInt8`. Unsigned leaves are accepted
+    /// here, but `prepareVariantColumnsForWrite` writes them as signed ones, see `makeVariantShreddedLeafTypeSigned`.
     switch (type.getTypeId())
     {
         case TypeIndex::Int8:

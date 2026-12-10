@@ -1351,9 +1351,14 @@ void prepareColumnRecursive(
             /// (`prepareGeoColumn`) or the previous unsupported-type error; only a plain
             /// `Variant(...)` is written as a `Parquet` `VARIANT`.
             if (type->getCustomName())
+            {
                 preparePrimitiveColumn(column, type, name, options, states, schemas, lookupLeafFieldId(column_field_ids, name), column_path, iceberg_optionality, variant_binary_payload);
+            }
             else
+            {
+                checkVariantMembersCanBeReadBack(assert_cast<const DataTypeVariant &>(*type), name);
                 prepareColumnVariant(column, type, name, options, format_settings, states, schemas, lookupLeafFieldId(column_field_ids, name), variant_type_hints, out_variant_type_hints, path, schema_path, out_variant_wrapper_paths);
+            }
             break;
         }
         case TypeIndex::LowCardinality:

@@ -3,7 +3,8 @@
 
 -- A mixed `Variant` column is written to the residual `Parquet` `VARIANT` value. The `Bool` arm must be
 -- written as the boolean primitive (not `INT16`, as `Bool` is a custom-named `UInt8`), and the unsigned
--- arms, which `VARIANT` stores as wider signed primitives, must be read back into the same arm.
+-- arms, which `VARIANT` stores as wider signed primitives, must be read back into the same arm. `UInt64` is
+-- not used together with `UInt32`: both are written as `Int64`, so such a `Variant` cannot be written (05816).
 
 SET engine_file_truncate_on_insert = 1;
 SET output_format_parquet_use_custom_encoder = 1;
@@ -37,10 +38,9 @@ SELECT '-- Unsigned arms';
 INSERT INTO FUNCTION file(currentDatabase() || '_05320_unsigned.parquet', Parquet)
 SELECT * FROM
 (
-    SELECT CAST(200::UInt8, 'Variant(String, UInt8, UInt16, UInt32, UInt64)') AS v
-    UNION ALL SELECT CAST(60000::UInt16, 'Variant(String, UInt8, UInt16, UInt32, UInt64)')
-    UNION ALL SELECT CAST(4000000000::UInt32, 'Variant(String, UInt8, UInt16, UInt32, UInt64)')
-    UNION ALL SELECT CAST(10000000000::UInt64, 'Variant(String, UInt8, UInt16, UInt32, UInt64)')
-    UNION ALL SELECT CAST('x', 'Variant(String, UInt8, UInt16, UInt32, UInt64)')
+    SELECT CAST(200::UInt8, 'Variant(String, UInt8, UInt16, UInt32)') AS v
+    UNION ALL SELECT CAST(60000::UInt16, 'Variant(String, UInt8, UInt16, UInt32)')
+    UNION ALL SELECT CAST(4000000000::UInt32, 'Variant(String, UInt8, UInt16, UInt32)')
+    UNION ALL SELECT CAST('x', 'Variant(String, UInt8, UInt16, UInt32)')
 );
 SELECT v, variantType(v) FROM file(currentDatabase() || '_05320_unsigned.parquet', Parquet, 'v Variant(String, UInt8, UInt16, UInt32, UInt64)') ORDER BY variantType(v), toString(v);
