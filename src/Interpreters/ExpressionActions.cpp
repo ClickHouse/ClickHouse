@@ -2,7 +2,6 @@
 #include <Interpreters/Set.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
-#include <Common/CurrentThread.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/TableJoin.h>
@@ -21,7 +20,6 @@
 #include <Columns/ColumnConst.h>
 #include <queue>
 #include <stack>
-#include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -280,8 +278,7 @@ static bool findLazyExecutedNodes(
     const ActionsDAG::NodeRawConstPtrs & children,
     std::unordered_map<const ActionsDAG::Node *, LazyExecutionInfo> & lazy_execution_infos,
     bool force_enable_lazy_execution,
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes_out,
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & not_lazy_executed_nodes)
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes_out)
 {
     bool has_lazy_node = false;
     for (const auto * child : children)
@@ -293,8 +290,8 @@ static bool findLazyExecutedNodes(
             continue;
         }
 
-        /// Skip nodes that cannot be lazy executed or were already found not lazy executed.
-        if (!lazy_execution_infos[child].can_be_lazy_executed || not_lazy_executed_nodes.contains(child))
+        /// Skip nodes that cannot be lazy executed.
+        if (!lazy_execution_infos[child].can_be_lazy_executed)
             continue;
 
         /// We cannot propagate lazy execution through arrayJoin, because when we execute
@@ -309,8 +306,7 @@ static bool findLazyExecutedNodes(
             case ActionsDAG::ActionType::FUNCTION:
             {
                 /// Propagate lazy execution through function arguments.
-                bool has_lazy_child = findLazyExecutedNodes(
-                    child->children, lazy_execution_infos, force_enable_lazy_execution, lazy_executed_nodes_out, not_lazy_executed_nodes);
+                bool has_lazy_child = findLazyExecutedNodes(child->children, lazy_execution_infos, force_enable_lazy_execution, lazy_executed_nodes_out);
 
                 /// Use lazy execution when:
                 ///  - It's force enabled.
@@ -321,17 +317,11 @@ static bool findLazyExecutedNodes(
                     has_lazy_node = true;
                     lazy_executed_nodes_out.insert(child);
                 }
-                else
-                    not_lazy_executed_nodes.insert(child);
                 break;
             }
             case ActionsDAG::ActionType::ALIAS:
                 /// Propagate lazy execution through alias.
-                if (findLazyExecutedNodes(
-                        child->children, lazy_execution_infos, force_enable_lazy_execution, lazy_executed_nodes_out, not_lazy_executed_nodes))
-                    has_lazy_node = true;
-                else
-                    not_lazy_executed_nodes.insert(child);
+                has_lazy_node |= findLazyExecutedNodes(child->children, lazy_execution_infos, force_enable_lazy_execution, lazy_executed_nodes_out);
                 break;
             default:
                 break;
@@ -472,15 +462,12 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCirc
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> lazy_executed_nodes;
     for (const auto & [node, settings] : short_circuit_nodes)
     {
-        /// `force_enable_lazy_execution` can differ between functions, so the nodes found not lazy executed are not shared.
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> not_lazy_executed_nodes;
         /// Recursively find nodes that should be lazy executed.
         findLazyExecutedNodes(
             node->children,
             lazy_execution_infos,
             settings.force_enable_lazy_execution || short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE,
-            lazy_executed_nodes,
-            not_lazy_executed_nodes);
+            lazy_executed_nodes);
     }
     return lazy_executed_nodes;
 }
@@ -654,6 +641,8 @@ void ExpressionActions::linearizeActions(
             ExpressionActions::Argument argument;
             argument.needed_later = !cur_info.parents.empty();
             arguments.emplace_back(argument);
+
+            //required_columns.push_back({node->result_name, node->result_type});
         }
 
         auto & action = actions.emplace_back(Action{node, arguments, free_position, lazy_executed_nodes.contains(node)});
@@ -849,14 +838,14 @@ namespace
     };
 }
 
-static void replicateColumns(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets)
+static void replicateColumns(ColumnsWithTypeAndName & columns, const IColumn::Offsets & offsets)
 {
     for (auto & column : columns)
         if (column.column)
             column.column = column.column->replicate(offsets);
 }
 
-static void replicateColumnsLazily(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets, const ColumnPtr & indexes)
+static void replicateColumnsLazily(ColumnsWithTypeAndName & columns, const IColumn::Offsets & offsets, const ColumnPtr & indexes)
 {
     for (auto & column : columns)
     {
@@ -1037,28 +1026,9 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
     }
 }
 
-static thread_local bool query_cancellation_check_enabled = false;
-
-void ExpressionActions::checkQueryCancellationIfRequested()
-{
-    if (query_cancellation_check_enabled)
-        CurrentThread::checkIfNotCancelled();
-}
-
 void ExpressionActions::execute(
-    Block & block,
-    size_t & num_rows,
-    bool dry_run,
-    bool allow_duplicates_in_input,
-    const std::atomic<bool> * is_cancelled,
-    bool check_query_cancellation) const
+    Block & block, size_t & num_rows, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled) const
 {
-    /// Lambda bodies are executed by nested `execute` calls, so the check has to reach them too.
-    const bool reset_query_cancellation_check = check_query_cancellation && !query_cancellation_check_enabled;
-    if (reset_query_cancellation_check)
-        query_cancellation_check_enabled = true;
-    SCOPE_EXIT({ if (reset_query_cancellation_check) query_cancellation_check_enabled = false; });
-
     ExecutionContext execution_context
     {
         .inputs = block.data,
@@ -1099,8 +1069,6 @@ void ExpressionActions::execute(
             e.addMessage(fmt::format("while executing '{}'", action.toString()));
             throw;
         }
-
-        checkQueryCancellationIfRequested();
 
         if (is_cancelled && is_cancelled->load(std::memory_order_acquire))
         {
@@ -1255,12 +1223,11 @@ Columns ExpressionActions::executeOnColumns(
     return res;
 }
 
-void ExpressionActions::execute(
-    Block & block, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled, bool check_query_cancellation) const
+void ExpressionActions::execute(Block & block, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled) const
 {
     size_t num_rows = block.rows();
 
-    execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled, check_query_cancellation);
+    execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled);
 
     if (block.empty())
         block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), std::make_shared<DataTypeUInt8>(), "_dummy"});

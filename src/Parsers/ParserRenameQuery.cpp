@@ -4,7 +4,6 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ParserRenameQuery.h>
 #include <Parsers/parseDatabaseAndTableName.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -108,9 +107,9 @@ bool ParserRenameQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserRenameQuery::getDocumentation() const
+std::map<String, Documentation> ParserRenameQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["RENAME"] =
     {

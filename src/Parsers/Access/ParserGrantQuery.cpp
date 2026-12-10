@@ -8,7 +8,6 @@
 #include <Parsers/Access/parseAccessRightsElements.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -213,9 +212,9 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserGrantQuery::getDocumentation() const
+std::map<String, Documentation> ParserGrantQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["GRANT"] =
     {
@@ -487,11 +486,9 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `JDBC`
     - `KAFKA`
     - `MONGO`
-    - `MSSQL`
     - `MYSQL`
     - `NATS`
     - `ODBC`
-    - `ORACLE`
     - `POSTGRES`
     - `RABBITMQ`
     - `REDIS`
@@ -838,7 +835,7 @@ Allows a user to execute [SYSTEM](/reference/statements/system) queries accordin
   - `SYSTEM RESTART REPLICA`. Level: `TABLE`. Aliases: `RESTART REPLICA`
   - `SYSTEM BACKGROUND`. Level: `GROUP`
     - `SYSTEM STREAMING ENGINES`. Level: `TABLE`
-    - `SYSTEM VIEWS`. Level: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `SYSTEM WAIT VIEW`, `SYSTEM START REPLICATED VIEW`, `SYSTEM STOP REPLICATED VIEW`, `SYSTEM TEST VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`, `WAIT VIEW`, `START REPLICATED VIEW`, `STOP REPLICATED VIEW`, `TEST VIEW`
+    - `SYSTEM VIEWS`. Level: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`
   - `SYSTEM FLUSH`. Level: `GROUP`
     - `SYSTEM FLUSH DISTRIBUTED`. Level: `TABLE`. Aliases: `FLUSH DISTRIBUTED`
     - `SYSTEM FLUSH LOGS`. Level: `GLOBAL`. Aliases: `FLUSH LOGS`
@@ -895,11 +892,9 @@ Possible parameters:
 - `JDBC`
 - `KAFKA`
 - `MONGO`
-- `MSSQL`
 - `MYSQL`
 - `NATS`
 - `ODBC`
-- `ORACLE`
 - `POSTGRES`
 - `RABBITMQ`
 - `REDIS`

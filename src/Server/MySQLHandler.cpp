@@ -661,8 +661,6 @@ void MySQLHandler::run()
         {
             log->log(exc);
             packet_endpoint->sendPacket(ERRPacket(exc.code(), mysql_error_code, exc.message()));
-            /// The session can be incomplete, so close the connection, as MySQL does after an error in the connection phase.
-            return;
         }
 
         OKPacket ok_packet(0, handshake_response.capability_flags, 0, 0, 0);

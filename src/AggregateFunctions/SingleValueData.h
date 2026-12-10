@@ -82,15 +82,6 @@ struct SingleValueDataBase
     M(Decimal256) \
     M(DateTime64)
 
-/// The 512-bit types do not fit into `SingleValueDataNumeric` and `SingleValueDataBaseMemoryBlock`, and making
-/// room for them there would enlarge the state of `min`, `max`, `any`, `argMin` and `argMax` for every type.
-/// So they have `SingleValueDataFixed` only: it is used where the type of the data is known at compile time,
-/// and the composite data, which is built in a memory block, takes the generic implementation for them.
-#define FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(M) \
-    M(UInt512) \
-    M(Int512) \
-    M(Decimal512)
-
 /// For numeric values (without inheritance, for performance sensitive functions and JIT)
 template <typename T>
 struct SingleValueDataFixed
@@ -202,11 +193,6 @@ struct SingleValueDataFixed
         sizeof(SingleValueDataFixed<TYPE>) <= SingleValueDataBase::MAX_STORAGE_SIZE, "Incorrect size of SingleValueDataFixed struct");
 
 FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
-#undef DISPATCH
-
-#define DISPATCH(TYPE) extern template struct SingleValueDataFixed<TYPE>;
-
-FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
 /// For numeric values inheriting from SingleValueDataBase
@@ -469,7 +455,6 @@ createAggregateFunctionSingleValue(const String & name, const DataTypes & argume
     if (which.idx == TypeIndex::TYPE) \
         return new AggregateFunctionTemplate<SingleValueDataFixed<TYPE>, isMin...>(argument_types); /// NOLINT
     FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
-    FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
     if (which.idx == TypeIndex::Date)
@@ -505,11 +490,6 @@ static_assert(alignof(SingleValueDataBaseMemoryBlock) == 8);
 void generateSingleValueFromType(const DataTypePtr & type, SingleValueDataBaseMemoryBlock & data);
 
 bool singleValueTypeAllocatesMemoryInArena(TypeIndex idx);
-
-/// Whether the comparisons of the single-value states order the values of `type` totally, so that the extreme
-/// of several values does not depend on their order. Floating point is excluded, because a `NaN` compares as
-/// neither larger nor smaller, and so are compound types, which may contain floating-point elements.
-bool singleValueTypeIsTotallyOrdered(const DataTypePtr & type);
 
 /// Bridges the single-value Data classes to IAggregateFunction's bulk serialization hooks: only the
 /// fixed-width ones declare a bound, the string and generic ones keep the per-state path.

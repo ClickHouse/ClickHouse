@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/CurrentThread.h>
 
@@ -311,35 +310,13 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
         std::vector<StoragePtr> buffered_tables;
         for (const auto & database : current_databases)
         {
-            /// Neither a data lake catalog nor a `Remote` database: listing their tables is a request
-            /// to another server, which can be retried for minutes when that server is unreachable,
-            /// and their tables hold no buffered rows.
-            if (database.second->isDatalakeCatalog() || database.second->isRemoteDatabase())
-                continue;
-
-            /// Nor an `Overlay` database: it forwards the listing to its sources, which can be the databases
-            /// skipped above, and returns `StorageAlias` tables, which hold no buffered rows either.
-            /// Its sources are visited by this loop on their own.
-            if (!database.second->ownsTables())
+            /// Only user databases: enumerating a predefined one can materialize a lazily created
+            /// system table during shutdown, and none of them holds a `Buffer` table anyway.
+            if (isPredefinedDatabase(database.first))
                 continue;
 
             try
             {
-                /// Enumerating a predefined database can materialize its lazily created system tables during
-                /// shutdown, so take only the tables already attached to it, such as a user's `Buffer` table.
-                if (isPredefinedDatabase(database.first))
-                {
-                    if (const auto * own_tables = dynamic_cast<const DatabaseWithOwnTablesBase *>(database.second.get()))
-                    {
-                        for (const auto & [_, table] : own_tables->getAttachedTables())
-                        {
-                            ++total_tables;
-                            buffered_tables.push_back(table);
-                        }
-                    }
-                    continue;
-                }
-
                 for (auto it = database.second->getTablesIterator(getContext(), {}, /*skip_not_loaded=*/ true); it->isValid(); it->next())
                 {
                     ++total_tables;
@@ -835,8 +812,8 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
         {
             /// Old ClickHouse versions did not store database.sql files
             /// Remove metadata dir (if exists) to avoid recreation of .sql file on server startup
-            default_db_disk->removeDirectoryIfExists(pathToGenericString(getMetadataDirPath(database_name)));
-            default_db_disk->removeFileIfExists(pathToGenericString(getMetadataFilePath(database_name)));
+            default_db_disk->removeDirectoryIfExists(getMetadataDirPath(database_name));
+            default_db_disk->removeFileIfExists(getMetadataFilePath(database_name));
         }
 
         if (db_uuid != UUIDHelpers::Nil)
@@ -924,18 +901,18 @@ void DatabaseCatalog::updateMetadataFile(const String & database_name, const AST
 
     writeMetadataFile(
         default_db_disk,
-        pathToGenericString(metadata_tmp_file_path),
+        /*file_path=*/metadata_tmp_file_path,
         /*content=*/statement,
         getContext()->getSettingsRef()[Setting::fsync_metadata]);
 
     try
     {
         /// rename atomically replaces the old file with the new one.
-        default_db_disk->replaceFile(pathToGenericString(metadata_tmp_file_path), pathToGenericString(metadata_file_path));
+        default_db_disk->replaceFile(metadata_tmp_file_path, metadata_file_path);
     }
     catch (...)
     {
-        default_db_disk->removeFileIfExists(pathToGenericString(metadata_tmp_file_path));
+        default_db_disk->removeFileIfExists(metadata_tmp_file_path);
         throw;
     }
 }
@@ -1442,7 +1419,7 @@ void DatabaseCatalog::loadMarkedAsDroppedTables()
     // Because some DBs might have a `disk` setting defining the disk to store the table metadata files,
     // we need to check the dropped metadata on these disks, not just the default database disk.
     std::map<String, std::pair<StorageID, DiskPtr>> dropped_metadata;
-    String path = pathToGenericString(fs::path("metadata_dropped") / "");
+    String path = fs::path("metadata_dropped") / "";
 
     auto db_map = getDatabases(GetDatabasesOptions{.with_datalake_catalogs = true, .with_remote_databases = true});
     std::set<DiskPtr> metadata_disk_list;
@@ -1533,12 +1510,12 @@ void DatabaseCatalog::loadMarkedAsDroppedTables()
 
 String DatabaseCatalog::getPathForDroppedMetadata(const StorageID & table_id) const
 {
-    return pathToGenericString(fs::path("metadata_dropped")
+    return fs::path("metadata_dropped")
         / fmt::format(
                "{}.{}.{}.sql",
                escapeForFileName(table_id.getDatabaseName()),
                escapeForFileName(table_id.getTableName()),
-               toString(table_id.uuid)));
+               toString(table_id.uuid));
 }
 
 String DatabaseCatalog::getPathForMetadata(const StorageID & table_id) const
@@ -1584,7 +1561,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
 
         if (create)
         {
-            String data_path = pathToGenericString(getStoreDirPath(table_id.uuid));
+            String data_path = getStoreDirPath(table_id.uuid);
             create->setDatabase(table_id.database_name);
             create->setTable(table_id.table_name);
             try
@@ -1936,7 +1913,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     /// Even if table is not loaded, try remove its data from disks.
     for (const auto & [disk_name, disk] : getContext()->getDisksMap())
     {
-        String data_path = pathToGenericString(getStoreDirPath(table.table_id.uuid));
+        String data_path = getStoreDirPath(table.table_id.uuid);
         auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
         if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
             continue;
@@ -1946,7 +1923,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     }
 
     LOG_INFO(log, "Removing metadata {} of dropped table {}", table.metadata_path, table.table_id.getNameForLogs());
-    db_disk->removeFileIfExists(pathToGenericString(fs::path(table.metadata_path)));
+    db_disk->removeFileIfExists(fs::path(table.metadata_path));
 
     removeUUIDMappingFinally(table.table_id.uuid);
     CurrentMetrics::sub(CurrentMetrics::TablesToDropQueueSize, 1);

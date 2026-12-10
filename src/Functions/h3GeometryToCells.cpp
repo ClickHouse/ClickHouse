@@ -46,21 +46,20 @@ constexpr BBox VALID_RANGE_BBOX = {M_PI_2, -M_PI_2, M_PI, -M_PI};
 constexpr int MIN_ROOT_RESOLUTION = 2;
 constexpr double MAX_ROOT_LATITUDE = 80 * M_PI / 180;
 
-/// Longitude and latitude in radians.
-Geo::Point toRadianPoint(const Geo::Point & degree_point)
+SphericalPointInRadians toRadianPoint(const SphericalPoint & degree_point)
 {
-    Float64 lon = degree_point.x * M_PI / 180.0;
-    Float64 lat = degree_point.y * M_PI / 180.0;
-    return Geo::Point(lon, lat);
+    Float64 lon = get<0>(degree_point) * M_PI / 180.0;
+    Float64 lat = get<1>(degree_point) * M_PI / 180.0;
+    return SphericalPointInRadians(lon, lat);
 }
 
 /// A vertex off the sphere makes H3's bounding box, and the area it derives from it, meaningless: the size
 /// estimate then counts every cell of a polygon covering much of the globe, at the requested resolution.
 /// NaN and infinity are already rejected when the geometry is converted; this is the range they leave open.
-void validateCoordinates(const Geo::Point & degree_point, std::string_view function_name)
+void validateCoordinates(const SphericalPoint & degree_point, std::string_view function_name)
 {
-    const Float64 lon = degree_point.x;
-    const Float64 lat = degree_point.y;
+    const Float64 lon = get<0>(degree_point);
+    const Float64 lat = get<1>(degree_point);
 
     if (!std::isfinite(lon) || !std::isfinite(lat) || std::abs(lon) > 180.0 || std::abs(lat) > 90.0)
         throw Exception(
@@ -375,11 +374,11 @@ VectorWithMemoryTracking<H3Index> findSubtreeRoots(
     return roots;
 }
 
-LatLng toH3LatLng(const Geo::Point & point)
+LatLng toH3LatLng(const SphericalPointInRadians & point)
 {
     LatLng result;
-    result.lat = point.y;
-    result.lng = point.x;
+    result.lat = point.get<1>();
+    result.lng = point.get<0>();
     return result;
 }
 
@@ -419,7 +418,7 @@ public:
 }
 
 void appendH3Cells(
-    const Geo::MultiPolygon & multi_polygon,
+    const SphericalMultiPolygon & multi_polygon,
     UInt8 resolution,
     UInt32 flags,
     std::string_view function_name,
@@ -430,8 +429,8 @@ void appendH3Cells(
     for (const auto & polygon : multi_polygon)
     {
         VectorWithMemoryTracking<LatLng> exterior;
-        exterior.reserve(polygon.outer.size());
-        for (const auto & point : polygon.outer)
+        exterior.reserve(polygon.outer().size());
+        for (const auto & point : polygon.outer())
         {
             validateCoordinates(point, function_name);
             exterior.push_back(toH3LatLng(toRadianPoint(point)));
@@ -440,8 +439,8 @@ void appendH3Cells(
         size_t vertex_count = exterior.size();
 
         VectorWithMemoryTracking<VectorWithMemoryTracking<LatLng>> holes;
-        holes.reserve(polygon.inners.size());
-        for (const auto & inner : polygon.inners)
+        holes.reserve(polygon.inners().size());
+        for (const auto & inner : polygon.inners())
         {
             VectorWithMemoryTracking<LatLng> hole;
             hole.reserve(inner.size());

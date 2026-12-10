@@ -102,18 +102,6 @@ SELECT uniq(UserID) FROM table
 SELECT uniqMerge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
 ```
 
-No es necesario repetir el nombre de la función de agregación con el combinador `-Merge`.
-La función de agregación [`merge`](/es/reference/functions/aggregate-functions/merge) toma la función y sus parámetros del tipo del estado.
-Una función de agregación también fusiona sus propios estados si se le pasa un estado como único argumento
-(consulte el parámetro de configuración [`implicit_merge_of_aggregate_function_states`](/es/reference/settings/session-settings#implicit_merge_of_aggregate_function_states)).
-Por lo tanto, las dos consultas siguientes también devuelven el mismo resultado:
-
-```sql
-SELECT merge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
-
-SELECT uniq(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
-```
-
 ## Ejemplo de uso {#usage-example}
 
 Consulte la descripción del motor [AggregatingMergeTree](/es/reference/engines/table-engines/mergetree-family/aggregatingmergetree).

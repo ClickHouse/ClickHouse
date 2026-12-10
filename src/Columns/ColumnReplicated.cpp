@@ -100,13 +100,7 @@ struct ColumnReplicated::InsertionCache
 ColumnReplicated::ColumnReplicated(MutableColumnPtr && nested_column_)
     : nested_column(std::move(nested_column_)), id(global_id_counter.fetch_add(1))
 {
-    /// Use `std::as_const` for the read-only `size()` call: a non-const
-    /// `WrappedPtr::operator->` goes through `assumeMutableRef`, which
-    /// `chassert(use_count() == 1)`. This constructor is reached from
-    /// `ColumnReplicated::create(const ColumnPtr &)` where the caller still
-    /// keeps a reference to `nested_column_`, so `use_count()` is `> 1` and
-    /// the assertion would fire.
-    indexes.insertIndexesRange(0, std::as_const(nested_column)->size());
+    indexes.insertIndexesRange(0, nested_column->size());
 }
 
 ColumnReplicated::ColumnReplicated(MutableColumnPtr && nested_column_, MutableColumnPtr && indexes_)
@@ -279,7 +273,7 @@ ColumnPtr convertToFullColumnArrayImpl(const ColumnArray & src, const PaddedPODA
     for (size_t i = 0; i < num_rows; ++i)
     {
         ssize_t row = row_indexes[i];
-        /// src_offsets[row] == ColumnArray::sizeAt(row) and src_offsets[row - 1] == ColumnArray::OffsetAt(row)
+        /// src_offsets[row] == ColumnArray::sizeAt(row) and src_offsets[row -1] == ColumnArray::OffsetAt(row)
         total_elements += src_offsets[row] - src_offsets[row - 1];
         res_offsets[i] = total_elements;
     }
@@ -478,7 +472,7 @@ void ColumnReplicated::popBack(size_t n)
     indexes.popBack(n);
 }
 
-ColumnPtr ColumnReplicated::filter(FilterView filt, ssize_t result_size_hint) const
+ColumnPtr ColumnReplicated::filter(const Filter & filt, ssize_t result_size_hint) const
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -487,7 +481,7 @@ ColumnPtr ColumnReplicated::filter(FilterView filt, ssize_t result_size_hint) co
     return create(nested_column, std::move(filtered_indexes));
 }
 
-void ColumnReplicated::filter(FilterView filt)
+void ColumnReplicated::filter(const Filter & filt)
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -496,12 +490,12 @@ void ColumnReplicated::filter(FilterView filt)
     dropInsertionCache();
 }
 
-void ColumnReplicated::expand(FilterView mask, bool inverted)
+void ColumnReplicated::expand(const Filter & mask, bool inverted)
 {
     indexes.expand(mask, inverted);
 }
 
-ColumnPtr ColumnReplicated::permute(PermutationView perm, size_t limit) const
+ColumnPtr ColumnReplicated::permute(const Permutation & perm, size_t limit) const
 {
     /// Do not require perm.size() == size(): the general IColumn::permute contract
     /// (see getLimitForPermutation) allows a shorter permutation when limit is set.
@@ -685,7 +679,7 @@ void ColumnReplicated::protect()
     nested_column->protect();
 }
 
-ColumnPtr ColumnReplicated::replicate(OffsetsView offsets) const
+ColumnPtr ColumnReplicated::replicate(const Offsets & offsets) const
 {
     auto replicated_indexes = ColumnIndex(indexes.getIndexes()->replicate(offsets));
     return create(nested_column, std::move(replicated_indexes));
@@ -862,19 +856,19 @@ namespace
 {
 
 template <typename T>
-ColumnPtr convertOffsetsToIndexesImpl(IColumn::OffsetsView offsets)
+ColumnPtr convertOffsetsToIndexesImpl(const IColumn::Offsets & offsets)
 {
     auto result = ColumnVector<T>::create();
     auto & data = result->getData();
     data.reserve_exact(offsets.back());
     for (size_t i = 0; i != offsets.size(); ++i)
-        data.resize_fill(data.size() + offsets[i] - offsets[static_cast<ssize_t>(i) - 1], static_cast<T>(i));
+        data.resize_fill(data.size() + offsets[i] - offsets[i - 1], static_cast<T>(i));
     return result;
 }
 
 }
 
-ColumnPtr convertOffsetsToIndexes(IColumn::OffsetsView offsets)
+ColumnPtr convertOffsetsToIndexes(const IColumn::Offsets & offsets)
 {
     size_t max_index = offsets.size();
     if (max_index <= std::numeric_limits<UInt8>::max())

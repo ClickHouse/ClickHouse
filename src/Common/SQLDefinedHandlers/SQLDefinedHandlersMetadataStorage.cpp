@@ -20,9 +20,7 @@
 #include <Common/ZooKeeper/Types.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
-#include <Common/timespanFromSeconds.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <base/pathToString.h>
 
 namespace fs = std::filesystem;
 
@@ -101,7 +99,7 @@ public:
         : WithContext(context_)
         , root_path(path_)
     {
-        if (fs::exists(pathFromString(root_path)))
+        if (fs::exists(root_path))
             cleanup();
     }
 
@@ -109,25 +107,25 @@ public:
 
     [[nodiscard]] std::vector<std::string> list() const override
     {
-        if (!fs::exists(pathFromString(root_path)))
+        if (!fs::exists(root_path))
             return {};
 
         std::vector<std::string> elements;
-        for (fs::directory_iterator it{pathFromString(root_path)}; it != fs::directory_iterator{}; ++it)
+        for (fs::directory_iterator it{root_path}; it != fs::directory_iterator{}; ++it)
         {
             const auto & current_path = it->path();
             if (current_path.extension() == ".sql")
-                elements.push_back(pathToString(current_path));
+                elements.push_back(it->path());
             else
                 LOG_WARNING(getLogger("SQLDefinedHandlersLocalStorage"),
-                    "Unexpected file {} in handlers directory", pathToString(current_path.filename()));
+                    "Unexpected file {} in handlers directory", current_path.filename().string());
         }
         return elements;
     }
 
     [[nodiscard]] bool exists(const std::string & file_name) const override
     {
-        return fs::exists(pathFromString(getPath(file_name)));
+        return fs::exists(getPath(file_name));
     }
 
     [[nodiscard]] std::string read(const std::string & file_name) const override
@@ -142,10 +140,10 @@ public:
     {
         /// Local storage is single-node: the factory's mutex already serializes writes, so there is no
         /// version to check (`expected_root_version` is meaningful only for replicated storage).
-        if (!replace && fs::exists(pathFromString(getPath(file_name))))
+        if (!replace && fs::exists(getPath(file_name)))
             throw Exception(ErrorCodes::HANDLER_ALREADY_EXISTS, "Metadata file for handler already exists: {}", file_name);
 
-        fs::create_directories(pathFromString(root_path));
+        fs::create_directories(root_path);
 
         auto tmp_path = getPath(file_name + ".tmp");
         WriteBufferFromFile out(tmp_path, data.size(), O_WRONLY | O_CREAT | O_EXCL);
@@ -156,7 +154,7 @@ public:
             out.sync();
         out.close();
 
-        fs::rename(pathFromString(tmp_path), pathFromString(getPath(file_name)));
+        fs::rename(tmp_path, getPath(file_name));
         return true;
     }
 
@@ -168,28 +166,28 @@ public:
 
     bool removeIfExists(const std::string & file_name) override
     {
-        return fs::remove(pathFromString(getPath(file_name)));
+        return fs::remove(getPath(file_name));
     }
 
 private:
     [[nodiscard]] std::string getPath(const std::string & file_name) const
     {
-        const auto file_name_as_path = pathFromString(file_name);
+        const auto file_name_as_path = fs::path(file_name);
         if (file_name_as_path.is_absolute())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Filename {} cannot be an absolute path", file_name);
-        return pathToString(pathFromString(root_path) / file_name_as_path);
+        return fs::path(root_path) / file_name_as_path;
     }
 
     void cleanup()
     {
         std::vector<std::string> files_to_remove;
-        for (fs::directory_iterator it{pathFromString(root_path)}; it != fs::directory_iterator{}; ++it)
+        for (fs::directory_iterator it{root_path}; it != fs::directory_iterator{}; ++it)
         {
             if (it->path().extension() == ".tmp")
-                files_to_remove.push_back(pathToString(it->path()));
+                files_to_remove.push_back(it->path());
         }
         for (const auto & file : files_to_remove)
-            fs::remove(pathFromString(file));
+            fs::remove(file);
     }
 };
 
@@ -247,7 +245,7 @@ public:
     bool waitUpdate(size_t timeout) override
     {
         auto component_guard = Coordination::setCurrentComponent("SQLDefinedHandlersMetadataStorage::waitUpdate");
-        if (wait_event->tryWait(toPocoMilliseconds(timeout)))
+        if (wait_event->tryWait(timeout))
             return true;
 
         std::string res;
@@ -417,27 +415,13 @@ private:
 
     std::string getPath(const std::string & file_name) const
     {
-        const auto file_name_as_path = pathFromString(file_name);
+        const auto file_name_as_path = fs::path(file_name);
         if (file_name_as_path.is_absolute())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Filename {} cannot be an absolute path", file_name);
-        /// A Keeper path: `/`-separated by definition.
-        return pathToGenericString(pathFromString(root_path) / file_name_as_path);
+        return fs::path(root_path) / file_name_as_path;
     }
 };
 
-
-ASTPtr parseStoredHandlerStatement(const String & statement, const String & handler_location)
-{
-    /// The stored statement is the server's own canonical `CREATE HANDLER` text, already parsed and
-    /// validated when the handler was created. Re-parse it with unlimited depth and backtracks (`0`
-    /// disables the limit) rather than the reader's session/default `max_parser_depth` /
-    /// `max_parser_backtracks`: a handler created in a session with raised limits must stay reloadable on
-    /// restart, background reload, `ALTER HANDLER`, or `system.handlers`, where the reader would otherwise
-    /// impose a stricter limit and reject the server's own valid output. `parseQuery` still guards against
-    /// stack overflow via `checkStackSize`.
-    ParserCreateHandlerQuery parser(statement.data() + statement.size());
-    return parseQuery(parser, statement, "in handler " + handler_location, 0, 0, 0);
-}
 
 SQLDefinedHandlersMetadataStorage::SQLDefinedHandlersMetadataStorage(std::shared_ptr<IStorage> storage_, ContextPtr context_)
     : WithContext(context_)
@@ -450,7 +434,7 @@ static std::vector<std::string> handlerNamesFromPaths(const std::vector<std::str
     std::vector<std::string> handlers;
     handlers.reserve(paths.size());
     for (const auto & path : paths)
-        handlers.push_back(unescapeForFileName(pathToString(pathFromString(path).stem())));
+        handlers.push_back(unescapeForFileName(fs::path(path).stem()));
     return handlers;
 }
 
@@ -472,8 +456,17 @@ SQLDefinedHandlerPtr SQLDefinedHandlersMetadataStorage::readHandler(const std::s
     const auto path = getFileName(handler_name);
     auto statement = storage->read(path);
 
-    auto ast = parseStoredHandlerStatement(statement, path);
-    return makeSQLDefinedHandler(ast->as<const ASTCreateHandlerQuery &>());
+    /// The stored statement is the server's own canonical `CREATE HANDLER` text, already parsed and
+    /// validated when the handler was created. Re-parse it with unlimited depth and backtracks (`0`
+    /// disables the limit) rather than the reader's session/default `max_parser_depth` /
+    /// `max_parser_backtracks`: a handler created in a session with raised limits must stay reloadable on
+    /// restart, background reload, `ALTER HANDLER`, or `system.handlers`, where the reader would otherwise
+    /// impose a stricter limit and reject the server's own valid output. `parseQuery` still guards against
+    /// stack overflow via `checkStackSize`.
+    ParserCreateHandlerQuery parser(statement.data() + statement.size());
+    auto ast = parseQuery(parser, statement, "in handler " + path, 0, 0, 0);
+    const auto & create_query = ast->as<const ASTCreateHandlerQuery &>();
+    return makeSQLDefinedHandler(create_query);
 }
 
 SQLDefinedHandlers SQLDefinedHandlersMetadataStorage::getAll() const
@@ -547,6 +540,25 @@ SQLDefinedHandlers SQLDefinedHandlersMetadataStorage::readHandlers(const std::ve
     return result;
 }
 
+SQLDefinedHandlerPtr SQLDefinedHandlersMetadataStorage::buildUpdatedHandler(const ASTCreateHandlerQuery & alter_query) const
+{
+    return buildUpdatedHandler(storage->read(getFileName(alter_query.handler_name)), alter_query);
+}
+
+SQLDefinedHandlerPtr SQLDefinedHandlersMetadataStorage::buildUpdatedHandler(const String & base_create_statement, const ASTCreateHandlerQuery & alter_query) const
+{
+    /// `base_create_statement` is the stored canonical statement (already validated at creation); re-parse
+    /// it with unlimited depth and backtracks for the same reason as `readHandler`, so an `ALTER HANDLER`
+    /// of a handler created under raised parser limits is not rejected when merging the change.
+    ParserCreateHandlerQuery parser(base_create_statement.data() + base_create_statement.size());
+    auto ast = parseQuery(parser, base_create_statement, "in handler " + alter_query.handler_name, 0, 0, 0);
+    auto & create_query = ast->as<ASTCreateHandlerQuery &>();
+
+    mergeAlterIntoCreateHandler(create_query, alter_query);
+
+    return makeSQLDefinedHandler(create_query);
+}
+
 void SQLDefinedHandlersMetadataStorage::remove(const std::string & handler_name)
 {
     storage->remove(getFileName(handler_name));
@@ -601,7 +613,7 @@ std::unique_ptr<SQLDefinedHandlersMetadataStorage> SQLDefinedHandlersMetadataSto
     {
         const auto path = config.getString(
             query_rules_storage_config_path + ".path",
-            pathToString(pathFromString(context_->getPath()) / "handlers"));
+            fs::path(context_->getPath()) / "handlers");
 
         LOG_TRACE(getLogger("SQLDefinedHandlersMetadataStorage"), "Using local storage for handlers at path: {}", path);
 

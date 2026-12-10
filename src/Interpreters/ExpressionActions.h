@@ -124,22 +124,15 @@ public:
     /// pass available virtual columns, which cannot be moved in case they are
     /// used multiple times.
     /// @param is_cancelled - optional flag checked after each action.
-    /// @param check_query_cancellation - also check the cancellation state of the current query after each action
-    /// and throw its cause (e.g. `TIMEOUT_EXCEEDED`). Off by default, because it is not free on the per-block path.
     void execute(
         Block & block,
         size_t & num_rows,
         bool dry_run = false,
         bool allow_duplicates_in_input = false,
-        const std::atomic<bool> * is_cancelled = nullptr,
-        bool check_query_cancellation = false) const;
+        const std::atomic<bool> * is_cancelled = nullptr) const;
     /// The same, but without `num_rows`. If result block is empty, adds `_dummy` column to keep block size.
-    void execute(
-        Block & block,
-        bool dry_run = false,
-        bool allow_duplicates_in_input = false,
-        const std::atomic<bool> * is_cancelled = nullptr,
-        bool check_query_cancellation = false) const;
+    void
+    execute(Block & block, bool dry_run = false, bool allow_duplicates_in_input = false, const std::atomic<bool> * is_cancelled = nullptr) const;
 
     /// Positional execution for callers whose input structure is fixed (e.g. ExpressionTransform).
     ///
@@ -170,9 +163,6 @@ public:
     void describeActions(WriteBuffer & out, std::string_view prefix) const;
 
     [[nodiscard]] JSONBuilder::ItemPtr toTree() const;
-
-    /// Throws the cancellation cause of the current query if `execute` was asked to check it (see `check_query_cancellation`).
-    static void checkQueryCancellationIfRequested();
 
     /// Find the column with the smallest estimated in-memory size.
     /// When skip_subcolumns=true (default), meta-subcolumns like .size0/.keys

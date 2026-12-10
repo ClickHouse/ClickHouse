@@ -223,11 +223,23 @@ func main() {
 
 Después, tendrás que configurar las siguientes variables de entorno en tu shell para enviar telemetría a ClickStack a través del colector de OpenTelemetry:
 
-```shell
-export OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> \
-OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
-OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
-OTEL_EXPORTER_OTLP_HEADERS='authorization=<YOUR_INGESTION_API_KEY>'
-```
+<Tabs>
+  <Tab title="ClickStack administrado">
+    ```shell
+    export OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> \
+    OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
+    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
+    ```
+  </Tab>
 
-La variable de entorno `OTEL_EXPORTER_OTLP_HEADERS` contiene la API key disponible en la UI de ClickStack, en `Team Settings → API Keys`.
+  <Tab title="ClickStack de código abierto">
+    ```shell
+    export OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> \
+    OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
+    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
+    OTEL_EXPORTER_OTLP_HEADERS='authorization=<YOUR_INGESTION_API_KEY>'
+    ```
+  </Tab>
+</Tabs>
+
+La variable de entorno `OTEL_EXPORTER_OTLP_HEADERS` contiene la API key disponible en la aplicación HyperDX, en `Team Settings → API Keys`.

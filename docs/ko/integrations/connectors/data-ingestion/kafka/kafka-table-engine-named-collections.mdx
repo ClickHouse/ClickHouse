@@ -93,7 +93,7 @@ doc_type: 'guide'
 
 1. Kafka 주소와 관련 구성은 Kafka 클러스터 설정에 맞게 조정하십시오.
 2. `<kafka>` 앞의 섹션에는 ClickHouse Kafka 엔진 매개변수가 포함되어 있습니다. 전체 매개변수 목록은 [Kafka 엔진 매개변수](/ko/reference/engines/table-engines/integrations/kafka)를 참조하십시오.
-3. `<kafka>` 내부의 섹션에는 확장 Kafka 구성 옵션이 포함되어 있습니다. 추가 옵션은 [Kafka 클라이언트 구성](/ko/reference/engines/table-engines/integrations/kafka#configuration)을 참조하십시오.
+3. `<kafka>` 내부의 섹션에는 확장 Kafka 구성 옵션이 포함되어 있습니다. 추가 옵션은 [librdkafka 구성](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)을 참조하십시오.
 4. 이 예시에서는 `SASL_SSL` 보안 프로토콜과 `PLAIN` 메커니즘을 사용합니다. 이러한 설정은 Kafka 클러스터 구성에 따라 조정하십시오.
 
 ## 테이블 및 데이터베이스 생성 {#creating-tables-and-databases}
