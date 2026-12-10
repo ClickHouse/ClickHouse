@@ -16,6 +16,7 @@
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerCorrelatedSubqueries.h>
 
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include <string>
@@ -25,6 +26,7 @@
 #include <vector>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/traverseQueryTree.h>
 #include <Analyzer/Utils.h>
 #include <Common/StringUtils.h>
 #include <Core/Settings.h>
@@ -645,28 +647,30 @@ void addDistinctRecursively(const QueryTreeNodePtr & node)
     }
 }
 
-/// Returns true if the subquery reads the working table of a recursive CTE.
-bool readsRecursiveCTETable(const QueryTreeNodePtr & subquery_node)
+/// Returns true if the subquery reads the working table of a recursive CTE that is defined outside of the subquery.
+/// The working table of a recursive CTE defined inside the subquery is read only by that CTE itself, so its contents
+/// do not change between the steps of the enclosing recursion and do not make the subquery depend on them.
+bool readsRecursiveCTETableOutside(const QueryTreeNodePtr & subquery_node)
 {
-    std::vector<const IQueryTreeNode *> nodes_to_process;
-    nodes_to_process.push_back(subquery_node.get());
-
-    while (!nodes_to_process.empty())
+    std::vector<const IStorage *> working_tables_inside;
+    traverseQueryTree(subquery_node, Everything{}, [&](const QueryTreeNodePtr & node)
     {
-        const auto * node = nodes_to_process.back();
-        nodes_to_process.pop_back();
+        if (const auto * union_node = node->as<UnionNode>(); union_node && union_node->hasRecursiveCTETable())
+            working_tables_inside.push_back(union_node->getRecursiveCTETable()->storage.get());
+    });
 
-        if (const auto * table_node = node->as<TableNode>(); table_node && table_node->isRecursiveCTETable())
-            return true;
+    bool reads_outside = false;
+    traverseQueryTree(subquery_node, Everything{}, [&](const QueryTreeNodePtr & node)
+    {
+        const auto * table_node = node->as<TableNode>();
+        if (!table_node || !table_node->isRecursiveCTETable())
+            return;
 
-        for (const auto & child : node->getChildren())
-        {
-            if (child)
-                nodes_to_process.push_back(child.get());
-        }
-    }
+        if (std::find(working_tables_inside.begin(), working_tables_inside.end(), table_node->getStorage().get()) == working_tables_inside.end())
+            reads_outside = true;
+    });
 
-    return false;
+    return reads_outside;
 }
 
 /** Execute subquery node and put result in mutable context temporary table.
@@ -682,7 +686,7 @@ TableNodePtr executeSubqueryNode(const QueryTreeNodePtr & subquery_node,
     /// The result is reused by name, and the name only depends on the subquery. A subquery that
     /// reads a recursive CTE has the same tree on every step of the recursion, but its result
     /// changes with each step, so it is executed again instead of reusing an earlier result.
-    const bool reads_recursive_cte_table = readsRecursiveCTETable(subquery_node);
+    const bool reads_recursive_cte_table = readsRecursiveCTETableOutside(subquery_node);
 
     const auto & external_tables = mutable_context->getExternalTables();
     auto external_table_it = external_tables.find(temporary_table_name);
