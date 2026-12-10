@@ -11,11 +11,8 @@
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Formats/IRowOutputFormat.h>
 
-#include <Poco/String.h>
-
 #include <memory>
 #include <ranges>
-#include <unordered_set>
 
 
 namespace DB
@@ -29,16 +26,6 @@ namespace ErrorCodes
 
 namespace
 {
-
-/// The formats that write a row only by the values and the types of the columns, never by their names, compared without case.
-/// Another format, e.g. `TabSeparatedWithNames` or `JSONEachRow`, may write the names.
-bool formatWritesColumnNames(const String & format_name)
-{
-    static const std::unordered_set<String> formats_without_names = {
-        "tabseparated", "tsv", "tabseparatedraw", "tsvraw", "raw", "csv", "customseparated", "values", "rowbinary",
-        "jsoncompacteachrow", "jsoncompactstringseachrow", "msgpack"};
-    return !formats_without_names.contains(Poco::toLower(format_name));
-}
 
 /** formatRow(<format>, x, y, ...) is a function that allows you to use RowOutputFormat over
   * several columns to generate a string per row, such as CSV, TSV, JSONEachRow, etc.
@@ -54,7 +41,6 @@ public:
         , arguments_column_names(std::move(arguments_column_names_))
         , context(std::move(context_))
         , format_settings(getFormatSettings(context))
-        , writes_column_names(formatWritesColumnNames(format_name))
     {
         FormatFactory::instance().checkFormatName(format_name);
 
@@ -71,7 +57,9 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
     /// The output formats with a header write the names of the columns, e.g. `TabSeparatedWithNames` and `JSONEachRow`.
-    [[nodiscard]] bool dependsOnArgumentNames() const override { return writes_column_names; }
+    /// It is true also for formats without names, e.g. `RowBinary`: `formatRow` is not useful in a key or an index,
+    /// and one rule for all formats is simpler than a list of formats that must be kept up to date.
+    [[nodiscard]] bool dependsOnArgumentNames() const override { return true; }
     [[nodiscard]] std::optional<Names> getUsedArgumentNames() const override { return arguments_column_names; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -137,7 +125,6 @@ private:
     Names arguments_column_names;
     ContextPtr context;
     FormatSettings format_settings;
-    bool writes_column_names;
 };
 
 class FormatRowOverloadResolver final : public IFunctionOverloadResolver, private WithContext

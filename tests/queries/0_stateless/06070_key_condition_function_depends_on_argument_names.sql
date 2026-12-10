@@ -110,14 +110,10 @@ SET enable_named_columns_in_function_tuple = 0;
 SELECT 'pk unnamed tuple in query', count() FROM t_pk WHERE toJSONString(tuple(x)) = '[1]' SETTINGS force_primary_key = 1;
 DROP TABLE t_pk;
 
--- `RowBinary` does not write the names of the columns, so the key is still used.
+-- `formatRow` depends on the names for every format, also for `RowBinary`, which does not write them.
+-- The key is not used, and the result is correct.
 CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(formatRowNoNewline('RowBinary', x, 1)) SETTINGS index_granularity = 1;
 INSERT INTO t_pk SELECT number FROM numbers(1000);
 SELECT 'pk RowBinary', count() FROM t_pk
 WHERE formatRowNoNewline('RowBinary', x, 1) = (SELECT formatRowNoNewline('RowBinary', x, 1) FROM t_pk WHERE x = 1 SETTINGS use_primary_key = 0);
--- `force_primary_key` is checked before the scalar subquery is calculated, so check the granules.
-SELECT 'pk RowBinary uses key', toUInt64(extract(explain, 'Granules: (\\d+)/')) < 1000 FROM (
-    EXPLAIN indexes = 1 SELECT count() FROM t_pk
-    WHERE formatRowNoNewline('RowBinary', x, 1) = (SELECT formatRowNoNewline('RowBinary', x, 1) FROM t_pk WHERE x = 1 SETTINGS use_primary_key = 0))
-WHERE explain LIKE '%Granules: %/%' LIMIT 1;
 DROP TABLE t_pk;
