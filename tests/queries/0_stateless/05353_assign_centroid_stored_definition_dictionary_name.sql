@@ -26,6 +26,7 @@ CREATE TABLE t_default
 ENGINE = MergeTree ORDER BY id;
 ALTER TABLE vectors ADD COLUMN a UInt32 ALIAS assignCentroid(v, 'centroids_dict');
 CREATE VIEW v_output_alias AS SELECT id, assignCentroid(v, 'centroids_dict') AS assignCentroid FROM vectors;
+CREATE VIEW v_identifier_alias AS WITH v AS assignCentroid SELECT id, assignCentroid(v, 'centroids_dict') AS c FROM vectors;
 
 -- A mutation is executed in the server context, whose current database is not this one.
 CREATE TABLE t_mut (id UInt32, v Array(Float32), c UInt32) ENGINE = MergeTree ORDER BY id;
@@ -34,13 +35,16 @@ ALTER TABLE t_mut UPDATE c = assignCentroid(v, 'centroids_dict') WHERE 1 SETTING
 SELECT id, c FROM t_mut ORDER BY id;
 
 SELECT name, countSubstrings(create_table_query, concat('''', currentDatabase(), '.centroids_dict''')) FROM system.tables
-WHERE database = currentDatabase() AND name IN ('v_bound', 'mv', 't_default', 'vectors', 'v_output_alias') ORDER BY name;
+WHERE database = currentDatabase() AND name IN ('v_bound', 'mv', 't_default', 'vectors', 'v_output_alias', 'v_identifier_alias') ORDER BY name;
 
--- A lambda named `assignCentroid`, also seen from a subquery or as a lambda parameter, keeps its string argument.
+-- A lambda named `assignCentroid`, also seen from a subquery, through the alias of an identifier or as a lambda parameter,
+-- keeps its string argument.
 CREATE VIEW v_lambda AS WITH (x, s) -> s AS assignCentroid SELECT * FROM (SELECT assignCentroid([1.0], 'centroids_dict') AS r);
+CREATE VIEW v_lambda_alias AS WITH (x, s) -> s AS f, f AS assignCentroid SELECT assignCentroid([1.0], 'centroids_dict') AS r;
 CREATE VIEW v_lambda_parameter AS
 WITH (assignCentroid, v) -> assignCentroid(v, 'centroids_dict') AS apply SELECT apply((x, s) -> s, [1.0]) AS r;
 SELECT * FROM v_lambda;
+SELECT * FROM v_lambda_alias;
 SELECT * FROM v_lambda_parameter;
 
 USE {CLICKHOUSE_DATABASE_1:Identifier};
@@ -85,10 +89,11 @@ SELECT * FROM {CLICKHOUSE_DATABASE:Identifier}.v_unbound_restored ORDER BY id;
 
 -- Restoring the dictionary under a new name renames the qualified name.
 USE {CLICKHOUSE_DATABASE:Identifier};
-BACKUP TABLE v_bound, DICTIONARY centroids_dict TO Memory('05353_bound') FORMAT Null;
-RESTORE TABLE v_bound AS v_restored, DICTIONARY centroids_dict AS centroids_dict_restored FROM Memory('05353_bound') FORMAT Null;
-SELECT countSubstrings(create_table_query, concat('''', currentDatabase(), '.centroids_dict_restored''')) FROM system.tables
-WHERE database = currentDatabase() AND name = 'v_restored';
+BACKUP TABLE v_bound, TABLE v_identifier_alias, DICTIONARY centroids_dict TO Memory('05353_bound') FORMAT Null;
+RESTORE TABLE v_bound AS v_restored, TABLE v_identifier_alias AS v_identifier_alias_restored,
+DICTIONARY centroids_dict AS centroids_dict_restored FROM Memory('05353_bound') FORMAT Null;
+SELECT name, countSubstrings(create_table_query, concat('''', currentDatabase(), '.centroids_dict_restored''')) FROM system.tables
+WHERE database = currentDatabase() AND name IN ('v_restored', 'v_identifier_alias_restored') ORDER BY name;
 DROP DICTIONARY centroids_dict;
 USE {CLICKHOUSE_DATABASE_1:Identifier};
 SELECT * FROM {CLICKHOUSE_DATABASE:Identifier}.v_restored ORDER BY id;

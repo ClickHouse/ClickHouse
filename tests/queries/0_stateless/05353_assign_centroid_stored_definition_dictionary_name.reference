@@ -3,8 +3,10 @@
 mv	1
 t_default	2
 v_bound	1
+v_identifier_alias	1
 v_output_alias	1
 vectors	1
+centroids_dict
 centroids_dict
 centroids_dict
 1	0
@@ -28,6 +30,7 @@ centroids_dict
 2	5
 1	3
 2	5
-1
+v_identifier_alias_restored	1
+v_restored	1
 1	0
 2	7
