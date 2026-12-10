@@ -257,6 +257,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.parquet.case_insensitive_column_matching = settings[Setting::input_format_parquet_case_insensitive_column_matching];
     format_settings.parquet.preserve_order = settings[Setting::input_format_parquet_preserve_order];
     format_settings.parquet.filter_push_down = settings[Setting::input_format_parquet_filter_push_down];
+    format_settings.parquet.skip_prewhere_for_matching_row_groups = settings[Setting::input_format_parquet_skip_prewhere_for_matching_row_groups];
     format_settings.parquet.bloom_filter_push_down = settings[Setting::input_format_parquet_bloom_filter_push_down];
     format_settings.parquet.dictionary_filter_push_down = settings[Setting::input_format_parquet_dictionary_filter_push_down];
     format_settings.parquet.footer_read_size = settings[Setting::input_format_parquet_footer_read_size];
@@ -295,6 +296,9 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.parquet.bloom_filter_bits_per_value = settings[Setting::output_format_parquet_bloom_filter_bits_per_value];
     format_settings.parquet.bloom_filter_flush_threshold_bytes = settings[Setting::output_format_parquet_bloom_filter_flush_threshold_bytes];
     format_settings.parquet.local_read_min_bytes_for_seek = settings[Setting::input_format_parquet_local_file_min_bytes_for_seek];
+    format_settings.parquet.filesystem_cache_min_bytes_for_seek = settings[Setting::input_format_parquet_filesystem_cache_min_bytes_for_seek];
+    format_settings.parquet.filesystem_cache_min_column_chunk_bytes_for_page_read
+        = settings[Setting::input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read];
     format_settings.parquet.enable_row_group_prefetch = settings[Setting::input_format_parquet_enable_row_group_prefetch];
     format_settings.parquet.verify_checksums = settings[Setting::input_format_parquet_verify_checksums];
     format_settings.parquet.local_time_as_utc = settings[Setting::input_format_parquet_local_time_as_utc];
@@ -419,6 +423,12 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.vortex.preserve_order = settings[Setting::input_format_vortex_preserve_order];
     format_settings.vortex.max_block_size = settings[Setting::input_format_vortex_max_block_size];
     format_settings.vortex.output_string_as_string = settings[Setting::output_format_vortex_string_as_string];
+    format_settings.vortex.output_compression = settings[Setting::output_format_vortex_compression];
+    for (const auto & entry : settings[Setting::output_format_vortex_compression_by_column].value)
+    {
+        const auto & pair = entry.safeGet<Tuple>();
+        format_settings.vortex.output_compression_by_column.emplace_back(pair[0].safeGet<String>(), pair[1].safeGet<String>());
+    }
     format_settings.defaults_for_omitted_fields = settings[Setting::input_format_defaults_for_omitted_fields];
     format_settings.capn_proto.enum_comparing_mode = settings[Setting::format_capn_proto_enum_comparising_mode];
     format_settings.capn_proto.skip_fields_with_unsupported_types_in_schema_inference = settings[Setting::input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference];
@@ -445,6 +455,17 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.sql_insert.quote_names = settings[Setting::output_format_sql_insert_quote_names];
     format_settings.sqlite.input_table_name = settings[Setting::input_format_sqlite_table_name];
     format_settings.sqlite.output_table_name = settings[Setting::output_format_sqlite_table_name];
+    format_settings.excel.sheet = settings[Setting::input_format_excel_sheet];
+    format_settings.excel.range = settings[Setting::input_format_excel_range];
+    if (auto header = settings[Setting::input_format_excel_header].valueOrNullopt())
+    {
+        if (*header > 1)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of the setting 'input_format_excel_header' must be 0, 1 or 'auto', got {}", *header);
+        format_settings.excel.header = *header != 0;
+    }
+    format_settings.excel.skip_empty_rows = settings[Setting::input_format_excel_skip_empty_rows];
+    format_settings.excel.output_sheet_name = settings[Setting::output_format_xlsx_sheet_name];
+    format_settings.excel.output_write_header = settings[Setting::output_format_xlsx_write_header];
     format_settings.precise_float_parsing = settings[Setting::precise_float_parsing];
     format_settings.try_infer_integers = settings[Setting::input_format_try_infer_integers];
     format_settings.try_infer_dates = settings[Setting::input_format_try_infer_dates];
@@ -1007,8 +1028,11 @@ void FormatFactory::registerSplitter(const String & format, BucketSplitterCreato
 
 BucketSplitter FormatFactory::getSplitter(const String & format)
 {
-    auto creator = getCreators(format);
-    return creator.bucket_splitter_creator();
+    /// Only `Parquet` registers a splitter. Calling an empty creator throws `std::bad_function_call`.
+    const auto & splitter_creator = getCreators(format).bucket_splitter_creator;
+    if (!splitter_creator)
+        return {};
+    return splitter_creator();
 }
 
 bool FormatFactory::checkIfFormatHasSplitter(const String & format) const
@@ -1109,7 +1133,7 @@ void FormatFactory::registerFormatAlias(const String & alias, const String & for
     format_alias_groups[lowercased_format_name].insert(lowercased_alias);
 }
 
-std::vector<String> FormatFactory::getFileExtensionsForFormat(const String & format_name) const
+VectorWithMemoryTracking<String> FormatFactory::getFileExtensionsForFormat(const String & format_name) const
 {
     const auto lowercased_format_name = boost::to_lower_copy(format_name);
 
@@ -1124,13 +1148,13 @@ std::vector<String> FormatFactory::getFileExtensionsForFormat(const String & for
         if (const auto it = format_aliases.find(name); it != format_aliases.end())
             canonical = it->second;
 
-        std::vector<String> spellings{canonical};
+        VectorWithMemoryTracking<String> spellings{canonical};
         if (const auto it = format_alias_groups.find(canonical); it != format_alias_groups.end())
             spellings.insert(spellings.end(), it->second.begin(), it->second.end());
         return spellings;
     };
 
-    std::vector<String> format_names = spellings_of(lowercased_format_name);
+    VectorWithMemoryTracking<String> format_names = spellings_of(lowercased_format_name);
 
     /// A format registered via registerWithNamesAndTypes reads the files of its base format:
     /// e.g. a lake of `.csv` files with a header row is read with the `CSVWithNames` format.
@@ -1151,7 +1175,7 @@ std::vector<String> FormatFactory::getFileExtensionsForFormat(const String & for
 
     /// The format name itself is registered as a file extension for every input and output
     /// format, so the lowercased format name always ends up in the result.
-    std::set<String> extensions{lowercased_format_name};
+    SetWithMemoryTracking<String> extensions{lowercased_format_name};
     for (const auto & name : format_names)
     {
         if (const auto it = format_file_extensions.find(name); it != format_file_extensions.end())
@@ -1291,6 +1315,14 @@ void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
     target = false;
 }
 
+void FormatFactory::markOutputFormatSanitizesDataForTerminal(const String & name)
+{
+    auto & target = getOrCreateCreators(name).sanitizes_data_for_terminal;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as sanitizing the data for a terminal", name);
+    target = true;
+}
+
 void FormatFactory::markOutputFormatMayProduceRawBytes(const String & name)
 {
     auto & target = getOrCreateCreators(name).may_produce_raw_bytes;
@@ -1411,6 +1443,12 @@ bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
     return target.is_tty_friendly;
 }
 
+bool FormatFactory::checkIfOutputFormatSanitizesDataForTerminal(const String & name) const
+{
+    const auto & target = getCreators(name);
+    return target.sanitizes_data_for_terminal;
+}
+
 bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const
 {
     const auto & target = getCreators(name);
@@ -1448,9 +1486,9 @@ void FormatFactory::checkFormatName(const String & name) const
         throw Exception(ErrorCodes::UNKNOWN_FORMAT, "Unknown format {}", name);
 }
 
-std::vector<String> FormatFactory::getAllInputFormats() const
+VectorWithMemoryTracking<String> FormatFactory::getAllInputFormats() const
 {
-    std::vector<String> input_formats;
+    VectorWithMemoryTracking<String> input_formats;
     for (const auto & [format_name, creators] : dict)
     {
         if (creators.input_creator || creators.random_access_input_creator || creators.random_access_input_creator_with_metadata)

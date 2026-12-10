@@ -20,6 +20,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NO_COMMON_TYPE;
 }
@@ -28,7 +29,7 @@ namespace ErrorCodes
 /// unchanged (e.g. concat of one String arg), so `column` can alias a subcolumn of the source
 /// Dynamic's backing ColumnVariant; mutate() clones it when shared, unlike assumeMutable() which
 /// would expand the shared subcolumn in place and leave the source ColumnVariant malformed.
-static ColumnPtr expandColumnByFilter(ColumnPtr column, const PaddedPODArray<UInt8> & filter)
+static ColumnPtr expandColumnByFilter(ColumnPtr column, PaddedSpan<const UInt8> filter)
 {
     auto mutable_column = IColumn::mutate(std::move(column));
     mutable_column->expand(filter, false);
@@ -405,6 +406,15 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
             ReadBufferFromMemory buf(value);
             auto type = decodeDataType(buf);
             auto type_name = type->getName();
+
+            /// A type is stored either as a regular variant or in the shared variant, never in both:
+            /// the offsets of such rows would refer to two different columns.
+            if (variant_info.variant_name_to_discriminator.contains(type_name))
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Dynamic column stores type {} both as a regular variant and in the shared variant, cannot execute function {}",
+                    type_name,
+                    getName());
 
             /// Check if we already allocated selector index for this variant type.
             /// If not, append it to list of variants and remember its index.

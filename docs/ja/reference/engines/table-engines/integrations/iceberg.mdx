@@ -15,7 +15,7 @@ doc_type: 'reference'
   Iceberg テーブルエンジンも利用できますが、いくつかの制限がある可能性があります。ClickHouse は、外部でスキーマが変更されるテーブルをサポートするようにはもともと設計されていないため、そのことが Iceberg テーブルエンジンの動作に影響する場合があります。その結果、通常のテーブルでは利用できる一部の機能が使えなかったり、正しく動作しなかったりすることがあります。特に、古いアナライザを使用している場合はその傾向が顕著です。
 </Warning>
 
-このエンジンは、Amazon S3、Azure、HDFS、およびローカルに保存された Apache [Iceberg](https://iceberg.apache.org/) テーブルに対する*データ*インテグレーションを提供します。
+このエンジンは、Amazon S3、Azure、Google Cloud ストレージ、HDFS、およびローカルに保存された Apache [Iceberg](https://iceberg.apache.org/) テーブルに対する*データ*インテグレーションを提供します。
 
 ## テーブルの作成 {#create-table}
 
@@ -71,7 +71,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## 別名 {#aliases}
 
-`Iceberg` テーブルエンジンは、`disk` 設定からストレージバックエンドを自動検出し、それに応じて `IcebergS3`、`IcebergAzure`、または `IcebergLocal` を使い分けます。`disk` が指定されていない場合は、デフォルトで `IcebergS3` 実装が使用されます。
+`Iceberg` テーブルエンジンは、`disk` 設定からストレージバックエンドを自動検出し、それに応じて `IcebergS3`、`IcebergAzure`、または `IcebergLocal` を使い分けます。ネイティブの [Google Cloud ストレージ](/ja/operations/storing-data#native-gcs-storage) ディスクもサポートされていますが、接続できるのはこの方法のみです。バックエンド名を冠した `IcebergGCS` は存在せず、`IcebergS3` は代わりに S3 互換の XML API を使用します。`disk` が指定されていない場合は、デフォルトで `IcebergS3` 実装が使用されます。
 
 ## データ型 {#data-types}
 
@@ -189,8 +189,7 @@ ClickHouse は、以下の削除方式を使用する Iceberg テーブルの読
 * [等価削除](https://iceberg.apache.org/spec/#equality-delete-files) (バージョン 25.8+ でサポート)
 * [削除ベクター](https://iceberg.apache.org/spec/#deletion-vectors) (v3 で導入)
 
-削除ベクターのサポートは読み取り専用です。ClickHouse は削除ベクターの書き込み、更新、コンパクションを行いません。
-Iceberg フォーマットバージョン 3 のテーブルでは、`ALTER TABLE ... DELETE` および `ALTER TABLE ... UPDATE` はサポートされていません。
+`ALTER TABLE ... DELETE` および `ALTER TABLE ... UPDATE` を使用するには、書き込みフォーマットが `Parquet` であり、かつ現在のスナップショット内のデータファイルが `Parquet` である必要があります。format-version 2 のテーブルでは、これらの操作により position delete ファイルが書き込まれます。format-version 3 では新たな position delete ファイルの作成が禁止されているため、format-version 3 のテーブルでは代わりに削除ベクターが書き込まれます。1 つのスナップショットが保持できる削除ベクターはデータファイルごとに最大 1 つです。そのため、すでに削除済みの行があるデータファイルに対してミューテーションを実行すると、それらの行をすべて含む新しい削除ベクターが書き込まれ、以前の削除ベクターは削除されます。この新しい削除ベクターには、format-version 2 からアップグレードされたテーブルにおいて position delete ファイルで削除された行も含まれます。`ALTER TABLE ... UPDATE` によって変更された行の `_row_id` は維持されます。ClickHouse は削除ベクターのコンパクションを行いません。
 
 ### 基本的な使い方 {#basic-usage}
 
@@ -373,8 +372,9 @@ ClickHouse で `Iceberg` テーブルエンジンを使用する場合、シス�
 * それ以外の場合:
   * バージョン番号が最も大きいファイルが選択されます
   * (バージョンは、`V.metadata.json` または `V-uuid.metadata.json` 形式のファイル名では `V` として表されます)
+  * 読み取り時には、名前にバージョン番号を含まないファイル(`v<N>.metadata.json`、`v<N>-<uuid>.metadata.json`、`<N>-<uuid>.metadata.json` のいずれにも該当しない名前のファイル)はスキップされます
 
-**注**: 特に明記されていない限り、ここで言及している設定はすべて engine レベルの設定であり、以下のように table の作成時に指定する必要があります。
+**注**: 特に明記されていない限り、ここで言及している設定はすべて エンジン レベルの設定であり、以下のように テーブル の作成時に指定する必要があります。
 
 ```sql
 CREATE TABLE example_table ENGINE = Iceberg(
@@ -391,6 +391,17 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ## メタデータキャッシュ {#metadata-cache}
 
 `Iceberg` テーブルエンジンとテーブル関数は、マニフェストファイル、マニフェストリスト、metadata JSON の情報を保存するメタデータキャッシュをサポートしています。キャッシュはメモリ上に保存されます。この機能は設定 `use_iceberg_metadata_files_cache` で制御されており、デフォルトで有効です。
+
+## Truncate {#truncate}
+
+ClickHouse は Iceberg テーブルに対する `TRUNCATE TABLE` をサポートしています。テーブルスキーマはそのまま保持され、参照可能なすべての行がクリアされます。オブジェクトストレージからファイルが削除されることはなく、代わりにテーブルスキーマを保持した空のメタデータファイルが作成されます。カタログ連携のテーブルでは、新しいメタデータファイルはカタログを通じてアトミックにコミットされます。オブジェクトストレージから直接読み取るテーブルでは、新しいメタデータファイルはバージョンヒントとともに書き込まれます。
+
+この機能を使用するには `allow_insert_into_iceberg = 1` が必要です。この設定は 26.2 でベータに移行する前は `allow_experimental_insert_into_iceberg` という名前でしたが、この旧名も別名として引き続き使用できます。
+
+次の 2 つのケースでは `TRUNCATE` は拒否されます。いずれの場合も、新しいメタデータファイルはリーダーが解決するファイルにならず、切り詰めが反映されないためです。
+
+* テーブルがカタログに連携しておらず、`iceberg_metadata_file_path` でメタデータファイルを固定している場合。このようなテーブルは、タイムトラベルや再現可能な読み取りのために、そのメタデータファイルの時点で凍結状態になっています。
+* テーブルのルートが、クエリ対象のパスの真の子孫として導出された場合。つまり、実際のテーブルディレクトリが、テーブル作成時に指定したパスより下の階層にある場合です。この場合は、テーブルディレクトリそのものを指定してテーブルを作成してください。
 
 ## 非同期メタデータプリフェッチ {#async-metadata-prefetch}
 
@@ -425,9 +436,9 @@ SETTINGS iceberg_metadata_staleness_ms=120000
 Iceberg のメタデータには保存されず、テーブル定義にのみ保存される設定は、既存のテーブルに対して `ALTER TABLE ... MODIFY SETTING` および `ALTER TABLE ... RESET SETTING` で変更できます。
 
 * メタデータファイルのルックアップ: `iceberg_use_version_hint`、`iceberg_recent_metadata_file_by_last_updated_ms_field`、`iceberg_metadata_async_prefetch_period_ms`
-* バックグラウンドでのコンパクションとその後のクリーンアップ: `allow_experimental_iceberg_compaction`、`enable_cleanup_old_data_files_compaction` (またはその別名 `allow_experimental_cleanup_old_data_files_compaction`)、`iceberg_compaction_lock_lease_seconds`、`iceberg_compaction_delay_bias`、`iceberg_compaction_data_cleanup`、`iceberg_read_with_snapshot_lease`、`iceberg_snapshot_lease_seconds`、`iceberg_outdated_snapshot_lifetime_seconds`、`iceberg_compaction_commit_batch_size`、`iceberg_compaction_max_rows_in_data_file`、`iceberg_compaction_max_bytes_in_data_file`、`iceberg_max_number_datafiles_to_compact`、`iceberg_data_file_size_lower_threshold_compaction`、`iceberg_data_file_size_upper_threshold_compaction`
+* バックグラウンドでのコンパクションとその後のクリーンアップ: `allow_experimental_iceberg_compaction`、`enable_cleanup_old_data_files_compaction` (またはその別名 `allow_experimental_cleanup_old_data_files_compaction`)、`iceberg_compaction_lock_lease_seconds`、`iceberg_compaction_delay_bias`、`iceberg_compaction_data_cleanup`、`iceberg_read_with_snapshot_lease`、`iceberg_snapshot_lease_seconds`、`iceberg_outdated_snapshot_lifetime_seconds`、`iceberg_compaction_commit_batch_size`、`iceberg_max_number_datafiles_to_compact`、`iceberg_data_file_size_lower_threshold_compaction`、`iceberg_compaction_max_bytes_to_merge`、`iceberg_compaction_max_rows_to_merge`
 
-新しい値は以降のクエリから適用され、テーブル定義に保存されます。設定の変更中はテーブルのバックグラウンドジョブがいったん停止し、新しい設定で再開されます。したがって、`allow_experimental_iceberg_compaction` を無効にするとテーブルのバックグラウンドコンパクションが停止し、有効にすると開始されます。上記以外の設定は変更できません。また、設定の変更を他の `ALTER` コマンドと同じクエリ内で組み合わせることもできません。`DataLakeCatalog` データベースのテーブルでは、設定の変更はサポートされていません。
+新しい値は以降のクエリから適用され、テーブル定義に保存されます。設定の変更中はテーブルのバックグラウンドジョブがいったん停止し、新しい設定で再開されます。したがって、`allow_experimental_iceberg_compaction` を無効にするとテーブルのバックグラウンドコンパクションが停止し、有効にすると開始されます。上記以外の設定は変更できません。また、設定の変更を他の `ALTER` コマンドと同じクエリ内で組み合わせることもできません。`DataLakeCatalog` データベースのテーブルには個別のテーブル定義がないため、これらのテーブル専用の設定は変更できません。`ALTER DATABASE ... MODIFY SETTING` で変更できるのは、データベースがすべてのテーブルに適用する設定のみです。詳しくは[テーブル設定](/ja/engines/database-engines/datalakecatalog#table-settings)を参照してください。
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;

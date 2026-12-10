@@ -1004,6 +1004,11 @@ const std::unordered_map<TypeIndex, size_t> & getTypesTextDeserializePriorityMap
             pm[priorities[i]] = (priorities.size() - i) * text_deserialize_priority_step;
 
         pm[TypeIndex::BFloat16] = pm.at(TypeIndex::Float32) + 1;
+        /// The 512-bit types go right after their 256-bit counterparts. They are ranked between the neighbours,
+        /// not added to the list, so that the scores of the other types, and with them the sums for tuples, stay as they were.
+        pm[TypeIndex::Int512] = pm.at(TypeIndex::Decimal32) + 3;
+        pm[TypeIndex::UInt512] = pm.at(TypeIndex::Decimal32) + 2;
+        pm[TypeIndex::Decimal512] = pm.at(TypeIndex::Float32) + 2;
         /// Times go before Dates: they reject any text with a date part,
         /// while DateTimes parsed with best_effort also accept a time alone.
         pm[TypeIndex::Time] = pm.at(TypeIndex::Date) + 2;
@@ -1091,11 +1096,11 @@ std::tuple<size_t, size_t, size_t> getTypeTextDeserializePriority(const DataType
 
 }
 
-std::vector<size_t> SerializationVariant::getVariantsDeserializeTextOrder(const DB::DataTypes & variant_types)
+VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTextOrder(const DB::DataTypes & variant_types)
 {
-    std::vector<std::tuple<size_t, size_t, size_t>> priorities;
+    VectorWithMemoryTracking<std::tuple<size_t, size_t, size_t>> priorities;
     priorities.reserve(variant_types.size());
-    std::vector<size_t> order;
+    VectorWithMemoryTracking<size_t> order;
     order.reserve(variant_types.size());
     const auto & priority_map = getTypesTextDeserializePriorityMap();
     for (size_t i = 0; i != variant_types.size(); ++i)

@@ -34,7 +34,7 @@ trap cleanup EXIT
 ${CLICKHOUSE_CLIENT} <<EOF
 CREATE USER $reader;
 CREATE USER $definer IDENTIFIED WITH plaintext_password BY '$full_password',
-    plaintext_password BY '$token_password' VALID UNTIL '2077-01-01' GRANTS (SELECT ON $db.vd, SELECT ON $db.dist_vd);
+    plaintext_password BY '$token_password' VALID UNTIL '2099-01-01' GRANTS (SELECT ON $db.vd, SELECT ON $db.dist_vd);
 CREATE ROLE $role;
 GRANT $role TO $definer;
 

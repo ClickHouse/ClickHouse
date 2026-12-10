@@ -1,0 +1,133 @@
+---
+title: Регистрация JWT в Entra ID
+---
+
+## Регистрация ClickHouse в Entra ID {#register-in-entra-id}
+
+<Steps>
+  <Step title="Зарегистрируйте приложение" id="create-app-registration">
+    В центре администрирования Microsoft Entra откройте **App registrations** и выберите **New registration**:
+
+    * **Name**: отображаемое имя, например `clickhouse-production`.
+    * **Supported account types**: один тенант. В зависимости от версии портала этот вариант называется **Single tenant only** или **Accounts in this organizational directory only**.
+    * **Redirect URI**: оставьте пустым. Пользователи входят в систему через поток device code flow, в котором URI перенаправления не используется.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Форма регистрации приложения в центре администрирования Microsoft Entra с типом аккаунта для одного тенанта и без URI перенаправления](/images/cloud/security/jwt/entra-register-application.webp)
+      </Frame>
+    </div>
+
+    Нажмите **Register**. На странице **Overview** скопируйте следующие значения:
+
+    * **Application (client) ID** — далее `<client-id>`. Это значение становится утверждением `aud` в токенах.
+    * **Directory (tenant) ID** — далее `<tenant-id>`. Это значение входит в состав издателя и URL набора JWKS.
+  </Step>
+
+  <Step title="Запрос токенов доступа v2.0" id="request-v2-tokens">
+    По умолчанию Entra ID выдаёт токены доступа версии v1.0, издателем которых является `https://sts.windows.net/<tenant-id>/`. Вместо этого настройте приложение на получение токенов версии v2.0: их издатель — `https://login.microsoftonline.com/<tenant-id>/v2.0`, а утверждение `aud` всегда содержит идентификатор клиента.
+
+    В регистрации приложения откройте **Manifest**, задайте для версии токена доступа значение `2` и нажмите **Save**. Имя свойства зависит от формата манифеста, который отображается в редакторе:
+
+    * Формат Microsoft Graph: `requestedAccessTokenVersion` в разделе `api`.
+    * Формат Azure AD Graph: свойство верхнего уровня `accessTokenAcceptedVersion`, как на снимке экрана ниже.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Редактор манифеста приложения, в котором для accessTokenAcceptedVersion задано значение 2](/images/cloud/security/jwt/entra-manifest-token-version.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Предоставление доступа к API" id="expose-an-api">
+    Откройте **Expose an API**:
+
+    1. Рядом с **Application ID URI** выберите **Add**, примите значение по умолчанию `api://<client-id>` и сохраните изменения. Клиенты используют этот URI, чтобы запрашивать токены для ClickHouse. Утверждение `aud` в токенах v2.0 при этом не меняется — в нём по-прежнему остаётся client ID.
+
+       <div className="ch-image-lg">
+         <Frame>
+           ![Страница Expose an API с панелью Application ID URI, на которой показано значение по умолчанию api://](/images/cloud/security/jwt/entra-application-id-uri.webp)
+         </Frame>
+       </div>
+
+    2. Выберите **Add a scope** и заполните форму. Пользователи запрашивают эту область (scope) при входе в систему. Приложения, которые аутентифицируются от собственного имени, её не используют.
+
+       | Поле                           | Значение                                            |
+       | ------------------------------ | --------------------------------------------------- |
+       | **Scope name**                 | `access_as_application`                             |
+       | **Who can consent?**           | **Admins only**                                     |
+       | **Admin consent display name** | Например, `Access ClickHouse as the signed-in user` |
+       | **Admin consent description**  | Любое описание                                      |
+       | **State**                      | **Enabled**                                         |
+
+       <div className="ch-image-lg">
+         <Frame>
+           ![Панель Add a scope с областью access\_as\_application, согласием только для администраторов и состоянием Enabled](/images/cloud/security/jwt/entra-add-scope.webp)
+         </Frame>
+       </div>
+  </Step>
+
+  <Step title="Разрешите вход пользователей через клиентское приложение" id="authorize-client-application">
+    Пользователи получают токены через публичное клиентское приложение. Если предварительно авторизовать это приложение для области `access_as_application`, пользователям не придётся давать согласие. В этом руководстве и для `az`, и для `clickhouse-client --login` используется Azure CLI, идентификатор клиента которого — `04b07795-8ddb-461a-bbee-02f9e1bf7b46`.
+
+    В разделе **Expose an API** в блоке **Authorized client applications** нажмите **Add a client application**. Введите `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, выберите область `api://<client-id>/access_as_application` и нажмите **Add application**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Панель Add a client application с идентификатором клиента Azure CLI и выбранной областью access\_as\_application](/images/cloud/security/jwt/entra-authorize-client-application.webp)
+      </Frame>
+    </div>
+
+    <Note>
+      Чтобы использовать собственное клиентское приложение вместо Azure CLI, зарегистрируйте отдельное приложение, в разделе **Authentication** установите для **Allow public client flows** значение **Yes** и предварительно авторизуйте здесь его идентификатор клиента. Затем передайте этот идентификатор клиента в параметре `--oauth-client-id` при [входе с помощью clickhouse-client](#sign-in-with-clickhouse-client). Если в вашем тенанте пользователям не разрешено давать согласие, администратор также должен предоставить согласие на разрешения `openid`, `profile` и `offline_access` этого приложения.
+    </Note>
+  </Step>
+
+  <Step title="Создание ролей приложения" id="create-app-roles">
+    Каждая роль приложения соответствует одной роли ClickHouse. Поле **Value** роли приложения — это то, что попадает в утверждение `roles` токена, поэтому оно должно в точности совпадать с именем роли ClickHouse, включая регистр.
+
+    Откройте **App roles** и для каждой роли ClickHouse нажмите **Create app role**:
+
+    | Поле                                     | Значение                                                                                                                                                     |
+    | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+    | **Display name**                         | Понятное имя, например `ClickHouse analyst`                                                                                                                  |
+    | **Allowed member types**                 | **Both (Users/Groups + Applications)**. Выберите **Users/Groups**, если подключаются только люди, или **Applications**, если подключаются только приложения. |
+    | **Value**                                | Имя роли ClickHouse, например `ch_analyst`                                                                                                                   |
+    | **Description**                          | Любое описание                                                                                                                                               |
+    | **Do you want to enable this app role?** | Флажок установлен                                                                                                                                            |
+
+    В следующем примере определены три роли приложения, значениями которых являются имена ролей ClickHouse:
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Страница App roles со списком ролей ClickHouse Admin, ClickHouse Analyst DB и ClickHouse Read Only со значениями ch\_admin, ch\_analyst и ch\_readonly](/images/cloud/security/jwt/entra-app-roles.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Требовать назначения" id="require-assignment">
+    По умолчанию любой пользователь вашего тенанта может получить токен для приложения. Чтобы токены выдавались только пользователям, группам и приложениям, которым вы назначили роль приложения, откройте **Enterprise applications**, выберите приложение с тем же именем, что и регистрация вашего приложения, откройте **Properties**, задайте для **Assignment required?** значение **Yes** и нажмите **Save**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Свойства корпоративного приложения: для параметра Assignment required задано значение Yes](/images/cloud/security/jwt/entra-assignment-required.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Назначьте пользователям и группам роли приложения" id="assign-users-and-groups">
+    В том же корпоративном приложении откройте **Users and groups** и нажмите **Add user/group**. Выберите пользователя или группу, затем роль приложения и нажмите **Assign**. Повторите эти действия для каждого пользователя или группы.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Страница Users and groups корпоративного приложения, на которой пользователю назначена роль приложения ClickHouse Read Only](/images/cloud/security/jwt/entra-assign-users-and-groups.webp)
+      </Frame>
+    </div>
+
+    Пользователь, которому назначено несколько ролей приложения (напрямую или через группы), получает их все в утверждении `roles`.
+
+    <Note>
+      Для назначения ролей приложения группам требуется Microsoft Entra ID P1 или P2. Вложенные группы не поддерживаются: роль приложения получают только непосредственные участники назначенной группы.
+    </Note>
+  </Step>
+</Steps>
