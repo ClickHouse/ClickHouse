@@ -5510,6 +5510,39 @@ TYPED_TEST(CoordinationChangelogTest, ZeroTailOnlyFile)
     }
 }
 
+/// An empty `.bin` file that a run without appends left, and then `compress_logs` is turned on: the new file is a `.zstd` one. (The
+/// rotation at the start used to reuse the description of the empty file, and wrote zstd data into the `.bin` file.)
+TYPED_TEST(CoordinationChangelogTest, EmptyFileThenCompressLogs)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    /// changelog_1_5.bin is complete, and a run without appends leaves the empty changelog_6_10.bin
+    writeZeroTailEntries(this->log, this->keeper_context, zeroTailSettings(/*rotate_interval=*/5), 1, 5);
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, zeroTailSettings(5), /*force_serial=*/true);
+        expectZeroTailEntries(*changelog, 5);
+    }
+    ASSERT_TRUE(fs::exists("./logs/changelog_6_10.bin"));
+    ASSERT_EQ(fs::file_size("./logs/changelog_6_10.bin"), 0u);
+
+    const auto compressed_settings = zeroTailSettings(5, /*compress_logs=*/true);
+    {
+        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, compressed_settings, /*force_serial=*/true);
+        expectZeroTailEntries(*changelog, 5);
+        appendZeroTailEntries(*changelog, 6, 7);
+    }
+
+    EXPECT_FALSE(fs::exists("./logs/changelog_6_10.bin"));
+    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin.zstd"));
+
+    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, compressed_settings, /*force_serial=*/true);
+    expectZeroTailEntries(*changelog, 7);
+}
+
 /// Raw zeros that are appended to a compressed file do not become a zero tail: the reader works on the decompressed stream,
 /// where they are not a record header, and `truncateZeroTail` is not reached for a compressed file (its branch for such a file
 /// is only a guard). What the
