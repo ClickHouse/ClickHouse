@@ -7,4 +7,6 @@
     <query>SELECT arrayPartialReverseSort(5, arrayMap(x -> toUInt32(cityHash64(number, x)), range(32))) FROM numbers(1000000) FORMAT Null</query>
     <query>SELECT arrayTopK(5, arrayMap(x -> toInt64(cityHash64(number, x)), range(32))) FROM numbers(1000000) FORMAT Null</query>
     <query>SELECT arraySort(arrayMap(x -> toString(cityHash64(number, x)), range(32))) FROM numbers(500000) FORMAT Null</query>
+    <query>SELECT arraySort(x -> x % 4, arrayMap(x -> cityHash64(number, x), range(32))) FROM numbers(1000000) FORMAT Null</query>
+    <query>SELECT arraySort(x -> x % 4, arrayMap(x -> cityHash64(number, x), range(1000))) FROM numbers(20000) FORMAT Null</query>
 </test>
