@@ -24,11 +24,12 @@ INSERT_SETTINGS="allow_insert_into_iceberg = 1, iceberg_insert_max_rows_in_data_
 # Files 3 and 7 hold NULLs in every 10th row.
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_06070"
 ${CLICKHOUSE_CLIENT} --query "
-    CREATE TABLE t_06070 (x Nullable(Int64), id Int64, s Nullable(String)) ENGINE = IcebergLocal('${ICEBERG_DIR}', 'Parquet')"
+    CREATE TABLE t_06070 (x Nullable(Int64), id Int64, s Nullable(String), f Nullable(Float64))
+    ENGINE = IcebergLocal('${ICEBERG_DIR}', 'Parquet')"
 ${CLICKHOUSE_CLIENT} --query "
     INSERT INTO t_06070
     SELECT if(intDiv(number, 100) IN (3, 7) AND number % 10 = 0, NULL, 899 - number) AS x, 899 - number AS id,
-        if(isNull(x), NULL, leftPad(toString(x), 6, '0')) AS s
+        if(isNull(x), NULL, leftPad(toString(x), 6, '0')) AS s, toFloat64(x) AS f
     FROM numbers(800) SETTINGS ${INSERT_SETTINGS}"
 
 # An identity partition column: the value read is the partition value, so the bounds of the file are not used.
@@ -43,7 +44,8 @@ ${CLICKHOUSE_CLIENT} --query "
 # Two INSERTs make two data manifests, which are read in manifest order.
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t2_06070"
 ${CLICKHOUSE_CLIENT} --query "
-    CREATE TABLE t2_06070 (x Nullable(Int64), id Int64, s Nullable(String)) ENGINE = IcebergLocal('${ICEBERG_DIR}_2', 'Parquet')"
+    CREATE TABLE t2_06070 (x Nullable(Int64), id Int64, s Nullable(String), f Nullable(Float64))
+    ENGINE = IcebergLocal('${ICEBERG_DIR}_2', 'Parquet')"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t2_06070 SELECT * FROM t_06070 WHERE id >= 500 SETTINGS ${INSERT_SETTINGS}"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t2_06070 SELECT * FROM t_06070 WHERE id < 500 SETTINGS ${INSERT_SETTINGS}"
 
@@ -91,6 +93,8 @@ for direction in ASC DESC
 do
     compare "s_${direction}" "SELECT s, id FROM t_06070 ORDER BY s ${direction}, id LIMIT 3" ", max_threads = 1"
 done
+compare "f_ASC" "SELECT f, id FROM t_06070 ORDER BY f, id LIMIT 3" ", max_threads = 1"
+compare "s_collate" "SELECT s, id FROM t_06070 ORDER BY s COLLATE 'en', id LIMIT 3" ", max_threads = 1"
 
 compare "group_by" "SELECT x, count() FROM t_06070 GROUP BY x ORDER BY x LIMIT 3" \
     ", max_threads = 1, enable_group_by_top_k_optimization = 1"
@@ -110,13 +114,13 @@ compare "two_manifests" "SELECT x, id FROM t2_06070 ORDER BY x, id LIMIT 3" ", m
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CLIENT} --query "
     SELECT replaceOne(query_id, '${QUERY_ID_PREFIX}_', '') AS name,
-        if(name IN ('x_ASC_LAST_0_1_off', 'identity_partition', 'two_manifests'),
+        if(name IN ('x_ASC_LAST_0_1_off', 'identity_partition', 'two_manifests', 'f_ASC', 's_collate'),
             ProfileEvents['IcebergTopKPrunedFiles'] = 0, ProfileEvents['IcebergTopKPrunedFiles'] > 0)
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
         AND startsWith(query_id, '${QUERY_ID_PREFIX}_')
         AND name IN ('x_ASC_FIRST_0_1', 'x_ASC_LAST_0_1', 'x_DESC_FIRST_0_1', 'x_DESC_LAST_0_1', 'x_ASC_LAST_0_1_off',
-            'identity_partition', 'two_manifests')
+            'identity_partition', 'two_manifests', 's_ASC', 's_DESC', 'f_ASC', 's_collate')
     ORDER BY 1"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_06070"

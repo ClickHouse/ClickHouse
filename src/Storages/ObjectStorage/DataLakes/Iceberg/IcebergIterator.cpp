@@ -55,6 +55,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/UniqueLock.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
 #include <Interpreters/IcebergMetadataLog.h>
@@ -211,7 +212,7 @@ struct IcebergIterator::TopKFileOrder
     /// Guards the members below.
     std::mutex mutex;
     std::condition_variable all_taken;
-    std::vector<File> files;
+    VectorWithMemoryTracking<File> files;
     size_t next_file = 0;
     /// Threads taking a file from the manifest.
     size_t takers = 0;
