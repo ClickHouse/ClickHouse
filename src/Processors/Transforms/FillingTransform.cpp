@@ -720,9 +720,8 @@ static SortDescription deduplicateSortDescription(const SortDescription & sort_d
 }
 
 /// A `NULL` is unordered for the `Field` comparison `FillingRow` uses but has a definite position under
-/// `nulls_direction`. Placing a generated row relative to it is decidable for one fill key (with more, a row
-/// holding a `NULL` in some keys and a value in others sorts in between) when the fill key, not a preceding
-/// `ORDER BY` key that the row would default, decides the row's position.
+/// `nulls_direction`. A generated row's place relative to it is decidable for one fill key (with more, a
+/// partly-`NULL` row sorts in between) that no `ORDER BY` key the row would default precedes.
 static bool fillKeyDecidesNullPlacement(
     const SortDescription & sort_description,
     const SortDescription & fill_description,
@@ -1177,8 +1176,7 @@ bool FillingTransform::generateSuffixIfNeeded(
     /// Determines if we should insert filling row before start generating next rows
     bool should_insert_first = (next_row < filling_row && !filling_row_inserted)
         || (next_row.isNull() && !filling_row.isNull() && (no_original_rows_seen || !null_placement_decidable))
-        /// The prefix rows the range ended on sort before the filling row, which the comparisons above
-        /// cannot express, so the pending row is still unplaced.
+        /// `NULLS FIRST` prefix rows sort before the filling row, which the comparisons above cannot express.
         || (null_prefix_skippable && isNullPrefixRow(next_row) && !isNullPrefixRow(filling_row) && !filling_row_inserted);
     logDebug("should_insert_first", should_insert_first);
 
@@ -1375,8 +1373,7 @@ void FillingTransform::transformRange(
         logDebug("next_row", next_row);
 
         bool should_insert_first = next_row < filling_row
-            /// A prefix previous row sorts before the filling row, which the comparison above cannot
-            /// express, so the pending row is still unplaced.
+            /// `NULLS FIRST` prefix rows sort before the filling row, which the comparison above cannot express.
             || (null_prefix_skippable && isNullPrefixRow(next_row) && !isNullPrefixRow(filling_row) && !filling_row_inserted);
         logDebug("should_insert_first", should_insert_first);
 
@@ -1385,8 +1382,7 @@ void FillingTransform::transformRange(
 
         logDebug("next_row updated", next_row);
 
-        /// The prefix does not anchor the range, so the first row with an ordinary value does, exactly as
-        /// the preamble anchors a range that starts with one.
+        /// The prefix does not anchor the range, its first ordinary value does.
         if (null_prefix_skippable && isNullPrefixRow(filling_row) && !isNullPrefixRow(next_row))
             for (size_t i = 0, size = filling_row.size(); i < size; ++i)
                 filling_row[i] = next_row[i];

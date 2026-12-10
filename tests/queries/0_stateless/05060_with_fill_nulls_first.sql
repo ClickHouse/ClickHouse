@@ -3,6 +3,11 @@
 SELECT if(number = 0, NULL, toNullable(toInt32(5))) AS x FROM numbers(2)
 ORDER BY x ASC NULLS FIRST WITH FILL FROM 1 TO 3;
 SELECT '---';
+-- With no `ORDER BY` key ahead of the fill key, `use_with_fill_by_sorting_prefix = 0` changes nothing.
+SELECT if(number = 0, NULL, toNullable(toInt32(5))) AS x FROM numbers(2)
+ORDER BY x ASC NULLS FIRST WITH FILL FROM 1 TO 3
+SETTINGS use_with_fill_by_sorting_prefix = 0;
+SELECT '---';
 
 -- The gate keeps the next statement non-vacuous: only the in-order DISTINCT reads the stream itself for
 -- contiguity, and a hash stage below it would drop a non-contiguous duplicate before that check runs.
