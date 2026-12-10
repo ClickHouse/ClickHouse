@@ -248,7 +248,7 @@ SerializationPtr SerializationArray::SubcolumnCreator::create(const Serializatio
     return SerializationArray::create(prev, prev_type);
 }
 
-ColumnPtr SerializationArray::SubcolumnCreator::create(const ColumnPtr & prev) const
+ColumnPtr SerializationArray::SubcolumnCreator::create(const ColumnPtr & prev, const DataTypePtr &) const
 {
     return ColumnArray::create(prev, offsets);
 }
@@ -642,7 +642,7 @@ static ReturnType deserializeTextImpl(IColumn & column, ReadBuffer & istr, Reade
     return ReturnType(true);
 }
 
-void SerializationArray::readArraySafe(DB::IColumn & column, std::function<void()> && read_func)
+void SerializationArray::readArraySafe(DB::IColumn & column, absl::FunctionRef<void()> read_func)
 {
     size_t initial_size = column.size();
 

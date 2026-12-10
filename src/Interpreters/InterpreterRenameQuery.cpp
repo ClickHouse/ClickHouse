@@ -5,6 +5,7 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/QueryLog.h>
 #include <Access/Common/AccessRightsElement.h>
@@ -152,6 +153,10 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             database_catalog.assertTableDoesntExist(StorageID(elem.to_database_name, elem.to_table_name), getContext());
         }
 
+        StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(StorageID(elem.from_database_name, elem.from_table_name), getContext(), /*is_drop_database*/ false);
+        if (exchange_tables)
+            StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(StorageID(elem.to_database_name, elem.to_table_name), getContext(), /*is_drop_database*/ false);
+
         /// Run the caller's pre-swap check while still holding `ddl_guards`. If it
         /// throws, the guards release via RAII, no rename happens, and the caller's
         /// catch path runs. Skip when the destination doesn't exist — there is no
@@ -186,15 +191,12 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
         std::vector<StorageID> to_ref_dependencies;
         std::vector<StorageID> to_loading_dependencies;
         std::vector<StorageID> to_mv_dependencies;
-        std::vector<StorageID> to_dependent_views;
 
         if (exchange_tables)
         {
             DatabaseCatalog::instance().checkTablesCanBeExchangedWithNoCyclicDependencies(from_table_id, to_table_id);
             std::tie(from_ref_dependencies, from_loading_dependencies, from_mv_dependencies) = database_catalog.removeDependencies(from_table_id, false, false, false, /*is_mv*/ true);
             std::tie(to_ref_dependencies, to_loading_dependencies, to_mv_dependencies) = database_catalog.removeDependencies(to_table_id, false, false, false, /*is_mv*/ true);
-            from_dependent_views = database_catalog.takeSourceViewDependencies(from_table_id);
-            to_dependent_views = database_catalog.takeSourceViewDependencies(to_table_id);
         }
         else
         {
@@ -224,23 +226,10 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             if (!to_ref_dependencies.empty() || !to_loading_dependencies.empty() || !to_mv_dependencies.empty())
                 DatabaseCatalog::instance().addDependencies(from_table_id, to_ref_dependencies, to_loading_dependencies, to_mv_dependencies);
 
-            if (exchange_tables)
-            {
-                /// `EXCHANGE TABLES` (and the synthetic exchange used by
-                /// `CREATE OR REPLACE TABLE` / `REPLACE TABLE`): source-side
-                /// view-dependency edges must follow the name, not the data.
-                /// The `MV`'s stored `select_table_id` is not rewritten by the
-                /// rename, so cross-swapping would orphan the `MV`. See #105021.
-                DatabaseCatalog::instance().addSourceViewDependencies(from_table_id, from_dependent_views);
-                DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, to_dependent_views);
-            }
-            else
-            {
-                /// Plain `RENAME TABLE a TO c`: re-key source-view edges from
-                /// the old name to the new one (needed when the table is moved
-                /// across databases — see `01155_rename_move_materialized_view`).
+            /// An exchange leaves source-view edges on the names: an `MV`'s `select_table_id` is not rewritten by a rename.
+            /// A plain `RENAME` re-keys them (needed for a move across databases, see `01155_rename_move_materialized_view`).
+            if (!exchange_tables)
                 DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, from_dependent_views);
-            }
 
             NamedCollectionFactory::instance().renameDependencies(from_table_id, to_table_id);
             if (exchange_tables)
@@ -267,7 +256,6 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             DatabaseCatalog::instance().addSourceViewDependencies(from_table_id, from_dependent_views);
             if (!to_ref_dependencies.empty() || !to_loading_dependencies.empty() || !to_mv_dependencies.empty())
                 DatabaseCatalog::instance().addDependencies(to_table_id, to_ref_dependencies, to_loading_dependencies, to_mv_dependencies);
-            DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, to_dependent_views);
             throw;
         }
     }
@@ -298,6 +286,10 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
         auto db_guard = catalog.getExclusiveDDLGuardForDatabase(old_name);
 
         catalog.assertDatabaseDoesntExist(new_name);
+
+        /// Views from the same database are checked too: their stored query keeps the old database name.
+        StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
+
         db->renameDatabase(getContext(), new_name);
     }
 

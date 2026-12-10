@@ -514,6 +514,27 @@ GTEST_TEST(SettingFieldNonZeroUInt32, ReadBinaryRejectsZeroAndOutOfRange)
     ASSERT_TRUE(in.eof());
 }
 
+GTEST_TEST(SettingFieldUInt64ZeroOrAtLeastTwo, RejectsOne)
+{
+    /// 0 and every value from 2 up are kept.
+    ASSERT_EQ(SettingFieldUInt64ZeroOrAtLeastTwo{}.value, 0u);
+    ASSERT_EQ(SettingFieldUInt64ZeroOrAtLeastTwo(UInt64(2)).value, 2u);
+
+    /// Every way of setting the value rejects 1: construction, assignment, a string and the binary form.
+    ASSERT_THROW(SettingFieldUInt64ZeroOrAtLeastTwo(UInt64(1)), DB::Exception);
+    ASSERT_THROW(SettingFieldUInt64ZeroOrAtLeastTwo(Field(UInt64(1))), DB::Exception);
+
+    SettingFieldUInt64ZeroOrAtLeastTwo setting;
+    ASSERT_THROW(setting = UInt64(1), DB::Exception);
+    ASSERT_THROW(setting = Field(UInt64(1)), DB::Exception);
+    ASSERT_THROW(setting.parseFromString("1"), DB::Exception);
+
+    WriteBufferFromOwnString out;
+    writeVarUInt(1, out);
+    ReadBufferFromString in(out.str());
+    ASSERT_THROW(setting.readBinary(in), DB::Exception);
+}
+
 GTEST_TEST(SettingFieldNumber, ReadBinaryRejectsOutOfRange)
 {
     /// The binary form of an integer setting is a 64-bit VarUInt or VarInt; a narrower field rejects a value it cannot hold.
@@ -590,6 +611,7 @@ GTEST_TEST(SettingsTier, GetTierDecodesEveryEncoding)
     EXPECT_EQ(BaseSettingsHelpers::getTier(private_preview | Flags::IMPORTANT), SettingsTierType::PRIVATE_PREVIEW);
     EXPECT_EQ(BaseSettingsHelpers::getTier(private_preview | Flags::CUSTOM), SettingsTierType::PRIVATE_PREVIEW);
     EXPECT_EQ(BaseSettingsHelpers::getTier(private_preview | Flags::AFFECTS_CLIENT), SettingsTierType::PRIVATE_PREVIEW);
+    EXPECT_EQ(BaseSettingsHelpers::getTier(private_preview | Flags::DATABASE_AND_TABLE_SETTING), SettingsTierType::PRIVATE_PREVIEW);
     EXPECT_EQ(BaseSettingsHelpers::getTier(private_preview | Flags::HOT_RELOAD), SettingsTierType::PRIVATE_PREVIEW);
 }
 
