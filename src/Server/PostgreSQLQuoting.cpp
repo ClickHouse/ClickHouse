@@ -74,9 +74,8 @@ void appendQuoted(std::string_view value, char quote, String & out)
     };
 
     out += quote;
-    for (size_t i = 0; i < value.size(); ++i)
+    for (const char c : value)
     {
-        const char c = value[i];
         const auto byte = static_cast<unsigned char>(c);
         if (c == quote)
         {
