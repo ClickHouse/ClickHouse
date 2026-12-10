@@ -206,8 +206,11 @@ bool isSafeColumnChange(const ColumnDefinition & from, const ColumnDefinition & 
         case Kind::Year:
         case Kind::JSON:
         case Kind::Geometry:
-        case Kind::Vector:
             return true;
+        case Kind::Vector:
+            /// The dimension is not a part of the type in ClickHouse, and MySQL and MariaDB convert or reject
+            /// the stored vectors differently when it is changed, so the table is read again on any change.
+            return new_type.length == old_type.length;
         case Kind::Bit:
             return new_type.length >= old_type.length;
         case Kind::Decimal:
