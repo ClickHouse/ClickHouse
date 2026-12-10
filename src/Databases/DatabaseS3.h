@@ -51,7 +51,6 @@ public:
 
     // Contains only temporary tables
     bool shouldBeEmptyOnDetach() const override { return false; }
-    bool supportsDetachingTables() const override { return false; }
 
     bool empty() const override;
 

@@ -42,7 +42,6 @@ public:
     UUID getUUID() const override { return db_uuid; }
 
     bool shouldBeEmptyOnDetach() const override { return false; }
-    bool supportsDetachingTables() const override { return false; }
     bool isDatalakeCatalog() const override { return true; }
 
     /// validates the table path before CREATE performs any side effect
