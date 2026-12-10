@@ -681,7 +681,7 @@ class ValueTextRemover
 public:
     explicit ValueTextRemover(ParsedPaths paths_) : paths(std::move(paths_)), processor(paths) {}
 
-    /// Returns false if the steps do not change the value.
+    /// Returns false if the paths do not change the value.
     [[nodiscard]] bool remove(const ColumnString::Chars & text, ColumnString::Chars & result)
     {
         result.clear();
@@ -919,7 +919,7 @@ private:
         return false;
     }
 
-    /// Rewrites, through its text, every value of a typed or dynamic path column that the steps change.
+    /// Rewrites, through its text, every value of a typed or dynamic path column that the paths change.
     template <typename GetNode>
     [[nodiscard]] ColumnPtr rewriteValues(
         const ColumnPtr & column,
@@ -1073,8 +1073,8 @@ private:
         return new_shared_data;
     }
 
-    /// Appends the value with the steps removed, inserted as the `JSON` type inserts a value into shared data.
-    /// Returns false, appending nothing, if the steps do not change the value.
+    /// Appends the value with the paths removed, inserted as the `JSON` type inserts a value into shared data.
+    /// Returns false, appending nothing, if the paths do not change the value.
     template <typename GetNode>
     [[nodiscard]] bool rewriteSharedValue(
         std::string_view path,
