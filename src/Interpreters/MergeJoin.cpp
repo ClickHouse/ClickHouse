@@ -40,6 +40,7 @@ namespace ErrorCodes
     extern const int PARAMETER_OUT_OF_BOUND;
     extern const int ILLEGAL_COLUMN;
     extern const int LOGICAL_ERROR;
+    extern const int SET_SIZE_LIMIT_EXCEEDED;
 }
 
 namespace
@@ -880,6 +881,10 @@ bool MergeJoin::saveRightBlock(Block && block)
         bool has_memory = size_limits.softCheck(right_blocks.row_count, right_blocks.bytes);
         if (!has_memory)
         {
+            /// Without temporary storage (the client evaluating inserted data) the limits are hard caps, as for `HashJoin`.
+            if (!table_join->getTempDataOnDisk())
+                return size_limits.check(right_blocks.row_count, right_blocks.bytes, "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
+
             initRightTableWriter();
             is_in_memory = false;
         }

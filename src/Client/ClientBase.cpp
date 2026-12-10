@@ -3138,9 +3138,7 @@ static ContextMutablePtr createContextWithoutSpilling(const ContextPtr & context
         {"max_bytes_ratio_before_external_set", 0},
         {"max_bytes_before_external_join", 0},
         {"max_bytes_ratio_before_external_join", 0},
-        /// A partial merge join goes to disk once its right side exceeds these limits.
-        {"max_rows_in_join", 0},
-        {"max_bytes_in_join", 0},
+        /// A partial merge join goes to disk at this size when `max_rows_in_join` and `max_bytes_in_join` are not set.
         {"default_max_bytes_in_join", std::numeric_limits<UInt64>::max()},
     };
 

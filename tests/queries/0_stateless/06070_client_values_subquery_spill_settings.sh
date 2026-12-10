@@ -16,7 +16,7 @@ CREATE TABLE t_client_values_spill (n UInt8, x UInt64) ENGINE = Memory;
 
 -- Spill settings in the subquery's own `SETTINGS`.
 INSERT INTO t_client_values_spill VALUES (1, (SELECT number * 7 % 10 AS y FROM numbers(10) ORDER BY y DESC LIMIT 1 SETTINGS max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0, max_block_size = 3));
-INSERT INTO t_client_values_spill VALUES (2, (SELECT count() FROM numbers(1000) AS a JOIN numbers(500) AS b ON a.number = b.number SETTINGS join_algorithm = 'partial_merge', max_bytes_in_join = 1000));
+INSERT INTO t_client_values_spill VALUES (2, (SELECT count() FROM numbers(1000) AS a JOIN numbers(500) AS b ON a.number = b.number SETTINGS join_algorithm = 'partial_merge', default_max_bytes_in_join = 1000));
 
 SET max_bytes_before_external_distinct = 1, max_bytes_ratio_before_external_distinct = 0;
 INSERT INTO t_client_values_spill VALUES (3, (SELECT count() FROM (SELECT DISTINCT number % 7 FROM numbers(100))));
@@ -32,13 +32,19 @@ SET max_bytes_before_external_group_by = 1, max_bytes_ratio_before_external_grou
 SET group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 1, max_threads = 1;
 INSERT INTO t_client_values_spill VALUES (6, (SELECT count() FROM (SELECT number % 100000 AS k, count() FROM numbers(1000000) GROUP BY k)));
 
--- Each of the three limits sends a partial merge join to disk.
-SET join_algorithm = 'partial_merge', max_rows_in_join = 10;
-INSERT INTO t_client_values_spill VALUES (7, (SELECT count() FROM numbers(100) AS a JOIN numbers(50) AS b ON a.number = b.number));
+-- A partial merge join goes to disk at `default_max_bytes_in_join`, which the client lifts. `max_rows_in_join` and
+-- `max_bytes_in_join` stay hard caps of every join in the client, also of a partial merge join, which cannot go to disk there.
+SET join_algorithm = 'partial_merge', default_max_bytes_in_join = 1000;
+INSERT INTO t_client_values_spill VALUES (7, (SELECT count() FROM numbers(1000) AS a JOIN numbers(400) AS b ON a.number = b.number));
+SET max_rows_in_join = 10;
+INSERT INTO t_client_values_spill VALUES (8, (SELECT count() FROM numbers(100) AS a JOIN numbers(50) AS b ON a.number = b.number)); -- { clientError SET_SIZE_LIMIT_EXCEEDED }
 SET max_rows_in_join = 0, max_bytes_in_join = 1000;
-INSERT INTO t_client_values_spill VALUES (8, (SELECT count() FROM numbers(1000) AS a JOIN numbers(500) AS b ON a.number = b.number));
-SET max_bytes_in_join = 0, default_max_bytes_in_join = 1000;
-INSERT INTO t_client_values_spill VALUES (9, (SELECT count() FROM numbers(1000) AS a JOIN numbers(400) AS b ON a.number = b.number));
+INSERT INTO t_client_values_spill VALUES (8, (SELECT count() FROM numbers(1000) AS a JOIN numbers(500) AS b ON a.number = b.number)); -- { clientError SET_SIZE_LIMIT_EXCEEDED }
+SET join_algorithm = 'hash';
+INSERT INTO t_client_values_spill VALUES (8, (SELECT count() FROM numbers(1000) AS a JOIN numbers(600) AS b ON a.number = b.number)); -- { clientError SET_SIZE_LIMIT_EXCEEDED }
+SET max_bytes_in_join = 0;
+INSERT INTO t_client_values_spill VALUES (8, (SELECT count() FROM numbers(1000) AS a JOIN numbers(700) AS b ON a.number = b.number SETTINGS max_rows_in_join = 10)); -- { clientError SET_SIZE_LIMIT_EXCEEDED }
+INSERT INTO t_client_values_spill VALUES (9, (SELECT count() FROM numbers(1000) AS a JOIN numbers(800) AS b ON a.number = b.number));
 
 -- Several blocks, so that the sort has to merge them.
 SET max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0, max_block_size = 3;
