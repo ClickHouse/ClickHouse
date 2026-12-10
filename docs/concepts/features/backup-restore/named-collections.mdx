@@ -59,11 +59,11 @@ To check a backup, look at the entries listed in its `.backup` file. This file l
 the backup, including the ones an incremental backup takes from its base backup.
 
 - Each exported collection is an entry `data/system/named_collections/<collection>.sql`, or
-  `<collection>.sql.enc` with an encrypted storage. In a `BACKUP ON CLUSTER` backup, the entry names
-  start with `shards/<shard>/replicas/<replica>/`.
-- A backup that skipped the collections has no such entry. It still has the entry
-  `metadata/system/named_collections.sql`, which is only the definition of the table. A
-  `BACKUP ON CLUSTER` backup that skipped them doesn't have this entry either.
+  `<collection>.sql.enc` with an encrypted storage. In `<collection>`, the characters of the name
+  other than ASCII letters, digits and `_` are written as `%XX`. In a `BACKUP ON CLUSTER` backup,
+  the entry names start with `shards/<shard>/replicas/<replica>/`.
+- A backup that skipped the collections has no such entry. It can still have the entry
+  `metadata/system/named_collections.sql`, which is only the definition of the table.
 
 For example, for a backup stored as a directory:
 
@@ -182,17 +182,19 @@ version 25.5 or later: earlier versions don't have the `source` and `create_quer
 
    `source` is `SQL` for a DDL-created collection and `CONFIG` for one from the server configuration.
 
-2. Save the DDL-created collections as SQL statements:
+2. Save the DDL-created collections as SQL statements in a new directory, `nc_export`:
 
    ```bash
-   (umask 077; set -C; rm -f named_collections.sql && clickhouse-client --format_display_secrets_in_show_and_select=1 --query "
+   (umask 077; mkdir nc_export && clickhouse-client --format_display_secrets_in_show_and_select=1 --query "
        SELECT create_query || ';' FROM system.named_collections WHERE source = 'SQL'
-       FORMAT TSVRaw" > named_collections.sql)
+       FORMAT TSVRaw" > nc_export/named_collections.sql)
    ```
 
-   The file holds the credentials in clear text. `umask 077` makes a new file readable by its owner
-   only. `rm -f` removes an older copy, and `set -C` makes `>` fail on a file that still exists,
-   whose permissions it would keep. Keep the file as protected as the server configuration.
+   The file holds the credentials in clear text. With `umask 077`, only their owner can access the
+   new directory and the file. Keep the directory as protected as the server configuration.
+
+   `mkdir` fails if `nc_export` already exists, so the file is never written into an older directory
+   or one created by someone else. To run the command again, remove `nc_export` first.
 
    The statements hold the secret values only when the server setting
    [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
@@ -206,12 +208,12 @@ version 25.5 or later: earlier versions don't have the `source` and `create_quer
 4. On the restoring server, create the collections, then restore the tables that use them:
 
    ```bash
-   clickhouse-client --queries-file named_collections.sql
+   clickhouse-client --queries-file nc_export/named_collections.sql
    ```
 
 With the default `local` storage, each DDL-created collection is also a `<collection>.sql` file in
 the `named_collections` directory of the server's [`path`](/reference/settings/server-settings/settings/other#path),
 by default `/var/lib/clickhouse/named_collections/`. These files also hold the credentials in clear
-text. Copy them into the same directory of the restoring server while it is stopped. The collections
-are loaded when it starts, and the source server needs no change of
-`display_secrets_in_show_and_select`.
+text. Copy them into the same directory of the restoring server while it is stopped, and make their
+owner the user the server runs as, usually `clickhouse`. The collections are loaded when it starts,
+and the source server needs no change of `display_secrets_in_show_and_select`.
