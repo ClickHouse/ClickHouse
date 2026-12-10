@@ -244,17 +244,17 @@ bool canReadOnDevice(const ReadFromMergeTree & reading, const QueryPlanOptimizat
 }
 
 /// The `PREWHERE` of the read for the device, which groups only the rows it keeps, so evaluates all of it.
-std::optional<GPU::CompiledGPUExpression> prewhereOnDevice(const ReadFromMergeTree & reading, const PrewhereInfo & prewhere)
+std::optional<GPUFilter> prewhereOnDevice(const ReadFromMergeTree & reading, const PrewhereInfo & prewhere)
 {
     if (!prewhere.need_filter || !prewhere.remove_prewhere_column)
         GPU_AGGREGATION_REFUSE("a PREWHERE that does not filter, or whose column the read keeps");
 
     String refusal;
-    auto compiled = GPU::compileGPUFilter(prewhere.prewhere_actions, prewhere.prewhere_column_name, refusal);
+    auto compiled = GPUFilter::compile(prewhere.prewhere_actions, prewhere.prewhere_column_name, refusal);
     if (!compiled)
         GPU_AGGREGATION_REFUSE("a PREWHERE the device does not evaluate: " + refusal);
 
-    for (const auto & column : compiled->columns)
+    for (const auto & column : compiled->columns())
     {
         if (!isDeviceReadableColumn(reading, column))
             GPU_AGGREGATION_REFUSE("a PREWHERE over a column that is not a stored column the device reads");
@@ -455,7 +455,7 @@ bool aggregatesInOrder(const ReadFromMergeTree & reading, const std::vector<Name
 void pushGroupFilterToDevice(const FilterStep & filter, QueryPlan::Node & to_host, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings)
 {
     String refusal;
-    auto compiled = GPU::compileGPUFilter(filter.getExpression(), filter.getFilterColumnName(), refusal);
+    auto compiled = GPUFilter::compile(filter.getExpression(), filter.getFilterColumnName(), refusal);
     if (!compiled)
     {
         LOG_TRACE(getLogger("GPUCompressedColumns"), "Not filtering the groups on the device: {}", refusal);
@@ -463,20 +463,14 @@ void pushGroupFilterToDevice(const FilterStep & filter, QueryPlan::Node & to_hos
     }
 
     QueryPlan::Node & groups = *to_host.children.front();
-    const Block & header = *groups.step->getOutputHeader();
-    for (const auto & column : compiled->columns)
+    if (!compiled->isOver(*groups.step->getOutputHeader()))
     {
-        const auto * group_column = header.findByName(column.name);
-        if (!group_column || !group_column->type->equals(*column.type) || GPU::isStringKey(*group_column->type)
-            || !GPU::filterElementTypeOf(*group_column->type))
-        {
-            LOG_TRACE(getLogger("GPUCompressedColumns"), "Not filtering the groups on the device: a column of the groups the device does not compare");
-            return;
-        }
+        LOG_TRACE(getLogger("GPUCompressedColumns"), "Not filtering the groups on the device: a column it reads is not one of the groups");
+        return;
     }
 
     auto & having = nodes.emplace_back();
-    having.step = std::make_unique<GPUFilterStep>(groups.step->getOutputHeader(), std::move(*compiled), filter.getFilterColumnName());
+    having.step = std::make_unique<GPUFilterStep>(groups.step->getOutputHeader(), std::move(*compiled));
     having.step->setStepDescription("HAVING on the device", settings.max_step_description_length);
     having.children = {&groups};
     to_host.children = {&having};
@@ -531,7 +525,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
         return false;
 
     const PrewhereInfoPtr prewhere = reading->getPrewhereInfo();
-    std::optional<GPU::CompiledGPUExpression> device_prewhere;
+    std::optional<GPUFilter> device_prewhere;
     if (prewhere)
     {
         device_prewhere = prewhereOnDevice(*reading, *prewhere);
@@ -683,7 +677,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     read_columns.insert(read_columns.end(), values.begin(), values.end());
     if (device_prewhere)
     {
-        for (const auto & column : device_prewhere->columns)
+        for (const auto & column : device_prewhere->columns())
         {
             if (std::ranges::none_of(read_columns, [&](const auto & read) { return read.name == column.name; }))
                 read_columns.push_back(column);
@@ -746,7 +740,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
 
     if (device_prewhere)
         top = add_node(
-            std::make_unique<GPUFilterStep>(top->step->getOutputHeader(), std::move(*device_prewhere), prewhere->prewhere_column_name),
+            std::make_unique<GPUFilterStep>(top->step->getOutputHeader(), std::move(*device_prewhere)),
             top,
             "PREWHERE on the device");
 
