@@ -2036,7 +2036,7 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
             /// A replica without the source or the target table fails analyzing the `INSERT`, before it is given ranges to
             /// read: it is excluded, and the other replicas insert its share.
             RemoteQueryExecutor::Extension{
-                .parallel_reading_coordinator = *coordinator, .replica_info = replica_info, .skip_replica_without_table = true});
+                .parallel_reading_coordinator = *coordinator, .replica_info = replica_info, .skip_replica_that_cannot_read_table = true});
         remote_query_executor->setLogger(logger);
 
         QueryPipeline remote_pipeline(std::make_shared<RemoteSource>(
