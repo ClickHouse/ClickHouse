@@ -1486,8 +1486,9 @@ bool isJSONTypeHintOnlyChange(const IDataType * from_type, const IDataType * to_
 /// True metadata-only conversion: identical on-disk bytes, only the logical type changes
 /// (e.g. `Date`<->`UInt16`, enum widening). Safe everywhere, including positionally-persisted
 /// values. Recurses through `Array`/`Nullable`.
-/// @reinterprets_values is set when the stored values are read as another type (`Enum8` -> `Int8`), not
-/// when the types are equal or an Enum only gains values.
+/// @reinterprets_values is set when the stored values are read as another type (`Enum8` -> `Int8`), or with another
+/// time zone (`DateTime('UTC')` -> `DateTime('Asia/Tokyo')`, equal types), not when the types are the same or an Enum
+/// only gains values.
 bool isTrueMetadataOnlyConversion(const IDataType * from, const IDataType * to, bool * reinterprets_values = nullptr)
 {
     if (reinterprets_values)
@@ -1525,7 +1526,13 @@ bool isTrueMetadataOnlyConversion(const IDataType * from, const IDataType * to, 
     {
         /// types are equal, obviously pure metadata alter
         if (from->equals(*to))
+        {
+            /// `DateTime` and `DateTime64` with another time zone are equal, but the functions of the time zone, as
+            /// `toHour`, return other values.
+            if (reinterprets_values && from->getName() != to->getName())
+                *reinterprets_values = true;
             return true;
+        }
 
         /// We just adding something to enum, nothing changed on disk
         if (is_compatible_enum_types_conversion(from, to))

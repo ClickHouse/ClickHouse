@@ -6345,7 +6345,8 @@ namespace
 /// NOTE: The list is not complete.
 bool isSafeForKeyConversion(const IDataType * from, const IDataType * to)
 {
-    if (from->getName() == to->getName())
+    /// Equal types, as `DateTime` with another time zone, keep the stored values and their order.
+    if (from->equals(*to))
         return true;
 
     /// Enums are serialized in partition key as numbers - so conversion from Enum to number is Ok.

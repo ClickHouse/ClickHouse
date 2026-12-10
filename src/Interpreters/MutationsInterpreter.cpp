@@ -1983,7 +1983,9 @@ void MutationsInterpreter::prepare(bool dry_run)
                         old_type = DataTypeFactory::instance().get(missing->type_name);
                 }
 
-                if (old_type && command.data_type && !old_type->equals(*command.data_type))
+                /// `DateTime` with another time zone is an equal type, but the functions of the time zone return other values.
+                if (old_type && command.data_type
+                    && (!old_type->equals(*command.data_type) || old_type->getName() != command.data_type->getName()))
                 {
                     /// A column that the part does not store is computed from its default when read.
                     const auto part = source.getMergeTreeDataPart();
