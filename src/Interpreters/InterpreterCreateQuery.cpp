@@ -266,8 +266,7 @@ size_t getNumberOfTablesToCreate(const ASTCreateQuery & create, LoadingStrictnes
     return result;
 }
 
-/// See `checkEngineArgumentsAreDeterministic`. An unknown engine and arguments of an engine that takes none are reported by
-/// `DatabaseFactory`.
+/// An unknown engine and arguments of an engine that takes none are reported by `DatabaseFactory`.
 void checkDatabaseEngineArgumentsAreDeterministic(const ASTFunction & engine, const ContextPtr & context)
 {
     const auto * features = DatabaseFactory::instance().tryGetDatabaseEngineFeatures(engine.name);

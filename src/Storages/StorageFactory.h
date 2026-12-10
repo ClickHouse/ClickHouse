@@ -52,8 +52,7 @@ public:
     /// replicated `CREATE` is queued, because the hosts that run it may not have the user's grants.
     using GetCreateAccessFn = AccessRightsElements(const SettingsChanges & changes);
 
-    /// Whether the engine argument at `position` is an expression or a query that the engine evaluates for every insert or
-    /// read, such as the sharding key of `Distributed`, rather than a value: it may use non-deterministic functions.
+    /// Whether the engine argument at `position` is evaluated on every insert or read, like the `Distributed` sharding key.
     using IsExpressionArgumentFn = bool(const ASTs & arguments, size_t position);
 
     struct Arguments
@@ -212,8 +211,7 @@ public:
     [[nodiscard]] AccessRightsElements getExportAccess(const ASTCreateQuery & create) const;
     /// See `GetCreateAccessFn`. For the same engines as `getExportAccess`.
     [[nodiscard]] AccessRightsElements getCreateAccess(const ASTCreateQuery & create) const;
-    /// See `checkEngineArgumentsAreDeterministic`. For the engine of the table and the inner engines of a materialized
-    /// view or a `TimeSeries` table, like `getExportAccess`.
+    /// For the engine of the table and the inner engines of a materialized view or a `TimeSeries` table.
     void checkEngineArgumentsAreDeterministic(const ASTCreateQuery & create, const ContextPtr & context) const;
     /// For `changes` of a table with `engine`: the destinations of every engine, as below, and the source files of `engine` only.
     [[nodiscard]] AccessRightsElements getExportAccess(const SettingsChanges & changes, const String & engine) const;
@@ -230,10 +228,8 @@ private:
 
 void checkAllTypesAreAllowedInTable(const NamesAndTypesList & names_and_types);
 
-/// Throws if an argument of the engine of a new table or database calls a non-deterministic function, unless
-/// `allow_nondeterministic_engine_arguments` is set: its value could differ on every load of the definition, or be stored
-/// in the definition, a secret included. `currentDatabase` is allowed. The arguments for which `is_expression_argument`
-/// returns true are not checked.
+/// Throws if an engine argument calls a non-deterministic function other than `currentDatabase`, unless
+/// `allow_nondeterministic_engine_arguments` is set. Skips the arguments for which `is_expression_argument` returns true.
 void checkEngineArgumentsAreDeterministic(
     const ASTFunction & engine, std::string_view object, StorageFactory::IsExpressionArgumentFn * is_expression_argument,
     const ContextPtr & context);

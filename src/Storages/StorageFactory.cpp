@@ -83,9 +83,8 @@ bool isReplayedTableDefinition(
 namespace
 {
 
-/// Finds the first call of a non-deterministic function, in subqueries too: a regular one, a window function, or an aggregate
-/// function whose result depends on the order of the rows. Other names, such as `headers`, are skipped, but their arguments are
-/// searched.
+/// Finds the first non-deterministic regular, window or order-dependent aggregate function, in subqueries too. Other names,
+/// such as `headers`, are skipped, but their arguments are searched.
 struct NonDeterministicFunctionMatcher
 {
     struct Data
