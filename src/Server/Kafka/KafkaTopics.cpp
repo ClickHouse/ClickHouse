@@ -1070,7 +1070,9 @@ OffsetForTimestamp getOffsetForTimestamp(const Topic & topic, Int32 partition, I
     if (!topic.timestamp_type || state.safe_block_number < 0)
         return res;
 
-    String timestamp_expression = fmt::format("toUnixTimestamp64Milli(CAST({} AS DateTime64(3)))", backQuote("timestamp"));
+    /// A `NULL` timestamp of a nullable column is `-1`, as in `Fetch`: it is never found by a timestamp
+    /// and is the smallest one for the largest timestamp.
+    String timestamp_expression = fmt::format("ifNull(toUnixTimestamp64Milli(CAST({} AS Nullable(DateTime64(3)))), -1)", backQuote("timestamp"));
     String condition;
     String order;
     if (timestamp == -3)
