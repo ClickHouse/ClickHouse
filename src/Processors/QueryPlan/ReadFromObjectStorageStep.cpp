@@ -573,15 +573,16 @@ void ReadFromObjectStorageStep::createIterator()
                     && VirtualColumnUtils::createPathAndFileFilterDAG(
                            predicate, virtual_columns, context, info.hive_partition_columns_to_read_from_file_path)
                            .has_value());
-            /// The capture records the generation the listing reported, before the object is read. On S3 or
-            /// Azure with the `ETag` validation of reads turned off, an overwrite between the listing and the
-            /// `GET` makes the read return a newer generation than the captured one, and the finalization
-            /// would certify the result with the old generation. Fail closed for such a read as well.
-            /// Data lake files are never overwritten in place, and the other backends are not covered by
-            /// the capture's generation guarantee in the first place.
+            /// The capture records the generation the listing reported, before the object is read. On S3,
+            /// Azure, or native GCS with the generation validation of reads turned off, an overwrite between
+            /// the listing and the `GET` makes the read return a newer generation than the captured one, and
+            /// the finalization would certify the result with the old generation. Fail closed for such a read
+            /// as well. Data lake files are never overwritten in place, and the other backends are not covered
+            /// by the capture's generation guarantee in the first place.
             const auto object_storage_type = object_storage->getType();
             const bool read_may_drift_from_capture = !configuration->dataFilesAreImmutable()
-                && (object_storage_type == ObjectStorageType::S3 || object_storage_type == ObjectStorageType::Azure)
+                && (object_storage_type == ObjectStorageType::S3 || object_storage_type == ObjectStorageType::Azure
+                    || object_storage_type == ObjectStorageType::GCS)
                 && !isReadPinnedToListedGeneration();
             if (may_prune_object_set || read_may_drift_from_capture)
             {
