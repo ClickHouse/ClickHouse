@@ -117,9 +117,9 @@ private:
     bool is_const = false;
 
     /// The nesting of arrays above the points: the offsets from the outermost to the innermost.
-    const IColumn::Offsets * polygon_offsets = nullptr; /// rows of a multi-polygon -> polygons
-    const IColumn::Offsets * ring_offsets = nullptr;    /// polygons -> rings, or rows of a multi-line -> lines
-    const IColumn::Offsets * point_offsets = nullptr;   /// rings / lines / point sets -> points
+    std::optional<IColumn::OffsetsView> polygon_offsets; /// rows of a multi-polygon -> polygons
+    std::optional<IColumn::OffsetsView> ring_offsets;    /// polygons -> rings, or rows of a multi-line -> lines
+    std::optional<IColumn::OffsetsView> point_offsets;   /// rings / lines / point sets -> points
     const Float64 * x = nullptr;
     const Float64 * y = nullptr;
 
@@ -151,7 +151,7 @@ public:
     Geo::GeometryView getMember(size_t member);
 
 private:
-    const IColumn::Offsets * offsets = nullptr;
+    std::optional<IColumn::OffsetsView> offsets;
     const ColumnVariant * members = nullptr;
     std::array<std::optional<ColumnGeometries>, GEOMETRY_COLLECTION_NUM_MEMBER_TYPES> geometries;
 

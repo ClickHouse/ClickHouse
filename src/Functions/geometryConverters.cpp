@@ -6,6 +6,7 @@
 #include <Common/typeid_cast.h>
 
 #include <cmath>
+#include <optional>
 
 namespace DB
 {
@@ -132,7 +133,7 @@ template <typename Sequence>
 VectorWithMemoryTracking<Sequence> convertSequences(const ColumnPtr & col)
 {
     const auto & array = typeid_cast<const ColumnArray &>(*col);
-    const IColumn::Offsets & offsets = array.getOffsets();
+    IColumn::OffsetsView offsets = array.getOffsets();
     PointsOfColumn points(array.getData());
 
     VectorWithMemoryTracking<Sequence> answer(offsets.size());
@@ -211,7 +212,7 @@ VectorWithMemoryTracking<Geo::Ring> ColumnToRingsConverter::convert(ColumnPtr co
 VectorWithMemoryTracking<Geo::MultiLineString> ColumnToMultiLineStringsConverter::convert(ColumnPtr col)
 {
     const auto & array = typeid_cast<const ColumnArray &>(*col);
-    const IColumn::Offsets & offsets = array.getOffsets();
+    IColumn::OffsetsView offsets = array.getOffsets();
     auto all_linestrings = ColumnToLineStringsConverter::convert(array.getDataPtr());
 
     VectorWithMemoryTracking<Geo::MultiLineString> answer(offsets.size());
@@ -229,7 +230,7 @@ VectorWithMemoryTracking<Geo::MultiLineString> ColumnToMultiLineStringsConverter
 VectorWithMemoryTracking<Geo::Polygon> ColumnToPolygonsConverter::convert(ColumnPtr col)
 {
     const auto & array = typeid_cast<const ColumnArray &>(*col);
-    const IColumn::Offsets & offsets = array.getOffsets();
+    IColumn::OffsetsView offsets = array.getOffsets();
     auto all_rings = ColumnToRingsConverter::convert(array.getDataPtr());
 
     VectorWithMemoryTracking<Geo::Polygon> answer(offsets.size());
@@ -252,7 +253,7 @@ VectorWithMemoryTracking<Geo::Polygon> ColumnToPolygonsConverter::convert(Column
 VectorWithMemoryTracking<Geo::MultiPolygon> ColumnToMultiPolygonsConverter::convert(ColumnPtr col)
 {
     const auto & array = typeid_cast<const ColumnArray &>(*col);
-    const IColumn::Offsets & offsets = array.getOffsets();
+    IColumn::OffsetsView offsets = array.getOffsets();
     auto all_polygons = ColumnToPolygonsConverter::convert(array.getDataPtr());
 
     VectorWithMemoryTracking<Geo::MultiPolygon> answer(offsets.size());
@@ -271,7 +272,7 @@ VectorWithMemoryTracking<Geo::MultiPolygon> ColumnToMultiPolygonsConverter::conv
 ColumnGeometryCollections::ColumnGeometryCollections(const IColumn & column, RingCorrection correction, bool check_finite)
 {
     const auto & column_array = typeid_cast<const ColumnArray &>(column);
-    offsets = &column_array.getOffsets();
+    offsets = column_array.getOffsets();
     members = &typeid_cast<const ColumnVariant &>(column_array.getData());
 
     if (members->getNumVariants() != geometries.size())
@@ -340,10 +341,10 @@ ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_,
     }
 
     const IColumn * points_column = data;
-    auto descend = [&](const IColumn::Offsets *& offsets)
+    auto descend = [&](std::optional<IColumn::OffsetsView> & offsets)
     {
         const auto & array = typeid_cast<const ColumnArray &>(*points_column);
-        offsets = &array.getOffsets();
+        offsets = array.getOffsets();
         points_column = &array.getData();
     };
 
