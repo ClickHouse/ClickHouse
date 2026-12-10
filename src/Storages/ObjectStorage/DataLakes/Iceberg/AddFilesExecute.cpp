@@ -289,6 +289,31 @@ std::unordered_map<Int64, String> collectIcebergTypesByFieldId(Poco::JSON::Array
     return result;
 }
 
+/// The nesting depth (1 for a top-level field) of every primitive field that is reachable through structs only, which are
+/// the fields that a parquet leaf can be matched with by its column path.
+std::unordered_map<Int64, size_t> collectStructDepthsByFieldId(const Poco::JSON::Array::Ptr & schema_fields)
+{
+    std::unordered_map<Int64, size_t> result;
+    std::function<void(const Poco::JSON::Array::Ptr &, size_t)> collect = [&](const Poco::JSON::Array::Ptr & fields, size_t depth)
+    {
+        for (const auto & field_var : *fields)
+        {
+            const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
+            const auto type_var = field->get(Iceberg::f_type);
+            if (type_var.isString())
+            {
+                result[field->getValue<Int64>(Iceberg::f_id)] = depth;
+                continue;
+            }
+            const auto & type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
+            if (type_obj->getValue<String>(Iceberg::f_type) == "struct")
+                collect(type_obj->getArray(Iceberg::f_fields), depth + 1);
+        }
+    };
+    collect(schema_fields, 1);
+    return result;
+}
+
 /// Returns the manifest-list path of the current snapshot, or empty string if there is no current snapshot.
 String getCurrentManifestListPath(const Poco::JSON::Object::Ptr & metadata)
 {
@@ -730,6 +755,9 @@ struct ParquetSchemaInfo
 {
     /// The field id of every leaf column, in the order of `FooterMetadata::columns`.
     std::vector<std::optional<Int32>> leaf_field_ids;
+    /// The nesting depth of every leaf column (1 for a top-level one). The column path of a leaf joins its names with dots, so
+    /// the path `s.a` is both a leaf `a` of a group `s`, and a top-level column that is named `s.a`. The depth tells them apart.
+    std::vector<size_t> leaf_depths;
     std::unordered_map<String, bool> top_level_is_group;
     /// The top-level columns of the file.
     ParquetSchemaNode root;
@@ -746,7 +774,7 @@ ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metad
         return info;
 
     size_t pos = 1;
-    std::function<ParquetSchemaNode()> walk = [&]() -> ParquetSchemaNode
+    std::function<ParquetSchemaNode(size_t)> walk = [&](size_t depth) -> ParquetSchemaNode
     {
         if (pos >= schema.size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is malformed", registration_path);
@@ -770,20 +798,37 @@ ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metad
         {
             node.children.reserve(children);
             for (Int32 i = 0; i < children; ++i)
-                node.children.push_back(walk());
+                node.children.push_back(walk(depth + 1));
             return node;
         }
         node.leaf_index = info.leaf_field_ids.size();
         info.leaf_field_ids.push_back(node.field_id);
+        info.leaf_depths.push_back(depth);
         return node;
     };
 
     const Int32 top_level_count = schema[0].__isset.num_children ? schema[0].num_children : 0;
     for (Int32 i = 0; i < top_level_count; ++i)
     {
-        info.root.children.push_back(walk());
+        info.root.children.push_back(walk(1));
         info.top_level_is_group[info.root.children.back().name] = info.root.children.back().isGroup();
     }
+
+    /// A reader finds a column by name, so two columns of a group with one name are ambiguous, and their statistics
+    /// would be merged into one field.
+    std::function<void(const ParquetSchemaNode &, const String &)> reject_duplicates = [&](const ParquetSchemaNode & node, const String & path)
+    {
+        std::unordered_set<String> names;
+        for (const auto & child : node.children)
+        {
+            const String child_path = path.empty() ? child.name : path + "." + child.name;
+            if (!names.insert(child.name).second)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "add_files: the parquet file {} has more than one column '{}', which is ambiguous", registration_path, child_path);
+            reject_duplicates(child, child_path);
+        }
+    };
+    reject_duplicates(info.root, "");
     return info;
 }
 
@@ -1100,6 +1145,7 @@ AnalyzedFile analyzeFile(
     if (schema_info.leaf_field_ids.size() != leaf_columns.size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is inconsistent", registration_path);
     result.top_level_is_group = schema_info.top_level_is_group;
+    const auto struct_depths = collectStructDepthsByFieldId(schema_fields);
     for (size_t leaf = 0; leaf < leaf_columns.size(); ++leaf)
     {
         const auto & descriptor = leaf_columns[leaf];
@@ -1111,6 +1157,10 @@ AnalyzedFile analyzeFile(
                 registration_path, descriptor.path);
         auto field_it = column_path_to_field_id.find(descriptor.path);
         if (field_it == column_path_to_field_id.end())
+            continue;
+        /// The same column path of another nesting: a leaf of a group, and a column named with a dot, are different columns.
+        if (auto depth_it = struct_depths.find(field_it->second);
+            depth_it != struct_depths.end() && depth_it->second != schema_info.leaf_depths[leaf])
             continue;
         /// A reader resolves the columns of a file that carries field ids by id, not by name, so a column that
         /// carries another id than the table column of its name would be read, and pruned, as a different column.
@@ -1126,7 +1176,9 @@ AnalyzedFile analyzeFile(
         if (type_it == iceberg_type_by_field_id.end())
             continue;
         checkParquetColumnType(descriptor, type_it->second, registration_path);
-        columns_with_bounds.insert(static_cast<Int32>(field_it->second));
+        if (!columns_with_bounds.insert(static_cast<Int32>(field_it->second)).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "add_files: file {} has more than one column for the table column '{}'", registration_path, descriptor.path);
         if (descriptor.max_definition_level == 0)
             result.non_nullable_field_ids.insert(static_cast<Int32>(field_it->second));
     }

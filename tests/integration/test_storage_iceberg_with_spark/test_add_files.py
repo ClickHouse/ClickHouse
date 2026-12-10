@@ -887,3 +887,33 @@ def test_add_files_checks_existing_name_mapping(started_cluster_iceberg_with_spa
     error = env.add_files_error(env.table_path("data/import", "no_ids.parquet"))
     assert "schema.name-mapping.default" in error and "field ids" in error, f"got {error}"
     assert env.count() == 0
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_rejects_duplicate_columns(started_cluster_iceberg_with_spark, storage_type):
+    """Two columns of a file with one name are ambiguous to readers, so the file is rejected."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_duplicate_columns",
+        schema="(a Nullable(Int32))",
+    )
+    env.write_parquet_arrow("data/import", "duplicate.parquet", pa.Table.from_arrays(
+        [pa.array([7], type=pa.int32()), pa.array([8], type=pa.int32())], names=["a", "a"]))
+    error = env.add_files_error(env.table_path("data/import", "duplicate.parquet"))
+    assert "more than one column 'a'" in error, f"got {error}"
+    assert env.count() == 0
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_dotted_column_name_is_not_a_nested_column(started_cluster_iceberg_with_spark, storage_type):
+    """A leaf `a` of a struct `s` has the column path `s.a`, like a top-level column that is named `s.a`. They are
+    different columns, so the file does not have the column of the table."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_dotted_name",
+        schema="(`s.a` Nullable(Int32))",
+    )
+    env.write_parquet_arrow("data/import", "nested.parquet", pa.table({
+        "s": pa.array([{"a": 7}], type=pa.struct([pa.field("a", pa.int32())])),
+    }))
+    error = env.add_files_error(env.table_path("data/import", "nested.parquet"))
+    assert "lacks column 's.a'" in error, f"got {error}"
+    assert env.count() == 0
