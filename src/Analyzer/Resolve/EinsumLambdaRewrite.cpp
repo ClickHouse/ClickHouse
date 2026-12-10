@@ -390,10 +390,30 @@ bool isIndexName(const String & name, const AliasScope & scope)
     return false;
 }
 
+/** The expressions of the called functions are expanded at every call, so a function that calls another one twice,
+  * and so on, makes the number of visited nodes grow exponentially with the size of the query. It is limited
+  * by `max_expanded_ast_elements`, like the size of the query tree after the expansion in the analyzer.
+  * The limit is for the whole rewrite, because the called functions are expanded at every call, and there can be many calls.
+  */
+struct ExpansionBudget
+{
+    size_t visited_nodes = 0;
+    size_t max_visited_nodes = 0;
+
+    void visitNode()
+    {
+        if (++visited_nodes > max_visited_nodes)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Query tree is too big. Maximum: {}", max_visited_nodes);
+    }
+};
+
 /// The names bound inside an expression while its free names are collected: the parameters of the lambda functions
 /// and the aliases of the scopes (of the lambda functions and of the subqueries) around the current node.
 struct BoundNames
 {
+    explicit BoundNames(ExpansionBudget & budget_) : budget(budget_) {}
+
     /// The number of bindings of a name, because a name can be bound in several nested scopes.
     std::unordered_map<String, size_t> values;
     /// The names that are bound as functions as well: the parameters and the aliases of lambda functions and of identifiers
@@ -406,18 +426,9 @@ struct BoundNames
     std::unordered_set<const IQueryTreeNode *> lambdas_with_scalar_parameters;
     /// The called functions that are being expanded now, to stop at a recursion.
     std::unordered_set<String> expanded_functions;
-    /// The expressions of the called functions are expanded at every call, so a function that calls another one twice,
-    /// and so on, makes the number of visited nodes grow exponentially with the size of the query. It is limited
-    /// by `max_expanded_ast_elements`, like the size of the query tree after the expansion in the analyzer.
-    size_t visited_nodes = 0;
-    size_t max_visited_nodes = 0;
+    ExpansionBudget & budget;
 
-    void visitNode()
-    {
-        if (++visited_nodes > max_visited_nodes)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Query tree is too big. Maximum: {}", max_visited_nodes);
-    }
+    void visitNode() { budget.visitNode(); }
 
     void bindScalarParameter(const String & name)
     {
@@ -495,7 +506,11 @@ void collectAliasedNodes(const IQueryTreeNode & node, std::vector<const IQueryTr
   * is the parameter of the caller and not a free name.
   */
 void collectFreeNames(
-    const IQueryTreeNode & node, BoundNames & bound, std::unordered_set<String> & names, const ScopedFunctionLookup & get_called_lambda)
+    const IQueryTreeNode & node,
+    BoundNames & bound,
+    std::unordered_set<String> & names,
+    std::unordered_set<String> & value_names,
+    const ScopedFunctionLookup & get_called_lambda)
 {
     checkStackSize();
     bound.visitNode();
@@ -526,18 +541,22 @@ void collectFreeNames(
     if (const auto * identifier = node.as<IdentifierNode>(); identifier && !bound.hasValue(identifier->getIdentifier()[0]))
     {
         names.insert(identifier->getIdentifier()[0]);
+        value_names.insert(identifier->getIdentifier()[0]);
         if (identifier->getIdentifier().isShort())
             called_name = identifier->getIdentifier().getFullName();
     }
     if (const auto * column = node.as<ColumnNode>(); column && !bound.hasValue(column->getColumnName()))
+    {
         names.insert(column->getColumnName());
+        value_names.insert(column->getColumnName());
+    }
 
     if (!called_name.empty() && !bound.expanded_functions.contains(called_name))
     {
         if (auto called_lambda = get_called_lambda(called_name))
         {
             bound.expanded_functions.insert(called_name);
-            collectFreeNames(*called_lambda, bound, names, get_called_lambda);
+            collectFreeNames(*called_lambda, bound, names, value_names, get_called_lambda);
             bound.expanded_functions.erase(called_name);
         }
     }
@@ -576,13 +595,13 @@ void collectFreeNames(
 
         if (lambda)
         {
-            collectFreeNames(*lambda->getExpression(), bound, names, get_called_lambda);
+            collectFreeNames(*lambda->getExpression(), bound, names, value_names, get_called_lambda);
         }
         else
         {
             for (const auto & child : node.getChildren())
                 if (child)
-                    collectFreeNames(*child, bound, names, get_called_lambda);
+                    collectFreeNames(*child, bound, names, value_names, get_called_lambda);
         }
 
         for (const auto * aliased_node : scope_aliases)
@@ -602,7 +621,7 @@ void collectFreeNames(
     {
         for (const auto & child : node.getChildren())
             if (child)
-                collectFreeNames(*child, bound, names, get_called_lambda);
+                collectFreeNames(*child, bound, names, value_names, get_called_lambda);
     }
 
     if (is_bound_alias)
@@ -613,29 +632,30 @@ void collectFreeNames(
   * is resolved where it is called, so its free names are bound at the place of the call, like `a` in `WITH x -> a[x] AS get_a`
   * called as `arrayMap(a -> get_a(1)[i], arrays)`. Returns a free name of the called function, also transitively
   * (with the names bound in the callers, see `collectFreeNames`), for which `is_wanted` is true, or an empty string.
+  * `is_wanted` gets whether the name is used as a value, and not only as the name of a called function, like `plus` in `plus(x, 1)`.
   * The names for which `is_skipped` is true are not looked at.
   */
 String findFreeNameInCalledFunction(
     const String & called_name,
     const std::function<bool(const String &)> & is_skipped,
-    const std::function<bool(const String &)> & is_wanted,
+    const std::function<bool(const String &, bool)> & is_wanted,
     const ScopedFunctionLookup & get_called_lambda,
-    size_t max_expanded_nodes)
+    ExpansionBudget & budget)
 {
     auto called_lambda = get_called_lambda(called_name);
     if (!called_lambda)
         return {};
 
-    BoundNames bound;
-    bound.max_visited_nodes = max_expanded_nodes;
+    BoundNames bound(budget);
     bound.expanded_functions.insert(called_name);
     std::unordered_set<String> free_names;
-    collectFreeNames(*called_lambda, bound, free_names, get_called_lambda);
+    std::unordered_set<String> free_value_names;
+    collectFreeNames(*called_lambda, bound, free_names, free_value_names, get_called_lambda);
     /// The names are sorted to have the same error message every time.
     std::vector<String> sorted_names(free_names.begin(), free_names.end());
     std::sort(sorted_names.begin(), sorted_names.end());
     for (const auto & name : sorted_names)
-        if (!is_skipped(name) && is_wanted(name))
+        if (!is_skipped(name) && is_wanted(name, free_value_names.contains(name)))
             return name;
     return {};
 }
@@ -647,15 +667,16 @@ String findLocalNameInCalledFunction(
     const AliasScope & scope,
     const std::unordered_set<String> & inner_parameters,
     const ScopedFunctionLookup & get_called_lambda,
-    size_t max_expanded_nodes)
+    ExpansionBudget & budget)
 {
     return findFreeNameInCalledFunction(
         called_name,
         /// A parameter of a lambda function inside the element is computed together with the element.
         [&](const String & name) { return inner_parameters.contains(name); },
-        [&](const String & name) { return isLocalName(name, scope) || isIndexName(name, scope); },
+        /// An index is a value: a builtin function calls the lambda function of einsum, so the index does not hide a function.
+        [&](const String & name, bool is_value) { return isLocalName(name, scope) || (is_value && isIndexName(name, scope)); },
         get_called_lambda,
-        max_expanded_nodes);
+        budget);
 }
 
 /** A name in the expression that is bound inside the lambda function of einsum (see `isLocalName`), or an empty string.
@@ -673,7 +694,7 @@ String findLocalName(
     const std::unordered_set<const IQueryTreeNode *> & lambdas_with_scalar_parameters,
     const ScopedFunctionLookup & is_scoped_function,
     const ScopedFunctionLookup & get_called_lambda,
-    size_t max_expanded_nodes)
+    ExpansionBudget & budget)
 {
     checkStackSize();
 
@@ -685,7 +706,7 @@ String findLocalName(
         {
             if (resolveFunctionName(name, scope, is_scoped_function).is_local)
                 return name;
-            if (String res = findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda, max_expanded_nodes); !res.empty())
+            if (String res = findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda, budget); !res.empty())
                 return res;
         }
     }
@@ -699,7 +720,7 @@ String findLocalName(
             return name;
         /// A function passed to a higher-order function by its name, like `g` in `arrayMap(g, arr)`.
         if (identifier->getIdentifier().isShort())
-            return findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda, max_expanded_nodes);
+            return findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda, budget);
         return {};
     }
 
@@ -716,7 +737,7 @@ String findLocalName(
                 inner_function_parameters.insert(name);
         String res = findLocalName(
             *lambda->getExpression(), scope, inner_parameters, inner_function_parameters, lambdas_with_scalar_parameters,
-            is_scoped_function, get_called_lambda, max_expanded_nodes);
+            is_scoped_function, get_called_lambda, budget);
         if (parameters_are_functions)
             for (const auto & name : parameters)
                 inner_function_parameters.erase(inner_function_parameters.find(name));
@@ -731,7 +752,7 @@ String findLocalName(
             continue;
         if (String res = findLocalName(
                 *child, scope, inner_parameters, inner_function_parameters, lambdas_with_scalar_parameters,
-                is_scoped_function, get_called_lambda, max_expanded_nodes);
+                is_scoped_function, get_called_lambda, budget);
             !res.empty())
             return res;
     }
@@ -747,8 +768,9 @@ public:
         const ScopedFunctionLookup & get_called_lambda_,
         size_t max_expanded_nodes_)
         : lambda(lambda_), indices(lambda.getArguments().getNames()), is_scoped_function(is_scoped_function_)
-        , get_called_lambda(get_called_lambda_), max_expanded_nodes(max_expanded_nodes_)
+        , get_called_lambda(get_called_lambda_)
     {
+        budget.max_visited_nodes = max_expanded_nodes_;
         if (indices.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The lambda function of einsum must have at least one index as an argument");
 
@@ -878,7 +900,8 @@ private:
     const ScopedFunctionLookup & is_scoped_function;
     /// The lambda function that is called by the name: bound in the query or a SQL user defined function.
     const ScopedFunctionLookup & get_called_lambda;
-    const size_t max_expanded_nodes;
+    /// For all scans of the called functions in the rewrite.
+    mutable ExpansionBudget budget;
 
     std::vector<TensorElement> elements;
     /// The arrays of the elements, before the subscripts that are not indices are applied.
@@ -943,9 +966,10 @@ private:
         String index = findFreeNameInCalledFunction(
             called_name,
             [](const String &) { return false; },
-            [&](const String & free_name) { return isIndexName(free_name, scope); },
+            /// An index is a value, so it does not hide a function with the same name, like `plus` in `plus -> a[plus] + f(0)`.
+            [&](const String & free_name, bool is_value) { return is_value && isIndexName(free_name, scope); },
             get_called_lambda,
-            max_expanded_nodes);
+            budget);
         if (!index.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The function '{}' called in einsum depends on the index '{}', but an index of einsum can be used only as an array subscript "
@@ -1035,7 +1059,7 @@ private:
                 {
                     return findLocalName(
                         expression, scope, inner_parameters, inner_function_parameters, lambdas_with_scalar_parameters,
-                        is_scoped_function, get_called_lambda, max_expanded_nodes);
+                        is_scoped_function, get_called_lambda, budget);
                 };
                 if (String name = find_local_name(*array); !name.empty())
                     throwLocalNameInsideTensorElement(name, *node);
@@ -1071,6 +1095,14 @@ private:
 
         if (isSubquery(*node))
         {
+            /// A name in a subquery can refer to a column of its own source, like `i` in `(SELECT a[i] FROM t)` when `t` has
+            /// a column `i`, which is unknown before the subquery is resolved. So it is unknown whether a name with the name
+            /// of an index is the index, and the element of a tensor cannot be moved out of the subquery.
+            if (dependsOnIndices(*node))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "An index of einsum cannot be used in a subquery inside the lambda function of einsum, "
+                    "because a name in a subquery can refer to a column of the subquery. Rename the index if the name is a column");
+
             auto subquery_scope = makeSubqueryScope(*node, scope);
             for (auto & child : node->getChildren())
                 if (child)
@@ -1137,6 +1169,7 @@ private:
 
         TensorElement element;
         QueryTreeNodes fixed_subscripts;
+        bool maps_elements = false;
         for (const auto & subscript : subscripts)
         {
             if (auto index = getIndex(*subscript))
@@ -1149,8 +1182,22 @@ private:
                     "A subscript of an array in einsum must be an index or an expression that does not depend on the indices, got {}",
                     subscript->formatASTForErrorMessage());
             else
+            {
+                /// A subscript after an index is applied to every element, see `applySubscripts`.
+                maps_elements = maps_elements || !element.indices.empty();
                 fixed_subscripts.push_back(subscript);
+            }
         }
+
+        /// The generated calls of `arrayMap` and `array` are resolved where einsum is called, so the names must refer to the builtin functions,
+        /// like `arrayElement` (see the constructor).
+        if (maps_elements)
+            for (const auto * generated_name : {"arrayMap", "array"})
+                if (is_scoped_function(generated_name) || hasFunctionAlias(*lambda.getExpression(), generated_name))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The lambda form of einsum is not supported for the element {} when the name '{}' is bound to another function in the query",
+                        array->formatASTForErrorMessage(), generated_name);
+
         element.tensor = applySubscriptsWithoutCapture(array->clone(), fixed_subscripts);
 
         /// The same element is the same value of the lambda function.
