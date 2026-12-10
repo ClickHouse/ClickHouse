@@ -176,6 +176,9 @@ private:
     mutable std::mutex oauth_context_mutex;
     std::shared_ptr<AWSMSKIAMAuth::OAuthBearerTokenRefreshContext> oauth_context TSA_GUARDED_BY(oauth_context_mutex);
 
+    /// Whether a consumer of this replica holds its temporary lock, see `KeeperHandlingConsumer::lockTemporaryLocksLocked`.
+    /// Declared before `consumers`, because the lock infos of the consumers reset it when they are destroyed.
+    std::atomic<bool> replica_holds_tmp_lock{false};
     std::mutex consumers_mutex;
     std::condition_variable cv;
     std::vector<KeeperHandlingConsumerPtr> consumers TSA_GUARDED_BY(consumers_mutex);

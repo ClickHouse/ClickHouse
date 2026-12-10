@@ -3037,7 +3037,7 @@ static void finalizeMutatedPart(
 
     /// It's important to set index after index granularity.
     if (!new_data_part->storage.getPrimaryIndexCache())
-        new_data_part->setIndex(*source_part->getIndex());
+        new_data_part->setIndex(*source_part->getIndex(), /* server_owned */ true);
 
     /// Load rest projections which are hardlinked
     bool noop = false;
@@ -3526,7 +3526,7 @@ void PartMergerWriter::calculateProjection(size_t projection_idx, const Block & 
     Chunk squashed_chunk;
     {
         ProfileEventTimeIncrement<Microseconds> projection_watch(ProfileEvents::MutateTaskProjectionsCalculationMicroseconds);
-        Block block_to_squash = projection.calculate(projection_input, starting_offset, ctx->context);
+        Block block_to_squash = projection.calculate(projection_input, starting_offset, *ctx->metadata_snapshot, ctx->context);
 
         /// Everything is deleted by lightweight delete
         if (block_to_squash.rows() == 0)

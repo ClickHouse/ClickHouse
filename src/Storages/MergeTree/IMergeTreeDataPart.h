@@ -596,7 +596,11 @@ public:
 
     void removeFromVectorIndexCache(VectorSimilarityIndexCache * vector_similarity_index_cache) const;
 
-    void setIndex(Columns index_columns);
+    /// The path that identifies the part in the caches shared between tables.
+    String getPathForCacheKey() const;
+
+    /// Not `server_owned` for a synthetic part whose index columns are the query's (`EXPLAIN WHATIF`).
+    void setIndex(Columns index_columns, bool server_owned);
     void unloadIndex();
     bool isIndexLoaded() const;
     /// Whether `getIndex` returns the index without reading it from disk: it is loaded, or in the primary index cache.
@@ -694,8 +698,6 @@ public:
     /// still holds the replaced part object must not serve its data to the replacement, or the other
     /// way around.
     String getCacheKeySuffix() const;
-    /// The path that identifies the part in the caches shared between tables.
-    String getPathForCacheKey() const;
     /// The part name under which `QueryConditionCache` stores the entries of the part.
     String getNameForQueryConditionCache() const;
 
