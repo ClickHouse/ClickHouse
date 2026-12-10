@@ -14,7 +14,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Common/DateLUT.h>
-#include <Common/DateLUTImpl.h>
 #include <Common/ErrnoException.h>
 #include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -122,28 +121,28 @@ namespace DB
             /// clauses of one statement resolve against a single `now`; otherwise sample it here.
             const time_t now_seconds = now.has_value() ? *now : getCurrentTime();
 
-            /// A deadline beyond the bounds of the clamp below is decided by the exact length alone. `addSeconds` throws and
-            /// `addMinutes`/`addHours`/`addWeeks`/`addQuarters` wrap around for a term longer than the whole `DateTime64`
-            /// range, so an interval with such a term is rejected when its deadline falls within the bounds.
-            constexpr Int64 max_term_seconds = (DATE_LUT_MAX_REPRESENTABLE_YEAR - DATE_LUT_MIN_REPRESENTABLE_YEAR + 1) * 366LL * 86400;
-            Int128 total_seconds = 0;
-            bool has_huge_term = false;
+            /// `plus` below adds the terms one after another, and an intermediate deadline outside the `DateTime64` range
+            /// throws, wraps around or saturates, losing the terms that follow. Such an interval is decided by its exact
+            /// length: by the bound of the clamp below that it reaches, or rejected when it comes back within the bounds.
+            constexpr Int64 min_date_time64_seconds = -62167219200; /// 0000-01-01 00:00:00 UTC
+            constexpr Int64 max_date_time64_seconds = 253402300799; /// 9999-12-31 23:59:59 UTC
+            Int128 exact_deadline = static_cast<Int128>(now_seconds);
+            bool leaves_range = false;
             for (size_t i = 0; i < interval_types.size(); ++i)
             {
-                const Int128 term_seconds = static_cast<Int128>(interval_counts[i])
+                exact_deadline += static_cast<Int128>(interval_counts[i])
                     * assert_cast<const DataTypeInterval &>(*interval_types[i]).getKind().toAvgSeconds();
-                total_seconds += term_seconds;
-                has_huge_term |= term_seconds > max_term_seconds || term_seconds < -max_term_seconds;
+                leaves_range |= exact_deadline < min_date_time64_seconds || exact_deadline > max_date_time64_seconds;
             }
-            const Int128 exact_deadline = static_cast<Int128>(now_seconds) + total_seconds;
             if (exact_deadline > static_cast<Int128>(MAX_VALID_UNTIL_TIME))
                 return MAX_VALID_UNTIL_TIME;
             if (exact_deadline < 1)
                 return 1;
-            if (has_huge_term)
+            if (leaves_range)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
-                    "VALID FOR interval {} has terms that are longer than the range of supported deadlines but cancel each other out",
+                    "VALID FOR interval {} has terms that cancel each other out after leaving the range of supported dates "
+                    "(years 0000 to 9999)",
                     interval_type->getName());
 
             /// The literal must stay signed: a pre-epoch clock (`now_seconds < 0`) cast to `UInt64`
@@ -153,8 +152,23 @@ namespace DB
             /// to the smallest expired instant below (fail-closed).
             auto now_literal = make_intrusive<ASTLiteral>(Field(static_cast<Int64>(now_seconds)));
             auto scale_literal = make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(0)));
+            /// Built from the counts checked above, so that the interval expression is not evaluated a second time.
+            ASTs terms;
+            for (size_t i = 0; i < interval_types.size(); ++i)
+                terms.push_back(makeASTFunction(
+                    assert_cast<const DataTypeInterval &>(*interval_types[i]).getKind().toNameOfFunctionToIntervalDataType(),
+                    make_intrusive<ASTLiteral>(Field(interval_counts[i]))));
+            ASTPtr checked_interval;
+            if (WhichDataType(*interval_type).isTuple())
+            {
+                auto tuple = makeASTFunction("tuple");
+                tuple->arguments->children = std::move(terms);
+                checked_interval = std::move(tuple);
+            }
+            else
+                checked_interval = terms.front();
             ast = makeASTFunction("toUnixTimestamp64Second",
-                makeASTFunction("plus", makeASTFunction("toDateTime64", now_literal, scale_literal), ast));
+                makeASTFunction("plus", makeASTFunction("toDateTime64", now_literal, scale_literal), checked_interval));
 
             /// The deadline is extracted numerically (`toUnixTimestamp64Second` scales any `DateTime64`
             /// to whole seconds) rather than by round-tripping through a datetime string, because the

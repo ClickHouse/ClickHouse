@@ -58,5 +58,10 @@ ALTER USER user_04613_valid_until VALID FOR INTERVAL 100000 MONTH;
 SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
 ALTER USER user_04613_valid_until VALID FOR INTERVAL 8100 YEAR + INTERVAL -1 DAY;
 SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 10001 YEAR + INTERVAL -120012 MONTH; -- { serverError BAD_ARGUMENTS }
+ALTER USER user_04613_valid_until VALID FOR INTERVAL -3000 YEAR + INTERVAL 35988 MONTH; -- { serverError BAD_ARGUMENTS }
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 8000 YEAR + INTERVAL -95988 MONTH; -- { serverError BAD_ARGUMENTS }
+ALTER USER user_04613_valid_until VALID FOR INTERVAL -1000 YEAR + INTERVAL 12000 MONTH;
+SELECT abs(toUnixTimestamp64Second(valid_until[1]) - toUnixTimestamp(now())) < 2 * 86400 FROM system.users WHERE name = 'user_04613_valid_until';
 
 DROP USER user_04613_valid_until;
