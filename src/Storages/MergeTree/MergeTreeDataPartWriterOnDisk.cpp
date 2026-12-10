@@ -17,6 +17,7 @@
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/ServerOwnedMemory.h>
+#include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
@@ -343,9 +344,11 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializeSkipIndices(const Block
 
             if (skip_index_accumulated_marks[i] == index_helper->index.granularity)
             {
+                Stopwatch serialization_watch;
                 auto index_granule = skip_indices_aggregators[i]->getGranuleAndReset();
                 index_granule->serializeBinaryWithMultipleStreams(index_streams);
                 skip_index_accumulated_marks[i] = 0;
+                execution_stats.skip_indices_build_us[i] += serialization_watch.elapsedMicroseconds();
             }
 
             if (skip_indices_aggregators[i]->empty() && granule.mark_on_start)
@@ -472,9 +475,11 @@ void MergeTreeDataPartWriterOnDisk::fillSkipIndicesChecksums(MergeTreeData::Data
     {
         if (!skip_indices_aggregators[i]->empty())
         {
+            Stopwatch serialization_watch;
             auto & index_streams = skip_indices_streams[i];
             auto index_granule = skip_indices_aggregators[i]->getGranuleAndReset();
             index_granule->serializeBinaryWithMultipleStreams(index_streams);
+            execution_stats.skip_indices_build_us[i] += serialization_watch.elapsedMicroseconds();
         }
     }
 
