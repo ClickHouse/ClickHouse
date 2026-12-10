@@ -15,6 +15,7 @@
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <Common/FieldVisitorToString.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
@@ -543,6 +544,8 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereNode(
     const QueryTreeNodePtr & where_node,
     const JoinNode * join_node)
 {
+    checkStackSize();
+
     if (const auto * func = where_node->as<FunctionNode>())
         return visitWhereFunction(context, func, join_node);
 
