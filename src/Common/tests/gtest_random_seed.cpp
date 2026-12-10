@@ -43,7 +43,7 @@ TEST(RandomSeed, DiffersBetweenProcessesWithSameThreadIdAndHostName)
         {
             /// Both children start when the parent closes the pipe. Only async-signal-safe calls here.
             ::close(start[1]);
-            char byte;
+            char byte = 0;
             while (::read(start[0], &byte, 1) < 0 && errno == EINTR)
                 ;
             try
