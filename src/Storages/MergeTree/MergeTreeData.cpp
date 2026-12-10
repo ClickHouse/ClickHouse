@@ -6987,10 +6987,12 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             /// only the names starting with a type name followed by a subcolumn of that type (`d.UInt64`, `d.Int64.null`,
             /// `d.Tuple(x UInt64).x`), while `JSON` may resolve any name. The names under `name` are considered as well:
             /// `Map(IPv4, UInt64).key_127` is no subcolumn of a `Dynamic` column, but `Map(IPv4, UInt64).key_127.0.0.1` is.
-            std::function<bool(const DataTypePtr &, const String &)> may_resolve_dynamically;
-            may_resolve_dynamically = [&may_resolve_dynamically](const DataTypePtr & type, const String & name)
+            /// With `only_deeper`, only the names strictly under `name` are considered: a `Map(UInt64, ...)` resolves the
+            /// key `key_5`, but no name under it.
+            std::function<bool(const DataTypePtr &, const String &, bool)> may_resolve_dynamically;
+            may_resolve_dynamically = [&may_resolve_dynamically](const DataTypePtr & type, const String & name, bool only_deeper)
             {
-                auto is_source_of = [&may_resolve_dynamically](const DataTypePtr & source, std::string_view rest)
+                auto is_source_of = [&may_resolve_dynamically, only_deeper](const DataTypePtr & source, std::string_view rest)
                 {
                     if (!source || !source->hasDynamicSubcolumnsData())
                         return false;
@@ -7020,7 +7022,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         auto may_be_key_name = [&](const String & key_name)
                         {
                             String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + key_name;
-                            return subcolumn_name == rest || subcolumn_name.starts_with(String(rest) + ".");
+                            return (!only_deeper && subcolumn_name == rest) || subcolumn_name.starts_with(String(rest) + ".");
                         };
                         if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(key_type.get()))
                             return std::ranges::any_of(enum8->getValues(), [&](const auto & value) { return may_be_key_name(value.first); });
@@ -7029,7 +7031,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         WhichDataType which(key_type);
                         if (!which.isInteger() && !which.isUUID() && !which.isDate() && !which.isDate32())
                             return true;
-                        return map->tryGetSubcolumnType(rest) != nullptr;
+                        return !only_deeper && map->tryGetSubcolumnType(rest) != nullptr;
                     }
                     if (typeid_cast<const DataTypeDynamic *>(unwrapped))
                     {
@@ -7047,7 +7049,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         String nested_prefix = parsed.nested_name + ".";
                         if (std::ranges::any_of(variant_type->getSubcolumnNames(), [&](const String & subcolumn_name) { return subcolumn_name.starts_with(nested_prefix); }))
                             return true;
-                        return may_resolve_dynamically(variant_type, parsed.nested_name);
+                        return may_resolve_dynamically(variant_type, parsed.nested_name, only_deeper);
                     }
                     /// A nested type without dynamic subcolumn data of its own (a `Tuple` with a `Map` element) resolves
                     /// dynamic names only through its subcolumns, which are enumerated separately.
@@ -7080,7 +7082,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 for (const auto & name : type->getSubcolumnNames())
                     if (name.starts_with(subcolumn_prefix))
                         result.push_back(name + " " + type->getSubcolumnType(name)->getName());
-                if (result.empty() && may_resolve_dynamically(type, subcolumn))
+                if (result.empty() && may_resolve_dynamically(type, subcolumn, false))
                     result.push_back(subcolumn_prefix + " dynamic");
                 std::ranges::sort(result);
                 return result;
@@ -7095,7 +7097,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             /// dynamic subcolumns that may resolve names under `subcolumn` is assumed to resolve such names.
             auto resolves_deeper_names = [&](const DataTypePtr & type, const String & subcolumn)
             {
-                if (may_resolve_dynamically(type, subcolumn))
+                if (may_resolve_dynamically(type, subcolumn, true))
                     return true;
                 if (auto subcolumn_type = type->tryGetSubcolumnType(subcolumn))
                 {
@@ -7207,7 +7209,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                             /// `Map(String, ...)` column `a`, but no key of a `Map(Float64, ...)` one, so it would be read
                             /// from a column `a.key_1` after such a change. So the key types must stay the same as well.
                             if (old_shadowing_subcolumns == shadowing_subcolumns
-                                && (!may_resolve_dynamically(other_column->type, subcolumn)
+                                && (!may_resolve_dynamically(other_column->type, subcolumn, false)
                                     || get_map_key_types(old_other_column->type, subcolumn) == get_map_key_types(other_column->type, subcolumn))
                                 && (!resolves_deeper_names(other_column->type, subcolumn)
                                     || get_own_subcolumns(old_column->type) == get_own_subcolumns(column.type)))
