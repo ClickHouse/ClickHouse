@@ -10,4 +10,4 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # instead of exceeding the limit of backtracks (`TOO_SLOW_PARSING`).
 $CLICKHOUSE_LOCAL --query "SELECT((((((((((SELECT(((((((((SELECT((((((((((SELECT(((((((((SELECT((((((((((SELECT(((((((((SELECT 1+)))))))))))))))))))))))))))))))))))))))))))))))))))))))))" 2>&1 | grep -o -E 'SYNTAX_ERROR|TOO_SLOW_PARSING'
 # Each plain identifier and function name is read once, so this query stays far below the limit.
-$CLICKHOUSE_LOCAL --max_parser_backtracks 100 --query "SELECT length(formatQuery('SELECT ' || repeat('f(c) + ', 50) || 'c')) > 0" 2>&1 | grep -o -E '^1$|TOO_SLOW_PARSING'
+$CLICKHOUSE_LOCAL --max_parser_backtracks 10 --query "SELECT length(formatQuery('SELECT ' || repeat('f(c) + ', 50) || 'c')) > 0" 2>&1 | grep -o -E '^1$|TOO_SLOW_PARSING'
