@@ -766,12 +766,16 @@ struct OrderBreakingConversions
     bool any = false;
     /// Whether the child can evaluate the query in the `Merge` types, see `isCastableInChild`. Every drifted column is
     /// cast, so a tuple whose number of elements changes counts even where its conversion would preserve the order.
+    /// `convertAndFilterSourceStream` evaluates the child's `ALIAS` columns over its output, which holds their inputs
+    /// only after a `FetchColumns` read, so a child with an `ALIAS` column does not count either.
     bool all_castable = true;
 };
 
 OrderBreakingConversions findOrderBreakingConversions(const ColumnsDescription & child_columns, const ColumnsDescription & declared_columns)
 {
     OrderBreakingConversions result;
+    if (!child_columns.getAliases().empty())
+        result.all_castable = false;
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     for (const auto & child_column : child_columns.get(order_relevant_columns))
     {
@@ -1682,16 +1686,18 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             /// `convertAndFilterSourceStream` would put the order-breaking cast above the child's
             /// own sort or aggregation, so this fails the query instead of returning wrong rows.
             /// A column `isCastableInChild` accepts is safe when the children cast their drifted columns to the
-            /// `Merge` types: `getModifiedQueryInfo` derives those casts from this same snapshot.
+            /// `Merge` types: `getModifiedQueryInfo` derives those casts from this same snapshot. A child with an
+            /// `ALIAS` column is not, as in `StorageMerge::getQueryProcessingStage` (see `OrderBreakingConversions`).
             if (common_processed_stage > QueryProcessingStage::FetchColumns)
             {
                 const auto & declared_columns = merge_storage_snapshot->metadata->getColumns();
                 const auto & child_columns = storage_metadata_snapshot->getColumns();
+                const bool child_has_aliases = !child_columns.getAliases().empty();
                 const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
                 for (const auto & child_column : child_columns.get(order_relevant_columns))
                 {
                     auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, child_column.name);
-                    const bool cast_in_child = cast_drifted_columns
+                    const bool cast_in_child = cast_drifted_columns && !child_has_aliases
                         && isCastableInChild(child_columns, declared_columns, child_column.name);
                     if (declared_column && !cast_in_child && !conversionPreservesOrder(*child_column.type, *declared_column->type))
                         throw Exception(

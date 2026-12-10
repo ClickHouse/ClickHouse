@@ -9,6 +9,7 @@
 DROP TABLE IF EXISTS t_ns;
 DROP TABLE IF EXISTS t_ms;
 DROP TABLE IF EXISTS t_alias;
+DROP TABLE IF EXISTS t_al;
 DROP TABLE IF EXISTS t_sub;
 DROP TABLE IF EXISTS t_sub_local;
 DROP TABLE IF EXISTS t_tup_old;
@@ -16,10 +17,12 @@ DROP TABLE IF EXISTS t_tup_new;
 DROP TABLE IF EXISTS dist_ns;
 DROP TABLE IF EXISTS dist_ms;
 DROP TABLE IF EXISTS dist_alias;
+DROP TABLE IF EXISTS dist_al;
 DROP TABLE IF EXISTS dist_sub;
 DROP TABLE IF EXISTS dist_tup_new;
 DROP TABLE IF EXISTS m;
 DROP TABLE IF EXISTS m_alias;
+DROP TABLE IF EXISTS m_al;
 DROP TABLE IF EXISTS m_sub;
 DROP TABLE IF EXISTS m_tup;
 
@@ -37,6 +40,13 @@ CREATE TABLE t_alias (ts DateTime64(9, 'UTC'), n UInt64, a DateTime64(9, 'UTC') 
 INSERT INTO t_alias SELECT toDateTime64('2026-01-01 00:00:00', 9, 'UTC') + toIntervalNanosecond(number * 250000), number FROM numbers(100);
 CREATE TABLE dist_alias AS t_alias ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_alias);
 CREATE TABLE m_alias (ts DateTime64(9, 'UTC'), n UInt64, a DateTime64(3, 'UTC')) ENGINE = Merge(currentDatabase(), '^dist_alias$');
+
+-- A local child with an `ALIAS` column next to a `Distributed` sibling: the alias is evaluated over the child's
+-- output, which holds its inputs only after a `FetchColumns` read, so this `Merge` table keeps the default read.
+CREATE TABLE t_al (ts DateTime64(9, 'UTC'), n UInt8, a UInt8 ALIAS n) ENGINE = MergeTree ORDER BY ts;
+INSERT INTO t_al VALUES ('2026-01-01 00:00:00.000250000', 1), ('2026-01-01 00:00:01', 2);
+CREATE TABLE dist_al (ts DateTime64(3, 'UTC'), n UInt8, a UInt8) ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_al);
+CREATE TABLE m_al (ts DateTime64(3, 'UTC'), n UInt8, a UInt8) ENGINE = Merge(currentDatabase(), '^(t_al|dist_al)$');
 
 -- Drifted subcolumns, read on their own or through functions the analyzer turns into subcolumns, behind a
 -- `Distributed` child and in a local child.
@@ -68,6 +78,7 @@ SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m ORDER BY ts D
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT s.ts FROM m_sub ORDER BY s.ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT 'an ALIAS column, or a tuple padded by position, keeps the default';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_alias ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_al ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_tup ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() FROM m WHERE toString(ts) = '2026-01-01 00:00:00.000';
 SELECT count() FROM m WHERE ts = '2026-01-01 00:00:00.000';
@@ -87,6 +98,9 @@ SELECT toString(tupleElement(s, 'ts')), s.k FROM m_sub ORDER BY s.ts DESC, id DE
 SELECT DISTINCT s.ts FROM m_sub ORDER BY s.ts LIMIT 3;
 SELECT toString(mapValues(mm)[1]) AS v, count() FROM m_sub GROUP BY v ORDER BY v LIMIT 3;
 SELECT countIf(isNull(x)), countIf(toString(x) = '2026-01-01 00:00:00.001') FROM m_sub;
+SELECT count() FROM m_al WHERE a = 1;
+SELECT sum(a), count() FROM m_al;
+SELECT a, n FROM m_al ORDER BY a, n;
 SELECT a, b, c FROM m_tup ORDER BY ts;
 SELECT toString(ts), a FROM m_tup ORDER BY a;
 
@@ -97,6 +111,7 @@ SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m ORDER BY ts D
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT s.ts FROM m_sub ORDER BY s.ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT 'an ALIAS column, or a tuple padded by position, keeps the default';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_alias ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
+SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT n FROM m_al ORDER BY n DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() > 0 FROM (EXPLAIN PLAN sorting = 1 SELECT ts FROM m_tup ORDER BY ts DESC LIMIT 2) WHERE explain ILIKE '%Merge sorted streams%';
 SELECT count() FROM m WHERE toString(ts) = '2026-01-01 00:00:00.000';
 SELECT count() FROM m WHERE ts = '2026-01-01 00:00:00.000';
@@ -116,15 +131,20 @@ SELECT toString(tupleElement(s, 'ts')), s.k FROM m_sub ORDER BY s.ts DESC, id DE
 SELECT DISTINCT s.ts FROM m_sub ORDER BY s.ts LIMIT 3;
 SELECT toString(mapValues(mm)[1]) AS v, count() FROM m_sub GROUP BY v ORDER BY v LIMIT 3;
 SELECT countIf(isNull(x)), countIf(toString(x) = '2026-01-01 00:00:00.001') FROM m_sub;
+SELECT count() FROM m_al WHERE a = 1;
+SELECT sum(a), count() FROM m_al;
+SELECT a, n FROM m_al ORDER BY a, n;
 SELECT a, b, c FROM m_tup ORDER BY ts;
 SELECT toString(ts), a FROM m_tup ORDER BY a;
 
 DROP TABLE m_tup;
 DROP TABLE m_sub;
+DROP TABLE m_al;
 DROP TABLE m_alias;
 DROP TABLE m;
 DROP TABLE dist_tup_new;
 DROP TABLE dist_sub;
+DROP TABLE dist_al;
 DROP TABLE dist_alias;
 DROP TABLE dist_ms;
 DROP TABLE dist_ns;
@@ -132,6 +152,7 @@ DROP TABLE t_tup_new;
 DROP TABLE t_tup_old;
 DROP TABLE t_sub_local;
 DROP TABLE t_sub;
+DROP TABLE t_al;
 DROP TABLE t_alias;
 DROP TABLE t_ms;
 DROP TABLE t_ns;
