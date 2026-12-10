@@ -172,7 +172,11 @@ private:
     }
 
 public:
-    static void vector(
+    /// It is called once for a block, from the code for every pair of types of the array and of the needle, so there is
+    /// nothing to gain from inlining it. Yet the search in 1-byte elements is small enough for the compiler to inline:
+    /// `executeIntegral` of `has` then gets 17 copies of it (10 KiB of code), and `has(materialize(range(10)), 5)` takes
+    /// 7% more CPU cycles on x86-64 in such a copy than in the function of its own, with the same instructions per row.
+    static NO_INLINE void vector(
         PaddedSpan<const T> data,
         ColumnArray::OffsetsView offsets,
         T value,
