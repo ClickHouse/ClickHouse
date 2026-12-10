@@ -52,6 +52,39 @@ ORDER BY ALL;
 
 SELECT '--';
 
+-- The outer join is not needed: the inner and left joins hit the same clash.
+SELECT *
+FROM
+(
+    SELECT l.k AS lk, r.k AS rk, r.v AS rv
+    FROM
+    (
+        SELECT q.k AS k
+        FROM (SELECT c0 AS k FROM t) AS q
+        INNER JOIN numbers(2) AS n ON q.k = toInt32(n.number)
+    ) AS l
+    INNER JOIN v AS r ON l.k = r.k
+) AS z
+ORDER BY ALL;
+
+SELECT '--';
+
+SELECT *
+FROM
+(
+    SELECT l.k AS lk, r.k AS rk, r.v AS rv
+    FROM
+    (
+        SELECT q.k AS k
+        FROM (SELECT c0 AS k FROM t) AS q
+        INNER JOIN numbers(4) AS n ON q.k = toInt32(n.number)
+    ) AS l
+    LEFT JOIN v AS r ON l.k = r.k
+) AS z
+ORDER BY ALL;
+
+SELECT '--';
+
 -- The query from the issue: a `NATURAL FULL JOIN` that the `WHERE` turns into a `RIGHT JOIN`.
 DROP VIEW v;
 DROP TABLE t;
