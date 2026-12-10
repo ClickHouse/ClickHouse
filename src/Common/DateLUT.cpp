@@ -1,18 +1,32 @@
 #include <Common/DateLUT.h>
+#include <Common/ServerOwnedMemory.h>
 
 #include <Interpreters/Context.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/Exception.h>
 #include <Common/filesystemHelpers.h>
+#include <Common/SipHash.h>
 #include <Core/Settings.h>
+#include <IO/ReadBufferFromFile.h>
 
-#include <Poco/DigestStream.h>
 #include <Poco/Exception.h>
-#include <Poco/SHA1Engine.h>
 
 #include <filesystem>
-#include <fstream>
+
+#if defined(OS_WINDOWS)
+namespace cctz
+{
+/// Defined in `contrib/cctz/src/time_zone_name_win.cc`, which is built on Windows only; its header
+/// is not among the public ones of the library. Returns the IANA name of the zone the host is
+/// configured for, or an empty string if it cannot tell.
+std::string GetWindowsLocalTimeZone();
+}
+
+#include <Poco/UnWindows.h>
+#include <string_view>
+#endif
 
 namespace DB
 {
@@ -20,22 +34,204 @@ namespace Setting
 {
     extern const SettingsTimezone session_timezone;
 }
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 }
 
 namespace
 {
 
-Poco::DigestEngine::Digest calcSHA1(const std::string & path)
+#if defined(OS_WINDOWS)
+/// The IANA name of the zone the host is configured for, by the name Windows gives it.
+///
+/// `cctz::GetWindowsLocalTimeZone` asks the system `icu.dll`, which Windows has only since 10 1903,
+/// so on older systems (our baseline is 10 1607) it returns nothing. Then the Windows name of the
+/// zone is mapped through the table of CLDR (`windowsZones`, the `001` territory: the zone that
+/// represents the Windows zone as a whole), the same one ICU uses for it.
+std::string windowsHostTimeZone()
 {
-    std::ifstream stream(path);
-    if (!stream)
-        throw Poco::Exception("Error while opening file: '" + path + "'.");
-    Poco::SHA1Engine digest_engine;
-    Poco::DigestInputStream digest_stream(digest_engine, stream);
-    digest_stream.ignore(std::numeric_limits<std::streamsize>::max());
-    if (!stream.eof())
-        throw Poco::Exception("Error while reading file: '" + path + "'.");
-    return digest_engine.digest();
+    std::string from_icu = cctz::GetWindowsLocalTimeZone();
+    if (!from_icu.empty())
+        return from_icu;
+
+    DYNAMIC_TIME_ZONE_INFORMATION info{};
+    if (GetDynamicTimeZoneInformation(&info) == TIME_ZONE_ID_INVALID)
+        return {};
+
+    /// The key names are ASCII.
+    std::string key_name;
+    for (const wchar_t * c = info.TimeZoneKeyName; *c; ++c)
+    {
+        if (*c > 0x7F)
+            return {};
+        key_name += static_cast<char>(*c);
+    }
+
+    /// Generated from `contrib/icu/icu4c/source/data/misc/windowsZones.txt`.
+    static constexpr std::pair<std::string_view, std::string_view> windows_to_iana[] =
+    {
+        {"AUS Central Standard Time", "Australia/Darwin"},
+        {"AUS Eastern Standard Time", "Australia/Sydney"},
+        {"Afghanistan Standard Time", "Asia/Kabul"},
+        {"Alaskan Standard Time", "America/Anchorage"},
+        {"Aleutian Standard Time", "America/Adak"},
+        {"Altai Standard Time", "Asia/Barnaul"},
+        {"Arab Standard Time", "Asia/Riyadh"},
+        {"Arabian Standard Time", "Asia/Dubai"},
+        {"Arabic Standard Time", "Asia/Baghdad"},
+        {"Argentina Standard Time", "America/Buenos_Aires"},
+        {"Astrakhan Standard Time", "Europe/Astrakhan"},
+        {"Atlantic Standard Time", "America/Halifax"},
+        {"Aus Central W. Standard Time", "Australia/Eucla"},
+        {"Azerbaijan Standard Time", "Asia/Baku"},
+        {"Azores Standard Time", "Atlantic/Azores"},
+        {"Bahia Standard Time", "America/Bahia"},
+        {"Bangladesh Standard Time", "Asia/Dhaka"},
+        {"Belarus Standard Time", "Europe/Minsk"},
+        {"Bougainville Standard Time", "Pacific/Bougainville"},
+        {"Canada Central Standard Time", "America/Regina"},
+        {"Cape Verde Standard Time", "Atlantic/Cape_Verde"},
+        {"Caucasus Standard Time", "Asia/Yerevan"},
+        {"Cen. Australia Standard Time", "Australia/Adelaide"},
+        {"Central America Standard Time", "America/Guatemala"},
+        {"Central Asia Standard Time", "Asia/Bishkek"},
+        {"Central Brazilian Standard Time", "America/Cuiaba"},
+        {"Central Europe Standard Time", "Europe/Budapest"},
+        {"Central European Standard Time", "Europe/Warsaw"},
+        {"Central Pacific Standard Time", "Pacific/Guadalcanal"},
+        {"Central Standard Time (Mexico)", "America/Mexico_City"},
+        {"Central Standard Time", "America/Chicago"},
+        {"Chatham Islands Standard Time", "Pacific/Chatham"},
+        {"China Standard Time", "Asia/Shanghai"},
+        {"Cuba Standard Time", "America/Havana"},
+        {"Dateline Standard Time", "Etc/GMT+12"},
+        {"E. Africa Standard Time", "Africa/Nairobi"},
+        {"E. Australia Standard Time", "Australia/Brisbane"},
+        {"E. Europe Standard Time", "Europe/Chisinau"},
+        {"E. South America Standard Time", "America/Sao_Paulo"},
+        {"Easter Island Standard Time", "Pacific/Easter"},
+        {"Eastern Standard Time (Mexico)", "America/Cancun"},
+        {"Eastern Standard Time", "America/New_York"},
+        {"Egypt Standard Time", "Africa/Cairo"},
+        {"Ekaterinburg Standard Time", "Asia/Yekaterinburg"},
+        {"FLE Standard Time", "Europe/Kiev"},
+        {"Fiji Standard Time", "Pacific/Fiji"},
+        {"GMT Standard Time", "Europe/London"},
+        {"GTB Standard Time", "Europe/Bucharest"},
+        {"Georgian Standard Time", "Asia/Tbilisi"},
+        {"Greenland Standard Time", "America/Godthab"},
+        {"Greenwich Standard Time", "Atlantic/Reykjavik"},
+        {"Haiti Standard Time", "America/Port-au-Prince"},
+        {"Hawaiian Standard Time", "Pacific/Honolulu"},
+        {"India Standard Time", "Asia/Calcutta"},
+        {"Iran Standard Time", "Asia/Tehran"},
+        {"Israel Standard Time", "Asia/Jerusalem"},
+        {"Jordan Standard Time", "Asia/Amman"},
+        {"Kaliningrad Standard Time", "Europe/Kaliningrad"},
+        {"Korea Standard Time", "Asia/Seoul"},
+        {"Libya Standard Time", "Africa/Tripoli"},
+        {"Line Islands Standard Time", "Pacific/Kiritimati"},
+        {"Lord Howe Standard Time", "Australia/Lord_Howe"},
+        {"Magadan Standard Time", "Asia/Magadan"},
+        {"Magallanes Standard Time", "America/Punta_Arenas"},
+        {"Marquesas Standard Time", "Pacific/Marquesas"},
+        {"Mauritius Standard Time", "Indian/Mauritius"},
+        {"Middle East Standard Time", "Asia/Beirut"},
+        {"Montevideo Standard Time", "America/Montevideo"},
+        {"Morocco Standard Time", "Africa/Casablanca"},
+        {"Mountain Standard Time (Mexico)", "America/Mazatlan"},
+        {"Mountain Standard Time", "America/Denver"},
+        {"Myanmar Standard Time", "Asia/Rangoon"},
+        {"N. Central Asia Standard Time", "Asia/Novosibirsk"},
+        {"Namibia Standard Time", "Africa/Windhoek"},
+        {"Nepal Standard Time", "Asia/Katmandu"},
+        {"New Zealand Standard Time", "Pacific/Auckland"},
+        {"Newfoundland Standard Time", "America/St_Johns"},
+        {"Norfolk Standard Time", "Pacific/Norfolk"},
+        {"North Asia East Standard Time", "Asia/Irkutsk"},
+        {"North Asia Standard Time", "Asia/Krasnoyarsk"},
+        {"North Korea Standard Time", "Asia/Pyongyang"},
+        {"Omsk Standard Time", "Asia/Omsk"},
+        {"Pacific SA Standard Time", "America/Santiago"},
+        {"Pacific Standard Time (Mexico)", "America/Tijuana"},
+        {"Pacific Standard Time", "America/Los_Angeles"},
+        {"Pakistan Standard Time", "Asia/Karachi"},
+        {"Paraguay Standard Time", "America/Asuncion"},
+        {"Qyzylorda Standard Time", "Asia/Qyzylorda"},
+        {"Romance Standard Time", "Europe/Paris"},
+        {"Russia Time Zone 10", "Asia/Srednekolymsk"},
+        {"Russia Time Zone 11", "Asia/Kamchatka"},
+        {"Russia Time Zone 3", "Europe/Samara"},
+        {"Russian Standard Time", "Europe/Moscow"},
+        {"SA Eastern Standard Time", "America/Cayenne"},
+        {"SA Pacific Standard Time", "America/Bogota"},
+        {"SA Western Standard Time", "America/La_Paz"},
+        {"SE Asia Standard Time", "Asia/Bangkok"},
+        {"Saint Pierre Standard Time", "America/Miquelon"},
+        {"Sakhalin Standard Time", "Asia/Sakhalin"},
+        {"Samoa Standard Time", "Pacific/Apia"},
+        {"Sao Tome Standard Time", "Africa/Sao_Tome"},
+        {"Saratov Standard Time", "Europe/Saratov"},
+        {"Singapore Standard Time", "Asia/Singapore"},
+        {"South Africa Standard Time", "Africa/Johannesburg"},
+        {"South Sudan Standard Time", "Africa/Juba"},
+        {"Sri Lanka Standard Time", "Asia/Colombo"},
+        {"Sudan Standard Time", "Africa/Khartoum"},
+        {"Syria Standard Time", "Asia/Damascus"},
+        {"Taipei Standard Time", "Asia/Taipei"},
+        {"Tasmania Standard Time", "Australia/Hobart"},
+        {"Tocantins Standard Time", "America/Araguaina"},
+        {"Tokyo Standard Time", "Asia/Tokyo"},
+        {"Tomsk Standard Time", "Asia/Tomsk"},
+        {"Tonga Standard Time", "Pacific/Tongatapu"},
+        {"Transbaikal Standard Time", "Asia/Chita"},
+        {"Turkey Standard Time", "Europe/Istanbul"},
+        {"Turks And Caicos Standard Time", "America/Grand_Turk"},
+        {"US Eastern Standard Time", "America/Indianapolis"},
+        {"US Mountain Standard Time", "America/Phoenix"},
+        {"UTC", "Etc/UTC"},
+        {"UTC+12", "Etc/GMT-12"},
+        {"UTC+13", "Etc/GMT-13"},
+        {"UTC-02", "Etc/GMT+2"},
+        {"UTC-08", "Etc/GMT+8"},
+        {"UTC-09", "Etc/GMT+9"},
+        {"UTC-11", "Etc/GMT+11"},
+        {"Ulaanbaatar Standard Time", "Asia/Ulaanbaatar"},
+        {"Venezuela Standard Time", "America/Caracas"},
+        {"Vladivostok Standard Time", "Asia/Vladivostok"},
+        {"Volgograd Standard Time", "Europe/Volgograd"},
+        {"W. Australia Standard Time", "Australia/Perth"},
+        {"W. Central Africa Standard Time", "Africa/Lagos"},
+        {"W. Europe Standard Time", "Europe/Berlin"},
+        {"W. Mongolia Standard Time", "Asia/Hovd"},
+        {"West Asia Standard Time", "Asia/Tashkent"},
+        {"West Bank Standard Time", "Asia/Hebron"},
+        {"West Pacific Standard Time", "Pacific/Port_Moresby"},
+        {"Yakutsk Standard Time", "Asia/Yakutsk"},
+        {"Yukon Standard Time", "America/Whitehorse"},
+    };
+
+    for (const auto & [windows_name, iana_name] : windows_to_iana)
+        if (windows_name == key_name)
+            return std::string(iana_name);
+    return {};
+}
+#endif
+
+
+/// A fingerprint of the contents of a file, to find the file with the same contents in the time zone database.
+UInt128 calcFileHash(const std::string & path)
+{
+    DB::ReadBufferFromFile in(path);
+    SipHash hash;
+    while (!in.eof())
+    {
+        hash.update(in.position(), in.available());
+        in.position() = in.buffer().end();
+    }
+    return hash.get128();
 }
 
 
@@ -68,7 +264,8 @@ std::string preferredTimeZoneName(const std::string & tz_name, const std::filesy
             return candidate;
     }
 
-    return canonicalTimeZoneName(relative_path.lexically_normal().string());
+    /// `generic_string`: a zone name is separated by `/`, while the native separator of Windows is `\`.
+    return canonicalTimeZoneName(relative_path.lexically_normal().generic_string());
 }
 
 
@@ -110,6 +307,15 @@ std::string determineDefaultTimeZone()
     }
     else
     {
+#if defined(OS_WINDOWS)
+        /// There is no `/etc/localtime`: the host zone is a setting of the system, which is mapped
+        /// to its IANA name. Unknown to the time zone database (or not determinable) means UTC,
+        /// the same as a Linux host without `/etc/localtime`.
+        const std::string windows_zone = windowsHostTimeZone();
+        if (!windows_zone.empty() && DateLUTImpl::isSupportedTimeZoneName(windows_zone))
+            return windows_zone;
+        return "UTC";
+#else
         error_prefix = "Could not determine local time zone: ";
         tz_file_path = "/etc/localtime";
 
@@ -129,6 +335,7 @@ std::string determineDefaultTimeZone()
             if (tz_file_path.is_relative())
                 tz_file_path = (fs::path("/etc/") / tz_file_path).lexically_normal();
         }
+#endif
     }
 
     try
@@ -160,7 +367,7 @@ std::string determineDefaultTimeZone()
         /// and try to find the file with exact same contents in the database.
 
         size_t tzfile_size = fs::file_size(tz_file_path);
-        Poco::SHA1Engine::Digest tzfile_sha1 = calcSHA1(tz_file_path.string());
+        const UInt128 tzfile_hash = calcFileHash(tz_file_path.string());
 
         fs::recursive_directory_iterator begin(tz_database_path);
         fs::recursive_directory_iterator end;
@@ -178,8 +385,8 @@ std::string determineDefaultTimeZone()
             if (!fs::is_regular_file(*candidate_it) || path.filename() == "localtime")
                 continue;
 
-            if (fs::file_size(path) == tzfile_size && calcSHA1(path.string()) == tzfile_sha1)
-                return path.lexically_relative(tz_database_path).string();
+            if (fs::file_size(path) == tzfile_size && calcFileHash(path.string()) == tzfile_hash)
+                return path.lexically_relative(tz_database_path).generic_string();
         }
     }
     catch (const Poco::Exception & ex)
@@ -198,8 +405,6 @@ std::string determineDefaultTimeZone()
 
 const DateLUTImpl & DateLUT::instance()
 {
-    const auto & date_lut = getInstance();
-
     std::optional<std::string> timezone_from_context;
     if (DB::CurrentThread::isInitialized())
     {
@@ -219,7 +424,7 @@ const DateLUTImpl & DateLUT::instance()
     }
 
     if (timezone_from_context.has_value() && !timezone_from_context->empty())
-        return date_lut.getImplementation(*timezone_from_context);
+        return instance(*timezone_from_context);
 
     return serverTimezoneInstance();
 }
@@ -241,32 +446,35 @@ DateLUT::DateLUT()
               "`Fixed/UTC±HH:MM:SS`.");
 
     default_impl.store(&getImplementation(default_time_zone), std::memory_order_release);
+    utc_impl = &getImplementation("UTC");
 }
 
 
 const DateLUTImpl & DateLUT::getImplementation(std::string_view time_zone) const
 {
-    std::lock_guard lock(mutex);
-
-    auto [it, inserted] = impls.emplace(time_zone, nullptr);
-    if (inserted)
+    std::string name(time_zone);
     {
-        try
-        {
-            it->second = std::unique_ptr<DateLUTImpl>(new DateLUTImpl(time_zone));
-        }
-        catch (...)
-        {
-            /// `DateLUTImpl` construction throws for an unknown time zone. Erase the just-inserted
-            /// empty slot; otherwise a stream of distinct invalid time zone names (which can come from
-            /// untrusted input, e.g. binary type decoding or `toDateTime(x, '<garbage>')`) would grow
-            /// this cache without bound, since entries are never evicted.
-            impls.erase(it);
-            throw;
-        }
+        std::lock_guard lock(mutex);
+        if (auto it = impls.find(name); it != impls.end())
+            return *it->second;
     }
 
-    return *it->second;
+    if (!DateLUTImpl::isSupportedTimeZoneName(time_zone))
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS,
+            "Time zone {} is not supported. Use a name from `system.time_zones`, or a fixed UTC offset "
+            "spelled `Fixed/UTC±HH:MM:SS`, which has to be a whole number of quarters of an hour, no "
+            "further from UTC than 14 hours",
+            time_zone);
+
+    /// Lives as long as the process, not the query that first named this time zone.
+    ServerOwnedMemoryScope not_charged_to_the_query;
+    /// Built without `mutex`, so that lookups of other time zones do not wait for it.
+    DateLUTImplPtr impl(new DateLUTImpl(time_zone));
+
+    std::lock_guard lock(mutex);
+    /// If another thread has built the same time zone meanwhile, its table is kept and `impl` is freed.
+    return *impls.try_emplace(std::move(name), std::move(impl)).first->second;
 }
 
 DateLUT & DateLUT::getInstance()

@@ -1,0 +1,33 @@
+---
+title: 'Tableau Cloud не может подключиться к ClickHouse Cloud: добавьте IP-адреса Tableau Cloud в IP Access List'
+sidebarTitle: 'Tableau Cloud и IP Access List'
+slug: /resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list
+description: 'Источник данных, опубликованный в Tableau Cloud, подключается с серверов Tableau Cloud, а не с вашего компьютера. Добавьте их IP-адреса в IP Access List вашего сервиса ClickHouse Cloud.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'Security and Authentication', 'Troubleshooting']
+keywords: ['Tableau Cloud', 'Tableau Online', 'IP Access List', 'опубликованный источник данных', 'интерфейс MySQL', 'ClickHouse Cloud']
+---
+
+Источник данных, который работает в Tableau Desktop, может перестать работать после публикации в Tableau Cloud: Tableau Cloud устанавливает собственные соединения с ClickHouse Cloud со своих IP-адресов. Если в IP Access List сервиса указаны только адреса вашего офиса или VPN, такие соединения отклоняются. Добавьте в этот список IP-адреса вашего сайта Tableau Cloud.
+
+## Почему не работает опубликованный источник данных {#why-the-published-data-source-fails}
+
+В [руководстве по Tableau Online](/ru/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse) соединение с ClickHouse Cloud настраивается в Tableau Desktop на вашем компьютере, после чего источник данных публикуется со встроенным паролем. С этого момента запросы выполняет Tableau Cloud.
+
+[IP Access List](/ru/products/cloud/guides/security/connectivity/setting-ip-filters) сервиса ClickHouse Cloud фильтрует соединения по адресу источника. Адрес вашего компьютера есть в списке, поэтому Tableau Desktop успешно подключается. Адресов Tableau Cloud в нём нет, поэтому проверка опубликованного источника данных завершается ошибкой.
+
+Проблема не возникает, если в IP Access List сервиса разрешены соединения с любого адреса.
+
+## Добавление IP-адресов Tableau Cloud {#add-the-tableau-cloud-ip-addresses}
+
+1. Определите под, на котором размещён ваш сайт Tableau Cloud. Имя пода, например `prod-useast-a`, входит в URL, который отображается в браузере после входа в Tableau Cloud.
+2. Откройте страницу справки Tableau [Authorize Access to Data Published to Tableau Cloud](https://help.tableau.com/current/pro/desktop/en-us/publish_tableau_online_ip_authorization.htm) и запишите диапазоны IP-адресов, указанные для этого пода.
+3. В консоли ClickHouse Cloud выберите сервис и откройте **Настройки**. В разделе **Безопасность** найдите IP Access List и добавьте каждый адрес или диапазон с описанием, например `Tableau Cloud`. В список можно добавлять как отдельные IPv4-адреса, так и диапазоны в нотации CIDR. Нажмите **Сохранить**, чтобы применить изменения.
+4. В Tableau Cloud повторно проверьте соединение опубликованного источника данных.
+
+## Что нужно знать {#things-to-know}
+
+* В [хранилище](/ru/products/cloud/features/infrastructure/warehouses#network-access-control) у каждого сервиса есть собственный IP Access List. Изменяйте список того сервиса, имя хоста которого указано в источнике данных.
+* Tableau время от времени добавляет новые диапазоны IP-адресов и заранее сообщает о них на той же странице справки, до того как они начнут использоваться. Если позже соединение снова перестанет устанавливаться, сравните диапазоны на странице Tableau со своим списком.
+* Tableau Cloud подключается через интерфейс MySQL. Другие причины сбоя соединения, например имя пользователя без префикса `mysql4`, описаны в статье [Устранение неполадок «Lost connection to MySQL server» при работе с интерфейсом MySQL в ClickHouse Cloud](/ru/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud).

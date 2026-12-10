@@ -1,6 +1,5 @@
 #include <Storages/MergeTree/Streaming/ReadingPlan/buildReadRoundPipeline.h>
 #include <Storages/MergeTree/Streaming/ReadingPlan/AlignStreams.h>
-#include <Storages/MergeTree/Streaming/ReadingPlan/StampPartitionWatermarks.h>
 #include <Storages/MergeTree/Streaming/ReadingPlan/StampPartitionCursors.h>
 #include <Storages/MergeTree/Streaming/PartitionsClassification.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
@@ -22,7 +21,6 @@
 #include <QueryPipeline/printPipeline.h>
 
 #include <Processors/QueryPlan/Streaming/CalculateWatermarksStep.h>
-#include <Processors/QueryPlan/Streaming/RaiseWatermarksStep.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -37,6 +35,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -65,7 +64,7 @@ QueryPlanPtr buildPartitionCommitOrderReadPlan(
     const ReadRoundContext & reading_context,
     const ReadState & state,
     const String & partition_id,
-    const Int64 & safe_block_number,
+    const Int64 & end_block_number,
     const StorageSnapshotPtr & storage_snapshot,
     const Names & columns)
 {
@@ -86,7 +85,7 @@ QueryPlanPtr buildPartitionCommitOrderReadPlan(
         return nullptr;
 
     /// Add cursor filter to read only the safe round slice.
-    auto cursor_filter = buildPartitionFilter(partition_id, state.getPartitionCursor(partition_id), safe_block_number, *plan->getCurrentHeader(), context);
+    auto cursor_filter = buildPartitionFilter(partition_id, state.getPartitionCursor(partition_id), end_block_number, *plan->getCurrentHeader(), context);
     plan->addStep(std::make_unique<FilterStep>(
         plan->getCurrentHeader(),
         std::move(cursor_filter.actions),
@@ -115,7 +114,7 @@ Pipe buildPartitionReadingPipeline(
     const ReadRoundContext & reading_context,
     const ReadState & state,
     const String & partition_id,
-    const Int64 & safe_block_number,
+    const Int64 & end_block_number,
     const StorageSnapshotPtr & storage_snapshot,
     const QueryPlanOptimizationSettings & opt_settings,
     QueryPlanResourceHolder & resources)
@@ -124,7 +123,7 @@ Pipe buildPartitionReadingPipeline(
     const auto & context = reading_context.context;
     const auto & output_header = reading_context.output_header;
 
-    auto plan = buildPartitionCommitOrderReadPlan(reading_context, state, partition_id, safe_block_number, storage_snapshot, reading_context.columns_to_read);
+    auto plan = buildPartitionCommitOrderReadPlan(reading_context, state, partition_id, end_block_number, storage_snapshot, reading_context.columns_to_read);
     if (!plan)
         return {};
 
@@ -140,17 +139,13 @@ Pipe buildPartitionReadingPipeline(
     if (stream_settings.watermark)
     {
         const auto metadata_columns = metadataStreamColumns(stream_settings, storage_snapshot->metadata, context);
-        auto metadata_plan = buildPartitionCommitOrderReadPlan(reading_context, state, partition_id, safe_block_number, storage_snapshot, metadata_columns);
-        chassert(metadata_plan);
-
+        auto metadata_plan = buildPartitionCommitOrderReadPlan(reading_context, state, partition_id, end_block_number, storage_snapshot, metadata_columns);
         metadata_plan->addStep(std::make_unique<StampPartitionCursorsStep>(metadata_plan->getCurrentHeader(), partition_id, stream_settings.unordered));
-        metadata_plan->addStep(std::make_unique<CalculateWatermarksStep>(metadata_plan->getCurrentHeader(), stream_settings.watermark, context));
-        metadata_plan->addStep(std::make_unique<RaiseWatermarksStep>(metadata_plan->getCurrentHeader(), state.getPartitionWatermark(partition_id)));
-        metadata_plan->addStep(std::make_unique<StampPartitionWatermarksStep>(metadata_plan->getCurrentHeader(), partition_id));
+        metadata_plan->addStep(std::make_unique<CalculateWatermarksStep>(metadata_plan->getCurrentHeader(), stream_settings.watermark, state.getPartitionWatermark(partition_id), context));
 
-        auto align_step = std::make_unique<AlignStreamsStep>(metadata_plan->getCurrentHeader(), plan->getCurrentHeader());
+        auto align_step = std::make_unique<AlignStreamsStep>(metadata_plan->getCurrentHeader(), plan->getCurrentHeader(), partition_id, state.getPartitionWatermark(partition_id));
 
-        std::vector<QueryPlanPtr> plans;
+        QueryPlanPtrs plans;
         plans.push_back(std::move(metadata_plan));
         plans.push_back(std::move(plan));
 
@@ -180,27 +175,26 @@ Pipe makePlaceholderPipe(const SharedHeader & output_header, Chunk chunk)
 std::optional<ReadRoundPipeline> buildReadRoundPipeline(
     const ReadRoundContext & reading_context,
     const ReadState & state,
-    const std::map<String, Int64> & safe_block_numbers)
+    const ClassifiedPartitions & partitions,
+    const std::map<String, Int64> & end_block_numbers)
 {
     const auto & stream_settings = reading_context.stream_settings;
     const auto & context = reading_context.context;
     const auto & output_header = reading_context.output_header;
     const auto storage_metadata = reading_context.storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/true);
-    const auto streaming_metadata = extendMetadataWithStream(storage_metadata, stream_settings);
-    const auto storage_snapshot = reading_context.storage.getStorageSnapshot(streaming_metadata, context);
-    const auto classification = classifyPartitions(state, safe_block_numbers, stream_settings);
+    const auto storage_snapshot = reading_context.storage.getStorageSnapshot(storage_metadata, context);
     const QueryPlanOptimizationSettings opt_settings(context);
 
     ReadRoundPipeline result;
     Pipes pipes;
 
-    for (const auto & partition_id : classification.changed_partitions)
+    for (const auto & partition_id : partitions.pending_partitions)
     {
         auto pipe = buildPartitionReadingPipeline(
             reading_context,
             state,
             partition_id,
-            safe_block_numbers.at(partition_id),
+            end_block_numbers.at(partition_id),
             storage_snapshot,
             opt_settings,
             result.resources);
@@ -211,7 +205,7 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
 
     if (stream_settings.watermark)
     {
-        for (const auto & partition_id : classification.unchanged_partitions)
+        for (const auto & partition_id : partitions.caught_up_partitions)
             pipes.emplace_back(makePlaceholderPipe(output_header, WatermarkMarker::create(*output_header, state.getPartitionWatermark(partition_id))));
     }
 
@@ -221,7 +215,7 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
     result.pipe = Pipe::unitePipes(std::move(pipes));
 
     if (stream_settings.watermark)
-        result.pipe.calibrateWatermarks(1);
+        result.pipe.calibrateWatermarks(1, state.getGlobalWatermark());
     else
         result.pipe.resize(1);
 
