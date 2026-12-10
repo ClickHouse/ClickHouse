@@ -1751,6 +1751,7 @@ ContextData::ContextData(const ContextData &o) :
     allow_compound_table_identifier_qualification(o.allow_compound_table_identifier_qualification),
     check_aggregate_functions_against_settings(o.check_aggregate_functions_against_settings),
     is_sql_security_overridden_body(o.is_sql_security_overridden_body),
+    invoker_roles_info(o.invoker_roles_info),
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
     totals_without_storage_access(o.totals_without_storage_access),
@@ -2792,6 +2793,13 @@ std::vector<UUID> Context::getEnabledRoles() const
 std::shared_ptr<const EnabledRolesInfo> Context::getRolesInfo() const
 {
     return getAccess()->getRolesInfo();
+}
+
+std::shared_ptr<const EnabledRolesInfo> Context::getInvokerRolesInfo() const
+{
+    if (invoker_roles_info)
+        return invoker_roles_info;
+    return getRolesInfo();
 }
 
 namespace
