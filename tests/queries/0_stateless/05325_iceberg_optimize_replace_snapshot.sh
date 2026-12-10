@@ -167,13 +167,14 @@ ${CH} --query "SELECT arraySort(groupArray(id)) FROM t7"
 
 echo '--- sort order'
 READ_IN_ORDER="max_threads = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0"
-sort_order() { ${CH} --query "SELECT schema_id, sort_order_id FROM system.iceberg_files WHERE database = currentDatabase() AND table = '$1' AND content = 'DATA'"; }
+# Not the schema id: in `DBReplicated` the replica of the other shard applies each `ALTER` again, which adds a schema.
+sort_order() { ${CH} --query "SELECT schema_id = $(metadata_field "$2" current-schema-id), sort_order_id FROM system.iceberg_files WHERE database = currentDatabase() AND table = '$1' AND content = 'DATA'"; }
 T8="${BASE}/t8"
 ${CH} --query "CREATE TABLE t8 (k Int64) ENGINE = IcebergLocal('${T8}/', 'Parquet') ORDER BY k"
 ${CH} --query "INSERT INTO t8 SETTINGS max_threads = 1, max_insert_threads = 1 VALUES (2), (1), (3)"
 ${CH} --query "ALTER TABLE t8 DELETE WHERE k = 2"
 ${OPTIMIZE} --query "OPTIMIZE TABLE t8" 2>&1
-sort_order t8
+sort_order t8 "${T8}"
 # Sorted by `k` while `x` was an `int`, then sort order 1 set to `truncate[10](x)`: the rows are in Iceberg's 32-bit order of the
 # `truncate`, which reading in order does not take for the order over `long` (see 05978), also after the file is rewritten.
 T9="${BASE}/t9"
@@ -193,7 +194,7 @@ with open(path, "w") as f:
 PY
 ${CH} --query "ALTER TABLE t9 DELETE WHERE k = 2"
 ${OPTIMIZE} --query "OPTIMIZE TABLE t9" 2>&1
-sort_order t9
+sort_order t9 "${T9}"
 ${CH} --query "SELECT groupArray(icebergTruncate(10, x)) FROM (SELECT x FROM t9 ORDER BY icebergTruncate(10, x)) SETTINGS ${READ_IN_ORDER}"
 
 echo '--- equality deletes are refused'
