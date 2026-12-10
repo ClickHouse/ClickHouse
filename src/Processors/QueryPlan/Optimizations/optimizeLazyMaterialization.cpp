@@ -544,8 +544,8 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     /// the limit, with no bound, and `LazyMaterializingTransform` keeps all of them before the lazy read. Only a full
     /// sort keeps all its input rows too: `WITH TIES` gives it no limit. Then the lazy read keeps fewer rows, and fewer
     /// columns of them. A sort that reads in order sends rows as it reads them, and the lazy read would keep a tie group
-    /// of any size where the read without it keeps one block. This pass runs after `optimizeReadInOrder`, so the type of
-    /// the sorting is final.
+    /// of any size where the read without it keeps one block. This pass runs after `optimizeReadInOrder`, and a source of
+    /// this pass reports an order to `applyOrder`, which runs later, only when it reads in order. So the type is final.
     if (limit_step->withTies()
         && !(sorting_step && sorting_step->getType() == SortingStep::Type::Full && sortKeysContainTiesColumns(*limit_step, *sorting_step)))
         return false;

@@ -1464,6 +1464,145 @@ bool mayDeferOverJoins(const QueryPlan::Node & chain_top, const QueryPlanOptimiz
     return has_join && has_lazy_source;
 }
 
+/// The inputs of the DAG that `nodes` are computed from.
+NodeSet collectInputs(const ActionsDAG::NodeRawConstPtrs & nodes)
+{
+    NodeSet inputs;
+    NodeSet visited;
+    ActionsDAG::NodeRawConstPtrs stack = nodes;
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        if (node->type == ActionsDAG::ActionType::INPUT)
+            inputs.insert(node);
+        stack.insert(stack.end(), node->children.begin(), node->children.end());
+    }
+    return inputs;
+}
+
+/// The columns that a filter pushed into a read computes the columns `names` from, with `dag`, its actions. A name that is
+/// not an output of `dag` is a column the read reads after the filter, and stays as it is.
+NameSet columnsBeforeFilter(const ActionsDAG & dag, const NameSet & names)
+{
+    NameSet columns;
+    ActionsDAG::NodeRawConstPtrs outputs;
+    for (const auto & name : names)
+    {
+        if (const auto * output = dag.tryFindInOutputs(name))
+            outputs.push_back(output);
+        else
+            columns.insert(name);
+    }
+
+    for (const auto * input : collectInputs(outputs))
+        columns.insert(input->result_name);
+    return columns;
+}
+
+/// Whether the logical join can become a `FullSortingMergeJoin`, which outputs its rows sorted by its keys.
+bool mayBeMergeJoin(const JoinStepLogical & join)
+{
+    const auto is_merge_join = [](JoinAlgorithm algorithm)
+    {
+        return algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE;
+    };
+    if (const auto planned = join.getPlannedAlgorithm())
+        return is_merge_join(*planned);
+    return std::ranges::any_of(join.getJoinSettings().join_algorithms, is_merge_join);
+}
+
+/// Whether the full sort by `description` above the subtree of `merged` surely stays a full sort, which keeps all its input
+/// rows. This pass runs before the joins are physical, and so before `optimizeReadInOrder` can go through them, and before
+/// `applyOrder`. Either can make the sort stream rows in the order its input already has: by the sorting key of a read in
+/// order, or by the keys of a merge join. The check is cheap and conservative, and refuses whatever they could match.
+///
+/// A read in order matches the sort description with the sorting key of a source in order. It skips a sort column that
+/// is a constant or that a filter fixes to one value, and it stops at the first one that it neither matches nor skips.
+/// Then the read does not stream: the sorting still sorts all the rows after the skipped columns. A sort column can match
+/// a key column only if it is computed from a column of the sorting key. If every sort column is skipped, the input is
+/// sorted already, and the sort streams.
+bool sortingStaysFull(const MergedPlanDAG & merged, const SortDescription & description)
+{
+    for (const auto & step_output : merged.step_outputs)
+        if (const auto * join = typeid_cast<const JoinStepLogical *>(step_output.first->step.get()); join && mayBeMergeJoin(*join))
+            return false;
+
+    /// The inputs of the DAG a read in order can match a key column with, and the ones a filter can fix.
+    NodeSet matchable;
+    NodeSet fixed = collectInputs(merged.filter_nodes);
+    for (const auto & source : merged.sources)
+    {
+        const auto * step = source.plan_node->step.get();
+        const auto & header = *step->getOutputHeader();
+        if (const auto * merge_tree = typeid_cast<const ReadFromMergeTree *>(step))
+        {
+            const auto key_columns = merge_tree->getStorageMetadata()->getColumnsRequiredForSortingKey();
+            const NameSet key(key_columns.begin(), key_columns.end());
+
+            /// A filter pushed into the read can fix a column as well. The row-level filter runs before `PREWHERE`.
+            const auto prewhere = merge_tree->getPrewhereInfo();
+            const auto row_level_filter = merge_tree->getRowLevelFilter();
+            const auto columns_before_filters = [&](NameSet names)
+            {
+                if (prewhere)
+                    names = columnsBeforeFilter(prewhere->prewhere_actions, names);
+                if (row_level_filter)
+                    names = columnsBeforeFilter(row_level_filter->actions, names);
+                return names;
+            };
+
+            NameSet filter_columns;
+            if (prewhere)
+                for (const auto * input : collectInputs({&prewhere->prewhere_actions.findInOutputs(prewhere->prewhere_column_name)}))
+                    filter_columns.insert(input->result_name);
+            if (row_level_filter)
+                filter_columns.merge(columnsBeforeFilter(row_level_filter->actions, NameSet{row_level_filter->column_name}));
+            filter_columns = columns_before_filters(std::move(filter_columns));
+
+            for (size_t position = 0; position < source.inputs.size(); ++position)
+            {
+                const auto columns = columns_before_filters(NameSet{header.getByPosition(position).name});
+                if (std::ranges::any_of(columns, [&](const auto & column) { return key.contains(column); }))
+                    matchable.insert(source.inputs[position]);
+                if (std::ranges::any_of(columns, [&](const auto & column) { return filter_columns.contains(column); }))
+                    fixed.insert(source.inputs[position]);
+            }
+            continue;
+        }
+
+        /// A read of object storage reads in order only by a sorting key, and it has no filter a read in order looks at.
+        if (const auto * object_storage = typeid_cast<const ReadFromObjectStorageStep *>(step);
+            object_storage && object_storage->getStorageMetadata()->getSortingKey().column_names.empty())
+            continue;
+
+        /// Any other source, a read of `Merge` or a step that this pass does not go into, such as an aggregation, can have an
+        /// order of its own.
+        matchable.insert(source.inputs.begin(), source.inputs.end());
+    }
+
+    const auto & outputs = merged.getOutputs();
+    for (const auto & column : description)
+    {
+        const auto it = std::ranges::find_if(outputs, [&](const auto * output) { return output->result_name == column.column_name; });
+        if (it == outputs.end())
+            return false;
+
+        const auto inputs = collectInputs({*it});
+        if (std::ranges::any_of(inputs, [&](const auto * input) { return matchable.contains(input); }))
+            return false;
+
+        if (inputs.empty() || std::ranges::any_of(inputs, [&](const auto * input) { return fixed.contains(input); }))
+            continue;
+
+        return true;
+    }
+    return false;
+}
+
 }
 
 bool optimizeLazyMaterialization3(
@@ -1475,13 +1614,6 @@ bool optimizeLazyMaterialization3(
 
     auto * limit_step = typeid_cast<LimitStep *>(root.step.get());
     if (!limit_step)
-        return false;
-
-    /// `LIMIT WITH TIES` can let through more rows than the limit, with no bound, and `LazyMaterializingTransform` keeps
-    /// all of them before the lazy reads. That is no worse than a full sort, which keeps all its input rows, but this pass
-    /// runs before `optimizeReadInOrder`, which can make the sorting read in order, also through a join. Then the read
-    /// without lazy materialization keeps one block, and the lazy reads would keep a tie group of any size.
-    if (limit_step->withTies())
         return false;
 
     const auto limit = limit_step->getLimit();
@@ -1504,6 +1636,18 @@ bool optimizeLazyMaterialization3(
         sorting_step = sorting;
     }
 
+    /// `LIMIT WITH TIES` compares rows by the sort keys, which stay below the `LIMIT`, see `sort_key_positions`.
+    if (limit_step->withTies())
+    {
+        if (!sorting_step)
+            return false;
+
+        const auto & sort_description = sorting_step->getSortDescription();
+        for (const auto & column : limit_step->getTiesDescription())
+            if (!std::ranges::contains(sort_description, column.column_name, &SortColumnDescription::column_name))
+                return false;
+    }
+
     auto * chain_top = sorting_node ? sorting_node->children.front() : root.children.front();
     if (!mayDeferOverJoins(*chain_top, settings))
         return false;
@@ -1513,6 +1657,12 @@ bool optimizeLazyMaterialization3(
     /// A subtree reading one source is what `optimizeLazyMaterialization2` handles. A join is the only step with more than
     /// one child the merged DAG goes through, so more sources than one mean a join.
     if (merged.sources.size() < 2)
+        return false;
+
+    /// `LIMIT WITH TIES` can let through more rows than the limit, with no bound, and `LazyMaterializingTransform` keeps
+    /// all of them before the lazy reads. That is no worse than a full sort, which keeps all its input rows. A sort that
+    /// streams keeps one block, and the lazy reads would keep a group of ties of any size.
+    if (limit_step->withTies() && !sortingStaysFull(merged, sorting_step->getSortDescription()))
         return false;
 
     VectorWithMemoryTracking<bool> lazy_sources(merged.sources.size(), false);
