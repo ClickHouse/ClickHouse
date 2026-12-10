@@ -1438,6 +1438,13 @@ void Aggregator::executeImpl(
 
     const bool top_k = params.top_k && !method.top_k_heap.frozen;
 
+    /// No precomputed hashes along with the top-K filter, for the same reason as no prefetch below.
+    if constexpr (requires { state.disablePrecomputedHashes(); })
+    {
+        if (top_k)
+            state.disablePrecomputedHashes();
+    }
+
     auto execute = [&]<bool prefetch_v, bool top_k_v>(bool no_more_keys_arg, bool use_compiled_functions)
     {
         /// No prefetch along with the top-K filter. The filter skips rows without a lookup in the hash table,
