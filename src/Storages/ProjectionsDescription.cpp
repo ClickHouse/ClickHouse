@@ -21,11 +21,13 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/TableNode.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Planner/PlannerProjection.h>
 #include <Planner/PlannerProjectionAnalysis.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTProjectionSelectQuery.h>
@@ -44,6 +46,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/IStorage.h>
+#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -65,6 +68,11 @@ namespace ErrorCodes
     extern const int NO_SUCH_PROJECTION_IN_TABLE;
     extern const int BAD_ARGUMENTS;
     extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace Setting
+{
+    extern const SettingsBool enable_positional_arguments_for_projections;
 }
 
 namespace MergeTreeSetting
@@ -281,6 +289,130 @@ VirtualColumnsDescription createProjectionVirtuals(const KeyDescription * partit
     return virtuals;
 }
 
+/// an integer literal in `GROUP BY` is a position with `enable_positional_arguments`
+bool isPositionalLiteral(const ASTPtr & ast)
+{
+    const auto * literal = ast->as<ASTLiteral>();
+    return literal && (literal->value.getType() == Field::Types::UInt64 || literal->value.getType() == Field::Types::Int64);
+}
+
+/// the index of the column a position points to, as the analyzer reads it
+std::optional<size_t> getColumnIndexOfPosition(const Field & position, size_t size)
+{
+    if (position.getType() == Field::Types::UInt64)
+    {
+        auto value = position.safeGet<UInt64>();
+        if (value >= 1 && value <= size)
+            return value - 1;
+        return {};
+    }
+
+    auto value = position.safeGet<Int64>();
+    if (value > 0 && static_cast<UInt64>(value) <= size)
+        return value - 1;
+    if (value < 0 && value >= -static_cast<Int64>(size))
+        return size - static_cast<UInt64>(-value);
+    return {};
+}
+
+/// `GROUP BY` of the definition with each position replaced by the column it points to in the resolved query,
+/// or nullptr if the definition without positions does not resolve to the same query
+ASTPtr normalizePositionalArguments(
+    const ASTProjectionSelectQuery & query,
+    const ASTPtr & query_ast,
+    const QueryTreeNodePtr & query_tree,
+    const StoragePtr & source,
+    const ContextPtr & context)
+{
+    if (!context->getSettingsRef()[Setting::enable_positional_arguments_for_projections] || !query.groupBy())
+        return nullptr;
+
+    const auto & keys = query.groupBy()->children;
+    if (std::ranges::none_of(keys, isPositionalLiteral))
+        return nullptr;
+
+    const auto & query_node = query_tree->as<QueryNode &>();
+    const auto & projection_columns = query_node.getProjectionColumns();
+    const auto & projection_nodes = query_node.getProjection().getNodes();
+    const auto & written_select = query.select()->children;
+    const auto & analyzed_select = query_ast->as<ASTSelectQuery &>().select()->children;
+    const size_t size = projection_columns.size();
+    const bool lists_align = size == written_select.size() && size == analyzed_select.size();
+
+    auto group_by = query.groupBy()->clone();
+    auto candidate_ast = query_ast->clone();
+    auto & candidate_query = candidate_ast->as<ASTSelectQuery &>();
+    candidate_query.settings()->as<ASTSetQuery &>().changes.removeSetting("enable_positional_arguments");
+    auto & candidate_keys = candidate_query.groupBy()->children;
+
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        if (!isPositionalLiteral(keys[i]))
+            continue;
+
+        auto index = getColumnIndexOfPosition(keys[i]->as<ASTLiteral &>().value, size);
+        if (!index)
+            return nullptr;
+
+        size_t k = *index;
+        /// an unaliased expression is named as written, which is not an identifier that resolves
+        if (lists_align && written_select[k]->tryGetAlias().empty() && !projection_nodes[k]->as<ColumnNode>())
+        {
+            group_by->children[i] = written_select[k]->clone();
+            candidate_keys[i] = analyzed_select[k]->clone();
+        }
+        else
+        {
+            group_by->children[i] = make_intrusive<ASTIdentifier>(projection_columns[k].name);
+            candidate_keys[i] = group_by->children[i]->clone();
+        }
+
+        /// a literal would be a position again
+        if (isPositionalLiteral(group_by->children[i]))
+            return nullptr;
+    }
+
+    QueryTreeNodePtr candidate_tree;
+    try
+    {
+        candidate_tree = buildProjectionQueryTree(candidate_ast, source, context);
+    }
+    catch (const Exception & e)
+    {
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return nullptr;
+    }
+
+    const auto & candidate_node = candidate_tree->as<QueryNode &>();
+    if (candidate_node.getProjectionColumns() != projection_columns)
+        return nullptr;
+
+    /// the positions may also be used in subqueries, which the candidate reads without positions
+    const auto & sections = query_node.getChildren();
+    const auto & candidate_sections = candidate_node.getChildren();
+    for (size_t i = 0; i < sections.size(); ++i)
+    {
+        if (!sections[i] || !candidate_sections[i])
+        {
+            if (sections[i] || candidate_sections[i])
+                return nullptr;
+            continue;
+        }
+
+        if (!sections[i]->isEqual(*candidate_sections[i], {.compare_aliases = false}))
+            return nullptr;
+    }
+
+    const auto & key_nodes = query_node.getGroupBy().getNodes();
+    const auto & candidate_key_nodes = candidate_node.getGroupBy().getNodes();
+    for (size_t i = 0; i < key_nodes.size(); ++i)
+        if (getStoredName(key_nodes[i], query_node.getContext()) != getStoredName(candidate_key_nodes[i], candidate_node.getContext()))
+            return nullptr;
+
+    return group_by;
+}
+
 }
 
 ProjectionDescription ProjectionDescription::getProjectionFromAST(
@@ -474,6 +606,12 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context);
     const auto & query_tree = planner.getQueryTree();
     const auto & query_node = query_tree->as<QueryNode &>();
+
+    /// the stored definition must not need the setting to mean the same
+    if (auto group_by = normalizePositionalArguments(
+            query, result.query_ast, query_tree, query_node.getJoinTreeNode()->as<TableNode &>().getStorage(), key_context))
+        result.definition_ast->as<ASTProjectionDeclaration &>().query->as<ASTProjectionSelectQuery &>().setExpression(
+            ASTProjectionSelectQuery::Expression::GROUP_BY, std::move(group_by));
 
     bool is_aggregate = query_node.hasGroupBy() || hasAggregateFunctionNodes(query_tree);
 
