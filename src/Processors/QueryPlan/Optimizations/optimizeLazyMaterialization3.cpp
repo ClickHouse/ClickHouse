@@ -1516,6 +1516,63 @@ NameSet columnsBeforeFilter(const OutputsByName & outputs, NameSet names)
     return names;
 }
 
+/// Flags of DAG nodes for `sortingStaysFull`. The flags of a node are the union of the flags of the inputs it is computed from.
+enum NodeFlag : UInt8
+{
+    FLAG_INPUT = 1, /// The node is computed from an input, and is not a constant.
+    FLAG_KEY = 2, /// A read in order can match the node with a column of a sorting key.
+    FLAG_FIXED = 4, /// A filter can fix the node to one value.
+};
+using NodeFlags = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, UInt8>;
+
+/// The flags of `root`. `flags` has the flags of some inputs, and keeps the flags of every node it computes, so that the calls
+/// for all nodes of a DAG are linear in its size together. An input that `flags` does not have gets only `FLAG_INPUT`.
+UInt8 nodeFlags(const ActionsDAG::Node * root, NodeFlags & flags)
+{
+    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, bool>> stack{{root, false}};
+    while (!stack.empty())
+    {
+        const auto [node, expanded] = stack.back();
+        if (flags.contains(node))
+        {
+            stack.pop_back();
+        }
+        else if (!expanded)
+        {
+            stack.back().second = true;
+            for (const auto * child : node->children)
+                if (!flags.contains(child))
+                    stack.emplace_back(child, false);
+        }
+        else
+        {
+            UInt8 result = node->type == ActionsDAG::ActionType::INPUT ? FLAG_INPUT : 0;
+            for (const auto * child : node->children)
+                result |= flags.at(child);
+            flags.emplace(node, result);
+            stack.pop_back();
+        }
+    }
+    return flags.at(root);
+}
+
+using FlagsByName = UnorderedMapWithMemoryTracking<std::string_view, UInt8>;
+
+/// The flags of the outputs of `dag` by name, with `input_flags`, the flags of an input by its name.
+template <typename InputFlags>
+FlagsByName outputFlags(const ActionsDAG & dag, const InputFlags & input_flags)
+{
+    NodeFlags flags;
+    for (const auto * input : dag.getInputs())
+        flags.emplace(input, input_flags(input->result_name) | FLAG_INPUT);
+
+    FlagsByName outputs;
+    for (const auto * output : dag.getOutputs())
+        if (!outputs.contains(output->result_name))
+            outputs.emplace(output->result_name, nodeFlags(output, flags));
+    return outputs;
+}
+
 /// Whether the logical join can become a `FullSortingMergeJoin`, which outputs its rows sorted by its keys.
 bool mayBeMergeJoin(const JoinStepLogical & join)
 {
@@ -1544,9 +1601,11 @@ bool sortingStaysFull(const MergedPlanDAG & merged, const SortDescription & desc
         if (const auto * join = typeid_cast<const JoinStepLogical *>(step_output.first->step.get()); join && mayBeMergeJoin(*join))
             return false;
 
-    /// The inputs of the DAG a read in order can match a key column with, and the ones a filter can fix.
-    NodeSet matchable;
-    NodeSet fixed = collectInputs(merged.filter_nodes);
+    /// The flags of the inputs of the merged DAG. `nodeFlags` computes the flags of the other nodes from them.
+    NodeFlags flags;
+    for (const auto * input : collectInputs(merged.filter_nodes))
+        flags.emplace(input, FLAG_INPUT | FLAG_FIXED);
+
     for (const auto & source : merged.sources)
     {
         const auto * step = source.plan_node->step.get();
@@ -1556,61 +1615,68 @@ bool sortingStaysFull(const MergedPlanDAG & merged, const SortDescription & desc
             const auto key_columns = merge_tree->getStorageMetadata()->getColumnsRequiredForSortingKey();
             const NameSet key(key_columns.begin(), key_columns.end());
 
-            /// A filter pushed into the read can fix a column as well. The row-level filter runs before `PREWHERE`.
+            /// A filter pushed into the read can fix a column as well. The row-level filter runs before `PREWHERE`, so a
+            /// column of the table goes through the row-level filter, then through `PREWHERE`, to the header of the read.
             const auto prewhere = merge_tree->getPrewhereInfo();
             const auto row_level_filter = merge_tree->getRowLevelFilter();
-            const auto prewhere_outputs = prewhere ? outputsByName(prewhere->prewhere_actions) : OutputsByName{};
             const auto row_level_filter_outputs = row_level_filter ? outputsByName(row_level_filter->actions) : OutputsByName{};
-            const auto columns_before_filters = [&](NameSet names)
+
+            NameSet fixed_columns;
+            if (row_level_filter)
+                fixed_columns = columnsBeforeFilter(row_level_filter_outputs, NameSet{row_level_filter->column_name});
+            if (prewhere)
             {
-                if (prewhere)
-                    names = columnsBeforeFilter(prewhere_outputs, std::move(names));
-                if (row_level_filter)
-                    names = columnsBeforeFilter(row_level_filter_outputs, std::move(names));
-                return names;
+                NameSet prewhere_filter_inputs;
+                for (const auto * input : collectInputs({&prewhere->prewhere_actions.findInOutputs(prewhere->prewhere_column_name)}))
+                    prewhere_filter_inputs.insert(input->result_name);
+                fixed_columns.merge(columnsBeforeFilter(row_level_filter_outputs, std::move(prewhere_filter_inputs)));
+            }
+
+            /// The flags of a column by its name: of the table, after the row-level filter, and after `PREWHERE`. Without
+            /// a filter, its map of flags is empty, and a column keeps the flags it has before the filter.
+            const auto table_flags = [&](const String & name) -> UInt8
+            {
+                return (key.contains(name) ? FLAG_KEY : 0) | (fixed_columns.contains(name) ? FLAG_FIXED : 0);
+            };
+            const auto row_level_filter_flags = row_level_filter ? outputFlags(row_level_filter->actions, table_flags) : FlagsByName{};
+            const auto after_row_level_filter = [&](const String & name) -> UInt8
+            {
+                const auto it = row_level_filter_flags.find(name);
+                return it != row_level_filter_flags.end() ? it->second : table_flags(name);
+            };
+            const auto prewhere_flags = prewhere ? outputFlags(prewhere->prewhere_actions, after_row_level_filter) : FlagsByName{};
+            const auto after_prewhere = [&](const String & name) -> UInt8
+            {
+                const auto it = prewhere_flags.find(name);
+                return it != prewhere_flags.end() ? it->second : after_row_level_filter(name);
             };
 
-            NameSet filter_columns;
-            if (prewhere)
-                for (const auto * input : collectInputs({&prewhere->prewhere_actions.findInOutputs(prewhere->prewhere_column_name)}))
-                    filter_columns.insert(input->result_name);
-            if (row_level_filter)
-                filter_columns.merge(columnsBeforeFilter(row_level_filter_outputs, NameSet{row_level_filter->column_name}));
-            filter_columns = columns_before_filters(std::move(filter_columns));
-
             for (size_t position = 0; position < source.inputs.size(); ++position)
-            {
-                const auto columns = columns_before_filters(NameSet{header.getByPosition(position).name});
-                if (std::ranges::any_of(columns, [&](const auto & column) { return key.contains(column); }))
-                    matchable.insert(source.inputs[position]);
-                if (std::ranges::any_of(columns, [&](const auto & column) { return filter_columns.contains(column); }))
-                    fixed.insert(source.inputs[position]);
-            }
+                flags[source.inputs[position]] |= FLAG_INPUT | after_prewhere(header.getByPosition(position).name);
             continue;
         }
 
         /// A read of object storage reads in order only by a sorting key, and it has no filter a read in order looks at.
-        if (const auto * object_storage = typeid_cast<const ReadFromObjectStorageStep *>(step);
-            object_storage && object_storage->getStorageMetadata()->getSortingKey().column_names.empty())
-            continue;
-
         /// Any other source, a read of `Merge` or a step that this pass does not go into, such as an aggregation, can have an
         /// order of its own.
-        matchable.insert(source.inputs.begin(), source.inputs.end());
+        const auto * object_storage = typeid_cast<const ReadFromObjectStorageStep *>(step);
+        const bool unordered = object_storage && object_storage->getStorageMetadata()->getSortingKey().column_names.empty();
+        for (const auto * input : source.inputs)
+            flags[input] |= unordered ? FLAG_INPUT : FLAG_INPUT | FLAG_KEY;
     }
 
-    const auto & outputs = merged.getOutputs();
+    const auto outputs = outputsByName(merged.getDAG());
     for (const auto & column : description)
     {
-        const auto it = std::ranges::find_if(outputs, [&](const auto * output) { return output->result_name == column.column_name; });
+        const auto it = outputs.find(column.column_name);
         if (it == outputs.end())
             return false;
 
-        const auto inputs = collectInputs({*it});
-        if (std::ranges::any_of(inputs, [&](const auto * input) { return matchable.contains(input); }))
+        const auto column_flags = nodeFlags(it->second, flags);
+        if (column_flags & FLAG_KEY)
             return false;
 
-        if (inputs.empty() || std::ranges::any_of(inputs, [&](const auto * input) { return fixed.contains(input); }))
+        if (!(column_flags & FLAG_INPUT) || (column_flags & FLAG_FIXED))
             continue;
 
         return true;
