@@ -1,0 +1,115 @@
+{
+    "comment": "Seed sources for tests/fuzz/seeds/make_seeds.py. A source is fetched at a fixed revision (git), checked against a SHA-256 (zip), taken from this repository, or generated; the public corpus of OSS-Fuzz changes daily, so it has no SHA-256 here and the one that was imported is in its SOURCE.txt; every rule maps the files of a source to a fuzz target through an adapter that writes the input layout of the target.",
+    "sources": [
+        {
+            "name": "repository",
+            "type": "repository",
+            "license": "Apache-2.0 (ClickHouse test data)",
+            "rules": [
+                {"glob": ["tests/queries/**/*.parquet"], "target": "parquet_format_fuzzer", "adapter": "format_pinned", "format": "Parquet"},
+                {"glob": ["tests/queries/**/*.orc"], "target": "orc_format_fuzzer", "adapter": "format_pinned", "format": "ORC"},
+                {"glob": ["tests/queries/**/*.avro"], "target": "avro_format_fuzzer", "adapter": "format_pinned", "format": "Avro"},
+                {"glob": ["tests/queries/**/*.arrow"], "target": "arrow_format_fuzzer", "adapter": "format_pinned", "format": "Arrow"},
+                {"glob": ["tests/queries/**/*.arrows"], "target": "format_fuzzer", "adapter": "format", "format": "ArrowStream"},
+                {"glob": ["tests/queries/**/*.npy"], "target": "format_fuzzer", "adapter": "format", "format": "Npy"},
+                {"glob": ["tests/queries/**/*.gz"], "target": "deflate_decompress_fuzzer", "adapter": "deflate"},
+                {"glob": ["tests/queries/**/*.xz"], "target": "lzma_decompress_fuzzer", "adapter": "lzma"}
+            ]
+        },
+        {
+            "name": "parquet-testing",
+            "type": "git",
+            "url": "https://github.com/apache/parquet-testing",
+            "revision": "c2530e407a50ccd9ccefa7292d45c88582c48865",
+            "license": "Apache-2.0",
+            "rules": [
+                {"glob": ["data/**/*.parquet", "data/**/*.parquet.encrypted", "bad_data/*.parquet", "shredded_variant/*.parquet"], "target": "parquet_format_fuzzer", "adapter": "format_pinned", "format": "Parquet"}
+            ]
+        },
+        {
+            "name": "arrow-testing",
+            "type": "git",
+            "url": "https://github.com/apache/arrow-testing",
+            "revision": "5a26d35785ff8761e56d79eebff971f6f737e18c",
+            "license": "Apache-2.0",
+            "rules": [
+                {"glob": ["data/arrow-ipc-stream/**/*.stream", "data/arrow-ipc-stream/clusterfuzz-*", "data/arrow-ipc-stream/crash-*"], "target": "format_fuzzer", "adapter": "format", "format": "ArrowStream"},
+                {"glob": ["data/arrow-ipc-stream/**/*.arrow_file", "data/arrow-ipc-file/*"], "exclude": ["*.md"], "target": "arrow_format_fuzzer", "adapter": "format_pinned", "format": "Arrow"},
+                {"glob": ["data/parquet/*"], "exclude": ["*.md", "*.json", "*.proto"], "target": "parquet_format_fuzzer", "adapter": "format_pinned", "format": "Parquet"},
+                {"glob": ["data/avro/*.avro"], "target": "avro_format_fuzzer", "adapter": "format_pinned", "format": "Avro"}
+            ]
+        },
+        {
+            "name": "xz-tests",
+            "type": "git",
+            "url": "https://github.com/tukaani-project/xz",
+            "revision": "59fe283691c0d18793e3aad43cdf45ea700a3972",
+            "license": "0BSD (test files)",
+            "rules": [
+                {"glob": ["tests/files/*.xz", "tests/files/*.lzma"], "target": "lzma_decompress_fuzzer", "adapter": "lzma"}
+            ]
+        },
+        {
+            "name": "oss-fuzz-xz",
+            "type": "zip",
+            "url": "https://storage.googleapis.com/xz-backup.clusterfuzz-external.appspot.com/corpus/libFuzzer/xz_fuzz_decode_stream/public.zip",
+            "sha256": null,
+            "license": "0BSD (OSS-Fuzz public corpus of xz)",
+            "rules": [
+                {"glob": ["**/*"], "target": "lzma_decompress_fuzzer", "adapter": "lzma", "container": "xz"}
+            ]
+        },
+        {
+            "name": "fuzz-corpus",
+            "type": "git",
+            "url": "https://github.com/ClickHouse/fuzz-corpus",
+            "revision": "98922391b5bdff2fa180059c12e10434a6079c0f",
+            "license": "Apache-2.0",
+            "rules": [
+                {"glob": ["format_fuzzer/*", "format_fuzzer2/*", "format_fuzzer_merged/*"], "target": "format_fuzzer", "adapter": "raw"},
+                {"glob": ["format_fuzzer/*", "format_fuzzer2/*", "format_fuzzer_merged/*"], "target": "parquet_format_fuzzer", "adapter": "strip_format", "format": "Parquet"},
+                {"glob": ["format_fuzzer/*", "format_fuzzer2/*", "format_fuzzer_merged/*"], "target": "orc_format_fuzzer", "adapter": "strip_format", "format": "ORC"},
+                {"glob": ["format_fuzzer/*", "format_fuzzer2/*", "format_fuzzer_merged/*"], "target": "avro_format_fuzzer", "adapter": "strip_format", "format": "Avro"},
+                {"glob": ["format_fuzzer/*", "format_fuzzer2/*", "format_fuzzer_merged/*"], "target": "arrow_format_fuzzer", "adapter": "strip_format", "format": "Arrow"},
+                {"glob": ["aggregate_function_state_deserialization_merged/*"], "target": "aggregate_function_state_deserialization_fuzzer", "adapter": "raw"},
+                {"glob": ["data_type_deserialization_merged2/*"], "target": "data_type_deserialization_fuzzer", "adapter": "raw"},
+                {"glob": ["execute_query_fuzzer/*", "clickhouse-local/*"], "target": "clickhouse_fuzzer", "adapter": "raw"}
+            ]
+        },
+        {
+            "name": "orphan-execute-query-corpus",
+            "type": "zip",
+            "url": "https://clickhouse-builds.s3.amazonaws.com/fuzzer/corpus/execute_query_fuzzer.zip",
+            "sha256": "73d8180d2b93ad0ed7089e83cd1022a5b29115f774378132e29861ca893fe374",
+            "license": "Apache-2.0 (corpus of the removed execute_query_fuzzer)",
+            "rules": [
+                {"glob": ["**/*"], "target": "clickhouse_fuzzer", "adapter": "raw"}
+            ]
+        },
+        {
+            "name": "generated-deflate",
+            "type": "generated",
+            "generator": "deflate",
+            "license": "Apache-2.0 (generated by make_seeds.py with zlib)",
+            "rules": [
+                {"target": "deflate_decompress_fuzzer", "adapter": "deflate"}
+            ]
+        },
+        {
+            "name": "generated-lzma",
+            "type": "generated",
+            "generator": "lzma",
+            "license": "Apache-2.0 (generated by make_seeds.py with liblzma)",
+            "rules": [
+                {"target": "lzma_decompress_fuzzer", "adapter": "lzma"}
+            ]
+        },
+        {
+            "name": "generated-codecs",
+            "type": "generated",
+            "generator": "codecs",
+            "license": "Apache-2.0 (generated by make_seeds.py with clickhouse local)",
+            "rules": []
+        }
+    ]
+}
