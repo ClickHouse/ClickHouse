@@ -13,6 +13,7 @@ namespace ProfileEvents
 {
 extern const Event ExternalSetLookupKeys;
 extern const Event ExternalSetBloomFilterSkippedKeys;
+extern const Event ExternalSetAnswerCacheHits;
 }
 
 namespace DB
@@ -119,31 +120,80 @@ void DiskSetImpl<Key>::containsBatch(const IColumn & keys_column, std::span<UInt
         return;
 
     /// Step 1: Collect the probes: the rows whose keys are in the range of the set, except a row that repeats
-    /// the key of the previous row, which takes that row's answer in step 5. So a run of equal keys, as in a
-    /// sorted column, takes one probe.
-    struct Probe
-    {
-        Key key;
-        size_t row;
-    };
+    /// the key of the previous row, which takes that row's answer in step 6, and a row whose answer the
+    /// cache of this lookup holds. So a run of equal keys, as in a sorted column, takes one probe, and so
+    /// does a hot key only until the cache keeps its answer.
+    typename SimpleObjectPool<DiskSetAnswerCache<Key>>::Pointer answer_cache;
+    if constexpr (DiskSetAnswerCache<Key>::fits)
+        answer_cache = answer_caches.getDefault();
+
+    /// Copies in locals: no write of the loop can change them, so the loop keeps them in registers instead of
+    /// loading them again for each row.
+    DiskSetAnswerCache<Key> * const cache = answer_cache.get();
+    const Key min_key = directory.getFirstKey(0);
+    const Key max_key = last_key;
 
     VectorWithMemoryTracking<Probe> probes;
     probes.reserve(keys.size());
-    const Key & first_key = directory.getFirstKey(0);
+    size_t cached_probes = 0;
     for (size_t row = 0; row < keys.size(); ++row)
     {
         const auto & key = keys[row];
-        if ((row == 0 || key != keys[row - 1]) && first_key <= key && key <= last_key)
-            probes.push_back({key, row});
+        if ((row == 0 || key != keys[row - 1]) && min_key <= key && key <= max_key)
+        {
+            if (cache && cache->find(key, found[row]))
+                ++cached_probes;
+            else
+                probes.push_back({key, row});
+        }
     }
-
-    if (probes.empty()) /// No key is in the range of the set
-        return;
+    /// A hit counts once, not for each row of its run as a key that the Bloom filters skip: counting the run
+    /// would scan ahead of this loop.
+    ProfileEvents::increment(ProfileEvents::ExternalSetAnswerCacheHits, cached_probes);
 
     /// Step 2: Sort the probes by key. Probes of equal keys then come together, so each distinct key is
     /// looked up once, and the probes of each block come together in block order, so they share a read.
     /// Results go back to the original rows, so evaluating `IN` does not reorder the input.
     ::sort(probes.begin(), probes.end(), [](const Probe & lhs, const Probe & rhs) { return lhs.key < rhs.key; });
+
+    lookUpProbes(probes, keys, found);
+
+    /// Step 5: The cache keeps the answer of each key that this call probed more than once, found or not. A
+    /// key that repeats within a call is likely hot. Keys seen once would evict the hot keys of their sets,
+    /// so they stay out.
+    if (cache)
+    {
+        for (size_t begin = 0; begin < probes.size();)
+        {
+            size_t end = begin + 1;
+            while (end < probes.size() && probes[end].key == probes[begin].key)
+                ++end;
+            if (end - begin > 1)
+                cache->store(probes[begin].key, found[probes[begin].row]);
+            begin = end;
+        }
+    }
+
+    /// Step 6: Rows that repeat the key of the previous row take its answer.
+    for (size_t row = 1; row < keys.size(); ++row)
+        if (keys[row] == keys[row - 1])
+            found[row] = found[row - 1];
+}
+
+template <typename Key>
+size_t DiskSetImpl<Key>::countRowsOfKey(const PaddedPODArray<Key> & keys, size_t row)
+{
+    size_t end = row + 1;
+    while (end < keys.size() && keys[end] == keys[row])
+        ++end;
+    return end - row;
+}
+
+template <typename Key>
+void DiskSetImpl<Key>::lookUpProbes(std::span<const Probe> probes, const PaddedPODArray<Key> & keys, std::span<UInt8> found) const
+{
+    if (probes.empty()) /// No key needs a lookup
+        return;
 
     /// Step 3: Find the block of each distinct key, and add a lookup in that block unless the Bloom filter of
     /// the block rules the key out. The keys ascend, so the search for each block starts at the block of the
@@ -155,16 +205,6 @@ void DiskSetImpl<Key>::containsBatch(const IColumn & keys_column, std::span<UInt
         /// The probes of the key are those from `probes_begin` up to `probes_end`.
         size_t probes_begin;
         size_t probes_end;
-    };
-
-    /// Returns the number of rows that a probe answers: its own row, and the rows after it that repeat its
-    /// key and take its answer in step 5.
-    const auto count_rows_of_probe = [&](const Probe & probe)
-    {
-        size_t end = probe.row + 1;
-        while (end < keys.size() && keys[end] == probe.key)
-            ++end;
-        return end - probe.row;
     };
 
     VectorWithMemoryTracking<Lookup> lookups;
@@ -187,7 +227,7 @@ void DiskSetImpl<Key>::containsBatch(const IColumn & keys_column, std::span<UInt
         else
         {
             for (size_t i = begin; i < end; ++i)
-                skipped_rows += count_rows_of_probe(probes[i]);
+                skipped_rows += countRowsOfKey(keys, probes[i].row);
         }
         begin = end;
     }
@@ -211,11 +251,6 @@ void DiskSetImpl<Key>::containsBatch(const IColumn & keys_column, std::span<UInt
                 found[probes[i].row] = 1;
     }
     blocks.addReadBlocksToCache(); /// The blocks that the reader read since its last batch
-
-    /// Step 5: Rows that repeat the key of the previous row take its answer.
-    for (size_t row = 1; row < keys.size(); ++row)
-        if (keys[row] == keys[row - 1])
-            found[row] = found[row - 1];
 }
 
 template <typename Key>
