@@ -75,7 +75,7 @@ try:
             success, output = request(protocol, 'SELECT 1', query_id, max_untracked_memory=batching_limit, log_queries=1)
             assert success, (protocol, output)
             wait_until_finished(query_id)
-            admin('SYSTEM FLUSH LOGS')
+            admin('SYSTEM FLUSH LOGS query_log')
             row = admin("SELECT memory_usage, length(log_comment) FROM system.query_log "
                         f"WHERE current_database = currentDatabase() AND query_id = '{query_id}' AND type = 'QueryFinish'").split('\t')
             assert int(row[0]) >= payload_size and int(row[1]) == 0, (protocol, batching_limit, row)

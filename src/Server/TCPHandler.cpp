@@ -1278,6 +1278,9 @@ void TCPHandler::runImpl()
 
             try
             {
+                /// Draining still deserializes client input, so it must enforce the ordinary memory limits.
+                exception_memory_lock.reset();
+                SCOPE_EXIT({ exception_memory_lock.emplace(VariableContext::Global); });
                 std::lock_guard lock(*callback_mutex);
 
                 /// A query packet is always followed by one or more data packets.
