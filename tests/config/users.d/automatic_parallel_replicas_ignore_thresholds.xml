@@ -1,0 +1,11 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <!-- Automatic parallel replicas keep a small read on one replica before the two plans are compared.
+                 The tables of the tests are far below the thresholds of that, so a test that turns automatic
+                 parallel replicas on would never get to the cost model. A test of these thresholds sets this
+                 back to 0. -->
+            <automatic_parallel_replicas_ignore_thresholds>1</automatic_parallel_replicas_ignore_thresholds>
+        </default>
+    </profiles>
+</clickhouse>

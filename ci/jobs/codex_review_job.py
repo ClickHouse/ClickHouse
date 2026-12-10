@@ -168,9 +168,11 @@ Tools:
   created for it, with:
   `{GH_PREFIX} python3 -m ci.praktika.gh list-pr-referencing-issues --pr {pr_number} --repo {repo_name}`.
   Unlike the search API, it also returns issues created seconds ago.
-- Look for an existing issue about each pre-existing defect with `{GH_PREFIX} gh search issues` in `{repo_name}`,
-  open and closed; for `ClickHouse/ClickHouse-private`, in `ClickHouse/ClickHouse` too. The search API allows 30
-  requests per minute.
+- Look for an existing issue about each pre-existing defect, open and closed, with
+  `{GH_PREFIX} python3 -m ci.praktika.gh search-issues --term <name> [--term <name> ...] --repo {repo_name}`,
+  adding `--repo ClickHouse/ClickHouse` for `ClickHouse/ClickHouse-private`. All terms must match, so run several
+  short searches, one or two names each. Do NOT call `gh search issues`: it turns a quoted string into one exact
+  phrase and misses names written with punctuation. The search API allows 30 requests per minute.
 - Create an issue with:
   `{GH_PREFIX} python3 -m ci.praktika.gh create-issue --title-file <title.txt> --body-file <body.md> --related {pr_url} --repo {repo_name}`,
   adding `--label <label>` for each label. It prints the URL of the new issue. Do NOT call `gh issue create`

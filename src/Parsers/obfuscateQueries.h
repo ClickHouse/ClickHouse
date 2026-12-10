@@ -7,6 +7,8 @@
 #include <functional>
 
 #include <Common/SipHash.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 
 namespace DB
@@ -14,8 +16,8 @@ namespace DB
 
 class WriteBuffer;
 
-using WordMap = std::unordered_map<std::string_view, std::string_view>;
-using WordSet = std::unordered_set<std::string_view>;
+using WordMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_view>;
+using WordSet = UnorderedSetWithMemoryTracking<std::string_view>;
 using KnownIdentifierFunc = std::function<bool(std::string_view)>;
 
 /** Takes one or multiple queries and obfuscates them by replacing identifiers to pseudorandom words

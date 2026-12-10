@@ -59,9 +59,13 @@
 #include <Common/typeid_cast.h>
 #include <Common/randomSeed.h>
 #include <Core/UUID.h>
-#include <base/scope_guard.h>
 
 #include <Backups/BackupEntriesCollector.h>
+
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedCatalogIntentions.h>
+#include <Interpreters/SharedDatabaseCatalog.h>
+#endif
 
 namespace DB
 {
@@ -436,7 +440,15 @@ StorageMaterializedView::StorageMaterializedView(
             }
         }
 
-        refresher = RefreshTask::create(this, getContext(), *query.refresh_strategy, expectsExistingState(mode), refresh_coordinated, query.is_create_empty, is_create_or_replace_temp, is_restore_from_backup);
+        SettingsChanges refresh_settings_overrides;
+#if CLICKHOUSE_CLOUD
+        /// The overrides of this replica's group, which the Shared Catalog passes for the tables it builds.
+        if (const auto & intentions = local_context->getIntentionsSharedCatalog())
+            if (const auto * overrides = intentions->getReplicaGroupSettings(table_id_.uuid))
+                refresh_settings_overrides = *overrides;
+#endif
+
+        refresher = RefreshTask::create(this, getContext(), *query.refresh_strategy, std::move(refresh_settings_overrides), expectsExistingState(mode), refresh_coordinated, query.is_create_empty, is_create_or_replace_temp, is_restore_from_backup);
     }
 
     if (!fixed_uuid)
@@ -898,6 +910,15 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         /// Pre-check the permissions. Would be awkward if we create a temporary table and can't drop it.
         refresh_context->checkAccess(AccessType::DROP_TABLE | AccessType::CREATE_TABLE | AccessType::SELECT | AccessType::INSERT, db_name);
 
+#if CLICKHOUSE_CLOUD
+        /// The `ON LOCAL GROUP` overrides of the target are not in its create query. Taken before it, so that the
+        /// definition is not older than them: every definition change is checked against the overrides.
+        std::unordered_map<String, String> target_group_settings;
+        if (db->getEngineName() == "Shared")
+            target_group_settings = SharedDatabaseCatalog::instance().getReplicaGroupSettingsForAllGroups(
+                DatabaseCatalog::instance().getTable(inner_table_id, refresh_context)->getStorageID().uuid);
+#endif
+
         auto create_query
             = boost::dynamic_pointer_cast<ASTCreateQuery>(db->getCreateTableQuery(inner_table_id.table_name, getContext())->clone());
         create_query->setTable(new_table_name);
@@ -920,12 +941,6 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
         /// The temporary table repeats the stored definition of the existing target.
         refresh_context->setSetting("allow_reserved_column_names", Field(UInt64{1}));
-        /// For the same reason it must be accepted as it is, like any other replay of a stored definition: checks that
-        /// only apply to a fresh definition (e.g. `checkKeyExpressionNamesForCollision`) would otherwise make every
-        /// refresh of a view created by an earlier version fail. Only the `CREATE` is marked, not the `INSERT` below.
-        refresh_context->setRecoveryFromStoredMetadata(true);
-        /// Cleared at the end of this block, also when the `CREATE` throws.
-        SCOPE_EXIT({ refresh_context->setRecoveryFromStoredMetadata(false); });
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
@@ -935,6 +950,13 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
 
         target_table = StorageID(db_name, new_table_name, create_query->uuid);
         out_temp_table_id = target_table;
+
+#if CLICKHOUSE_CLOUD
+        /// Before the data is written, so that it is written with the overrides.
+        if (!target_group_settings.empty())
+            SharedDatabaseCatalog::instance().setReplicaGroupSettingsForAllGroups(
+                DatabaseCatalog::instance().getTable(target_table, refresh_context), target_group_settings, refresh_context);
+#endif
     }
 
     // Create a thread group for the query.
@@ -1109,6 +1131,51 @@ void StorageMaterializedView::alter(
         refresher->alterRefreshParams(new_metadata.refresh->as<const ASTRefreshStrategy &>());
 }
 
+
+bool StorageMaterializedView::supportsLocalGroupSettings() const
+{
+#if CLICKHOUSE_CLOUD
+    return static_cast<bool>(refresher);
+#else
+    return false;
+#endif
+}
+
+SettingsChanges StorageMaterializedView::prepareLocalGroupSettings(
+    const SettingsChanges & current, const AlterCommands & commands, ContextPtr local_context) const
+{
+    /// The refresh settings are otherwise changed only by `MODIFY REFRESH`.
+    local_context->checkAccess(AccessType::ALTER_VIEW_MODIFY_REFRESH, getStorageID());
+
+    SettingsChanges overrides = current;
+    commands.applySettingsCommands(overrides);
+
+    const RefreshSettings refresh_settings;
+    for (const auto & command : commands)
+    {
+        for (const auto & reset_setting : command.settings_resets)
+        {
+            if (!refresh_settings.has(reset_setting))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot reset setting '{}' because it is not a refresh setting", reset_setting);
+        }
+    }
+
+    for (const auto & change : overrides)
+    {
+        /// Whether the replicas coordinate the refreshes is decided when the view is created.
+        if (change.name == "all_replicas")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting '{}' cannot be set `ON LOCAL GROUP`", change.name);
+    }
+
+    /// Throws for an unknown setting or a value of a wrong type.
+    RefreshSettings{}.applyChanges(overrides);
+    return overrides;
+}
+
+void StorageMaterializedView::setLocalGroupSettings(SettingsChanges overrides, AlterLockHolder & /*alter_lock_holder*/, bool apply)
+{
+    refresher->setSettingsOverrides(std::move(overrides), apply);
+}
 
 void StorageMaterializedView::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
