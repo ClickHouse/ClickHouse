@@ -1314,8 +1314,10 @@ static void splitAndModifyMutationCommands(
                     MutationCommand{.type = MutationCommand::Type::READ_COLUMN, .column_name = column.name, .data_type = column.type});
 
                 /// The column is read with its type in the table, so the rewrite converts it, e.g. to the type of a pending
-                /// `MODIFY COLUMN`, which then finds nothing to convert in the new part.
-                if (const auto table_column = table_columns.tryGetPhysical(column.name); table_column && !table_column->type->equals(*column.type))
+                /// `MODIFY COLUMN`, which then finds nothing to convert in the new part. `DateTime` with another time zone is
+                /// an equal type, but the functions of the time zone return other values.
+                if (const auto table_column = table_columns.tryGetPhysical(column.name); table_column
+                    && (!table_column->type->equals(*column.type) || table_column->type->getName() != column.type->getName()))
                     columns_converted_by_rewrite.insert(column.name);
             }
             else if (dropped_columns.contains(column.name))

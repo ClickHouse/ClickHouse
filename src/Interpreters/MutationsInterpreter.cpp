@@ -1062,15 +1062,20 @@ static std::optional<std::vector<ASTPtr>> getExpressionsOfUpdatedNestedSubcolumn
 }
 
 /// Whether the identifiers of `ast` use the column `column_name`. They may be qualified, and a subcolumn of the column is
-/// `column.subcolumn`.
-static bool usesColumn(const ASTPtr & ast, const String & column_name)
+/// `column.subcolumn`. The column metadata tells a subcolumn from a column whose name has a dot, such as `x.v` next to `x`.
+static bool usesColumn(const ASTPtr & ast, const String & column_name, const ColumnsDescription & columns)
 {
     return std::ranges::any_of(
         IdentifiersCollector::collect(ast),
         [&](const ASTIdentifier * identifier)
         {
             const auto & name = identifier->name();
-            return name == column_name || identifier->shortName() == column_name || name.starts_with(column_name + ".");
+            if (name == column_name || identifier->shortName() == column_name)
+                return true;
+            if (!name.starts_with(column_name + "."))
+                return false;
+            const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+            return !column || column->getNameInStorage() == column_name;
         });
 }
 
@@ -1098,7 +1103,7 @@ static bool isComputedFromColumn(
     if (column_default->kind != ColumnDefaultKind::Alias && !is_computed_for_part(name_in_storage))
         return false;
 
-    if (usesColumn(column_default->expression, column_name))
+    if (usesColumn(column_default->expression, column_name, columns))
         return true;
     for (const auto * identifier : IdentifiersCollector::collect(column_default->expression))
         if (isComputedFromColumn(identifier->name(), column_name, columns, is_computed_for_part, visited))
@@ -1130,7 +1135,7 @@ bool MutationsInterpreter::projectionComputesFromColumn(
     if (column_in_key)
         return true;
 
-    if (projection.where_clause_ast && usesColumn(projection.where_clause_ast, column_name))
+    if (projection.where_clause_ast && usesColumn(projection.where_clause_ast, column_name, columns))
         return true;
 
     UnorderedSetWithMemoryTracking<String> visited;

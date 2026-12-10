@@ -17,6 +17,7 @@ DROP TABLE IF EXISTS t_absent_plain_default;
 DROP TABLE IF EXISTS t_not_materialized;
 DROP TABLE IF EXISTS t_enum;
 DROP TABLE IF EXISTS t_enum_absent;
+DROP TABLE IF EXISTS t_dotted;
 
 CREATE TABLE t_aggregate (id UInt64, dt DateTime('UTC'), PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h))
 ENGINE = MergeTree ORDER BY id;
@@ -196,6 +197,12 @@ ALTER TABLE t_enum_absent MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
 ALTER TABLE t_enum_absent MODIFY COLUMN e Int8 SETTINGS mutations_sync = 2;
 SELECT groupArray(e) FROM (SELECT e FROM t_enum_absent ORDER BY id) SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 SELECT groupArray(e) FROM (SELECT e FROM t_enum_absent ORDER BY id) SETTINGS optimize_use_projections = 0;
+-- A column whose name has a dot, `x.v`, is not a subcolumn of `x`, so a metadata-only change of `x` runs no mutation for it.
+CREATE TABLE t_dotted (`x` Enum8('a' = 1), `x.v` UInt8, PROJECTION p (SELECT `x.v` WHERE `x.v` = 1 ORDER BY `x.v`))
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_dotted VALUES ('a', 1), ('a', 2);
+ALTER TABLE t_dotted MODIFY COLUMN `x` Int8;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_dotted';
 
 DROP TABLE t_aggregate;
 DROP TABLE t_expression;
@@ -214,3 +221,4 @@ DROP TABLE t_variant;
 DROP TABLE t_not_materialized;
 DROP TABLE t_enum;
 DROP TABLE t_enum_absent;
+DROP TABLE t_dotted;

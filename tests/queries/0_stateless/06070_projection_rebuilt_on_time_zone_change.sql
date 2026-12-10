@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS t_tz;
 DROP TABLE IF EXISTS t_tz_key;
 DROP TABLE IF EXISTS t_tz_nullable;
 DROP TABLE IF EXISTS t_tz_plain;
+DROP TABLE IF EXISTS t_tz_rewrite;
 
 CREATE TABLE t_tz (id UInt64, dt DateTime('UTC'), PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h))
 ENGINE = MergeTree ORDER BY id;
@@ -36,7 +37,22 @@ INSERT INTO t_tz_plain SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') +
 ALTER TABLE t_tz_plain MODIFY COLUMN dt DateTime('Asia/Tokyo') SETTINGS mutations_sync = 2;
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_tz_plain';
 
+-- An earlier mutation rewrites the compact part and writes `dt` with the new time zone before the mutation of the change runs.
+CREATE TABLE t_tz_rewrite (id UInt64, dt DateTime('UTC'), v UInt8, PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h))
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_tz_rewrite SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR, 1 FROM numbers(5);
+SYSTEM STOP MERGES t_tz_rewrite;
+ALTER TABLE t_tz_rewrite DROP COLUMN v SETTINGS alter_sync = 0;
+ALTER TABLE t_tz_rewrite MODIFY COLUMN dt DateTime('Asia/Tokyo') SETTINGS alter_sync = 0;
+SYSTEM START MERGES t_tz_rewrite;
+ALTER TABLE t_tz_rewrite MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+SELECT groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_tz_rewrite GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_tz_rewrite GROUP BY h ORDER BY h) SETTINGS optimize_use_projections = 0;
+
 DROP TABLE t_tz;
 DROP TABLE t_tz_key;
 DROP TABLE t_tz_nullable;
 DROP TABLE t_tz_plain;
+DROP TABLE t_tz_rewrite;
