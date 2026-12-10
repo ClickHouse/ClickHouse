@@ -1020,51 +1020,53 @@ Similar to GraphiteMergeTree, the HDFS engine supports extended configuration us
 
 ### Configuration options {#configuration-options}
 
-#### Supported by libhdfs3 {#supported-by-libhdfs3}
+#### Supported parameters {#supported-by-libhdfs3}
+
+The names and the defaults of the parameters are the same as in libhdfs3, the HDFS client library that ClickHouse used before.
+The timeouts are in milliseconds.
 
 | **parameter**                                         | **default value**       |
 | -                                                  | -                    |
 | rpc\_client\_connect\_tcpnodelay                      | true                    |
-| dfs\_client\_read\_shortcircuit                       | true                    |
-| output\_replace-datanode-on-failure                   | true                    |
-| input\_notretry-another-node                          | false                   |
-| input\_localread\_mappedfile                          | true                    |
-| dfs\_client\_use\_legacy\_blockreader\_local          | false                   |
-| rpc\_client\_ping\_interval                           | 10  * 1000              |
 | rpc\_client\_connect\_timeout                         | 600 * 1000              |
 | rpc\_client\_read\_timeout                            | 3600 * 1000             |
 | rpc\_client\_write\_timeout                           | 3600 * 1000             |
+| rpc\_client\_timeout                                  | 3600 * 1000             |
 | rpc\_client\_socket\_linger\_timeout                  | -1                      |
 | rpc\_client\_connect\_retry                           | 10                      |
-| rpc\_client\_timeout                                  | 3600 * 1000             |
+| rpc\_client\_max\_idle                                | 10 * 1000               |
+| dfs\_client\_failover\_max\_attempts                  | 15                      |
 | dfs\_default\_replica                                 | 3                       |
-| input\_connect\_timeout                               | 600 * 1000              |
-| input\_read\_timeout                                  | 3600 * 1000             |
-| input\_write\_timeout                                 | 3600 * 1000             |
-| input\_localread\_default\_buffersize                 | 1 * 1024 * 1024         |
+| dfs\_default\_blocksize                               | 64 * 1024 * 1024        |
 | dfs\_prefetchsize                                     | 10                      |
+| dfs\_client\_use\_datanode\_hostname                  | false                   |
+| dfs\_client\_read\_shortcircuit                       | true                    |
+| dfs\_domain\_socket\_path                             | ""                      |
+| dfs\_client\_use\_legacy\_blockreader\_local          | false                   |
+| input\_connect\_timeout                               | 60 * 1000               |
+| input\_read\_timeout                                  | 60 * 1000               |
+| input\_write\_timeout                                 | 60 * 1000               |
 | input\_read\_getblockinfo\_retry                      | 3                       |
-| input\_localread\_blockinfo\_cachesize                | 1000                    |
 | input\_read\_max\_retry                               | 60                      |
+| input\_notretry-another-node                          | false                   |
 | output\_default\_chunksize                            | 512                     |
 | output\_default\_packetsize                           | 64 * 1024               |
 | output\_default\_write\_retry                         | 10                      |
+| output\_replace-datanode-on-failure                   | true                    |
 | output\_connect\_timeout                              | 600 * 1000              |
 | output\_read\_timeout                                 | 3600 * 1000             |
 | output\_write\_timeout                                | 3600 * 1000             |
 | output\_close\_timeout                                | 3600 * 1000             |
-| output\_packetpool\_size                              | 1024                    |
-| output\_heartbeat\_interval                          | 10 * 1000               |
-| dfs\_client\_failover\_max\_attempts                  | 15                      |
-| dfs\_client\_read\_shortcircuit\_streams\_cache\_size | 256                     |
-| dfs\_client\_socketcache\_expiryMsec                  | 3000                    |
-| dfs\_client\_socketcache\_capacity                    | 16                      |
-| dfs\_default\_blocksize                               | 64 * 1024 * 1024        |
+| output\_heartbeat\_interval                           | 10 * 1000               |
 | dfs\_default\_uri                                     | "hdfs://localhost:9000" |
 | hadoop\_security\_authentication                      | "simple"                |
 | hadoop\_security\_kerberos\_ticket\_cache\_path       | ""                      |
-| dfs\_client\_log\_severity                            | "INFO"                  |
-| dfs\_domain\_socket\_path                             | ""                      |
+
+The parameters of libhdfs3 that tune its internal caches, thread pools and logging are accepted and ignored:
+`input_localread_mappedfile`, `input_localread_default_buffersize`, `input_localread_blockinfo_cachesize`,
+`rpc_client_ping_interval`, `output_packetpool_size`, `dfs_client_read_shortcircuit_streams_cache_size`,
+`dfs_client_socketcache_expiryMsec`, `dfs_client_socketcache_capacity`, `dfs_client_read_striped_thread-pool_size`,
+`dfs_client_log_severity`.
 
 [HDFS Configuration Reference](https://hawq.apache.org/docs/userguide/2.3.0.0-incubating/reference/HDFSConfigurationParameterReference.html) might explain some parameters.
 
@@ -1075,24 +1077,37 @@ Similar to GraphiteMergeTree, the HDFS engine supports extended configuration us
 |hadoop\_kerberos\_keytab                               | ""                      |
 |hadoop\_kerberos\_principal                            | ""                      |
 |libhdfs3\_conf                                         | ""                      |
+|dfs\_namenode\_kerberos\_principal                     | ""                      |
+|dfs\_datanode\_kerberos\_principal                     | ""                      |
+|ipc\_client\_fallback-to-simple-auth-allowed           | false                   |
 
 ### Limitations {#limitations}
 * `hadoop_security_kerberos_ticket_cache_path` and `libhdfs3_conf` can be global only, not user specific
+* The connections are authenticated, but neither signed nor encrypted: the RPC protection (`hadoop.rpc.protection`) must be `authentication`,
+and the data transfer between ClickHouse and the datanodes is not protected by SASL (`dfs.data.transfer.protection` must not be set).
+* Erasure-coded files are supported with the `RS` and `XOR` codecs. A write of an erasure-coded file continues if up to the number of parity units
+of a block group fail.
+* HDFS disks with the `plain` metadata type are not supported.
 
 ## Kerberos support {#kerberos-support}
 
 If the `hadoop_security_authentication` parameter has the value `kerberos`, ClickHouse authenticates via Kerberos.
 Parameters are [here](#clickhouse-extras) and `hadoop_security_kerberos_ticket_cache_path` may be of help.
-Note that due to libhdfs3 limitations only old-fashioned approach is supported,
-datanode communications are not secured by SASL (`HADOOP_SECURE_DN_USER` is a reliable indicator of such
-security approach). Use `tests/integration/test_storage_kerberized_hdfs/hdfs_configs/bootstrap.sh` for reference.
+Only the authentication is supported, datanode communications are not secured by SASL (`HADOOP_SECURE_DN_USER` is a reliable indicator of such
+security approach).
 
-If `hadoop_kerberos_keytab`, `hadoop_kerberos_principal` or `hadoop_security_kerberos_ticket_cache_path` are specified, Kerberos authentication will be used. `hadoop_kerberos_keytab` and `hadoop_kerberos_principal` are mandatory in this case.
+If `hadoop_kerberos_keytab` and `hadoop_kerberos_principal` are specified, ClickHouse gets the Kerberos ticket with `kinit` and renews it. They do not select the authentication: `hadoop_security_authentication` must be `kerberos` for that.
+
+As in Hadoop, the Kerberos principals of the servers must be configured: `dfs_namenode_kerberos_principal`, and `dfs_datanode_kerberos_principal`
+for the calls to the datanodes that are authenticated with Kerberos rather than a block access token, for example, `hdfs/_HOST@EXAMPLE.COM`,
+where `_HOST` is replaced with the canonical name of the server. They are also read from `libhdfs3_conf`, so a copy of `hdfs-site.xml` of the cluster has them.
+A server without security is refused, unless `ipc_client_fallback-to-simple-auth-allowed` is `true`.
 ## HDFS Namenode HA support {#namenode-ha}
 
-libhdfs3 support HDFS namenode HA.
+ClickHouse supports HDFS namenode HA: a request is sent to the next namenode of a nameservice if a namenode is in the standby state or cannot be reached,
+up to `dfs_client_failover_max_attempts` times.
 
-- Copy `hdfs-site.xml` from an HDFS node to `/etc/clickhouse-server/`.
+- Copy `hdfs-site.xml` from an HDFS node to `/etc/clickhouse-server/`. ClickHouse reads `dfs.ha.namenodes.<nameservice>` and `dfs.namenode.rpc-address.<nameservice>.<namenode>` from it.
 - Add following piece to ClickHouse config file:
 
 ```xml
@@ -1109,7 +1124,7 @@ libhdfs3 support HDFS namenode HA.
 - `_file` — Name of the file. Type: `LowCardinality(String)`.
 - `_size` — Size of the file in bytes. Type: `Nullable(UInt64)`. If the size is unknown, the value is `NULL`.
 - `_time` — Last modified time of the file. Type: `Nullable(DateTime)`. If the time is unknown, the value is `NULL`.
-- `_etag` — ETag of the file. Type: `LowCardinality(String)`. HDFS has no native ETag, so the value is synthesized from the file's modification time and size as `<mtime_seconds>_<size>`. Because `libhdfs3` exposes the modification time only at one-second precision, a rewrite within the same second that keeps the same size yields the same value; for that reason this synthesized ETag is not used as a content-cache key.
+- `_etag` — ETag of the file. Type: `LowCardinality(String)`. HDFS has no native ETag, so the value is synthesized from the file's modification time and size as `<mtime_seconds>_<size>`. Because the modification time is used at one-second precision, a rewrite within the same second that keeps the same size yields the same value; for that reason this synthesized ETag is not used as a content-cache key.
 
 ## Storage settings {#storage-settings}
 
@@ -1368,7 +1383,7 @@ ClickHouse supports partition pruning during SELECT queries for Iceberg tables, 
 
 Enable `allow_insert_into_iceberg` to use this operation.
 
-The operation is supported only for Iceberg `format-version` 2 tables with a single, non-evolved partition spec. Each manifest containing the selected partition must contain no files from other partitions. If a manifest is shared by the selected partition and another partition, the operation fails without changing the table. With `iceberg_insert_single_manifest_for_all_partitions` enabled, each insert stream of an `INSERT` writes the files of all partitions it received into one manifest (exactly one manifest per `INSERT` with `max_insert_threads = 1`), so a partition written by the same `INSERT` as other partitions cannot be dropped. The operation also rejects affected manifests containing equality-delete files.
+The operation is supported only for Iceberg `format-version` 2 tables with a single, non-evolved partition spec. A data manifest that also contains files of other partitions, for example a manifest merged on `INSERT` or written with `iceberg_insert_single_manifest_for_all_partitions` enabled, is rewritten without the files of the dropped partition. If such a manifest cannot be rewritten (its data files are encrypted with per-file `key_metadata`, it holds partition values ClickHouse cannot write, or its schema has no `schema-id` and is not a schema of the table metadata), the operation fails with a `NOT_IMPLEMENTED` exception without changing the table. The operation also rejects affected manifests containing equality-delete files, and delete manifests that also contain files of other partitions.
 
 The partition value follows the same rules as for `MergeTree`. For a single-column partition, pass a scalar literal; for a multi-column partition, pass a tuple of values:
 
@@ -1409,6 +1424,13 @@ This produces a new snapshot (a `replace` operation) that references the same da
 - `OPTIMIZE TABLE ... MANIFEST` is supported only for Iceberg tables. Running it against any other table engine throws an exception.
 - `OPTIMIZE TABLE ... MANIFEST` is supported only for Iceberg format-version 2 tables. Running it against a format-version 1 table throws an exception, and so does running it against a format-version 3 table, because the v3 row-lineage `first_row_id` metadata is not yet round-tripped through the manifest rewrite.
 - `OPTIMIZE TABLE ... MANIFEST` is not supported for encrypted Iceberg tables whose data files contain per-file `key_metadata`. Preserving this encryption metadata across a manifest rewrite is not yet implemented, so the statement throws a `NOT_IMPLEMENTED` exception.
+
+### Merge of manifest files on insert {#manifest-merge-on-insert}
+
+Every `INSERT` adds new manifest files to the table, so without compaction their number grows with the number of inserts. Like other Iceberg writers, `INSERT` merges the small manifest files of the current snapshot as part of the same commit. No experimental setting is needed, and no separate snapshot is created: the new `append` snapshot lists the same data files, so only the manifest layer is rearranged. The merge is done only for Iceberg format-version 2 tables, and the `iceberg_insert_merge_manifests` setting (enabled by default) turns it off. It has two steps:
+
+- The new manifest file of a partition takes over the entries of the newest manifest files of the same single partition, up to `iceberg_insert_manifest_target_size_bytes` bytes of them, once there are at least `iceberg_insert_manifest_min_count_to_merge` (default `20`) manifest files of the partition together with the new one. Only manifest files with the partition spec, the schema and the file format of the insert are merged this way, and not with `iceberg_insert_single_manifest_for_all_partitions` enabled.
+- The small data manifest files that are left, whatever their partitions, partition specs and schemas, are merged into fewer, larger ones when the new snapshot would have more of them than the table property `commit.manifest.min-count-to-merge`, or, when the property is not set, the `iceberg_manifest_min_count_to_compact` setting (default `100`). A manifest file merged this way spans partitions and holds up to the number of entries that fit in the table property `commit.manifest.target-size-bytes` (default 8 MiB). A data manifest file counts as small when it holds less than half of that; larger ones are kept as they are, and so are manifest files with encrypted data files or with partition values ClickHouse cannot write. Setting the table property `commit.manifest-merge.enabled` to `false` disables this step.
 
 ## Processing of tables with deleted rows {#deleted-rows}
 

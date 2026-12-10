@@ -95,7 +95,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsNonZeroUInt64 text_index_posting_list_block_size;
     extern const MergeTreeSettingsTextIndexPostingListCodec text_index_posting_list_codec;
     extern const MergeTreeSettingsMergeTreeTextIndexSerializationVersion text_index_serialization_version;
-    extern const MergeTreeSettingsBool allow_experimental_text_index_phrase_search;
+    extern const MergeTreeSettingsBool enable_text_index_phrase_search;
 }
 
 namespace Setting
@@ -119,9 +119,9 @@ static_assert(static_cast<UInt64>(IPostingListCodec::Type::PFor) == 2);
 /// within one index.
 static constexpr bool DEFAULT_POSITIONS = false;
 
-/// Fixed for the same reason. A phrase with slop below the gap cannot span two elements of an `Array` row.
-/// The maximum keeps the gap a one-byte VarUInt in the header and bounds the growth of the positions.
+/// Fixed for the same reason. A phrase with slop below the gap cannot span two `Array` elements.
 static constexpr UInt64 DEFAULT_POSITION_INCREMENT_GAP = 63;
+/// Keeps the gap a one-byte VarUInt and bounds the growth of positions.
 static constexpr UInt64 MAX_POSITION_INCREMENT_GAP = 127;
 
 static String formatTokensForLogs(const ITokenizer & tokenizer, const std::vector<String> & tokens)
@@ -802,6 +802,16 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
     LOG_TEST(getLogger("MergeTreeIndexGranuleText"), "Reading tokens {} from part {}",
         formatTokensForLogs(*condition_text.getTokenizer(), tokens_to_read), state.part_info.getDataPartStorage()->getFullPath());
 
+    auto record_missing_token = [&](std::string_view token)
+    {
+        if (use_negative_tokens_cache)
+        {
+            tokens_cache->setNotFound(TextIndexTokensCache::hash(index_id_for_caches, token));
+            ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeMisses);
+        }
+        analyzer->addMissingToken(token);
+    };
+
     /// Collect blocks ids in the same order as tokens are sorted by cardinality.
     std::vector<size_t> blocks_ids_to_read;
     std::unordered_map<size_t, std::vector<std::string_view>> block_id_to_tokens;
@@ -809,8 +819,13 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
     for (const auto & token : tokens_to_read)
     {
         size_t idx = sparse_index.upperBound(token);
-        if (idx != 0)
-            --idx;
+        if (idx == 0)
+        {
+            /// The first token in the sparse index is the dictionary minimum.
+            record_missing_token(token);
+            continue;
+        }
+        --idx;
 
         auto [it, inserted] = block_id_to_tokens.try_emplace(idx);
         if (inserted)
@@ -842,14 +857,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         auto [matched_indices, missing_tokens] = matchTokens(block_tokens, std::move(needed_tokens));
 
         for (const auto & token : missing_tokens)
-        {
-            if (use_negative_tokens_cache)
-            {
-                tokens_cache->setNotFound(TextIndexTokensCache::hash(index_id_for_caches, token));
-                ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeMisses);
-            }
-            analyzer->addMissingToken(token);
-        }
+            record_missing_token(token);
 
         if (analyzer->alwaysFalse())
         {
@@ -2119,7 +2127,7 @@ UInt32 MergeTreeIndexTextGranuleBuilder::takeTokenPositions(UInt32 count)
 
 void MergeTreeIndexTextGranuleBuilder::startElement()
 {
-    /// The first element of a row, and elements after ones without tokens, add no gap of their own.
+    /// No gap before the first token of a row, and elements without tokens add none.
     if (current_token_position != 0)
         pending_position_gap = params.position_increment_gap;
 }
@@ -2378,7 +2386,7 @@ void MergeTreeIndexAggregatorText::update(const Block & block, size_t * pos, siz
 
     if (postprocessor->hasActions() && !use_postprocessor_drop_fast_path)
     {
-        /// The postprocessor maps tokens 1:1, so the element token offsets also apply to the postprocessed tokens.
+        /// The postprocessor maps tokens 1:1, so the element offsets stay valid.
         IColumn::Offsets element_token_offsets;
         const bool track_elements = params.enable_positions && params.position_increment_gap != 0;
         ColumnPtr tokenized
@@ -2778,9 +2786,9 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
 
     bool enable_positions = extractFieldOption<UInt64>(options, ARGUMENT_POSITIONS).value_or(DEFAULT_POSITIONS) != 0;
 
-    /// Only the elements of an `Array` row are separated. With the `array` tokenizer every element is one token, and a phrase spans elements.
+    /// Only the elements of an `Array` row are separated.
     UInt64 position_increment_gap = extractFieldOption<UInt64>(options, ARGUMENT_POSITION_INCREMENT_GAP).value_or(DEFAULT_POSITION_INCREMENT_GAP);
-    if (!enable_positions || !isArray(index.data_types[0]) || tokenizer->getType() == ITokenizer::Type::Array)
+    if (!enable_positions || !isArray(index.data_types[0]))
         position_increment_gap = 0;
 
     String posting_list_codec_name = extractFieldOption<String>(options, ARGUMENT_POSTING_LIST_CODEC)
@@ -2852,19 +2860,14 @@ void textIndexValidator(const IndexDescription & index, bool /*is_stored_definit
     if (positions > 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' must be 0 or 1, but got {}", ARGUMENT_POSITIONS, positions);
 
-    if (positions && !settings[MergeTreeSetting::allow_experimental_text_index_phrase_search])
+    if (positions && !settings[MergeTreeSetting::enable_text_index_phrase_search])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Text index argument '{}' is experimental. Enable it with the MergeTree setting "
-            "`allow_experimental_text_index_phrase_search = 1`.", ARGUMENT_POSITIONS);
+            "Text index argument '{}' requires the MergeTree setting `enable_text_index_phrase_search` to be enabled.", ARGUMENT_POSITIONS);
 
     if (auto position_increment_gap = extractFieldOption<UInt64>(options, ARGUMENT_POSITION_INCREMENT_GAP))
     {
         if (!positions)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' requires '{} = 1'", ARGUMENT_POSITION_INCREMENT_GAP, ARGUMENT_POSITIONS);
-
-        if (tokenizer->getType() == ITokenizer::Type::Array)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' is not supported with the `{}` tokenizer",
-                ARGUMENT_POSITION_INCREMENT_GAP, ArrayTokenizer::getExternalName());
 
         if (*position_increment_gap < 1 || *position_increment_gap > MAX_POSITION_INCREMENT_GAP)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' must be between 1 and {}, but got {}",

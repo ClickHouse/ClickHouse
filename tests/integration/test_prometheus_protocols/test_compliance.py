@@ -910,3 +910,12 @@ def test_promqltest_label_escapes_round_trip(tmp_path):
         assert promqltest.compare_eval(case, tsv, err) == ("passed", "")
     finally:
         node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+def test_promqltest_expanding_series_values():
+    # The expected values are what Prometheus 3.16.0 loads for these lines.
+    def last_value(line):
+        return promqltest.parse_series_line(line).samples[-1].value
+
+    assert last_value("m 0+99.01x100") == 9901.000000000016
+    assert last_value("m 1-0.1x10") == 1.3877787807814457e-16
