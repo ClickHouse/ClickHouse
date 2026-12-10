@@ -132,10 +132,10 @@ Block ArrayJoinAction::transformHeader(const Block & header, const NameSet & col
     return res;
 }
 
-/// an array of Nothing with the sizes of the column, so the code for arrays works for it; for LEFT an empty array has one element
+/// an array of Nothing with the sizes of the column, so the array code works as is
 static ColumnWithTypeAndName getArrayOfSizes(const ColumnWithTypeAndName & column, bool is_left)
 {
-    /// a replicated column keeps its values one time: read the sizes there, do not make the full column
+    /// read the sizes of a replicated column without making it full
     auto full_column = column.column->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
     const auto * replicated = typeid_cast<const ColumnReplicated *>(full_column.get());
     const auto & values = replicated ? replicated->getNestedColumn() : full_column;

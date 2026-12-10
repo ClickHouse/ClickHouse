@@ -41,7 +41,7 @@ public:
     [[nodiscard]] bool isLeft() const { return array_join.is_left; }
     [[nodiscard]] bool isUnaligned() const { return is_unaligned; }
 
-    /// array joined columns whose elements nothing reads: the input has the array or its sizes, the output has no such column
+    /// array joined columns that nothing reads the elements of
     [[nodiscard]] const NameSet & getOnlySizesColumns() const { return only_sizes_columns; }
 
     /// the step as arrayJoin(col), or arrayJoin(emptyArrayToSingle(col)) for LEFT, empty if it has no such form
@@ -65,15 +65,12 @@ public:
 
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
-    /// Every column of the input is a column of the output in the same order, an array joined column with the type of
-    /// its elements. The ones the step reads are always needed: the array joined ones decide how many rows there are,
-    /// and the filter of the elements reads row columns as well. The step drops only an array joined column of which
-    /// nothing reads the elements: it then uses only the sizes of the arrays.
+    /// the step drops only an array joined column that nothing reads the elements of
     [[nodiscard]] bool canRemoveUnusedColumns() const override;
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
-    /// a column the step does not read can come as its subcolumns, a sizes-only array as its size0
+    /// a column the step does not read passes as subcolumns, a sizes-only array as size0
     [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
     ReplacedColumns replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
 
@@ -83,7 +80,6 @@ private:
     /// The columns of the input the step reads: the array joined ones, and the ones the filter of the elements reads.
     [[nodiscard]] NameSet getReadColumns() const;
 
-    /// the position in the input header of each column of the output header
     [[nodiscard]] VectorWithMemoryTracking<size_t> getInputPositionsOfOutputs() const;
 
     ArrayJoin array_join;

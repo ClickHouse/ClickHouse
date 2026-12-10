@@ -32,7 +32,7 @@ class ArrayJoinAction
 {
 public:
     NameSet columns;
-    /// only the sizes of these arrays are used: the input has the array or its sizes, the result has no such column
+    /// only the sizes of these are used, the result has no such column
     NameSet only_sizes_columns;
     bool is_left = false;
     bool is_unaligned = false;

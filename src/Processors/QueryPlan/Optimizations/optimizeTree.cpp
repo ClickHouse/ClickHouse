@@ -275,7 +275,7 @@ void optimizeTreeFirstPass(
     }
 
     /// a pass over the whole plan, so the local optimizations run again after it
-    /// it runs after the unused columns are gone: a column that nothing reads must not keep its source whole
+    /// after the unused columns are gone, so an unread column does not keep its source whole
     if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
     {
         ++total_applied_optimizations;

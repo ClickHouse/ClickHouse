@@ -30,7 +30,7 @@
     <!-- a selective filter is fused into LEFT ARRAY JOIN, so the eager passenger is copied only for the elements it keeps -->
     <query>SELECT id, arrayJoin(emptyArrayToSingle(tags)) AS tag, payload FROM array_join_sorted WHERE tag = 't2' SETTINGS max_threads = 1, enable_lazy_columns_replication = 0 FORMAT Null</query>
 
-    <!-- no element of the array is used, so only the sizes of the array are read -->
+    <!-- only the sizes of the array are read -->
     <query>SELECT count(), sum(id) FROM array_join_sorted ARRAY JOIN tags SETTINGS max_threads = 1</query>
     <query>SELECT sum(id) FROM array_join_sorted LEFT ARRAY JOIN tags SETTINGS max_threads = 1</query>
 

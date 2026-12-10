@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# a forged plan can mark any UInt64 column as the sizes of an array, and can add an element filter to such a step
+# a forged plan with sizes-only columns: the sizes must not overflow, an element filter is refused
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -35,15 +35,15 @@ def forge(label, flags):
             + client + sb("") + vu(0) + vu(1) + bytes(7))   # depth, patch, no tracing/replicas/script/jwt
     address = E("CLICKHOUSE_HOST", "127.0.0.1"), int(E("CLICKHOUSE_PORT_TCP", "9000"))
     with socket.create_connection(address, timeout=60) as s:
-        # the hello, the addendum and the query go at once: the reply of the server to the hello is not parsed
+        # hello, addendum and query at once, the server hello is not parsed
         s.sendall(vu(0) + client + sb(E("CLICKHOUSE_DATABASE", "default")) + sb(USER) + sb(E("CLICKHOUSE_PASSWORD", ""))
                   + sb("") + sb("notchunked") + sb("notchunked") + vu(0)
                   + vu(1) + sb("") + info + sb("") + sb("") + sb("")
                   + vu(7) + NUL + sb("SELECT 1") + sb("")   # 7 == QueryProcessingStage::QueryPlan
                   + vu(13) + plan
-                  # an empty `Data` block ends the external tables
+                  # an empty Data block ends the external tables
                   + vu(2) + sb("") + vu(1) + NUL + vu(2) + b"\xff" * 4 + vu(0) + vu(0) + vu(0))
-        # the code is before the name of the exception; a timeout or a lost connection fails the test
+        # the code is right before the exception name
         data = b""
         while (position := data.find(b"\x0dDB::Exception")) < 4:
             chunk = s.recv(65536)

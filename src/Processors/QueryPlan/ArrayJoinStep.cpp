@@ -31,7 +31,6 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsNonZeroUInt64 max_block_size;
 }
 
-/// the subcolumn of an array or of a map that has the number of its elements
 static constexpr std::string_view sizes_subcolumn = "size0";
 
 static ITransformingStep::Traits getTraits()
@@ -69,7 +68,7 @@ void ArrayJoinStep::updateOutputHeader()
 
 std::optional<ActionsDAG> ArrayJoinStep::toActionsDAG() const
 {
-    /// a column of which only the sizes are used can be the sizes, not an array
+    /// a sizes-only column can be the sizes, not an array
     if (is_unaligned || !only_sizes_columns.empty())
         return {};
 
