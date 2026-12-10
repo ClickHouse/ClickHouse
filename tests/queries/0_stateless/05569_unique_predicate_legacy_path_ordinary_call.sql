@@ -6,7 +6,7 @@ CREATE TABLE t_unique_ordinary_call (a UInt32, CONSTRAINT c CHECK __unique(a) > 
 INSERT INTO t_unique_ordinary_call VALUES (1); -- { serverError UNKNOWN_FUNCTION }
 DROP TABLE t_unique_ordinary_call;
 
--- The predicate itself is rejected in a constraint.
-CREATE TABLE t_unique_predicate_constraint (a UInt32, CONSTRAINT c CHECK UNIQUE(SELECT 1) = 1) ENGINE = MergeTree ORDER BY a; -- { serverError NOT_IMPLEMENTED }
+-- The predicate itself is rejected in a constraint: its subquery is not allowed there.
+CREATE TABLE t_unique_predicate_constraint (a UInt32, CONSTRAINT c CHECK UNIQUE(SELECT 1) = 1) ENGINE = MergeTree ORDER BY a; -- { serverError BAD_ARGUMENTS }
 
 SELECT 'ok';
