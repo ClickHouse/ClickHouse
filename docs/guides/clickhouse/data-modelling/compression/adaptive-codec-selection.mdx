@@ -1,0 +1,149 @@
+---
+slug: /data-compression/adaptive-codec-selection
+title: 'Adaptive codec selection'
+sidebarTitle: 'Adaptive codec selection'
+description: 'How ClickHouse chooses a compression codec for every block of a column by itself'
+keywords: ['compression', 'codec', 'adaptive', 'T64', 'ALP']
+doc_type: 'guide'
+---
+
+Specialized codecs such as `T64` and `ALP` can shrink the right data dramatically. Choosing them by hand takes knowledge of the data and no single choice fits a column whose data changes over time. With adaptive codec selection, ClickHouse makes the choice for you, separately for every block of a column.
+
+It is on by default since ClickHouse 26.12 and needs no change to your tables:
+
+- Columns get smaller where a specialized codec helps and stay as they are where it doesn't.
+- Queries often get faster. A smaller block is less to read and the specialized codecs are usually cheaper to decode than the default `LZ4` or `ZSTD`.
+- Inserts are not affected.
+- It can be turned off at any time. All data stays readable.
+
+## See it work {#see-it-work}
+
+Create a table without any `CODEC` clause, insert two batches and merge them:
+
+```sql
+CREATE TABLE adaptive
+(
+    time DateTime,
+    user_id UInt64
+)
+ENGINE = MergeTree
+ORDER BY time;
+
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 1000000 + number, cityHash64(1000000 + number) FROM numbers(1000000);
+
+OPTIMIZE TABLE adaptive;
+```
+
+The [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function shows which codec the blocks of each column use:
+
+```sql
+SELECT column, sumMap(codec_block_counts) AS codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive')
+GROUP BY column
+ORDER BY column;
+```
+
+```text
+   ┌─column──┬─codec_block_counts─┐
+1. │ time    │ {'T64, LZ4':123}   │
+2. │ user_id │ {'NONE':245}       │
+   └─────────┴────────────────────┘
+```
+
+`time` grows steadily, so `T64`, which stores only the bits that vary within a block, followed by `LZ4` (the default codec for a part this small) beat `LZ4` alone on every block. `user_id` holds hashes that no codec can shrink, so its blocks are stored raw.
+
+## How it works {#how-it-works}
+
+Selection applies to columns that use the default codec: columns with no `CODEC` clause or with `CODEC(Default)`. A column with any explicit codec, such as `CODEC(ZSTD(3))` or `CODEC(Delta, Default)`, is left alone.
+
+For a block of such a column, ClickHouse tries up to three codecs and keeps the smallest result:
+
+1. The table's default codec, such as `LZ4` or `ZSTD(3)`.
+2. The specialized codec for the column type.
+3. The specialized codec followed by the default codec.
+
+A block that none of them makes smaller is stored raw, which shows as `NONE`.
+
+The specialized codec depends on the column type:
+
+- `T64` for integers up to 64 bits, enums, dates and times, `Decimal32`, `Decimal64` and `IPv4`.
+- `ALP` for `Float32` and `Float64`.
+- Other types, such as `String`, have no specialized codec, so only the default codec is tried. The fallback to `NONE` applies to them too.
+
+To keep merges fast, this is done on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks. The blocks in between reuse its winner.
+
+Selection runs during merges and mutations, where the data is rewritten anyway. Inserts always write with the default codec. A freshly inserted part therefore shows only the default codec. Its blocks get their own codecs when the part is merged. [`OPTIMIZE TABLE`](/reference/statements/optimize) starts a merge right away, as in the example above.
+
+Every block records the codec it was written with, so reading needs no setting.
+
+Selection tries only `T64` and `ALP`. Other codecs, such as `Delta`, still have to be set by hand. See [Choosing the right column compression codec](/guides/clickhouse/data-modelling/compression/compression-in-clickhouse#choosing-the-right-column-compression-codec).
+
+## Observability {#observability}
+
+The codecs of each part, per column:
+
+```sql
+SELECT part_name, column, sumMap(codec_block_counts) AS codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive')
+GROUP BY part_name, column
+ORDER BY part_name, column;
+```
+
+The function names a codec without its level, so `ZSTD(3)` shows as `ZSTD(1)`. It returns no counts for `Compact` parts. Selecting `codec_block_counts` reads the data files, so it takes time on a large table.
+
+The size of each column:
+
+```sql
+SELECT name,
+    formatReadableSize(data_compressed_bytes) AS compressed_size,
+    formatReadableSize(data_uncompressed_bytes) AS uncompressed_size
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'adaptive';
+```
+
+[`system.parts_columns`](/reference/system-tables/parts_columns) has the same sizes for each part.
+
+## FAQ {#faq}
+
+### Does it slow down inserts? {#does-it-slow-down-inserts}
+
+No. Inserts write with the default codec. Selection runs later, during merges and mutations.
+
+### Does it change query results? {#does-it-change-query-results}
+
+No. The data read back is the same and it is often read faster.
+
+### What happens if I turn it off? {#what-happens-if-i-turn-it-off}
+
+```sql
+ALTER TABLE adaptive MODIFY SETTING enable_adaptive_codec_selection = 0;
+```
+
+All data stays readable. Blocks keep the codec they were written with until a later merge or mutation rewrites them with the default codec.
+
+### How do I keep one column out of it? {#how-do-i-keep-one-column-out-of-it}
+
+Give the column an explicit codec, for example `CODEC(LZ4)`. Columns with an explicit codec are never changed.
+
+### What is the default codec that selection works with? {#what-is-the-default-codec}
+
+By default it is `LZ4` for parts smaller than 100 MiB and `ZSTD(3)` for larger ones. You can change it for a table with the [`default_compression_codec`](/reference/settings/merge-tree-settings/other#default_compression_codec) setting or for the whole server in the [`compression`](/reference/settings/server-settings/settings/other#compression) configuration.
+
+### Does it work with `TTL ... RECOMPRESS`? {#does-it-work-with-ttl-recompress}
+
+A [`RECOMPRESS CODEC(...)`](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl) rule with an explicit codec, such as `ZSTD(17)`, wins. Parts rewritten by the rule use exactly that codec. With `RECOMPRESS CODEC(Default)`, selection still applies.
+
+### Does it work with encryption codecs? {#does-it-work-with-encryption-codecs}
+
+When the table's default codec includes an encryption codec, such as `AES_128_GCM_SIV`, selection is skipped, so every block stays encrypted.
+
+### Can it make a query slower? {#can-it-make-a-query-slower}
+
+Rarely. Most columns get smaller and faster to read at the same time. Data that nothing can compress is stored raw, which is the fastest form to read. The one exception is a column that is almost incompressible, where a specialized codec saves only a few percent. Reading it then includes a decoding step that a plain copy would not need. If a query on such a column matters more than those few percent, give the column `CODEC(NONE)`.
+
+## Related content {#related-content}
+
+- [`CODEC` reference](/reference/statements/create/table/codec#adaptive-codec-selection)
+- Settings [`enable_adaptive_codec_selection`](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) and [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period)
+- [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function
