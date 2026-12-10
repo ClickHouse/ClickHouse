@@ -815,6 +815,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         if (auto named_collection = tryGetNamedCollectionWithOverrides(
                 arguments,
                 args.context,
+                mysqlPostgreSQLSecretArguments(3),
                 /*throw_unknown_collection=*/ true,
                 /*complex_args=*/ nullptr,
                 /*dependent_table_id=*/ nullptr,

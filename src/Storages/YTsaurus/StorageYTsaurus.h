@@ -6,6 +6,7 @@
 #if USE_YTSAURUS
 
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <Core/YTsaurus/YTsaurusClient.h>
 #include <Storages/YTsaurus/YTsaurusSettings.h>
@@ -73,6 +74,9 @@ private:
 
     LoggerPtr log;
 };
+
+/// The `SecretArgumentsSpec` of the `YTsaurus` table engine and the `ytsaurus` table function.
+SecretArgumentsSpec ytsaurusSecretArguments();
 
 }
 #endif

@@ -6,6 +6,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 #include <Interpreters/StorageID.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Storages/MutationCommands.h>
@@ -104,6 +105,8 @@ public:
     [[nodiscard]] virtual std::string getTypeName() const = 0;
     /// Engine name: S3, HDFS, Azure.
     [[nodiscard]] virtual std::string getEngineName() const = 0;
+    /// The spec of the engine, for the checks of named collection overrides.
+    [[nodiscard]] virtual SecretArgumentsSpec getSecretArgumentsSpec() const = 0;
     /// Sometimes object storages have something similar to chroot or namespace, for example
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
     [[nodiscard]] virtual std::string getNamespaceType() const { return "namespace"; }

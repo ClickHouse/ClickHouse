@@ -54,6 +54,9 @@ public:
     /// The secret keys of every source, see `SecretArgumentsRegistry::maskDictionarySourceValue`.
     [[nodiscard]] const UnorderedMapWithMemoryTracking<std::string, SecretArgumentsSpec> & getSecretArgumentsSpecs() const { return source_secret_arguments; }
 
+    /// Throws `UNKNOWN_ELEMENT_IN_CONFIG` if `source_type` is not registered.
+    [[nodiscard]] const SecretArgumentsSpec & getSecretArgumentsSpec(const std::string & source_type) const;
+
     [[nodiscard]] DictionarySourcePtr create(
         const std::string & name,
         const Poco::Util::AbstractConfiguration & config,

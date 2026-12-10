@@ -113,7 +113,7 @@ void registerDictionarySourceYTsaurus(DictionarySourceFactory & factory)
     };
     #endif
 
-    factory.registerSource("ytsaurus", create_dictionary_source, SecretArgumentsSpec{.secret_keys = {"oauth_token"}}, Documentation{
+    factory.registerSource("ytsaurus", create_dictionary_source, SecretArgumentsSpec{.secret_keys = {"oauth_token"}, .destination_keys = {"http_proxy_urls"}}, Documentation{
         .description = R"DOCS_MD(
 # YTsaurus dictionary source
 

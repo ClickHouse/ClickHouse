@@ -850,7 +850,10 @@ void findBigQuerySecretArguments(FunctionSecretArgumentsFinder & finder)
 SecretArgumentsSpec bigQuerySecretArguments()
 {
     /// Accepts positional arguments after named ones and models their slots itself.
-    return {.custom = findBigQuerySecretArguments, .custom_reads_named_arguments = true};
+    return {
+        .custom = findBigQuerySecretArguments,
+        .custom_reads_named_arguments = true,
+        .destination_keys = {"base_url", "storage_api_url", "token_url"}};
 }
 
 void registerStorageBigQuery(StorageFactory & factory);

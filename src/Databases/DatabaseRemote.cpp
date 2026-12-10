@@ -1218,7 +1218,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         String username = "default";
         SecretString password;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
             validateNamedCollection<ValidateKeysMultiset<ExternalDatabaseEqualKeysSet>>(
                 *named_collection,

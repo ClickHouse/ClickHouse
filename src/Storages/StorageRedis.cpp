@@ -370,6 +370,11 @@ void ReadFromRedis::describeActions(JSONBuilder::JSONMap & map) const
 
 namespace
 {
+    SecretArgumentsSpec redisSecretArguments()
+    {
+        return {.positional_secret_slots = {2}, .secret_keys = {"password"}, .destination_keys = {"host", "port"}};
+    }
+
     RedisConfiguration getRedisConfiguration(ASTs & engine_args, ContextPtr context, const StorageID & table_id)
     {
         RedisConfiguration configuration;
@@ -377,7 +382,7 @@ namespace
         if (engine_args.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Bad arguments count when creating Redis table engine");
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, true, nullptr, &table_id))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, redisSecretArguments(), true, nullptr, &table_id))
         {
             validateNamedCollection(
                 *named_collection,
@@ -725,7 +730,7 @@ void registerStorageRedis(StorageFactory & factory)
     };
 
     /// Redis('host:port', 'db_index', 'password', 'pool_size')
-    factory.registerStorage("Redis", createStorageRedis, SecretArgumentsSpec{.positional_secret_slots = {2}, .secret_keys = {"password"}}, features, Documentation{
+    factory.registerStorage("Redis", createStorageRedis, redisSecretArguments(), features, Documentation{
         .description = R"DOCS_MD(
 This engine allows integrating ClickHouse with [Redis](https://redis.io/). For Redis takes kv model, we strongly recommend you only query it in a point way, such as `where k=xx` or `where k in (xx, xx)`.
 

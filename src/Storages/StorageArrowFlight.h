@@ -3,6 +3,7 @@
 #include "config.h"
 
 #if USE_ARROWFLIGHT
+#include <Interpreters/SecretArgumentsSpec.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 
 
@@ -68,6 +69,9 @@ private:
     String dataset_name;
     Poco::Logger * log;
 };
+
+/// The `SecretArgumentsSpec` of the `ArrowFlight` table engine and the `arrowFlight` table function.
+SecretArgumentsSpec arrowFlightSecretArguments();
 
 void registerStorageArrowFlight(StorageFactory & factory);
 

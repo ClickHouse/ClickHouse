@@ -98,6 +98,7 @@ public:
     ObjectStorageType getType() const override { return type; }
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return engine_name; }
+    SecretArgumentsSpec getSecretArgumentsSpec() const override;
 
     Path getRawPath() const override { return blob_path; }
     void setRawPath(const Path & path) override { blob_path = path; }

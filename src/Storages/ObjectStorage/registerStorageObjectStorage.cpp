@@ -871,7 +871,7 @@ static void registerStorageHDFS(StorageFactory & factory)
         auto configuration = std::make_shared<StorageHDFSConfiguration>();
         return createStorageObjectStorage(args, configuration);
     },
-    SecretArgumentsSpec{},
+    hdfsSecretArguments(),
     {
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
@@ -1789,7 +1789,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             auto configuration = std::make_shared<StorageHDFSIcebergConfiguration>(storage_settings);
             return createStorageObjectStorage(args, configuration);
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
+        DataLake::withSecretSettings(hdfsSecretArguments()),
         {
             .supports_settings = true,
             .supports_sort_order = true,
@@ -2384,7 +2384,7 @@ Data types supported in Paimon partition keys:
             expandPaimonKeeperMacrosIfNeeded(args, storage_settings);
             return createStorageObjectStorage(args, configuration);
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
+        DataLake::withSecretSettings(hdfsSecretArguments()),
         {
             .supports_settings = true,
             .supports_schema_inference = true,

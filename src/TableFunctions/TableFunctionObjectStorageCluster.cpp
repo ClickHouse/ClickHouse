@@ -366,7 +366,7 @@ If your listing of files contains number ranges with leading zeros, use the cons
 - [HDFS engine](/reference/engines/table-engines/integrations/hdfs)
 - [HDFS table function](/reference/functions/table-functions/hdfs)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
-        SecretArgumentsSpec{},
+        hdfsSecretArguments(),
         {.allow_readonly = false}
     );
 #endif
@@ -474,7 +474,7 @@ SELECT * FROM icebergS3Cluster('cluster_simple', 'http://test.s3.amazonaws.com/c
             .syntax = "icebergHDFSCluster(cluster, uri, [format], [structure], [compression_method])",
             .category = FunctionDocumentation::Category::TableFunction
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
+        DataLake::withSecretSettings(hdfsSecretArguments()),
         {.allow_readonly = false}
     );
 #endif
@@ -560,7 +560,7 @@ A table with the specified structure for reading data from cluster in the specif
             .syntax = "paimonHDFSCluster(cluster, uri, [format], [structure], [compression_method])",
             .category = FunctionDocumentation::Category::TableFunction
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
+        DataLake::withSecretSettings(hdfsSecretArguments()),
         {.allow_readonly = false}
     );
 #endif

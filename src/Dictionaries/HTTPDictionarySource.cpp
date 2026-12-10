@@ -409,6 +409,7 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
                 {"url", maskQuotedURLCredentials},
                 {"endpoint", maskQuotedURLCredentials},
             },
+            .destination_keys = {"url", "endpoint"},
         },
         Documentation{
         .description = R"DOCS_MD(

@@ -24,7 +24,7 @@ The keys in a named collection must match the parameter names of the correspondi
 function, table engine, database, etc. In the examples below the parameter list is
 linked to for each type.
 
-Overriding a parameter stored in a named collection requires the `SHOW NAMED COLLECTIONS SECRETS` privilege on that collection, including when the parameter is marked `OVERRIDABLE`. Keys marked `NOT OVERRIDABLE` in SQL or `overridable="false"` in XML cannot be overridden. Adding a parameter that the collection does not store does not require this additional privilege. Aliases, such as `addresses_expr` for `host`, count as overrides of the stored parameter.
+Overriding a parameter stored in a named collection requires the `SHOW NAMED COLLECTIONS SECRETS` privilege on that collection, unless the parameter is explicitly marked `OVERRIDABLE` in SQL or `overridable="true"` in XML. Keys marked `NOT OVERRIDABLE` in SQL or `overridable="false"` in XML cannot be overridden. Adding a parameter that the collection does not store does not require this additional privilege, unless the parameter chooses where the stored credentials are sent, such as `url` for `url` and `s3`, or `host` and `port` for `remote` and the external databases. Aliases, such as `addresses_expr` for `host`, count as overrides of the stored parameter.
 
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
@@ -47,7 +47,7 @@ url = 'https://connection.url/'
 
 In the above example:
 
-* `key_1` can be overridden by users with `SHOW NAMED COLLECTIONS SECRETS` on the collection.
+* `key_1` can be overridden by any user who can use the collection.
 * `key_2` can never be overridden.
 * `url` can be overridden by users with `SHOW NAMED COLLECTIONS SECRETS` on the collection.
 
@@ -159,7 +159,7 @@ Changing the storage type requires a server restart; `SYSTEM RELOAD CONFIG` does
 
 In the above example:
 
-* `key_1` can be overridden by users with `SHOW NAMED COLLECTIONS SECRETS` on the collection.
+* `key_1` can be overridden by any user who can use the collection.
 * `key_2` can never be overridden.
 * `url` can be overridden by users with `SHOW NAMED COLLECTIONS SECRETS` on the collection.
 

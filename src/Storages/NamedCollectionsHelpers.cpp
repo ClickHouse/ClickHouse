@@ -17,6 +17,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <algorithm>
+#include <filesystem>
 
 namespace DB
 {
@@ -200,11 +201,18 @@ namespace
         return false;
     }
 
-    /// Throws if `key` replaces a stored key that is `NOT OVERRIDABLE`, unless a replayed definition replaces a stored `'auto'`.
-    /// Returns whether `key` replaces a stored key that requires the privilege `SHOW NAMED COLLECTIONS SECRETS`.
-    bool checkOverrideLockAndFindStoredKey(const NamedCollection & collection, const std::string & key, bool is_replayed_definition)
+    struct StoredKeyOverride
     {
-        bool overrides_stored_key = false;
+        /// Replaces a stored key without an explicit `OVERRIDABLE`, which requires `SHOW NAMED COLLECTIONS SECRETS`.
+        bool requires_privilege = false;
+        /// Replaces a stored key explicitly marked `OVERRIDABLE`: the creator of the collection allows anyone to replace it.
+        bool explicitly_overridable = false;
+    };
+
+    /// Throws if `key` replaces a stored key that is `NOT OVERRIDABLE`, unless a replayed definition replaces a stored `'auto'`.
+    StoredKeyOverride checkOverrideLockAndFindStoredKey(const NamedCollection & collection, const std::string & key, bool is_replayed_definition)
+    {
+        StoredKeyOverride result;
         const auto normalized_key = normalizeKey(key);
         for (const auto & stored_key : collection.getKeys())
         {
@@ -222,9 +230,12 @@ namespace
             if (replaces_auto)
                 continue;
 
-            overrides_stored_key = true;
+            if (collection.isOverridable(stored_key, /* default_value= */ false))
+                result.explicitly_overridable = true;
+            else
+                result.requires_privilege = true;
         }
-        return overrides_stored_key;
+        return result;
     }
 }
 
@@ -233,16 +244,22 @@ void checkNamedCollectionOverrideLock(const NamedCollection & collection, const 
     checkOverrideLockAndFindStoredKey(collection, key, /* is_replayed_definition= */ false);
 }
 
-void checkNamedCollectionOverride(const NamedCollection & collection, const std::string & key, ContextPtr context, bool is_replayed_definition)
+void checkNamedCollectionOverride(
+    const NamedCollection & collection, const std::string & key, ContextPtr context, const SecretArgumentsSpec & spec, bool is_replayed_definition)
 {
     if (!context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Checking an override of named collection key '{}' requires a context", key);
-    if (checkOverrideLockAndFindStoredKey(collection, key, is_replayed_definition))
+    const auto stored_key_override = checkOverrideLockAndFindStoredKey(collection, key, is_replayed_definition);
+    /// A destination the collection does not store would send the stored credentials wherever the user chooses.
+    const auto normalized_key = normalizeKey(key);
+    const bool is_destination = std::ranges::any_of(
+        spec.destination_keys, [&](const String & destination) { return areEquivalentKeys(normalized_key, destination); });
+    if (stored_key_override.requires_privilege || (is_destination && !stored_key_override.explicitly_overridable))
         context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection.getName());
 }
 
 void checkNamedCollectionOverridesInDictionarySource(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context)
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context, const SecretArgumentsSpec & spec)
 {
     auto collection_name = config.getString(config_prefix + ".name", "");
     if (collection_name.empty())
@@ -263,7 +280,7 @@ void checkNamedCollectionOverridesInDictionarySource(
         if (key == "name")
             continue;
 
-        checkNamedCollectionOverride(*collection, key, context);
+        checkNamedCollectionOverride(*collection, key, context, spec);
     }
 }
 
@@ -317,6 +334,7 @@ std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context)
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
     ContextPtr context,
+    const SecretArgumentsSpec & spec,
     bool throw_unknown_collection,
     VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> * complex_args,
     const StorageID * dependent_table_id,
@@ -346,7 +364,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     if (settings)
     {
         for (const auto & change : settings->changes)
-            checkNamedCollectionOverride(*collection, change.name, context);
+            checkNamedCollectionOverride(*collection, change.name, context, spec);
     }
 
     auto collection_copy = collection->duplicate();
@@ -367,10 +385,10 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
             const auto * function = (*it)->as<ASTFunction>();
             if (!function)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected key-value argument or function");
-            checkNamedCollectionOverride(*collection, function->name, context);
+            checkNamedCollectionOverride(*collection, function->name, context, spec);
             continue;
         }
-        checkNamedCollectionOverride(*collection, value_override->first, context, is_replayed_definition);
+        checkNamedCollectionOverride(*collection, value_override->first, context, spec, is_replayed_definition);
 
         if (const ASTPtr * value = std::get_if<ASTPtr>(&value_override->second))
         {
@@ -447,6 +465,13 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     return collection_copy;
 }
 
+String appendFilenameToNamedCollectionURL(const String & url, const String & filename)
+{
+    if (filename.starts_with('/'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The file name '{}' must be relative to the `url` of the named collection", filename);
+    return std::filesystem::path(url) / filename;
+}
+
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection)
 {
     HTTPHeaderEntries headers;
@@ -472,6 +497,7 @@ SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot)
                 if (index != 0)
                     finder.markSecretArgument(index);
         },
+        .destination_keys = {"host", "port"},
     };
 }
 

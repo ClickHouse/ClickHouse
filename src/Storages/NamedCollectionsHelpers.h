@@ -37,19 +37,27 @@ SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot);
 void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key);
 
 /// Checks the lock as `checkNamedCollectionOverrideLock` does.
-/// Then, replacing a stored key (including an alias) requires `SHOW NAMED COLLECTIONS SECRETS` in `context`.
+/// Then, replacing a stored key (including an alias) or supplying one of the `destination_keys` of `spec` of the consumer
+/// requires `SHOW NAMED COLLECTIONS SECRETS` in `context`, unless the key replaces a stored key explicitly marked `OVERRIDABLE`.
 /// Replacing a stored `'auto'` value of `format` or `structure` is exempt, because ClickHouse appends the inferred values itself.
 /// The context is required and must not be null: a caller that loads an already authorized object uses `checkNamedCollectionOverrideLock`.
 /// If `is_replayed_definition`, such a stored `'auto'` may be replaced even if it is `NOT OVERRIDABLE`.
 void checkNamedCollectionOverride(
-    const NamedCollection & collection, const std::string & key, ContextPtr context, bool is_replayed_definition = false);
+    const NamedCollection & collection,
+    const std::string & key,
+    ContextPtr context,
+    const SecretArgumentsSpec & spec,
+    bool is_replayed_definition = false);
 
 /// Checks the overrides of the stored keys in the source of a dictionary at its creation, attachment or restore.
 /// `config_prefix` is the source configuration "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse").
-/// Every key that replaces a stored key is checked with `checkNamedCollectionOverride` in `context`.
+/// Every key is checked with `checkNamedCollectionOverride` in `context` with the `spec` of the source type.
 /// Does nothing if the source does not refer to an existing named collection. Does not register dependencies.
 void checkNamedCollectionOverridesInDictionarySource(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context);
+    const Poco::Util::AbstractConfiguration & config,
+    const std::string & config_prefix,
+    ContextPtr context,
+    const SecretArgumentsSpec & spec);
 
 /// Throws `BAD_ARGUMENTS` for a key that the query passed over the collection (see `isQueryOverridden`) and that is not in
 /// `allowed_keys`. With `throw_on_unknown_storage_setting` disabled in `context`, such a key is ignored with a warning instead.
@@ -61,10 +69,11 @@ void validateNamedCollectionOverrides(
 /// If `dependent_table_id` is provided, `asts` is the definition of that table: registers the table as a dependency of the
 /// named collection, and replaces in `asts` an override value that is an expression with a string literal of the value it
 /// evaluated to, so that loading the table again does not evaluate it again.
-/// Checks overrides in `SETTINGS` before the engine applies them.
+/// Checks every override, in the arguments and in `SETTINGS`, with `checkNamedCollectionOverride` and the `spec` of the consumer.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
     ContextPtr context,
+    const SecretArgumentsSpec & spec,
     bool throw_unknown_collection = true,
     VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> * complex_args = nullptr,
     const StorageID * dependent_table_id = nullptr,
@@ -98,6 +107,10 @@ std::pair<std::string, Field> getKeyValueFromAST(ASTPtr ast, ContextPtr context)
 std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context);
 
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection);
+
+/// Appends `filename` to the `url` of a named collection. Throws `BAD_ARGUMENTS` if `filename` is absolute:
+/// it would replace the whole URL, including the host the stored credentials are sent to.
+String appendFilenameToNamedCollectionURL(const String & url, const String & filename);
 
 struct ExternalDatabaseEqualKeysSet
 {

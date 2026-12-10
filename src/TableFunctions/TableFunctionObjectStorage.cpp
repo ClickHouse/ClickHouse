@@ -1528,7 +1528,7 @@ SELECT * FROM HDFS('hdfs://hdfs1:9000/data/path/date=*/country=*/code=*/*.parque
 
 - [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
-        SecretArgumentsSpec{},
+        hdfsSecretArguments(),
         {.allow_readonly = false}
     );
 #endif
@@ -2370,7 +2370,7 @@ The command returns a table with `metric_name` and `metric_value` columns showin
          {.description = R"(The table function can be used to read the Iceberg table stored on HDFS virtual filesystem.)",
             .syntax = "icebergHDFS(url)",
             .category = FunctionDocumentation::Category::TableFunction},
-         DataLake::withSecretSettings(SecretArgumentsSpec{}),
+         DataLake::withSecretSettings(hdfsSecretArguments()),
          {.allow_readonly = false});
 #endif
     factory.registerFunction<TableFunctionIcebergLocal>(
@@ -2545,7 +2545,7 @@ Data types supported in Paimon partition keys:
          {.description = R"(The table function can be used to read the Paimon table stored on HDFS virtual filesystem.)",
             .syntax = "paimonHDFS(url)",
             .category = FunctionDocumentation::Category::TableFunction},
-         DataLake::withSecretSettings(SecretArgumentsSpec{}),
+         DataLake::withSecretSettings(hdfsSecretArguments()),
          {.allow_readonly = false});
 #endif
     factory.registerFunction<TableFunctionPaimonLocal>(
