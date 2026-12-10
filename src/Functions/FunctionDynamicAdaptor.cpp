@@ -22,6 +22,7 @@ extern const SettingsBool dynamic_throw_on_type_mismatch;
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int TYPE_MISMATCH;
@@ -379,6 +380,15 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
             ReadBufferFromMemory buf(value);
             auto type = decodeDataType(buf);
             auto type_name = type->getName();
+
+            /// A type is stored either as a regular variant or in the shared variant, never in both:
+            /// the offsets of such rows would refer to two different columns.
+            if (variant_info.variant_name_to_discriminator.contains(type_name))
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Dynamic column stores type {} both as a regular variant and in the shared variant, cannot execute function {}",
+                    type_name,
+                    getName());
 
             /// Check if we already allocated selector index for this variant type.
             /// If not, append it to list of variants and remember its index.
