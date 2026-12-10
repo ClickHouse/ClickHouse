@@ -1382,6 +1382,18 @@ def test_float_denormals_round_trip(started_cluster):
 
     node.query("DROP TABLE db.denormals", password="123")
 
+    # A `BFloat16` is written through `Float32` too, and also reads back as its exact value.
+    node.query(
+        "CREATE TABLE db.bfloat16 (id Int32, x BFloat16) ENGINE = MergeTree ORDER BY id",
+        password="123",
+    )
+    node.query("INSERT INTO db.bfloat16 VALUES (1, 0.0001)", password="123")
+    collection = client["db"]["bfloat16"]
+    found = list(collection.find({}, {"_id": 0}))
+    assert found == [{"id": 1, "x": 0.00009965896606445312}]
+    assert [d["id"] for d in collection.find({"x": found[0]["x"]})] == [1]
+    node.query("DROP TABLE db.bfloat16", password="123")
+
 
 def test_insert_decimal_scale_is_preserved(started_cluster):
     """A `$numberDecimal` keeps the scale of its value: `0.00000000001` has eleven fractional

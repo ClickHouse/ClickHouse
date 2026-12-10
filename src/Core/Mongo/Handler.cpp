@@ -423,7 +423,7 @@ void appendTypedValue(BSON::DocumentBuilder & document, const String & key, cons
     {
         /// An integer out of the range of a 64-bit one, see `parseQueryResult`: a float written
         /// without an exponent, such as `100000000000000000000`, or the value of a wide integer.
-        if (which.isFloat32())
+        if (which.isFloat32() || which.isBFloat16())
             document.addDouble(key, static_cast<double>(parseFromString<Float32>(*wide_integer)));
         else if (which.isFloat())
             document.addDouble(key, parseFromString<Float64>(*wide_integer));
@@ -459,9 +459,10 @@ void appendTypedValue(BSON::DocumentBuilder & document, const String & key, cons
         /// it must neither turn into an integer nor be rounded to the digits of that text.
         /// The text of a `Float32` is the shortest one that reads back as the same `Float32`, which
         /// as a double is another number: `0.1` rather than `0.10000000149011612`. Every `Float32`
-        /// is a double exactly, so the value is read back as a `Float32` first.
+        /// is a double exactly, so the value is read back as a `Float32` first. A `BFloat16` is written
+        /// through `Float32` in the same way, and as it is a `Float32` exactly, the same applies to it.
         double number = value.GetDouble();
-        if (which.isFloat32())
+        if (which.isFloat32() || which.isBFloat16())
             number = static_cast<double>(static_cast<Float32>(number));
         document.addDouble(key, number);
         return;
