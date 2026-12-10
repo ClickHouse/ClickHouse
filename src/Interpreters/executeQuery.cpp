@@ -541,6 +541,7 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
         element.used_join_kinds = std::move(counters.join_kinds);
         element.used_join_strictness = std::move(counters.join_strictness);
         element.spilled_to_disk = std::move(counters.spilled_to_disk);
+        element.stateless_worker_cluster = std::move(counters.stateless_worker_cluster);
     }
 
     addPrivilegesInfoToQueryLogElement(element, context_ptr);

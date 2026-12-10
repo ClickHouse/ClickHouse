@@ -531,6 +531,73 @@ TEST(StatelessWorkersProviderRegistry, RealNameWinsOverAnotherClustersAlias)
     EXPECT_EQ(registry.getProvider("a")->getClusterName(), "a");
 }
 
+/// `getClusterLogName` is the alias of the cluster when selecting by it gives that cluster, else the
+/// cluster's own name; an alias that another selection takes first does not count.
+TEST(StatelessWorkersProviderRegistry, LogNameIsAliasOnlyWhenTheAliasSelectsTheCluster)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <clusters>
+            <a><alias>b</alias><host>host-a</host></a>
+            <b><host>host-b</host></b>
+            <c><alias>C</alias><host>host-c</host></c>
+        </clusters>
+    </stateless_worker_client>
+)");
+    const auto & config = getContext().context->getConfigRef();
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "a"), "a");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "b"), "b");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "c"), "C");
+}
+
+TEST(StatelessWorkersProviderRegistry, LogNameIgnoresAliasEqualToDefaultClusterName)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <default_cluster_name>main</default_cluster_name>
+        <host>default-host</host>
+        <clusters>
+            <a><alias>main</alias><host>host-a</host></a>
+        </clusters>
+    </stateless_worker_client>
+)");
+    const auto & config = getContext().context->getConfigRef();
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "a"), "a");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, ""), "main");
+}
+
+TEST(StatelessWorkersProviderRegistry, LogNameOfDefaultCluster)
+{
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <alias>S</alias>
+        <default_cluster_name>main</default_cluster_name>
+        <host>default-host</host>
+    </stateless_worker_client>
+)");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "S");
+
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <default_cluster_name>main</default_cluster_name>
+        <host>default-host</host>
+    </stateless_worker_client>
+)");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "main");
+
+    applyStatelessWorkerConfig(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <host>default-host</host>
+    </stateless_worker_client>
+)");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "");
+}
+
 /// An alias configured on two clusters selects the first of them, and fails neither another selection nor a reload.
 TEST(StatelessWorkersProviderRegistry, DuplicateAliasSelectsFirstCluster)
 {

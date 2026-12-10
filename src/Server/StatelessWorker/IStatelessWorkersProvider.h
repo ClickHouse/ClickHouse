@@ -102,8 +102,8 @@ public:
     /// Called by the registry when it retires the provider.
     void markRetired() { retire_time.store(::time(nullptr)); }
 
-    /// The registry key of the provider's cluster: empty for the default cluster. Set by the registry before
-    /// it hands the provider out, and never changed afterwards.
+    /// The registry key of the provider's cluster: empty for the default cluster. Set before the provider is
+    /// visible to another thread and not changed afterwards, as the setter is not synchronised.
     const std::string & getClusterName() const { return cluster_name; }
     void setClusterName(std::string name) { cluster_name = std::move(name); }
 

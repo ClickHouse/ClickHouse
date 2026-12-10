@@ -44,9 +44,14 @@ public:
     /// `default_cluster_name`, or empty when it has none.
     static String getClusterDisplayName(const Poco::Util::AbstractConfiguration & config, const String & cluster_name);
 
-    /// The alias of a cluster, for `system.stateless_workers`. `cluster_name` is empty for the default
-    /// cluster. Returns an empty string when the cluster has no alias, or when its alias selects a
-    /// different cluster that also carries it.
+    /// The name `system.query_log` shows for the cluster with registry key `cluster_name`: its alias if it
+    /// has one, otherwise `getClusterDisplayName`.
+    static String getClusterLogName(const Poco::Util::AbstractConfiguration & config, const String & cluster_name);
+
+    /// The alias that selects the cluster with registry key `cluster_name` (empty for the default
+    /// cluster). Returns an empty string when the cluster has no alias, or when selecting by its alias
+    /// gives another cluster: one that carries the same alias, or one whose name, or `default_cluster_name`,
+    /// equals it.
     static String getClusterAlias(const Poco::Util::AbstractConfiguration & config, const String & cluster_name);
 
     /// On a config reload, retire providers whose cluster was removed or reconfigured (queries holding

@@ -44,6 +44,10 @@ struct QueryExecutionCounters
 
     static void markSpilledToDisk(std::string_view operator_name);
 
+    /// Records the Stateless Workers cluster that ran a distributed plan of the query, by the name
+    /// `system.query_log` shows for it. Empty when that cluster has no such name.
+    void setStatelessWorkerCluster(String cluster);
+
     /// A region in which the pipeline of one query is built more than once, e.g. a materialized view.
     class [[nodiscard]] RepeatedPipelineBuildScope : private boost::noncopyable
     {
@@ -65,6 +69,7 @@ struct QueryExecutionCounters
         std::vector<String> join_kinds;
         std::vector<String> join_strictness;
         std::set<String> spilled_to_disk;
+        String stateless_worker_cluster;
     };
 
     /// Takes all the counters under a single lock, so that the result cannot mix values recorded before
@@ -87,6 +92,8 @@ private:
 
     /// Operators that wrote temporary data to disk
     std::set<String> spilled_to_disk TSA_GUARDED_BY(mutex);
+
+    String stateless_worker_cluster TSA_GUARDED_BY(mutex);
 
     /// The joins that were registered inside a `RepeatedPipelineBuildScope`, by the scope and the ordinal
     /// of the join inside the build, so that another build of the same pipeline does not count them once
