@@ -3603,6 +3603,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
             /// map or other expression could carry a secret): an unevaluable key can name `url`, and any
             /// non-literal value of a visible override can hide a nested secret. The headers are handled
             /// above; a `key = value` override is the only other shape here.
+            static const re2::RE2 header_name_key(R"(headers\.header(\[[0-9]+\])?\.name)");
             for (size_t i = url_offset + 1; i < finder.function->arguments->size(); ++i)
             {
                 const auto equals_func = finder.function->arguments->at(i)->getFunction();
@@ -3621,9 +3622,10 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
                 {
                     finder.markSecretArgument(i, /* argument_is_named= */ true);
                 }
-                else if (key.starts_with("headers.") && key.ends_with(".value"))
+                else if (key.contains("headers") && !re2::RE2::FullMatch(key, header_name_key))
                 {
-                    /// A header value set through the collection keys, hidden like a value of `headers(...)`.
+                    /// Every key the collection accepts for a header contains `headers`, and all of them except a plain
+                    /// header name can set a header value: hide them like the values of `headers(...)`.
                     finder.markSecretArgument(i, /* argument_is_named= */ true);
                 }
                 else if (key == "url")

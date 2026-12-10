@@ -19,6 +19,7 @@ function cleanup()
         DROP TABLE IF EXISTS t_indexed;
         DROP TABLE IF EXISTS t_bare;
         DROP TABLE IF EXISTS t_expr;
+        DROP TABLE IF EXISTS t_alias;
         DROP NAMED COLLECTION IF EXISTS ${NC};
     "
 }
@@ -32,10 +33,11 @@ ${CLICKHOUSE_CLIENT} --log_queries=1 --multiquery --query "
     CREATE TABLE t_indexed (x UInt8) ENGINE = URL(${NC}, 'headers.header[0].name' = 'Authorization', 'headers.header[0].value' = 'SEKRIT_INDEXED');
     CREATE TABLE t_bare (x UInt8) ENGINE = URL(${NC}, headers.header.name = 'X-Token', headers.header.value = 'SEKRIT_BARE', structure = 'x UInt8');
     CREATE TABLE t_expr (x UInt8) ENGINE = URL(${NC}, \`headers.header.name\` = 'Authorization', \`headers.header.value\` = concat('Bearer ', 'SEKRIT_EXPR'));
+    CREATE TABLE t_alias (x UInt8) ENGINE = URL(${NC}, 'headers.header[0].name' = 'X-A', 'headers.header[0].value[0]' = 'SEKRIT_ALIAS_A', 'headers.header[1].name' = 'X-B', '.headers.header[1].value' = 'SEKRIT_ALIAS_B', 'headers.header[2].name' = 'X-C', 'headers.header[2].value.child' = 'SEKRIT_ALIAS_C');
 "
 
 echo 'SHOW CREATE TABLE'
-for t in t_quoted t_indexed t_bare t_expr; do
+for t in t_quoted t_indexed t_bare t_expr t_alias; do
     ${CLICKHOUSE_CLIENT} --query "SHOW CREATE TABLE $t SETTINGS format_display_secrets_in_show_and_select = 0" | sed "s/${NC}/nc/"
 done
 

@@ -3,7 +3,9 @@ CREATE TABLE default.t_quoted\n(\n    `x` UInt8\n)\nENGINE = URL(nc, `headers.he
 CREATE TABLE default.t_indexed\n(\n    `x` UInt8\n)\nENGINE = URL(nc, \'headers.header[0].name\' = \'Authorization\', \'headers.header[0].value\' = \'[HIDDEN]\')
 CREATE TABLE default.t_bare\n(\n    `x` UInt8\n)\nENGINE = URL(nc, headers.header.name = \'X-Token\', headers.header.value = \'[HIDDEN]\', structure = \'x UInt8\')
 CREATE TABLE default.t_expr\n(\n    `x` UInt8\n)\nENGINE = URL(nc, `headers.header.name` = \'Authorization\', `headers.header.value` = \'[HIDDEN]\')
+CREATE TABLE default.t_alias\n(\n    `x` UInt8\n)\nENGINE = URL(nc, \'headers.header[0].name\' = \'X-A\', \'headers.header[0].value[0]\' = \'[HIDDEN]\', \'headers.header[1].name\' = \'X-B\', \'.headers.header[1].value\' = \'[HIDDEN]\', \'headers.header[2].name\' = \'X-C\', \'headers.header[2].value.child\' = \'[HIDDEN]\')
 system.tables
+t_alias	URL(nc, \'headers.header[0].name\' = \'X-A\', \'headers.header[0].value[0]\' = \'[HIDDEN]\', \'headers.header[1].name\' = \'X-B\', \'.headers.header[1].value\' = \'[HIDDEN]\', \'headers.header[2].name\' = \'X-C\', \'headers.header[2].value.child\' = \'[HIDDEN]\')
 t_bare	URL(nc, headers.header.name = \'X-Token\', headers.header.value = \'[HIDDEN]\', structure = \'x UInt8\')
 t_expr	URL(nc, `headers.header.name` = \'Authorization\', `headers.header.value` = \'[HIDDEN]\')
 t_indexed	URL(nc, \'headers.header[0].name\' = \'Authorization\', \'headers.header[0].value\' = \'[HIDDEN]\')
