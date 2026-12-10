@@ -2894,6 +2894,42 @@ Compression is supported for the following table engines:
 
 ClickHouse supports general purpose codecs and specialized codecs.
 
+## Adaptive Codec Selection {#adaptive-codec-selection}
+
+The specialized codecs below can shrink the right data dramatically, but choosing them takes expertise, and no single choice fits a column whose data changes over time. With the MergeTree setting [`enable_adaptive_codec_selection`](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), which is enabled by default, ClickHouse chooses for you. For columns that use the default codec (`CODEC(Default)` or no `CODEC` at all), the codec that compresses a block smallest is chosen among the table's default codec, `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it. The choice is made on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks and reused for the blocks in between.
+
+<Note>
+Specialized codecs are currently chosen for integers up to 64 bits, enums, dates and times, `Decimal32`/`Decimal64`, `IPv4`, and `Float32`/`Float64`. Other columns select between the default codec and `NONE` for their values.
+</Note>
+
+A block on which the choice is made is never larger than the default codec would make it, and incompressible data is stored raw (compressing it would produce a slightly larger file that is slower to read). The work happens in the background, on merges and mutations, where the data is recompressed anyway. Insert speed is unaffected. Queries often get faster, as a smaller block is less to fetch and less to decompress. Each block records the codec it was written with, so reading requires no setting, and the feature can be switched off at any time with all data remaining readable.
+
+```sql
+CREATE TABLE adaptive
+(
+    time DateTime,
+    user_id UInt64
+)
+ENGINE = MergeTree
+ORDER BY time;
+
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
+OPTIMIZE TABLE adaptive FINAL;
+```
+
+You can observe how it works with the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function. Here `time` grows steadily, so `T64`, which stores only the bits that vary within a block, followed by `LZ4` (the default for a part this small) squeezing the regular pattern those bits form, beat the default alone on every block. `user_id` holds hashes that no codec can shrink, so its blocks were stored raw:
+
+```sql
+SELECT column, codec_block_counts FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
+```
+
+```text
+   ┌─column──┬─codec_block_counts─┐
+1. │ time    │ {'T64, LZ4':62}    │
+2. │ user_id │ {'NONE':123}       │
+   └─────────┴────────────────────┘
+```
+
 ## General Purpose Codecs {#general-purpose-codecs}
 
 ### NONE {#none}
@@ -3308,42 +3344,6 @@ SETTINGS default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))';
 ```
 
 When the data type is not known, as for marks, the first alternative that is applicable to any data type is used, so the list must contain one. If no alternative is applicable to the data type of a column, the query fails.
-
-## Adaptive Codec Selection {#adaptive-codec-selection}
-
-The specialized codecs above can shrink the right data dramatically, but choosing them takes expertise, and no single choice fits a column whose data changes over time. With the MergeTree setting [`enable_adaptive_codec_selection`](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), which is enabled by default, ClickHouse chooses for you. For columns that use the default codec (`CODEC(Default)` or no `CODEC` at all), the codec that compresses a block smallest is chosen among the table's default codec, `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it. The choice is made on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks and reused for the blocks in between.
-
-<Note>
-Specialized codecs are currently chosen for integers up to 64 bits, enums, dates and times, `Decimal32`/`Decimal64`, `IPv4`, and `Float32`/`Float64`. Other columns select between the default codec and `NONE` for their values.
-</Note>
-
-A block on which the choice is made is never larger than the default codec would make it, and incompressible data is stored raw (compressing it would produce a slightly larger file that is slower to read). The work happens in the background, on merges and mutations, where the data is recompressed anyway. Insert speed is unaffected. Queries often get faster, as a smaller block is less to fetch and less to decompress. Each block records the codec it was written with, so reading requires no setting, and the feature can be switched off at any time with all data remaining readable.
-
-```sql
-CREATE TABLE adaptive
-(
-    time DateTime,
-    user_id UInt64
-)
-ENGINE = MergeTree
-ORDER BY time;
-
-INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
-OPTIMIZE TABLE adaptive FINAL;
-```
-
-You can observe how it works with the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function. Here `time` grows steadily, so `T64`, which stores only the bits that vary within a block, followed by `LZ4` (the default for a part this small) squeezing the regular pattern those bits form, beat the default alone on every block. `user_id` holds hashes that no codec can shrink, so its blocks were stored raw:
-
-```sql
-SELECT column, codec_block_counts FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
-```
-
-```text
-   ┌─column──┬─codec_block_counts─┐
-1. │ time    │ {'T64, LZ4':62}    │
-2. │ user_id │ {'NONE':123}       │
-   └─────────┴────────────────────┘
-```
 
 ## Related content {#related-content}
 
