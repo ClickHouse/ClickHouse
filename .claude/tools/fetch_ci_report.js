@@ -116,13 +116,12 @@ function fetchUrl(urlString, credentials = null) {
         return fetchUrl(urlString + '.zst', credentials).then(resolve).catch(reject);
       }
 
-      if (res.statusCode === 403) {
-        reject(new Error('403 Forbidden - Report does not exist or expired'));
-        return;
-      }
-
       if (res.statusCode !== 200) {
-        reject(new Error(`HTTP ${res.statusCode}: ${res.statusMessage}`));
+        const err = new Error(res.statusCode === 403
+          ? '403 Forbidden - Report does not exist or expired'
+          : `HTTP ${res.statusCode}: ${res.statusMessage}`);
+        err.statusCode = res.statusCode;
+        reject(err);
         return;
       }
 
@@ -299,7 +298,9 @@ async function findWorkflowRow(jobJsonUrl, jobJson, credentials) {
     try {
       text = await fetchUrlCached(`${dir}/result_${token}.json`, credentials);
     } catch (e) {
-      continue;
+      // S3 answers 403 for a missing key; any other failure leaves the job's state unknown.
+      if (e.statusCode === 403 || e.statusCode === 404) continue;
+      throw e;
     }
     const row = (JSON.parse(text).results || []).find(r => r.name === jobJson.name);
     if (row) return row;
