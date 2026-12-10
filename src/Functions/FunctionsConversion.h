@@ -323,7 +323,7 @@ struct ToDateTimeImpl
             return static_cast<UInt32>(dt64);
         else
         {
-            if (dt64 < 0 || dt64 >= MAX_DATETIME_TIMESTAMP)
+            if (dt64 < 0 || dt64 > MAX_DATETIME_TIMESTAMP)
             {
                 if constexpr (date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
                     return dt64 < 0 ? 0 : std::numeric_limits<UInt32>::max();
@@ -1479,12 +1479,25 @@ enum class ConvertFromStringParsingMode : uint8_t
     BestEffortUS
 };
 
-template <typename FromDataType, typename ToDataType, typename Name,
+/// Only `DateTime` and `DateTime64` are parsed differently in the best effort modes.
+template <typename ToDataType>
+constexpr bool has_best_effort_parsing_modes = is_any_of<ToDataType, DataTypeDateTime, DataTypeDateTime64>;
+
+/** Conversion of a string by parsing. Use it as `ConvertThroughParsing`, see below.
+  *
+  * It is not a template of the function that does the conversion (`toUInt8`, `CAST`, `toIntervalDay` and so on):
+  * the name of the function is needed only for the messages of exceptions, so it is an argument,
+  * and the code for a pair of types is compiled once for all functions.
+  */
+template <typename FromDataType, typename ToDataType,
     ConvertFromStringExceptionMode exception_mode, ConvertFromStringParsingMode parsing_mode>
-struct ConvertThroughParsing
+struct ConvertThroughParsingImpl
 {
     static_assert(std::is_same_v<FromDataType, DataTypeString> || std::is_same_v<FromDataType, DataTypeFixedString>,
         "ConvertThroughParsing is only applicable for String or FixedString data types");
+
+    static_assert(parsing_mode == ConvertFromStringParsingMode::Basic || has_best_effort_parsing_modes<ToDataType>,
+        "Use ConvertThroughParsing, which does not compile the best effort modes for the types that do not have them");
 
     static constexpr bool to_datetime = std::is_same_v<ToDataType, DataTypeDateTime>;
     static constexpr bool to_datetime64 = std::is_same_v<ToDataType, DataTypeDateTime64>;
@@ -1535,8 +1548,9 @@ struct ConvertThroughParsing
     }
 
     template <typename Additions = void *>
-    static ColumnPtr execute(const ColumnsWithTypeAndName & arguments, const DataTypePtr & res_type, size_t input_rows_count, const FunctionConvertSettings & settings,
-                        Additions additions [[maybe_unused]] = Additions())
+    static ColumnPtr execute(
+        const char * function_name, const ColumnsWithTypeAndName & arguments, const DataTypePtr & res_type, size_t input_rows_count,
+        const FunctionConvertSettings & settings, Additions additions [[maybe_unused]] = Additions())
     {
         using ColVecTo = typename ToDataType::ColumnType;
 
@@ -1574,11 +1588,11 @@ struct ConvertThroughParsing
 
         if (std::is_same_v<FromDataType, DataTypeString> && !col_from_string)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",
-                col_from->getName(), Name::name);
+                col_from->getName(), function_name);
 
         if (std::is_same_v<FromDataType, DataTypeFixedString> && !col_from_fixed_string)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",
-                col_from->getName(), Name::name);
+                col_from->getName(), function_name);
 
         size_t size = input_rows_count;
         typename ColVecTo::MutablePtr col_to = nullptr;
@@ -1613,18 +1627,18 @@ struct ConvertThroughParsing
             vec_null_map_to = &col_null_map_to->getData();
         }
 
-        const ColumnString::Chars * chars = nullptr;
-        const IColumn::Offsets * offsets = nullptr;
+        std::optional<ColumnString::CharsView> chars;
+        std::optional<IColumn::OffsetsView> offsets;
         size_t fixed_string_size = 0;
 
         if constexpr (std::is_same_v<FromDataType, DataTypeString>)
         {
-            chars = &col_from_string->getChars();
-            offsets = &col_from_string->getOffsets();
+            chars = col_from_string->getChars();
+            offsets = col_from_string->getOffsets();
         }
         else
         {
-            chars = &col_from_fixed_string->getChars();
+            chars = col_from_fixed_string->getChars();
             fixed_string_size = col_from_fixed_string->getN();
         }
 
@@ -1934,6 +1948,13 @@ struct ConvertThroughParsing
             return col_to;
     }
 };
+
+/// The callers choose the parsing mode by a setting, for any type of the result. The types that do not have
+/// the best effort modes are parsed in the same way in every mode, so they are compiled only for the basic one.
+template <typename FromDataType, typename ToDataType,
+    ConvertFromStringExceptionMode exception_mode, ConvertFromStringParsingMode parsing_mode>
+using ConvertThroughParsing = ConvertThroughParsingImpl<FromDataType, ToDataType, exception_mode,
+    has_best_effort_parsing_modes<ToDataType> ? parsing_mode : ConvertFromStringParsingMode::Basic>;
 
 
 /// Function toUnixTimestamp has exactly the same implementation as toDateTime of String type.
@@ -2448,13 +2469,38 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertNumericGeneral(
 }
 
 
+/// The overflow behavior is for the conversions between numbers, dates and times, where a date or a time is on one of the sides.
+/// The other conversions do not depend on it, and the parsing of a string takes it from the settings.
+template <typename FromDataType, typename ToDataType>
+constexpr bool conversion_depends_on_date_time_overflow_behavior
+    = (IsDataTypeDateOrDateTimeOrTime<FromDataType> || IsDataTypeDateOrDateTimeOrTime<ToDataType>)
+        && !is_any_of<FromDataType, DataTypeString, DataTypeFixedString>;
+
+/// `toUnixTimestamp` differs from `toUInt32` only for these types of the argument.
+template <typename FromDataType>
+constexpr bool to_unix_timestamp_is_special_for = is_any_of<FromDataType, DataTypeString, DataTypeDate, DataTypeDate32>;
+
 /** Conversion of number types to each other, enums to numbers, dates and datetimes to numbers and back: done by straight assignment.
   *  (Date is represented internally as number of days from some day; DateTime - as unix timestamp)
+  *
+  * Use it as `ConvertImpl`, see below.
+  *
+  * It is not a template of the function that does the conversion (`toUInt8`, `CAST`, `toIntervalDay` and so on):
+  * the name of the function is needed only for the messages of exceptions, so it is an argument, and the only function
+  * that converts differently is `toUnixTimestamp`, for some types (`to_unix_timestamp`). So the code for a pair of types
+  * is compiled once for all functions. For the same reason there is one instantiation for all overflow behaviors
+  * if the conversion does not depend on it.
   */
-template <typename FromDataType, typename ToDataType, typename Name,
-    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior = default_date_time_overflow_behavior>
-struct ConvertImpl
+template <typename FromDataType, typename ToDataType, bool to_unix_timestamp, FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior>
+struct ConvertTypesImpl
 {
+    static_assert(!to_unix_timestamp || to_unix_timestamp_is_special_for<FromDataType>,
+        "Use ConvertImpl, which does not compile a separate conversion for toUnixTimestamp where it is the same");
+
+    static_assert(date_time_overflow_behavior == default_date_time_overflow_behavior
+        || conversion_depends_on_date_time_overflow_behavior<FromDataType, ToDataType>,
+        "Use ConvertImpl, which does not compile the conversion for every overflow behavior where it does not depend on it");
+
     /// The scale of a `DateTime64` / `Time64` result, which its numeric transforms are constructed from.
     /// A plain conversion passes the scale itself as the additions, while `accurateCast` and `accurateCastOrNull`
     /// pass their strategy additions, which carry the scale.
@@ -2469,6 +2515,7 @@ struct ConvertImpl
 
     template <typename Additions = void *>
     static ColumnPtr NO_SANITIZE_UNDEFINED execute(
+        const char * function_name [[maybe_unused]],
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type [[maybe_unused]], size_t input_rows_count,
         BehaviourOnErrorFromString from_string_tag [[maybe_unused]], const FunctionConvertSettings & settings, Additions additions = Additions())
     {
@@ -2526,12 +2573,14 @@ struct ConvertImpl
             || std::is_same_v<FromDataType, DataTypeUInt64>
             || std::is_same_v<FromDataType, DataTypeUInt128>
             || std::is_same_v<FromDataType, DataTypeUInt256>
+            || std::is_same_v<FromDataType, DataTypeUInt512>
             || std::is_same_v<FromDataType, DataTypeInt8>
             || std::is_same_v<FromDataType, DataTypeInt16>
             || std::is_same_v<FromDataType, DataTypeInt32>
             || std::is_same_v<FromDataType, DataTypeInt64>
             || std::is_same_v<FromDataType, DataTypeInt128>
             || std::is_same_v<FromDataType, DataTypeInt256>
+            || std::is_same_v<FromDataType, DataTypeInt512>
             || std::is_same_v<FromDataType, DataTypeFloat32>
             || std::is_same_v<FromDataType, DataTypeFloat64>
             || std::is_same_v<FromDataType, DataTypeBFloat16>
@@ -2548,11 +2597,13 @@ struct ConvertImpl
             || std::is_same_v<FromDataType, DataTypeUInt64>
             || std::is_same_v<FromDataType, DataTypeUInt128>
             || std::is_same_v<FromDataType, DataTypeUInt256>
+            || std::is_same_v<FromDataType, DataTypeUInt512>
             || std::is_same_v<FromDataType, DataTypeInt16>
             || std::is_same_v<FromDataType, DataTypeInt32>
             || std::is_same_v<FromDataType, DataTypeInt64>
             || std::is_same_v<FromDataType, DataTypeInt128>
             || std::is_same_v<FromDataType, DataTypeInt256>
+            || std::is_same_v<FromDataType, DataTypeInt512>
             || std::is_same_v<FromDataType, DataTypeFloat32>
             || std::is_same_v<FromDataType, DataTypeFloat64>
             || std::is_same_v<FromDataType, DataTypeBFloat16>
@@ -2598,7 +2649,8 @@ struct ConvertImpl
         else if constexpr ((
                 std::is_same_v<FromDataType, DataTypeUInt64>
                 || std::is_same_v<FromDataType, DataTypeUInt128>
-                || std::is_same_v<FromDataType, DataTypeUInt256>)
+                || std::is_same_v<FromDataType, DataTypeUInt256>
+                || std::is_same_v<FromDataType, DataTypeUInt512>)
             && std::is_same_v<ToDataType, DataTypeDateTime>)
         {
             return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransform64<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions>(
@@ -2608,6 +2660,7 @@ struct ConvertImpl
                 std::is_same_v<FromDataType, DataTypeInt64>
                 || std::is_same_v<FromDataType, DataTypeInt128>
                 || std::is_same_v<FromDataType, DataTypeInt256>
+                || std::is_same_v<FromDataType, DataTypeInt512>
                 || std::is_same_v<FromDataType, DataTypeFloat32>
                 || std::is_same_v<FromDataType, DataTypeFloat64>
                 || std::is_same_v<FromDataType, DataTypeBFloat16>)
@@ -2622,7 +2675,8 @@ struct ConvertImpl
                 || std::is_same_v<FromDataType, DataTypeInt32>
                 || std::is_same_v<FromDataType, DataTypeInt64>
                 || std::is_same_v<FromDataType, DataTypeInt128>
-                || std::is_same_v<FromDataType, DataTypeInt256>)
+                || std::is_same_v<FromDataType, DataTypeInt256>
+                || std::is_same_v<FromDataType, DataTypeInt512>)
             && (std::is_same_v<ToDataType, DataTypeDateTime64> || std::is_same_v<ToDataType, DataTypeTime64>))
         {
             if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
@@ -2641,7 +2695,8 @@ struct ConvertImpl
                 || std::is_same_v<FromDataType, DataTypeUInt32>
                 || std::is_same_v<FromDataType, DataTypeUInt64>
                 || std::is_same_v<FromDataType, DataTypeUInt128>
-                || std::is_same_v<FromDataType, DataTypeUInt256>)
+                || std::is_same_v<FromDataType, DataTypeUInt256>
+                || std::is_same_v<FromDataType, DataTypeUInt512>)
             && (std::is_same_v<ToDataType, DataTypeDateTime64> || std::is_same_v<ToDataType, DataTypeTime64>))
         {
             if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
@@ -3191,7 +3246,7 @@ struct ConvertImpl
             {
                 auto col_to = ColumnString::create();
 
-                const typename ColVecType::Container & vec_from = col_from->getData();
+                typename ColVecType::ContainerView vec_from = col_from->getData();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = vec_from.size();
@@ -3314,7 +3369,7 @@ struct ConvertImpl
             }
             else
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",
-                        arguments[0].column->getName(), Name::name);
+                        arguments[0].column->getName(), function_name);
         }
         /// Conversion from FixedString to String.
         /// Cutting sequences of zero bytes from end of strings.
@@ -3327,7 +3382,7 @@ struct ConvertImpl
             {
                 auto col_to = ColumnString::create();
 
-                const ColumnFixedString::Chars & data_from = col_from->getChars();
+                ColumnFixedString::CharsView data_from = col_from->getChars();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = col_from->size();
@@ -3359,7 +3414,7 @@ struct ConvertImpl
             }
             else
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",
-                        arguments[0].column->getName(), Name::name);
+                        arguments[0].column->getName(), function_name);
         }
         else if constexpr (std::is_same_v<ToDataType, DataTypeString>)
         {
@@ -3377,7 +3432,7 @@ struct ConvertImpl
             {
                 auto col_to = ColumnString::create();
 
-                const typename ColVecType::Container & vec_from = col_from->getData();
+                typename ColVecType::ContainerView vec_from = col_from->getData();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = vec_from.size();
@@ -3414,14 +3469,15 @@ struct ConvertImpl
             }
             else
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",
-                        arguments[0].column->getName(), Name::name);
+                        arguments[0].column->getName(), function_name);
         }
-        else if constexpr (std::is_same_v<Name, NameToUnixTimestamp>
+        else if constexpr (to_unix_timestamp
             && std::is_same_v<FromDataType, DataTypeString>
             && std::is_same_v<ToDataType, DataTypeUInt32>)
         {
-            return ConvertImpl<FromDataType, DataTypeDateTime, Name, date_time_overflow_behavior>::template execute<Additions>(
-                arguments, result_type, input_rows_count, from_string_tag, settings);
+            /// The string is parsed as `DateTime`, and this is the same for `toUnixTimestamp` and for `toDateTime`.
+            return ConvertTypesImpl<FromDataType, DataTypeDateTime, false, date_time_overflow_behavior>::template execute<Additions>(
+                function_name, arguments, result_type, input_rows_count, from_string_tag, settings);
         }
         else if constexpr ((std::is_same_v<FromDataType, DataTypeString> || std::is_same_v<FromDataType, DataTypeFixedString>))
         {
@@ -3430,9 +3486,9 @@ struct ConvertImpl
     { \
         return ConvertThroughParsing<FromDataType, \
                                      ToDataType, \
-                                     Name, \
                                      ConvertFromStringExceptionMode::EXCEPTION_MODE, \
-                                     ConvertFromStringParsingMode::PARSING_MODE>::execute(arguments, result_type, input_rows_count, settings, additions); \
+                                     ConvertFromStringParsingMode::PARSING_MODE>::execute( \
+                                         function_name, arguments, result_type, input_rows_count, settings, additions); \
     }
 
             switch (from_string_tag)
@@ -3520,13 +3576,13 @@ struct ConvertImpl
                 && (!IsDataTypeDecimalOrNumber<FromDataType> || !IsDataTypeDecimalOrNumber<ToDataType>))
             {
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",
-                    named_from.column->getName(), Name::name);
+                    named_from.column->getName(), function_name);
             }
 
             const ColVecFrom * col_from = checkAndGetColumn<ColVecFrom>(named_from.column.get());
             if (!col_from)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",
-                    named_from.column->getName(), Name::name);
+                    named_from.column->getName(), function_name);
 
             typename ColVecTo::MutablePtr col_to = nullptr;
 
@@ -3635,7 +3691,7 @@ struct ConvertImpl
             }
 
             /// Date to Unix timestamp conversion
-            else if constexpr (std::is_same_v<Name, NameToUnixTimestamp>
+            else if constexpr (to_unix_timestamp
                 && (std::is_same_v<FromDataType, DataTypeDate> || std::is_same_v<FromDataType, DataTypeDate32>))
             {
                 convertToUnixTimestampFromDate<ToFieldType>(vec_to, vec_from, input_rows_count);
@@ -3650,7 +3706,7 @@ struct ConvertImpl
             else if constexpr (
                 (std::is_same_v<FromDataType, DataTypeIPv4> != std::is_same_v<ToDataType, DataTypeIPv4>)
                 && !(is_any_of<FromDataType, DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeIPv6>
-                    || is_any_of<ToDataType, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeIPv6>))
+                    || is_any_of<ToDataType, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512, DataTypeIPv6>))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Conversion from {} to {} is not supported",
                                 TypeName<typename FromDataType::FieldType>, TypeName<typename ToDataType::FieldType>);
             else if constexpr (std::is_same_v<FromDataType, DataTypeIPv6> != std::is_same_v<ToDataType, DataTypeIPv6>
@@ -3673,6 +3729,30 @@ struct ConvertImpl
     }
 };
 
+/// The conversion that the function `Name` does: `ConvertTypesImpl` with the name of the function as an argument,
+/// instantiated only for what the code of the conversion depends on.
+template <typename FromDataType, typename ToDataType, typename Name,
+    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior = default_date_time_overflow_behavior>
+struct ConvertImpl
+{
+    using Impl = ConvertTypesImpl<
+        FromDataType,
+        ToDataType,
+        std::is_same_v<Name, NameToUnixTimestamp> && to_unix_timestamp_is_special_for<FromDataType>,
+        conversion_depends_on_date_time_overflow_behavior<FromDataType, ToDataType>
+            ? date_time_overflow_behavior
+            : default_date_time_overflow_behavior>;
+
+    template <typename Additions = void *>
+    ALWAYS_INLINE static ColumnPtr execute(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count,
+        BehaviourOnErrorFromString from_string_tag, const FunctionConvertSettings & settings, Additions additions = Additions())
+    {
+        return Impl::template execute<Additions>(
+            Name::name, arguments, result_type, input_rows_count, from_string_tag, settings, additions);
+    }
+};
+
 
 /// Generic conversion of any type from String. Used for complex types: Array and Tuple or types with custom serialization.
 template <bool throw_on_error>
@@ -3684,7 +3764,9 @@ struct ConvertImplGenericFromString
         const IDataType & data_type_to = *result_type;
         auto res = data_type_to.createColumn();
         auto serialization = data_type_to.getDefaultSerialization();
-        const auto * null_map = column_nullable ? &column_nullable->getNullMapData() : nullptr;
+        std::optional<NullMapView> null_map;
+        if (column_nullable)
+            null_map = column_nullable->getNullMapData();
 
         executeImpl(column_from, *res, *serialization, input_rows_count, null_map, result_type.get(), settings);
         return res;
@@ -3695,7 +3777,7 @@ struct ConvertImplGenericFromString
         IColumn & column_to,
         const ISerialization & serialization_from,
         size_t input_rows_count,
-        const PaddedPODArray<UInt8> * null_map,
+        std::optional<NullMapView> null_map,
         const IDataType * result_type,
         const FunctionConvertSettings & settings)
     {
@@ -3865,6 +3947,12 @@ struct NameToDecimal256
 {
     static constexpr auto name = "toDecimal256";
     static constexpr auto signature = "(Any, const S NativeUInt) -> Decimal(76, S)";
+    static constexpr bool authoritative = true;
+};
+struct NameToDecimal512
+{
+    static constexpr auto name = "toDecimal512";
+    static constexpr auto signature = "(Any, const S NativeUInt) -> Decimal(153, S)";
     static constexpr bool authoritative = true;
 };
 
@@ -4144,6 +4232,15 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     /// A NULL input converts to NULL only when the target is Nullable.
     [[nodiscard]] bool isNullPropagating(const DataTypePtr & result_type) const override { return isNullableOrLowCardinalityNullable(result_type); }
+    /// For a Nullable result, the nested columns of the arguments are converted, so `toDate(toNullable(d))` is
+    /// `toNullable(toDate(d))`. Except:
+    /// - from a string, where a value that does not parse becomes NULL: `toInt64(toNullable('abc'))` is NULL, but `toInt64('abc')` throws;
+    /// - in `toString`, which does not convert the nested columns: it handles Nullable arguments in its own code.
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return !std::is_same_v<ToDataType, DataTypeString> && isNullableOrLowCardinalityNullable(result_type)
+            && !arguments.empty() && !isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0]));
+    }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
     {
@@ -4699,11 +4796,11 @@ public:
                 : FunctionArgumentDescriptors{
                     {"string", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isStringOrFixedString), nullptr, "String or FixedString"}};
             const auto precision_opt = FunctionArgumentDescriptors{
-                {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), isColumnConst, "const UInt8"}
+                {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isConstArgumentColumn, "const UInt8"}
             };
             const auto precision_with_timezone_opt = FunctionArgumentDescriptors{
-                {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), isColumnConst, "const UInt8"},
-                {"timezone", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isStringOrFixedString), isColumnConst, "const String or FixedString"}
+                {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), &isConstArgumentColumn, "const UInt8"},
+                {"timezone", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isStringOrFixedString), &isConstArgumentColumn, "const String or FixedString"}
             };
 
             if (isTime64<Name, ToDataType>(arguments))
@@ -4798,21 +4895,29 @@ public:
         return res;
     }
 
+    template <typename FromDataType, typename ConvertToDataType>
+    [[nodiscard]] ColumnPtr parse(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, UInt32 scale [[maybe_unused]]) const
+    {
+        using Convert = ConvertThroughParsing<FromDataType, ConvertToDataType, exception_mode, parsing_mode>;
+
+        /// Only the decimal types (`DateTime64` and `Time64` are among them) take the scale. Without it, the other types
+        /// share the code with the conversions of `CAST` and of the functions that throw an exception, which do not pass it.
+        if constexpr (IsDataTypeDecimal<ConvertToDataType>)
+            return Convert::execute(Name::name, arguments, result_type, input_rows_count, settings, scale);
+        else
+            return Convert::execute(Name::name, arguments, result_type, input_rows_count, settings);
+    }
+
     template <typename ConvertToDataType>
     [[nodiscard]] ColumnPtr executeInternal(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, UInt32 scale) const
     {
         const IDataType * from_type = arguments[0].type.get();
 
         if (checkAndGetDataType<DataTypeString>(from_type))
-        {
-            return ConvertThroughParsing<DataTypeString, ConvertToDataType, Name, exception_mode, parsing_mode>::execute(
-                arguments, result_type, input_rows_count, settings, scale);
-        }
+            return parse<DataTypeString, ConvertToDataType>(arguments, result_type, input_rows_count, scale);
         else if (checkAndGetDataType<DataTypeFixedString>(from_type))
-        {
-            return ConvertThroughParsing<DataTypeFixedString, ConvertToDataType, Name, exception_mode, parsing_mode>::execute(
-                arguments, result_type, input_rows_count, settings, scale);
-        }
+            return parse<DataTypeFixedString, ConvertToDataType>(arguments, result_type, input_rows_count, scale);
 
         if constexpr (support_integer_input)
         {
@@ -5633,12 +5738,14 @@ struct NameToUInt32 { static constexpr auto name = "toUInt32"; static constexpr 
 struct NameToUInt64 { static constexpr auto name = "toUInt64"; static constexpr auto signature = "(Any) -> UInt64"; static constexpr bool authoritative = true; };
 struct NameToUInt128 { static constexpr auto name = "toUInt128"; static constexpr auto signature = "(Any) -> UInt128"; static constexpr bool authoritative = true; };
 struct NameToUInt256 { static constexpr auto name = "toUInt256"; static constexpr auto signature = "(Any) -> UInt256"; static constexpr bool authoritative = true; };
+struct NameToUInt512 { static constexpr auto name = "toUInt512"; static constexpr auto signature = "(Any) -> UInt512"; static constexpr bool authoritative = true; };
 struct NameToInt8 { static constexpr auto name = "toInt8"; static constexpr auto signature = "(Any) -> Int8"; static constexpr bool authoritative = true; };
 struct NameToInt16 { static constexpr auto name = "toInt16"; static constexpr auto signature = "(Any) -> Int16"; static constexpr bool authoritative = true; };
 struct NameToInt32 { static constexpr auto name = "toInt32"; static constexpr auto signature = "(Any) -> Int32"; static constexpr bool authoritative = true; };
 struct NameToInt64 { static constexpr auto name = "toInt64"; static constexpr auto signature = "(Any) -> Int64"; static constexpr bool authoritative = true; };
 struct NameToInt128 { static constexpr auto name = "toInt128"; static constexpr auto signature = "(Any) -> Int128"; static constexpr bool authoritative = true; };
 struct NameToInt256 { static constexpr auto name = "toInt256"; static constexpr auto signature = "(Any) -> Int256"; static constexpr bool authoritative = true; };
+struct NameToInt512 { static constexpr auto name = "toInt512"; static constexpr auto signature = "(Any) -> Int512"; static constexpr bool authoritative = true; };
 struct NameToBFloat16 { static constexpr auto name = "toBFloat16"; static constexpr auto signature = "(Any) -> BFloat16"; static constexpr bool authoritative = true; };
 struct NameToFloat32 { static constexpr auto name = "toFloat32"; static constexpr auto signature = "(Any) -> Float32"; static constexpr bool authoritative = true; };
 struct NameToFloat64 { static constexpr auto name = "toFloat64"; static constexpr auto signature = "(Any) -> Float64"; static constexpr bool authoritative = true; };
@@ -5652,12 +5759,14 @@ extern template class FunctionConvert<DataTypeUInt32, NameToUInt32, ToNumberMono
 extern template class FunctionConvert<DataTypeUInt64, NameToUInt64, ToNumberMonotonicity<UInt64>>;
 extern template class FunctionConvert<DataTypeUInt128, NameToUInt128, ToNumberMonotonicity<UInt128>>;
 extern template class FunctionConvert<DataTypeUInt256, NameToUInt256, ToNumberMonotonicity<UInt256>>;
+extern template class FunctionConvert<DataTypeUInt512, NameToUInt512, ToNumberMonotonicity<UInt512>>;
 extern template class FunctionConvert<DataTypeInt8, NameToInt8, ToNumberMonotonicity<Int8>>;
 extern template class FunctionConvert<DataTypeInt16, NameToInt16, ToNumberMonotonicity<Int16>>;
 extern template class FunctionConvert<DataTypeInt32, NameToInt32, ToNumberMonotonicity<Int32>>;
 extern template class FunctionConvert<DataTypeInt64, NameToInt64, ToNumberMonotonicity<Int64>>;
 extern template class FunctionConvert<DataTypeInt128, NameToInt128, ToNumberMonotonicity<Int128>>;
 extern template class FunctionConvert<DataTypeInt256, NameToInt256, ToNumberMonotonicity<Int256>>;
+extern template class FunctionConvert<DataTypeInt512, NameToInt512, ToNumberMonotonicity<Int512>>;
 extern template class FunctionConvert<DataTypeBFloat16, NameToBFloat16, ToNumberMonotonicity<BFloat16>>;
 extern template class FunctionConvert<DataTypeFloat32, NameToFloat32, ToNumberMonotonicity<Float32>>;
 extern template class FunctionConvert<DataTypeFloat64, NameToFloat64, ToNumberMonotonicity<Float64>>;
@@ -5692,6 +5801,7 @@ using FunctionToUInt32 = FunctionConvert<DataTypeUInt32, NameToUInt32, ToNumberM
 using FunctionToUInt64 = FunctionConvert<DataTypeUInt64, NameToUInt64, ToNumberMonotonicity<UInt64>>;
 using FunctionToUInt128 = FunctionConvert<DataTypeUInt128, NameToUInt128, ToNumberMonotonicity<UInt128>>;
 using FunctionToUInt256 = FunctionConvert<DataTypeUInt256, NameToUInt256, ToNumberMonotonicity<UInt256>>;
+using FunctionToUInt512 = FunctionConvert<DataTypeUInt512, NameToUInt512, ToNumberMonotonicity<UInt512>>;
 
 using FunctionToInt8 = FunctionConvert<DataTypeInt8, NameToInt8, ToNumberMonotonicity<Int8>>;
 using FunctionToInt16 = FunctionConvert<DataTypeInt16, NameToInt16, ToNumberMonotonicity<Int16>>;
@@ -5699,6 +5809,7 @@ using FunctionToInt32 = FunctionConvert<DataTypeInt32, NameToInt32, ToNumberMono
 using FunctionToInt64 = FunctionConvert<DataTypeInt64, NameToInt64, ToNumberMonotonicity<Int64>>;
 using FunctionToInt128 = FunctionConvert<DataTypeInt128, NameToInt128, ToNumberMonotonicity<Int128>>;
 using FunctionToInt256 = FunctionConvert<DataTypeInt256, NameToInt256, ToNumberMonotonicity<Int256>>;
+using FunctionToInt512 = FunctionConvert<DataTypeInt512, NameToInt512, ToNumberMonotonicity<Int512>>;
 using FunctionToBFloat16 = FunctionConvert<DataTypeBFloat16, NameToBFloat16, ToNumberMonotonicity<BFloat16>>;
 using FunctionToFloat32 = FunctionConvert<DataTypeFloat32, NameToFloat32, ToNumberMonotonicity<Float32>>;
 using FunctionToFloat64 = FunctionConvert<DataTypeFloat64, NameToFloat64, ToNumberMonotonicity<Float64>>;
@@ -5726,6 +5837,7 @@ using FunctionToDecimal32 = FunctionConvert<DataTypeDecimal<Decimal32>, NameToDe
 using FunctionToDecimal64 = FunctionConvert<DataTypeDecimal<Decimal64>, NameToDecimal64, UnknownMonotonicity>;
 using FunctionToDecimal128 = FunctionConvert<DataTypeDecimal<Decimal128>, NameToDecimal128, UnknownMonotonicity>;
 using FunctionToDecimal256 = FunctionConvert<DataTypeDecimal<Decimal256>, NameToDecimal256, UnknownMonotonicity>;
+using FunctionToDecimal512 = FunctionConvert<DataTypeDecimal<Decimal512>, NameToDecimal512, UnknownMonotonicity>;
 
 template <typename DataType, FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior = default_date_time_overflow_behavior> struct FunctionTo;
 
@@ -5735,12 +5847,14 @@ template <> struct FunctionTo<DataTypeUInt32> { using Type = FunctionToUInt32; }
 template <> struct FunctionTo<DataTypeUInt64> { using Type = FunctionToUInt64; };
 template <> struct FunctionTo<DataTypeUInt128> { using Type = FunctionToUInt128; };
 template <> struct FunctionTo<DataTypeUInt256> { using Type = FunctionToUInt256; };
+template <> struct FunctionTo<DataTypeUInt512> { using Type = FunctionToUInt512; };
 template <> struct FunctionTo<DataTypeInt8> { using Type = FunctionToInt8; };
 template <> struct FunctionTo<DataTypeInt16> { using Type = FunctionToInt16; };
 template <> struct FunctionTo<DataTypeInt32> { using Type = FunctionToInt32; };
 template <> struct FunctionTo<DataTypeInt64> { using Type = FunctionToInt64; };
 template <> struct FunctionTo<DataTypeInt128> { using Type = FunctionToInt128; };
 template <> struct FunctionTo<DataTypeInt256> { using Type = FunctionToInt256; };
+template <> struct FunctionTo<DataTypeInt512> { using Type = FunctionToInt512; };
 template <> struct FunctionTo<DataTypeBFloat16> { using Type = FunctionToBFloat16; };
 template <> struct FunctionTo<DataTypeFloat32> { using Type = FunctionToFloat32; };
 template <> struct FunctionTo<DataTypeFloat64> { using Type = FunctionToFloat64; };
@@ -5761,6 +5875,7 @@ template <> struct FunctionTo<DataTypeDecimal<Decimal32>> { using Type = Functio
 template <> struct FunctionTo<DataTypeDecimal<Decimal64>> { using Type = FunctionToDecimal64; };
 template <> struct FunctionTo<DataTypeDecimal<Decimal128>> { using Type = FunctionToDecimal128; };
 template <> struct FunctionTo<DataTypeDecimal<Decimal256>> { using Type = FunctionToDecimal256; };
+template <> struct FunctionTo<DataTypeDecimal<Decimal512>> { using Type = FunctionToDecimal512; };
 
 template <typename FieldType> struct FunctionTo<DataTypeEnum<FieldType>>
     : FunctionTo<DataTypeNumber<FieldType>>
@@ -5773,12 +5888,14 @@ struct NameToUInt32OrZero { static constexpr auto name = "toUInt32OrZero"; stati
 struct NameToUInt64OrZero { static constexpr auto name = "toUInt64OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> UInt64"; static constexpr bool authoritative = true; };
 struct NameToUInt128OrZero { static constexpr auto name = "toUInt128OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> UInt128"; static constexpr bool authoritative = true; };
 struct NameToUInt256OrZero { static constexpr auto name = "toUInt256OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> UInt256"; static constexpr bool authoritative = true; };
+struct NameToUInt512OrZero { static constexpr auto name = "toUInt512OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> UInt512"; static constexpr bool authoritative = true; };
 struct NameToInt8OrZero { static constexpr auto name = "toInt8OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Int8"; static constexpr bool authoritative = true; };
 struct NameToInt16OrZero { static constexpr auto name = "toInt16OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Int16"; static constexpr bool authoritative = true; };
 struct NameToInt32OrZero { static constexpr auto name = "toInt32OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Int32"; static constexpr bool authoritative = true; };
 struct NameToInt64OrZero { static constexpr auto name = "toInt64OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Int64"; static constexpr bool authoritative = true; };
 struct NameToInt128OrZero { static constexpr auto name = "toInt128OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Int128"; static constexpr bool authoritative = true; };
 struct NameToInt256OrZero { static constexpr auto name = "toInt256OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Int256"; static constexpr bool authoritative = true; };
+struct NameToInt512OrZero { static constexpr auto name = "toInt512OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Int512"; static constexpr bool authoritative = true; };
 struct NameToBFloat16OrZero { static constexpr auto name = "toBFloat16OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> BFloat16"; static constexpr bool authoritative = true; };
 struct NameToFloat32OrZero { static constexpr auto name = "toFloat32OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Float32"; static constexpr bool authoritative = true; };
 struct NameToFloat64OrZero { static constexpr auto name = "toFloat64OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Float64"; static constexpr bool authoritative = true; };
@@ -5792,6 +5909,7 @@ struct NameToDecimal32OrZero { static constexpr auto name = "toDecimal32OrZero";
 struct NameToDecimal64OrZero { static constexpr auto name = "toDecimal64OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString), const Sc NativeUInt) -> Decimal(18, Sc)"; static constexpr bool authoritative = true; };
 struct NameToDecimal128OrZero { static constexpr auto name = "toDecimal128OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString), const Sc NativeUInt) -> Decimal(38, Sc)"; static constexpr bool authoritative = true; };
 struct NameToDecimal256OrZero { static constexpr auto name = "toDecimal256OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString), const Sc NativeUInt) -> Decimal(76, Sc)"; static constexpr bool authoritative = true; };
+struct NameToDecimal512OrZero { static constexpr auto name = "toDecimal512OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString), const Sc NativeUInt) -> Decimal(153, Sc)"; static constexpr bool authoritative = true; };
 struct NameToUUIDOrZero { static constexpr auto name = "toUUIDOrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> UUID"; static constexpr bool authoritative = true; };
 struct NameToIPv4OrZero { static constexpr auto name = "toIPv4OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> IPv4"; static constexpr bool authoritative = true; };
 struct NameToIPv6OrZero { static constexpr auto name = "toIPv6OrZero"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> IPv6"; static constexpr bool authoritative = true; };
@@ -5802,12 +5920,14 @@ extern template class FunctionConvertFromString<DataTypeUInt32, NameToUInt32OrZe
 extern template class FunctionConvertFromString<DataTypeUInt64, NameToUInt64OrZero, ConvertFromStringExceptionMode::Zero>;
 extern template class FunctionConvertFromString<DataTypeUInt128, NameToUInt128OrZero, ConvertFromStringExceptionMode::Zero>;
 extern template class FunctionConvertFromString<DataTypeUInt256, NameToUInt256OrZero, ConvertFromStringExceptionMode::Zero>;
+extern template class FunctionConvertFromString<DataTypeUInt512, NameToUInt512OrZero, ConvertFromStringExceptionMode::Zero>;
 extern template class FunctionConvertFromString<DataTypeInt8, NameToInt8OrZero, ConvertFromStringExceptionMode::Zero>;
 extern template class FunctionConvertFromString<DataTypeInt16, NameToInt16OrZero, ConvertFromStringExceptionMode::Zero>;
 extern template class FunctionConvertFromString<DataTypeInt32, NameToInt32OrZero, ConvertFromStringExceptionMode::Zero>;
 extern template class FunctionConvertFromString<DataTypeInt64, NameToInt64OrZero, ConvertFromStringExceptionMode::Zero>;
 extern template class FunctionConvertFromString<DataTypeInt128, NameToInt128OrZero, ConvertFromStringExceptionMode::Zero>;
 extern template class FunctionConvertFromString<DataTypeInt256, NameToInt256OrZero, ConvertFromStringExceptionMode::Zero>;
+extern template class FunctionConvertFromString<DataTypeInt512, NameToInt512OrZero, ConvertFromStringExceptionMode::Zero>;
 extern template class FunctionConvertFromString<DataTypeBFloat16, NameToBFloat16OrZero, ConvertFromStringExceptionMode::Zero>;
 extern template class FunctionConvertFromString<DataTypeFloat32, NameToFloat32OrZero, ConvertFromStringExceptionMode::Zero>;
 extern template class FunctionConvertFromString<DataTypeFloat64, NameToFloat64OrZero, ConvertFromStringExceptionMode::Zero>;
@@ -5831,12 +5951,14 @@ using FunctionToUInt32OrZero = FunctionConvertFromString<DataTypeUInt32, NameToU
 using FunctionToUInt64OrZero = FunctionConvertFromString<DataTypeUInt64, NameToUInt64OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToUInt128OrZero = FunctionConvertFromString<DataTypeUInt128, NameToUInt128OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToUInt256OrZero = FunctionConvertFromString<DataTypeUInt256, NameToUInt256OrZero, ConvertFromStringExceptionMode::Zero>;
+using FunctionToUInt512OrZero = FunctionConvertFromString<DataTypeUInt512, NameToUInt512OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToInt8OrZero = FunctionConvertFromString<DataTypeInt8, NameToInt8OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToInt16OrZero = FunctionConvertFromString<DataTypeInt16, NameToInt16OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToInt32OrZero = FunctionConvertFromString<DataTypeInt32, NameToInt32OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToInt64OrZero = FunctionConvertFromString<DataTypeInt64, NameToInt64OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToInt128OrZero = FunctionConvertFromString<DataTypeInt128, NameToInt128OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToInt256OrZero = FunctionConvertFromString<DataTypeInt256, NameToInt256OrZero, ConvertFromStringExceptionMode::Zero>;
+using FunctionToInt512OrZero = FunctionConvertFromString<DataTypeInt512, NameToInt512OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToBFloat16OrZero = FunctionConvertFromString<DataTypeBFloat16, NameToBFloat16OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToFloat32OrZero = FunctionConvertFromString<DataTypeFloat32, NameToFloat32OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToFloat64OrZero = FunctionConvertFromString<DataTypeFloat64, NameToFloat64OrZero, ConvertFromStringExceptionMode::Zero>;
@@ -5850,6 +5972,7 @@ using FunctionToDecimal32OrZero = FunctionConvertFromString<DataTypeDecimal<Deci
 using FunctionToDecimal64OrZero = FunctionConvertFromString<DataTypeDecimal<Decimal64>, NameToDecimal64OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToDecimal128OrZero = FunctionConvertFromString<DataTypeDecimal<Decimal128>, NameToDecimal128OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToDecimal256OrZero = FunctionConvertFromString<DataTypeDecimal<Decimal256>, NameToDecimal256OrZero, ConvertFromStringExceptionMode::Zero>;
+using FunctionToDecimal512OrZero = FunctionConvertFromString<DataTypeDecimal<Decimal512>, NameToDecimal512OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToUUIDOrZero = FunctionConvertFromString<DataTypeUUID, NameToUUIDOrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToIPv4OrZero = FunctionConvertFromString<DataTypeIPv4, NameToIPv4OrZero, ConvertFromStringExceptionMode::Zero>;
 using FunctionToIPv6OrZero = FunctionConvertFromString<DataTypeIPv6, NameToIPv6OrZero, ConvertFromStringExceptionMode::Zero>;
@@ -5860,12 +5983,14 @@ struct NameToUInt32OrNull { static constexpr auto name = "toUInt32OrNull"; stati
 struct NameToUInt64OrNull { static constexpr auto name = "toUInt64OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(UInt64)"; static constexpr bool authoritative = true; };
 struct NameToUInt128OrNull { static constexpr auto name = "toUInt128OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(UInt128)"; static constexpr bool authoritative = true; };
 struct NameToUInt256OrNull { static constexpr auto name = "toUInt256OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(UInt256)"; static constexpr bool authoritative = true; };
+struct NameToUInt512OrNull { static constexpr auto name = "toUInt512OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(UInt512)"; static constexpr bool authoritative = true; };
 struct NameToInt8OrNull { static constexpr auto name = "toInt8OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(Int8)"; static constexpr bool authoritative = true; };
 struct NameToInt16OrNull { static constexpr auto name = "toInt16OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(Int16)"; static constexpr bool authoritative = true; };
 struct NameToInt32OrNull { static constexpr auto name = "toInt32OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(Int32)"; static constexpr bool authoritative = true; };
 struct NameToInt64OrNull { static constexpr auto name = "toInt64OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(Int64)"; static constexpr bool authoritative = true; };
 struct NameToInt128OrNull { static constexpr auto name = "toInt128OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(Int128)"; static constexpr bool authoritative = true; };
 struct NameToInt256OrNull { static constexpr auto name = "toInt256OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(Int256)"; static constexpr bool authoritative = true; };
+struct NameToInt512OrNull { static constexpr auto name = "toInt512OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(Int512)"; static constexpr bool authoritative = true; };
 struct NameToBFloat16OrNull { static constexpr auto name = "toBFloat16OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(BFloat16)"; static constexpr bool authoritative = true; };
 struct NameToFloat32OrNull { static constexpr auto name = "toFloat32OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(Float32)"; static constexpr bool authoritative = true; };
 struct NameToFloat64OrNull { static constexpr auto name = "toFloat64OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(Float64)"; static constexpr bool authoritative = true; };
@@ -5879,6 +6004,7 @@ struct NameToDecimal32OrNull { static constexpr auto name = "toDecimal32OrNull";
 struct NameToDecimal64OrNull { static constexpr auto name = "toDecimal64OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString), const Sc NativeUInt) -> Nullable(Decimal(18, Sc))"; static constexpr bool authoritative = true; };
 struct NameToDecimal128OrNull { static constexpr auto name = "toDecimal128OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString), const Sc NativeUInt) -> Nullable(Decimal(38, Sc))"; static constexpr bool authoritative = true; };
 struct NameToDecimal256OrNull { static constexpr auto name = "toDecimal256OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString), const Sc NativeUInt) -> Nullable(Decimal(76, Sc))"; static constexpr bool authoritative = true; };
+struct NameToDecimal512OrNull { static constexpr auto name = "toDecimal512OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString), const Sc NativeUInt) -> Nullable(Decimal(153, Sc))"; static constexpr bool authoritative = true; };
 struct NameToUUIDOrNull { static constexpr auto name = "toUUIDOrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(UUID)"; static constexpr bool authoritative = true; };
 struct NameToIPv4OrNull { static constexpr auto name = "toIPv4OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(IPv4)"; static constexpr bool authoritative = true; };
 struct NameToIPv6OrNull { static constexpr auto name = "toIPv6OrNull"; static constexpr auto signature = "(MaybeNullable(StringOrFixedString)) -> Nullable(IPv6)"; static constexpr bool authoritative = true; };
@@ -5889,12 +6015,14 @@ extern template class FunctionConvertFromString<DataTypeUInt32, NameToUInt32OrNu
 extern template class FunctionConvertFromString<DataTypeUInt64, NameToUInt64OrNull, ConvertFromStringExceptionMode::Null>;
 extern template class FunctionConvertFromString<DataTypeUInt128, NameToUInt128OrNull, ConvertFromStringExceptionMode::Null>;
 extern template class FunctionConvertFromString<DataTypeUInt256, NameToUInt256OrNull, ConvertFromStringExceptionMode::Null>;
+extern template class FunctionConvertFromString<DataTypeUInt512, NameToUInt512OrNull, ConvertFromStringExceptionMode::Null>;
 extern template class FunctionConvertFromString<DataTypeInt8, NameToInt8OrNull, ConvertFromStringExceptionMode::Null>;
 extern template class FunctionConvertFromString<DataTypeInt16, NameToInt16OrNull, ConvertFromStringExceptionMode::Null>;
 extern template class FunctionConvertFromString<DataTypeInt32, NameToInt32OrNull, ConvertFromStringExceptionMode::Null>;
 extern template class FunctionConvertFromString<DataTypeInt64, NameToInt64OrNull, ConvertFromStringExceptionMode::Null>;
 extern template class FunctionConvertFromString<DataTypeInt128, NameToInt128OrNull, ConvertFromStringExceptionMode::Null>;
 extern template class FunctionConvertFromString<DataTypeInt256, NameToInt256OrNull, ConvertFromStringExceptionMode::Null>;
+extern template class FunctionConvertFromString<DataTypeInt512, NameToInt512OrNull, ConvertFromStringExceptionMode::Null>;
 extern template class FunctionConvertFromString<DataTypeBFloat16, NameToBFloat16OrNull, ConvertFromStringExceptionMode::Null>;
 extern template class FunctionConvertFromString<DataTypeFloat32, NameToFloat32OrNull, ConvertFromStringExceptionMode::Null>;
 extern template class FunctionConvertFromString<DataTypeFloat64, NameToFloat64OrNull, ConvertFromStringExceptionMode::Null>;
@@ -5918,12 +6046,14 @@ using FunctionToUInt32OrNull = FunctionConvertFromString<DataTypeUInt32, NameToU
 using FunctionToUInt64OrNull = FunctionConvertFromString<DataTypeUInt64, NameToUInt64OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToUInt128OrNull = FunctionConvertFromString<DataTypeUInt128, NameToUInt128OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToUInt256OrNull = FunctionConvertFromString<DataTypeUInt256, NameToUInt256OrNull, ConvertFromStringExceptionMode::Null>;
+using FunctionToUInt512OrNull = FunctionConvertFromString<DataTypeUInt512, NameToUInt512OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToInt8OrNull = FunctionConvertFromString<DataTypeInt8, NameToInt8OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToInt16OrNull = FunctionConvertFromString<DataTypeInt16, NameToInt16OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToInt32OrNull = FunctionConvertFromString<DataTypeInt32, NameToInt32OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToInt64OrNull = FunctionConvertFromString<DataTypeInt64, NameToInt64OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToInt128OrNull = FunctionConvertFromString<DataTypeInt128, NameToInt128OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToInt256OrNull = FunctionConvertFromString<DataTypeInt256, NameToInt256OrNull, ConvertFromStringExceptionMode::Null>;
+using FunctionToInt512OrNull = FunctionConvertFromString<DataTypeInt512, NameToInt512OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToBFloat16OrNull = FunctionConvertFromString<DataTypeBFloat16, NameToBFloat16OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToFloat32OrNull = FunctionConvertFromString<DataTypeFloat32, NameToFloat32OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToFloat64OrNull = FunctionConvertFromString<DataTypeFloat64, NameToFloat64OrNull, ConvertFromStringExceptionMode::Null>;
@@ -5937,6 +6067,7 @@ using FunctionToDecimal32OrNull = FunctionConvertFromString<DataTypeDecimal<Deci
 using FunctionToDecimal64OrNull = FunctionConvertFromString<DataTypeDecimal<Decimal64>, NameToDecimal64OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToDecimal128OrNull = FunctionConvertFromString<DataTypeDecimal<Decimal128>, NameToDecimal128OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToDecimal256OrNull = FunctionConvertFromString<DataTypeDecimal<Decimal256>, NameToDecimal256OrNull, ConvertFromStringExceptionMode::Null>;
+using FunctionToDecimal512OrNull = FunctionConvertFromString<DataTypeDecimal<Decimal512>, NameToDecimal512OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToUUIDOrNull = FunctionConvertFromString<DataTypeUUID, NameToUUIDOrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToIPv4OrNull = FunctionConvertFromString<DataTypeIPv4, NameToIPv4OrNull, ConvertFromStringExceptionMode::Null>;
 using FunctionToIPv6OrNull = FunctionConvertFromString<DataTypeIPv6, NameToIPv6OrNull, ConvertFromStringExceptionMode::Null>;
@@ -6267,7 +6398,8 @@ private:
     requires IsDataTypeDecimal<ToDataType>
     WrapperType createDecimalWrapper(const DataTypePtr & from_type, const ToDataType * to_type, bool requested_result_is_nullable) const;
 
-    WrapperType createAggregateFunctionWrapper(const DataTypePtr & from_type_untyped, const DataTypeAggregateFunction * to_type) const;
+    WrapperType createAggregateFunctionWrapper(
+        const DataTypePtr & from_type_untyped, const DataTypeAggregateFunction * to_type, bool requested_result_is_nullable) const;
 
     WrapperType createArrayWrapper(const DataTypePtr & from_type_untyped, const DataTypeArray & to_type) const;
 
@@ -6277,7 +6409,7 @@ private:
 
     WrapperType createTupleWrapper(const DataTypePtr & from_type_untyped, const DataTypeTuple * to_type, bool requested_result_is_nullable) const;
 
-    WrapperType createQBitWrapper(const DataTypePtr & from_type_untyped, const DataTypeQBit & to_type) const;
+    WrapperType createQBitWrapper(const DataTypePtr & from_type_untyped, const DataTypeQBit & to_type, bool requested_result_is_nullable) const;
 
     template <typename FloatType>
     static ColumnPtr convertArrayToQBit(
@@ -6289,7 +6421,7 @@ private:
         size_t stride);
 
     template <typename T>
-    WrapperType createArrayToQBitWrapper(const DataTypeArray & from_array_type, const DataTypeQBit & to_qbit_type) const;
+    WrapperType createArrayToQBitWrapper(const DataTypeArray & from_array_type, const DataTypeQBit & to_qbit_type, bool reports_failures) const;
 
     template <typename FloatType>
     static ColumnPtr convertQBitToArray(ColumnsWithTypeAndName & arguments, const ColumnNullable * nullable_source, size_t dimension, size_t stride);
@@ -6298,7 +6430,7 @@ private:
     WrapperType createQBitToArrayWrapper(const DataTypeQBit & from_qbit_type, const DataTypeArray & to_type) const;
 
     /// CAST between two QBit types. Keeps the dimension; may change the element type and/or the stride.
-    WrapperType createQBitToQBitWrapper(const DataTypeQBit & from_qbit_type, const DataTypeQBit & to_qbit_type) const;
+    WrapperType createQBitToQBitWrapper(const DataTypeQBit & from_qbit_type, const DataTypeQBit & to_qbit_type, bool reports_failures) const;
 
     /// Repack a QBit into a different stride and/or between the Float32/BFloat16 pair as a pure byte operation on the
     /// bit-plane FixedStrings, without reconstructing the vector through floats (see the definition).
@@ -6359,7 +6491,7 @@ private:
     WrapperType createStringToEnumWrapper(bool requested_result_is_nullable) const;
 
     template <typename ColumnNumberType, typename EnumType>
-    WrapperType createNumberToEnumWrapper() const;
+    WrapperType createNumberToEnumWrapper(bool requested_result_is_nullable) const;
 
     template <typename EnumType>
     WrapperType createEnumToStringWrapper() const;

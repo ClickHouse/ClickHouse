@@ -10,6 +10,7 @@
 #include <Common/logger_useful.h>
 #include <Common/formatReadable.h>
 #include <Common/MemoryTracker.h>
+#include <Common/ThreadStatus.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/sortBlock.h>
 #include <base/range.h>
@@ -99,10 +100,10 @@ AggregatingInOrderTransform::~AggregatingInOrderTransform() = default;
 
 static Int64 getCurrentMemoryUsage()
 {
-    Int64 current_memory_usage = 0;
-    if (auto * memory_tracker = CurrentThread::getMemoryTracker())
-        current_memory_usage = memory_tracker->get();
-    return current_memory_usage;
+    if (!current_thread)
+        return 0;
+
+    return current_thread->memory_tracker.get() + current_thread->untracked_memory.load();
 }
 
 void AggregatingInOrderTransform::consume(Chunk chunk)
@@ -175,14 +176,15 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
 
     Int64 current_memory_usage = 0;
 
-    Aggregator::AggregateColumnsConstData aggregate_columns_data(params->params.aggregates_size);
+    Aggregator::AggregateColumnsConstData aggregate_columns_data;
     if (params->params.only_merge)
     {
-        for (size_t i = 0, j = 0; i < columns.size(); ++i)
+        aggregate_columns_data.reserve(params->params.aggregates_size);
+        for (size_t i = 0; i < columns.size(); ++i)
         {
             if (!aggregates_mask[i])
                 continue;
-            aggregate_columns_data[j++] = &typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData();
+            aggregate_columns_data.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData());
         }
     }
 

@@ -20,6 +20,7 @@
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTWithElement.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -868,6 +869,15 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             parseLimitRange(pos, expected, limit_after, limit_until, select_query->limit_after_all);
         }
     }
+    else if (s_offset.ignore(pos, expected))
+    {
+        /// A query-level OFFSET after LIMIT BY: how `DISTINCT ON (x) ... OFFSET k` is formatted.
+        if (!limit_by_length || limit_length || limit_offset || limit_after || limit_until)
+            return false;
+
+        if (!exp_elem.parse(pos, limit_offset, expected))
+            return false;
+    }
 
     /// WITH TIES was used without ORDER BY
     if (!order_expression_list && select_query->limit_with_ties)
@@ -906,9 +916,9 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserSelectQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSelectQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SELECT"] =
     {
@@ -1327,6 +1337,9 @@ Two settings control when spilling starts:
 
 When both thresholds apply, the smaller is used. Set both settings to `0` to disable spilling.
 
+A threshold starts spilling only once `DISTINCT` itself holds the smaller of the threshold and about 16 MiB.
+When other parts of the query hold the memory, spilling less would free little and only delay the results.
+
 These thresholds do not cap memory usage. Leave room for other query processing and the spill
 itself. Spilling may also start earlier under memory pressure.
 
@@ -1336,6 +1349,12 @@ If the query includes `ORDER BY`, those results are returned in the requested or
 
 When `DISTINCT` uses input sorted by a prefix of its keys, it does not spill. A large group of rows
 with the same prefix can still use substantial memory.
+
+A `DISTINCT` over a source that may never end by itself, such as a `STREAM` subscription, `system.numbers`,
+`generateRandom` or a recursive CTE, does not spill either. After spilling, it could return the remaining rows
+only at the end of its input, which may never come, so a `LIMIT` could not finish the query. This holds even
+when a `LIMIT` caps the source, because an operator between the source and that `LIMIT`, such as a filter, can
+return fewer rows than the limit, so the source can be read forever.
 
 As with `optimize_distinct_in_order`, spilling may deduplicate floating-point values that have
 different binary representations but compare equal, including `0.0` and `-0.0`, or `NaN` values
@@ -3749,6 +3768,63 @@ This is equivalent to:
 ```sql
 SELECT id, val FROM limit_by ORDER BY id, val LIMIT 2 BY id, val;
 ```
+
+## LIMIT BY in External Memory {#limit-by-in-external-memory}
+
+`LIMIT BY` can write temporary data to disk to process more distinct keys than fit in memory. This requires
+additional disk I/O and can make queries slower.
+
+Two settings control when spilling starts:
+
+- `max_bytes_before_external_limit_by` sets a threshold in bytes of total query memory. It defaults
+  to `0` (disabled).
+- `max_bytes_ratio_before_external_limit_by` sets a fraction of available memory under the query's
+  `max_memory_usage` and the server or user limits, measured at the start of execution. It defaults
+  to `0.5` and has no effect when no limit applies.
+
+When both thresholds apply, the smaller is used. Set both settings to `0` to turn off spilling at a threshold.
+A query in a workload that reserves memory can still spill, because the workload can ask it to free memory.
+
+A threshold starts spilling only once `LIMIT BY` itself holds the smaller of the threshold and about 16 MiB.
+When other parts of the query hold the memory, spilling less would free little and only delay the results.
+
+For example, this query keeps the two largest values of each of one million keys and starts spilling
+once the query uses 16 MiB:
+
+```sql
+SELECT number % 1000000 AS id, number AS val
+FROM numbers(3000000)
+ORDER BY val DESC
+LIMIT 2 BY id
+SETTINGS
+    max_bytes_before_external_limit_by = 16777216,
+    max_bytes_ratio_before_external_limit_by = 0;
+```
+
+These thresholds do not cap memory usage. Leave room for other query processing and the spill
+itself. Spilling may also start earlier under memory pressure.
+
+Rows can be returned before spilling, and a `LIMIT` satisfied at this stage can finish the query early.
+Once spilling starts, the rest of the input must be read before the remaining results can be returned.
+If the query includes `ORDER BY` or `SHUFFLE`, spilling keeps the same rows of each key as processing in
+memory and returns the results in the requested order. Otherwise, as in memory, which rows of a key are kept
+is not defined, and the rows returned after spilling starts are grouped by the `LIMIT BY` keys.
+
+When `LIMIT BY` uses input sorted by its keys, it keeps the count of one group at a time and does not spill.
+But when the query reads several sorted streams in parallel, the rows of one group can be in more than one
+stream, so a final `LIMIT BY` with a hash table combines the streams, and this final step can spill.
+
+A `LIMIT BY` over a source that may never end by itself, such as a `STREAM` subscription, `system.numbers`,
+`generateRandom` or a recursive CTE, does not spill either. After spilling, it could return the remaining rows
+only at the end of its input, which may never come, so a `LIMIT` could not finish the query. This holds even
+when a `LIMIT` caps the source, because an operator between the source and that `LIMIT`, such as a filter, can
+return fewer rows than the limit, so the source can be read forever.
+
+A negative limit or offset does not spill: `LIMIT -n BY` keeps the rows it may still return in memory until
+the input ends. When a negative limit or offset is combined with a positive one, as in `LIMIT -n OFFSET m BY`
+or `LIMIT n OFFSET -m BY`, only the positive part can spill.
+
+Spilling may treat `NaN` keys with different payloads as the same key.
 )DOCS_MD",
         .syntax = R"(
 SELECT ... LIMIT [offset_value, ]n BY expressions ...

@@ -16,14 +16,18 @@ namespace DB
 #define APPLY_FOR_FAILPOINTS(ONCE, REGULAR, PAUSEABLE_ONCE, PAUSEABLE) \
     ONCE(replicated_merge_tree_commit_zk_fail_after_op) \
     ONCE(replicated_queue_fail_next_entry) \
+    ONCE(ldap_access_storage_fail_role_reconciliation) \
     ONCE(nats_fail_resubscribe_within_query) \
     ONCE(reverse_index_build_index_throw) \
+    ONCE(reattach_tables_throw_after_detach) \
     REGULAR(replicated_queue_unfail_entries) \
+    REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
     REGULAR(executing_graph_add_node_fail) \
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
     REGULAR(executing_graph_build_fail) \
     PAUSEABLE_ONCE(polling_queue_before_try_poll) \
+    PAUSEABLE_ONCE(reattach_tables_pause_before_detach) \
     ONCE(transaction_mutation_csn_store_fail_after_write) \
     ONCE(local_directory_sync_fail) \
     ONCE(replicated_merge_tree_insert_quorum_fail_0) \
@@ -139,6 +143,7 @@ namespace DB
     REGULAR(distributed_cache_wait_gap_buffered_on_seek) \
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
+    PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
     PAUSEABLE_ONCE(file_cache_slru_pause_promotion_before_downgrade) \
     PAUSEABLE(file_segment_pause_before_write) \
     PAUSEABLE(remote_fs_gather_pause_in_read) \
@@ -201,6 +206,7 @@ namespace DB
     PAUSEABLE_ONCE(delta_lake_create_table_pause) \
     ONCE(delta_lake_write_cancel_in_commit_window) \
     ONCE(delta_lake_commit_fail_before_log_write) \
+    ONCE(delta_lake_write_throw_before_commit) \
     PAUSEABLE_ONCE(query_metric_log_pause_before_finish) \
     PAUSEABLE_ONCE(replicated_table_remove_zk_before_get_children) \
     PAUSEABLE_ONCE(replicated_table_remove_zk_before_final_multi) \
@@ -212,12 +218,14 @@ namespace DB
     PAUSEABLE_ONCE(rmt_mutate_pause_before_wait) \
     PAUSEABLE_ONCE(kafka2_remove_zk_before_get_children) \
     PAUSEABLE_ONCE(kafka2_remove_zk_before_final_multi) \
+    REGULAR(kafka2_throw_after_taking_replica_tmp_lock) \
     PAUSEABLE_ONCE(nats_pause_before_building_insert_pipeline) \
     PAUSEABLE_ONCE(nats_pause_before_checking_direct_select_connection) \
     PAUSEABLE_ONCE(keeper_map_delete_pause_before_multi) \
     PAUSEABLE_ONCE(auto_parallel_replicas_pause_before_building_replicas_plan) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_is_active_remove) \
     PAUSEABLE(smt_create_table_pause_before_replicas_check) \
+    PAUSEABLE(storage_kafka_pause_heartbeat_of_first_consumer) \
     PAUSEABLE(dummy_pausable_failpoint) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_processing_lock) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_watermark_commit) \
@@ -379,6 +387,7 @@ namespace DB
     PAUSEABLE(sc_inner_table_drop_pause) \
     PAUSEABLE(sc_drop_intention_pause) \
     REGULAR(sc_intentions_commit_fail) \
+    ONCE(sc_local_drop_fail) \
     REGULAR(sleep_in_logs_flush) \
     REGULAR(system_log_flush_throw) \
     ONCE(database_replicated_drop_before_removing_keeper_failed) \
@@ -484,6 +493,7 @@ namespace DB
     REGULAR(wide_part_writer_fail_in_add_streams) \
     REGULAR(compact_part_writer_fail_in_add_streams) \
     ONCE(grace_hash_join_fail_in_delayed_block_read) \
+    ONCE(grace_hash_join_fail_in_bucket_load) \
     PAUSEABLE_ONCE(smt_clone_partition_pause_before_commit) \
     PAUSEABLE_ONCE(smt_check_part_pause_after_check_data) \
     PAUSEABLE_ONCE(smt_check_part_pause_in_check_data) \
@@ -530,6 +540,7 @@ namespace DB
     PAUSEABLE(object_storage_source_pause_before_virtual_columns) \
     REGULAR(keeper_changelog_readahead_fill_exception) \
     ONCE(keeper_changelog_preallocate_no_space) \
+    PAUSEABLE(keeper_changelog_write_thread_before_append) \
     ONCE(distributed_plan_record_failure_while_starting_tasks) \
     ONCE(distributed_plan_delay_root_cause_report) \
     ONCE(distributed_plan_delay_failed_task_release) \
@@ -567,7 +578,8 @@ namespace DB
     ONCE(aggregating_in_order_transform_cancel_mid_loop) \
     ONCE(mysql_output_format_cancel_mid_loop) \
     ONCE(postgresql_output_format_cancel_mid_loop) \
-    PAUSEABLE_ONCE(external_distinct_suppression_run_prepared_pause) \
+    PAUSEABLE_ONCE(external_group_limit_seen_run_prepared_pause) \
+    REGULAR(external_group_limit_skip_spill_floor) \
     ONCE(hash_join_throw_after_data_release) \
     ONCE(spilling_hash_join_halving_does_not_fit) \
     ONCE(stored_columns_index_throw_on_add) \

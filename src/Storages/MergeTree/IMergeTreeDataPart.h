@@ -1,8 +1,11 @@
 #pragma once
 
+#include "config.h"
+
 #include <array>
 #include <string_view>
 
+#include <Common/CacheBase.h>
 #include <Common/UniqueLock.h>
 
 #include <atomic>
@@ -39,7 +42,6 @@
 #include <Storages/Statistics/Statistics.h>
 #include <base/defines.h>
 #include <base/types.h>
-#include <Poco/LRUCache.h>
 
 
 namespace zkutil
@@ -115,6 +117,11 @@ struct StatisticsCacheCell;
 
 class DeleteBitmapCache;
 using DeleteBitmapCachePtr = std::shared_ptr<DeleteBitmapCache>;
+
+#if USE_ROCKSDB
+class SSTFileReader;
+using SSTFileReaderPtr = std::shared_ptr<const SSTFileReader>;
+#endif
 
 class VersionMetadata;
 class WriteBuffer;
@@ -555,7 +562,8 @@ public:
     /// The path that identifies the part in the caches shared between tables.
     String getPathForCacheKey() const;
 
-    void setIndex(Columns index_columns);
+    /// Not `server_owned` for a synthetic part whose index columns are the query's (`EXPLAIN WHATIF`).
+    void setIndex(Columns index_columns, bool server_owned);
     void unloadIndex();
     bool isIndexLoaded() const;
     /// Whether `getIndex` returns the index without reading it from disk: it is loaded, or in the primary index cache.
@@ -588,14 +596,19 @@ public:
 
     auto getFilesChecksums() const { return checksums.files; }
 
-    /// Moves a part to detached/ directory and adds prefix to its name
+    /// Moves a part to detached/ directory and adds prefix to its name.
+    /// With `ignore_error`, a failure to move the part is logged instead of being thrown (a replicated table can fetch
+    /// the part again), and if the directory of the part does not exist (the disk was lost, or the directory
+    /// was removed manually), there is nothing to move, so moving is not attempted.
     void renameToDetached(const String & prefix, bool ignore_error = false);
 
     /// Makes checks and move part to new directory
     /// Changes only relative_dir_name, you need to update other metadata (name, is_temp) explicitly
     virtual void renameTo(const String & new_relative_path, bool remove_new_dir_if_exists);
 
-    /// Makes clone of a part in detached/ directory via hard links
+    /// Makes clone of a part in detached/ directory via hard links.
+    /// Returns nullptr if nothing was cloned: the directory of the part does not exist,
+    /// or the same broken part was already cloned to detached/.
     virtual DataPartStoragePtr makeCloneInDetached(const String & prefix, const StorageMetadataPtr & metadata_snapshot,
                                                    const DiskTransactionPtr & disk_transaction) const;
 
@@ -696,6 +709,12 @@ public:
     /// non-UK table). Treat as an opaque "is there an on-disk dense index
     /// for this part?" probe; the backend code owns the format.
     std::optional<String> getDenseIndexBackingPath() const;
+
+#if USE_ROCKSDB
+    /// `UNIQUE KEY` SST reader: shared through the reader cache, or a reader of its own when the cache is
+    /// disabled or the part is not cacheable.
+    SSTFileReaderPtr getOrOpenSSTReader() const;
+#endif
 
     /// UNIQUE KEY — cache-key identity for this part. Prefers the part's
     /// UUID when set (stable across ATTACH / rename); falls back to
@@ -893,7 +912,8 @@ private:
     /// Sometimes we need to calculate the size of all files required to read a specific subcolumn.
     /// We do it on the first request and save it in the subcolumns_sizes_cache.
     /// The number of subcolumns can be infinite due to dynamic subcolumns in JSON, so we use LRU cache here.
-    mutable Poco::LRUCache<String, ColumnSize> subcolumns_sizes_cache = Poco::LRUCache<String, ColumnSize>(1024);
+    mutable CacheBase<String, ColumnSize> subcolumns_sizes_cache{std::make_unique<LRUCachePolicy<String, ColumnSize>>(
+        CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes*/ 1024, /*max_count*/ 0, /*on_remove_entry_function*/ nullptr)};
 
     /// PackedFilesReader for statistics archive.
     /// Lazily loaded on first access to loadStatistics when packed format is used.

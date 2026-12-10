@@ -36,7 +36,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
-            {"n", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeUInt), nullptr, "UInt8/UInt16/UInt32/UInt64"},
+            {"n", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), nullptr, "(U)Int8/(U)Int16/(U)Int32/(U)Int64"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args);
         return std::make_shared<DataTypeUInt8>();
@@ -48,7 +48,7 @@ public:
         auto result = ColumnUInt8::create(input_rows_count);
         auto & result_data = result->getData();
 
-        if (!castTypeToEither<ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64>(
+        if (!castTypeToEither<ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64, ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64>(
                 column,
                 [&](const auto & col)
                 {
@@ -69,22 +69,24 @@ public:
 REGISTER_FUNCTION(IsPrime)
 {
     FunctionDocumentation::Description description = R"(
-Returns `1` if the argument is a prime number, otherwise `0`.
+Returns `1` if the argument is a prime number, otherwise `0`. Negative numbers are not prime.
 
 Uses an exact lookup bitmap for small values and a deterministic [Miller-Rabin test](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test)
 for larger values. The result is exact for every supported input type.
 
-For wider unsigned integer types (`UInt128`, `UInt256`), use [`isProbablePrime`](/reference/functions/regular-functions/math-functions#isProbablePrime) instead.
+For wider integer types (`Int128`, `UInt128`, `Int256`, `UInt256`), use [`isProbablePrime`](/reference/functions/regular-functions/math-functions#isProbablePrime) instead.
     )";
     FunctionDocumentation::Syntax syntax = "isPrime(n)";
     FunctionDocumentation::Arguments arguments
-        = {{"n", "Unsigned integer to test for primality.", {"UInt8", "UInt16", "UInt32", "UInt64"}}};
+        = {{"n", "Integer to test for primality.", {"Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"}}};
     FunctionDocumentation::ReturnedValue returned_value = {"Returns `1` if `n` is prime, `0` otherwise.", {"UInt8"}};
     FunctionDocumentation::Examples examples
         = {{"Prime number", "SELECT isPrime(17)", "1"},
            {"Composite number", "SELECT isPrime(18)", "0"},
            {"Large `UInt64` prime", "SELECT isPrime(18446744073709551557)", "1"},
-           {"Maximum `UInt64` value", "SELECT isPrime(18446744073709551615)", "0"}};
+           {"Maximum `UInt64` value", "SELECT isPrime(18446744073709551615)", "0"},
+           {"Negative number", "SELECT isPrime(-7)", "0"},
+           {"Result of a subtraction (`Int64`)", "SELECT isPrime(toUInt64(10) - toUInt64(3))", "1"}};
     FunctionDocumentation::IntroducedIn introduced_in = {26, 5};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Mathematical;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};

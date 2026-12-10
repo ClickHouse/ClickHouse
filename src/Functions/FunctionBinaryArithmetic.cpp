@@ -7,6 +7,8 @@
 #include <Common/typeid_cast.h>
 #include <Core/AccurateComparison.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -30,18 +32,21 @@ namespace
     M(UInt64) \
     M(UInt128) \
     M(UInt256) \
+    M(UInt512) \
     M(Int8) \
     M(Int16) \
     M(Int32) \
     M(Int64) \
     M(Int128) \
-    M(Int256)
+    M(Int256) \
+    M(Int512)
 
 #define FOR_DECIMAL_TYPES(M) \
     M(Decimal32) \
     M(Decimal64) \
     M(Decimal128) \
-    M(Decimal256)
+    M(Decimal256) \
+    M(Decimal512)
 
 /// The data of a `ColumnVector` or a `ColumnDecimal` with the elements of the specified type,
 /// or nullptr if the column is something else.
@@ -206,6 +211,7 @@ TypeIndex getNativeType(TypeIndex type)
         case TypeIndex::Decimal64: return TypeIndex::Int64;
         case TypeIndex::Decimal128: return TypeIndex::Int128;
         case TypeIndex::Decimal256: return TypeIndex::Int256;
+        case TypeIndex::Decimal512: return TypeIndex::Int512;
         default: return type;
     }
 }
@@ -235,6 +241,7 @@ Converter getConverter(TypeIndex from, TypeIndex result)
         case TypeIndex::Decimal64: return getConverterTo<Int64>(native_from);
         case TypeIndex::Decimal128: return getConverterTo<Int128>(native_from);
         case TypeIndex::Decimal256: return getConverterTo<Int256>(native_from);
+        case TypeIndex::Decimal512: return getConverterTo<Int512>(native_from);
         default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type of result of a decimal arithmetic kernel: {}", result);
     }
@@ -243,10 +250,39 @@ Converter getConverter(TypeIndex from, TypeIndex result)
 #undef FOR_INTEGER_TYPES
 #undef FOR_DECIMAL_TYPES
 
+/// For an operation that has no loop for a constant argument (see `NumericKernels`): repeats the constant
+/// in a buffer and gives it as a column to the loop over two columns, block by block. The loop calculates
+/// every row from the same two values as a loop for a constant would.
+void runLoopWithConstant(
+    NumericKernels::Loop loop, bool constant_is_left,
+    const char * constant, size_t constant_size, const char * column, size_t column_size, char * result, size_t result_size,
+    size_t size, std::optional<NullMapView> right_nullmap)
+{
+    /// The buffer of a block stays in the L1 cache. The loop takes the null map of the divisor
+    /// for all the rows at once, so with a null map there is one block.
+    static constexpr size_t max_block_rows = 256;
+    const size_t block_rows = right_nullmap ? size : std::min(size, max_block_rows);
+
+    PaddedPODArray<char> repeated(block_rows * constant_size);
+    for (size_t i = 0; i < block_rows; ++i)
+        memcpy(repeated.data() + i * constant_size, constant, constant_size);
+
+    for (size_t offset = 0; offset < size; offset += block_rows)
+    {
+        const size_t rows = std::min(block_rows, size - offset);
+        const char * column_block = column + offset * column_size;
+
+        if (constant_is_left)
+            loop(repeated.data(), column_block, result + offset * result_size, rows, right_nullmap);
+        else
+            loop(column_block, repeated.data(), result + offset * result_size, rows, right_nullmap);
+    }
+}
+
 }
 
 ColumnPtr executeNumericKernels(
-    const NumericKernels & kernels, const IColumn & left, const IColumn & right, const NullMap * right_nullmap, NullMap * result_nullmap)
+    const NumericKernels & kernels, const IColumn & left, const IColumn & right, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap)
 {
     const auto * left_const = typeid_cast<const ColumnConst *>(&left);
     const auto * right_const = typeid_cast<const ColumnConst *>(&right);
@@ -272,7 +308,7 @@ ColumnPtr executeNumericKernels(
         else
         {
             value = createVector(kernels.result, 1, result_data);
-            kernels.vector_vector(left_data, right_data, result_data, 1, nullptr);
+            kernels.vector_vector(left_data, right_data, result_data, 1, std::nullopt);
         }
 
         if (kernels.division_null_map && result_nullmap)
@@ -288,9 +324,29 @@ ColumnPtr executeNumericKernels(
     MutableColumnPtr result = createVector(kernels.result, size, result_data);
 
     if (left_const)
-        kernels.constant_vector(left_data, right_data, result_data, size, right_nullmap);
+    {
+        if (kernels.constant_vector)
+            kernels.constant_vector(left_data, right_data, result_data, size, right_nullmap);
+        else
+            runLoopWithConstant(
+                kernels.vector_vector, true,
+                left_data, left_const->getDataColumn().sizeOfValueIfFixed(), right_data, right.sizeOfValueIfFixed(),
+                result_data, result->sizeOfValueIfFixed(), size, right_nullmap);
+    }
     else if (right_const)
-        kernels.vector_constant(left_data, right_data, result_data, size, right_nullmap);
+    {
+        if (kernels.vector_constant)
+            kernels.vector_constant(left_data, right_data, result_data, size, right_nullmap);
+        else if (!(right_nullmap && (*right_nullmap)[0]))
+        {
+            /// The null map of a constant divisor has one value. If the divisor is NULL, there is nothing to calculate,
+            /// as in the loop for a constant; otherwise the loop over two columns must not get the null map.
+            runLoopWithConstant(
+                kernels.vector_vector, false,
+                right_data, right_const->getDataColumn().sizeOfValueIfFixed(), left_data, left.sizeOfValueIfFixed(),
+                result_data, result->sizeOfValueIfFixed(), size, std::nullopt);
+        }
+    }
     else
         kernels.vector_vector(left_data, right_data, result_data, size, right_nullmap);
 
@@ -304,7 +360,7 @@ ColumnPtr executeNumericKernels(
 }
 
 ColumnPtr executeNumericKernelsViaCommonType(
-    const NumericKernels & kernels, TypeIndex result, const ColumnsWithTypeAndName & arguments, const NullMap * right_nullmap, NullMap * result_nullmap)
+    const NumericKernels & kernels, TypeIndex result, const ColumnsWithTypeAndName & arguments, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap)
 {
     const DataTypePtr common_type = createNumberType(kernels.left);
 
@@ -329,7 +385,7 @@ ColumnPtr executeDecimalKernels(
     const DecimalKernels & kernels, const DecimalMixedLoops * mixed_loops,
     const IColumn & left_column, TypeIndex left, const IColumn & right_column, TypeIndex right,
     UInt32 result_scale, const void * scale_a, const void * scale_b,
-    bool check_overflow, bool check_right_vector, const NullMap * right_nullmap)
+    bool check_overflow, bool check_right_vector, std::optional<NullMapView> right_nullmap)
 {
     const auto * left_const = typeid_cast<const ColumnConst *>(&left_column);
     const auto * right_const = typeid_cast<const ColumnConst *>(&right_column);
@@ -349,8 +405,8 @@ ColumnPtr executeDecimalKernels(
     const auto & loops = check_overflow ? kernels.with_overflow_check : kernels.without_overflow_check;
 
     /// A constant is converted once. The buffers are large enough for the widest native type.
-    alignas(Int256) char left_constant[sizeof(Int256)];
-    alignas(Int256) char right_constant[sizeof(Int256)];
+    alignas(Int512) char left_constant[sizeof(Int512)];
+    alignas(Int512) char right_constant[sizeof(Int512)];
 
     auto convert_constants = [&]
     {
@@ -430,7 +486,7 @@ ColumnPtr executeDecimalKernels(
     static constexpr size_t block_size = 1024;
 
     const size_t buffer_rows = std::min(size, block_size);
-    PODArray<Int256> buffers((2 * buffer_rows * native_size + sizeof(Int256) - 1) / sizeof(Int256));
+    PODArray<Int512> buffers((2 * buffer_rows * native_size + sizeof(Int512) - 1) / sizeof(Int512));
     char * left_buffer = reinterpret_cast<char *>(buffers.data());
     char * right_buffer = left_buffer + buffer_rows * native_size;
 
@@ -479,6 +535,18 @@ ColumnPtr executeDecimalKernels(
 
     return result;
 }
+
+#if USE_EMBEDDED_COMPILER
+llvm::Value * compileBinaryOperation(
+    llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr & result_type,
+    CompileBinaryOperation compile_operation, bool is_signed)
+{
+    auto & b = static_cast<llvm::IRBuilder<> &>(builder);
+    auto * lval = nativeCast(b, arguments[0], result_type);
+    auto * rval = nativeCast(b, arguments[1], result_type);
+    return compile_operation(b, lval, rval, is_signed);
+}
+#endif
 
 }
 

@@ -115,7 +115,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### CGroupMaxCPU {#cgroupmaxcpu}
 
-Максимальное число ядер CPU по данным CGroups.
+Максимальное число ядер CPU по данным CGroups: минимум из квоты CPU, делённой на её период, и количества CPU в действующем cpuset.
 
 ### CGroupMemoryInactiveFile {#cgroupmemoryinactivefile}
 
@@ -451,7 +451,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### jemalloc.mergetree_arena.active_bytes {#jemallocmergetree_arenaactive_bytes}
 
-Активные байты, суммированные по выделенному пулу jemalloc-арен MergeTree (арен `jemalloc.mergetree_arena.count`). Содержит долгоживущее состояние таблиц для всех движков, а не только для MergeTree: объект хранилища и его метаданные, создаваемые `StorageFactory::get`, а для MergeTree — также метаданные на уровне части (`SerializationInfoByName`, дерево `MergeTreeDataPartChecksums`, делегаты `Poco::LRUCache<String, ColumnSize>` внутри каждой `IMergeTreeDataPart`, map `ColumnSize`/`IndexSize` для каждой части, `MinMaxIndex`, `VersionMetadataOnDisk` и сам объект `MergeTreeDataPart{Compact,Wide}`), метаданные, общие для частей таблицы (`NamesAndTypesList`, `column_name_to_position`, map `serializations` и `ColumnsSubstreams`, см. `SharedPartColumns.h`), а также метаданные на уровне таблицы (клоны `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription`, создаваемые через `setProperties`, агрегацию `serialization_hints` и `shared_part_columns_cache`). В эту метрику входят как активные части, так и устаревшие части, ожидающие очистки. Не пересекается с ареной кэша и JIT-ареной. Столбцы `system.parts.primary_key_bytes_in_memory[_allocated]` и `system.parts.index_granularity_bytes_in_memory[_allocated]` для каждой части являются подмножествами этой метрики (если их значения ненулевые). Первичный индекс выделяется здесь даже при владении им `PrimaryIndexCache` (намеренно: его перенос на границе кэша может завершиться ошибкой после коммита части), поэтому `PrimaryIndexCacheBytes` пересекается с этой метрикой.
+Активные байты, суммированные по выделенному пулу арен jemalloc для MergeTree (арен `jemalloc.mergetree_arena.count`). Содержит долгоживущее состояние таблиц для всех движков, а не только для MergeTree: объект хранилища и его метаданные, создаваемые `StorageFactory::get`, а для MergeTree — также метаданные на уровне части (`SerializationInfoByName`, дерево `MergeTreeDataPartChecksums`, кэш размеров подстолбцов каждой `IMergeTreeDataPart`, map `ColumnSize`/`IndexSize` для каждой части, `MinMaxIndex`, `VersionMetadataOnDisk` и сам объект `MergeTreeDataPart{Compact,Wide}`), метаданные, общие для частей таблицы (`NamesAndTypesList`, `column_name_to_position`, map `serializations` и `ColumnsSubstreams`, см. `SharedPartColumns.h`), а также метаданные на уровне таблицы (клоны `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription`, создаваемые через `setProperties`, агрегацию `serialization_hints` и `shared_part_columns_cache`). В эту метрику входят как активные части, так и устаревшие части, ожидающие очистки. Не пересекается с ареной кэша и JIT-ареной. Столбцы `system.parts.primary_key_bytes_in_memory[_allocated]` и `system.parts.index_granularity_bytes_in_memory[_allocated]` для каждой части являются подмножествами этой метрики (если их значения ненулевые). Первичный индекс выделяется здесь даже при владении им `PrimaryIndexCache` (намеренно: его перенос на границе кэша может завершиться ошибкой после коммита части), поэтому `PrimaryIndexCacheBytes` пересекается с этой метрикой.
 
 ### jemalloc.mergetree_arena.count {#jemallocmergetree_arenacount}
 
@@ -575,7 +575,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-Память, занимаемая кэшем в памяти для последних записей журнала: сами записи журнала плюс накладные расходы на выделение памяти для каждой записи. Это значение ограничивается параметром `latest_logs_cache_size_threshold`
+Память, занимаемая кэшем в памяти для последних записей журнала: сами записи журнала плюс накладные расходы на выделение памяти для каждой записи. Это значение ограничивается параметром `latest_logs_cache_size_threshold`, который игнорируется для сжатых журналов (`compress_logs`)
 
 ### Размер последнего снимка Keeper {#keeperlatestsnapshotsize}
 
