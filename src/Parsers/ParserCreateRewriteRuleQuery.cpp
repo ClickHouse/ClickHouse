@@ -100,9 +100,9 @@ bool ParserCreateRewriteRuleQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, 
     return true;
 }
 
-std::map<String, Documentation> ParserCreateRewriteRuleQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateRewriteRuleQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE RULE"] =
     {

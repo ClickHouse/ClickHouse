@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -14,7 +15,7 @@ protected:
     [[nodiscard]] const char * getName() const override { return "ALTER RULE query"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 public:
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
     explicit ParserAlterRewriteRuleQuery(const char * end_, bool allow_settings_after_format_in_insert_ = false)
         : end(end_)

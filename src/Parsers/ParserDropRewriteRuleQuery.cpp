@@ -37,9 +37,9 @@ bool ParserDropRewriteRuleQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Ex
     return true;
 }
 
-std::map<String, Documentation> ParserDropRewriteRuleQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserDropRewriteRuleQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["DROP RULE"] =
     {

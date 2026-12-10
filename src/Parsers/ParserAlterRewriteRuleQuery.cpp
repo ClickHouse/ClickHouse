@@ -101,9 +101,9 @@ bool ParserAlterRewriteRuleQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
     return true;
 }
 
-std::map<String, Documentation> ParserAlterRewriteRuleQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserAlterRewriteRuleQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["ALTER RULE"] =
     {
