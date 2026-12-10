@@ -54,15 +54,6 @@ GROUP BY k;
 INSERT INTO test_05857_on SELECT * FROM test_05857_off;
 SQL
 
-# Record the source format if a Shared Catalog profile does not dispatch the union.
-$CLICKHOUSE_CLIENT --query "
-    SELECT table, part_type, part_storage_type
-    FROM system.parts
-    WHERE database = currentDatabase() AND active
-        AND table IN ('test_05857_off', 'test_05857_on')
-    ORDER BY table
-" >&2
-
 $CLICKHOUSE_CLIENT --multiquery <<'SQL'
 
 SELECT 'source_parts',
