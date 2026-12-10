@@ -776,6 +776,9 @@ void StorageMemory::restoreDataImpl(const BackupPtr & backup, const String & dat
         }
     }
 
+    /// Under `mutex`, like `INSERT`, `ALTER` and mutations, so that they and this restore do not overwrite each other's data.
+    std::lock_guard lock(mutex);
+
     /// Append old blocks with the new ones.
     auto old_and_new_data = std::make_unique<BlocksWithCounts>(*(data.get()));
     old_and_new_data->blocks.insert(
