@@ -2575,6 +2575,41 @@ def test_postgres_delete_float_literal_rejected(started_cluster):
     cursor.execute("DROP TABLE test_delete_flit")
 
 
+def test_postgres_delete_decimal_literal_rejected(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_dlit")
+    cursor.execute("CREATE TABLE test_delete_dlit (id integer NOT NULL)")
+    cursor.execute("INSERT INTO test_delete_dlit VALUES (3), (5)")
+
+    # Comparing an integer column against a decimal literal rescales the integer by a power of ten in a
+    # fixed-width integer, which can overflow: with decimal_check_overflow = 0 the rescale of 3 by 10^9
+    # wraps to a negative Int32, so ClickHouse evaluates `id > toDecimal32(0, 9)` as false (the row would
+    # survive locally), while PostgreSQL compares exactly (3 > 0, true) and would delete it. A decimal
+    # literal in the predicate — including inside an IN set — is therefore rejected rather than pushed
+    # down (fail-close under either overflow setting), so both rows must survive.
+    node1.query(
+        f"CREATE TABLE test.pg_delete_dlit (id Int32) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_dlit', 'postgres', '{pg_pass}')"
+    )
+    for query in (
+        "DELETE FROM test.pg_delete_dlit WHERE id > toDecimal32(0, 9)",
+        "DELETE FROM test.pg_delete_dlit WHERE id IN (toDecimal64(3, 4), toDecimal64(5, 4))",
+        "ALTER TABLE test.pg_delete_dlit DELETE WHERE id > toDecimal32(0, 9)",
+    ):
+        error = node1.query_and_get_error(query)
+        assert "decimal literal" in error or "cannot be pushed down" in error
+    cursor.execute("SELECT count(*) FROM test_delete_dlit")
+    assert cursor.fetchall() == [(2,)]
+
+    # An integer literal is exact, so a scalar integer delete still pushes down.
+    node1.query("DELETE FROM test.pg_delete_dlit WHERE id = 5")
+    cursor.execute("SELECT count(*) FROM test_delete_dlit")
+    assert cursor.fetchall() == [(1,)]
+
+    node1.query("DROP TABLE test.pg_delete_dlit")
+    cursor.execute("DROP TABLE test_delete_dlit")
+
+
 def test_postgres_delete_non_deterministic_collation_rejected(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_ci")

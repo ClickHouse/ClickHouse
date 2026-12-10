@@ -1924,38 +1924,53 @@ String transformMutationPredicateForExternalDatabase(
             "The mutation predicate '{}' contains expressions that cannot be pushed down to the external database",
             predicate.formatForErrorMessage());
 
-    /// Reject a predicate over a floating-point column or containing a floating-point literal. A SELECT
-    /// pushdown re-evaluates the WHERE locally and discards any extra rows, but a mutation commits what
-    /// the external database matched, and the match can differ. PostgreSQL orders `NaN` above every
-    /// other value, so a stored `NaN` satisfies `f > 0` there while ClickHouse's comparison rejects it;
-    /// and a `Float64` literal is formatted as its shortest decimal, which PostgreSQL parses as `numeric`
-    /// and may denote a different value (`1e17 + 128` prints as `...130`, matching a different integer).
-    /// The exceptional value can live in the column or the literal, so any floating-point column or
-    /// literal in the predicate is refused (fail-close), as an untranslatable expression is.
+    /// Reject a predicate over a floating-point or decimal column, or one containing such a literal. A
+    /// SELECT pushdown re-evaluates the WHERE locally and discards any extra rows, but a mutation commits
+    /// what the external database matched, and the match can differ.
+    ///   - Floating point: PostgreSQL orders `NaN` above every other value, so a stored `NaN` satisfies
+    ///     `f > 0` there while ClickHouse's comparison rejects it; and a `Float64` literal is formatted as
+    ///     its shortest decimal, which PostgreSQL parses as `numeric` and may denote a different value
+    ///     (`1e17 + 128` prints as `...130`, matching a different integer).
+    ///   - Decimal: comparing against a decimal rescales the other operand by a power of ten in a
+    ///     fixed-width integer, which can overflow — silently wrapping to a wrong (even negative) value
+    ///     under `decimal_check_overflow = 0`, or throwing under `= 1` — whereas PostgreSQL compares
+    ///     exactly; and fixed- vs arbitrary-precision rounding can differ. So e.g. `id > toDecimal32(0, 9)`
+    ///     on an `Int32 id = 3` matches no row in ClickHouse (the rescale of `3` overflows to a negative)
+    ///     yet deletes the row in PostgreSQL (`3 > 0`).
+    /// The exceptional value can live in the column or the literal, so any floating-point or decimal
+    /// column or literal in the predicate is refused (fail-close), as an untranslatable expression is.
+    /// (Decimal predicate support is a possible follow-up once the equivalence conditions are pinned down.)
     {
         std::unordered_map<String, DataTypePtr> column_type_by_name;
         for (const auto & column : available_columns)
             column_type_by_name.emplace(column.name, column.type);
 
-        std::function<bool(const Field &)> field_contains_float = [&](const Field & field) -> bool
+        /// Whether `field` holds (possibly nested in a tuple/array/map) a value of the asked-for kind:
+        /// a floating-point value when `decimal` is false, a decimal value when it is true.
+        std::function<bool(const Field &, bool)> field_contains = [&](const Field & field, bool decimal) -> bool
         {
             switch (field.getType())
             {
                 case Field::Types::Float64:
-                    return true;
+                    return !decimal;
+                case Field::Types::Decimal32:
+                case Field::Types::Decimal64:
+                case Field::Types::Decimal128:
+                case Field::Types::Decimal256:
+                    return decimal;
                 case Field::Types::Tuple:
                     for (const auto & element : field.safeGet<Tuple>())
-                        if (field_contains_float(element))
+                        if (field_contains(element, decimal))
                             return true;
                     return false;
                 case Field::Types::Array:
                     for (const auto & element : field.safeGet<Array>())
-                        if (field_contains_float(element))
+                        if (field_contains(element, decimal))
                             return true;
                     return false;
                 case Field::Types::Map:
                     for (const auto & element : field.safeGet<Map>())
-                        if (field_contains_float(element))
+                        if (field_contains(element, decimal))
                             return true;
                     return false;
                 default:
@@ -1971,20 +1986,40 @@ String transformMutationPredicateForExternalDatabase(
             if (const auto * identifier = node->as<ASTIdentifier>())
             {
                 const auto it = column_type_by_name.find(identifier->name());
-                if (it != column_type_by_name.end()
-                    && WhichDataType(removeLowCardinalityAndNullable(it->second)).isFloat())
-                    throw Exception(ErrorCodes::INCORRECT_QUERY,
-                        "The mutation predicate '{}' references the floating-point column '{}', whose "
-                        "comparison semantics (notably the ordering of NaN) differ between ClickHouse and "
-                        "the external database, so it is not pushed down",
-                        predicate.formatForErrorMessage(), identifier->name());
+                if (it != column_type_by_name.end())
+                {
+                    const WhichDataType which(removeLowCardinalityAndNullable(it->second));
+                    if (which.isFloat())
+                        throw Exception(ErrorCodes::INCORRECT_QUERY,
+                            "The mutation predicate '{}' references the floating-point column '{}', whose "
+                            "comparison semantics (notably the ordering of NaN) differ between ClickHouse and "
+                            "the external database, so it is not pushed down",
+                            predicate.formatForErrorMessage(), identifier->name());
+                    if (which.isDecimal())
+                        throw Exception(ErrorCodes::INCORRECT_QUERY,
+                            "The mutation predicate '{}' references the decimal column '{}', whose comparison "
+                            "can rescale an operand into a fixed-width integer and overflow (wrapping under "
+                            "decimal_check_overflow = 0, throwing under = 1) while the external database "
+                            "compares exactly, so it is not pushed down",
+                            predicate.formatForErrorMessage(), identifier->name());
+                }
             }
-            else if (const auto * literal = node->as<ASTLiteral>(); literal && field_contains_float(literal->value))
-                throw Exception(ErrorCodes::INCORRECT_QUERY,
-                    "The mutation predicate '{}' contains a floating-point literal, whose shortest-decimal "
-                    "text form can denote a different value on the external database (which parses it as "
-                    "numeric), so it is not pushed down",
-                    predicate.formatForErrorMessage());
+            else if (const auto * literal = node->as<ASTLiteral>())
+            {
+                if (field_contains(literal->value, /*decimal=*/false))
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "The mutation predicate '{}' contains a floating-point literal, whose shortest-decimal "
+                        "text form can denote a different value on the external database (which parses it as "
+                        "numeric), so it is not pushed down",
+                        predicate.formatForErrorMessage());
+                if (field_contains(literal->value, /*decimal=*/true))
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "The mutation predicate '{}' contains a decimal literal; comparing it against a column "
+                        "can rescale the other operand into a fixed-width integer and overflow (wrapping under "
+                        "decimal_check_overflow = 0, throwing under = 1) while the external database compares "
+                        "exactly, so it is not pushed down",
+                        predicate.formatForErrorMessage());
+            }
             for (const auto & child : node->children)
                 stack.push_back(child.get());
         }
