@@ -21,7 +21,7 @@ public:
     /// Must run on the scheduler thread. A value >= `max_allocated` disables spilling (the default).
     void updateSoftLimit(ResourceCost new_soft_limit);
     [[nodiscard]] ResourceCost getSoftLimit() const;
-    /// Sets the admission threshold — while `allocated` is above it, new allocations wait, unless they may evict.
+    /// Sets the admission threshold — new allocations wait while the resource they may not evict is above it.
     /// Must run on the scheduler thread. `default_max_allocated` disables it (the default).
     void updateAdmissionLimit(ResourceCost new_admission_limit);
     [[nodiscard]] ResourceCost getAdmissionLimit() const;
@@ -48,8 +48,9 @@ private:
     /// Must run without a queue mutex held. Pending decreases defer evaluation until their approval.
     void checkSoftLimit();
 
-    /// True iff eviction rules let the new allocation of `request` displace a running one.
-    [[nodiscard]] bool canEvictForAdmission(IncreaseRequest & request);
+    /// Allocated resource that the new allocation of `request` may not evict: in its own workload and in
+    /// branches of equal or higher precedence. The admission threshold applies to this amount.
+    [[nodiscard]] ResourceCost getEqualOrHigherPrecedenceAllocated(const IncreaseRequest & request) const;
 
     /// Children queue new allocations if this node or a parent has an admission threshold.
     [[nodiscard]] bool childAdmissionQueueing() const { return admission_queueing || admission_limit != default_max_allocated; }

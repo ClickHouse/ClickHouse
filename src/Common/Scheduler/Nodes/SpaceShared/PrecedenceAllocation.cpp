@@ -229,6 +229,15 @@ void PrecedenceAllocation::updateMinMaxAllocated(ResourceCost new_value)
         child->updateMinMaxAllocated(min_max_allocated);
 }
 
+ResourceCost PrecedenceAllocation::getLowerPrecedenceAllocated(const ISpaceSharedNode & from_child) const
+{
+    // The lowest precedence is the tail of the set
+    ResourceCost result = 0;
+    for (auto it = running_children.rbegin(); it != running_children.rend() && from_child.info.precedence < it->info.precedence; ++it)
+        result += it->allocated;
+    return result;
+}
+
 void PrecedenceAllocation::updateAdmissionQueueing(bool new_value)
 {
     admission_queueing = new_value;

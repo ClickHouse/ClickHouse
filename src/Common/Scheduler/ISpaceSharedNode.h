@@ -71,6 +71,10 @@ public:
     /// Called when a child is attached or when `AllocationLimit::admission_limit` changes.
     virtual void updateAdmissionQueueing(bool new_value) = 0;
 
+    /// Allocated resource of the children that have strictly lower precedence than `from_child`.
+    /// A new allocation coming from `from_child` may evict them. Zero unless children have precedence.
+    [[nodiscard]] virtual ResourceCost getLowerPrecedenceAllocated(const ISpaceSharedNode & /*from_child*/) const { return 0; }
+
     struct Update
     {
         ISpaceSharedNode * attached = nullptr; /// Attached node (may be not an immediate child) or nullptr if no node attached

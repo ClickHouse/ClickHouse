@@ -275,9 +275,10 @@ bool AllocationLimit::setIncrease(IncreaseRequest * new_increase, bool reapply_c
     IncreaseRequest * old_increase = increase;
     if (new_increase)
     {
-        if (new_increase->kind == IncreaseRequest::Kind::Pending && allocated > admission_limit && !canEvictForAdmission(*new_increase))
+        if (new_increase->kind == IncreaseRequest::Kind::Pending && allocated > admission_limit
+            && getEqualOrHigherPrecedenceAllocated(*new_increase) > admission_limit)
         {
-            // A new allocation waits until memory is released below the admission threshold
+            // A new allocation waits until the resource it may not evict drops to the admission threshold
             increase = nullptr;
         }
         else if (allocated + new_increase->size > max_allocated)
@@ -316,13 +317,18 @@ bool AllocationLimit::setIncrease(IncreaseRequest * new_increase, bool reapply_c
     return increase != old_increase;
 }
 
-bool AllocationLimit::canEvictForAdmission(IncreaseRequest & request)
+ResourceCost AllocationLimit::getEqualOrHigherPrecedenceAllocated(const IncreaseRequest & request) const
 {
-    // Victim selection has no side effects. It finds a victim only if eviction rules let the new
-    // allocation displace one, e.g. one of lower precedence. Such an allocation is not held back
-    // by the admission threshold: it grows under the soft and hard limits like any running one.
-    String details;
-    return selectAllocationToKill(request, max_allocated, details) != nullptr;
+    // Every node aggregates its subtree, so one walk up from the queue subtracts all lower-precedence branches
+    ResourceCost lower = 0;
+    for (const ISpaceSharedNode * node = &request.allocation.queue; node != this;)
+    {
+        chassert(node->parent);
+        const auto & parent_node = static_cast<const ISpaceSharedNode &>(*node->parent);
+        lower += parent_node.getLowerPrecedenceAllocated(*node);
+        node = &parent_node;
+    }
+    return allocated - lower;
 }
 
 bool AllocationLimit::setDecrease(DecreaseRequest * new_decrease)

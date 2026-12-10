@@ -26,6 +26,7 @@ public:
     void propagateUpdate(ISpaceSharedNode & from_child, Update && update) override;
     void updateMinMaxAllocated(ResourceCost new_value) override;
     void updateAdmissionQueueing(bool new_value) override;
+    ResourceCost getLowerPrecedenceAllocated(const ISpaceSharedNode & from_child) const override;
 
 private:
     bool setIncrease(ISpaceSharedNode & from_child, IncreaseRequest * new_increase, bool detach_child);

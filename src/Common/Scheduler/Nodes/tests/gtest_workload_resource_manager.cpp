@@ -6031,6 +6031,81 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdPreced
     waiting.waitAdmitted();
 }
 
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdLowerPrecedenceNotEnough)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 600");
+    t.query("CREATE WORKLOAD high IN all SETTINGS precedence = 1");
+    t.query("CREATE WORKLOAD low IN all SETTINGS precedence = 2");
+
+    ClassifierPtr high = t.manager->acquire("high");
+    ClassifierPtr low = t.manager->acquire("low");
+    ResourceLink high_link = high->get("memory");
+    ResourceLink low_link = low->get("memory");
+
+    // Under the threshold both are admitted. Created the other way around, `victim` would wait for `peer`
+    TestAllocation victim(low_link, "victim", 100);
+    victim.waitSync();
+    TestAllocation peer(high_link, "peer", 700);
+    peer.waitSync();
+
+    // Evicting `victim` would leave 700 above the threshold, so the new query waits
+    WaitingQuery waiting(high_link, "waiting");
+    waitPendingAllocations(high_link, 1);
+    EXPECT_FALSE(waiting.admitted);
+
+    // 650 is still above the threshold, but only 550 of it may not be evicted
+    peer.setSize(550);
+    peer.waitSync();
+    waiting.waitAdmitted();
+    victim.waitSync(); // Admission alone evicts nothing
+}
+
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdNestedPrecedence)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 600");
+    t.query("CREATE WORKLOAD high IN all SETTINGS precedence = 1");
+    t.query("CREATE WORKLOAD low IN all SETTINGS precedence = 2");
+    t.query("CREATE WORKLOAD h1 IN high SETTINGS precedence = 1");
+    t.query("CREATE WORKLOAD h2 IN high SETTINGS precedence = 3");
+
+    ClassifierPtr h1 = t.manager->acquire("h1");
+    ClassifierPtr h2 = t.manager->acquire("h2");
+    ClassifierPtr low = t.manager->acquire("low");
+    ResourceLink h1_link = h1->get("memory");
+    ResourceLink h2_link = h2->get("memory");
+    ResourceLink low_link = low->get("memory");
+
+    // Created while under the threshold
+    TestAllocation c(low_link, "c", 50);
+    c.waitSync();
+    TestAllocation a(h1_link, "a", 200);
+    a.waitSync();
+    TestAllocation b(h2_link, "b", 450);
+    b.waitSync();
+
+    // Total 700. A new query in `h1` may evict `h2` and `low`: 200 is left, so it starts
+    {
+        MemoryReservation admitted(h1_link, "admitted", 0, 1, deadlineIn(std::chrono::seconds(10)));
+    }
+
+    // A new query in `h2` may evict only `low`: 650 is left, so it waits
+    try
+    {
+        MemoryReservation late(h2_link, "late", 0, 1, deadlineIn(std::chrono::milliseconds(50)));
+        FAIL() << "Expected the admission to time out";
+    }
+    catch (const DB::Exception & e)
+    {
+        ASSERT_EQ(e.code(), ErrorCodes::MEMORY_RESERVATION_ACQUISITION_TIMEOUT);
+    }
+}
+
 TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdEqualPrecedenceWaits)
 {
     ResourceTest t;
