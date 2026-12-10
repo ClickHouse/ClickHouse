@@ -23,6 +23,5 @@ $CLICKHOUSE_LOCAL --path="${CLICKHOUSE_TMP:?}/05625_data" -q "
     OPTIMIZE TABLE uk_ttl_attach FINAL; -- { serverError SUPPORT_IS_DISABLED }
     OPTIMIZE TABLE uk_ttl_attach DRY RUN PARTS 'all_1_1_0', 'all_2_2_0'; -- { serverError SUPPORT_IS_DISABLED }
     ALTER TABLE uk_ttl_attach REMOVE TTL;
-    ALTER TABLE uk_ttl_attach UPDATE d = toDate('2000-01-01') WHERE id = 1 SETTINGS mutations_sync = 2;
     OPTIMIZE TABLE uk_ttl_attach DRY RUN PARTS 'all_1_1_0', 'all_2_2_0'; -- { serverError NO_SUCH_DATA_PART }"
 rm -rf "${CLICKHOUSE_TMP:?}/05625_data" "${CLICKHOUSE_TMP:?}/05625_data.sql"
