@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -27,8 +28,8 @@ public:
     /// analysis of the single-node plan when the two match, which they do only if they filter on the same values.
     /// So a call that is non-deterministic but constant within a query (`now`, `now64`, `randConstant`, ...) is folded
     /// by every analysis to what the first one folded it to: `value`, unless another analysis got here before.
-    /// `call` is the tree hash the analyzer deduplicates such calls by within one analysis (see `resolveFunction`).
-    ColumnConstPtr shareValue(const IQueryTreeNode::Hash & call, ColumnConstPtr value)
+    /// `call` is the key the analyzer deduplicates such calls by within one analysis (see `functions_cache`).
+    ColumnConstPtr shareValue(const std::pair<IQueryTreeNode::Hash, bool> & call, ColumnConstPtr value)
     {
         if (!value->getDataColumn().valuesHaveFixedSize())
             return value;
@@ -98,7 +99,7 @@ private:
     }
 
     mutable std::mutex mutex;
-    std::map<IQueryTreeNode::Hash, ColumnConstPtr> values;
+    std::map<std::pair<IQueryTreeNode::Hash, bool>, ColumnConstPtr> values;
     std::unordered_map<UInt128, UInt64> sources;
 };
 

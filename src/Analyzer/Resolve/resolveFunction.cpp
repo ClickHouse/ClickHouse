@@ -3282,7 +3282,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     }
 
     FunctionBasePtr * function_base_cache = nullptr;
-    std::optional<IQueryTreeNode::Hash> function_cache_key;
+    std::optional<std::pair<IQueryTreeNode::Hash, bool>> function_cache_key;
 
     if (!function)
     {
@@ -3321,9 +3321,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         if (function && !function->isDeterministic() && !function->isStateful()
             && function->isDeterministicInScopeOfQuery())
         {
-            function_cache_key = function_node_ptr->getTreeHash({ .compare_aliases = false });
             bool distributed = function->isServerConstant() && scope.context->isDistributed();
-            function_base_cache = &functions_cache[{*function_cache_key, distributed}];
+            function_cache_key.emplace(function_node_ptr->getTreeHash({ .compare_aliases = false }), distributed);
+            function_base_cache = &functions_cache[*function_cache_key];
         }
     }
 
