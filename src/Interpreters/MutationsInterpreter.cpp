@@ -1869,8 +1869,29 @@ void MutationsInterpreter::prepare(bool dry_run)
                     if (const auto & alter_conversions = source.getAlterConversions();
                         alter_conversions && alter_conversions->isColumnRenamed(marker_name))
                         marker_name = alter_conversions->getColumnOldName(marker_name);
-                    if (const auto * missing = infos.getMissingColumnInfo(marker_name); missing && !missing->type_name.empty())
+                    if (const auto renamed_column = merge_tree_data_part->tryGetColumn(marker_name))
+                        old_type = renamed_column->type;
+                    else if (const auto * missing = infos.getMissingColumnInfo(marker_name); missing && !missing->type_name.empty())
                         old_type = DataTypeFactory::instance().get(missing->type_name);
+                }
+
+                /// The part neither stores the column nor records the type it had when the part was written (the column was
+                /// added later), so the states of its aggregate projections were computed from the default of a type that is
+                /// not known any more. The mutation writes the column with the current type, after which the read-time check
+                /// of the parent's column type would accept these states: rebuild such projections from the written column.
+                if (!old_type)
+                {
+                    for (const auto & projection : metadata_snapshot->getProjections())
+                    {
+                        if (projection.type == ProjectionDescription::Type::Aggregate
+                            && merge_tree_data_part->getProjectionParts().contains(projection.name)
+                            && std::ranges::find(projection.required_columns, command.column_name) != projection.required_columns.end())
+                        {
+                            for (const auto & col : projection.required_columns)
+                                dependencies.emplace(col, ColumnDependency::PROJECTION);
+                            materialized_projections.insert(projection.name);
+                        }
+                    }
                 }
 
                 if (old_type && command.data_type && !old_type->equals(*command.data_type))

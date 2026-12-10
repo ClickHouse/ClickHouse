@@ -60,3 +60,21 @@ SETTINGS optimize_use_projections = 0;
 SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_late_add
 SETTINGS force_optimize_projection = 1;
 DROP TABLE projection_null_check_late_add;
+
+-- The same, but a mutation (materialization of an index over the column) writes the late-added column
+-- into the old part without a merge: the mutation rebuilds the projection instead of keeping the old states.
+DROP TABLE IF EXISTS projection_null_check_late_add_mutation;
+CREATE TABLE projection_null_check_late_add_mutation (id UInt64)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO projection_null_check_late_add_mutation VALUES (1), (2);
+ALTER TABLE projection_null_check_late_add_mutation ADD COLUMN x Nullable(UInt8);
+ALTER TABLE projection_null_check_late_add_mutation ADD PROJECTION p (SELECT countIf(isNull(x)), countIf(isNotNull(x)));
+ALTER TABLE projection_null_check_late_add_mutation MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+ALTER TABLE projection_null_check_late_add_mutation MODIFY COLUMN x UInt8 DEFAULT 0 SETTINGS alter_sync = 2;
+ALTER TABLE projection_null_check_late_add_mutation ADD INDEX idx x TYPE minmax GRANULARITY 1;
+ALTER TABLE projection_null_check_late_add_mutation MATERIALIZE INDEX idx SETTINGS mutations_sync = 2;
+SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_late_add_mutation
+SETTINGS optimize_use_projections = 0;
+SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_late_add_mutation
+SETTINGS force_optimize_projection = 1;
+DROP TABLE projection_null_check_late_add_mutation;
