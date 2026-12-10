@@ -2112,8 +2112,42 @@ private:
         return num_undecided;
     }
 
-    /// Decides the undecided rows of a comparison of arrays whose elements consist only of `String` and `FixedString`
-    /// (inside `Array`, `Tuple`, `Nullable` and `LowCardinality`) where the arrays are equal after the cast to their
+    /// Whether the cast of `left` and `right` to their common type, with the trailing zero bytes of `FixedString`
+    /// stripped, keeps the equality of the element by element comparison: the aligned positions (inside `Array`, `Tuple`,
+    /// `Nullable` and `LowCardinality`) are both `String` or `FixedString`, or have the same type. Values of the same type
+    /// are not changed by the cast and are compared by `compareAt` in both comparisons, as the other fields of a tuple
+    /// with a `FixedString`. Other pairs of types are not, for example `UInt64` and `Float64` meet at `Float64`.
+    static bool castToCommonTypeKeepsElementEquality(const DataTypePtr & left_type, const DataTypePtr & right_type)
+    {
+        const auto left = removeLowCardinalityAndNullable(left_type);
+        const auto right = removeLowCardinalityAndNullable(right_type);
+        if (isStringOrFixedString(left) && isStringOrFixedString(right))
+            return true;
+
+        if (const auto * left_array = checkAndGetDataType<DataTypeArray>(left.get()))
+        {
+            const auto * right_array = checkAndGetDataType<DataTypeArray>(right.get());
+            return right_array && castToCommonTypeKeepsElementEquality(left_array->getNestedType(), right_array->getNestedType());
+        }
+
+        if (const auto * left_tuple = checkAndGetDataType<DataTypeTuple>(left.get()))
+        {
+            const auto * right_tuple = checkAndGetDataType<DataTypeTuple>(right.get());
+            if (!right_tuple || left_tuple->getElements().size() != right_tuple->getElements().size())
+                return false;
+            for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
+            {
+                if (!castToCommonTypeKeepsElementEquality(left_tuple->getElement(i), right_tuple->getElement(i)))
+                    return false;
+            }
+            return true;
+        }
+
+        return left->equals(*right);
+    }
+
+    /// Decides the undecided rows of a comparison of arrays whose aligned elements are `String` or `FixedString`, or of
+    /// the same type (see `castToCommonTypeKeepsElementEquality`), where the arrays are equal after the cast to their
     /// common type with the trailing zero bytes of `FixedString` stripped: `decide_equal(row)` is called for them, and
     /// the number of the remaining undecided rows is returned. A `FixedString` without its trailing zero bytes is equal
     /// to a `String` or another `FixedString` only when they are equal zero-padded, and a NULL is equal only to another
@@ -2129,14 +2163,7 @@ private:
         size_t num_undecided,
         DecideEqual && decide_equal)
     {
-        auto consists_of_strings = [](const IDataType & type)
-        {
-            return !anyInTypeTree(type, [](const IDataType & t)
-            {
-                return !(isArray(t) || isTuple(t) || t.isNullable() || t.lowCardinality() || isString(t) || isFixedString(t));
-            });
-        };
-        if (!num_undecided || !consists_of_strings(*column_type_name0.type) || !consists_of_strings(*column_type_name1.type))
+        if (!num_undecided || !castToCommonTypeKeepsElementEquality(column_type_name0.type, column_type_name1.type))
             return num_undecided;
 
         DataTypePtr common_type = tryGetLeastSupertype(DataTypes{column_type_name0.type, column_type_name1.type});
