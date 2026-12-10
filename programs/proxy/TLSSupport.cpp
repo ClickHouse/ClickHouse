@@ -120,14 +120,13 @@ Poco::Net::Context::Ptr makeClientTLSContext(const Poco::Util::AbstractConfigura
     Context::Params params;
     params.privateKeyFile = config.getString(prefix + SSLManager::CFG_PRIV_KEY_FILE, "");
     params.certificateFile = config.getString(prefix + SSLManager::CFG_CERTIFICATE_FILE, params.privateKeyFile);
-    /// Without a private key, the context would hold only the certificate (and `CertificateReloader` would only log
-    /// that the pair is incomplete): the proxy would start, but every TLS handshake would fail.
+    /// A client certificate is optional: ordinary server-authenticated TLS to a backend needs neither a certificate
+    /// nor a key. But a certificate without its private key could not be presented to a backend that asks for it.
     /// A combined PEM is given as `privateKeyFile` alone, from which `certificateFile` is defaulted above.
-    if (params.privateKeyFile.empty())
+    if (params.privateKeyFile.empty() && !params.certificateFile.empty())
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
-            "The proxy accepts TLS connections, but '{}' is not set: specify the private key (and '{}' for the certificate, "
-            "unless the key file also contains it)",
-            prefix + SSLManager::CFG_PRIV_KEY_FILE, prefix + SSLManager::CFG_CERTIFICATE_FILE);
+            "'{}' is set, but '{}' is not: specify the private key of the client certificate",
+            prefix + SSLManager::CFG_CERTIFICATE_FILE, prefix + SSLManager::CFG_PRIV_KEY_FILE);
     params.caLocation = config.getString(prefix + SSLManager::CFG_CA_LOCATION, "");
 
     /// The proxy trusts backends it was configured with; certificate verification of the backend leg
