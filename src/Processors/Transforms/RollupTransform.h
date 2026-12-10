@@ -41,9 +41,10 @@ protected:
 /// Takes blocks after grouping, with non-finalized aggregate functions.
 /// Calculates subtotals and grand totals values for a set of columns.
 ///
-/// Each level merges the states of the previous one by one key less. A level with many rows is merged by
-/// `max_threads` threads: its rows are split by the hash of the level's keys, so equal keys land in the same
-/// part, and the parts are merged independently. A level is then a list of chunks, one per part.
+/// Each level merges the states of the previous one by one key less. A level with many rows is merged by up to
+/// `max_threads` threads, one part per `min_rows_per_part` rows: its rows are split by the hash of the level's keys,
+/// so equal keys land in the same part, and the parts are merged independently. A level is then a list of chunks,
+/// one per part.
 class RollupTransform final : public GroupByModifierTransform
 {
 public:

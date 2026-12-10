@@ -96,14 +96,16 @@ namespace
 
 /// Below this, merging a level on one thread is cheaper than starting threads. The same threshold as
 /// `Aggregator::mergeBlocks` uses for its parallel merge.
-constexpr size_t min_rows_to_merge_level_in_parallel = 100000;
+constexpr size_t min_rows_to_split = 100000;
 
-/// The parallel merge is only measured to pay off on aarch64 (Graviton3 and Graviton4). On a 96-core x86_64 Xeon,
-/// splitting a level into `max_threads` parts made levels of a few hundred thousand rows up to 2.5 times slower.
+/// Rows per part of a level merged in parallel. Every chunk of a level is split into every part, and the next
+/// level arrives as one chunk per part, so the number of pieces grows with the square of the number of parts,
+/// and too many parts cost more (allocations, one `mergeBlocks` call each) than they gain. The pieces are
+/// cheaper on aarch64 than on x86_64.
 #if defined(__aarch64__)
-constexpr bool merge_levels_in_parallel = true;
+constexpr size_t min_rows_per_part = 10000;
 #else
-constexpr bool merge_levels_in_parallel = false;
+constexpr size_t min_rows_per_part = 50000;
 #endif
 
 }
@@ -114,9 +116,9 @@ Chunks RollupTransform::mergeLevel(Chunks && chunks, size_t num_keys, bool is_in
     for (const auto & chunk : chunks)
         rows += chunk.getNumRows();
 
-    const size_t num_parts = params->params.max_threads;
+    const size_t num_parts = rows < min_rows_to_split ? 1 : std::min<size_t>(params->params.max_threads, rows / min_rows_per_part);
     /// The last level has no keys: all its rows merge into one.
-    if (!merge_levels_in_parallel || num_keys == 0 || num_parts <= 1 || rows < min_rows_to_merge_level_in_parallel)
+    if (num_keys == 0 || num_parts <= 1)
     {
         Chunks result;
         result.emplace_back(merge(std::move(chunks), is_input, false));
