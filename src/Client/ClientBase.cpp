@@ -4208,11 +4208,9 @@ void ClientBase::echoQuery(std::string_view full_query, const ASTPtr & parsed_qu
         text = String{full_query};
     }
 
-#if USE_REPLXX
     /// Highlighting produces ANSI escape sequences, so it only makes sense when writing to a terminal.
     if (highlight_queries && stdout_is_a_tty)
         text = highlighted(text, *client_context, rainbow_parentheses);
-#endif
 
     if (echo_query_formatted)
     {
@@ -5490,10 +5488,8 @@ String ClientBase::firstCellAsTextForAI(const Block & result)
 void ClientBase::echoQueryForAI(const String & query)
 {
     String text = AIAgentDisplay::sanitizeForTerminal(query);
-#if USE_REPLXX
     if (highlight_queries && stdout_is_a_tty)
         text = highlighted(text, *client_context, rainbow_parentheses);
-#endif
     writeString(getPrompt(), *std_out);
     writeString(text, *std_out);
     writeChar('\n', *std_out);
@@ -7364,13 +7360,11 @@ bool ClientBase::processHelpCommand(const String & word_arg)
             /// Ok: if the terminal width cannot be determined, the default is used.
         }
     }
-#if USE_REPLXX
     /// Documentation snippets are often query fragments, not complete queries, so fall back to
     /// lexer-based highlighting when the parser cannot parse them.
     if (renderer.ansi && client_context)
         renderer.highlight_sql = [this](const String & sql)
         { return highlighted(sql, *client_context, /*rainbow_parentheses=*/false, /*lexer_fallback=*/true); };
-#endif
 
     try
     {
@@ -8236,119 +8230,102 @@ void ClientBase::runInteractive()
 
     LineReader::Patterns query_extenders = {"\\"};
     LineReader::Patterns query_delimiters = {";", "\\G", "\\G;"};
-    [[maybe_unused]] char word_break_characters[] = " \t\v\f\a\b\r\n`~!@#$%^&*()-=+[{]}\\|;:'\",<.>/?";
+    char word_break_characters[] = " \t\v\f\a\b\r\n`~!@#$%^&*()-=+[{]}\\|;:'\",<.>/?";
 
     std::unique_ptr<LineReader> lr;
 
+    LineReader::Highlighter highlight_callback{};
 
-#if USE_REPLXX
-    if (ReplxxLineReader::canRenderTo(stdout_fd))
+    if (ConfigHelper::getBool(getClientConfiguration(), "highlight", true))
     {
-        ReplxxLineReader::Highlighter highlight_callback{};
-
-        if (ConfigHelper::getBool(getClientConfiguration(), "highlight", true))
+        highlight_callback = [this](const String & query, std::vector<LineEditor::Color> & colors, int pos, bool & last_is_delimiter)
         {
-            highlight_callback = [this](const String & query, std::vector<replxx::Replxx::Color> & colors, int pos, bool & last_is_delimiter)
-            {
-                highlight(query, colors, *client_context, pos, rainbow_parentheses, &last_is_delimiter);
-            };
-        }
-
-        /// Don't allow embedded client to read from and write to any file on the server's filesystem.
-        String actual_history_file_path;
-        if (!isEmbeeddedClient())
-        {
-            /// Load command history if present.
-            bool should_create_parent_directories = false;
-            if (getClientConfiguration().has("history_file"))
-                history_file = pathFromString(getClientConfiguration().getString("history_file"));
-            else
-            {
-                history_file = getHistoryFilePath();
-
-                /// Avoid creating parent directories
-                /// if history file path was specified explicitly in config.
-                should_create_parent_directories = true;
-            }
-
-            if (!history_file.empty() && !fs::exists(history_file))
-            {
-                /// Avoid TOCTOU issue.
-                try
-                {
-                    if (should_create_parent_directories && history_file.has_parent_path())
-                        fs::create_directories(history_file.parent_path());
-
-                    FS::createFile(pathToGenericString(history_file));
-                }
-                catch (const ErrnoException & e)
-                {
-                    if (e.getErrno() != EEXIST)
-                        error_stream << getCurrentExceptionMessage(false) << '\n';
-                }
-            }
-
-            actual_history_file_path = pathToGenericString(history_file);
-        }
-
-        /// The command that chooses the AI provider is suggested where none was chosen for the client
-        /// yet: neither in its configuration nor with `? login` of an earlier session. A credential
-        /// of the environment is not such a choice - it is there for every program.
-        bool suggest_ai_login = false;
-#if USE_CLIENT_AI
-        if (!isEmbeeddedClient() && !getClientConfiguration().has("ai.provider"))
-        {
-            std::error_code ec;
-            const auto saved_provider_path = AISavedProvider::getPath();
-            suggest_ai_login = saved_provider_path.empty() || !std::filesystem::exists(saved_provider_path, ec);
-        }
-#endif
-
-        auto options = ReplxxLineReader::Options
-        {
-            .suggest = *suggest,
-            .history_file_path = actual_history_file_path,
-            .history_max_entries = history_max_entries,
-            .multiline = getClientConfiguration().has("multiline"),
-            .ignore_shell_suspend = getClientConfiguration().getBool("ignore_shell_suspend", true),
-            .embedded_mode = isEmbeeddedClient(),
-            .interactive_history_legacy_keymap = getClientConfiguration().getBool("interactive_history_legacy_keymap", false),
-            /// Hints need color, so they are enabled only together with highlighting. Client slash
-            /// commands have a static list and can therefore remain hinted when suggestions are off.
-            .enable_hints = ConfigHelper::getBool(getClientConfiguration(), "hints", true)
-                && ConfigHelper::getBool(getClientConfiguration(), "highlight", true),
-            .enable_suggestion_hints = !getClientConfiguration().getBool("disable_suggestion", false),
-            /// The `/`-commands (`/help`, `/man`, `/clear`) are the client's own; they are dispatched in
-            /// `processQueryText` (and in the AI-chat mode in `processAIChat`), so offer them here.
-            .enable_slash_commands = true,
-            /// The lines of the AI-chat mode are dispatched to the agent in `processQueryText`.
-            .enable_ai_chat = true,
-            .suggest_ai_login = suggest_ai_login,
-            .vim = getClientConfiguration().getBool("vim", false),
-            .extenders = query_extenders,
-            .delimiters = query_delimiters,
-            .word_break_characters = word_break_characters,
-            .highlighter = highlight_callback,
-            .input_stream = input_stream,
-            .output_stream = output_stream,
-            .in_fd = stdin_fd,
-            .out_fd = stdout_fd,
-            .err_fd = stderr_fd,
+            highlight(query, colors, *client_context, pos, rainbow_parentheses, &last_is_delimiter);
         };
+    }
 
-        lr = std::make_unique<ReplxxLineReader>(std::move(options));
+    /// Don't allow embedded client to read from and write to any file on the server's filesystem.
+    String actual_history_file_path;
+    if (!isEmbeeddedClient())
+    {
+        /// Load command history if present.
+        bool should_create_parent_directories = false;
+        if (getClientConfiguration().has("history_file"))
+            history_file = pathFromString(getClientConfiguration().getString("history_file"));
+        else
+        {
+            history_file = getHistoryFilePath();
+
+            /// Avoid creating parent directories
+            /// if history file path was specified explicitly in config.
+            should_create_parent_directories = true;
+        }
+
+        if (!history_file.empty() && !fs::exists(history_file))
+        {
+            /// Avoid TOCTOU issue.
+            try
+            {
+                if (should_create_parent_directories && history_file.has_parent_path())
+                    fs::create_directories(history_file.parent_path());
+
+                FS::createFile(pathToGenericString(history_file));
+            }
+            catch (const ErrnoException & e)
+            {
+                if (e.getErrno() != EEXIST)
+                    error_stream << getCurrentExceptionMessage(false) << '\n';
+            }
+        }
+
+        actual_history_file_path = pathToGenericString(history_file);
+    }
+
+    /// The command that chooses the AI provider is suggested where none was chosen for the client
+    /// yet: neither in its configuration nor with `? login` of an earlier session. A credential
+    /// of the environment is not such a choice - it is there for every program.
+    bool suggest_ai_login = false;
+#if USE_CLIENT_AI
+    if (!isEmbeeddedClient() && !getClientConfiguration().has("ai.provider"))
+    {
+        std::error_code ec;
+        const auto saved_provider_path = AISavedProvider::getPath();
+        suggest_ai_login = saved_provider_path.empty() || !std::filesystem::exists(saved_provider_path, ec);
     }
 #endif
 
-    if (!lr)
-        lr = std::make_unique<LineReader>(
-            pathToGenericString(history_file),
-            getClientConfiguration().has("multiline"),
-            query_extenders,
-            query_delimiters,
-            input_stream,
-            output_stream,
-            stdin_fd);
+    auto options = LineReader::Options
+    {
+        .suggest = *suggest,
+        .history_file_path = actual_history_file_path,
+        .history_max_entries = history_max_entries,
+        .multiline = getClientConfiguration().has("multiline"),
+        .ignore_shell_suspend = getClientConfiguration().getBool("ignore_shell_suspend", true),
+        .embedded_mode = isEmbeeddedClient(),
+        .interactive_history_legacy_keymap = getClientConfiguration().getBool("interactive_history_legacy_keymap", false),
+        /// Hints need color, so they are enabled only together with highlighting. Client slash
+        /// commands have a static list and can therefore remain hinted when suggestions are off.
+        .enable_hints = ConfigHelper::getBool(getClientConfiguration(), "hints", true)
+            && ConfigHelper::getBool(getClientConfiguration(), "highlight", true),
+        .enable_suggestion_hints = !getClientConfiguration().getBool("disable_suggestion", false),
+        /// The `/`-commands (`/help`, `/man`, `/clear`) are the client's own; they are dispatched in
+        /// `processQueryText` (and in the AI-chat mode in `processAIChat`), so offer them here.
+        .enable_slash_commands = true,
+        /// The lines of the AI-chat mode are dispatched to the agent in `processQueryText`.
+        .enable_ai_chat = true,
+        .suggest_ai_login = suggest_ai_login,
+        .vim = getClientConfiguration().getBool("vim", false),
+        .extenders = query_extenders,
+        .delimiters = query_delimiters,
+        .word_break_characters = word_break_characters,
+        .highlighter = highlight_callback,
+        .input_stream = input_stream,
+        .in_fd = stdin_fd,
+        .out_fd = stdout_fd,
+        .err_fd = stderr_fd,
+    };
+
+    lr = std::make_unique<LineReader>(std::move(options));
 
 #if USE_CLIENT_AI
     /// The AI agent adds the queries it runs to the history through this reader, so they can be
