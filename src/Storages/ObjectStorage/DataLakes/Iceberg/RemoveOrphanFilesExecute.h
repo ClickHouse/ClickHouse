@@ -12,6 +12,7 @@
 
 #include <Common/Logger.h>
 #include <Common/Stopwatch.h>
+#include <IO/WriteSettings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 
 #include <boost/noncopyable.hpp>
@@ -44,8 +45,9 @@ OrphanCleanupLock acquireOrphanCleanupLock(const String & table_path, bool exclu
 /// fresh markers of the other kind: of two concurrent commands, the one that writes second sees the other and fails, so
 /// the two never both proceed. It relies on the storage listing an object right after it is written, and fails if it does
 /// not list its own marker. A marker older than an hour, left by a crashed command, is ignored; the age is measured by the
-/// clock of the storage, not of the server. A command must call `checkNotExpired` before each step that the lease protects,
-/// so that it stops rather than proceeds once the other kind can ignore its marker. The marker is removed by the destructor.
+/// clock of the storage, not of the server. A command calls `renew` between the steps that the lease protects: it rewrites
+/// the marker so that a command of any length keeps the lease, and fails if the marker could have been ignored since the
+/// last write, because the other kind could have started then. The marker is removed by the destructor.
 class OrphanCleanupLease : private boost::noncopyable
 {
 public:
@@ -59,14 +61,17 @@ public:
     OrphanCleanupLease(ObjectStoragePtr object_storage_, const String & table_path, Kind kind, const ContextPtr & context);
     ~OrphanCleanupLease();
 
-    /// Throws `ABORTED` if the marker may already be ignored by a command of the other kind.
-    void checkNotExpired() const;
+    /// Throws `ABORTED` if the marker may already be ignored by a command of the other kind, and rewrites it if it is not new.
+    void renew();
 
 private:
+    void writeMarker();
+
     ObjectStoragePtr object_storage;
+    WriteSettings write_settings;
     String marker_path;
     LoggerPtr log;
-    /// Started before the marker is written, so it never shows less than the age of the marker.
+    /// Restarted before each write of the marker, so it never shows less than the age of the marker.
     Stopwatch watch;
 };
 

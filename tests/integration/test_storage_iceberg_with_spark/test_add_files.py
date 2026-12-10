@@ -798,19 +798,35 @@ def test_add_files_required_struct_column(started_cluster_iceberg_with_spark, st
 
 
 @pytest.mark.parametrize("storage_type", ["local"])
-def test_add_files_rejects_conflicting_field_ids(started_cluster_iceberg_with_spark, storage_type):
-    """A reader resolves the columns of a file with field ids by id, so ids that disagree with the table are rejected."""
+def test_add_files_matches_columns_by_field_id(started_cluster_iceberg_with_spark, storage_type):
+    """A reader resolves the columns of a file with field ids by id, not by name, so the statistics are attributed by id
+    too: pruning by them must not skip the rows."""
     env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_field_ids", schema="(a Int32, b Int32)")
     schema = pa.schema([
-        pa.field("a", pa.int32(), metadata={b"PARQUET:field_id": b"2"}),
-        pa.field("b", pa.int32(), metadata={b"PARQUET:field_id": b"1"}),
+        pa.field("a", pa.int32(), nullable=False, metadata={b"PARQUET:field_id": b"2"}),
+        pa.field("b", pa.int32(), nullable=False, metadata={b"PARQUET:field_id": b"1"}),
     ])
     env.write_parquet_arrow(
         "data/import", "swapped.parquet",
         pa.table({"a": pa.array([10], type=pa.int32()), "b": pa.array([20], type=pa.int32())}, schema=schema))
-    error = env.add_files_error(env.table_path("data/import", "swapped.parquet"))
-    assert "field id" in error, f"got {error}"
-    assert env.count() == 0
+    assert env.add_files(env.table_path("data/import", "swapped.parquet"))["files_registered"] == 1
+    assert env.query(f"SELECT a, b FROM {env.table_name} WHERE a = 20") == "20\t10\n"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_partition_of_a_column_renamed_in_the_file(started_cluster_iceberg_with_spark, storage_type):
+    """A column written under another name, with the field id of the table column, is that column: its partition value
+    is derived from it rather than NULL."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_renamed_partition",
+        schema="(a Nullable(Int32))", partition_by="icebergTruncate(10, a)",
+    )
+    schema = pa.schema([pa.field("b", pa.int32(), metadata={b"PARQUET:field_id": b"1"})])
+    env.write_parquet_arrow(
+        "data/import", "renamed.parquet", pa.table({"b": pa.array([7], type=pa.int32())}, schema=schema))
+    assert env.add_files(env.table_path("data/import", "renamed.parquet"))["files_registered"] == 1
+    assert env.query(
+        f"SELECT count() FROM {env.table_name} WHERE a = 7 SETTINGS use_iceberg_partition_pruning = 1") == "1\n"
 
 
 @pytest.mark.parametrize("storage_type", ["local"])

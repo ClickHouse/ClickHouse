@@ -63,11 +63,14 @@ constexpr std::string_view cleanup_lease_prefix = "cleanup.";
 constexpr time_t lease_validity_seconds = 3600;
 /// A command stops using its lease this long before the other kind can ignore it.
 constexpr time_t lease_safety_margin_seconds = 600;
+/// A command rewrites its marker when it is at least this old.
+constexpr time_t lease_renewal_seconds = 300;
 
 }
 
 OrphanCleanupLease::OrphanCleanupLease(ObjectStoragePtr object_storage_, const String & table_path, Kind kind, const ContextPtr & context)
     : object_storage(std::move(object_storage_))
+    , write_settings(context->getWriteSettings())
     , log(getLogger("IcebergOrphanCleanupLease"))
 {
     const bool is_add_files = kind == Kind::ADD_FILES;
@@ -80,10 +83,7 @@ OrphanCleanupLease::OrphanCleanupLease(ObjectStoragePtr object_storage_, const S
     directory += lease_directory;
     marker_path = fmt::format("{}{}{}", directory, own_prefix, toString(UUIDHelpers::generateV4()));
 
-    auto buffer = object_storage->writeObject(
-        StoredObject(marker_path), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
-    buffer->write("1", 1);
-    buffer->finalize();
+    writeMarker();
 
     RelativePathsWithMetadata markers;
     object_storage->listObjects(directory, markers, /* max_keys = */ 0);
@@ -132,13 +132,25 @@ OrphanCleanupLease::OrphanCleanupLease(ObjectStoragePtr object_storage_, const S
     }
 }
 
-void OrphanCleanupLease::checkNotExpired() const
+void OrphanCleanupLease::writeMarker()
 {
-    if (watch.elapsedSeconds() >= static_cast<double>(lease_validity_seconds - lease_safety_margin_seconds))
+    watch.restart();
+    auto buffer = object_storage->writeObject(
+        StoredObject(marker_path), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+    buffer->write("1", 1);
+    buffer->finalize();
+}
+
+void OrphanCleanupLease::renew()
+{
+    const double age = watch.elapsedSeconds();
+    if (age >= static_cast<double>(lease_validity_seconds - lease_safety_margin_seconds))
         throw Exception(ErrorCodes::ABORTED,
-            "The marker '{}' that excludes `add_files` and `remove_orphan_files` is about to expire after {} seconds; "
-            "aborting rather than continuing without the exclusion",
-            marker_path, watch.elapsedSeconds());
+            "The marker '{}' that excludes `add_files` and `remove_orphan_files` was not renewed for {} seconds, so a command "
+            "of the other kind may have ignored it; aborting rather than continuing without the exclusion",
+            marker_path, age);
+    if (age >= static_cast<double>(lease_renewal_seconds))
+        writeMarker();
 }
 
 OrphanCleanupLease::~OrphanCleanupLease()
@@ -342,7 +354,7 @@ struct DeleteOrphanResult
 DeleteOrphanResult deleteOrphanFiles(
     const std::vector<String> & orphan_paths,
     ObjectStoragePtr object_storage,
-    const OrphanCleanupLease & cleanup_lease,
+    OrphanCleanupLease & cleanup_lease,
     LoggerPtr log)
 {
     DeleteOrphanResult result;
@@ -350,7 +362,7 @@ DeleteOrphanResult deleteOrphanFiles(
     for (const auto & path : orphan_paths)
     {
         /// Outside of the `try`: once `add_files` can ignore the lease, it may commit a file of this list.
-        cleanup_lease.checkNotExpired();
+        cleanup_lease.renew();
         try
         {
             object_storage->removeObjectIfExists(StoredObject(path));
@@ -466,6 +478,8 @@ RemoveOrphanFilesResult removeOrphanFiles(
     if (params.dry_run || scan.orphan_paths.empty())
         return tallyByCategory(scan.orphan_paths, scan.skipped_missing_metadata);
 
+    chassert(cleanup_lease.has_value());
+    cleanup_lease->renew();
     auto [_recheck_files, recheck_version, recheck_path] = collectReachableFiles(
         object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name);
     if (recheck_path != metadata_path)
@@ -474,7 +488,6 @@ RemoveOrphanFilesResult removeOrphanFiles(
             "aborting to avoid deleting files referenced by a concurrent commit",
             metadata_path, metadata_version, recheck_path, recheck_version);
 
-    chassert(cleanup_lease.has_value());
     auto delete_result = deleteOrphanFiles(scan.orphan_paths, object_storage, *cleanup_lease, log);
     LOG_INFO(log, "Deleted {}/{} orphan files ({} failed)",
         delete_result.deleted_paths.size(), scan.orphan_paths.size(), delete_result.failed_count);

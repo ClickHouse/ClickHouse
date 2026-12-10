@@ -40,7 +40,7 @@ AddFilesResult addFiles(
     const String & write_format,
     std::shared_ptr<DataLake::ICatalog> catalog,
     const StorageID & storage_id,
-    const OrphanCleanupLease & cleanup_lease);
+    OrphanCleanupLease & cleanup_lease);
 
 Pipe executeAddFiles(
     const ASTPtr & args,

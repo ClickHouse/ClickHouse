@@ -289,31 +289,6 @@ std::unordered_map<Int64, String> collectIcebergTypesByFieldId(Poco::JSON::Array
     return result;
 }
 
-/// The nesting depth (1 for a top-level field) of every primitive field that is reachable through structs only, which are
-/// the fields that a parquet leaf can be matched with by its column path.
-std::unordered_map<Int64, size_t> collectStructDepthsByFieldId(const Poco::JSON::Array::Ptr & schema_fields)
-{
-    std::unordered_map<Int64, size_t> result;
-    std::function<void(const Poco::JSON::Array::Ptr &, size_t)> collect = [&](const Poco::JSON::Array::Ptr & fields, size_t depth)
-    {
-        for (const auto & field_var : *fields)
-        {
-            const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
-            const auto type_var = field->get(Iceberg::f_type);
-            if (type_var.isString())
-            {
-                result[field->getValue<Int64>(Iceberg::f_id)] = depth;
-                continue;
-            }
-            const auto & type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
-            if (type_obj->getValue<String>(Iceberg::f_type) == "struct")
-                collect(type_obj->getArray(Iceberg::f_fields), depth + 1);
-        }
-    };
-    collect(schema_fields, 1);
-    return result;
-}
-
 /// Returns the manifest-list path of the current snapshot, or empty string if there is no current snapshot.
 String getCurrentManifestListPath(const Poco::JSON::Object::Ptr & metadata)
 {
@@ -720,8 +695,9 @@ struct AnalyzedFile
     std::unordered_map<Int32, Int64> complete_null_counts;
     /// Field ids whose parquet column cannot hold nulls (it and all its parents are `REQUIRED`).
     std::unordered_set<Int32> non_nullable_field_ids;
-    /// The top-level columns of the file, and whether each is a group (a struct, list or map) rather than a leaf.
-    std::unordered_map<String, bool> top_level_is_group;
+    /// The top-level table columns present in the file, by field id, and whether each is a group (a struct, list or map)
+    /// rather than a leaf in the file.
+    std::unordered_map<Int64, bool> top_level_is_group_by_field_id;
     /// A column of the table has no field id in the file, so that a reader needs the name mapping to find it.
     bool lacks_field_ids = false;
 };
@@ -740,25 +716,33 @@ struct ParquetSchemaNode
     size_t leaf_index = 0;
 
     [[nodiscard]] bool isGroup() const { return !children.empty(); }
-
-    [[nodiscard]] const ParquetSchemaNode * findChild(const String & child_name) const
-    {
-        for (const auto & child : children)
-            if (child.name == child_name)
-                return &child;
-        return nullptr;
-    }
 };
+
+/// The child of `parent` that a reader reads as the table field: matched by the field id if the child has one, and by
+/// name otherwise, as `SchemaConverter::useColumnMapperIfNeeded` does. So a column renamed in the table, or written
+/// under another name, is still found by its id, and a column of the table name with another id is another column.
+const ParquetSchemaNode * findFieldNode(
+    const ParquetSchemaNode & parent, const String & name, Int64 field_id, const String & path, const String & registration_path)
+{
+    const ParquetSchemaNode * found = nullptr;
+    for (const auto & child : parent.children)
+    {
+        if (child.field_id ? static_cast<Int64>(*child.field_id) != field_id : child.name != name)
+            continue;
+        if (found)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "add_files: the parquet file {} has more than one column for the table column '{}' (field id {}), which is ambiguous",
+                registration_path, path, field_id);
+        found = &child;
+    }
+    return found;
+}
 
 /// The parts of the parquet schema that `Parquet::FooterMetadata` does not expose.
 struct ParquetSchemaInfo
 {
     /// The field id of every leaf column, in the order of `FooterMetadata::columns`.
     std::vector<std::optional<Int32>> leaf_field_ids;
-    /// The nesting depth of every leaf column (1 for a top-level one). The column path of a leaf joins its names with dots, so
-    /// the path `s.a` is both a leaf `a` of a group `s`, and a top-level column that is named `s.a`. The depth tells them apart.
-    std::vector<size_t> leaf_depths;
-    std::unordered_map<String, bool> top_level_is_group;
     /// The top-level columns of the file.
     ParquetSchemaNode root;
 };
@@ -774,7 +758,7 @@ ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metad
         return info;
 
     size_t pos = 1;
-    std::function<ParquetSchemaNode(size_t)> walk = [&](size_t depth) -> ParquetSchemaNode
+    std::function<ParquetSchemaNode()> walk = [&]() -> ParquetSchemaNode
     {
         if (pos >= schema.size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is malformed", registration_path);
@@ -798,20 +782,18 @@ ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metad
         {
             node.children.reserve(children);
             for (Int32 i = 0; i < children; ++i)
-                node.children.push_back(walk(depth + 1));
+                node.children.push_back(walk());
             return node;
         }
         node.leaf_index = info.leaf_field_ids.size();
         info.leaf_field_ids.push_back(node.field_id);
-        info.leaf_depths.push_back(depth);
         return node;
     };
 
     const Int32 top_level_count = schema[0].__isset.num_children ? schema[0].num_children : 0;
     for (Int32 i = 0; i < top_level_count; ++i)
     {
-        info.root.children.push_back(walk(1));
-        info.top_level_is_group[info.root.children.back().name] = info.root.children.back().isGroup();
+        info.root.children.push_back(walk());
     }
 
     /// A reader finds a column by name, so two columns of a group with one name are ambiguous, and their statistics
@@ -971,7 +953,8 @@ void checkNestedParquetType(
             const String nested_path = path + "." + nested_name;
             const auto nested_type = nested->get(Iceberg::f_type);
             const bool nested_required = nested->has(Iceberg::f_required) && nested->getValue<bool>(Iceberg::f_required);
-            const auto * child = node.findChild(nested_name);
+            const auto * child = findFieldNode(
+                node, nested_name, nested->getValue<Int64>(Iceberg::f_id), nested_path, check.registration_path);
             /// Outside of lists and maps, a primitive struct field has a column path and is checked with the other columns.
             if (!inside_collection && nested_type.isString())
             {
@@ -1102,7 +1085,6 @@ AnalyzedFile analyzeFile(
     const String & registration_path,
     const IcebergPathResolver & resolver,
     const ObjectStoragePtr & object_storage,
-    const ColumnNameToFieldId & column_path_to_field_id,
     const std::unordered_map<Int64, String> & iceberg_type_by_field_id,
     const Poco::JSON::Array::Ptr & schema_fields,
     bool allow_missing_columns,
@@ -1144,46 +1126,62 @@ AnalyzedFile analyzeFile(
     const auto schema_info = inspectParquetSchema(footer->metadata(), registration_path);
     if (schema_info.leaf_field_ids.size() != leaf_columns.size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is inconsistent", registration_path);
-    result.top_level_is_group = schema_info.top_level_is_group;
-    const auto struct_depths = collectStructDepthsByFieldId(schema_fields);
-    /// The table field of each leaf, by the same attribution for the type checks and for the statistics below.
-    std::vector<std::optional<Int32>> leaf_table_field_ids(leaf_columns.size());
-    for (size_t leaf = 0; leaf < leaf_columns.size(); ++leaf)
+    for (const auto & descriptor : leaf_columns)
     {
-        const auto & descriptor = leaf_columns[leaf];
         /// The row lineage of the file would take precedence over the row ids that the new snapshot assigns, and a row
         /// id copied from another table would repeat in this one.
         if (descriptor.path == "_row_id" || descriptor.path == "_last_updated_sequence_number")
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "add_files: file {} has the row lineage column '{}', which cannot be registered: its values come from another table",
                 registration_path, descriptor.path);
-        auto field_it = column_path_to_field_id.find(descriptor.path);
-        if (field_it == column_path_to_field_id.end())
+    }
+
+    /// The table field of each leaf, used for the type checks and for the statistics below. The leaves are matched level
+    /// by level of the tree as a reader matches them, not by their dotted column paths: the path `s.a` is both a leaf `a`
+    /// of a group `s`, and a top-level column that is named `s.a`. The leaves of lists and maps are not matched: they
+    /// are checked as a tree below, and are registered without statistics.
+    std::vector<std::optional<Int32>> leaf_table_field_ids(leaf_columns.size());
+    std::function<void(const Poco::JSON::Array::Ptr &, const ParquetSchemaNode &, const String &)> match_leaves
+        = [&](const Poco::JSON::Array::Ptr & fields, const ParquetSchemaNode & parent, const String & parent_path)
+    {
+        for (const auto & field_var : *fields)
+        {
+            const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
+            const String name = field->getValue<String>(Iceberg::f_name);
+            const String path = parent_path.empty() ? name : parent_path + "." + name;
+            const Int64 field_id = field->getValue<Int64>(Iceberg::f_id);
+            const auto * node = findFieldNode(parent, name, field_id, path, registration_path);
+            if (!node)
+                continue;
+            const auto type_var = field->get(Iceberg::f_type);
+            if (type_var.isString())
+            {
+                if (!node->isGroup() && !node->repeated)
+                    leaf_table_field_ids[node->leaf_index] = static_cast<Int32>(field_id);
+                continue;
+            }
+            const auto & type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
+            if (type_obj->getValue<String>(Iceberg::f_type) == "struct" && node->isGroup())
+                match_leaves(type_obj->getArray(Iceberg::f_fields), *node, path);
+        }
+    };
+    match_leaves(schema_fields, schema_info.root, "");
+
+    for (size_t leaf = 0; leaf < leaf_columns.size(); ++leaf)
+    {
+        if (!leaf_table_field_ids[leaf])
             continue;
-        /// The same column path of another nesting: a leaf of a group, and a column named with a dot, are different columns.
-        if (auto depth_it = struct_depths.find(field_it->second);
-            depth_it != struct_depths.end() && depth_it->second != schema_info.leaf_depths[leaf])
-            continue;
-        /// A reader resolves the columns of a file that carries field ids by id, not by name, so a column that
-        /// carries another id than the table column of its name would be read, and pruned, as a different column.
-        if (const auto & parquet_field_id = schema_info.leaf_field_ids[leaf];
-            parquet_field_id && static_cast<Int64>(*parquet_field_id) != static_cast<Int64>(field_it->second))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "add_files: column '{}' of file {} has the parquet field id {}, but the table column of that name has the "
-                "Iceberg field id {}",
-                descriptor.path, registration_path, *parquet_field_id, static_cast<Int64>(field_it->second));
-        leaf_table_field_ids[leaf] = static_cast<Int32>(field_it->second);
+        const Int32 field_id = *leaf_table_field_ids[leaf];
+        const auto & descriptor = leaf_columns[leaf];
         if (!schema_info.leaf_field_ids[leaf])
             result.lacks_field_ids = true;
-        auto type_it = iceberg_type_by_field_id.find(field_it->second);
+        auto type_it = iceberg_type_by_field_id.find(field_id);
         if (type_it == iceberg_type_by_field_id.end())
             continue;
         checkParquetColumnType(descriptor, type_it->second, registration_path);
-        if (!columns_with_bounds.insert(static_cast<Int32>(field_it->second)).second)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "add_files: file {} has more than one column for the table column '{}'", registration_path, descriptor.path);
+        columns_with_bounds.insert(field_id);
         if (descriptor.max_definition_level == 0)
-            result.non_nullable_field_ids.insert(static_cast<Int32>(field_it->second));
+            result.non_nullable_field_ids.insert(field_id);
     }
 
     /// Check every struct, list and map column as a tree: the leaves of lists and maps are not found by column path above,
@@ -1195,7 +1193,10 @@ AnalyzedFile analyzeFile(
         const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
         const auto type_var = field->get(Iceberg::f_type);
         const String name = field->getValue<String>(Iceberg::f_name);
-        const auto * node = schema_info.root.findChild(name);
+        const Int64 field_id = field->getValue<Int64>(Iceberg::f_id);
+        const auto * node = findFieldNode(schema_info.root, name, field_id, name, registration_path);
+        if (node)
+            result.top_level_is_group_by_field_id[field_id] = node->isGroup();
         if (type_var.isString())
         {
             if (node)
@@ -1210,8 +1211,7 @@ AnalyzedFile analyzeFile(
                     "add_files: file {} lacks column '{}', which is required in the table schema", registration_path, name);
             continue;
         }
-        checkNestedParquetType(
-            type_var, field->getValue<Int64>(Iceberg::f_id), required, *node, name, /* inside_collection */ false, nested_check);
+        checkNestedParquetType(type_var, field_id, required, *node, name, /* inside_collection */ false, nested_check);
     }
     if (nested_check.lacks_field_ids)
         result.lacks_field_ids = true;
@@ -1637,7 +1637,7 @@ AddFilesResult addFiles(
     const String & write_format,
     std::shared_ptr<DataLake::ICatalog> catalog,
     const StorageID & storage_id,
-    const OrphanCleanupLease & cleanup_lease)
+    OrphanCleanupLease & cleanup_lease)
 {
     if (Poco::toLower(write_format) != "parquet")
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -1687,6 +1687,15 @@ AddFilesResult addFiles(
         upgradeLegacyMetadata(metadata);
     };
     read_latest_metadata();
+
+    /// The table properties as of the analysis: the checks of the name mapping and the metrics modes depend on them.
+    auto stringify_table_properties = [&]() -> String
+    {
+        if (!metadata->has(Iceberg::f_properties) || metadata->isNull(Iceberg::f_properties))
+            return {};
+        return stringifyJSON(metadata->getObject(Iceberg::f_properties), /* indent */ 0);
+    };
+    const String original_table_properties = stringify_table_properties();
 
     const Int64 original_schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);
     const Int64 partition_spec_id = metadata->getValue<Int64>(Iceberg::f_default_spec_id);
@@ -1749,9 +1758,12 @@ AddFilesResult addFiles(
     std::vector<AnalyzedFile> analyzed_files;
     analyzed_files.reserve(paths.size());
     for (const auto & path : paths)
+    {
+        cleanup_lease.renew();
         analyzed_files.push_back(analyzeFile(
-            path, resolver, object_storage, column_path_to_field_id, iceberg_type_by_field_id, schema_fields,
+            path, resolver, object_storage, iceberg_type_by_field_id, schema_fields,
             allow_missing_columns, context, format_settings));
+    }
 
     /// Validate the file's columns against the table schema. A missing column reads as NULL, which a
     /// required field must never return, so `allow_missing_columns` applies to optional fields only.
@@ -1808,8 +1820,8 @@ AddFilesResult addFiles(
                 continue;
             const String name = field->getValue<String>(Iceberg::f_name);
             const bool required = field->has(Iceberg::f_required) && field->getValue<bool>(Iceberg::f_required);
-            auto top_level_it = file.top_level_is_group.find(name);
-            if (top_level_it == file.top_level_is_group.end())
+            auto top_level_it = file.top_level_is_group_by_field_id.find(field->getValue<Int64>(Iceberg::f_id));
+            if (top_level_it == file.top_level_is_group_by_field_id.end())
             {
                 if (required)
                     throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
@@ -2106,7 +2118,7 @@ AddFilesResult addFiles(
             updateDefaultNameMapping(metadata, lookupSchema(metadata, original_schema_id));
 
             /// Once `remove_orphan_files` can ignore the lease, it may delete the registered files after the commit.
-            cleanup_lease.checkNotExpired();
+            cleanup_lease.renew();
             if (!commitMetadataFile(
                     resolver,
                     metadata_info,
@@ -2143,6 +2155,10 @@ AddFilesResult addFiles(
                     throw Exception(ErrorCodes::METADATA_MISMATCH, "Table schema changed during add_files; restart the command");
                 if (metadata->getValue<Int64>(Iceberg::f_default_spec_id) != partition_spec_id)
                     throw Exception(ErrorCodes::METADATA_MISMATCH, "Table partition spec changed during add_files; restart the command");
+                /// The name mapping that the files without field ids are read with, and the metrics modes, were checked
+                /// against the properties of the first attempt.
+                if (stringify_table_properties() != original_table_properties)
+                    throw Exception(ErrorCodes::METADATA_MISMATCH, "Table properties changed during add_files; restart the command");
                 check_files_not_registered();
                 continue;
             }
