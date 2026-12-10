@@ -1,6 +1,7 @@
 #include <Interpreters/Access/getValidUntilFromAST.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/ConstantValue.h>
+#include <Functions/DateTimeTransforms.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <IO/parseDateTimeBestEffort.h>
 #include <IO/ReadHelpers.h>
@@ -123,8 +124,6 @@ namespace DB
 
             /// `plus` adds the terms one by one, and an intermediate outside the `DateTime64` range throws, wraps or saturates.
             /// A calendar term lands up to a few days away from its average length, hence a margin of a month per term.
-            constexpr Int64 min_date_time64_seconds = -62167219200; /// 0000-01-01 00:00:00 UTC
-            constexpr Int64 max_date_time64_seconds = 253402300799; /// 9999-12-31 23:59:59 UTC
             const Int128 margin = static_cast<Int128>(interval_types.size()) * 31 * 86400;
             Int128 exact_deadline = static_cast<Int128>(now_seconds);
             bool leaves_range = false;
@@ -133,8 +132,8 @@ namespace DB
                 exact_deadline += static_cast<Int128>(interval_counts[i])
                     * assert_cast<const DataTypeInterval &>(*interval_types[i]).getKind().toAvgSeconds();
                 if (i + 1 < interval_types.size())
-                    leaves_range |= exact_deadline < min_date_time64_seconds + margin
-                        || exact_deadline > max_date_time64_seconds - margin;
+                    leaves_range |= exact_deadline < MIN_DATETIME64_TIMESTAMP + margin
+                        || exact_deadline > MAX_DATETIME64_TIMESTAMP - margin;
             }
             if (exact_deadline > static_cast<Int128>(MAX_VALID_UNTIL_TIME))
                 return MAX_VALID_UNTIL_TIME;
