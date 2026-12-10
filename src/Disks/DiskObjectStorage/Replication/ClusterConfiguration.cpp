@@ -17,10 +17,12 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int INVALID_CONFIG_PARAMETER;
 }
 
-ClusterConfiguration::ClusterConfiguration(const std::string & disk_name, std::unordered_map<Location, LocationInfo> locations_)
-    : log(getLogger(fmt::format("{}::ClusterConfiguration", disk_name)))
+ClusterConfiguration::ClusterConfiguration(const std::string & disk_name_, std::unordered_map<Location, LocationInfo> locations_)
+    : disk_name(disk_name_)
+    , log(getLogger(fmt::format("{}::ClusterConfiguration", disk_name_)))
     , locations(std::move(locations_))
 {
     LOG_DEBUG(log, "Cluster Configuration: {}", locations | std::views::keys | std::ranges::to<std::vector<std::string>>());
@@ -34,13 +36,20 @@ void ClusterConfiguration::applyNewSettings(const Poco::Util::AbstractConfigurat
     config.keys(config_prefix + ".locations", updated_locations);
 
     LOG_INFO(log, "Applying new settings");
+    auto new_locations = locations;
     for (const auto & location : updated_locations)
     {
-        auto & info = locations.at(location);
+        auto & info = new_locations.at(location);
         info.local = config.getBool(config_prefix + ".locations." + location + ".local");
         info.enabled = config.getBool(config_prefix + ".locations." + location + ".enabled");
         LOG_INFO(log, "Location '{}' - Local: {}, Enabled: {}", location, info.local, info.enabled);
     }
+
+    if (std::ranges::none_of(new_locations, [](const auto & entry) { return entry.second.local; }))
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+            "Disk `{}` has no local location: its section `locations` must contain a location with `local` set to true", disk_name);
+
+    locations = std::move(new_locations);
 }
 
 std::unordered_map<Location, LocationInfo> ClusterConfiguration::getConfiguration() const
