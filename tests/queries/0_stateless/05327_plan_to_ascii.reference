@@ -11,8 +11,8 @@ Expression (Project names)
    │  Join conditions: k = k
    │  Cost: estimated 100.00 · actual 5.00 thousand
    │  Output rows: estimated 10.00 · actual 10.00 · q-error 1.00
-   │  Left: rows estimated 50.00 · rows 5.00 thousand · q-error 100.00 · matched 5.00 thousand · match rate 100.00% · fanout 1.00
-   │  Right: rows 40.00
+   │  Probe side: rows estimated 50.00 · rows 5.00 thousand · q-error 100.00 · matched 5.00 thousand · match rate 100.00% · fanout 1.00
+   │  Build side: rows 40.00
    │  Hash table: unique keys 40.00 · memory 4.10 KB
    │  I/O: rows 5.04 thousand → 10 (0.20%) · 80.64 KB → 160 B
    │  Time: step 0.00 ns (0.00%) · branch 0.00 ns (0.00%)
@@ -70,7 +70,9 @@ Expression
 └──ReadFromSystemOne
 4	
 5	Join
-│  Spill: yes · left spilled 1.05 MB · right spilled 2.10 MB
+│  Probe side: spilled 1.05 MB
+│  Build side: spilled 2.10 MB
+│  Spill: yes
 │  I/O: rows 0 → 0
 └──Sorting
       Spill: yes

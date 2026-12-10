@@ -2,7 +2,7 @@
 
 -- A join reports metrics of its own -- how many rows each side saw, how large the hash table grew --
 -- only when the query runs with the join analyze mode on, which `log_query_plans` turns on. The
--- plan stored for a query with a join therefore fills `Join.Left`, `Join.Right` and `Join.HashTable`
+-- plan stored for a query with a join therefore fills `Join.Build`, `Join.Probe` and `Join.HashTable`
 -- alongside its I/O and its timings.
 --
 -- The mode has to be set before the interpreter is built, because every join reads it while the
@@ -34,16 +34,16 @@ SELECT
     count(),
     -- Counts are asserted as invariants rather than as values. Which table ends up on the build
     -- side is the optimiser's choice, and the test harness randomises settings that influence it,
-    -- so pinning `Right.Rows` to the size of one table passes or fails depending on the draw.
+    -- so pinning `Build.Rows` to the size of one table passes or fails depending on the draw.
     -- Without the analyze mode, the join's own statistics would all be zero.
-    anyLast(n.Statistics.Join.Right.Rows) > 0,
+    anyLast(n.Statistics.Join.Build.Rows) > 0,
     anyLast(n.Statistics.Join.HashTable.UniqueKeys) > 0,
     anyLast(n.Statistics.Join.HashTable.Memory) > 0,
-    -- How many rows the probe side sees is not pinned: a runtime filter built from the right side
+    -- How many rows the probe side sees is not pinned: a runtime filter built from the build side
     -- prunes the left scan first, so the count depends on an optimisation, not on the join. What
     -- must hold is that the join cannot match more rows than it probed.
-    anyLast(n.Statistics.Join.Left.Matched) <= anyLast(n.Statistics.Join.Left.Rows),
-    anyLast(n.Statistics.Join.Left.Rows) > 0,
+    anyLast(n.Statistics.Join.Probe.Matched) <= anyLast(n.Statistics.Join.Probe.Rows),
+    anyLast(n.Statistics.Join.Probe.Rows) > 0,
     -- A hash join splits into two stages, which are also only told apart in analyze mode.
     anyLast(n.Statistics.Join.Build.Processors) > 0,
     anyLast(n.Statistics.Join.Probe.Processors) > 0

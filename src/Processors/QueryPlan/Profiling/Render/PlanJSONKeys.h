@@ -37,6 +37,9 @@ constexpr const char * indexes = "Indexes";
 constexpr const char * projections = "Projections";
 constexpr const char * children = "Children";
 
+/// A side of a join, `Statistics.Join.Build` or `Statistics.Join.Probe`, besides its stage and its metrics.
+constexpr const char * input_columns = "InputColumns";
+
 /// A stage of a step, under `Statistics`.
 constexpr const char * group_id = "GroupId";
 constexpr const char * wall_clock_time_ns = "WallClockTimeNs";

@@ -49,7 +49,7 @@ SELECT
     plan.ExecutionTimeBreakdown.InStepsNs + plan.ExecutionTimeBreakdown.IdleNs > 0,
     plan.ExecutionTimeBreakdown.InStepsNs > 0,
     -- Which table ends up on the build side is the optimiser's choice, so the count is not pinned.
-    join_stats.Join.Right.Matched > 0
+    join_stats.Join.Build.Matched > 0
 FROM
 (
     SELECT

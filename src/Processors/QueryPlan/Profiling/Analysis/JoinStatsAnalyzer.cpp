@@ -333,6 +333,7 @@ AnalyzedStepData analyzeJoinStep(const StepStatsContext & context, StepAnalysisR
     }
 
     AnalyzedStepData result = buildAnalyzedStepData(context, std::move(report));
+    result.join_sides_swapped = swapped;
 
     inlineGroupIntoStage(result, MetricGroupKey::Build, JoinStep::JoinStage::Build);
     inlineGroupIntoStage(result, MetricGroupKey::Probe, JoinStep::JoinStage::Probe);

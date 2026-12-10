@@ -22,11 +22,13 @@ constexpr std::array group_placements = {
     GroupPlacement{MetricGroupKey::Cost, Kind::join, "Cost", {}},
     GroupPlacement{MetricGroupKey::Selectivity, Kind::join, "Selectivity", {}},
     GroupPlacement{MetricGroupKey::Output, Kind::join, "Output", {}},
-    GroupPlacement{MetricGroupKey::Left, Kind::join, "Left", {}},
-    GroupPlacement{MetricGroupKey::Right, Kind::join, "Right", {}},
+    /// The sides of a join, as they are when its inputs are not swapped: `Left` is probed and `Right`
+    /// built. A swapped join has them the other way round (see `joinSidePlacement`).
+    GroupPlacement{MetricGroupKey::Left, Kind::join, "Probe", {}},
+    GroupPlacement{MetricGroupKey::Right, Kind::join, "Build", {}},
     GroupPlacement{MetricGroupKey::HashTable, Kind::join, "HashTable", {}},
     GroupPlacement{MetricGroupKey::Buffer, Kind::join, "Buffer", {}},
-    /// Only whether the step spilled is under `Statistics`; the bytes of a join are fields of `Join`.
+    /// Only whether the step spilled is under `Statistics`; the bytes of a join are fields of its sides.
     GroupPlacement{MetricGroupKey::Spill, Kind::common, "Spill", {}},
     /// At the step only when the stage they belong to did not run; otherwise they are moved into it.
     GroupPlacement{MetricGroupKey::Build, Kind::join, "Build", {}},
@@ -34,8 +36,8 @@ constexpr std::array group_placements = {
     GroupPlacement{MetricGroupKey::Probe, Kind::join, "Probe", {}},
     GroupPlacement{MetricGroupKey::FilterProbe, Kind::runtime_filter, "Probe", {}},
     GroupPlacement{MetricGroupKey::Memory, Kind::aggregate, "MemoryBytes", MetricKey::Bytes},
-    GroupPlacement{MetricGroupKey::InputLeft, Kind::join, "InputColumns.Left", MetricKey::Unnamed},
-    GroupPlacement{MetricGroupKey::InputRight, Kind::join, "InputColumns.Right", MetricKey::Unnamed},
+    GroupPlacement{MetricGroupKey::InputLeft, Kind::join, "Probe.InputColumns", MetricKey::Unnamed},
+    GroupPlacement{MetricGroupKey::InputRight, Kind::join, "Build.InputColumns", MetricKey::Unnamed},
 
     GroupPlacement{MetricGroupKey::IO, Kind::common, "IO", {}},
     GroupPlacement{MetricGroupKey::Time, Kind::common, "Time", {}},
@@ -89,6 +91,21 @@ const GroupPlacement & placementOf(MetricGroupKey group)
     return *it;
 }
 
+const GroupPlacement & joinSidePlacement(MetricGroupKey group, bool swapped)
+{
+    if (!swapped)
+        return placementOf(group);
+
+    switch (group)
+    {
+        case MetricGroupKey::Left: return placementOf(MetricGroupKey::Right);
+        case MetricGroupKey::Right: return placementOf(MetricGroupKey::Left);
+        case MetricGroupKey::InputLeft: return placementOf(MetricGroupKey::InputRight);
+        case MetricGroupKey::InputRight: return placementOf(MetricGroupKey::InputLeft);
+        default: return placementOf(group);
+    }
+}
+
 std::span<const StagePlacement> stagePlacements()
 {
     return stage_placements;
@@ -139,8 +156,8 @@ std::string_view fieldName(MetricKey key)
         case MetricKey::Buckets: return "Buckets";
         case MetricKey::Rehashes: return "Rehashes";
 
-        case MetricKey::LeftSpilled: return "LeftSpill";
-        case MetricKey::RightSpilled: return "RightSpill";
+        case MetricKey::LeftSpilled: return "LeftSpilled";
+        case MetricKey::RightSpilled: return "RightSpilled";
         case MetricKey::Spilled: return "Spilled";
         case MetricKey::Compressed: return "Compressed";
 

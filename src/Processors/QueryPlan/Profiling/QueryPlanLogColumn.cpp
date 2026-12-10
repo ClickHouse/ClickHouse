@@ -27,8 +27,8 @@ namespace ErrorCodes
 namespace
 {
 
-/// The type of the column. `{stage}` is the tuple of one stage of a step, `{join_stage}` that of a
-/// stage of a join, which also holds the time a merge join spent sorting in it.
+/// The type of the column. `{stage}` is the tuple of one stage of a step, and `{stage_fields}` its
+/// fields, which a side of a join starts with.
 constexpr std::string_view type_template =
     "Tuple("
         "Version UInt32, "
@@ -55,27 +55,29 @@ constexpr std::string_view type_template =
                     "Step Tuple(Numerator Float64, Denominator Float64), "
                     "Branch Tuple(Numerator Float64, Denominator Float64)), "
                 "Main {stage}, "
-                /// Whether the step wrote data to temporary files. A join also says how much from each side.
+                /// Whether the step wrote data to temporary files.
                 "Spill Bool, "
 
+                /// The sides of a join by their role: it builds from one side, such as a hash table, and
+                /// probes it with the rows of the other. Each holds the stage of that role and what the
+                /// join reported about the side.
                 "Join Tuple("
-                    "Left Tuple("
-                        "RowsEstimated Nullable(UInt64), Rows UInt64, QError Float64, "
-                        "Matched UInt64, MatchRate Float64, Fanout Float64), "
-                    "Right Tuple("
+                    "Build Tuple("
+                        "{stage_fields}, SortTimeNs UInt64, SortShare Float64, "
                         "RowsEstimated Nullable(UInt64), Rows UInt64, QError Float64, "
                         "Matched UInt64, MatchRate Float64, Fanout Float64, "
-                        "Size UInt64, Blocks UInt64, Storage LowCardinality(String), Spilled UInt64), "
+                        "Size UInt64, Blocks UInt64, Storage LowCardinality(String), "
+                        "Spilled UInt64, InputColumns String), "
+                    "Probe Tuple("
+                        "{stage_fields}, SortTimeNs UInt64, SortShare Float64, "
+                        "RowsEstimated Nullable(UInt64), Rows UInt64, QError Float64, "
+                        "Matched UInt64, MatchRate Float64, Fanout Float64, "
+                        "Spilled UInt64, InputColumns String), "
                     "HashTable Tuple(UniqueKeys UInt64, Memory UInt64, Buckets UInt64, Rehashes UInt64), "
                     "Buffer Tuple(Memory UInt64, Compressed Bool), "
-                    "LeftSpill UInt64, "
-                    "RightSpill UInt64, "
                     "Cost Tuple(Estimated Nullable(Float64), Actual UInt64), "
                     "Selectivity Tuple(EstimatedNDV Nullable(Float64), ActualCartesian Float64), "
-                    "Output Tuple(Estimated Nullable(UInt64), Actual UInt64, QError Float64), "
-                    "InputColumns Tuple(Left String, Right String), "
-                    "Build {join_stage}, "
-                    "Probe {join_stage}), "
+                    "Output Tuple(Estimated Nullable(UInt64), Actual UInt64, QError Float64)), "
 
                 "Aggregate Tuple("
                     "MemoryBytes UInt64, "
@@ -134,7 +136,7 @@ DataTypePtr makeType()
     const String type_name = fmt::format(
         fmt::runtime(type_template),
         fmt::arg("stage", fmt::format("Tuple({})", stage_fields)),
-        fmt::arg("join_stage", fmt::format("Tuple({}, SortTimeNs UInt64, SortShare Float64)", stage_fields)));
+        fmt::arg("stage_fields", stage_fields));
     return DataTypeFactory::instance().get(type_name);
 }
 
@@ -366,6 +368,10 @@ private:
 
     void writeStatistics(PlanValue & statistics, const AnalyzedStepData & data)
     {
+        /// Whether the step spilled is told by its `Spill` group, and by the bytes a partial merge join
+        /// flushed from its build side, which it reports with that side instead.
+        bool spilled = false;
+
         for (const auto & group : data.step_metric_groups)
         {
             /// The work intervals were not collected, and the group holds placeholders.
@@ -381,23 +387,28 @@ private:
                     writeConcurrency(statistics, group);
                     break;
                 case MetricGroupKey::Spill:
-                    writeSpill(statistics, group);
+                    spilled |= writeSpill(statistics, group, data.join_sides_swapped);
                     break;
                 default:
-                    writeGroup(statistics, group);
+                    spilled |= writeGroup(statistics, group, data.join_sides_swapped);
                     break;
             }
         }
+
+        if (spilled)
+            statistics.set(placementOf(MetricGroupKey::Spill).field, true);
 
         for (const auto & stage : data.stage_reports)
             writeStage(statistics, stage);
     }
 
-    void writeGroup(PlanValue & statistics, const MetricGroup & group)
+    /// Returns whether the group reports bytes spilled from a side of a join.
+    bool writeGroup(PlanValue & statistics, const MetricGroup & group, bool join_sides_swapped)
     {
-        const auto & placement = placementOf(group.key);
+        const auto & placement = joinSidePlacement(group.key, join_sides_swapped);
         auto & target = statistics.at(joinPath(placement.kind, placement.field));
 
+        bool spilled = false;
         for (const auto & metric : group.metrics)
         {
             auto value = metricToField(metric);
@@ -420,16 +431,19 @@ private:
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "The metric group `{}` has an unnamed metric, which the query plan column has no field for",
                         toString(group.key));
+                if (metric.key == MetricKey::Spilled)
+                    spilled |= isNonZero(metric);
                 if (value->getType() == Field::Types::String)
                     text_size += value->safeGet<String>().size();
                 target.set(fieldName(metric.key), std::move(*value));
             }
         }
+        return spilled;
     }
 
     /// Whether the step spilled, as `Statistics.Spill`, and for a join the bytes it spilled from each
-    /// side, as `Statistics.Join.LeftSpill` and `RightSpill`.
-    static void writeSpill(PlanValue & statistics, const MetricGroup & group)
+    /// side, as `Spilled` of `Join.Build` and `Join.Probe`. Returns whether it spilled.
+    static bool writeSpill(PlanValue & statistics, const MetricGroup & group, bool join_sides_swapped)
     {
         bool spilled = false;
         for (const auto & metric : group.metrics)
@@ -448,18 +462,23 @@ private:
                 case MetricKey::Spilled:
                     spilled |= isNonZero(metric);
                     break;
+                /// Named by the children of the step, as the `Left` and `Right` groups are.
                 case MetricKey::LeftSpilled:
                 case MetricKey::RightSpilled:
+                {
                     spilled |= isNonZero(metric);
+                    const auto side = metric.key == MetricKey::LeftSpilled ? MetricGroupKey::Left : MetricGroupKey::Right;
+                    const auto & placement = joinSidePlacement(side, join_sides_swapped);
                     if (auto value = metricToField(metric))
-                        statistics.set(joinPath(PlanStatisticsKind::join, fieldName(metric.key)), std::move(*value));
+                        statistics.at(joinPath(placement.kind, placement.field)).set(fieldName(MetricKey::Spilled), std::move(*value));
                     break;
+                }
                 default:
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "The `Spill` group has the metric `{}`, which the query plan column has no field for", toString(metric.key));
             }
         }
-        statistics.set(placementOf(MetricGroupKey::Spill).field, spilled);
+        return spilled;
     }
 
     static bool isNonZero(const StepMetric & metric)
@@ -472,7 +491,7 @@ private:
             else if constexpr (std::is_arithmetic_v<T>)
                 return value != T{0};
             else
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The metric `{}` of the `Spill` group is not a number", toString(metric.key));
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The spilled bytes `{}` are not a number", toString(metric.key));
         }, metric.value);
     }
 

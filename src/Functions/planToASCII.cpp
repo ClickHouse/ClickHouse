@@ -224,16 +224,42 @@ bool isStageField(std::string_view name)
         || name == PlanJSONKeys::processor_time_ns;
 }
 
+/// What a side of a join, `Join.Build` or `Join.Probe`, holds besides its stage: what the join reported
+/// about the side.
+bool isJoinSideField(std::string_view name)
+{
+    static constexpr std::array side_metrics{
+        MetricKey::RowsEstimated, MetricKey::Rows, MetricKey::QError, MetricKey::Matched, MetricKey::MatchRate,
+        MetricKey::Fanout, MetricKey::Size, MetricKey::Blocks, MetricKey::Storage, MetricKey::Spilled};
+    return name == PlanJSONKeys::input_columns
+        || std::ranges::any_of(side_metrics, [&](MetricKey key) { return fieldName(key) == name; });
+}
+
+/// Which fields of a tuple a line prints.
+enum class FieldSet : uint8_t
+{
+    All,
+    /// What a step reported about one of its stages: neither the fields of the stage nor, in a side of a
+    /// join, what it reported about the side.
+    StageReport,
+    /// What a join reported about one of its sides. Its input columns are a line of their own.
+    JoinSide,
+};
+
 /// The metrics of a group, as `name value` parts in the order of the fields. A field that holds its
-/// default is left out, and so are the fields of a stage that shares the tuple with the group.
-VectorWithMemoryTracking<String> formatMetrics(const PlanView & group, bool skip_stage_fields)
+/// default is left out, and so is one that `set` does not include.
+VectorWithMemoryTracking<String> formatMetrics(const PlanView & group, FieldSet set)
 {
     VectorWithMemoryTracking<String> parts;
     for (size_t i = 0; i < group.size(); ++i)
     {
         const auto name = group.nameAt(i);
         const auto element = group.elementAt(i);
-        if (element.isDefault() || (skip_stage_fields && isStageField(name)))
+        if (element.isDefault())
+            continue;
+        if (set == FieldSet::StageReport && (isStageField(name) || isJoinSideField(name)))
+            continue;
+        if (set == FieldSet::JoinSide && (!isJoinSideField(name) || name == PlanJSONKeys::input_columns))
             continue;
         /// A tuple of its own, such as the probe counters of a runtime filter, is a group of its own.
         if (element.value().getType() == Field::Types::Tuple)
@@ -268,6 +294,30 @@ void writeJoined(WriteBuffer & out, const VectorWithMemoryTracking<String> & par
 bool sharesStage(MetricGroupKey key)
 {
     return key == MetricGroupKey::Build || key == MetricGroupKey::Probe;
+}
+
+/// The fields of its tuple that a group prints.
+FieldSet fieldsOf(MetricGroupKey key)
+{
+    if (sharesStage(key))
+        return FieldSet::StageReport;
+    if (key == MetricGroupKey::Left || key == MetricGroupKey::Right)
+        return FieldSet::JoinSide;
+    return FieldSet::All;
+}
+
+/// The title of the line of a group. A join reports its sides by the children of its step, as `Left` and
+/// `Right`, but the column holds them by their role, and so they are titled.
+String groupTitle(MetricGroupKey key)
+{
+    switch (key)
+    {
+        case MetricGroupKey::Left: return "Probe side";
+        case MetricGroupKey::Right: return "Build side";
+        case MetricGroupKey::InputLeft: return "Input (probe)";
+        case MetricGroupKey::InputRight: return "Input (build)";
+        default: return String(toString(key));
+    }
 }
 
 /// Renders one plan in the layout of `EXPLAIN ANALYZE`.
@@ -412,7 +462,7 @@ private:
             if (sharesStage(placement.group) && stageRan(group))
                 continue;
 
-            if (placement.single_value ? !group.isDefault() : !formatMetrics(group, sharesStage(placement.group)).empty())
+            if (placement.single_value ? !group.isDefault() : !formatMetrics(group, fieldsOf(placement.group)).empty())
                 result.push_back(placement.group);
         }
         return result;
@@ -531,17 +581,17 @@ private:
             if (key == MetricGroupKey::RuntimeFilter)
                 renderRuntimeFilter(group, prefix);
             else if (key == MetricGroupKey::Spill)
-                renderSpill(statistics, prefix);
+                renderSpill(prefix);
             else if (placement.single_value)
             {
                 const std::string_view name = toString(*placement.single_value);
                 const String value = formatMetricValue(*placement.single_value, group);
-                out << prefix << toString(key) << ": " << (name.empty() ? value : fmt::format("{} {}", name, value)) << "\n";
+                out << prefix << groupTitle(key) << ": " << (name.empty() ? value : fmt::format("{} {}", name, value)) << "\n";
             }
             else
             {
-                out << prefix << toString(key) << ": ";
-                writeJoined(out, formatMetrics(group, sharesStage(key)));
+                out << prefix << groupTitle(key) << ": ";
+                writeJoined(out, formatMetrics(group, fieldsOf(key)));
                 out << "\n";
             }
         }
@@ -558,18 +608,10 @@ private:
 
     /// Mirrors `printRuntimeFilterGroup`: the type, then the reason if the filter is disabled, then the
     /// optional details, e.g. `Runtime filter (disabled: bloom filter saturated, size 524.29 KB, set bits 0.07%)`.
-    /// Whether the step spilled, and for a join the bytes it spilled from each side.
-    void renderSpill(const PlanView & statistics, const String & prefix)
+    /// Whether the step spilled. A join tells how much from each side on the line of that side.
+    void renderSpill(const String & prefix)
     {
-        VectorWithMemoryTracking<String> parts{"yes"};
-        const auto join = statistics.at(PlanStatisticsKind::join);
-        for (const auto key : {MetricKey::LeftSpilled, MetricKey::RightSpilled})
-            if (const auto bytes = join.at(fieldName(key)); !bytes.isDefault())
-                parts.push_back(fmt::format("{} {}", toString(key), formatMetricValue(key, bytes)));
-
-        out << prefix << toString(MetricGroupKey::Spill) << ": ";
-        writeJoined(out, parts);
-        out << "\n";
+        out << prefix << toString(MetricGroupKey::Spill) << ": yes\n";
     }
 
     void renderRuntimeFilter(const PlanView & group, const String & prefix)
@@ -696,7 +738,7 @@ private:
                 out << unknown_value_text;
 
             /// What the step reported about the stage, such as the time a merge join spent sorting in it.
-            for (const auto & part : formatMetrics(stage, /*skip_stage_fields=*/ true))
+            for (const auto & part : formatMetrics(stage, FieldSet::StageReport))
                 out << " · " << part;
 
             out << "\n";

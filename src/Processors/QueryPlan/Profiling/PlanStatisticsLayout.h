@@ -55,6 +55,12 @@ struct StagePlacement
 std::span<const GroupPlacement> groupPlacements();
 const GroupPlacement & placementOf(MetricGroupKey group);
 
+/// The placement of a group of a join step, given `AnalyzedStepData::join_sides_swapped`. A join reports
+/// its sides by the children of its step (`Left`, `Right`, `InputLeft`, `InputRight`), while the column
+/// holds them by their role, `Join.Probe` and `Join.Build`: the groups of the two sides trade places when
+/// the inputs of the join were swapped.
+const GroupPlacement & joinSidePlacement(MetricGroupKey group, bool swapped);
+
 /// Every stage name a step can report. A stage is a field of its kind, as a group is, and a group
 /// placed in the same field as a stage -- the sort time of a join's build, when it could not be
 /// attached to its stage -- shares the tuple with it.

@@ -16,6 +16,10 @@ SET log_query_plans = 1;
 SELECT l.k, count() FROM t_left AS l INNER JOIN t_right AS r ON l.k = r.k GROUP BY l.k
 SETTINGS join_algorithm = 'hash', log_comment = '06070_join', query_plan_join_swap_table = 0, optimize_aggregation_in_order = 0 FORMAT Null;
 
+-- Written with the table to build first: swapping the inputs makes it the build side all the same.
+SELECT count() FROM t_right AS r INNER JOIN t_left AS l ON l.k = r.k
+SETTINGS join_algorithm = 'hash', log_comment = '06070_swap', query_plan_join_swap_table = 1 FORMAT Null;
+
 SELECT count() FROM t_left AS l INNER JOIN t_right AS r ON l.k = r.k
 SETTINGS join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4, log_comment = '06070_grace', query_plan_join_swap_table = 0 FORMAT Null;
 
@@ -35,17 +39,18 @@ SELECT query_plan.Version, length(query_plan.Nodes)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryStart' AND log_comment = '06070_join';
 
-SELECT '-- the join reports its hash table, its sides and its two stages';
+SELECT '-- the join reports its hash table, its build and probe sides and their stages';
 SELECT
     n.Statistics.Join.HashTable.UniqueKeys > 0,
-    n.Statistics.Join.Right.Rows = 50,
+    n.Statistics.Join.Build.Rows = 50,
+    n.Statistics.Join.Probe.Rows > 50,
     n.Statistics.Join.Build.Processors > 0,
     n.Statistics.Join.Probe.Processors > 0,
     n.Statistics.Join.Probe.WallClockTimeNs <= query_plan.ExecutionTimeNs,
     n.Statistics.Aggregate.MemoryBytes,
     n.Statistics.Spill,
-    n.Statistics.Join.LeftSpill,
-    n.Statistics.Join.RightSpill
+    n.Statistics.Join.Build.Spilled,
+    n.Statistics.Join.Probe.Spilled
 FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_join' AND n.NodeType = 'Join';
 
@@ -56,7 +61,7 @@ SELECT
     n.Statistics.Aggregate.FinalAggregation.Processors > 0,
     n.Statistics.Join.HashTable.UniqueKeys,
     n.Statistics.Join.Build.Processors,
-    n.Statistics.Join.Left.RowsEstimated,
+    n.Statistics.Join.Probe.RowsEstimated,
     n.Statistics.Join.Cost.Estimated
 FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_join' AND n.NodeType = 'Aggregating';
@@ -67,11 +72,19 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_join'
     AND arrayExists(n -> n.NodeType = 'Join' AND n.Statistics.Join.Probe.Processors > 0, query_plan.Nodes);
 
+SELECT '-- swapped inputs: the build side is the table the hash table was built from';
+SELECT
+    n.Statistics.Join.HashTable.UniqueKeys,
+    n.Statistics.Join.Build.Rows,
+    n.Statistics.Join.Probe.Rows > 50
+FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_swap' AND n.NodeType = 'Join';
+
 SELECT '-- a grace hash join that spilled reports the bytes of each side';
 SELECT
     n.Statistics.Spill,
-    n.Statistics.Join.LeftSpill > 0,
-    n.Statistics.Join.RightSpill > 0
+    n.Statistics.Join.Build.Spilled > 0,
+    n.Statistics.Join.Probe.Spilled > 0
 FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_grace' AND n.NodeType = 'Join';
 
