@@ -11,12 +11,14 @@
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Core/ServerSettings.h>
+#include <Functions/AI/AICallResultCache.h>
 #include <IO/MMappedFileCache.h>
 #include <Interpreters/Cache/EncryptionHeaderCache.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <IO/UncompressedCache.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/S3Defines.h>
+#include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Server/ConnectionRegistry.h>
@@ -243,6 +245,18 @@ Maximum number of idle standby threads to keep in the thread pool for requests t
 )", 0) \
     DECLARE(UInt64, ai_function_thread_pool_queue_size, 10'000, R"(
 The maximum number of jobs that can be scheduled on the thread pool for requests to AI providers.
+)", 0) \
+    DECLARE(UInt64, ai_call_result_cache_size, DEFAULT_AI_CALL_RESULT_CACHE_MAX_SIZE, R"(
+Maximum size in bytes of the cache of AI provider responses shared by all queries, see [`use_ai_call_result_cache`](/reference/settings/session-settings). 0 disables the cache.
+<Note>
+This setting can be modified at runtime and will take effect immediately.
+</Note>
+)", 0) \
+    DECLARE(UInt64, ai_call_result_cache_ttl, DEFAULT_AI_CALL_RESULT_CACHE_TTL, R"(
+Time in seconds after which a response in the AI call result cache is not used anymore and the request is sent to the provider again, for example because the provider may have updated the model behind the same name. 0 (the default) means that responses never expire.
+<Note>
+This setting can be modified at runtime and will take effect immediately.
+</Note>
 )", 0) \
     DECLARE(NonZeroUInt64, max_cache_dictionary_update_thread_pool_size, 1000, R"(
 Maximum total number of threads that update the dictionaries of the `cache` layouts (`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`). All such dictionaries share these threads. A dictionary uses a thread only while it requests keys from its source, and its own limit is the `max_threads_for_updates` parameter of the layout.
@@ -1444,7 +1458,7 @@ Changeable at runtime. Disabled by default.
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, workloads_respect_server_memory_limit, false, R"(
-When enabled, the server-wide memory limit is applied through the workload scheduler as a memory-reservation budget. A `MEMORY RESERVATION` resource `__server_memory__` is created implicitly if none is defined, and the `max_memory` of the root workload (the workload with an empty name) is derived from `max_server_memory_usage` (and its RAM ratio), so every workload shares one memory-reservation budget taken from that setting. This is a reservation-admission budget and does not replace the process-wide memory limit, which continues to apply. The budget is taken from the configured `max_server_memory_usage` when the configuration is loaded or reloaded; it does not follow runtime adjustments of the process-wide limit made by `memory_worker_dynamic_hard_limit`, so between reloads it may be larger than the limit in effect.
+When enabled, the server-wide memory limit is applied through the workload scheduler as a memory-reservation budget. A `MEMORY RESERVATION` resource `__server_memory__` is created implicitly if none is defined, and the `max_memory` of the root workload (the workload with an empty name) is derived from `max_server_memory_usage` (and its RAM ratio), so every workload shares one memory-reservation budget taken from that setting. This is a reservation-admission budget and does not replace the process-wide memory limit, which continues to apply. The budget is taken from the configured `max_server_memory_usage` when the configuration is loaded or reloaded; it does not follow runtime adjustments of the process-wide limit made by `memory_worker_dynamic_hard_limit`, so between reloads it may be larger than the limit in effect. The root workload also gets a spill threshold from `workloads_server_memory_to_spill_ratio`.
 
 Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload reserve from this budget: without a `default` workload, a query using the default `workload` setting value does not reserve from it, and with `throw_on_unknown_workload = 1` such a query fails instead. Background merges and mutations never reserve memory from workloads, so their memory is not part of this budget in any case.
 
@@ -1454,6 +1468,20 @@ Changeable at runtime. Disabled by default.
 
 ```xml
 <workloads_respect_server_memory_limit>true</workloads_respect_server_memory_limit>
+```
+
+**See Also**
+- [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
+)", 0) \
+    DECLARE(Double, workloads_server_memory_to_spill_ratio, 0.8, R"(
+The fraction of the server-wide memory-reservation budget (see `workloads_respect_server_memory_limit`) above which queries are asked to spill reclaimable memory to disk. It is applied as `max_memory_to_spill_ratio` of the root workload (the workload with an empty name), so it covers the memory reserved by all workloads together. Workloads can still define their own `max_memory_before_spill` or `max_memory_to_spill_ratio`. Must be in the range [0, 1]; `0` disables it. Has no effect unless `workloads_respect_server_memory_limit` is enabled and the server memory limit is finite.
+
+Changeable at runtime. Default 0.8.
+
+**Example**
+
+```xml
+<workloads_server_memory_to_spill_ratio>0.7</workloads_server_memory_to_spill_ratio>
 ```
 
 **See Also**
@@ -4055,6 +4083,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     auto cache_max_size = [](const auto & cache) { return std::to_string(cache ? cache->maxSizeInBytes() : 0); };
     auto cache_max_count = [](const auto & cache) { return std::to_string(cache ? cache->maxCount() : 0); };
     const auto query_result_cache = context->getQueryResultCache();
+    const auto ai_call_result_cache = context->getAICallResultCache();
 
     ChangeableSettingsMap changeable_settings
         = {
@@ -4133,6 +4162,8 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"index_uncompressed_cache_size", {cache_max_size(context->getIndexUncompressedCache(/*only_if_enabled=*/ false)), ChangeableWithoutRestart::Yes}},
             {"mmap_cache_size", {cache_max_size(context->getMMappedFileCache()), ChangeableWithoutRestart::Yes}},
             {"query_condition_cache_size", {cache_max_size(context->getQueryConditionCache()), ChangeableWithoutRestart::Yes}},
+            {"ai_call_result_cache_size", {cache_max_size(ai_call_result_cache), ChangeableWithoutRestart::Yes}},
+            {"ai_call_result_cache_ttl", {std::to_string(ai_call_result_cache ? ai_call_result_cache->getTTL() : 0), ChangeableWithoutRestart::Yes}},
             {"encryption_header_cache_size", {cache_max_size(context->getEncryptionHeaderCache()), ChangeableWithoutRestart::Yes}},
             {"primary_index_cache_size", {cache_max_size(context->getPrimaryIndexCache()), ChangeableWithoutRestart::Yes}},
             {"statistics_cache_size", {cache_max_size(context->getStatisticsCache()), ChangeableWithoutRestart::Yes}},
@@ -4162,6 +4193,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"throw_on_unknown_workload", {std::to_string(context->getThrowOnUnknownWorkload()), ChangeableWithoutRestart::Yes}},
             {"workloads_respect_server_cpu_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_cpu_limit", false)), ChangeableWithoutRestart::Yes}},
             {"workloads_respect_server_memory_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_memory_limit", false)), ChangeableWithoutRestart::Yes}},
+            {"workloads_server_memory_to_spill_ratio", {fmt::format("{}", context->getWorkloadEntityStoragePtr()->getImplicitEntitiesConfig().memory_to_spill_ratio), ChangeableWithoutRestart::Yes}},
             {"implicit_default_workload", {std::to_string(context->getConfigRef().getBool("implicit_default_workload", false)), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_preemption", {std::to_string(context->getCPUSlotPreemption()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_quantum_ns", {std::to_string(context->getCPUSlotQuantum()), ChangeableWithoutRestart::Yes}},

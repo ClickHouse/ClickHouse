@@ -73,8 +73,17 @@ FileDictionarySource::FileDictionarySource(
 void FileDictionarySource::checkFilePath() const
 {
     /// `clickhouse-local` reads any path, like the `file` table function.
-    if (created_from_ddl && context->getApplicationType() != Context::ApplicationType::LOCAL && !context->isUserFilesPath(filepath))
-        throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File path {} is not inside user files path", filepath);
+    if (!created_from_ddl || context->getApplicationType() == Context::ApplicationType::LOCAL)
+        return;
+
+    /// With `user_files_policy` the path is fully canonicalized, which also resolves a `..`.
+    if (context->getUserFilesVolume())
+    {
+        if (!context->isUserFilesPath(filepath))
+            throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File path {} is not inside user files path", filepath);
+    }
+    else
+        checkDictionarySourcePathIsInsideUserFiles(filepath, context->getUserFilesPath());
 }
 
 
