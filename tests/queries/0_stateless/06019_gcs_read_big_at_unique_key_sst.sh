@@ -71,20 +71,10 @@ PYEOF
 rm -f "$FIFO" && mkfifo "$FIFO"
 python3 "$PY" > "$FIFO" 2>/dev/null &
 GCS_PID=$!
-# The tables are in a database of their own, and the cleanup drops the database, not the tables. Their
-# disks are the fake GCS, so a table that outlives the test could not be loaded once the fake GCS is
-# gone, and the server would not start again. The stress test makes such tables: it tells the server
-# to ignore a part of the `DROP TABLE` queries (never a `DROP DATABASE`), and its AST fuzzer runs
-# `CREATE` queries of its own under other table names. The database is not of the `Memory` engine,
-# which would keep no metadata at all, because UNIQUE KEY needs an Atomic database.
-GCS_DATABASE="${CLICKHOUSE_DATABASE}_gcs"
-$CLICKHOUSE_CLIENT --query "CREATE DATABASE ${GCS_DATABASE} ENGINE = Atomic"
-CLICKHOUSE_CLIENT=${CLICKHOUSE_CLIENT/--database=$CLICKHOUSE_DATABASE/--database=$GCS_DATABASE}
 # The fixture has to be gone, and every dead blob of it removed, while the fake GCS still answers: a
 # table left behind would send the background removal of its blobs to a dead endpoint over and over.
 cleanup() {
     $CLICKHOUSE_CLIENT --query "
-        DROP DATABASE IF EXISTS ${GCS_DATABASE} SYNC;
         SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_ok';
         SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_unavailable';" > /dev/null 2>&1
     kill $GCS_PID 2>/dev/null; wait $GCS_PID 2>/dev/null; rm -f "$FIFO" "$PY"
@@ -94,26 +84,29 @@ read -r PORT < "$FIFO"
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_unique_key 1 --use_native_gcs 1 --enable_filesystem_cache 0"
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_blob_storage_log 1 --enable_blob_storage_log_for_read_operations 1"
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --use_page_cache_for_object_storage 0 --remote_filesystem_read_method read --max_remote_read_network_bandwidth 1000000000"
+# The tables are temporary, so the whole test is one client session. A temporary table is never written to
+# metadata: one that outlives the test on the dead fake GCS cannot keep the server from starting again.
 SQL=""
 for BUCKET in ok unavailable; do
     SQL="$SQL
-        CREATE TABLE uk_$BUCKET (id UInt32, v String)
+        CREATE TEMPORARY TABLE uk_$BUCKET (id UInt32, v String)
         ENGINE = MergeTree ORDER BY id UNIQUE KEY (id)
         SETTINGS disk = disk(name = '${CLICKHOUSE_DATABASE}_$BUCKET', type = gcs,
             endpoint = 'http://127.0.0.1:$PORT/$BUCKET/p/',
-            use_environment_credentials = 0, skip_access_check = 1, retry_attempts = 0);
-        SYSTEM STOP MERGES uk_$BUCKET;
+            use_environment_credentials = 0, skip_access_check = 1, retry_attempts = 0),
+            max_bytes_to_merge_at_max_space_in_pool = 1;
         INSERT INTO uk_$BUCKET SELECT number, 'v' FROM numbers(2);"
 done
-$CLICKHOUSE_CLIENT --query "$SQL"
-echo "--- the INSERT that probes the SST of the first part ---"
-for BUCKET in ok unavailable; do
-    ERR=$($CLICKHOUSE_CLIENT --query "INSERT INTO uk_$BUCKET VALUES (1, 'w')" 2>&1 |
-        grep -o -F 'CANNOT_OPEN_FILE' | head -1)
-    echo "$BUCKET ${ERR:-published}"
-done
-echo "--- the value of the probed key, and the active parts per table ---"
-$CLICKHOUSE_CLIENT --query "SELECT 'ok', v FROM uk_ok WHERE id = 1;
+$CLICKHOUSE_CLIENT --query "$SQL
+    SELECT '--- the INSERT that probes the SST of the first part ---';
+    INSERT INTO uk_ok VALUES (1, 'w');
+    SELECT 'ok published';
+    INSERT INTO uk_unavailable VALUES (1, 'w'); -- { serverError CANNOT_OPEN_FILE }
+    SELECT 'unavailable CANNOT_OPEN_FILE';
+    SELECT '--- the value of the probed key, and the active parts per table ---';
+    SELECT 'ok', v FROM uk_ok WHERE id = 1;
     SELECT 'unavailable', v FROM uk_unavailable WHERE id = 1;
-    SELECT table, count() FROM system.parts
-        WHERE database = currentDatabase() AND active GROUP BY table ORDER BY table;"
+    SELECT 'uk_ok', uniqExact(_part) FROM uk_ok;
+    SELECT 'uk_unavailable', uniqExact(_part) FROM uk_unavailable;
+    DROP TEMPORARY TABLE uk_ok;
+    DROP TEMPORARY TABLE uk_unavailable;"
