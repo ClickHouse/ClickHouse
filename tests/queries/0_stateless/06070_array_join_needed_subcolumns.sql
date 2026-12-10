@@ -66,6 +66,8 @@ SELECT count(), sum(id) FROM t_sizes_plan ARRAY JOIN arr SETTINGS max_block_size
 SELECT count(), sum(id) FROM t_sizes_plan LEFT ARRAY JOIN arr SETTINGS max_block_size = 1;
 
 SELECT '-- a plan fragment that has the step';
+-- the distributed plan refuses an aggregation with a group by limit, and the test config sets one
+SET max_rows_to_group_by = 0;
 SELECT count(), sum(id) FROM t_sizes_plan ARRAY JOIN arr SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_fallback_to_local_execution = 0;
 SELECT count(), sum(id) FROM t_sizes_plan LEFT ARRAY JOIN arr SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_fallback_to_local_execution = 0;
 SELECT countIf(explain LIKE '%ARRAY JOIN arr.size0 (only sizes)%') FROM (EXPLAIN actions = 1 SELECT count(), sum(id) FROM t_sizes_plan ARRAY JOIN arr SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_fallback_to_local_execution = 0);
