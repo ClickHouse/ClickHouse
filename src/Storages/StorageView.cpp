@@ -986,6 +986,8 @@ void StorageView::readImpl(
     if (sealed)
     {
         const bool show_plan = canSeeViewPlan(getStorageID(), *storage_snapshot->metadata, context) || canDisplaySecrets(context);
+        const size_t max_threads = query_plan.getMaxThreads();
+        const bool concurrency_control = query_plan.getConcurrencyControl();
 
         auto read_from_sealed_view = std::make_unique<ReadFromSealedViewStep>(std::move(query_plan), view_context, show_plan);
         read_from_sealed_view->setStepDescription(
@@ -994,6 +996,9 @@ void StorageView::readImpl(
             context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
         query_plan = QueryPlan();
         query_plan.addStep(std::move(read_from_sealed_view));
+        /// The view is read on the threads its plan was built for, as when the view is not sealed.
+        query_plan.setMaxThreads(max_threads);
+        query_plan.setConcurrencyControl(concurrency_control);
     }
 }
 
