@@ -70,8 +70,7 @@ Returns the timezone name of a [`DateTime`](/reference/data-types/datetime) or [
     )";
     FunctionDocumentation::Syntax syntax = "timezoneOf(datetime)";
     FunctionDocumentation::Arguments arguments = {
-        {"datetime", "A value of type.", {"DateTime", "DateTime64"}},
-        {"timezone", "Optional. Timezone name to convert the `datetime` value's timezone to.", {"String"}}
+        {"datetime", "The date and time value whose timezone name is returned.", {"DateTime", "DateTime64"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the timezone name for `datetime`", {"String"}};
     FunctionDocumentation::Examples examples = {

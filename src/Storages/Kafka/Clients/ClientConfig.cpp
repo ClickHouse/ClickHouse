@@ -1,4 +1,4 @@
-#include <Storages/Kafka/Clients/Config.h>
+#include <Storages/Kafka/Clients/ClientConfig.h>
 
 namespace DB::Kafka
 {
