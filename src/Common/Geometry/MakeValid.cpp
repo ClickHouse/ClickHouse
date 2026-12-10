@@ -122,15 +122,15 @@ MakeValidOptions parseMakeValidOptions(std::string_view parameters)
             ++position;
             continue;
         }
-        size_t end = parameters.find(' ', position);
-        if (end == std::string_view::npos)
-            end = parameters.size();
+        /// An entry can be long as well: it is searched for its end and for its '=' in blocks, with a look at the query
+        /// between them, and not by `find`, which would go through all of it at once.
+        const size_t end = findIndexWithInterrupt(position, parameters.size(), [&](size_t i) { return parameters[i] == ' '; });
         const std::string_view entry = parameters.substr(position, end - position);
         checkInterrupt(entry.size());
         position = end;
 
-        const size_t separator = entry.find('=');
-        if (separator == std::string_view::npos)
+        const size_t separator = findIndexWithInterrupt(0, entry.size(), [&](size_t i) { return entry[i] == '='; });
+        if (separator == entry.size())
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS, "The entry '{}' of the parameters of `makeValid` has no '='", excerptForMessage(entry));
         const std::string_view name = entry.substr(0, separator);

@@ -356,15 +356,15 @@ void parseParameters(std::string_view text, ParameterSet set, BufferParameters &
             ++pos;
             continue;
         }
-        size_t end = text.find(' ', pos);
-        if (end == std::string_view::npos)
-            end = text.size();
+        /// A word can be long as well: it is searched for its end and for its '=' in blocks, with a look at the query
+        /// between them, and not by `find`, which would go through all of it at once.
+        const size_t end = findIndexWithInterrupt(pos, text.size(), [&](size_t i) { return text[i] == ' '; });
         const std::string_view word = text.substr(pos, end - pos);
         checkInterrupt(word.size());
         pos = end;
 
-        const size_t equals = word.find('=');
-        if (equals == std::string_view::npos || equals + 1 == word.size())
+        const size_t equals = findIndexWithInterrupt(0, word.size(), [&](size_t i) { return word[i] == '='; });
+        if (equals == word.size() || equals + 1 == word.size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing value for buffer parameter '{}'", excerptForMessage(word));
         const std::string_view key = word.substr(0, equals);
         const std::string_view value = word.substr(equals + 1);
