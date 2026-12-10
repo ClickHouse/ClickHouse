@@ -140,34 +140,28 @@ ArrayJoinStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unne
     const auto & pruned = inputs.at(0);
     const auto & header = *input_headers.front();
     const auto input_positions = getInputPositionsOfOutputs();
-
-    /// nothing reads the elements of these arrays
-    NameSet new_only_sizes_columns;
-    if (!is_unaligned && !element_filter)
-    {
-        for (size_t output_position : unneeded_output_positions)
-        {
-            const auto & name = header.getByPosition(input_positions.at(output_position)).name;
-            if (std::ranges::contains(array_join.columns, name))
-                new_only_sizes_columns.insert(name);
-        }
-    }
+    const bool can_use_only_sizes = !is_unaligned && !element_filter;
 
     RemoveUnusedColumnsResult result;
     for (size_t output_position = 0; output_position < input_positions.size(); ++output_position)
     {
-        size_t input_position = input_positions[output_position];
-        if (std::ranges::binary_search(pruned.dropped_positions, input_position)
-            || new_only_sizes_columns.contains(header.getByPosition(input_position).name))
+        const size_t input_position = input_positions[output_position];
+        const auto & name = header.getByPosition(input_position).name;
+
+        /// nothing reads the elements of this array
+        const bool only_sizes = can_use_only_sizes
+            && std::ranges::binary_search(unneeded_output_positions, output_position)
+            && std::ranges::contains(array_join.columns, name);
+        if (only_sizes)
+            only_sizes_columns.insert(name);
+
+        if (only_sizes || std::ranges::binary_search(pruned.dropped_positions, input_position))
             result.dropped_output_positions.push_back(output_position);
     }
-    result.step_changed = !new_only_sizes_columns.empty() || !blocksHaveEqualStructure(header, *pruned.header);
+    result.step_changed = !result.dropped_output_positions.empty() || !blocksHaveEqualStructure(header, *pruned.header);
 
     if (result.step_changed)
-    {
-        only_sizes_columns.merge(new_only_sizes_columns);
         updateInputHeader(pruned.header, 0);
-    }
 
     return result;
 }

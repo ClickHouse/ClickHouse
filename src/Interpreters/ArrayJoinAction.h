@@ -9,6 +9,7 @@
 namespace DB
 {
 
+class Chunk;
 class IFunctionOverloadResolver;
 using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
 
@@ -31,7 +32,7 @@ class ArrayJoinAction
 {
 public:
     NameSet columns;
-    /// Only the sizes of these arrays are used: the input has the array or its sizes, the result does not have the column.
+    /// only the sizes of these arrays are used: the input has the array or its sizes, the result has no such column
     NameSet only_sizes_columns;
     bool is_left = false;
     bool is_unaligned = false;
@@ -52,7 +53,6 @@ public:
     ArrayJoinAction(const Names & columns_, bool is_left_, bool is_unaligned_, size_t max_block_size_, bool enable_lazy_columns_replication_);
     static void prepare(const NameSet & columns, ColumnsWithTypeAndName & sample);
     static void prepare(const Names & columns, ColumnsWithTypeAndName & sample);
-    /// The header of the result.
     static Block transformHeader(const Block & header, const NameSet & columns, const NameSet & only_sizes_columns);
 
     ArrayJoinResultIteratorPtr execute(Block block);
@@ -66,15 +66,13 @@ public:
     explicit ArrayJoinResultIterator(const ArrayJoinAction * array_join_, Block block_, bool enable_lazy_columns_replication_);
     ~ArrayJoinResultIterator() = default;
 
-    Block next();
+    Chunk next();
     [[nodiscard]] bool hasNext() const;
-    /// The rows of the last block, for a block that has no columns.
-    [[nodiscard]] size_t getLastRows() const { return last_rows; }
 
 private:
     /// Element-space filtered variant of next(): runs the element filter over one window (row columns
     /// it reads are broadcast to the elements) and expands only the survivors.
-    Block nextWithElementFilter();
+    Chunk nextWithElementFilter();
 
     void initAnyArray();
     [[nodiscard]] const PaddedPODArray<UInt64> & anyOffsets() const;
@@ -96,6 +94,5 @@ private:
 
     size_t total_rows;
     size_t current_row;
-    size_t last_rows = 0;
 };
 }

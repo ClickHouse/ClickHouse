@@ -41,12 +41,8 @@ public:
     [[nodiscard]] bool isLeft() const { return array_join.is_left; }
     [[nodiscard]] bool isUnaligned() const { return is_unaligned; }
 
-    /// The array joined columns of which nothing reads the elements. The step uses only the sizes of these arrays:
-    /// its input has the array or its sizes, and its output does not have the column.
+    /// array joined columns whose elements nothing reads: the input has the array or its sizes, the output has no such column
     [[nodiscard]] const NameSet & getOnlySizesColumns() const { return only_sizes_columns; }
-
-    /// The columns of the input the step reads: the array joined ones, and the ones the filter of the elements reads.
-    [[nodiscard]] NameSet getReadColumns() const;
 
     /// the step as arrayJoin(col), or arrayJoin(emptyArrayToSingle(col)) for LEFT, empty if it has no such form
     [[nodiscard]] std::optional<ActionsDAG> toActionsDAG() const;
@@ -77,15 +73,17 @@ public:
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
-    /// A column that the step does not read can come as its subcolumns, and an array of which the step uses only the
-    /// sizes as its `size0`.
+    /// a column the step does not read can come as its subcolumns, a sizes-only array as its size0
     [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
     ReplacedColumns replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
 
 private:
     void updateOutputHeader() override;
 
-    /// The position in the input header of each column of the output header.
+    /// The columns of the input the step reads: the array joined ones, and the ones the filter of the elements reads.
+    [[nodiscard]] NameSet getReadColumns() const;
+
+    /// the position in the input header of each column of the output header
     [[nodiscard]] VectorWithMemoryTracking<size_t> getInputPositionsOfOutputs() const;
 
     ArrayJoin array_join;

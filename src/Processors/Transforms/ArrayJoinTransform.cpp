@@ -41,8 +41,7 @@ Chunk ArrayJoinTransform::generate()
     if (!canGenerate())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't generate chunk in ArrayJoinTransform");
 
-    auto block = result_iterator->next();
-    return Chunk(block.getColumns(), block.columns() ? block.rows() : result_iterator->getLastRows());
+    return result_iterator->next();
 }
 
 }

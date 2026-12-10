@@ -20,6 +20,7 @@
 #include <Functions/array/emptyArrayToSingle.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ArrayJoinAction.h>
+#include <Processors/Chunk.h>
 
 namespace DB
 {
@@ -123,23 +124,15 @@ void ArrayJoinAction::prepare(const NameSet & columns, ColumnsWithTypeAndName & 
 
 Block ArrayJoinAction::transformHeader(const Block & header, const NameSet & columns, const NameSet & only_sizes_columns)
 {
-    ColumnsWithTypeAndName sample;
-    NameSet columns_with_elements;
-    for (const auto & column : header)
-        if (!only_sizes_columns.contains(column.name))
-            sample.push_back(column);
-    for (const auto & name : columns)
-        if (!only_sizes_columns.contains(name))
-            columns_with_elements.insert(name);
-
-    prepare(columns_with_elements, sample);
+    auto sample = header.getColumnsWithTypeAndName();
+    std::erase_if(sample, [&](const auto & column) { return only_sizes_columns.contains(column.name); });
+    prepare(columns, sample);
     Block res{std::move(sample)};
     res.setColumns(res.mutateColumns());
     return res;
 }
 
-/// An array of `Nothing` that has the sizes of the column, so that the code for arrays works for it.
-/// For LEFT ARRAY JOIN an empty array has one element.
+/// an array of Nothing with the sizes of the column, so the code for arrays works for it; for LEFT an empty array has one element
 static ColumnWithTypeAndName getArrayOfSizes(const ColumnWithTypeAndName & column, bool is_left)
 {
     /// a replicated column keeps its values one time: read the sizes there, do not make the full column
@@ -335,7 +328,7 @@ bool ArrayJoinResultIterator::hasNext() const
 }
 
 
-Block ArrayJoinResultIterator::next()
+Chunk ArrayJoinResultIterator::next()
 {
     if (!hasNext())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No more elements in ArrayJoinResultIterator.");
@@ -398,12 +391,11 @@ Block ArrayJoinResultIterator::next()
         res.insert(std::move(current));
     }
 
-    last_rows = cut_any_array->getOffsets().back();
     current_row = next_row;
-    return res;
+    return Chunk(res.getColumns(), cut_any_array->getOffsets().back());
 }
 
-Block ArrayJoinResultIterator::nextWithElementFilter()
+Chunk ArrayJoinResultIterator::nextWithElementFilter()
 {
     const size_t max_block_size = array_join->max_block_size;
     const auto & offsets = anyOffsets();
@@ -540,7 +532,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         }
 
         current_row = next_row;
-        return res;
+        return Chunk(res.getColumns(), survivors);
     }
 
     return {};
