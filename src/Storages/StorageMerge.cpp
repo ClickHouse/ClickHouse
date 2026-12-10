@@ -2346,8 +2346,16 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                     auto merge_parent = merge_storage_snapshot->metadata->getColumns().tryGetColumn(GetColumnsOptions::All, column);
                     if (!merge_parent)
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of the subcolumn {} is not found in the Merge table", column, required_column_name);
+                    /// Unnamed tuples of different sizes are converted by position, as in `addCastWithTupleElementsByPosition`.
                     if (!argument->getResultType()->equals(*merge_parent->type))
+                    {
+                        if (const auto named = nameTupleElementsByPosition(argument->getResultType(), merge_parent->type))
+                        {
+                            argument = buildCastFunction(argument, named->first, modified_context);
+                            argument = buildCastFunction(argument, named->second, modified_context);
+                        }
                         argument = buildCastFunction(argument, merge_parent->type, modified_context);
+                    }
                     auto get_subcolumn_node = std::make_shared<FunctionNode>("getSubcolumn");
                     auto & arguments = get_subcolumn_node->getArguments().getNodes();
                     arguments.push_back(std::move(argument));
