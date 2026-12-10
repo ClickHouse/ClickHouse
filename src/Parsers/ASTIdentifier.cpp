@@ -32,7 +32,7 @@ ASTIdentifier::ASTIdentifier(const String & short_name, ASTPtr && name_param)
         children.push_back(std::move(name_param));
 }
 
-ASTIdentifier::ASTIdentifier(std::vector<String> && name_parts_, bool special, ASTs && name_params)
+ASTIdentifier::ASTIdentifier(Strings && name_parts_, bool special, ASTs && name_params)
     : name_parts(name_parts_), semantic(std::make_shared<IdentifierSemanticImpl>())
 {
     chassert(!name_parts.empty());
@@ -323,8 +323,8 @@ ASTTableIdentifier::ASTTableIdentifier(const String & table_name, ASTs && name_p
 
 ASTTableIdentifier::ASTTableIdentifier(const StorageID & table_id, ASTs && name_params)
     : ASTIdentifier(
-        table_id.database_name.empty() ? std::vector<String>{table_id.table_name}
-                                       : std::vector<String>{table_id.database_name, table_id.table_name},
+        table_id.database_name.empty() ? Strings{table_id.table_name}
+                                       : Strings{table_id.database_name, table_id.table_name},
         true, std::move(name_params))
 {
     uuid = table_id.uuid;
@@ -335,7 +335,7 @@ ASTTableIdentifier::ASTTableIdentifier(const String & database_name, const Strin
 {
 }
 
-ASTTableIdentifier::ASTTableIdentifier(std::vector<String> && name_parts_, ASTs && name_params)
+ASTTableIdentifier::ASTTableIdentifier(Strings && name_parts_, ASTs && name_params)
     : ASTIdentifier(std::move(name_parts_), true, std::move(name_params))
 {
 }

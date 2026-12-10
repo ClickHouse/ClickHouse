@@ -20,6 +20,7 @@
 #include <Common/checkStackSize.h>
 
 #include <algorithm>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -187,7 +188,7 @@ bool sameAST(const ASTPtr & lhs, const ASTPtr & rhs)
 
 size_t IAST::checkDepthImpl(size_t max_depth) const
 {
-    std::vector<std::pair<ASTPtr, size_t>> stack;
+    VectorWithMemoryTracking<std::pair<ASTPtr, size_t>> stack;
     stack.reserve(children.size());
 
     for (const auto & i: children)
