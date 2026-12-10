@@ -8266,8 +8266,7 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
     MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
     MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
 
-    /// Only the initial execution of a `Replicated` database ALTER judges read-only settings: an older initiator
-    /// may have committed a change of a setting that is read-only now.
+    /// A `Replicated` database replay may carry a change an older initiator committed before the setting was read-only.
     const bool check_readonly = !isSecondaryDDLReplay(local_context);
 
     bool found_disk_setting = false;
