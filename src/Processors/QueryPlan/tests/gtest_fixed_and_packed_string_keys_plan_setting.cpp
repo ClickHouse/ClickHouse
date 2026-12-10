@@ -31,7 +31,8 @@ namespace
 
 constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
 constexpr UInt64 pre_setting_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING - 1;
-constexpr UInt64 pre_nullable_setting_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING - 1;
+constexpr UInt64 pre_nullable_setting_version
+    = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING - 1;
 
 constexpr std::string_view fixed_and_packed_setting = "enable_fixed_and_packed_string_keys_in_aggregation";
 constexpr std::string_view nullable_setting = "enable_nullable_fixed_and_packed_string_keys_in_aggregation";
@@ -252,8 +253,10 @@ TEST(FixedAndPackedStringKeysPlanSetting, RollupAndCubeCarryTheValueTowardsPeers
 TEST(FixedAndPackedStringKeysPlanSetting, NullableKeysEmittedTowardsCurrentPeersWhenTheMethodCanBeChosen)
 {
     const Block header = numberAndNullableString();
-    EXPECT_TRUE(aggregatingStepCarriesSetting(header, {"n", "s"}, true, current_version, 100000, nullable_setting));
-    EXPECT_TRUE(aggregatingStepCarriesSetting(header, {"n", "s"}, true, current_version, 0, nullable_setting));
+    EXPECT_TRUE(aggregatingStepCarriesSetting(
+        header, {"n", "s"}, true, current_version, /*group_by_two_level_threshold=*/100000, nullable_setting));
+    EXPECT_TRUE(aggregatingStepCarriesSetting(
+        header, {"n", "s"}, true, current_version, /*group_by_two_level_threshold=*/0, nullable_setting));
     EXPECT_TRUE(mergingAggregatedStepCarriesSetting(header, {"n", "s"}, true, current_version, nullable_setting));
     EXPECT_TRUE(rollupLikeStepCarriesSetting<RollupStep>(header, {"n", "s"}, true, current_version, nullable_setting));
     EXPECT_TRUE(rollupLikeStepCarriesSetting<CubeStep>(header, {"n", "s"}, true, current_version, nullable_setting));
@@ -261,16 +264,20 @@ TEST(FixedAndPackedStringKeysPlanSetting, NullableKeysEmittedTowardsCurrentPeers
     /// A `LowCardinality(Nullable(String))` key and a nullable fixed-width key.
     const Block low_cardinality = makeHeader(
         {{"n", std::make_shared<DataTypeUInt32>()}, {"s", std::make_shared<DataTypeLowCardinality>(makeNullable(stringType()))}});
-    EXPECT_TRUE(aggregatingStepCarriesSetting(low_cardinality, {"n", "s"}, true, current_version, 100000, nullable_setting));
+    EXPECT_TRUE(aggregatingStepCarriesSetting(
+        low_cardinality, {"n", "s"}, true, current_version, /*group_by_two_level_threshold=*/100000, nullable_setting));
     const Block nullable_number = makeHeader({{"n", makeNullable(std::make_shared<DataTypeUInt32>())}, {"s", stringType()}});
-    EXPECT_TRUE(aggregatingStepCarriesSetting(nullable_number, {"n", "s"}, true, current_version, 100000, nullable_setting));
+    EXPECT_TRUE(aggregatingStepCarriesSetting(
+        nullable_number, {"n", "s"}, true, current_version, /*group_by_two_level_threshold=*/100000, nullable_setting));
 }
 
 TEST(FixedAndPackedStringKeysPlanSetting, NullableKeysEmittedTowardsOldPeersOnlyWhereTheMergeCouldMixMethods)
 {
     const Block header = numberAndNullableString();
-    EXPECT_TRUE(aggregatingStepCarriesSetting(header, {"n", "s"}, true, pre_nullable_setting_version, 100000, nullable_setting));
-    EXPECT_FALSE(aggregatingStepCarriesSetting(header, {"n", "s"}, true, pre_nullable_setting_version, 0, nullable_setting));
+    EXPECT_TRUE(aggregatingStepCarriesSetting(
+        header, {"n", "s"}, true, pre_nullable_setting_version, /*group_by_two_level_threshold=*/100000, nullable_setting));
+    EXPECT_FALSE(aggregatingStepCarriesSetting(
+        header, {"n", "s"}, true, pre_nullable_setting_version, /*group_by_two_level_threshold=*/0, nullable_setting));
     EXPECT_TRUE(mergingAggregatedStepCarriesSetting(header, {"n", "s"}, true, pre_nullable_setting_version, nullable_setting));
     EXPECT_FALSE(rollupLikeStepCarriesSetting<RollupStep>(header, {"n", "s"}, true, pre_nullable_setting_version, nullable_setting));
     EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(header, {"n", "s"}, true, pre_nullable_setting_version, nullable_setting));
@@ -283,13 +290,15 @@ TEST(FixedAndPackedStringKeysPlanSetting, NullableKeysSettingNotEmittedWithoutAN
     for (const UInt64 version : {current_version, pre_nullable_setting_version})
     {
         /// No nullable key.
-        EXPECT_FALSE(aggregatingStepCarriesSetting(header, {"k", "s"}, true, version, 100000, nullable_setting));
+        EXPECT_FALSE(aggregatingStepCarriesSetting(
+            header, {"k", "s"}, true, version, /*group_by_two_level_threshold=*/100000, nullable_setting));
         EXPECT_FALSE(mergingAggregatedStepCarriesSetting(header, {"k", "s"}, true, version, nullable_setting));
         EXPECT_FALSE(rollupLikeStepCarriesSetting<RollupStep>(header, {"k", "s"}, true, version, nullable_setting));
         EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(header, {"k", "s"}, true, version, nullable_setting));
 
         /// 16 bytes of fixed-width values leave no room for the null flags: `nullable_prealloc_serialized`.
-        EXPECT_FALSE(aggregatingStepCarriesSetting(wide, {"n", "s"}, true, version, 100000, nullable_setting));
+        EXPECT_FALSE(aggregatingStepCarriesSetting(
+            wide, {"n", "s"}, true, version, /*group_by_two_level_threshold=*/100000, nullable_setting));
         EXPECT_FALSE(mergingAggregatedStepCarriesSetting(wide, {"n", "s"}, true, version, nullable_setting));
     }
 }
@@ -299,12 +308,20 @@ TEST(FixedAndPackedStringKeysPlanSetting, NullableKeysSettingNotEmittedWhenDisab
     const Block header = numberAndNullableString();
     for (const UInt64 version : {current_version, pre_nullable_setting_version})
     {
-        EXPECT_FALSE(aggregatingStepCarriesSetting(header, {"n", "s"}, false, version, 100000, nullable_setting));
+        EXPECT_FALSE(aggregatingStepCarriesSetting(
+            header, {"n", "s"}, false, version, /*group_by_two_level_threshold=*/100000, nullable_setting));
         EXPECT_FALSE(mergingAggregatedStepCarriesSetting(header, {"n", "s"}, false, version, nullable_setting));
         EXPECT_FALSE(rollupLikeStepCarriesSetting<RollupStep>(header, {"n", "s"}, false, version, nullable_setting));
         EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(header, {"n", "s"}, false, version, nullable_setting));
 
         /// A step of a plan whose initiator did not write the name keeps such keys on `nullable_prealloc_serialized`.
-        EXPECT_FALSE(aggregatingStepCarriesSetting(header, {"n", "s"}, true, version, 100000, nullable_setting, false));
+        EXPECT_FALSE(aggregatingStepCarriesSetting(
+            header,
+            {"n", "s"},
+            true,
+            version,
+            /*group_by_two_level_threshold=*/100000,
+            nullable_setting,
+            /*enable_nullable_fixed_and_packed_string_keys=*/false));
     }
 }
