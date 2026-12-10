@@ -1365,6 +1365,7 @@ void registerStorageMergeTree(StorageFactory & factory)
         .has_builtin_setting_fn = MergeTreeSettings::hasBuiltin,
         .stores_data_on_disk = true,
         .supports_temporary = true,
+        .supports_quantized_codec = true,
     };
 
     factory.registerStorage("MergeTree", create, SecretArgumentsSpec{}, features, Documentation{
