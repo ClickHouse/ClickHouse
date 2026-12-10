@@ -1585,7 +1585,7 @@ void DDLWorker::markReplicasActive(bool reinitialized)
         ops.emplace_back(zkutil::makeSetRequest(fs::path(replicas_dir) / host_id, "", -1));
         auto code = zookeeper->tryMulti(ops, res);
 
-        /// Another server's cleanupStaleReplicas can remove the empty replica dir after createReplicaDirs.
+        /// Another server's `cleanupStaleReplicas` can remove the empty replica dir after `createReplicaDirs`.
         while (code == Coordination::Error::ZNONODE)
         {
             LOG_INFO(log, "Replica dir for host id {} was removed while marking it active, creating it again", host_id);
