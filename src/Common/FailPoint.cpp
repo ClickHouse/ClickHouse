@@ -21,6 +21,7 @@ namespace DB
     ONCE(reverse_index_build_index_throw) \
     ONCE(reattach_tables_throw_after_detach) \
     REGULAR(replicated_queue_unfail_entries) \
+    ONCE(executable_udf_fail_handback_measurement) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
     REGULAR(executing_graph_add_node_fail) \
     ONCE(transaction_metadata_store_fail) \

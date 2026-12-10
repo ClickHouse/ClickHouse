@@ -262,7 +262,9 @@ protected:
 
     ThreadGroup::SharedData local_data;
 
+    friend class CurrentThread;
     bool performance_counters_finalized = false;
+    bool client_log_forwarding_blocked = false;
 
     String query_id;
     /// The query_id can be read by signal handlers. If the signal interrupts the thread while it is updating the query_id, it can lead to a race.
