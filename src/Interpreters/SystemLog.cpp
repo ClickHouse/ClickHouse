@@ -710,7 +710,7 @@ constexpr String getLowerCaseAndRemoveUnderscores(const String & name)
 }
 }
 
-void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors)
+void SystemLogs::flushImpl(const VectorWithMemoryTracking<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors)
 {
     std::vector<std::pair<ISystemLog *, ISystemLog::Index>> logs_to_wait;
 
@@ -819,7 +819,7 @@ void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names,
     }
 }
 
-void SystemLogs::flush(const std::vector<std::pair<String, String>> & names)
+void SystemLogs::flush(const VectorWithMemoryTracking<std::pair<String, String>> & names)
 {
     flushImpl(names, /*should_prepare_tables_anyway=*/ true, /*ignore_errors=*/ false);
 }
