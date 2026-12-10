@@ -13,6 +13,15 @@ node = cluster.add_instance(
     with_installed_binary=True,
     stay_alive=True,
 )
+# Since 26.8 a TimeSeries table puts codecs on the columns of the inner tables it generates, also for `File`.
+node_ts = cluster.add_instance(
+    "node_ts",
+    user_configs=["configs/time_series_users.xml"],
+    image="clickhouse/clickhouse-server",
+    tag="26.11",
+    with_installed_binary=True,
+    stay_alive=True,
+)
 
 ENGINES = {
     "stripelog": "StripeLog",
@@ -65,3 +74,28 @@ def test_existing_tables_load_and_refresh(started_cluster):
     assert "ILLEGAL_COLUMN" in node.query_and_get_error(
         "CREATE TABLE t_new (k UInt64 CODEC(ZSTD(1))) ENGINE = StripeLog"
     )
+
+
+def test_time_series_file_inner_table_refresh(started_cluster):
+    node_ts.query(
+        "CREATE TABLE t_ts ENGINE = TimeSeries SETTINGS version = 7, recent_samples_ttl_seconds = 0 "
+        "SAMPLES ENGINE = File(TSV)"
+    )
+    assert (
+        node_ts.query(
+            "SELECT count() FROM system.columns WHERE database = 'default' "
+            "AND table LIKE '.inner%samples%' AND compression_codec != ''"
+        )
+        != "0\n"
+    )
+    node_ts.query(
+        "CREATE MATERIALIZED VIEW rmv_ts REFRESH EVERY 1 YEAR TO t_ts AS SELECT 'm' AS metric_name, "
+        "map('a', 'b') AS tags, [(toDateTime64(1, 3), 1.5)] AS samples"
+    )
+    node_ts.query("SYSTEM WAIT VIEW rmv_ts")
+
+    node_ts.restart_with_latest_version()
+
+    # A refresh re-creates the inner tables of the TimeSeries table from its stored definition.
+    node_ts.query("SYSTEM REFRESH VIEW rmv_ts")
+    node_ts.query("SYSTEM WAIT VIEW rmv_ts")

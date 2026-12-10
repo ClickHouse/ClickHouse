@@ -1212,6 +1212,7 @@ Near-monotonic timestamps barely compress under generic codecs and can otherwise
 creates itself get the codec of the timestamps, `CODEC(Delta, T64, ZSTD(3))`: they dominate the size of the rows with few samples.
 Tables of [version](#schema-versioning) 10 and earlier store one sample per row in the columns `timestamp` and `value`, and the columns the engine
 created itself got the codecs `timestamp CODEC(Delta, T64, ZSTD(3))` and `value CODEC(ALP, ZSTD(3))`.
+An inner table whose engine doesn't apply column codecs, such as `File` or `Memory`, gets no generated codecs.
 The engine enables the codecs for subcolumns for its inner samples and recent samples tables without requiring the setting
 [enable_subcolumn_codecs](/reference/settings/session-settings/enable#enable_subcolumn_codecs) to be set.
 See also [Adjusting types of columns](#adjusting-column-types).

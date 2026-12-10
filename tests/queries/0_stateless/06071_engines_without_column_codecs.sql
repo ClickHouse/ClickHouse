@@ -15,8 +15,19 @@ CREATE TABLE t_as AS t_mt ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_file_function (k UInt64, s String CODEC(LZ4)) AS file(currentDatabase() || '_06071.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_url_file (k UInt64, s String CODEC(LZ4)) ENGINE = URL('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_url_function (k UInt64, s String CODEC(LZ4)) AS url('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
+SET enable_subcolumn_codecs = 1;
+CREATE TABLE t_file_function_subcolumn (k UInt64, p Tuple(a String), CODEC p.a (ZSTD)) AS file(currentDatabase() || '_06071.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_url_function_subcolumn (k UInt64, p Tuple(a String), CODEC p.a (ZSTD)) AS url('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TEMPORARY TABLE t_tmp (s String CODEC(ZSTD)) ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
 CREATE MATERIALIZED VIEW t_mv (k UInt64, s String CODEC(ZSTD)) ENGINE = StripeLog AS SELECT k, s FROM t_mt; -- { serverError ILLEGAL_COLUMN }
+
+-- A TimeSeries table generates no codecs for an inner table of these engines, and refuses a declared one.
+SET allow_experimental_time_series_table = 1;
+CREATE TABLE t_ts ENGINE = TimeSeries SETTINGS version = 7, recent_samples_ttl_seconds = 0 SAMPLES ENGINE = File(TSV);
+CREATE TABLE t_ts_url ENGINE = TimeSeries SETTINGS version = 7, recent_samples_ttl_seconds = 0
+    SAMPLES ENGINE = URL('file://' || currentDatabase() || '_06071_ts.tsv', 'TSV');
+CREATE TABLE t_ts_codec ENGINE = TimeSeries SETTINGS version = 7, recent_samples_ttl_seconds = 0
+    SAMPLES INNER COLUMNS (value Float64 CODEC(ZSTD)) SAMPLES ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
 
 -- These engines have no ALTER that could add a codec.
 CREATE TABLE t_stripelog (k UInt64, s String) ENGINE = StripeLog;
@@ -45,6 +56,8 @@ SELECT * FROM t_memory;
 SELECT count() FROM t_distributed;
 SELECT count() FROM t_merge;
 
+DROP TABLE t_ts_url;
+DROP TABLE t_ts;
 DROP TABLE t_null;
 DROP TABLE t_merge;
 DROP TABLE t_distributed;

@@ -293,10 +293,21 @@ void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, con
     if (isReplayedTableDefinition(mode, query, local_context) || local_context->getParentTable())
         return;
     for (const auto & column : columns)
-        if (column.codec && columns.hasPhysical(column.name))
+    {
+        if (!columns.hasPhysical(column.name))
+            continue;
+        if (column.codec)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN,
                 "Engine {} doesn't apply column codecs, so column {} cannot have {}",
                 engine_name, backQuote(column.name), column.codec->formatForErrorMessage());
+        if (!column.subcolumn_codecs.empty())
+        {
+            const auto & [subcolumn_name, codec] = *column.subcolumn_codecs.begin();
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "Engine {} doesn't apply column codecs, so subcolumn {} cannot have {}",
+                engine_name, backQuote(column.name + "." + subcolumn_name), codec->formatForErrorMessage());
+        }
+    }
 }
 
 

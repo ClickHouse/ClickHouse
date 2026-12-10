@@ -10,8 +10,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # `Log` and `TinyLog` store each column with its own codec. The columns are pinned to `LZ4`, which keeps the
 # dumps independent of the server default codec, and these files are dumped as they are.
 #
-# `StripeLog` instead writes one shared `data.bin` (and its `index.mrk`) with the server default codec regardless
-# of the column codec (currently `ZSTD(3)`). The bytes and the sizes of its compressed blocks depend on the
+# `StripeLog` has no column codecs: it writes one shared `data.bin` (and its `index.mrk`) with the server default
+# codec (currently `ZSTD(3)`). The bytes and the sizes of its compressed blocks depend on the
 # version of the compression library, so `data.bin` is dumped decompressed, and only the decompressed size is
 # printed for `index.mrk`, which holds the offsets of the compressed blocks. A size in `sizes.json` is replaced
 # with `OK` only if it is the size of the file. What the index says about the data is checked by `reattach_table`.
@@ -53,8 +53,12 @@ do
     echo "$engine:"
 
     $CLICKHOUSE_CLIENT --query="DROP TABLE IF EXISTS tbl"
-    # Pin the column codec to `LZ4`, see `dump_files`.
-    $CLICKHOUSE_CLIENT --query="CREATE TABLE tbl(x UInt32 CODEC(LZ4), y String CODEC(LZ4)) ENGINE=$engine"
+    # Pin the column codec to `LZ4`, see `dump_files`. `StripeLog` refuses column codecs.
+    codec="CODEC(LZ4)"
+    if [ "$engine" == "StripeLog" ]; then
+        codec=""
+    fi
+    $CLICKHOUSE_CLIENT --query="CREATE TABLE tbl(x UInt32 $codec, y String $codec) ENGINE=$engine"
     data_dir=$($CLICKHOUSE_CLIENT --query="SELECT data_paths[1] FROM system.tables WHERE name='tbl' AND database=currentDatabase()")
 
     echo "empty:"
