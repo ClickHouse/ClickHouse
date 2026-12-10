@@ -8,7 +8,7 @@ doc_type: 'guide'
 
 下面将以集成 BLAKE3 哈希函数为例，介绍如何集成 Rust 库。
 
-集成的第一步是在 `contrib/<library>-cmake` 中创建一个空的 Rust 项目，并在其 Cargo.toml 中加入所需的库。该项目是 `contrib/rust-contrib-workspace` 中 cargo 工作区的成员：在 `[package]` 下添加 `workspace = "../rust-contrib-workspace"`，并将该文件夹列入 `contrib/rust-contrib-workspace/Cargo.toml` 的 `members` 中。请将其保持为普通库，不要设置 `crate-type`。这些成员不会各自单独构建为库：工作区的根包 `_ch_rust_workspace` 会重新导出每个已启用的成员，它也是 ClickHouse 唯一链接的静态库。在 `contrib/rust-contrib-workspace/Cargo.toml` 中，为根包添加对应该成员的功能和可选依赖 (`blake3 = ["dep:_ch_rust_blake3"]` 和 `_ch_rust_blake3 = { path = "../blake3-cmake", optional = true }`) ，并在 `contrib/rust-contrib-workspace/src/lib.rs` 中将其重新导出 (`#[cfg(feature = "blake3")] pub use _ch_rust_blake3;`) 。
+集成的第一步是在 `contrib/<library>-cmake` 中创建一个空的 Rust 项目，并在其 Cargo.toml 中加入所需的库。该项目是 `contrib/Cargo.toml` 中 cargo 工作区的成员：在 `[package]` 下添加 `workspace = ".."`，并将该文件夹列入 `contrib/Cargo.toml` 的 `members` 中。每个 path 包都必须位于工作区所在目录 `contrib` 内，否则构建将不可复现：对于位于工作区目录之外的 path 包，Cargo 会根据其绝对路径计算哈希。请将其保持为普通库，不要设置 `crate-type`。这些成员不会各自单独构建为库：工作区的根包 `_ch_rust_workspace` 会重新导出每个已启用的成员，它也是 ClickHouse 唯一链接的静态库。在 `contrib/rust-contrib-workspace/Cargo.toml` 中，为根包添加对应该成员的功能和可选依赖 (`blake3 = ["dep:_ch_rust_blake3"]` 和 `_ch_rust_blake3 = { path = "../blake3-cmake", optional = true }`) ，并在 `contrib/rust-contrib-workspace/src/lib.rs` 中将其重新导出 (`#[cfg(feature = "blake3")] pub use _ch_rust_blake3;`) 。
 
 接下来，你需要使用 Corrosion 库将该库链接到 CMake。第一步是使用 `add_contrib` 将该库所在的文件夹添加到 `contrib/CMakeLists.txt` 中，与工作区的其他成员放在一起。之后，你应在该库目录中添加 CMakeLists.txt 文件。在该文件中，需要使用 `clickhouse_add_rust_member` 添加该成员：它会创建一个链接工作区静态库的 interface target，并启用根包中的相应功能；`contrib/rust-contrib-workspace/CMakeLists.txt` 会在处理完所有成员后，通过 Corrosion 导入该根包。对于 BLAKE3，相应代码如下：
 
@@ -54,7 +54,7 @@ pub unsafe extern "C" fn blake3_apply_shim(
 
 此方法接收兼容 C 的字符串、其大小以及输出字符串指针作为输入。然后，它会将兼容 C 的输入转换为实际库方法所使用的类型并调用这些方法。之后，还需要将库方法的输出转换回兼容 C 的类型。在这个特定场景中，库支持通过 `fill()` 方法直接写入指针，因此不需要进行这种转换。这里的主要建议是尽量少创建方法，这样一来，每次调用方法时需要做的类型转换就更少，也不会带来太多额外开销。
 
-值得注意的是，`#[no_mangle]` 属性和 `extern "C"` 对所有这类方法都是必需的。没有它们，就无法进行正确的 C/C++ 兼容编译。此外，它们对于集成的下一步也是必不可少的。
+值得注意的是，所有此类方法都必须使用 `#[no_mangle]` 属性和 `extern "C"`。缺少它们，就无法正确完成与 C/C++ 兼容的编译。此外，集成的下一步也离不开它们。
 
 编写完 shim 方法的代码后，我们需要为该库准备请求头。这可以手动完成，也可以使用 cbindgen 库自动生成。如果使用 cbindgen，你需要编写一个 build.rs 构建脚本，并将 cbindgen 作为构建依赖引入。
 
