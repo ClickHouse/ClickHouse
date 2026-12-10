@@ -650,10 +650,23 @@ bool isComparisonName(const String & name)
 /// two `NaN` values in PostgreSQL and false in ClickHouse. Then the outer comparison can drop a row ClickHouse keeps.
 bool hasConditionOperandOverFloatColumn(const ASTFunction & function, const NamesAndTypesList & available_columns)
 {
+    checkStackSize();
+
     for (const auto & argument : function.arguments->children)
     {
         const auto * operand = argument->as<ASTFunction>();
-        if (operand && (isComparisonName(operand->name) || operand->name == "and" || operand->name == "or" || operand->name == "not")
+        if (!operand)
+            continue;
+
+        /// A tuple operand, e.g. `((f = g), id) < ((id = 9), 2)`, is compared element-wise by the external
+        /// database, so a condition inside it is as unsafe as a direct condition operand.
+        if (operand->name == "tuple" || operand->name.empty())
+        {
+            if (operand->arguments && hasConditionOperandOverFloatColumn(*operand, available_columns))
+                return true;
+        }
+        else if (
+            (isComparisonName(operand->name) || operand->name == "and" || operand->name == "or" || operand->name == "not")
             && containsFloatColumn(argument, available_columns))
             return true;
     }

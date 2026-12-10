@@ -1010,6 +1010,13 @@ TEST(TransformQueryForExternalDatabase, NaNComparisonsInPostgreSQL)
     check_postgresql({"float_col"},
         "SELECT float_col FROM table WHERE (float_col > 1) = (float_col < 1)",
         R"(SELECT "float_col" FROM "test"."table")");
+    /// A condition inside a tuple operand is compared by the external database as well.
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE ((float_col = float_col), column) < ((column = 9), 2)",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE ((float_col = float_col), column) IN ((false, 1), (false, 3))",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
     check_postgresql({"column", "float_col"},
         "SELECT float_col FROM table WHERE (float_col = float_col AND column = 1) = (column = 9)",
         R"(SELECT "column", "float_col" FROM "test"."table")");
