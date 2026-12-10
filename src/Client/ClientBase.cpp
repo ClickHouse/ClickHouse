@@ -4733,10 +4733,10 @@ bool ClientBase::queryNeedsContinuation(const String & text) const
                 /// resuming in the middle of a broken literal is not trustworthy, but a
                 /// misjudgement only changes whether <ENTER> submits or folds the buffer;
                 /// the executor reports the real error either way.
-                std::vector<KQLToken> kql_tokens;
+                VectorWithMemoryTracking<KQLToken> kql_tokens;
                 for (const char * resume_from = statement_begin; resume_from < end;)
                 {
-                    const std::vector<KQLToken> round_tokens = KQLLexer(resume_from, end).tokenize();
+                    const VectorWithMemoryTracking<KQLToken> round_tokens = KQLLexer(resume_from, end).tokenize();
                     for (const auto & token : round_tokens)
                     {
                         if (token.type == KQLTokenType::Semicolon)
@@ -5265,7 +5265,7 @@ bool ClientBase::queryNeedsContinuation(const String & text) const
                     /// No `;` follows (see `has_statement_terminator` above), so the statement
                     /// runs to the end of input. A lexer error is for the executor to report.
                     Tokens trino_tokens(statement_begin, end, 0, true);
-                    std::vector<Token> statement_tokens;
+                    VectorWithMemoryTracking<Token> statement_tokens;
                     for (TokenIterator it(trino_tokens); !it->isEnd(); ++it)
                     {
                         if (it->isError())
