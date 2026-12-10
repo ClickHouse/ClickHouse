@@ -258,6 +258,11 @@ public:
     /// A caller that does not ask can use `getDelayedBlocks` to do the build itself.
     virtual DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t /*num_streams*/) { return nullptr; }
 
+    /// The spill target for the processors that do the steps of the builds from `getDelayedBlocksBuild`. It is the same
+    /// object for the lifetime of the join, and it offers memory only while such a build is in progress: never while
+    /// the delayed blocks are joined.
+    virtual ISpillable * getDelayedBuildSpillable() { return nullptr; }
+
     [[nodiscard]] virtual bool hasDelayedBlocks() const { return false; }
     /// Runtime counterpart of `hasDelayedBlocks`: whether the delayed blocks are processed at all.
     /// Decided at latest in `onBuildPhaseFinish`, after that the returned value should not change.

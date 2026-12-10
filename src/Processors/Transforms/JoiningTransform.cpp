@@ -499,9 +499,11 @@ void FillingRightJoinSideTransform::work()
 DelayedJoinedBlocksWorkerTransform::DelayedJoinedBlocksWorkerTransform(
     SharedHeader output_header_,
     NonJoinedStreamBuilder non_joined_stream_builder_,
-    size_t stream_)
+    size_t stream_,
+    ISpillable * build_spillable_)
     : IProcessor(InputPorts{Block()}, OutputPorts{output_header_})
     , stream(stream_)
+    , build_spillable(build_spillable_)
     , non_joined_stream_builder(std::move(non_joined_stream_builder_))
 {
 }

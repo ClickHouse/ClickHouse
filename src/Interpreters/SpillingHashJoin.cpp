@@ -286,6 +286,21 @@ size_t SpillingHashJoin::spill(size_t at_least_bytes)
     return grace_join ? grace_join->spill(at_least_bytes) : 0;
 }
 
+ProcessorMemoryStats SpillingHashJoin::getDelayedBuildMemoryStats() const
+{
+    /// `grace_join` is set before the release store of the state.
+    if (state.load(std::memory_order_acquire) != State::GRACE_HASH_JOIN)
+        return {};
+    return grace_join->getDelayedBuildMemoryStats();
+}
+
+size_t SpillingHashJoin::spillDelayedBuild(size_t at_least_bytes)
+{
+    if (state.load(std::memory_order_acquire) != State::GRACE_HASH_JOIN)
+        return 0;
+    return grace_join->spillDelayedBuild(at_least_bytes);
+}
+
 namespace
 {
 

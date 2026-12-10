@@ -263,18 +263,23 @@ class DelayedJoinedBlocksWorkerTransform final : public IProcessor
 public:
     using NonJoinedStreamBuilder = std::function<IBlocksStreamPtr()>;
     /// `stream_` is the number of this worker among the workers of one `DelayedJoinedBlocksTransform`.
-    explicit DelayedJoinedBlocksWorkerTransform(
+    /// `build_spillable_` is `IJoin::getDelayedBuildSpillable` of the join, shared by all the workers.
+    DelayedJoinedBlocksWorkerTransform(
         SharedHeader output_header_,
         NonJoinedStreamBuilder non_joined_stream_builder_,
-        size_t stream_);
+        size_t stream_,
+        ISpillable * build_spillable_);
 
     String getName() const override { return "DelayedJoinedBlocksWorkerTransform"; }
+    /// The executor checks the spill requests before every step of a build, and can give a request to an idle worker.
+    std::span<ISpillable * const> getSpillables() override { return {&build_spillable, build_spillable ? 1uz : 0uz}; }
 
     Status prepare() override;
     void work() override;
 
 private:
     const size_t stream;
+    ISpillable * const build_spillable;
     DelayedBlocksTaskPtr task;
     Chunk output_chunk;
     /// For building a block stream to access the non-joined rows.

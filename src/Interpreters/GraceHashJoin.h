@@ -47,9 +47,10 @@ class HashJoin;
  * Historical files are redistributed through the partition tree as they are read.
  * Right-side files inherited from ancestors are read before newer files, then the leaf is joined with its left-side blocks.
  *
- * With `hash_join_layout = 'parallel'`, pipeline streams can load the parts of each right-side file together.
- * `getDelayedBlocksBuild` selects the bucket and `getDelayedBlocks` finishes it after the load.
- * If the bucket spans several files, each file finishes before workers start the next one.
+ * `getDelayedBlocksBuild` selects the bucket, the pipeline loads its right side one block per step, and `getDelayedBlocks`
+ * finishes it after the load. Between the steps, the memory scheduler can split the bucket through
+ * `getDelayedBuildSpillable`. With `hash_join_layout = 'parallel'`, pipeline streams can load the parts of each right-side
+ * file together. If the bucket spans several files, each file finishes before workers start the next one.
  *
  * After joining the left table blocks, we emit unmatched right-side rows for `RIGHT` and `FULL JOIN`.
  * Note that non-joined rows are processed in multiple threads, unlike `MergeJoin`.
@@ -127,8 +128,8 @@ public:
     /// Open iterator over joined blocks.
     /// Must be called after all @joinBlock calls.
     IBlocksStreamPtr getDelayedBlocks() override;
-    /// Selects the next bucket and returns the load of its right side for `num_streams` streams to do together,
-    /// or nullptr when `getDelayedBlocks` loads the bucket itself.
+    /// Selects the next bucket and returns the load of its right side, one block per step, for up to `num_streams`
+    /// streams to do together. Returns nullptr when the bucket has no right rows or no bucket is left.
     DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     bool hasDelayedBlocks() const override { return true; }
 
@@ -140,8 +141,18 @@ public:
     ProcessorMemoryStats getMemoryStats() const;
     size_t spill(size_t at_least_bytes);
 
+    ISpillable * getDelayedBuildSpillable() override { return &delayed_build_spillable; }
+    /// The same as `getMemoryStats` and `spill`, but only while steps of `getDelayedBlocksBuild` load the bucket.
+    ProcessorMemoryStats getDelayedBuildMemoryStats() const;
+    size_t spillDelayedBuild(size_t at_least_bytes);
+
 private:
     SpillableAdapter<GraceHashJoin> spillable{*this};
+    SpillableMemberAdapter<GraceHashJoin, &GraceHashJoin::getDelayedBuildMemoryStats, &GraceHashJoin::spillDelayedBuild>
+        delayed_build_spillable{*this};
+
+    ProcessorMemoryStats getMemoryStatsLocked() const TSA_REQUIRES(hash_join_mutex);
+    size_t spillLocked(size_t at_least_bytes) TSA_REQUIRES(hash_join_mutex);
 
     void initBuckets();
     /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
@@ -160,9 +171,9 @@ private:
         size_t num_blocks = 0;
     };
 
-    /// Moves `current_bucket` to the next bucket that has data and makes its empty in-memory join. When up to
-    /// `num_streams` streams can load the bucket together, also makes `bucket_load` for them. Returns false when
-    /// no bucket is left. Caller holds `current_bucket_mutex`.
+    /// Moves `current_bucket` to the next bucket that has data and makes its empty in-memory join. When the bucket
+    /// has right rows, also makes `bucket_load` for up to `num_streams` streams, or for one stream when they cannot
+    /// load the bucket together. Returns false when no bucket is left. Caller holds `current_bucket_mutex`.
     bool startNextBucket(size_t num_streams);
 
     /// Split the bucket held in memory in two, half of it onto disk. During a parallel load the caller also holds `load_mutex`.
@@ -256,6 +267,9 @@ private:
     /// Taken shared by the inserts of a bucket that several streams load together, and
     /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
     SharedMutex load_mutex;
+    /// The steps of `bucket_load` are loading the bucket for the caller of `getDelayedBlocksBuild`, so that
+    /// `delayed_build_spillable` can split it. Closed before the bucket's hash table is finished and joined.
+    bool delayed_build_spill_window TSA_GUARDED_BY(hash_join_mutex) = false;
 
     /// `Block::bytes` of the right-side blocks offered to `hash_join`, including blocks it discards.
     size_t resident_logical_bytes TSA_GUARDED_BY(hash_join_mutex) = 0;
