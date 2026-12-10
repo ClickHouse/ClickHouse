@@ -85,7 +85,7 @@ void registerDataTypeNumbers(DataTypeFactory & factory)
         Documentation{
             .description = R"DOCS_MD(
 ClickHouse offers a number of fixed-length integers,
-with a sign (`Int`) or without a sign (unsigned `UInt`) ranging from one byte to 64 bytes.
+with a sign (`Int`) or without a sign (unsigned `UInt`) ranging from one byte to 32 bytes.
 
 When creating tables, numeric parameters for integer numbers can be set (e.g. `TINYINT(8)`, `SMALLINT(16)`, `INT(32)`, `BIGINT(64)`), but ClickHouse ignores them.
 
@@ -101,7 +101,6 @@ Integer types have the following ranges:
 | `Int64`  | \[-9223372036854775808 : 9223372036854775807\]                                                                                                                     |
 | `Int128` | \[-170141183460469231731687303715884105728 : 170141183460469231731687303715884105727\]                                                                             |
 | `Int256` | \[-57896044618658097711785492504343953926634992332820282019728792003956564819968 : 57896044618658097711785492504343953926634992332820282019728792003956564819967\] |
-| `Int512` | \[-6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042048 : 6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042047\] |
 
 Unsigned integer types have the following ranges:
 
@@ -113,7 +112,6 @@ Unsigned integer types have the following ranges:
 | `UInt64`  | \[0 : 18446744073709551615\]                                                           |
 | `UInt128` | \[0 : 340282366920938463463374607431768211455\]                                        |
 | `UInt256` | \[0 : 115792089237316195423570985008687907853269984665640564039457584007913129639935\] |
-| `UInt512` | \[0 : 13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084095\] |
 
 ## Integer Aliases {#integer-aliases}
 
@@ -160,7 +158,7 @@ Unsigned integer types have the following aliases:
     factory.registerDataType("Float64", createNumericDataType<Float64>, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = R"DOCS_MD(
-<Note>
+:::note
 If you need accurate calculations, in particular if you work with financial or business data requiring a high precision, you should consider using [Decimal](/reference/data-types/decimal) instead.
 
 [Floating Point Numbers](https://en.wikipedia.org/wiki/IEEE_754) might lead to inaccurate results as illustrated below:
@@ -190,7 +188,7 @@ SELECT sumKahan(my_float), sumKahan(my_decimal) FROM float_vs_decimal;
 │         499693.605 │           499693.605 │
 └────────────────────┴──────────────────────┘
 ```
-</Note>
+:::
 
 The equivalent types in ClickHouse and in C are given below:
 
@@ -207,6 +205,8 @@ When creating tables, numeric parameters for floating point numbers can be set (
 ## Using floating-point numbers {#using-floating-point-numbers}
 
 - Computations with floating-point numbers might produce a rounding error.
+
+<!-- -->
 
 ```sql
 SELECT 1 - 0.9
@@ -226,6 +226,8 @@ In contrast to standard SQL, ClickHouse supports the following categories of flo
 
 - `Inf` – Infinity.
 
+<!-- -->
+
 ```sql
 SELECT 0.5 / 0
 
@@ -236,6 +238,8 @@ SELECT 0.5 / 0
 
 - `-Inf` — Negative infinity.
 
+<!-- -->
+
 ```sql
 SELECT -0.5 / 0
 
@@ -245,6 +249,8 @@ SELECT -0.5 / 0
 ```
 
 - `NaN` — Not a number.
+
+<!-- -->
 
 ```sql
 SELECT 0 / 0
@@ -305,9 +311,9 @@ It is useful for machine learning and AI applications.
 ClickHouse supports conversions between `Float32` and `BFloat16` which
 can be done using the [`toFloat32()`](/reference/functions/regular-functions/type-conversion-functions#toFloat32) or [`toBFloat16`](/reference/functions/regular-functions/type-conversion-functions#toBFloat16) functions.
 
-<Note>
+:::note
 Most other operations are not supported.
-</Note>
+:::
 )DOCS_MD",
             .syntax = "Float64",
             .related = {"Float32", "Decimal"},
@@ -325,12 +331,6 @@ Most other operations are not supported.
             .syntax = "UInt256",
             .related = {"Int32"},
         });
-    factory.registerSimpleDataType("UInt512", [] { return DataTypePtr(std::make_shared<DataTypeUInt512>()); }, DataTypeFactory::Case::Sensitive,
-        Documentation{
-            .description = "A 512-bit unsigned integer. See the `Int32` entry for the full documentation of the integer types.",
-            .syntax = "UInt512",
-            .related = {"Int32"},
-        });
 
     factory.registerSimpleDataType("Int128", [] { return DataTypePtr(std::make_shared<DataTypeInt128>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
@@ -342,12 +342,6 @@ Most other operations are not supported.
         Documentation{
             .description = "A 256-bit signed integer. See the `Int32` entry for the full documentation of the integer types.",
             .syntax = "Int256",
-            .related = {"Int32"},
-        });
-    factory.registerSimpleDataType("Int512", [] { return DataTypePtr(std::make_shared<DataTypeInt512>()); }, DataTypeFactory::Case::Sensitive,
-        Documentation{
-            .description = "A 512-bit signed integer. See the `Int32` entry for the full documentation of the integer types.",
-            .syntax = "Int512",
             .related = {"Int32"},
         });
 
@@ -407,8 +401,6 @@ template class DataTypeNumber<Int128>;
 template class DataTypeNumber<UInt256>;
 template class DataTypeNumber<Int256>;
 
-template class DataTypeNumber<UInt512>;
-template class DataTypeNumber<Int512>;
 
 DataTypePtr getSmallestIndexesType(size_t num_indexes)
 {

@@ -1,6 +1,5 @@
 #include <Columns/ColumnIndex.h>
 #include <Common/Exception.h>
-#include <Common/assert_cast.h>
 #include <DataTypes/NumberTraits.h>
 #include <base/demangle.h>
 #include <Common/HashTable/Hash.h>
@@ -12,7 +11,6 @@ namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
     extern const int LOGICAL_ERROR;
-    extern const int PARAMETER_OUT_OF_BOUND;
 }
 
 
@@ -151,11 +149,9 @@ void ColumnIndex::expandType()
 
 size_t ColumnIndex::getMaxIndexForCurrentType() const
 {
-    chassert(size_of_type == 1 || size_of_type == 2 || size_of_type == 4 || size_of_type == 8);
-    /// Shifting by 64 is undefined, and this is called per inserted value, so no `callForType` here.
-    if (size_of_type == sizeof(UInt64))
-        return std::numeric_limits<UInt64>::max();
-    return (1ULL << (8 * size_of_type)) - 1;
+    size_t value = 0;
+    callForType([&](auto type) { value = std::numeric_limits<decltype(type)>::max(); }, size_of_type);
+    return value;
 }
 
 size_t ColumnIndex::getIndexAt(size_t row) const
@@ -171,7 +167,7 @@ size_t ColumnIndex::getIndexAt(size_t row) const
     return index;
 }
 
-void ColumnIndex::setIndexesWhereMaskZero(IColumn::FilterView mask, UInt64 value, size_t offset)
+void ColumnIndex::setIndexesWhereMaskZero(const IColumn::Filter & mask, UInt64 value, size_t offset)
 {
     if (offset + mask.size() != size())
         throw Exception(
@@ -202,16 +198,12 @@ void ColumnIndex::insertIndex(size_t index)
 
     auto insert = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
     {
-        /// `size_of_type` tracks the type of `indexes` and `expandType` keeps the two in sync, so
-        /// this is `static_cast` in release. `getIndexesData` would run a `typeid_cast` instead, and
-        /// this is the per-value path.
-        assert_cast<ColumnVector<CurIndexType> *>(indexes.get())->getData().push_back(static_cast<CurIndexType>(index));
+        getIndexesData<CurIndexType>().push_back(static_cast<CurIndexType>(index));
     };
 
     callForType(std::move(insert), size_of_type);
 
-    /// Same invariant, so re-deriving it from `indexes` is a debug-only check here.
-    chassert(size_of_type == getSizeOfIndexType(*indexes, size_of_type));
+    checkSizeOfType();
 }
 
 void ColumnIndex::insertManyIndexes(size_t index, size_t length)
@@ -247,16 +239,6 @@ void ColumnIndex::insertIndexesRange(const IColumn & column, size_t offset, size
             indexes->insertRangeFrom(column, offset, limit);
         else
         {
-            const size_t column_size = column_ptr->size();
-            if (offset > column_size || limit > column_size - offset)
-                throw Exception(
-                    ErrorCodes::PARAMETER_OUT_OF_BOUND,
-                    "Parameters offset = {}, limit = {} are out of bound in ColumnIndex::insertIndexesRange method "
-                    "(column.size() = {})",
-                    offset,
-                    limit,
-                    column_size);
-
             auto copy = [&](auto cur_type)
             {
                 using CurIndexType = decltype(cur_type);
@@ -362,7 +344,7 @@ std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_d
     return filter;
 }
 
-size_t ColumnIndex::compactIndexes(IColumn::FilterView filter, size_t indexed_data_size)
+size_t ColumnIndex::compactIndexes(const IColumn::Filter & filter, size_t indexed_data_size)
 {
     size_t result_size = 0;
     auto adjust_indexes = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
@@ -446,7 +428,7 @@ ColumnIndex::CompactIndexedColumnsResult ColumnIndex::buildCompactIndexedColumns
     return {compact_column_index.getIndexes(), filtered_columns};
 }
 
-void ColumnIndex::getIndexesByMask(IColumn::Offsets & result_indexes, PaddedSpan<const UInt8> mask, size_t start, size_t end) const
+void ColumnIndex::getIndexesByMask(IColumn::Offsets & result_indexes, const PaddedPODArray<UInt8> & mask, size_t start, size_t end) const
 {
     auto create_filter = [&](auto cur_type)
     {
@@ -465,9 +447,6 @@ void ColumnIndex::getIndexesByMask(IColumn::Offsets & result_indexes, PaddedSpan
 
 void ColumnIndex::insertIndexesRange(size_t start, size_t length)
 {
-    if (length == 0)
-        return;
-
     size_t max_index = start + length - 1;
     while (max_index > getMaxIndexForCurrentType())
         expandType();
@@ -538,7 +517,7 @@ bool ColumnIndex::containsDefault() const
 }
 
 void ColumnIndex::computeHashInto(
-    PaddedSpan<const UInt32> dict_hash, size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const
+    const PaddedPODArray<UInt32> & dict_hash, size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const
 {
     const UInt32 * dict_hash_data = dict_hash.data();
 
@@ -559,7 +538,7 @@ void ColumnIndex::computeHashInto(
 }
 
 void ColumnIndex::collectSerializedValueSizes(
-    PaddedPODArray<UInt64> & sizes, PaddedSpan<const UInt64> dict_sizes) const
+    PaddedPODArray<UInt64> & sizes, const PaddedPODArray<UInt64> & dict_sizes) const
 {
     auto func = [&](auto x)
     {
@@ -573,7 +552,7 @@ void ColumnIndex::collectSerializedValueSizes(
     callForType(std::move(func), size_of_type);
 }
 
-void ColumnIndex::expand(IColumn::FilterView mask, bool inverted)
+void ColumnIndex::expand(const IColumn::Filter & mask, bool inverted)
 {
     indexes->expand(mask, inverted);
 }

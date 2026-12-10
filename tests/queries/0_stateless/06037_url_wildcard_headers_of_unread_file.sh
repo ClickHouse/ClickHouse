@@ -94,7 +94,7 @@ HTTP_PORT=$(cat "$PORT_FILE")
 GLOB_URL="http://127.0.0.1:${HTTP_PORT}/data/*.bin"
 
 $CLICKHOUSE_CLIENT -q "
-SET allow_url_wildcard_from_index_pages = 1;
+SET allow_experimental_url_wildcard_from_index_pages = 1;
 SET http_max_tries = 1;
 -- The file is requested in a background thread right after its read buffer is created.
 SET remote_filesystem_read_method = 'threadpool';
