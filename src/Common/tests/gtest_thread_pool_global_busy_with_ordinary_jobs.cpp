@@ -239,6 +239,86 @@ TEST(ThreadPool, NestedReturningWorkerOnLastFreeThreadIsRejected)
     inner_pool.wait();
 }
 
+/// Like `NestedReturningWorkerOnLastFreeThreadIsRejected`, but two workers that hold no slot schedule their
+/// nested workers at the same time, while they are the only threads of the global pool not held by long-lived
+/// threads. Each of them must not count on the other one to free up: then both nested workers would be queued
+/// and both outer jobs would wait for them forever. One of them has to be rejected, and the other one runs
+/// after the rejected outer job returns. The startup could hang this way with a slightly too small
+/// `max_thread_pool_size`: the loaders of a number of `Distributed` tables waited for the jobs that
+/// initialize their directory queues.
+TEST(ThreadPool, ConcurrentNestedReturningWorkersOnLastFreeThreadsAreNotAllQueued)
+{
+    GlobalThreadPool & global_pool = GlobalThreadPool::instance();
+
+    SCOPE_EXIT({
+        global_pool.setMaxThreads(10000);
+        global_pool.setMaxFreeThreads(1000);
+        global_pool.setQueueSize(10000);
+    });
+
+    global_pool.setMaxThreads(3);
+    global_pool.setMaxFreeThreads(0);
+    global_pool.setQueueSize(1000);
+    global_pool.wait();
+
+    /// Takes one of the three slots until released.
+    std::atomic<bool> long_lived_started = false;
+    std::atomic<bool> release_long_lived = false;
+    ThreadPool long_lived_pool(
+        CurrentMetrics::LocalThread, CurrentMetrics::LocalThreadActive, CurrentMetrics::LocalThreadScheduled,
+        /* max_threads = */ 1, /* max_free_threads = */ 1, /* queue_size = */ 0);
+    long_lived_pool.setJobsAreLongLived();
+    long_lived_pool.scheduleOrThrowOnError([&] { long_lived_started = true; while (!release_long_lived.load()) {} });
+    while (!long_lived_started)
+        ;
+
+    ThreadPool outer_pool(
+        CurrentMetrics::LocalThread, CurrentMetrics::LocalThreadActive, CurrentMetrics::LocalThreadScheduled,
+        /* max_threads = */ 2, /* max_free_threads = */ 0, /* queue_size = */ 0);
+
+    std::atomic<int> outer_jobs_started = 0;
+    std::atomic<int> rejected = 0;
+    std::atomic<int> inner_jobs_done = 0;
+    std::atomic<int> other_errors = 0;
+
+    auto outer_job = [&]
+    {
+        ThreadPool inner_pool(
+            CurrentMetrics::LocalThread, CurrentMetrics::LocalThreadActive, CurrentMetrics::LocalThreadScheduled,
+            /* max_threads = */ 1, /* max_free_threads = */ 0, /* queue_size = */ 0);
+
+        /// Both outer workers hold their threads of the global pool before either schedules its nested worker.
+        ++outer_jobs_started;
+        while (outer_jobs_started.load() < 2)
+            ;
+
+        try
+        {
+            inner_pool.scheduleOrThrowOnError([&] { ++inner_jobs_done; });
+        }
+        catch (const DB::Exception & e)
+        {
+            if (e.code() == DB::ErrorCodes::CANNOT_SCHEDULE_TASK)
+                ++rejected;
+            else
+                ++other_errors;
+        }
+        /// The outer job waits for its nested worker, like the loader of a table does.
+        inner_pool.wait();
+    };
+
+    outer_pool.scheduleOrThrowOnError(outer_job);
+    outer_pool.scheduleOrThrowOnError(outer_job);
+    outer_pool.wait();
+
+    EXPECT_EQ(other_errors, 0);
+    EXPECT_EQ(rejected, 1);
+    EXPECT_EQ(inner_jobs_done, 1);
+
+    release_long_lived = true;
+    long_lived_pool.wait();
+}
+
 /// An idle worker of a local pool that keeps free threads holds its thread of the global pool for an
 /// unlimited time. When the other threads of the global pool are held by long-lived threads, it must leave
 /// instead of waiting in the idle stack, otherwise a queued worker of another local pool would never start,

@@ -395,6 +395,34 @@ namespace
         if (current_global_thread_job_slot)
             current_global_thread_job_slot->reset();
     }
+
+    /// Whether the current thread is a worker of the global pool whose job holds no slot, and so is counted on
+    /// to free up for the queued jobs, but may wait for a thread that it schedules itself. A worker that took a
+    /// slot for itself in `scheduleImpl` (see `takeSlotForCurrentGlobalWorker`) is no longer counted on.
+    bool currentGlobalWorkerMayWaitForScheduledThread()
+    {
+        return current_global_worker_holds_no_slot
+            && !(current_global_thread_job_slot && current_global_thread_job_slot->has_value());
+    }
+
+    /// Makes the current worker of the global pool, whose job holds no slot, take a slot for itself until its
+    /// job ends (or, for a worker of a local pool, until the job of the local pool ends, see
+    /// `ThreadPoolImpl::ThreadFromThreadPool::worker`). It is called when the worker schedules a thread that may
+    /// wait in the queue: the worker may wait for that thread, so it is no longer a worker that frees up for the
+    /// queued jobs, and other workers must see that. Otherwise two such workers that schedule their threads at
+    /// the same time each count on the other one to run its thread, and both wait forever. Returns false, and
+    /// takes nothing, if no slot is left for another worker that is going to run the queued thread.
+    bool takeSlotForCurrentGlobalWorker(std::atomic<int64_t> & slots)
+    {
+        chassert(current_global_thread_job_slot && !current_global_thread_job_slot->has_value());
+        current_global_thread_job_slot->emplace(slots);
+        if ((*current_global_thread_job_slot)->valueAfterDecrement() < 1)
+        {
+            current_global_thread_job_slot->reset();
+            return false;
+        }
+        return true;
+    }
 }
 
 class JobWithPriority
@@ -780,7 +808,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
         /// next one. Its slot is taken below, under the same lock.
         bool nested_thread_job_may_queue = false;
         if constexpr (std::is_same_v<Thread, GlobalThreadType>)
-            nested_thread_job_may_queue = thread_job_may_queue && current_global_worker_holds_no_slot;
+            nested_thread_job_may_queue = thread_job_may_queue && currentGlobalWorkerMayWaitForScheduledThread();
 
         if (job_occupies_thread && (!thread_job_takes_slot || nested_thread_job_may_queue))
         {
@@ -799,7 +827,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
             /// (or is evicted when the job is queued), see `queued_jobs_count`.
             if constexpr (std::is_same_v<Thread, GlobalThreadType>)
             {
-                const int64_t needed_capacity = (thread_job_may_queue && current_global_worker_holds_no_slot) ? 2 : 1;
+                const int64_t needed_capacity = (thread_job_may_queue && currentGlobalWorkerMayWaitForScheduledThread()) ? 2 : 1;
                 remaining_capacity = reclaimIdleGlobalSlots(remaining_thread_job_capacity, needed_capacity);
             }
             else
@@ -810,10 +838,29 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
 
             if constexpr (std::is_same_v<Thread, GlobalThreadType>)
             {
-                if (thread_job_may_queue && remaining_capacity == 1 && current_global_worker_holds_no_slot)
-                    return on_error([&] { return fmt::format(
-                        "all {} threads of the global thread pool except the current one are already occupied by long-lived threads, "
-                        "consider increasing the `max_thread_pool_size` setting", max_threads); });
+                if (thread_job_may_queue && currentGlobalWorkerMayWaitForScheduledThread())
+                {
+                    auto on_only_current_worker_left = [&]
+                    {
+                        return on_error([&] { return fmt::format(
+                            "all {} threads of the global thread pool except the current one are already occupied by long-lived threads, "
+                            "consider increasing the `max_thread_pool_size` setting", max_threads); });
+                    };
+
+                    if (remaining_capacity == 1)
+                        return on_only_current_worker_left();
+
+                    /// The current worker may wait for the job scheduled now, so from now on it is not counted on
+                    /// to free up, neither by this call nor by the others: it takes a slot for itself. Otherwise,
+                    /// when the workers that are not held by long-lived threads are all such workers, each of
+                    /// them would count on the others and queue its job, and nobody would ever run these jobs.
+                    /// That is how the startup could still hang: a number of loaders of `Distributed` tables waited
+                    /// for the jobs that initialize their directory queues, each of them queued behind the others.
+                    /// The counter is checked again when the slot is taken, because concurrent calls may have
+                    /// taken the slots since it was read.
+                    if (!takeSlotForCurrentGlobalWorker(remaining_thread_job_capacity))
+                        return on_only_current_worker_left();
+                }
             }
         }
 
@@ -1932,6 +1979,15 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
 
             if constexpr (!std::is_same_v<Thread, GlobalThreadType>)
             {
+                /// A worker of a local pool whose global job holds no slot may take one for itself while it runs
+                /// a job of the local pool, see `takeSlotForCurrentGlobalWorker`. It gives the slot back when that
+                /// job ends: then it no longer waits for the threads that the job scheduled.
+                const bool global_worker_had_slot = !current_global_thread_job_slot || current_global_thread_job_slot->has_value();
+                SCOPE_EXIT(
+                    if (!global_worker_had_slot && current_global_thread_job_slot)
+                        current_global_thread_job_slot->reset();
+                );
+
                 Stopwatch watch;
                 job_data->job();
                 // This metric is less relevant for the global thread pool, as it would show large values (time while
