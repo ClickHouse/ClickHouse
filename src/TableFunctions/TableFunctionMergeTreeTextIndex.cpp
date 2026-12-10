@@ -275,8 +275,7 @@ CREATE TABLE tab
     INDEX idx_s (s) TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
 )
 ENGINE = MergeTree
-ORDER BY id
-SETTINGS allow_experimental_text_index_phrase_search = 1;
+ORDER BY id;
 
 INSERT INTO tab VALUES (0, 'apple banana apple'), (1, 'banana cherry'), (2, 'cherry apple');
 

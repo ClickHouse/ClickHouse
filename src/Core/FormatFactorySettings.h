@@ -240,11 +240,13 @@ When reading Parquet files, skip whole row groups based on the WHERE expressions
         {"25.5", false, true, "When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and bloom filter in the Parquet metadata."}, \
         {"24.10", false, false, "When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and bloom filter in the Parquet metadata."}) \
     DECLARE(UInt64, input_format_parquet_dictionary_filter_push_down, 1024 * 1024, R"(
-When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable. This takes precedence over the bloom filter when both are available.
+When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable.
+
+Since version 26.10, when bloom filters are also used (see `input_format_parquet_bloom_filter_push_down`), they are checked first. The dictionary filter then runs only on the row groups that the bloom filters did not rule out.
 )", 0, \
         {"26.8", 0, 1024 * 1024, "New setting enabling Parquet row-group pruning based on dictionary page contents (reader v3). The value is the maximum dictionary page size in bytes for which the optimization applies; 0 (the previous behavior) disables it."}) \
     DECLARE(UInt64, input_format_parquet_footer_read_size, 0, R"(
-Size (in bytes) of the initial tail read that fetches the Parquet footer (`FileMetaData`) when opening a file with reader v3. `0` (default) reads a 64 KiB tail when the file is read directly from the local filesystem, and for other sources (object storage, URL, HDFS) sizes the read adaptively - 1% of the file size, clamped to `[128 KiB, 2 MiB]` - so it usually covers the whole footer in a single read even for wide files with hundreds of columns. Set a non-zero value to force a fixed initial read size instead of the adaptive one; this is useful for very high-latency object storage where reading a larger tail up front avoids a second round trip. The value is clamped to the file size.
+Size (in bytes) of the initial tail read that fetches the Parquet footer (`FileMetaData`) when opening a file with reader v3. `0` (default) reads a 64 KiB tail when the file is read directly from the local filesystem or when the adaptive tail is already in the filesystem cache, and otherwise (object storage, URL, HDFS) sizes the read adaptively - 1% of the file size, clamped to `[128 KiB, 2 MiB]` - so it usually covers the whole footer in a single read even for wide files with hundreds of columns. Set a non-zero value to force a fixed initial read size instead of the adaptive one; this is useful for very high-latency object storage where reading a larger tail up front avoids a second round trip. The value is clamped to the file size.
 )", 0, \
         {"26.10", 65536, 0, "New setting for the Parquet footer initial read size; 0 reads 64 KiB of a local file and sizes the read adaptively for other sources."}) \
     DECLARE(Bool, input_format_parquet_enable_json_parsing, true, R"(
@@ -321,6 +323,14 @@ Allow missing columns while reading Parquet input formats
     DECLARE(UInt64, input_format_parquet_local_file_min_bytes_for_seek, 8192, R"(
 Min bytes required for local read (file) to do seek, instead of read with ignore in Parquet input format
 )", 0) \
+    DECLARE(UInt64, input_format_parquet_filesystem_cache_min_bytes_for_seek, 8192, R"(
+Min bytes required to do seek, instead of read with ignore, in Parquet input format (reader v3) for a file in object storage when everything the reader would read with this threshold is already in the filesystem cache. Every read from the cache has a fixed cost, so a shorter gap between the needed ranges is read from the cache instead of skipped. A value not lower than `remote_read_min_bytes_for_seek` skips gaps in such files as if they were not cached. Column chunks are split into pages by `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
+)", 0, \
+        {"26.12", 4 * 1024 * 1024, 8192, "New setting: the seek threshold of a Parquet file whose ranges are all in the filesystem cache; the value of `remote_read_min_bytes_for_seek` (4 MiB by default) reads such files as before."}) \
+    DECLARE(UInt64, input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read, 4 * 1024 * 1024, R"(
+Min length of a column chunk (or a bloom filter) that Parquet input format (reader v3) reads page by page (block by block) instead of in one piece, for a file in object storage whose ranges to read are all in the filesystem cache (see `input_format_parquet_filesystem_cache_min_bytes_for_seek`). Every read from the cache has a fixed cost, so a shorter chunk is read with one read instead of one read per row subgroup. A value not lower than `remote_read_min_bytes_for_seek` splits such files as if they were not cached.
+)", 0, \
+        {"26.12", 4 * 1024 * 1024, 4 * 1024 * 1024, "New setting: the length from which a column chunk of a Parquet file whose ranges are all in the filesystem cache is read page by page; the default, the same as the default of `remote_read_min_bytes_for_seek`, splits such files as before."}) \
     DECLARE(Bool, input_format_parquet_enable_row_group_prefetch, true, R"(
 Enable row group prefetching during parquet parsing. Currently, only single-threaded parsing can prefetch.
 )", 0, \
@@ -1563,6 +1573,7 @@ When `format_schema_source` is set to 'query', the following conditions apply:
 - In addition to local cache files, Protobuf messages are also cached in memory. Even after clearing the local cache files, the in-memory cache must be cleared using `SYSTEM DROP FORMAT SCHEMA CACHE [FOR Protobuf]` to fully refresh the schema.
 - Run the query `SYSTEM DROP FORMAT SCHEMA CACHE` to clear the cache for both cache files and Protobuf messages schemas at once.
 - The query is executed on behalf of the user running it, so it is subject to that user's access rights, and its cached result is reused only for the same user. It cannot be executed where there is no user: in a background task, such as a streaming engine consumer, or when `INSERT` data is parsed on the client side. Use `format_schema_source` set to `file` or `string` there.
+- A `Kafka` table can name the user its background consumer runs the query as, with [`DEFINER = user SQL SECURITY DEFINER`](/reference/engines/table-engines/integrations/kafka#sql-security).
 )", 0, \
         {"25.6", "file", "file", "New setting"}) \
     DECLARE(String, format_schema, "", R"(
@@ -1808,6 +1819,17 @@ Only the buffers named above are bounded: a column of a fixed-width type has no 
 Write `String` columns of the `Vortex` format as `Utf8` instead of `Binary`. Vortex compresses `Utf8` better. A `Utf8` value has to be valid UTF-8 and the Vortex writer does not check that, so ClickHouse checks every value and throws an exception if one is not valid UTF-8; disable the setting to write such data as `Binary`. `FixedString` columns are always written as `Binary`. Both types are read back as `String`.
 )", 0, \
         {"26.11", true, true, "New setting to write `String` columns of the `Vortex` format as `Utf8`, which Vortex compresses better than `Binary`."}) \
+    DECLARE(VortexCompression, output_format_vortex_compression, "default", R"(
+The preset of the compressor that writes `Vortex` files. Possible values:
+
+- `default` — the default preset of Vortex: lightweight encodings only, which are fast to write and to decode.
+- `compact` — also tries Zstd for strings and binary data and Pco for integers and floating-point numbers. The files are smaller, but slower to write and to decode. A filter or a point read on such a column decompresses the block first, so the preset fits files that are stored for a long time or read over the network.
+)", 0, \
+        {"26.12", "default", "default", "New setting to write `Vortex` files with the compact preset of the compressor, which also uses Zstd for strings and Pco for numbers."}) \
+    DECLARE(Map, output_format_vortex_compression_by_column, "", R"(
+Overrides the `Vortex` compression preset for individual top-level output columns. Keys are exact output column names, including aliases. Values are `default` or `compact`. Columns absent from the map use [output_format_vortex_compression](#output_format_vortex_compression).
+)", 0, \
+        {"26.12", "{}", "{}", "New setting to select the preset of the `Vortex` compressor for single columns."}) \
     \
     DECLARE(Bool, output_format_orc_string_as_string, true, R"(
 Use ORC String type instead of Binary for String columns
@@ -1901,6 +1923,31 @@ Iceberg snapshot id written to `apache-datasketches-theta-v1` blobs by the `Puff
 Iceberg sequence number written to `apache-datasketches-theta-v1` blobs by the `Puffin` output format: the sequence number of the snapshot the statistics were computed from. Required to write Theta sketches.
 )", 0, \
         {"26.11", -1, -1, "New setting for the `Puffin` output format: the sequence number of Theta sketch blobs."}) \
+    \
+    DECLARE(String, input_format_excel_sheet, "", R"(
+The sheet to read from `XLSX` and `XLS` input: its name, or its 1-based index if no sheet has such a name. If empty, the first visible worksheet is read.
+)", 0, \
+        {"26.12", "", "", "New setting for the `XLSX` and `XLS` input formats: the sheet to read."}) \
+    DECLARE(String, input_format_excel_range, "", R"(
+The range of cells to read from `XLSX` and `XLS` input, like `B2:D10`. The range can be open-ended: `B2:D` (from row 2 to the end of the data), `A:C` (whole columns), `3:10` (whole rows), or just the top-left cell like `B2`. If empty, the used range of the sheet is read. A range with the last column has all its columns, even if the last ones are empty.
+)", 0, \
+        {"26.12", "", "", "New setting for the `XLSX` and `XLS` input formats: the range of cells to read."}) \
+    DECLARE(UInt64Auto, input_format_excel_header, "auto", R"(
+Whether the first row of the range in `XLSX` and `XLS` input is a header with the column names. Possible values: `1`, `0`, or `auto` - the first row is a header if all its non-empty cells are strings.
+)", 0, \
+        {"26.12", "auto", "auto", "New setting for the `XLSX` and `XLS` input formats: whether the first row is a header."}) \
+    DECLARE(Bool, input_format_excel_skip_empty_rows, true, R"(
+Skip empty rows inside the data in `XLSX` and `XLS` input. If disabled, empty rows are read as rows with all values empty (`NULL` or default values). Empty rows before and after the data are skipped, unless the range is set by `input_format_excel_range`: then the empty rows from its first row and up to its last row are read too.
+)", 0, \
+        {"26.12", true, true, "New setting for the `XLSX` and `XLS` input formats: skip empty rows."}) \
+    DECLARE(String, output_format_xlsx_sheet_name, "Sheet1", R"(
+The name of the sheet in `XLSX` output. If the output has more rows than a sheet can contain, the following sheets are named with a suffix like ` (2)`.
+)", 0, \
+        {"26.12", "Sheet1", "Sheet1", "New setting for the `XLSX` output format: the name of the sheet."}) \
+    DECLARE(Bool, output_format_xlsx_write_header, true, R"(
+Write the column names in the first row of each sheet in `XLSX` output.
+)", 0, \
+        {"26.12", true, true, "New setting for the `XLSX` output format: write the column names."}) \
     \
     DECLARE(Bool, output_format_values_escape_quote_with_quote, false, R"(
 If true escape ' with '', otherwise quoted with \\'

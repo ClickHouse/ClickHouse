@@ -68,12 +68,6 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     if (reading->getDistributedReadBucketCount() > 0)
         return std::unexpected("the read is part of a distributed plan");
 
-    /// A streaming read resolves which rows it returns at runtime, from the subscription bounds and
-    /// the cursor; plan-time part selection is skipped for it. A projection describes the whole
-    /// table, so an answer derived from one ignores those bounds.
-    if (reading->getQueryInfo().isStream())
-        return std::unexpected("the query uses STREAM");
-
     if (reading->isQueryWithFinal())
         return std::unexpected("the query uses FINAL");
 
@@ -378,6 +372,15 @@ static bool projectionPartHasRequiredColumns(
     const Names & required_column_names)
 {
     const auto & parent_table_columns = parent_metadata->getColumns();
+
+    /// The primary index of the part is read with the key of the projection, so the part must have the columns of that key.
+    if (!std::ranges::all_of(projection.metadata->getColumnsRequiredForPrimaryKey(), [&](const auto & name) { return projection_part.tryGetColumn(name).has_value(); }))
+        return false;
+
+    /// A read that needs no column still reads one column of the part, so the projection must have that column now.
+    if (required_column_names.empty())
+        return std::ranges::all_of(
+            projection_part.getColumns(), [&](const auto & column) { return projection.metadata->getColumns().has(column.name); });
 
     for (const auto & name : required_column_names)
     {

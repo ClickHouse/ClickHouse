@@ -48,6 +48,7 @@
 #include <Planner/PlannerProjection.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/GatherFunctionQuantileVisitor.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
@@ -212,8 +213,6 @@ static bool doesQueryFilterImplyProjectionWhere(
         {
             if (projection_select->with())
                 return false;
-            if (projection_select->select() && containsAliases(projection_select->select()))
-                return false;
         }
     }
 
@@ -316,16 +315,11 @@ struct AggregateProjectionInfo
 /// Ideally, this should be pre-calculated and stored inside ProjectionDescription.
 static AggregateProjectionInfo getAggregatingProjectionInfo(
     const ProjectionDescription & projection,
+    const StorageInMemoryMetadata & table_metadata,
     const ContextPtr & context,
-    const StorageMetadataPtr & metadata_snapshot,
     const Block & key_virtual_columns)
 {
-    auto source_columns = metadata_snapshot->getColumns().getByNames(
-        GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), projection.required_columns);
-    /// a projection that only counts rows can need no column, but the planner needs a table with a column
-    if (source_columns.empty())
-        source_columns = metadata_snapshot->getColumns().getAllPhysical();
-    ProjectionPlanner projection_planner(projection.query_ast, ColumnsDescription(std::move(source_columns)), context);
+    ProjectionPlanner projection_planner(projection.query_ast, projection.createQuerySource(table_metadata), createContextForStoredDefinition(context));
 
     AggregateProjectionInfo info;
     info.context = projection_planner.getContext();
@@ -881,7 +875,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     if (can_use_minmax_projection)
     {
         const auto * projection = &*(metadata->minmax_count_projection);
-        auto info = getAggregatingProjectionInfo(*projection, context, metadata, key_virtual_columns);
+        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
         if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
@@ -945,7 +939,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             if (projection->where_clause_ast && dag.filter_node && dag.dag)
                 dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
-            auto info = getAggregatingProjectionInfo(*projection, context, metadata, key_virtual_columns);
+            auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
             if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
             {
                 AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
@@ -1029,7 +1023,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         if (projection->where_clause_ast && dag.filter_node && dag.dag)
             dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
-        auto info = getAggregatingProjectionInfo(*projection, context, metadata, key_virtual_columns);
+        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
         if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
@@ -1646,7 +1640,10 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
                 if (candidate.projection == hypothetical_projection)
+                {
                     hypothetical->outcome.forced = relax_projection_checks && candidate.sum_marks > parent_reading_marks;
+                    hypothetical->outcome.parent_marks = parent_reading_marks;
+                }
                 if (!relax_projection_checks && candidate.sum_marks > parent_reading_marks)
                 {
                     auto message = PreformattedMessage::create(

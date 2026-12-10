@@ -173,10 +173,19 @@ build_digest_config = Job.CacheDigestConfig(
         "./packages",
         "./utils/list-licenses",
         "./utils/self-extracting-executable",
+        # `Build (amd_windows)` builds and runs the Windows self-tests.
+        "./utils/windows-selftest",
     ],
     exclude_paths=test_data_submodules,
     with_git_submodules=True,
 )
+
+# Inputs of one special build that the shared build digest does not cover (see JobConfigs.special_build_jobs).
+special_build_digest_paths = {
+    BuildTypes.ARM_FUZZERS: ["./tests/fuzz/", "./tests/queries/0_stateless/"],
+    # emcc runs every compilation of this build through the wrapper (see build_clickhouse.py)
+    BuildTypes.WASM64: ["./ci/jobs/scripts/emcc_sccache.sh"],
+}
 
 fast_test_digest_config = Job.CacheDigestConfig(
     include_paths=[
@@ -354,7 +363,7 @@ common_stress_job_config = Job.Config(
     timeout=3600 * 3,
 )
 common_integration_test_job_config = Job.Config(
-    pre_hooks=[SELECT_TESTS_HOOK],
+    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, SELECT_TESTS_HOOK],
     name=JobNames.INTEGRATION,
     runs_on=[],  # from parametrize
     command="python3 ./ci/jobs/integration_test_job.py --options '{PARAMETER}'",
@@ -363,6 +372,8 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/integration_test_job.py",
             "./ci/jobs/scripts/integration_tests_configs.py",
             "./ci/jobs/scripts/integration_coverage_export.py",
+            "./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py",
+            "./ci/jobs/scripts/log_export.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/find_tests.py",
             # The pre-hook runs that selection host-side; its result decides
@@ -433,7 +444,11 @@ class JobConfigs:
         name=JobNames.CODE_REVIEW,
         runs_on=RunnerLabels.ARM_SMALL_REVIEW,
         command="python3 ./ci/jobs/codex_review_job.py",
-        allow_failure=True,
+        # Not allow_failure: a red review (unresolved blocking threads, or the AI
+        # review itself failing) must turn `Mergeable Check` red, so a PR cannot be
+        # merged without a passing review. The job still fails open at the pipeline
+        # level on an infrastructure error (`do_not_block_pipeline_on_failure` in
+        # `codex_review_job.py`), so the build/test matrix keeps running.
         enable_gh_auth=True,
     )
     fast_test = Job.Config(
@@ -762,6 +777,19 @@ class JobConfigs:
             # `amd-large` (`m7i.8xlarge`).
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
+        Job.ParamSet(
+            # `clickhouse.exe` is published although the port is not finished: nothing else in CI
+            # uses it, but it is what lets the port be tried on a real Windows machine without
+            # a cross-build. See docs/resources/develop-contribute/build/build-cross-windows.mdx.
+            #
+            # An `amd64` runner, unlike every other cross-build here, because this job also runs
+            # the binary it produced (see `build_clickhouse.py`): an `x86_64` PE needs an
+            # `x86_64` host, and Wine on ARM ships no `x86` emulator. Cross-compiling is
+            # arch-independent, so nothing else about the job changes.
+            parameter=BuildTypes.AMD_WINDOWS,
+            provides=[ArtifactNames.CH_AMD_WINDOWS],
+            runs_on=RunnerLabels.AMD_LARGE,
+        ),
     )
     # tests/fuzz/build.sh runs as a POST_BUILD step of the `fuzzers` target and
     # stages the .options files, a source-derived fallback all.dict, and seed
@@ -776,12 +804,12 @@ class JobConfigs:
             job.set_digest_config(
                 Job.CacheDigestConfig(
                     include_paths=build_digest_config.include_paths
-                    + ["./tests/fuzz/", "./tests/queries/0_stateless/"],
+                    + special_build_digest_paths[job.parameter],
                     exclude_paths=build_digest_config.exclude_paths,
                     with_git_submodules=True,
                 )
             )
-            if job.parameter == BuildTypes.ARM_FUZZERS
+            if job.parameter in special_build_digest_paths
             else job
         )
         for job in special_build_jobs
@@ -1790,6 +1818,25 @@ class JobConfigs:
             requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
     )
+    # The stateless suite with the clocks of every process shifted to a random time between 2038 and 2080
+    # (`MUSL_CLOCK_REALTIME_OFFSET` of the bundled musl, see `choose_clock_offset` in `functional_tests.py`),
+    # to find time bombs: code and tests that will break at some date, such as at Y2038. Without `s3 storage`,
+    # so that the tables do not depend on an object storage that sees the real time.
+    functional_tests_arm_release_clock_offset_jobs = common_ft_job_config.parametrize(
+        Job.ParamSet(
+            parameter="arm_release, clock offset, parallel",
+            runs_on=RunnerLabels.ARM_MEDIUM,
+            requires=[ArtifactNames.CH_ARM_RELEASE],
+        ),
+        Job.ParamSet(
+            parameter="arm_release, clock offset, sequential",
+            runs_on=RunnerLabels.ARM_SMALL,
+            requires=[ArtifactNames.CH_ARM_RELEASE],
+        ),
+    )
+    # Each run takes a new random offset, even when the build is cached.
+    for job in functional_tests_arm_release_clock_offset_jobs:
+        job.digest_config = None
     # The same for the full integration run: all test modules, including the ones the coverage
     # run leaves to `excluded_from_llvm`, except the modules that skip themselves on ARM
     # (`is_arm()`: `test_storage_hdfs`, `test_storage_kafka`, `test_ytsaurus`, ...). Those are
