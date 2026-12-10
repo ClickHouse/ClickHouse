@@ -470,6 +470,16 @@ If the aggregation on the remote servers is done in the order of the `GROUP BY` 
 
 Enables the `MinLZ` compression codec.
 
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting to enable the experimental `MISA77` compression codec."}]}]}/>
+
+Enables the `MISA77` compression codec.
+
 ## enable_mssql {#enable_mssql}
 
 <ExperimentalBadge/>
@@ -762,6 +772,10 @@ Note that this is a compatibility setting for the analyzer to allow running some
 
 If enabled, all subqueries within a single query will share the same StorageSnapshot for each table.
 This ensures a consistent view of the data across the entire query, even if the same table is accessed multiple times.
+
+This setting only applies to tables of the `MergeTree` family.
+Tables of other engines, such as `Iceberg`, do not share a snapshot.
+A query that reads such a table more than once can see different data in each read.
 
 This is required for queries where internal consistency of data parts is important. Example:
 
