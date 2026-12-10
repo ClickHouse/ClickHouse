@@ -3812,7 +3812,7 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
         res_columns[col++]->insert(setting.getDescription());
         Field min;
         Field max;
-        std::vector<Field> disallowed_values;
+        VectorWithMemoryTracking<Field> disallowed_values;
         SettingConstraintWritability writability = SettingConstraintWritability::WRITABLE;
         constraints.get(*this, setting_name, min, max, disallowed_values, writability);
 
