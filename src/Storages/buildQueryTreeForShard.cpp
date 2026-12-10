@@ -645,6 +645,30 @@ void addDistinctRecursively(const QueryTreeNodePtr & node)
     }
 }
 
+/// Returns true if the subquery reads the working table of a recursive CTE.
+bool readsRecursiveCTETable(const QueryTreeNodePtr & subquery_node)
+{
+    std::vector<const IQueryTreeNode *> nodes_to_process;
+    nodes_to_process.push_back(subquery_node.get());
+
+    while (!nodes_to_process.empty())
+    {
+        const auto * node = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        if (const auto * table_node = node->as<TableNode>(); table_node && table_node->isRecursiveCTETable())
+            return true;
+
+        for (const auto & child : node->getChildren())
+        {
+            if (child)
+                nodes_to_process.push_back(child.get());
+        }
+    }
+
+    return false;
+}
+
 /** Execute subquery node and put result in mutable context temporary table.
   * Returns table node that is initialized with temporary table storage.
   */
@@ -655,9 +679,14 @@ TableNodePtr executeSubqueryNode(const QueryTreeNodePtr & subquery_node,
     const auto subquery_hash = subquery_node->getTreeHash();
     const auto temporary_table_name = fmt::format("_data_{}", toString(subquery_hash));
 
+    /// The result is reused by name, and the name only depends on the subquery. A subquery that
+    /// reads a recursive CTE has the same tree on every step of the recursion, but its result
+    /// changes with each step, so it is executed again instead of reusing an earlier result.
+    const bool reads_recursive_cte_table = readsRecursiveCTETable(subquery_node);
+
     const auto & external_tables = mutable_context->getExternalTables();
     auto external_table_it = external_tables.find(temporary_table_name);
-    if (external_table_it != external_tables.end())
+    if (!reads_recursive_cte_table && external_table_it != external_tables.end())
     {
         auto temporary_table_expression_node = std::make_shared<TableNode>(external_table_it->second, mutable_context);
         temporary_table_expression_node->setTemporaryTableName(temporary_table_name);
@@ -747,7 +776,10 @@ TableNodePtr executeSubqueryNode(const QueryTreeNodePtr & subquery_node,
             executor.setCancelCallback(std::move(cancel_callback), std::max(UInt64(100), mutable_context->getSettingsRef()[Setting::interactive_delay] / 1000));
     }
     executor.execute();
-    mutable_context->addExternalTable(temporary_table_name, std::move(external_storage_holder));
+    if (reads_recursive_cte_table)
+        mutable_context->addOrUpdateExternalTable(temporary_table_name, std::move(external_storage_holder));
+    else
+        mutable_context->addExternalTable(temporary_table_name, std::move(external_storage_holder));
 
     return temporary_table_expression_node;
 }
