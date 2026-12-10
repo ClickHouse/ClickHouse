@@ -47,7 +47,7 @@ def test_singleton_row_mask_updates_respect_background_set_limit():
         "CREATE TABLE t (n UInt32, project_id UInt32, id String) "
         "ENGINE = MergeTree ORDER BY n "
         "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
-        "min_bytes_for_full_part_storage = 0"
+        "min_bytes_for_full_part_storage = 0, count_affected_rows_in_mutations = 0"
     )
     node.query("INSERT INTO t VALUES (1, 1, 'a'), (2, 1, 'b'), (3, 1, 'c')")
 
@@ -67,7 +67,7 @@ def test_mixed_project_subquery_updates_respect_background_set_limit():
         "CREATE TABLE t_subquery (n UInt32, project_id UInt32, run_id UInt128) "
         "ENGINE = MergeTree ORDER BY n "
         "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
-        "min_bytes_for_full_part_storage = 0"
+        "min_bytes_for_full_part_storage = 0, count_affected_rows_in_mutations = 0"
     )
     node.query(
         "INSERT INTO t_subquery VALUES "
@@ -92,7 +92,7 @@ def test_mixed_project_updates_respect_background_expanded_ast_limit():
         "CREATE TABLE t_expanded_ast (n UInt32, project_id UInt32, run_id UInt128) "
         "ENGINE = MergeTree ORDER BY n "
         "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
-        "min_bytes_for_full_part_storage = 0"
+        "min_bytes_for_full_part_storage = 0, count_affected_rows_in_mutations = 0"
     )
     expanded_ast_node.query(
         "INSERT INTO t_expanded_ast SELECT number + 1, number + 1, number + 1 "
@@ -135,7 +135,8 @@ def test_separate_replicated_mutations_coalesce_during_part_rewrite():
         "ORDER BY n SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
         "min_bytes_for_full_part_storage = 0, "
         "number_of_free_entries_in_pool_to_execute_mutation = 0, "
-        "number_of_free_entries_in_pool_to_execute_optimize_entire_partition = 0"
+        "number_of_free_entries_in_pool_to_execute_optimize_entire_partition = 0, "
+        "count_affected_rows_in_mutations = 0"
     )
     replicated_node.query(
         "INSERT INTO t_replicated VALUES "
@@ -189,7 +190,7 @@ def test_row_mask_coalescing_table_settings():
         "ENGINE = MergeTree ORDER BY n "
         "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
         "min_bytes_for_full_part_storage = 0, "
-        "enable_row_mask_update_coalescing = 0"
+        "enable_row_mask_update_coalescing = 0, count_affected_rows_in_mutations = 0"
     )
     replicated_node.query(
         "INSERT INTO t_coalescing_settings VALUES "
@@ -255,7 +256,8 @@ def test_nested_alias_is_not_coalesced():
             "ENGINE = MergeTree ORDER BY n "
             "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
             "min_bytes_for_full_part_storage = 0, "
-            f"enable_row_mask_update_coalescing = {enabled}"
+            f"enable_row_mask_update_coalescing = {enabled}, "
+            "count_affected_rows_in_mutations = 0"
         )
         replicated_node.query(
             f"INSERT INTO {table} VALUES "
@@ -288,7 +290,8 @@ def test_assignment_alias_is_not_coalesced():
             "ENGINE = MergeTree ORDER BY n "
             "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
             "min_bytes_for_full_part_storage = 0, "
-            f"enable_row_mask_update_coalescing = {enabled}"
+            f"enable_row_mask_update_coalescing = {enabled}, "
+            "count_affected_rows_in_mutations = 0"
         )
         replicated_node.query(
             f"INSERT INTO {table} VALUES "
@@ -313,7 +316,7 @@ def test_same_project_uint128_subqueries_coalesce():
         "CREATE TABLE t_same_project_subqueries (n UInt32, project_id UInt32, run_id UInt128) "
         "ENGINE = MergeTree ORDER BY n "
         "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
-        "min_bytes_for_full_part_storage = 0"
+        "min_bytes_for_full_part_storage = 0, count_affected_rows_in_mutations = 0"
     )
     replicated_node.query(
         "INSERT INTO t_same_project_subqueries VALUES (1, 1, 1), (2, 1, 2), (3, 1, 3)"
@@ -347,7 +350,8 @@ def test_rollup_subquery_is_not_coalesced():
             "ENGINE = MergeTree ORDER BY n "
             "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
             "min_bytes_for_full_part_storage = 0, "
-            f"enable_row_mask_update_coalescing = {enabled}"
+            f"enable_row_mask_update_coalescing = {enabled}, "
+            "count_affected_rows_in_mutations = 0"
         )
         replicated_node.query(
             f"INSERT INTO {table} VALUES (1, 1, 0), (2, 1, 1), (3, 2, 2)"
@@ -411,7 +415,8 @@ def test_ready_subquery_union_after_singleton_coalescing(coalescing, expected_ba
             "enable_block_number_column = 0, enable_block_offset_column = 0, "
             "number_of_free_entries_in_pool_to_execute_mutation = 0, "
             "enable_row_mask_typed_set_union = 1, "
-            "max_row_mask_typed_set_union_source_rows = 5"
+            "max_row_mask_typed_set_union_source_rows = 5, "
+            "count_affected_rows_in_mutations = 0"
             + coalescing_setting
         )
         replicated_node.query(
@@ -545,7 +550,8 @@ def test_typed_row_mask_union(engine, case, enabled):
             "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
             "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
             "enable_row_mask_update_coalescing = 0, "
-            f"enable_row_mask_typed_set_union = {enabled}"
+            f"enable_row_mask_typed_set_union = {enabled}, "
+            "count_affected_rows_in_mutations = 0"
         )
         replicated_node.query(
             f"INSERT INTO {table} SELECT toInt32(intDiv(number, 6)) - 1 AS seed_tenant, "
@@ -620,7 +626,8 @@ def test_typed_row_mask_union_precheck(case, enabled):
             "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
             "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
             "enable_row_mask_update_coalescing = 0, "
-            f"enable_row_mask_typed_set_union = {enabled}"
+            f"enable_row_mask_typed_set_union = {enabled}, "
+            "count_affected_rows_in_mutations = 0"
         )
         replicated_node.query(
             f"INSERT INTO {table} SELECT toInt32(toInt64(number) % 3 - 1) AS seed_tenant, "
@@ -700,7 +707,8 @@ def test_typed_row_mask_union_precheck_stays_part_local_with_distributed_backgro
             "ENGINE = AggregatingMergeTree PARTITION BY p ORDER BY (p, row_key) "
             "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
             "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
-            "enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1"
+            "enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1, "
+            "count_affected_rows_in_mutations = 0"
         )
         replicated_node.query(
             f"INSERT INTO {table} VALUES (1, 1, 11), (1, 2, 12), (2, 101, 21), (2, 102, 22)"
@@ -741,7 +749,8 @@ def test_multi_partition_row_mask_command_keeps_coalescing_barrier():
             "ENGINE = AggregatingMergeTree PARTITION BY p ORDER BY (tenant, item_key) "
             "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
             "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
-            "enable_row_mask_update_coalescing = 1, enable_row_mask_typed_set_union = 1"
+            "enable_row_mask_update_coalescing = 1, enable_row_mask_typed_set_union = 1, "
+            "count_affected_rows_in_mutations = 0"
         )
         replicated_node.query(
             f"INSERT INTO {table} SELECT toUInt8(p), toUInt64(1), toUInt128(k), toUInt8(k) "
@@ -775,7 +784,7 @@ def test_typed_row_mask_union_respects_background_set_limit():
             "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
             "enable_block_number_column = 0, enable_block_offset_column = 0, "
             "enable_row_mask_update_coalescing = 0, "
-            "enable_row_mask_typed_set_union = 1"
+            "enable_row_mask_typed_set_union = 1, count_affected_rows_in_mutations = 0"
         )
         node.query(
             f"INSERT INTO {table} SELECT toUInt64(number + 1) AS seed_n, "
@@ -826,7 +835,7 @@ def test_ready_subquery_union_respects_background_set_limit():
             "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
             "enable_block_number_column = 0, enable_block_offset_column = 0, "
             "enable_row_mask_update_coalescing = 0, "
-            "enable_row_mask_typed_set_union = 1"
+            "enable_row_mask_typed_set_union = 1, count_affected_rows_in_mutations = 0"
         )
         node.query(
             f"INSERT INTO {table} SELECT toUInt64(number + 1) AS seed_n, "
@@ -871,7 +880,7 @@ def test_ready_subquery_union_respects_background_byte_limit():
                 "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
                 "enable_block_number_column = 0, enable_block_offset_column = 0, "
                 "enable_row_mask_update_coalescing = 0, "
-                "enable_row_mask_typed_set_union = 1"
+                "enable_row_mask_typed_set_union = 1, count_affected_rows_in_mutations = 0"
             )
             instance.query(
                 f"INSERT INTO {table} SELECT toUInt64(number * 1200 + 1) AS seed_n, "
@@ -917,7 +926,7 @@ def test_ready_subquery_union_original_actions_fit_nonconstant_limit():
             "allow_dimensions_outside_sorting_key = 1, "
             "enable_block_number_column = 0, enable_block_offset_column = 0, "
             "enable_row_mask_update_coalescing = 0, "
-            "enable_row_mask_typed_set_union = 1"
+            "enable_row_mask_typed_set_union = 1, count_affected_rows_in_mutations = 0"
         )
         nonconst_node.query(
             f"INSERT INTO {table} SELECT toUInt8(number + 1) AS seed_n, "
@@ -968,7 +977,7 @@ def test_ready_subquery_union_respects_background_temporary_column_limits():
                 "allow_dimensions_outside_sorting_key = 1, "
                 "enable_block_number_column = 0, enable_block_offset_column = 0, "
                 "enable_row_mask_update_coalescing = 0, "
-                "enable_row_mask_typed_set_union = 1"
+                "enable_row_mask_typed_set_union = 1, count_affected_rows_in_mutations = 0"
             )
             instance.query(
                 f"INSERT INTO {table} SELECT toUInt8(number + 1) AS seed_n, "
@@ -1088,7 +1097,8 @@ def test_ready_subquery_rhs_replaced_between_main_sets(rhs_change):
                 "enable_row_mask_update_coalescing = 0, "
                 "max_row_mask_update_coalescing_commands = 4096, "
                 "max_row_mask_update_coalescing_ast_bytes = 1048576, "
-                f"enable_row_mask_typed_set_union = {enabled}"
+                f"enable_row_mask_typed_set_union = {enabled}, "
+                "count_affected_rows_in_mutations = 0"
             )
             node.query(
                 f"INSERT INTO {table} SELECT toUInt8(number), toUInt64(number), "

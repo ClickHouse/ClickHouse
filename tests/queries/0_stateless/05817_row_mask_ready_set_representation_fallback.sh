@@ -25,7 +25,7 @@ $CLICKHOUSE_CLIENT --multiquery --query "
         enable_block_number_column = 0, enable_block_offset_column = 0,
         enable_row_mask_update_coalescing = 0,
         max_row_mask_update_coalescing_commands = 4096, max_row_mask_update_coalescing_ast_bytes = 1048576,
-        enable_row_mask_typed_set_union = 1;
+        enable_row_mask_typed_set_union = 1, count_affected_rows_in_mutations = 0;
 
     INSERT INTO ${table}
     SELECT seed_tenant, seed_gap, toUInt128(seed_key), initializeAggregation('sumState', seed_value)

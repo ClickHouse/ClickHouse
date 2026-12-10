@@ -31,7 +31,7 @@ run_case()
             enable_block_number_column = 0, enable_block_offset_column = 0,
             enable_row_mask_update_coalescing = 0,
             max_row_mask_update_coalescing_commands = 4096, max_row_mask_update_coalescing_ast_bytes = 1048576,
-            enable_row_mask_typed_set_union = ${enabled};
+            enable_row_mask_typed_set_union = ${enabled}, count_affected_rows_in_mutations = 0;
 
         INSERT INTO ${table}
         SELECT seq, k, toUInt8(9), initializeAggregation('sumState', v)
