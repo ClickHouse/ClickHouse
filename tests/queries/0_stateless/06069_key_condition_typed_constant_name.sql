@@ -103,3 +103,18 @@ SET session_timezone = 'UTC';
 SELECT 'pk DateTime, same session_timezone uses key', count() FROM t_tz WHERE toString(tuple(x, toDateTime(0))) = '(1,\'1970-01-01 00:00:00\')' SETTINGS force_primary_key = 1;
 DROP TABLE t_tz;
 DROP TABLE t_tz64;
+
+-- Every NaN is spelled `nan`, but `cityHash64` reads its payload.
+-- https://github.com/ClickHouse/ClickHouse/pull/139025#discussion_r4875035018
+CREATE TABLE t_nan (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(cityHash64(x, reinterpretAsFloat32(toUInt32(2143289345)))) SETTINGS index_granularity = 1;
+INSERT INTO t_nan SELECT number FROM numbers(1000);
+SELECT 'pk Float32 NaN payload', count() FROM t_nan
+WHERE cityHash64(x, reinterpretAsFloat32(toUInt32(2143289346))) = cityHash64(toUInt64(1), reinterpretAsFloat32(toUInt32(2143289346)));
+SELECT 'pk Float32 same NaN uses key', count() FROM t_nan
+WHERE cityHash64(x, reinterpretAsFloat32(toUInt32(2143289345))) = cityHash64(toUInt64(1), reinterpretAsFloat32(toUInt32(2143289345))) SETTINGS force_primary_key = 1;
+DROP TABLE t_nan;
+CREATE TABLE t_nan (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(cityHash64(x, [reinterpretAsFloat64(toUInt64(9221120237041090561))])) SETTINGS index_granularity = 1;
+INSERT INTO t_nan SELECT number FROM numbers(1000);
+SELECT 'pk Array(Float64) NaN payload', count() FROM t_nan
+WHERE cityHash64(x, [reinterpretAsFloat64(toUInt64(9221120237041090562))]) = cityHash64(toUInt64(1), [reinterpretAsFloat64(toUInt64(9221120237041090562))]);
+DROP TABLE t_nan;

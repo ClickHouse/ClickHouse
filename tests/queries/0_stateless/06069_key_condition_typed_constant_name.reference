@@ -21,3 +21,6 @@ pk Bool uses key	1
 pk DateTime, other session_timezone	1
 pk DateTime64, other session_timezone	1
 pk DateTime, same session_timezone uses key	1
+pk Float32 NaN payload	1
+pk Float32 same NaN uses key	1
+pk Array(Float64) NaN payload	1

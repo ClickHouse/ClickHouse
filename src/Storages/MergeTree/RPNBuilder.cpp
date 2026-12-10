@@ -13,6 +13,7 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/TypeTree.h>
 
+#include <Common/NaNUtils.h>
 #include <Common/quoteString.h>
 
 #include <Common/SipHash.h>
@@ -24,6 +25,10 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnObject.h>
+#include <Columns/ColumnVariant.h>
+#include <Columns/ColumnVector.h>
 #include <Columns/ColumnSet.h>
 
 #include <Functions/indexHint.h>
@@ -155,6 +160,42 @@ static String getImplicitTimeZones(const IDataType & type)
     return result;
 }
 
+/// Whether the value in `row` of `column` may contain a NaN. The spelling `nan` loses the sign and the payload of a NaN, but
+/// functions such as `cityHash64` read its bits. A column that this function does not look into, e.g. `Dynamic`, may contain one.
+static bool mayContainNaN(const IColumn & column, size_t row)
+{
+    if (const auto * column_float32 = typeid_cast<const ColumnFloat32 *>(&column))
+        return isNaN(column_float32->getData()[row]);
+    if (const auto * column_float64 = typeid_cast<const ColumnFloat64 *>(&column))
+        return isNaN(column_float64->getData()[row]);
+    if (const auto * column_bfloat16 = typeid_cast<const ColumnBFloat16 *>(&column))
+        return isNaN(column_bfloat16->getData()[row]);
+    if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(&column))
+        return !column_nullable->isNullAt(row) && mayContainNaN(column_nullable->getNestedColumn(), row);
+    if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+        return mayContainNaN(*column_low_cardinality->getDictionary().getNestedColumn(), column_low_cardinality->getIndexAt(row));
+    if (const auto * column_array = typeid_cast<const ColumnArray *>(&column))
+    {
+        const auto & offsets = column_array->getOffsets();
+        for (size_t i = offsets[static_cast<ssize_t>(row) - 1]; i < offsets[row]; ++i)
+            if (mayContainNaN(column_array->getData(), i))
+                return true;
+        return false;
+    }
+    if (const auto * column_tuple = typeid_cast<const ColumnTuple *>(&column))
+    {
+        for (const auto & element : column_tuple->getColumns())
+            if (mayContainNaN(*element, row))
+                return true;
+        return false;
+    }
+    /// A value of another type, e.g. a `Float64` in a `Variant` or a `Dynamic`.
+    if (typeid_cast<const ColumnVariant *>(&column) || typeid_cast<const ColumnDynamic *>(&column) || typeid_cast<const ColumnObject *>(&column))
+        return true;
+    /// Integers, decimals, strings and similar values cannot contain a NaN.
+    return false;
+}
+
 NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag)
 {
     NameSet names;
@@ -221,11 +262,13 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
     /// Spelling a large array or tuple is expensive, and the name is built again for each parent expression, so name it by the hash
     /// of its column, which includes the types of e.g. `Dynamic` values. It does not match the key `cityHash64(x, [0, ..., 100])`,
     /// which has the `ASTLiteral` name `__array_<low>_<high>`. A map is spelled like an array of tuples, so it is never spelled
-    /// like a literal, and only the uniqueness of its name matters.
+    /// like a literal, and only the uniqueness of its name matters. A NaN is spelled `nan` for every sign and payload, so a value
+    /// with a NaN is also named by the hash, which includes its bits.
     static constexpr size_t max_spelled_elements = 100;
     if ((which.isArray() && assert_cast<const ColumnArray &>(constant).getOffsets()[0] > max_spelled_elements)
         || (which.isTuple() && assert_cast<const DataTypeTuple &>(*type).getElements().size() > max_spelled_elements)
-        || which.isMap())
+        || which.isMap()
+        || mayContainNaN(constant, 0))
     {
         SipHash hash;
         constant.updateHashWithValue(0, hash);
