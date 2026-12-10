@@ -85,6 +85,86 @@ SELECT count() FROM t_array WHERE a = [NULL, 1];
 SELECT count() FROM t_array WHERE has([[NULL, 1]], a);
 -- { echoOff }
 
+-- With `allow_sparse` a sparse `Nullable` column does not store the values under its NULLs, so every writer must store
+-- whole a column that a key reads through `assumeNotNull`. `m` is read by no key and stays sparse.
+DROP TABLE IF EXISTS t_sparse_insert;
+DROP TABLE IF EXISTS t_sparse_rewrite;
+DROP TABLE IF EXISTS t_sparse_part;
+DROP TABLE IF EXISTS t_sparse_skip;
+DROP TABLE IF EXISTS t_sparse_proj;
+
+CREATE TABLE t_sparse_insert (n UInt64, k Nullable(UInt64), m Nullable(UInt64), v UInt64)
+ENGINE = ReplacingMergeTree(v) ORDER BY assumeNotNull(k)
+SETTINGS nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0,
+         serialization_info_version = 'with_types', compute_exact_num_defaults_for_sparse_columns = 1, index_granularity = 1;
+SYSTEM STOP MERGES t_sparse_insert;
+INSERT INTO t_sparse_insert SELECT number, if(number % 4 = 0, number, NULL), NULL, 1 FROM numbers(20);
+
+-- { echoOn }
+SELECT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_sparse_insert' AND active AND column IN ('k', 'm') ORDER BY column;
+SELECT groupArray(assumeNotNull(k)) FROM (SELECT k FROM t_sparse_insert ORDER BY assumeNotNull(k)) SETTINGS optimize_read_in_order = 1, max_threads = 1;
+SELECT (SELECT count() FROM t_sparse_insert WHERE assumeNotNull(k) = 0), (SELECT count() FROM t_sparse_insert WHERE assumeNotNull(k) = 0 SETTINGS use_primary_key = 0, use_query_condition_cache = 0);
+-- { echoOff }
+
+INSERT INTO t_sparse_insert SELECT number, if(number % 4 = 0, number, NULL), NULL, 2 FROM numbers(20);
+
+-- { echoOn }
+SELECT count(), min(v) FROM t_sparse_insert FINAL;
+-- { echoOff }
+
+SYSTEM START MERGES t_sparse_insert;
+OPTIMIZE TABLE t_sparse_insert FINAL;
+
+-- { echoOn }
+SELECT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_sparse_insert' AND active AND column IN ('k', 'm') ORDER BY column;
+SELECT count(), min(v) FROM t_sparse_insert;
+-- { echoOff }
+
+-- `REWRITE PARTS` chooses the kinds again, here after the ratio is lowered.
+CREATE TABLE t_sparse_rewrite (n UInt64, k Nullable(UInt64), m Nullable(UInt64), v UInt64)
+ENGINE = MergeTree ORDER BY assumeNotNull(k)
+SETTINGS nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0.95,
+         serialization_info_version = 'with_types', compute_exact_num_defaults_for_sparse_columns = 1, index_granularity = 1;
+INSERT INTO t_sparse_rewrite SELECT number, if(number % 4 = 0, number, NULL), NULL, 1 FROM numbers(20);
+ALTER TABLE t_sparse_rewrite MODIFY SETTING ratio_of_defaults_for_sparse_serialization = 0;
+ALTER TABLE t_sparse_rewrite REWRITE PARTS SETTINGS mutations_sync = 2;
+
+-- { echoOn }
+SELECT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_sparse_rewrite' AND active AND column IN ('k', 'm') ORDER BY column;
+-- { echoOff }
+
+CREATE TABLE t_sparse_part (n UInt64, k Nullable(UInt64), m Nullable(UInt64), v UInt64, INDEX i assumeNotNull(k) TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree PARTITION BY assumeNotNull(k) ORDER BY n
+SETTINGS nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0,
+         serialization_info_version = 'with_types', compute_exact_num_defaults_for_sparse_columns = 1, index_granularity = 1;
+INSERT INTO t_sparse_part SELECT number, if(number % 4 = 0, number, NULL), NULL, 1 FROM numbers(20);
+
+-- { echoOn }
+SELECT DISTINCT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_sparse_part' AND active AND column IN ('k', 'm') ORDER BY column;
+SELECT (SELECT count() FROM t_sparse_part WHERE assumeNotNull(k) = 0), (SELECT count() FROM t_sparse_part WHERE assumeNotNull(k) = 0 SETTINGS use_partition_pruning = 0, use_skip_indexes = 0, use_query_condition_cache = 0, optimize_use_implicit_projections = 0);
+-- { echoOff }
+
+CREATE TABLE t_sparse_skip (n UInt64, k Nullable(UInt64), m Nullable(UInt64), v UInt64)
+ENGINE = MergeTree ORDER BY assumeNotNull(k)
+SETTINGS nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0,
+         serialization_info_version = 'with_missing_columns', compute_exact_num_defaults_for_sparse_columns = 1, index_granularity = 1,
+         skip_empty_columns_on_insert = 1;
+INSERT INTO t_sparse_skip SELECT number, nullIf(toUInt64(5), toUInt64(5)), NULL, 1 FROM numbers(10);
+
+-- { echoOn }
+SELECT DISTINCT assumeNotNull(k) FROM t_sparse_skip;
+-- { echoOff }
+
+CREATE TABLE t_sparse_proj (n UInt64, k Nullable(UInt64), m Nullable(UInt64), v UInt64, PROJECTION p (SELECT n, k ORDER BY assumeNotNull(k)))
+ENGINE = MergeTree ORDER BY n
+SETTINGS nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0,
+         serialization_info_version = 'with_types', compute_exact_num_defaults_for_sparse_columns = 1, index_granularity = 1;
+INSERT INTO t_sparse_proj SELECT number, if(number % 4 = 0, number, NULL), NULL, 1 FROM numbers(20);
+
+-- { echoOn }
+SELECT groupArray(assumeNotNull(k)) FROM (SELECT k FROM t_sparse_proj ORDER BY assumeNotNull(k)) SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, optimize_read_in_order = 1, max_threads = 1;
+-- { echoOff }
+
 DROP TABLE t_flat;
 DROP TABLE t_part;
 DROP TABLE t_pk;
@@ -94,3 +174,8 @@ DROP TABLE t_final;
 DROP TABLE t_tuple;
 DROP TABLE t_array;
 DROP VIEW v_rows;
+DROP TABLE t_sparse_insert;
+DROP TABLE t_sparse_rewrite;
+DROP TABLE t_sparse_part;
+DROP TABLE t_sparse_skip;
+DROP TABLE t_sparse_proj;

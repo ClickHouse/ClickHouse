@@ -129,6 +129,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Formats/IInputFormat.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/QueryIdHolder.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -2330,6 +2331,48 @@ NamesAndTypesList MergeTreeData::getMinMaxColumns(const StorageInMemoryMetadata 
 NamesAndTypesList MergeTreeData::getMinMaxColumns(const StorageInMemoryMetadata & metadata, const MergeTreeSettingsPtr & data_settings)
 {
     return getMinMaxColumns(metadata, data_settings, MergeTreePartMinMaxIndexColumns::WITH_BLOCK_NUMBER_OFFSET);
+}
+
+NameSet MergeTreeData::getColumnsWithValuesUnderNullReadByKeys(const StorageInMemoryMetadata & metadata)
+{
+    NameSet names;
+    auto add_inputs = [&](const ExpressionActionsPtr & expression)
+    {
+        if (!expression || !QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(expression->getActionsDAG()))
+            return;
+
+        for (const auto & [name, type] : expression->getRequiredColumnsWithTypes())
+        {
+            if (!anyInTypeTree(*type, [](const IDataType & node) { return canContainNull(node); }))
+                continue;
+            if (auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
+                names.insert(column->getNameInStorage());
+        }
+    };
+
+    add_inputs(metadata.getSortingKey().expression);
+    if (metadata.hasPartitionKey())
+        add_inputs(metadata.getPartitionKey().expression);
+    for (const auto & index : metadata.getSecondaryIndices())
+        add_inputs(index.expression);
+
+    return names;
+}
+
+void MergeTreeData::keepSerializationNonSparse(SerializationInfoByName & infos, const NamesAndTypesList & columns, const NameSet & names)
+{
+    if (names.empty() || infos.getSettings().isAlwaysDefault())
+        return;
+
+    auto settings = infos.getSettings();
+    settings.choose_kind = false;
+    for (const auto & [name, type] : columns)
+    {
+        if (!names.contains(name))
+            continue;
+        if (auto it = infos.find(name); it != infos.end())
+            it->second = type->createSerializationInfo(settings);
+    }
 }
 
 ExpressionActionsPtr

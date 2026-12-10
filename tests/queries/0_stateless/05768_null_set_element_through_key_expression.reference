@@ -83,3 +83,36 @@ SELECT count() FROM t_array WHERE a = [NULL, 1];
 10
 SELECT count() FROM t_array WHERE has([[NULL, 1]], a);
 10
+-- { echoOn }
+SELECT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_sparse_insert' AND active AND column IN ('k', 'm') ORDER BY column;
+k	Default
+m	Sparse
+SELECT groupArray(assumeNotNull(k)) FROM (SELECT k FROM t_sparse_insert ORDER BY assumeNotNull(k)) SETTINGS optimize_read_in_order = 1, max_threads = 1;
+[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+SELECT (SELECT count() FROM t_sparse_insert WHERE assumeNotNull(k) = 0), (SELECT count() FROM t_sparse_insert WHERE assumeNotNull(k) = 0 SETTINGS use_primary_key = 0, use_query_condition_cache = 0);
+1	1
+-- { echoOn }
+SELECT count(), min(v) FROM t_sparse_insert FINAL;
+20	2
+-- { echoOn }
+SELECT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_sparse_insert' AND active AND column IN ('k', 'm') ORDER BY column;
+k	Default
+m	Sparse
+SELECT count(), min(v) FROM t_sparse_insert;
+20	2
+-- { echoOn }
+SELECT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_sparse_rewrite' AND active AND column IN ('k', 'm') ORDER BY column;
+k	Default
+m	Sparse
+-- { echoOn }
+SELECT DISTINCT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_sparse_part' AND active AND column IN ('k', 'm') ORDER BY column;
+k	Default
+m	Sparse
+SELECT (SELECT count() FROM t_sparse_part WHERE assumeNotNull(k) = 0), (SELECT count() FROM t_sparse_part WHERE assumeNotNull(k) = 0 SETTINGS use_partition_pruning = 0, use_skip_indexes = 0, use_query_condition_cache = 0, optimize_use_implicit_projections = 0);
+1	1
+-- { echoOn }
+SELECT DISTINCT assumeNotNull(k) FROM t_sparse_skip;
+5
+-- { echoOn }
+SELECT groupArray(assumeNotNull(k)) FROM (SELECT k FROM t_sparse_proj ORDER BY assumeNotNull(k)) SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, optimize_read_in_order = 1, max_threads = 1;
+[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]

@@ -1565,7 +1565,8 @@ getColumnsForNewDataPart(
     const MutationCommands & commands_for_removes,
     size_t num_removes_from_commands,
     bool rewrites_all_columns,
-    bool changes_storage_type)
+    bool changes_storage_type,
+    const NameSet & columns_keeping_values_under_null)
 {
     MutationCommands all_commands;
     all_commands.insert(all_commands.end(), commands_for_interpreter.begin(), commands_for_interpreter.end());
@@ -1770,7 +1771,7 @@ getColumnsForNewDataPart(
             continue;
         }
 
-        if (rechoose_kinds && old_type->equals(*new_type))
+        if (rechoose_kinds && old_type->equals(*new_type) && !columns_keeping_values_under_null.contains(new_name))
         {
             new_info = new_type->createSerializationInfo(rechoose_settings);
             new_info->add(*old_info);
@@ -5789,7 +5790,8 @@ bool MutateTask::prepare()
         : MutationHelpers::getColumnsForNewDataPart(
             ctx->source_part, ctx->updated_header, ctx->storage_columns, ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
             ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames,
-            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type);
+            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type,
+            MergeTreeData::getColumnsWithValuesUnderNullReadByKeys(*ctx->metadata_snapshot));
 
     /// A part cannot be left with no columns: it could not be loaded or read.
     if (new_columns.empty())
