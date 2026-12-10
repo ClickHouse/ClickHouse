@@ -144,6 +144,34 @@ void WorkerPool::resume(size_t worker_id)
     coordinator.enter(worker_id);
 }
 
+void WorkerPool::fail(std::exception_ptr exception_)
+{
+    if (failed.exchange(true))
+        return;
+
+    exception = std::move(exception_);
+    if (options.exception_callback)
+        options.exception_callback();
+
+    pipeline.cancel(IProcessor::CancelReason::Exception);
+    coordinator.stop();
+}
+
+WakeOutcome WorkerPool::wakeWorker()
+{
+    if (coordinator.hasStealer())
+        return WakeOutcome::Skipped;
+
+    if (coordinator.hasSleepers())
+        if (coordinator.wakeOne())
+            return WakeOutcome::Woken;
+
+    if (grow(1) > 0)
+        return WakeOutcome::Spawned;
+
+    return workers_count.load() < max_threads ? WakeOutcome::NoSlot : WakeOutcome::AllBusy;
+}
+
 WorkerPool::WorkerPool(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, const ExecutionOptions & options_, size_t max_threads_, bool concurrency_control)
     : pipeline(pipeline_)
     , options(options_)
@@ -191,7 +219,7 @@ void WorkerPool::run()
     workers_count.fetch_sub(1);
 }
 
-void WorkerPool::runUntil(std::atomic_bool * yield_flag)
+bool WorkerPool::runUntil(std::atomic_bool * yield_flag)
 {
     if (max_threads != 1)
         Wyrd::abort("Step by step execution needs a pool of one thread, got {}", max_threads);
@@ -205,29 +233,13 @@ void WorkerPool::runUntil(std::atomic_bool * yield_flag)
     workers_count.fetch_add(1);
     runSlot(single_slot, yield_flag);
     workers_count.fetch_sub(1);
-}
 
-void WorkerPool::fail(std::exception_ptr exception_)
-{
-    if (failed.exchange(true))
-        return;
-
-    exception = std::move(exception_);
-    if (options.exception_callback)
-        options.exception_callback();
-
-    pipeline.cancel(IProcessor::CancelReason::Exception);
-    coordinator.stop();
+    return !coordinator.isStopped();
 }
 
 void WorkerPool::stop()
 {
     coordinator.stop();
-}
-
-bool WorkerPool::isStopped() const
-{
-    return coordinator.isStopped();
 }
 
 void WorkerPool::join()
@@ -261,21 +273,6 @@ void WorkerPool::finish()
 std::exception_ptr WorkerPool::getException() const
 {
     return exception;
-}
-
-WakeOutcome WorkerPool::wakeWorker()
-{
-    if (coordinator.hasStealer())
-        return WakeOutcome::Skipped;
-
-    if (coordinator.hasSleepers())
-        if (coordinator.wakeOne())
-            return WakeOutcome::Woken;
-
-    if (grow(1) > 0)
-        return WakeOutcome::Spawned;
-
-    return workers_count.load() < max_threads ? WakeOutcome::NoSlot : WakeOutcome::AllBusy;
 }
 
 PoolMetrics WorkerPool::getMetrics() const

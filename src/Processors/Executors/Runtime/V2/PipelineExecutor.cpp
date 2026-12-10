@@ -146,9 +146,7 @@ bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
     if (!pool)
         start(1, /*concurrency_control=*/ !getCurrentCPUSlot());
 
-    pool->runUntil(yield_flag);
-
-    if (!pool->isStopped())
+    if (pool->runUntil(yield_flag))
         return true;
 
     pool->join();

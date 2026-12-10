@@ -48,22 +48,21 @@ class WorkerPool
     size_t grow(size_t threads_needed);
     void preempt(size_t worker_id);
     void resume(size_t worker_id);
+    void fail(std::exception_ptr exception);
+    WakeOutcome wakeWorker();
 
 public:
     WorkerPool(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, const ExecutionOptions & options_, size_t max_threads_, bool concurrency_control);
     ~WorkerPool();
 
     void run();
-    void runUntil(std::atomic_bool * yield_flag);
+    bool runUntil(std::atomic_bool * yield_flag);
 
-    void fail(std::exception_ptr exception);
     void stop();
-    bool isStopped() const;
-
     void join();
     void finish();
+
     std::exception_ptr getException() const;
-    WakeOutcome wakeWorker();
     PoolMetrics getMetrics() const;
 
 private:

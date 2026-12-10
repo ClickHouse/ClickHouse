@@ -210,7 +210,7 @@ size_t Poller::pending() const
 
 void Poller::run()
 {
-    while (!pool.isStopped())
+    while (!pool.coordinator.isStopped())
     {
         metrics.polls += 1;
         const size_t fired = poll(fired_buffer);
