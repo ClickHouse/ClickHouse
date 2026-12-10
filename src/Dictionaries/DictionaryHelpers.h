@@ -778,6 +778,10 @@ public:
             const UInt64 * __restrict keys = simple_keys;
             size_t key_index = current_key_index;
 
+            /// A single key has nothing to overlap its cache miss with: the prefetch would be followed by the lookup at once.
+            if (keys_size - key_index < 2)
+                prefetch_distance = 0;
+
             /// The first keys have no keys before them to be prefetched along with.
             size_t prefetched_end = prefetch_distance ? std::min(key_index + prefetch_distance, keys_size) : key_index;
             for (size_t i = key_index; i < prefetched_end; ++i)
