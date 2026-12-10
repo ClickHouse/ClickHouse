@@ -65,8 +65,11 @@ write_s3 3000
 query s3-rewritten "${S3}"
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+# With parallel replicas the replicas read the S3 file, so the events are in their queries and not in the initial one.
 ${CLICKHOUSE_CLIENT} --query "
-    SELECT replaceOne(log_comment, '06070-', ''), ProfileEvents['VortexMetadataCacheHits'], ProfileEvents['VortexMetadataCacheMisses']
+    SELECT replaceOne(any(log_comment), '06070-', ''), sum(ProfileEvents['VortexMetadataCacheHits']), sum(ProfileEvents['VortexMetadataCacheMisses'])
     FROM system.query_log
-    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06070-%'
-    ORDER BY event_time_microseconds"
+    WHERE type = 'QueryFinish' AND initial_query_id IN (
+        SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND log_comment LIKE '06070-%')
+    GROUP BY initial_query_id
+    ORDER BY min(event_time_microseconds)"
