@@ -108,6 +108,7 @@
 #include <Interpreters/registerInterpreters.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 #include <Access/AccessControl.h>
+#include <Access/Authentication.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Storages/MaterializedView/RefreshSet.h>
@@ -860,7 +861,11 @@ void updateInterfacesWithoutCredentials(const Poco::Util::AbstractConfiguration 
     {
         /// The HTTP control interface of Keeper gives access to its storage and has no authentication.
         /// It is taken from the running listeners rather than from the configuration, see `keeper_http_control_was_started`.
-        keeper_interface_accepts_no_credentials = keeper_http_control_was_started || !dispatcher->getAuthenticationData();
+        /// A configured `client_password` that is empty (or a hash of an empty password) is accepted from a client
+        /// that sends no password, see `KeeperTCPHandler`, so it counts as no password.
+        const auto keeper_authentication = dispatcher->getAuthenticationData();
+        keeper_interface_accepts_no_credentials = keeper_http_control_was_started || !keeper_authentication
+            || Authentication::acceptsEmptyPassword(*keeper_authentication);
     }
 #endif
     access_control.setKeeperInterfaceAcceptsNoCredentials(keeper_interface_accepts_no_credentials);

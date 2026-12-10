@@ -265,6 +265,40 @@ def test_attach_detached_remote_database():
     node.query("DROP DATABASE remote_source_database", **ALICE)
 
 
+def test_attach_detached_table_with_remote_disk():
+    # A short `ATTACH TABLE` builds the disk of the stored definition, which is checked like the engine.
+    # The stored definition is edited to define a remote disk: it is refused before the disk is built.
+    node.query(LOCAL_QUERIES[3], **DEFAULT)
+    metadata_path = node.query(
+        "SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = 'local_disk_table'",
+        **DEFAULT,
+    ).strip()
+    # Relative to the data directory.
+    metadata_path = f"/var/lib/clickhouse/{metadata_path}"
+    node.query("DETACH TABLE local_disk_table", **DEFAULT)
+
+    local_disk = "type = local"
+    remote_disk = "type = web, endpoint = 'http://localhost:8123/ping/'"
+
+    def edit_metadata(old, new):
+        node.exec_in_container(
+            ["bash", "-c", f"sed -i \"s|{old}|{new}|\" {metadata_path}"], user="root"
+        )
+
+    edit_metadata(local_disk, remote_disk)
+    node.query("CREATE USER nobody IDENTIFIED WITH no_password", **DEFAULT)
+    try:
+        error = node.query_and_get_error("ATTACH TABLE local_disk_table", **ALICE)
+        assert "ACCESS_DENIED" in error
+        assert USERS_WITHOUT_PASSWORD in error
+    finally:
+        node.query("DROP USER nobody", **DEFAULT)
+        edit_metadata(remote_disk, local_disk)
+
+    node.query("ATTACH TABLE local_disk_table", **ALICE)
+    cleanup(node)
+
+
 def test_on_cluster():
     # Without `distributed_ddl_use_initial_user_and_roles`, the hosts run an `ON CLUSTER` query without the user,
     # so what they find only then is checked by the initiator: the stored engine of a short `ATTACH` and a disk defined in the query.

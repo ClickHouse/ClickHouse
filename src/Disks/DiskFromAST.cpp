@@ -260,7 +260,8 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     if (!attach && (disk_name.empty() || disk_name == "." || disk_name == ".." || disk_name.contains('/')))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Disk name cannot be empty, `.`, `..` or contain `/` ({})", disk_name);
 
-    /// A short `ATTACH` is exempt like loading at start: it uses the disks of its own stored definition.
+    /// A short `ATTACH` is exempt like loading at start: it uses the disks of its own stored definition. The restriction of remote
+    /// sources is applied to a short `ATTACH` by the user in `InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery`.
     const bool check_remote_hosts = !attach && !stored_definition;
 
     /// A disk that connects to an address given in the query is a remote source, like a table function is.

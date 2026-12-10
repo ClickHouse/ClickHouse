@@ -1297,6 +1297,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
     }
 
+    /// A short `ATTACH` builds the disks of the stored definition without checking them (see `DiskFromAST::createCustomDisk`).
+    /// So a disk that connects to a network address is checked here, like the engine above, which includes the restriction
+    /// of remote sources, see `ContextAccess::checkRemoteSourcesAllowed`.
+    if (create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal() && create.storage
+        && DiskFromAST::definesRemoteDisk(create.storage->ptr()))
+        getContext()->getAccess()->checkRemoteSourcesAllowed();
+
     /// A table function inherited by `CREATE TABLE copy AS src` from `src`.
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
