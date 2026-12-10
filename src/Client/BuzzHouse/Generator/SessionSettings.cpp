@@ -712,6 +712,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"query_plan_push_down_limit", trueOrFalseSetting},
        {"query_plan_push_down_limit_below_limit_by", trueOrFalseSetting},
        {"query_plan_push_down_volume_reducing_functions", trueOrFalseSetting},
+       {"query_plan_remove_unused_subcolumns", trueOrFalseSetting},
        {"query_plan_push_limit_by_into_sort", trueOrFalseSetting},
        {"query_plan_remove_redundant_distinct", trueOrFalseSetting},
        {"query_plan_remove_redundant_sorting", trueOrFalseSetting},
@@ -1957,6 +1958,15 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          [](RandomGenerator & rg, FuzzConfig &)
          {
              static const DB::Strings choices = {"'table'", "'t0'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"output_format_vortex_compression",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"'default'", "'compact'"};
              return rg.pickRandomly(choices);
          },
          {},

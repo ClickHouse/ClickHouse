@@ -81,8 +81,8 @@ bool canFuseAggregationBinaryOperator(const PrometheusQueryTree::BinaryOperator 
     if (left_argument->toString(*context.promql_tree) != right_argument->toString(*context.promql_tree))
         return false;
 
-    const auto & left_range = context.node_range_getter.get(left_argument);
-    const auto & right_range = context.node_range_getter.get(right_argument);
+    const auto & left_range = context.node_range_getter.getEvaluationRange(left_argument);
+    const auto & right_range = context.node_range_getter.getEvaluationRange(right_argument);
 
     return (left_range.start_time == right_range.start_time) && (left_range.end_time == right_range.end_time)
         && (left_range.step == right_range.step) && (left_range.window == right_range.window);
@@ -130,6 +130,8 @@ SQLQueryPiece applyFusedAggregationBinaryOperator(
 
         ASTPtr new_group = transformGroupASTForAggregationOperator(
             left_aggregation, make_intrusive<ASTIdentifier>(ColumnNames::Group), /*drop_metric_name=*/true, res.metric_name_dropped);
+        if (res.metric_name_dropped)
+            res.single_metric_name = false;
 
         builder.select_list.push_back(std::move(new_group));
         builder.select_list.back()->setAlias(ColumnNames::NewGroup);

@@ -81,7 +81,7 @@ data_files_after=$(find "${TABLE_PATH}/data" -name '*.parquet' 2>/dev/null | wc 
 # default partition spec (new spec-id, different columns). writeMetadataFiles re-serializes every
 # rewritten file under the CURRENT default spec only, so the file's partition values would be
 # reinterpreted under the wrong columns/transforms (wrong metadata / out-of-bounds if arity grew).
-# The per-file spec check must reject this before writeDataFiles runs.
+# The per-file partition-fields check must reject this (`NOT_IMPLEMENTED`) before writeDataFiles runs.
 reset
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --async_insert=0 --query "
 CREATE TABLE ${TABLE} (c0 Int32, c1 String) ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet') PARTITION BY (c1) SETTINGS iceberg_format_version=2, allow_experimental_iceberg_compaction=1;
@@ -106,7 +106,7 @@ tmp = os.path.join(md, '.tmp_next'); json.dump(m, open(tmp, 'w'))
 os.rename(tmp, os.path.join(md, f'v{next_n}.metadata.json'))
 PY
 ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --iceberg_metadata_staleness_ms=600000 \
-    --query "OPTIMIZE TABLE ${TABLE}" 2>&1 | grep -oF "BAD_ARGUMENTS" | head -1
+    --query "OPTIMIZE TABLE ${TABLE}" 2>&1 | grep -oF "NOT_IMPLEMENTED" | head -1
 
 # --- OPTIMIZE without any evolution: still compacts -------------------------------------------
 reset

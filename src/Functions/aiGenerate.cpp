@@ -21,11 +21,10 @@ class FunctionAiGenerate final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiGenerate";
 
-    explicit FunctionAiGenerate(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiGenerate(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiGenerate) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiGenerate);
         return std::make_shared<FunctionAiGenerate>(context_);
     }
 
@@ -57,7 +56,7 @@ public:
             {"prompt", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String"},
         };
         FunctionArgumentDescriptors optional_args{
-            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isColumnConst, "const Map(String, String)"},
+            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isConstArgumentColumn, "const Map(String, String)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
         return wrapReturnTypeForNullablePrompt(arguments, 0, std::make_shared<DataTypeString>());
