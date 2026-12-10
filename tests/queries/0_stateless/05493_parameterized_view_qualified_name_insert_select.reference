@@ -27,3 +27,19 @@ a view whose own name has a dot, when the split names a table that is not a para
 1
 an unquoted v.x(...) is the view x of database v, not the view v.x
 0
+SELECT finds a view whose own name has a dot
+execution	7
+x	UInt8
+1
+SELECT finds it also when the split names a table that is not a parameterized view
+7
+an unquoted v.y(...) is the view y of database v, not the view v.y
+UNKNOWN_FUNCTION
+the query tree keeps the name of the view v.y in one part
+1
+EXPLAIN SYNTAX in a subquery does not inline the view v.y for v.y(...)
+FROM v.y(
+a subquery and a stored view read the view v.y
+1
+7
+7

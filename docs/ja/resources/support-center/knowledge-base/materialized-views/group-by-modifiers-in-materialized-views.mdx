@@ -1,0 +1,116 @@
+---
+title: 'materialized view で CUBE、ROLLUP、GROUPING SETS を使用できますか？'
+sidebarTitle: 'materialized view における CUBE、ROLLUP、GROUPING SETS'
+slug: /resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views
+description: 'GROUP BY 修飾子はインクリメンタルmaterialized view でも動作します。小計行が実際の空キーやゼロキーと混在しないよう、ターゲットテーブルに GROUPING カラムを格納してください。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Best Practices']
+keywords: ['materialized view', 'CUBE', 'ROLLUP', 'GROUPING SETS', 'GROUPING', 'subtotals', 'AggregatingMergeTree', 'group_by_use_nulls']
+---
+
+はい。`WITH CUBE`、`WITH ROLLUP`、`GROUPING SETS` は、インクリメンタルmaterialized view の `SELECT` 内でも動作します。ビューは挿入されたブロックごとに小計を計算し、詳細行と並べてターゲットテーブルに書き込みます。この結果を実用的に使うには、2 つの要素が必要です。1 つは異なる挿入処理の行をマージするターゲットテーブル、もう 1 つは小計行と詳細行を区別できるよう、グループ化レベルを格納するカラムです。
+
+## 例 {#example}
+
+ターゲットテーブルは [`AggregatingMergeTree`](/ja/reference/engines/table-engines/mergetree-family/aggregatingmergetree) テーブルで、[`GROUPING`](/ja/reference/functions/aggregate-functions/grouping_function) 関数の結果をその sorting key の先頭カラムとしています。
+
+```sql
+CREATE TABLE visits
+(
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits UInt64
+)
+ENGINE = MergeTree
+ORDER BY (country, device);
+
+CREATE TABLE visits_cube
+(
+    grouping_id UInt64,
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits SimpleAggregateFunction(sum, UInt64)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (grouping_id, country, device);
+
+CREATE MATERIALIZED VIEW visits_cube_mv TO visits_cube AS
+SELECT
+    grouping(country, device) AS grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits
+GROUP BY
+    country,
+    device
+    WITH CUBE;
+
+INSERT INTO visits VALUES
+    ('DE', 'desktop', 10),
+    ('DE', 'mobile', 20),
+    ('FR', 'desktop', 30),
+    ('', 'mobile', 100);
+
+INSERT INTO visits VALUES ('DE', 'mobile', 5);
+```
+
+このビューは `INSERT` ごとに個別に集約するため、バックグラウンドマージで統合されるまでは、ターゲットテーブルに同じキーを持つ行が複数存在します。読み取る際には、再度集約してください：
+
+```sql
+SELECT
+    grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits_cube
+GROUP BY
+    grouping_id,
+    country,
+    device
+ORDER BY
+    grouping_id,
+    country,
+    device;
+```
+
+```text
+    ┌─grouping_id─┬─country─┬─device──┬─hits─┐
+ 1. │           0 │         │ mobile  │  100 │
+ 2. │           0 │ DE      │ desktop │   10 │
+ 3. │           0 │ DE      │ mobile  │   25 │
+ 4. │           0 │ FR      │ desktop │   30 │
+ 5. │           1 │         │         │  100 │
+ 6. │           1 │ DE      │         │   35 │
+ 7. │           1 │ FR      │         │   30 │
+ 8. │           2 │         │ desktop │   40 │
+ 9. │           2 │         │ mobile  │  125 │
+10. │           3 │         │         │  165 │
+    └─────────────┴─────────┴─────────┴──────┘
+```
+
+`grouping(country, device)` は、引数ごとに 1 ビットを割り当てたビットマスクを返します。各ビットは、対応するキーが集約によって除外された場合にセットされます。`0` は詳細行、`1` は国ごとの totals、`2` はデバイスごとの totals、`3` は総計を表します。特定のレベルだけを取得するには、その値でフィルタします。たとえば、国ごとの totals を取得するには `WHERE grouping_id = 1` を指定します。
+
+## グループ化カラムが必要な理由 {#why-the-grouping-column-is-needed}
+
+小計行では、グループ化セットに含まれないキーにはその型のデフォルト値が入ります。ここでは空文字列、数値型であれば `0` です。そのため、小計行は、キーが実際に空またはゼロである詳細行と区別がつきません。この例にもそのような行が含まれており、`country` が空の訪問がそれに当たります。
+
+`grouping_id` がない場合、結果の 1 行目と 9 行目はどちらもキーが `('', 'mobile')` となり、5 行目と 10 行目も同様です。`AggregatingMergeTree` は同じ sorting key を持つ行を合算するため、`(country, device)` だけで並べたターゲットテーブルでは、`('', 'mobile')` の hits が `225`、`('', '')` の hits が `265` になります。どちらの数値も、明細値でも小計でもありません。
+
+## 保存するレベル数を減らす {#store-fewer-levels}
+
+`CUBE` はキーのあらゆる組み合わせを計算するため、キーを 1 つ追加するごとに、挿入のたびに計算・保存されるグループ化セットの数が 2 倍になります。保存するレベル数を減らすには、`WITH CUBE` を `WITH ROLLUP` に置き換えるか、`GROUP BY GROUPING SETS ((country, device), (device), ())` のように必要なレベルを明示的に列挙してください。
+
+## 代替案: 小計行で NULL を使用する {#alternative-null-in-subtotal-rows}
+
+[`group_by_use_nulls`](/ja/reference/settings/session-settings/group-by#group_by_use_nulls) 設定を使用すると、小計行のキーはデフォルト値ではなく `NULL` になります。materialized view でこの設定を使用するには、次のようにします。
+
+* ビューの `SELECT` の末尾に `SETTINGS group_by_use_nulls = 1` を追加します。
+* ターゲットテーブルのキーカラムを `Nullable` として宣言します (例: `LowCardinality(Nullable(String))`) 。
+* この場合、ターゲットテーブルの sorting key に `Nullable` カラムが含まれるため、`MergeTree` 設定 [`allow_nullable_key = 1`](/ja/reference/settings/merge-tree-settings/allow#allow_nullable_key) を指定してターゲットテーブルを作成します。
+
+## 関連ページ {#related-pages}
+
+* [`GROUP BY` 修飾子：`ROLLUP`、`CUBE`、`GROUPING SETS`](/ja/reference/statements/select/group-by#rollup-modifier)
+* [インクリメンタルmaterialized view](/ja/concepts/features/materialized-views/incremental-materialized-view)

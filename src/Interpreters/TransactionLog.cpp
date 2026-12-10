@@ -1,7 +1,6 @@
 #include <Interpreters/TransactionLog.h>
 
 #include <algorithm>
-#include <filesystem>
 #include <limits>
 #include <numeric>
 
@@ -12,15 +11,17 @@
 #include <base/defines.h>
 #include <base/sort.h>
 #include <fmt/ranges.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/ThreadStatus.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/noexcept_scope.h>
-
-namespace fs = std::filesystem;
+#include <Common/timespanFromSeconds.h>
 
 namespace DB
 {
@@ -48,7 +49,14 @@ TransactionLog::TransactionLog(
 void TransactionLog::notifyUpdated()
 {
     log_updated_event->set();
-    latest_snapshot.notify_all();
+    notifySnapshotWaiters();
+}
+
+void TransactionLog::notifySnapshotWaiters()
+{
+    /// Under the mutex, so a waiter cannot miss the notify.
+    std::lock_guard lock{latest_snapshot_mutex};
+    latest_snapshot_changed.notify_all();
 }
 
 void TransactionLog::initLogRoot(const zkutil::ZooKeeperPtr & zookeeper)
@@ -88,7 +96,7 @@ void TransactionLog::initTableNodes(const zkutil::ZooKeeperPtr & zookeeper)
 
 void TransactionLog::waitForUpdate(size_t milliseconds)
 {
-    log_updated_event->tryWait(milliseconds);
+    log_updated_event->tryWait(toPocoMilliseconds(milliseconds));
 }
 
 CSN TransactionLog::lookupGapCSN(const TIDHash & tid_hash) const
@@ -110,7 +118,7 @@ void TransactionLog::publishSnapshot(CSN csn)
 {
     latest_snapshot = csn;
     /// Wakes `waitForCSNLoaded`, which a synchronous COMMIT blocks on.
-    latest_snapshot.notify_all();
+    notifySnapshotWaiters();
 }
 
 void TransactionLog::assertLoaded() const
@@ -120,9 +128,9 @@ void TransactionLog::assertLoaded() const
     chassert(latest_snapshot == last_loaded_csn);
 }
 
-String TransactionLog::tableLastCommittedTidPath(Int64 cross_replica_id) const { return fs::path(zookeeper_path_tables_stamp) / std::to_string(cross_replica_id); }
+String TransactionLog::tableLastCommittedTidPath(Int64 cross_replica_id) const { return zkutil::joinZooKeeperPath(zookeeper_path_tables_stamp, std::to_string(cross_replica_id)); }
 
-String TransactionLog::tableProcessedCSNPath(Int64 cross_replica_id) const { return fs::path(zookeeper_path_tables_processed) / std::to_string(cross_replica_id); }
+String TransactionLog::tableProcessedCSNPath(Int64 cross_replica_id) const { return zkutil::joinZooKeeperPath(zookeeper_path_tables_processed, std::to_string(cross_replica_id)); }
 
 void TransactionLog::forgetDroppedTable(const zkutil::ZooKeeperPtr & zookeeper, Int64 cross_replica_id)
 {
@@ -154,7 +162,7 @@ std::optional<CSN> TransactionLog::loadEntries(const zkutil::ZooKeeperPtr & zook
     std::vector<std::string> entry_paths;
     entry_paths.reserve(entries_count);
     for (auto it = beg; it != end; ++it)
-        entry_paths.emplace_back(fs::path(zookeeper_path_log) / *it);
+        entry_paths.emplace_back(zkutil::joinZooKeeperPath(zookeeper_path_log, *it));
 
     auto entries = zookeeper->get(entry_paths);
 
@@ -624,13 +632,20 @@ void TransactionLog::advanceAffectedTablesStamps(const std::vector<MergeTreeTran
 
 bool TransactionLog::waitForCSNLoaded(CSN csn) const
 {
-    auto current_latest_snapshot = latest_snapshot.load();
-    while (current_latest_snapshot < csn && !stop_flag)
+    /// KILL QUERY has no notifier, so poll for it.
+    static constexpr auto poll_interval = std::chrono::milliseconds(100);
+    const auto loaded_or_stopped = [&] { return csn <= latest_snapshot.load() || stop_flag.load(); };
+    while (true)
     {
-        latest_snapshot.wait(current_latest_snapshot);
-        current_latest_snapshot = latest_snapshot.load();
+        {
+            std::unique_lock lock{latest_snapshot_mutex};
+            latest_snapshot_changed.wait_for(lock, poll_interval, loaded_or_stopped);
+        }
+        if (csn <= latest_snapshot.load())
+            return true;
+        if (stop_flag.load() || (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled()))
+            return false;
     }
-    return csn <= current_latest_snapshot;
 }
 
 CSN TransactionLog::lookupCSNInMap(const TIDHash & tid_hash) const
@@ -678,7 +693,7 @@ CSN TransactionLog::resolveGapCSNFromKeeper(const GetZooKeeper & get_zookeeper, 
             CSN csn = Tx::deserializeCSN(name);
             if (csn > snapshot)
             {
-                gap_paths.emplace_back(fs::path(zookeeper_path_log) / name);
+                gap_paths.emplace_back(zkutil::joinZooKeeperPath(zookeeper_path_log, name));
                 gap_csns.push_back(csn);
             }
         }
@@ -743,7 +758,8 @@ void TransactionLog::sync(const GetZooKeeper & get_zookeeper) const
     CSN newest_csn = Tx::UnknownCSN;
     for (const auto & name : entries_list)
         newest_csn = std::max(newest_csn, Tx::deserializeCSN(name));
-    waitForCSNLoaded(newest_csn);
+    if (!waitForCSNLoaded(newest_csn))
+        CurrentThread::checkIfNotCancelled();
 }
 
 

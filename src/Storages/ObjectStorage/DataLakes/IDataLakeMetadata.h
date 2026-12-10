@@ -14,6 +14,8 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IStorage_fwd.h>
+#include <Storages/IStorageWriteSession.h>
+#include <Storages/MinMaxCountStatistics.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeTableStateSnapshot.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/prepareReadingFromFormat.h>
@@ -139,6 +141,8 @@ public:
     [[nodiscard]] virtual std::optional<size_t> totalRows(ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) const { return {}; }
     static bool supportsTotalBytes(ContextPtr, ObjectStorageType) { return false; }
     [[nodiscard]] virtual std::optional<size_t> totalBytes(ContextPtr) const { return {}; }
+    [[nodiscard]] virtual std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns &, ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) const { return {}; }
 
     /// Data which we are going to read is sorted by sorting key specified in StorageMetadataPtr.
     /// For example in Iceberg it's a valid query to change sort_order for table, but older files will
@@ -184,6 +188,20 @@ public:
         throwNotImplemented("write");
     }
 
+    /// See `IStorage::beginWrite`. nullptr if the sinks from `write` finish their part of the insert themselves.
+    virtual StorageWriteSessionPtr beginWrite(
+        SharedHeader /*sample_block*/,
+        StorageMetadataPtr /*metadata_snapshot*/,
+        const StorageID & /*table_id*/,
+        ObjectStoragePtr /*object_storage*/,
+        StorageObjectStorageConfigurationPtr /*configuration*/,
+        const std::optional<FormatSettings> & /*format_settings*/,
+        ContextPtr /*context*/,
+        std::shared_ptr<DataLake::ICatalog> /*catalog*/)
+    {
+        return nullptr;
+    }
+
     virtual bool optimize(
         const StorageMetadataPtr & /*metadata_snapshot*/,
         ContextPtr /*context*/,
@@ -208,6 +226,12 @@ public:
     }
 
     virtual void checkMutationIsPossible(const MutationCommands & /*commands*/) { throwNotImplemented("mutations"); }
+
+    static bool supportsTruncate() { return false; }
+    virtual void truncate(ContextPtr /*context*/, std::shared_ptr<DataLake::ICatalog> /*catalog*/, const StorageID & /*storage_id*/)
+    {
+        throwNotImplemented("truncate");
+    }
 
     virtual void addDeleteTransformers(ObjectInfoPtr, QueryPipelineBuilder &, const std::optional<FormatSettings> &, FormatParserSharedResourcesPtr, ContextPtr) const { }
     virtual void checkAlterIsPossible(const AlterCommands & /*commands*/) { throwNotImplemented("alter"); }

@@ -75,6 +75,24 @@ Valores possíveis:
 
 Número máximo de arquivos que podem ser retornados em lote pela requisição ListObject
 
+## s3_list_object_parallelism {#s3_list_object_parallelism}
+
+<SettingsInfoBlock type="UInt64" default_value="16" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16"},{"label": "Nova configuração para listar caminhos com globs em armazenamento de objetos compatível com S3 (as funções de tabela `s3` e `s3Cluster`, o motor de tabela `S3` e seus aliases `gcs`, `cosn`, `oss`) com várias requisições `ListObjects` concorrentes, percorrendo a árvore de prefixos comuns em paralelo. previous_value=1, de modo que `compatibility` com versões anteriores à 26.12 restaura o comportamento anterior (listagem serial)."}]}]} />
+
+Número de requisições `ListObjects` concorrentes usadas para listar arquivos quando o caminho contém globs, em leituras de armazenamento de objetos compatível com S3: a função de tabela `s3`, o motor de tabela `S3`, a função de tabela `s3Cluster` e seus aliases `gcs`, `cosn`, `oss`.
+
+Quando o valor é maior que `1`, os arquivos correspondentes são listados percorrendo a árvore de &quot;diretórios&quot; (os prefixos comuns formados pelo delimitador `/`) com até esse número de threads em paralelo, em vez de paginar todo o prefixo em um único fluxo serial. Isso pode acelerar drasticamente consultas em buckets com milhões de objetos, especialmente em layouts particionados hierarquicamente (por exemplo, `year=*/month=*/`), nos quais subárvores inteiras sem correspondência são descartadas durante o percurso.
+
+A listagem começa da mesma forma que a listagem serial: com as duas primeiras páginas (consulte `s3_list_object_keys_size`) das chaves sob o prefixo fixo do caminho. Se todas as chaves couberem nelas, a listagem é idêntica à serial: as mesmas requisições e os arquivos na ordem lexicográfica de suas chaves. Caso contrário, os arquivos dessas páginas vêm primeiro. Se as páginas mostrarem muitos &quot;diretórios&quot; com poucos arquivos cada, nenhum deles excluído pelo caminho, a listagem continua como a serial. Caso contrário, o percurso lista apenas as chaves posteriores a essas páginas, com threads iniciadas sob demanda. As exceções são as consultas que leem a coluna virtual `_tags` e os directory buckets do S3 Express: nesses casos, o percurso começa imediatamente.
+
+O percurso lista os arquivos em ordem não especificada, portanto eles também são lidos em ordem não especificada. Além disso, ele lista cada &quot;diretório&quot; com uma requisição própria, usando o delimitador `/`, e sonda as chaves com requisições de uma única chave, enquanto a listagem serial requisita apenas o prefixo fixo do caminho, sem delimitador, com `s3_list_object_keys_size` chaves por página. Portanto, as credenciais devem permitir essas requisições: uma política de bucket que permita `s3:ListBucket` apenas para aquele prefixo exato, apenas sem delimitador ou apenas com um determinado número de chaves por página é suficiente para a listagem serial, mas não para o percurso. Com uma política desse tipo, use `s3_list_object_parallelism = 1`.
+
+A inferência de esquema e a detecção de particionamento hive sempre usam a listagem serial, de modo que seus resultados não dependem desta configuração.
+
+Um valor `0` ou `1` mantém a listagem serial, como nas versões anteriores à 26.12. Globs recursivos (`**`) sempre usam a listagem serial.
+
 ## s3_min_upload_part_size {#s3_min_upload_part_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16777216" />
@@ -89,6 +107,16 @@ O tamanho mínimo da parte a ser enviada durante um upload multipart para o S3.
 
 Número máximo de valores de `_path` que podem ser extraídos dos filtros da consulta para serem usados na iteração de arquivos
 em vez da listagem via glob. 0 significa desativado.
+
+## s3_request_payer {#s3_request_payer}
+
+<SettingsInfoBlock type="S3RequestPayer" default_value="none" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "none"},{"label": "Nova configuração para acessar buckets do S3 do tipo requester-pays."}]}]} />
+
+Defina como `requester` para acessar um bucket `S3` do tipo requester-pays: assim, cada requisição passa a incluir o cabeçalho `x-amz-request-payer: requester`, e o solicitante paga pela requisição e pela transferência de dados. Valores possíveis: `none` (padrão; o cabeçalho não é enviado), `requester`.
+
+A configuração entra em vigor quando o cliente `S3` é criado e, portanto, se aplica a usos com escopo de consulta, como a função de tabela `s3` e `BACKUP ... TO S3`. Um `SET` posterior por consulta não reconfigura um cliente de longa duração já criado, como um disco `S3` ou uma tabela `S3` com suas próprias credenciais. Nesses casos, use a chave `request_payer` de uma seção de endpoint da configuração do servidor `<s3>` ou da definição do disco, que também tem precedência sobre esta configuração.
 
 ## s3_request_timeout_ms {#s3_request_timeout_ms}
 
@@ -108,6 +136,19 @@ Valores possíveis:
 
 * 0 — `SELECT` lança uma exceção se o arquivo vazio não for compatível com o formato solicitado.
 * 1 — `SELECT` retorna um resultado vazio para um arquivo vazio.
+
+## s3_skip_hidden_files {#s3_skip_hidden_files}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nova configuração: ignora objetos com um segmento de caminho iniciado por `_` ou `.` abaixo do prefixo sem glob ao listar arquivos por glob, como fazem outros leitores do ecossistema Hive. Tabelas com `partition_strategy = 'hive'` sempre ignoram esses caminhos."}]}]} />
+
+Habilita ou desabilita a omissão de caminhos ocultos ao listar arquivos por glob em tabelas com o motor [S3](/pt-BR/reference/engines/table-engines/integrations/s3), ou seja, objetos com um segmento de caminho iniciado por `_` ou `.` abaixo do prefixo sem glob do caminho. Um segmento que contém `=` é um diretório de partição (como `_p=1` para uma coluna de partição `_p`) e não é considerado oculto. Os gravadores do ecossistema Hive (Hive, Spark, Trino) armazenam temporariamente a saída em andamento e gravam objetos marcadores nesses caminhos (`_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`), e a leitura desses objetos gera uma condição de corrida com o commit do gravador: a consulta pode retornar dados não confirmados ou falhar se o gravador renomear ou excluir o objeto armazenado temporariamente durante a leitura. Segmentos dentro do prefixo sem glob não são verificados. Tabelas com `partition_strategy = 'hive'` sempre ignoram caminhos ocultos, independentemente desta configuração.
+
+Valores possíveis:
+
+* 0 — todos os objetos correspondentes ao glob são lidos.
+* 1 — objetos com um segmento de caminho oculto abaixo do prefixo sem glob são ignorados.
 
 ## s3_slow_all_threads_after_network_error {#s3_slow_all_threads_after_network_error}
 
