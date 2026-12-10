@@ -173,3 +173,20 @@ RESTORE TABLE 04401_rocksdb_ts FROM Memory('04401_rocksdb_ts_backup') FORMAT Nul
 SELECT count() FROM timeSeriesMetricFamilies(currentDatabase(), '04401_rocksdb_ts');
 
 DROP TABLE 04401_rocksdb_ts SYNC;
+
+-- A plain BACKUP leaves out the data of the TO target of a refreshable materialized view without APPEND. Restoring
+-- the target on its own, so that no refresh can run, gives an empty table.
+DROP TABLE IF EXISTS 04401_rocksdb_rmv_replace SYNC;
+DROP TABLE IF EXISTS 04401_rocksdb_rmv_target SYNC;
+
+CREATE TABLE 04401_rocksdb_rmv_target (k UInt64, v String) ENGINE = EmbeddedRocksDB PRIMARY KEY k;
+CREATE MATERIALIZED VIEW 04401_rocksdb_rmv_replace REFRESH EVERY 1 YEAR TO 04401_rocksdb_rmv_target EMPTY
+    AS SELECT number AS k, toString(number) AS v FROM numbers(3);
+INSERT INTO 04401_rocksdb_rmv_target VALUES (7, 'x');
+BACKUP TABLE 04401_rocksdb_rmv_replace, TABLE 04401_rocksdb_rmv_target TO Memory('04401_rocksdb_rmv_replace_backup') FORMAT Null;
+DROP TABLE 04401_rocksdb_rmv_replace SYNC;
+DROP TABLE 04401_rocksdb_rmv_target SYNC;
+RESTORE TABLE 04401_rocksdb_rmv_target FROM Memory('04401_rocksdb_rmv_replace_backup') FORMAT Null;
+SELECT count() FROM 04401_rocksdb_rmv_target;
+
+DROP TABLE 04401_rocksdb_rmv_target SYNC;
