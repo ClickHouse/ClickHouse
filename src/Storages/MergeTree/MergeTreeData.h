@@ -653,6 +653,7 @@ public:
     bool supportsStatistics() const override { return true; }
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsQuantizedCodec() const override { return true; }
     bool supportsSparseSerialization() const override { return true; }
     bool supportsPinnedSnapshot() const override { return true; }
 
