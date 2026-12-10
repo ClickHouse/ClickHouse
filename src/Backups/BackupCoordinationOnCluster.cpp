@@ -226,7 +226,7 @@ BackupCoordinationOnCluster::BackupCoordinationOnCluster(
 {
     /// If the current host isn't the initiator then there are other hosts working on this backup (at least the initiator itself).
     if (current_host != kInitiator)
-        setBackupQueryIsSentToOtherHosts();
+        setQueryIsSentToOtherHosts();
 }
 
 BackupCoordinationOnCluster::~BackupCoordinationOnCluster() = default;
@@ -259,12 +259,12 @@ void BackupCoordinationOnCluster::createRootNodes()
     });
 }
 
-void BackupCoordinationOnCluster::setBackupQueryIsSentToOtherHosts()
+void BackupCoordinationOnCluster::setQueryIsSentToOtherHosts()
 {
     stage_sync.setQueryIsSentToOtherHosts();
 }
 
-bool BackupCoordinationOnCluster::isBackupQuerySentToOtherHosts() const
+bool BackupCoordinationOnCluster::isQuerySentToOtherHosts() const
 {
     return stage_sync.isQuerySentToOtherHosts();
 }
