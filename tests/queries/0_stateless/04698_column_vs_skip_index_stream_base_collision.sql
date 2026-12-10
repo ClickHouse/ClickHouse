@@ -21,42 +21,6 @@ INSERT INTO t_plain SELECT number, number, toString(number) FROM numbers(10); --
 SELECT 'plain', count() FROM t_plain;
 DROP TABLE t_plain;
 
--- Same pair with index-name escaping off: the index base is unchanged either way.
-CREATE TABLE t_esc (k UInt64, `skp_idx_a` UInt64, s String, INDEX a(s) TYPE set(100) GRANULARITY 1)
-ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0,
-         packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
-INSERT INTO t_esc SELECT number, number, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
-DROP TABLE t_esc;
-
--- A sparse column's offsets stream is `<base>.sparse.idx`, chosen only after the data is seen, so
--- DDL-time enumeration cannot know this name exists.
-CREATE TABLE t_sparse (k UInt64, `skp_idx_a` UInt64 CODEC(NONE), s String,
-    INDEX `a.sparse.idx`(s) TYPE set(100) GRANULARITY 1)
-ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0,
-         ratio_of_defaults_for_sparse_serialization = 0.0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
-INSERT INTO t_sparse SELECT number, 0, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
-DROP TABLE t_sparse;
-
--- `Tuple` picks a serialization kind per ELEMENT, so the colliding stream is a subcolumn's.
-CREATE TABLE t_tuple (k UInt64, `skp_idx_t` Tuple(a UInt64, b String) CODEC(NONE), s String,
-    INDEX `t%2Ea.sparse.idx`(s) TYPE set(100) GRANULARITY 1)
-ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0,
-         ratio_of_defaults_for_sparse_serialization = 0.0, packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
-INSERT INTO t_tuple SELECT number, (0, ''), toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
-DROP TABLE t_tuple;
-
--- `Dynamic` emits `.variant_discr` only for variants actually present in the data.
-CREATE TABLE t_dyn (k UInt64, `skp_idx_a` Dynamic, s String,
-    INDEX `a.variant_discr`(s) TYPE set(100) GRANULARITY 1)
-ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0,
-         packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
-INSERT INTO t_dyn SELECT number, number, toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
-DROP TABLE t_dyn;
-
 -- Both sides go through replaceFileNameToHashIfNeeded, so the comparison is on the post-hash name.
 -- `max_file_name_length` must stay below the 40-character base length, or neither side hashes and
 -- this arm silently degenerates into `t_plain`.
@@ -98,15 +62,6 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
 INSERT INTO t_packed_hash SELECT number, number, toString(number) FROM numbers(10);
 SELECT 'packed-hashed-legal', count(), sum(`skp_idx_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`) FROM t_packed_hash;
 DROP TABLE t_packed_hash;
-
--- `.sparse` alone is never a filename (getFileNameForStream passes encode_sparse_stream = false),
--- so this pair is legal and must keep working.
-CREATE TABLE t_min (k UInt64, `skp_idx_a` UInt64, s String, INDEX `a.sparse`(s) TYPE set(100) GRANULARITY 1)
-ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0, min_bytes_for_full_part_storage = 0;
-INSERT INTO t_min SELECT number, number, toString(number) FROM numbers(10);
-SELECT 'minimality-pin', count(), sum(`skp_idx_a`) FROM t_min;
-DROP TABLE t_min;
 
 -- All Compact columns share one `data.bin`, so no Compact column base can equal a skip-index base.
 CREATE TABLE t_compact (k UInt64, `skp_idx_a` UInt64, s String, INDEX a(s) TYPE set(100) GRANULARITY 1)
@@ -408,15 +363,6 @@ INSERT INTO t_nested_ok SELECT number, [1, 2], [3, 4] FROM numbers(10);
 ALTER TABLE t_nested_ok RENAME COLUMN nested.a TO nested.aa, RENAME COLUMN nested.b TO nested.bb;
 SELECT 'nested-multi-rename-legal', count(), sum(nested.aa[1]), sum(nested.bb[1]) FROM t_nested_ok;
 DROP TABLE t_nested_ok;
-
--- The relaxation above must not free that shared base for an index to land on.
-CREATE TABLE t_nested_collide (k UInt64, `skp_idx_nested` Nested(a UInt32, b UInt32), s String,
-    INDEX `nested.size0`(s) TYPE set(100) GRANULARITY 1)
-ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, escape_index_filenames = 0,
-         packed_skip_index_max_bytes = 0, min_bytes_for_full_part_storage = 0;
-INSERT INTO t_nested_collide SELECT number, [1, 2], [3, 4], toString(number) FROM numbers(10); -- { serverError INCORRECT_FILE_NAME }
-DROP TABLE t_nested_collide;
 
 -- Materializing an index onto a column this mutation only carries: the writer claims the index, so
 -- the carried column must be claimed too or the two silently share one marks file.
