@@ -423,7 +423,7 @@ bool decodedDefaultConverts(const DataTypePtr & from, const DataTypePtr & to)
     const DataTypePtr to_leaf = ArrowIPC::stripHint(to);
     const WhichDataType which(to_leaf);
     /// A raw-byte field is re-declared, and its empty or zero value reads as the default.
-    const bool raw = WhichDataType(from_leaf).isStringOrFixedString() && (which.isUUID() || ArrowIPC::rawByteWidth(which) != 0);
+    const bool raw = WhichDataType(from_leaf).isStringOrFixedString() && (which.isUUID() || which.isUUID2() || ArrowIPC::rawByteWidth(which) != 0);
     const Field converted = tryConvertFieldToType(raw ? to_leaf->getDefault() : from_default, *to);
     /// No null map is left to read NULL from, and NULL is also what an unimplemented conversion returns.
     return !converted.isNull() && converted == to->getDefault();
@@ -546,11 +546,11 @@ bool variantElementMatchesType(
             return assert_cast<const DataTypeFixedString &>(*to).getN() == n;
         return which.isString() || ((which.isUUID() || which.isUUID2()) && n == 16) || ArrowIPC::rawByteWidth(which) == n;
     }
-    /// `UUID` and `UUID2` are not paired with each other: the decoded element keeps the type its field declares.
-    if (from.isUUID())
-        return which.isUUID() || which.isString();
-    if (from.isUUID2())
-        return which.isUUID2() || which.isString();
+    /// `UUID` and `UUID2` hold the same canonical value, so an explicit schema may request either one for the
+    /// other, as for a plain column; the element cast swaps the halves of the in-memory layout. The element's own
+    /// type stays preferred, so a request naming both keeps each element under its declared type.
+    if (from.isUUID() || from.isUUID2())
+        return which.isUUID() || which.isUUID2() || which.isString();
     if (from.isDecimal())
         return which.isDecimal();
     /// Another scale or time zone is what the flat column path returns for the same request.

@@ -1,0 +1,16 @@
+orc
+5	4
+3	00000000-0000-0000-0000-000000000000	UUID2
+4	00000000-0000-0000-0000-000000000000	UUID2
+1	12345678-1234-5678-1234-567812345678	UUID2
+2	abcdefab-cdef-abcd-efab-cdefabcdefab	UUID2
+5	ffffffff-ffff-ffff-ffff-ffffffffffff	UUID2
+1	['00112233-4455-6677-8899-aabbccddeeff',NULL]
+2	[]
+3	[]
+1	00112233-4455-6677-8899-aabbccddeeff	UUID2
+2	text	String
+3	\N	None
+arrow
+00112233-4455-6677-8899-aabbccddeeff	UUID2
+00112233-4455-6677-8899-aabbccddeeff	UUID

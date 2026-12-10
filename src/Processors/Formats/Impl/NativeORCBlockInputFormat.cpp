@@ -30,6 +30,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeUUID.h>
+#include <DataTypes/DataTypeUUID2.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -2544,13 +2545,19 @@ readIPv6ColumnFromBinaryData(const ORC::ColumnVectorBatch * orc_column, const St
     return {std::move(internal_column), internal_type, column_name};
 }
 
+/// `as_uuid2` reads into the `UUID2` in-memory layout, which keeps the two halves in canonical order
+/// (swapped relative to `UUID`).
 static ColumnWithTypeAndName
-readUUIDColumnFromIcebergBinaryData(const ORC::ColumnVectorBatch * orc_column, const String & column_name)
+readUUIDColumnFromIcebergBinaryData(const ORC::ColumnVectorBatch * orc_column, const String & column_name, bool as_uuid2)
 {
     ColumnPtr holder;
     const auto & strings = getStringColumnFromBatch(orc_column, holder);
 
-    auto internal_type = std::make_shared<DataTypeUUID>();
+    DataTypePtr internal_type;
+    if (as_uuid2)
+        internal_type = std::make_shared<DataTypeUUID2>();
+    else
+        internal_type = std::make_shared<DataTypeUUID>();
     auto internal_column = internal_type->createColumn();
     auto & data = assert_cast<ColumnUUID &>(*internal_column).getData();
     data.resize_fill(orc_column->numElements);
@@ -2565,6 +2572,8 @@ readUUIDColumnFromIcebergBinaryData(const ORC::ColumnVectorBatch * orc_column, c
                 "Value of Iceberg uuid column {} in ORC has {} bytes, expected {}", column_name, value.size(), sizeof(UUID));
         UUIDHelpers::getHighBytes(data[i]) = unalignedLoadBigEndian<UInt64>(value.data());
         UUIDHelpers::getLowBytes(data[i]) = unalignedLoadBigEndian<UInt64>(value.data() + sizeof(UInt64));
+        if (as_uuid2)
+            data[i] = UUIDHelpers::swapHalves(data[i]);
     }
     return {std::move(internal_column), internal_type, column_name};
 }
@@ -2929,7 +2938,7 @@ static bool orcUnionBranchMatchesType(
         case ORC::TypeKind::BINARY:
             return which.isStringOrFixedString() || which.isIPv6() || which.isInt128() || which.isUInt128() || which.isInt256()
                 || which.isUInt256() || which.isDecimal256() || which.isInt512() || which.isUInt512() || which.isDecimal512()
-                || (which.isUUID() && isIcebergUUIDBinary(*orc_branch_type));
+                || ((which.isUUID() || which.isUUID2()) && isIcebergUUIDBinary(*orc_branch_type));
         case ORC::TypeKind::CHAR:
             return which.isStringOrFixedString() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256()
                 || which.isDecimal256() || which.isInt512() || which.isUInt512() || which.isDecimal512();
@@ -3031,7 +3040,7 @@ static bool orcUnionBranchPrefersType(const ORC::Type * orc_branch_type, const D
         case ORC::TypeKind::VARCHAR:
             return which.isString();
         case ORC::TypeKind::BINARY:
-            return which.isUUID() && isIcebergUUIDBinary(*orc_branch_type);
+            return (which.isUUID() || which.isUUID2()) && isIcebergUUIDBinary(*orc_branch_type);
         case ORC::TypeKind::LIST:
             /// An array of the natural pairing of the element, e.g. `Array(Nullable(UUID))` for `array<binary>` with the
             /// attribute `iceberg.binary-type=UUID`, over `Array(IPv6)`.
@@ -3424,9 +3433,16 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
         case ORC::VARCHAR:
         {
             /// Without a hint, read the type that `parseORCType` infers: an enclosing struct, map or union branch
-            /// can reach this leaf without one even when the requested type has `UUID` here.
-            if (isIcebergUUIDBinary(*orc_type) && (!type_hint || isUUID(removeLowCardinalityAndNullable(type_hint))))
-                return readUUIDColumnFromIcebergBinaryData(orc_column, column_name);
+            /// can reach this leaf without one even when the requested type has `UUID` here. A requested `UUID2`
+            /// reads the same canonical bytes into its own layout.
+            if (isIcebergUUIDBinary(*orc_type))
+            {
+                const DataTypePtr uuid_hint = type_hint ? removeLowCardinalityAndNullable(type_hint) : nullptr;
+                if (!uuid_hint || isUUID(uuid_hint))
+                    return readUUIDColumnFromIcebergBinaryData(orc_column, column_name, /*as_uuid2=*/false);
+                if (isUUID2(uuid_hint))
+                    return readUUIDColumnFromIcebergBinaryData(orc_column, column_name, /*as_uuid2=*/true);
+            }
 
             if (type_hint)
             {
