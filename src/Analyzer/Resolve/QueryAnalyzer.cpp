@@ -6899,8 +6899,8 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 /// Resolve array join node in scope
 void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, IdentifierResolveScope & scope, QueryExpressionsAliasVisitor & expressions_visitor)
 {
+    /// The table expression of the ARRAY JOIN is already resolved, see `resolveQueryJoinTreeNode`.
     auto & array_join_node_typed = array_join_node->as<ArrayJoinNode &>();
-    resolveQueryJoinTreeNode(array_join_node_typed.getTableExpressionNode(), scope, expressions_visitor);
 
     std::unordered_set<String> array_join_column_names;
 
@@ -7098,15 +7098,6 @@ void QueryAnalyzer::checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode &
 }
 
 /// Resolve join node in scope
-void QueryAnalyzer::resolveCrossJoin(QueryTreeNodePtr & cross_join_node, IdentifierResolveScope & scope, QueryExpressionsAliasVisitor & expressions_visitor)
-{
-    auto & cross_join_node_typed = cross_join_node->as<CrossJoinNode &>();
-    auto & expressions = cross_join_node_typed.getTableExpressions();
-
-    for (auto & expr : expressions)
-        resolveQueryJoinTreeNode(expr, scope, expressions_visitor);
-}
-
 static bool getColumnsFromTableExpression(
     const QueryTreeNodePtr & root_table_expression,
     NameSet & existing_columns,
@@ -7286,8 +7277,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
     auto & join_node_typed = join_node->as<JoinNode &>();
 
-    resolveQueryJoinTreeNode(join_node_typed.getLeftTableExpressionNode(), scope, expressions_visitor);
-    resolveQueryJoinTreeNode(join_node_typed.getRightTableExpressionNode(), scope, expressions_visitor);
+    /// The left and right table expressions are already resolved, see `resolveQueryJoinTreeNode`.
 
     if (isCorrelatedQueryOrUnionNode(join_node_typed.getLeftTableExpressionNode()))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -7972,6 +7962,25 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
 {
     checkStackSize();
 
+    /** The nodes of the join tree are resolved in post-order: the inputs of a JOIN, of a comma join
+      * and of an ARRAY JOIN are resolved before the node itself, from left to right.
+      * This is done with a loop over the list of nodes instead of a recursion, so the stack depth does not depend
+      * on the number of JOINs. Otherwise a query with about a thousand of JOINs fails with `TOO_DEEP_RECURSION`.
+      *
+      * The list refers to the places of the nodes in the tree, because resolving a node can replace it
+      * with another node, see `inlineViewSubqueryIfNeeded`.
+      */
+    for (auto * node : buildJoinTreeNodesPostOrder(join_tree_node))
+        resolveSingleQueryJoinTreeNode(*node, scope, expressions_visitor);
+}
+
+/** Resolve a single node of the query join tree.
+  *
+  * If the node is a JOIN, a comma join or an ARRAY JOIN, its table expressions
+  * must be already resolved, see `resolveQueryJoinTreeNode`.
+  */
+void QueryAnalyzer::resolveSingleQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, IdentifierResolveScope & scope, QueryExpressionsAliasVisitor & expressions_visitor)
+{
     auto from_node_type = join_tree_node->getNodeType();
 
     auto try_get_original_cte_node = [this](const QueryTreeNodePtr & node) -> QueryTreeNodePtr
@@ -8123,7 +8132,7 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
         }
         case QueryTreeNodeType::CROSS_JOIN:
         {
-            resolveCrossJoin(join_tree_node, scope, expressions_visitor);
+            /// The table expressions of the comma join are already resolved, see `resolveQueryJoinTreeNode`.
             break;
         }
         case QueryTreeNodeType::JOIN:

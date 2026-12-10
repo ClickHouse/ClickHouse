@@ -1,3 +1,4 @@
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -792,6 +793,10 @@ static BitSet predicateNullRejectingRelations(const ActionsDAG::Node * node, con
 
 void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit)
 {
+    /// The recursion goes through `addChildQueryGraph` and `optimizeJoinLogicalImpl`,
+    /// and its depth is proportional to the number of JOINs in a chain.
+    checkStackSize();
+
     auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
     if (!join_step)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "JoinStepLogical expected");
