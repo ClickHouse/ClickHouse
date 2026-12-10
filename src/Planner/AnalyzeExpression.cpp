@@ -10,15 +10,20 @@
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/LambdaNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/Utils.h>
 #include <base/find_symbols.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnConst.h>
 #include <Common/checkStackSize.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/quoteString.h>
 #include <Functions/FunctionFactory.h>
@@ -41,6 +46,7 @@
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
+#include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerSteps.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerCorrelatedSubqueries.h>
@@ -297,6 +303,136 @@ static bool hasSubqueryOrInOverTable(const IAST & ast)
     return false;
 }
 
+/// The standalone actions name a column by its name and a function or a constant by its action name
+/// (`modulo(a, 2_UInt8)` for `a % 2`), and `PlannerActionsVisitor` reuses an action by its name. A
+/// column may have the name of an action of the expression, e.g. a column named `modulo(a, 2_UInt8)`
+/// next to `a % 2`. Then the function would be taken for the column, and the expression would silently
+/// compute another value. Such columns are renamed to unique names in the query tree before the actions
+/// are built, and their inputs get the original names back afterwards (`restoreRenamedInputs`).
+///
+/// The traversal follows what `PlannerActionsVisitor` names: it does not enter subqueries, tables, the
+/// set of `IN`, or the arguments of `exists`, which have their own scopes.
+class RenameColumnsCollidingWithActionNames
+{
+public:
+    explicit RenameColumnsCollidingWithActionNames(const PlannerContext & planner_context_)
+        : planner_context(planner_context_)
+    {}
+
+    void rename(QueryTreeNodePtr & expression_list)
+    {
+        collect(expression_list);
+
+        for (const auto & column_name : column_names)
+        {
+            if (action_names.contains(column_name))
+                renamed_columns.emplace(column_name, fmt::format("__analyze_expression_column_{}", renamed_columns.size()));
+        }
+
+        if (!renamed_columns.empty())
+            replace(expression_list);
+    }
+
+    /// Give the inputs of the renamed columns their original names back.
+    void restoreRenamedInputs(ActionsDAG & actions) const
+    {
+        if (renamed_columns.empty())
+            return;
+
+        UnorderedMapWithMemoryTracking<String, String> original_names;
+        for (const auto & [original_name, new_name] : renamed_columns)
+            original_names.emplace(new_name, original_name);
+
+        for (const auto * input : actions.getInputs())
+        {
+            if (auto it = original_names.find(input->result_name); it != original_names.end())
+                const_cast<ActionsDAG::Node *>(input)->result_name = it->second;
+        }
+    }
+
+private:
+    /// Whether `node` is a column of the table, as opposed to an argument of a lambda or an `ALIAS` column.
+    static bool isTableColumn(const ColumnNode & column_node)
+    {
+        if (column_node.hasExpression())
+            return false;
+        auto column_source = column_node.getColumnSourceOrNull();
+        return column_source && column_source->getNodeType() == QueryTreeNodeType::TABLE;
+    }
+
+    template <typename Visitor>
+    static void forEachExpressionChild(QueryTreeNodePtr & node, Visitor && visitor)
+    {
+        if (auto * list_node = node->as<ListNode>())
+        {
+            for (auto & child : list_node->getNodes())
+                visitor(child);
+        }
+        else if (auto * function_node = node->as<FunctionNode>())
+        {
+            if (function_node->getFunctionName() == "exists")
+                return;
+
+            bool is_in_function = isNameOfInFunction(function_node->getFunctionName());
+            auto & arguments = function_node->getArguments().getNodes();
+            for (size_t i = 0; i < arguments.size(); ++i)
+            {
+                auto argument_type = arguments[i]->getNodeType();
+                if ((is_in_function && i == 1) || argument_type == QueryTreeNodeType::QUERY || argument_type == QueryTreeNodeType::UNION
+                    || argument_type == QueryTreeNodeType::TABLE || argument_type == QueryTreeNodeType::TABLE_FUNCTION)
+                    continue;
+                visitor(arguments[i]);
+            }
+        }
+        else if (auto * lambda_node = node->as<LambdaNode>())
+        {
+            visitor(lambda_node->getExpression());
+        }
+    }
+
+    void collect(QueryTreeNodePtr & node)
+    {
+        checkStackSize();
+
+        if (!visited.insert(node.get()).second)
+            return;
+
+        auto node_type = node->getNodeType();
+        if (node_type == QueryTreeNodeType::FUNCTION || node_type == QueryTreeNodeType::CONSTANT)
+            action_names.insert(calculateActionNodeName(node, planner_context, node_to_name, /*use_column_identifier_as_action_node_name=*/ false));
+        else if (const auto * column_node = node->as<ColumnNode>(); column_node && isTableColumn(*column_node))
+            column_names.insert(column_node->getColumnName());
+
+        forEachExpressionChild(node, [this](QueryTreeNodePtr & child) { collect(child); });
+    }
+
+    void replace(QueryTreeNodePtr & node)
+    {
+        checkStackSize();
+
+        if (const auto * column_node = node->as<ColumnNode>(); column_node && isTableColumn(*column_node))
+        {
+            if (auto it = renamed_columns.find(column_node->getColumnName()); it != renamed_columns.end())
+                node = std::make_shared<ColumnNode>(NameAndTypePair{it->second, column_node->getColumnType()}, column_node->getColumnSourceWeak());
+            return;
+        }
+
+        if (!replaced.insert(node.get()).second)
+            return;
+
+        forEachExpressionChild(node, [this](QueryTreeNodePtr & child) { replace(child); });
+    }
+
+    const PlannerContext & planner_context;
+    QueryTreeNodeToName node_to_name;
+    NameSet action_names;
+    NameSet column_names;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> replaced;
+    /// The original name of a column -> its unique name.
+    UnorderedMapWithMemoryTracking<String, String> renamed_columns;
+};
+
 static CoreAnalysisResult buildExpressionCoreDAG(
     const ASTPtr & expression_ast,
     const NamesAndTypesList & available_columns,
@@ -481,6 +617,9 @@ static CoreAnalysisResult buildExpressionCoreDAG(
 
     RebuildFunctionsWithContextVisitor(context).visit(expression_list);
 
+    RenameColumnsCollidingWithActionNames rename_colliding_columns(*planner_context);
+    rename_colliding_columns.rename(expression_list);
+
     collectSourceColumns(expression_list, planner_context, false);
     collectSets(expression_list, *planner_context);
 
@@ -616,6 +755,8 @@ static CoreAnalysisResult buildExpressionCoreDAG(
         if (!found)
             actions.addInput(name, type);
     }
+
+    rename_colliding_columns.restoreRenamedInputs(actions);
 
     /// The synthetic `_dummy` column (added above when `available_columns` was empty, so
     /// that `StorageDummy` stays constructible) must remain internal: it exists only to let
