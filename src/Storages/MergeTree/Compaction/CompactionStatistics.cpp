@@ -284,7 +284,16 @@ UInt64 estimatePackedSkipIndexAccumulators(
                     stored_in_every_part = false;
                     break;
                 }
-                source_index_bytes = saturatingAdd(source_index_bytes, saturatingAdd(size.data_compressed, size.marks));
+                /// The merge re-encodes the index with the current codecs, which can expand it past the source
+                /// files: e.g. `marks_compression_codec` changed from `ZSTD` to `NONE`. So bound each file by its
+                /// unencoded volume as well - the uncompressed data, and one mark per granule of the part per
+                /// substream for the marks (an index granule spans at least one data granule).
+                const UInt64 data_bytes = std::max<UInt64>(size.data_compressed, size.data_uncompressed);
+                const UInt64 unencoded_marks_bytes = saturatingStreamsTimesBuffer(
+                    index.getSubstreams().size(),
+                    saturatingStreamsTimesBuffer(part->getMarksCount(), part->index_granularity_info.getMarkSizeInBytes()));
+                const UInt64 marks_bytes = std::max<UInt64>(size.marks, unencoded_marks_bytes);
+                source_index_bytes = saturatingAdd(source_index_bytes, saturatingAdd(data_bytes, marks_bytes));
             }
             if (stored_in_every_part)
                 estimate = std::min(worst_case, saturatingStreamsTimesBuffer(2, source_index_bytes));
@@ -2774,15 +2783,18 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 saturatingStreamsTimesBuffer(streams, 2 * codec_overhead)));
     };
     /// `marks_file_bytes` is the encoded marks volume of one marks file of the writer being priced.
-    const auto marks_worst_case_write_buffer_size = [&](bool adaptive_stream, UInt64 marks_file_bytes) -> UInt64
+    /// `with_marks_compressor` is false for a compact writer that does not compress its marks: unlike a wide
+    /// stream, it does not create the marks compressor at all.
+    const auto marks_worst_case_write_buffer_size = [&](bool adaptive_stream, UInt64 marks_file_bytes, bool with_marks_compressor) -> UInt64
     {
+        const UInt64 marks_compressor_size = with_marks_compressor ? marks_compress_block_size + marks_compression_scratch : 0;
         if (remote_write_buffer_size == 0)
-            return marks_compress_block_size + marks_compression_scratch + MergeTreeWriterStream::MARKS_FILE_BUFFER_SIZE;
+            return marks_compressor_size + MergeTreeWriterStream::MARKS_FILE_BUFFER_SIZE;
         return saturatingAdd(
             stream_remote_write_buffer_size(
                 MergeTreeWriterStream::MARKS_FILE_BUFFER_SIZE, adaptive_stream, marks_file_bytes,
                 marks_remote_write_buffer_size_for(marks_file_bytes)),
-            marks_compress_block_size + marks_compression_scratch);
+            marks_compressor_size);
     };
     const auto worst_case_write_buffer_size = [&](UInt64 max_compress_block_size, bool adaptive_stream, UInt64 marks_file_bytes)
     {
@@ -2791,7 +2803,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 stream_remote_write_buffer_size(max_compress_block_size, adaptive_stream, multipart_written_bytes, remote_write_buffer_size),
                 max_compress_block_size + compression_scratch(max_compress_block_size, data_codecs))
             : 2 * max_compress_block_size + compression_scratch(max_compress_block_size, data_codecs);
-        return saturatingAdd(data_worst_case, marks_worst_case_write_buffer_size(adaptive_stream, marks_file_bytes));
+        return saturatingAdd(data_worst_case, marks_worst_case_write_buffer_size(adaptive_stream, marks_file_bytes, /*with_marks_compressor=*/ true));
     };
     /// The worst case of a non-adaptive stream, also used where the adaptive split is not known.
     const UInt64 write_buffer_size
@@ -2820,16 +2832,21 @@ static UInt64 estimateNeededMemoryForMergeImpl(
             compact_block_size = context->getSettingsRef()[Setting::max_compress_block_size];
         return std::min<UInt64>(compact_block_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
     };
-    const auto compact_eager_buffers = [&](UInt64 compact_block_size, size_t compressors)
+    /// `MergeTreeDataPartWriterCompact` creates its marks compressor only when the marks are compressed, so
+    /// `marks_compress_block_size` is not charged for a compact writer with `compress_marks` disabled.
+    const auto compact_eager_buffers = [&](UInt64 compact_block_size, size_t compressors, bool marks_compressed)
     {
         const UInt64 file_buffer_size = remote_write_buffer_size != 0
             ? std::min<UInt64>(compact_block_size, DBMS_DEFAULT_BUFFER_SIZE)
             : compact_block_size;
+        const UInt64 marks_buffers = marks_compressed
+            ? marks_eager_buffers(/*adaptive_stream=*/ false)
+            : MergeTreeWriterStream::MARKS_FILE_BUFFER_SIZE;
         return saturatingAdd(
-            file_buffer_size + marks_eager_buffers(/*adaptive_stream=*/ false),
+            file_buffer_size + marks_buffers,
             saturatingStreamsTimesBuffer(compressors, DBMS_DEFAULT_BUFFER_SIZE));
     };
-    const auto compact_worst_case = [&](UInt64 compact_block_size, size_t compressors, UInt64 marks_file_bytes)
+    const auto compact_worst_case = [&](UInt64 compact_block_size, size_t compressors, UInt64 marks_file_bytes, bool marks_compressed)
     {
         const UInt64 compressors_size
             = saturatingStreamsTimesBuffer(compressors, DBMS_DEFAULT_BUFFER_SIZE + compression_scratch(DBMS_DEFAULT_BUFFER_SIZE, data_codecs));
@@ -2840,7 +2857,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 stream_remote_write_buffer_size(compact_block_size, /*adaptive_stream=*/ false, multipart_written_bytes, remote_write_buffer_size),
                 compressors_size)
             : saturatingAdd(compact_block_size, compressors_size);
-        return saturatingAdd(data_worst_case, marks_worst_case_write_buffer_size(/*adaptive_stream=*/ false, marks_file_bytes));
+        return saturatingAdd(data_worst_case, marks_worst_case_write_buffer_size(/*adaptive_stream=*/ false, marks_file_bytes, marks_compressed));
     };
     const UInt64 output_compact_block_size = resolve_compact_block_size(settings);
     const size_t output_compact_compressors = output_is_compact
@@ -2848,7 +2865,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
         : 0;
 
     const UInt64 output_worst_case = output_is_compact
-        ? compact_worst_case(output_compact_block_size, output_compact_compressors, output_encoded_marks_bytes_per_stream)
+        ? compact_worst_case(output_compact_block_size, output_compact_compressors, output_encoded_marks_bytes_per_stream, settings[MergeTreeSetting::compress_marks])
         : wide_worst_case(output_stream_counts, write_buffer_size, adaptive_write_buffer_size, base_min_compress_block_size);
 
     /// A stream whose data volume this estimate cannot derive from the source parts - a rebuilt projection,
@@ -2897,7 +2914,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     const UInt64 output_marks_term = saturatingStreamsTimesBuffer(3, output_marks_bytes);
 
     const UInt64 output_eager_write_buffers = output_is_compact
-        ? compact_eager_buffers(output_compact_block_size, output_compact_compressors)
+        ? compact_eager_buffers(output_compact_block_size, output_compact_compressors, settings[MergeTreeSetting::compress_marks])
         : eager_write_buffers(output_stream_counts, part_view_output_columns, base_max_compress_block_size, base_min_compress_block_size);
     /// The data every stream writes is bounded by what the merge reads plus the synthesized fixed-size
     /// defaults; the marks are written by every stream's marks compressor (a single one for a compact part).
@@ -2914,7 +2931,9 @@ static UInt64 estimateNeededMemoryForMergeImpl(
         ? scratch_for_streams(output_compact_compressors, DBMS_DEFAULT_BUFFER_SIZE, 1)
         : scratch_for_streams(output_stream_counts.total, base_max_compress_block_size, output_stream_counts.total);
     const UInt64 output_data_bound = saturatingAdd(
-        saturatingAdd(output_eager_write_buffers + 3 * sum_input_bytes_uncompressed + default_filled_term, output_scratch),
+        saturatingAdd(
+            saturatingAdd(saturatingAdd(output_eager_write_buffers, saturatingStreamsTimesBuffer(3, sum_input_bytes_uncompressed)), default_filled_term),
+            output_scratch),
         output_marks_term);
 
     UInt64 output_memory = std::min(output_worst_case, output_data_bound);
@@ -3688,7 +3707,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 {
                     const UInt64 marks_file_bytes = projection_encoded_marks_bytes_per_stream(is_compact);
                     return is_compact
-                        ? compact_worst_case(projection_compact_block_size, projection_compact_compressors, marks_file_bytes)
+                        ? compact_worst_case(projection_compact_block_size, projection_compact_compressors, marks_file_bytes, projection_settings[MergeTreeSetting::compress_marks])
                         : wide_worst_case(
                             projection_wide_stream_counts,
                             worst_case_write_buffer_size(projection_max_compress_block_size, /*adaptive_stream=*/ false, marks_file_bytes),
@@ -3707,7 +3726,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 const auto projection_format_eager_buffers = [&](bool is_compact)
                 {
                     return is_compact
-                        ? compact_eager_buffers(projection_compact_block_size, projection_compact_compressors)
+                        ? compact_eager_buffers(projection_compact_block_size, projection_compact_compressors, projection_settings[MergeTreeSetting::compress_marks])
                         : eager_write_buffers(projection_wide_stream_counts, projection_column_list, projection_max_compress_block_size, projection_min_compress_block_size);
                 };
                 const UInt64 projection_eager_write_buffers = std::max(
@@ -3812,7 +3831,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
         }
     }
 
-    return input_memory + output_memory + projection_memory;
+    return saturatingAdd(saturatingAdd(input_memory, output_memory), projection_memory);
 }
 
 MergeTreeData::PartCompressionCodec resolveMergedPartCodec(
