@@ -1804,10 +1804,13 @@ FingerprintSample sampleFingerprintKeys(
     const FingerprintProbeKeys & keys,
     const HashJoinTable & table,
     std::span<UInt64> buffer,
-    std::span<const size_t> positions = {})
+    std::span<const size_t> positions = {},
+    FingerprintProbeHistory * short_block_history = nullptr)
 {
     size_t eligible = 0;
     const size_t source = visitFingerprintSample(block, keys, buffer.size(), positions, [&](UInt64 key) { buffer[eligible++] = key; });
+    if (short_block_history)
+        short_block_history->observeShortBlockKeys(buffer.first(eligible));
     return summarizeFingerprintKeys(table, buffer.first(eligible), source);
 }
 
@@ -2265,6 +2268,28 @@ bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block, std:
     return inactive_bucket_rows == eligible;
 }
 
+void FingerprintProbeHistory::observeShortBlockKeys(std::span<const uint64_t> keys)
+{
+    /// Keep a reproducible 1/32 subset of *keys*, rather than rows: repeated keys enter together.
+    /// The upper bits form the comparison tag, independently of the low bits used for sampling.
+    const auto salt = intHash64(sample_seed ^ 0x726563757272656eULL);
+    for (const auto key : keys)
+    {
+        const auto hash = intHash64(key ^ salt);
+        if (hash & 31)
+            continue;
+        short_block_tags[short_block_tag_count++] = static_cast<uint16_t>(hash >> 48);
+        if (short_block_tag_count == short_block_tags.size())
+        {
+            std::sort(short_block_tags.begin(), short_block_tags.end());
+            const size_t distinct = std::unique(short_block_tags.begin(), short_block_tags.end()) - short_block_tags.begin();
+            /// Tag collisions can affect the choice, so keep the index and reconsider in the next window.
+            short_block_keys_recur = AutoFingerprintPolicy::hasFrequentKeyReuse(distinct, short_block_tags.size());
+            short_block_tag_count = 0;
+        }
+    }
+}
+
 bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, FingerprintProbeHistory * stream)
 {
     auto & table = *data->tables.front();
@@ -2306,16 +2331,26 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, Fingerprint
     }
     constexpr size_t rows = AutoFingerprintPolicy::monitor_sample_rows;
     std::array<UInt64, rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix before lookup
-    const auto sample = sampleFingerprintKeys(block, *keys, table, buffer, positions);
+    if (stream && positions.empty())
+    {
+        /// Full-size blocks have their own reuse checks. Start a fresh window if short blocks resume.
+        stream->short_block_tag_count = 0;
+        stream->short_block_keys_recur = false;
+    }
+    const auto sample = sampleFingerprintKeys(block, *keys, table, buffer, positions, positions.empty() ? nullptr : stream);
     /// A block of `NULL` or masked keys has no tag comparisons to make. Keep the index for the next block.
     if (!sample.eligible)
         return true;
-    const bool frequent_hits = table.shouldDisableFingerprintBucket(0, sample.eligible, sample.hits, /*repeats=*/0);
-    const bool repeated_keys = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse && sample.eligible >= rows / 2
+    const size_t repeats = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse ? sample.eligible - sample.distinct : 0;
+    const bool retire_window = table.shouldDisableFingerprintBucket(0, sample.eligible, sample.hits, repeats);
+    const bool repeated_keys = repeats && sample.eligible >= rows / 2
         && AutoFingerprintPolicy::hasFrequentKeyReuse(sample.distinct, sample.eligible);
-    if (frequent_hits || repeated_keys)
+    if (retire_window || repeated_keys)
+    {
         disableFingerprintBucket(0);
-    return false;
+        return false;
+    }
+    return stream && stream->short_block_keys_recur;
 }
 
 JoinResultPtr HashJoin::runJoinDispatch(

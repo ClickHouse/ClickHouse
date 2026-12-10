@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <span>
 
 namespace DB
 {
@@ -30,6 +32,12 @@ struct FingerprintProbeHistory
     uint64_t sample_seed = 0;
     uint64_t monitored_short_rows = 0;
     bool last_monitor_used_ordinary = false;
+
+    /// A sparse sample of key hashes from successive short blocks, private to this probe stream.
+    std::array<uint16_t, 128> short_block_tags{};
+    uint8_t short_block_tag_count = 0;
+    bool short_block_keys_recur = false;
+    void observeShortBlockKeys(std::span<const uint64_t> keys);
 };
 
 }
