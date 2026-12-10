@@ -200,6 +200,19 @@ SELECT count() FROM
 );
 DROP TABLE t_key_runs_sparse;
 
+-- Compiled from the first execution: the runs add into states created by compiled code.
+SELECT 'compiled aggregate functions';
+SELECT count() FROM
+(
+    (SELECT * FROM (SELECT intDiv(number, 3000) AS k, count(), sum(number), avg(number), min(number), max(number), sumIf(number, number % 3 = 0), avg(nullIf(number % 7, 0)), avgWeighted(number, number % 5) FROM numbers(300000) GROUP BY k SETTINGS max_block_size = 20000, enable_adaptive_aggregator = 0, compile_aggregate_expressions = 1, min_count_to_compile_aggregate_expression = 0, optimize_group_by_constant_keys = 1)
+     EXCEPT ALL
+     SELECT * FROM (SELECT intDiv(number, 3000) AS k, count(), sum(number), avg(number), min(number), max(number), sumIf(number, number % 3 = 0), avg(nullIf(number % 7, 0)), avgWeighted(number, number % 5) FROM numbers(300000) GROUP BY k SETTINGS max_block_size = 20000, enable_adaptive_aggregator = 0, compile_aggregate_expressions = 1, min_count_to_compile_aggregate_expression = 0, optimize_group_by_constant_keys = 0))
+    UNION ALL
+    (SELECT * FROM (SELECT intDiv(number, 3000) AS k, count(), sum(number), avg(number), min(number), max(number), sumIf(number, number % 3 = 0), avg(nullIf(number % 7, 0)), avgWeighted(number, number % 5) FROM numbers(300000) GROUP BY k SETTINGS max_block_size = 20000, enable_adaptive_aggregator = 0, compile_aggregate_expressions = 1, min_count_to_compile_aggregate_expression = 0, optimize_group_by_constant_keys = 0)
+     EXCEPT ALL
+     SELECT * FROM (SELECT intDiv(number, 3000) AS k, count(), sum(number), avg(number), min(number), max(number), sumIf(number, number % 3 = 0), avg(nullIf(number % 7, 0)), avgWeighted(number, number % 5) FROM numbers(300000) GROUP BY k SETTINGS max_block_size = 20000, enable_adaptive_aggregator = 0, compile_aggregate_expressions = 1, min_count_to_compile_aggregate_expression = 0, optimize_group_by_constant_keys = 1))
+);
+
 -- Blocks of one value or of several keys, also of more than eight runs, with keys of 2, 4 and 8 bytes and `FixedString(1)`,
 -- are aggregated in batches of one place per run only with the setting on; with it off they take one place per row. The
 -- one-value blocks have `FixedString(1)` and `UInt16` keys: their per-row paths have no consecutive-keys cache, which takes

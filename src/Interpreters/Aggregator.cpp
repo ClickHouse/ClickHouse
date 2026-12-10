@@ -2247,7 +2247,8 @@ void NO_INLINE Aggregator::executeImplBatch(
     top_k_rows.finish(key_end - key_start);
 
     const bool has_only_one_value = top_k ? false : state.hasOnlyOneValueSinceLastReset();
-    const bool use_jit = use_compiled_functions && !top_k;
+    /// For one place, the native batches are faster than the compiled loop for most functions.
+    const bool use_jit = use_compiled_functions && !top_k && !all_keys_are_const;
     const bool skip_aggregation = top_k && all_keys_are_const && places[key_start] == nullptr;
 
     if (!skip_aggregation)
