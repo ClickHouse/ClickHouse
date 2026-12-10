@@ -547,13 +547,39 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
         ? snapshot_object->getValue<Int32>(f_schema_id)
         : parseCurrentTableSchema(metadata_object).second;
 
+    const Poco::JSON::Array::Ptr partition_specs = tryGetPartitionSpecs(metadata_object);
+
+    ManifestFileCacheKeys manifest_list_entries;
+    if (snapshot_object->has(f_manifest_list))
+    {
+        const auto manifest_list_file_path = IcebergPathFromMetadata::deserialize(snapshot_object->getValue<String>(f_manifest_list));
+        manifest_list_entries = getManifestList(object_storage, persistent_components, local_context, manifest_list_file_path, log);
+
+        /// A manifest list entry names one of the table's partition specs.
+        UnorderedSetWithMemoryTracking<Int32> spec_ids;
+        if (partition_specs)
+            for (UInt32 i = 0; i < partition_specs->size(); ++i)
+                if (const auto spec = partition_specs->getObject(i); spec && spec->has(f_spec_id))
+                    spec_ids.insert(spec->getValue<Int32>(f_spec_id));
+
+        for (const auto & entry : manifest_list_entries)
+            if (!spec_ids.contains(entry.partition_spec_id))
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Manifest '{}' in the manifest list '{}' refers to the partition spec {}, which is not in '{}' of the table metadata",
+                    entry.manifest_file_path,
+                    manifest_list_file_path,
+                    entry.partition_spec_id,
+                    f_partition_specs);
+    }
+    else
+    {
+        /// The manifests embedded in a snapshot have no manifest list entries, and so no partition spec ids to check.
+        manifest_list_entries = getEmbeddedManifests(snapshot_object);
+    }
 
     return std::make_shared<IcebergDataSnapshot>(
-        snapshot_object->has(f_manifest_list)
-            ? getManifestList(
-                  object_storage, persistent_components, local_context,
-                  IcebergPathFromMetadata::deserialize(snapshot_object->getValue<String>(f_manifest_list)), log)
-            : getEmbeddedManifests(snapshot_object),
+        std::move(manifest_list_entries),
         snapshot_id,
         schema_id,
         total_rows,
@@ -561,7 +587,7 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
         total_position_deletes,
         total_equality_deletes,
         refresh_cursor,
-        tryGetPartitionSpecs(metadata_object),
+        partition_specs,
         metadata_object->getArray(f_statistics),
         metadata_object->getValue<Int32>(f_format_version),
         IcebergSchemaProcessor::makeLegacySchemaScope(metadata_object));
