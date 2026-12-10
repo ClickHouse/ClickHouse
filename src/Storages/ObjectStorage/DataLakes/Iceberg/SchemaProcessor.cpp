@@ -1971,7 +1971,7 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
         }
     }
 
-    const auto specs = metadata_object->getArray(f_partition_specs);
+    const auto specs = tryGetPartitionSpecs(metadata_object);
     if (!specs)
         return;
     for (UInt32 i = 0; i < specs->size(); ++i)
@@ -2046,6 +2046,26 @@ std::vector<std::optional<Int32>> getPartitionSpecFieldIds(const Poco::JSON::Arr
         for (size_t i = 0; i < result.size(); ++i)
             result[i] = static_cast<Int32>(1000 + i);
     return result;
+}
+
+Poco::JSON::Array::Ptr tryGetPartitionSpecs(const Poco::JSON::Object::Ptr & metadata)
+{
+    if (metadata->has(f_partition_specs))
+        return metadata->getArray(f_partition_specs);
+
+    if (tryGetInt32Value(metadata, f_format_version) != 1)
+        return nullptr;
+
+    auto fields = metadata->getArray(f_partition_spec);
+    if (!fields)
+        return nullptr;
+
+    Poco::JSON::Object::Ptr spec = new Poco::JSON::Object;
+    spec->set(f_spec_id, 0);
+    spec->set(f_fields, fields);
+    Poco::JSON::Array::Ptr specs = new Poco::JSON::Array;
+    specs->add(spec);
+    return specs;
 }
 
 
