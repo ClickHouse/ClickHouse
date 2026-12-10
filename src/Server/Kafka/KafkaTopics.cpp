@@ -208,6 +208,15 @@ TopicResolution makeTopic(
 
         topic->partition_column = identifier->name();
 
+        /// A produced record is written with its partition converted to the type of the partition column, so a partition
+        /// that the type cannot represent (e.g. 256 for `UInt8`) would wrap around into another one.
+        const auto & partition_type = partition_key.data_types[0];
+        Int64 max_num_partitions = std::numeric_limits<Int32>::max();
+        if (isBool(partition_type))
+            max_num_partitions = 2;
+        else if (const size_t size = partition_type->getSizeOfValueInMemory(); size < sizeof(Int32))
+            max_num_partitions = Int64(1) << (size * 8 - (isUInt(partition_type) ? 0 : 1));
+
         Int64 num_partitions = 1;
         for (const auto & constraint_ast : metadata->getConstraints().getConstraints())
         {
@@ -224,7 +233,7 @@ TopicResolution makeTopic(
             if (!column || !literal || column->name() != topic->partition_column || literal->value.getType() != Field::Types::UInt64)
                 continue;
 
-            num_partitions = std::max<Int64>(num_partitions, std::min<UInt64>(literal->value.safeGet<UInt64>(), std::numeric_limits<Int32>::max()));
+            num_partitions = std::max<Int64>(num_partitions, std::min<UInt64>(literal->value.safeGet<UInt64>(), max_num_partitions));
         }
 
         /// The rows of a partition that is not a valid Kafka partition (e.g. a negative one) would be unreachable from Kafka.

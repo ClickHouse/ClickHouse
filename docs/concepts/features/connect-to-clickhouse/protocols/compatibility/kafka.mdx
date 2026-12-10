@@ -107,7 +107,7 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, kafka_f
 
 A table with a column `value` of type `String` (possibly `Nullable` or `LowCardinality`) and without the setting `kafka_format` stores every message as is: the column `value` is the value of the record, which can be any bytes or `NULL`. A column `value` of type `FixedString` is serialized in the messages in a format as any other column, because it does not preserve the trailing zero bytes of a message.
 
-A table without a partition key is a topic with one partition. A table partitioned by a single integer column is a topic with the partitions numbered by the values of this column. The number of partitions is given by a constraint `CHECK column < N`, or is one more than the largest existing partition, if there is no such constraint.
+A table without a partition key is a topic with one partition. A table partitioned by a single integer column is a topic with the partitions numbered by the values of this column. The number of partitions is given by a constraint `CHECK column < N`, or is one more than the largest existing partition, if there is no such constraint. The number of partitions is limited by the range of the type of the column: a column of type `UInt8` has at most 256 partitions, and a column of type `Int8` at most 128, whatever the constraint says, so that a produced record is never written into another partition.
 
 The table with the raw messages, as created by the `CreateTopics` request:
 
@@ -142,6 +142,8 @@ The offset of a record is `_block_number * 2^24 + _block_offset`. A block of a t
 Because of the gaps, the difference between two offsets is not the number of records between them: a consumer lag reported by monitoring tools is zero when the consumer is at the end of a partition, but it is large when the consumer is behind by one or more blocks.
 
 The offsets are stable across merges, because the `_block_number` and `_block_offset` columns are persisted. With `ORDER BY tuple()`, a merge keeps the rows in the order of offsets, so reading is the most efficient.
+
+The end offset of a partition is computed from the rows of its last committed block, and is cached by the server. If the last rows of the last block are deleted (by `DELETE` or `ALTER TABLE ... DELETE`), the end offset of the partition can become smaller after a restart of the server or on another replica, until the next insert into the partition. A consumer at the old end offset does not get `OFFSET_OUT_OF_RANGE` and continues from the next block.
 
 ## Authentication and access control {#authentication}
 
