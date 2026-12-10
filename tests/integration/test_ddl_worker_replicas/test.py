@@ -37,6 +37,13 @@ def started_cluster():
         cluster.shutdown()
 
 
+def wait_for_log_count(substring, previous):
+    deadline = time.monotonic() + 60
+    while int(node4.count_in_log(substring)) <= previous:
+        assert time.monotonic() < deadline, f"'{substring}' is not logged"
+        time.sleep(0.5)
+
+
 def test_ddl_worker_replicas(started_cluster):
     for replica in ["node1:9000", "node2:9000", "node3:9000", "node4:9000"]:
         # wait until the replicas path is created
@@ -86,12 +93,6 @@ def test_failed_claim_does_not_remove_foreign_active_node(started_cluster):
     wait_msg = "replicas/node4:9000/active') already exists but it isn"
     claim_msg = f"Cannot mark a replica active: active_path={active_path}"
 
-    def wait_for_log_count(substring, previous):
-        deadline = time.monotonic() + 60
-        while int(node4.count_in_log(substring)) <= previous:
-            assert time.monotonic() < deadline, f"'{substring}' is not logged"
-            time.sleep(0.5)
-
     zk = started_cluster.get_kazoo_client("zoo1")
     try:
         node4.stop_clickhouse()
@@ -125,6 +126,53 @@ def test_failed_claim_does_not_remove_foreign_active_node(started_cluster):
         except NoNodeError:
             pass
         node4.start_clickhouse()
+        node1.query_with_retry(
+            sql=f"SELECT count() FROM system.zookeeper WHERE path='{replica_path}'",
+            check_callback=lambda result: result.strip() == "1",
+        )
+        zk.stop()
+        zk.close()
+
+
+def test_failed_claim_recreates_removed_replica_dir(started_cluster):
+    replica_path = "/clickhouse/task_queue/replicas/node4:9000"
+    active_path = f"{replica_path}/active"
+    wait_msg = "replicas/node4:9000/active') already exists but it isn"
+
+    zk = started_cluster.get_kazoo_client("zoo1")
+    try:
+        node4.stop_clickhouse()
+        node1.query_with_retry(
+            sql=f"SELECT count() FROM system.zookeeper WHERE path='{replica_path}'",
+            check_callback=lambda result: result.strip() == "0",
+        )
+
+        # Another session owns the node, so node4 waits for it to disappear.
+        zk.create(active_path, b"foreign", ephemeral=True)
+        waits = int(node4.count_in_log(wait_msg))
+        node4.start_clickhouse()
+        wait_for_log_count(wait_msg, waits)
+
+        # Remove the dir with the node, as the stale replica cleanup of another server
+        # does: node4 wakes up and its claim fails with ZNONODE.
+        transaction = zk.transaction()
+        transaction.delete(active_path)
+        transaction.delete(replica_path)
+        assert transaction.commit() == [True, True]
+
+        server_uuid = node4.query("SELECT serverUUID()").strip().encode()
+        deadline = time.monotonic() + 60
+        while zk.exists(active_path) is None:
+            assert time.monotonic() < deadline, "node4 did not claim its replica again"
+            time.sleep(0.5)
+        data, _ = zk.get(active_path)
+        assert data == server_uuid
+    finally:
+        stat = zk.exists(active_path)
+        if stat is not None and stat.ephemeralOwner == zk.client_id[0]:
+            zk.delete(active_path)
+        # Restart even after a pass: a test counts wait messages in node4's log before it starts node4.
+        node4.restart_clickhouse()
         node1.query_with_retry(
             sql=f"SELECT count() FROM system.zookeeper WHERE path='{replica_path}'",
             check_callback=lambda result: result.strip() == "1",
