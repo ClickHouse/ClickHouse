@@ -416,13 +416,19 @@ void calculateRowLayout(const EinsumSpec & spec, const VectorWithMemoryTracking<
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many terms in function {}", function_name);
     };
 
-    layout.num_output_elements = 1;
-    for (size_t index : spec.output)
-        multiply(layout.num_output_elements, layout.sizes[index]);
+    /// An empty axis makes the product zero, even if the product of the axes before it is too large.
+    auto product = [&](const auto & indices)
+    {
+        size_t res = 1;
+        if (std::any_of(indices.begin(), indices.end(), [&](size_t index) { return layout.sizes[index] == 0; }))
+            return size_t(0);
+        for (size_t index : indices)
+            multiply(res, layout.sizes[index]);
+        return res;
+    };
 
-    layout.num_contracted_terms = 1;
-    for (size_t index : spec.contracted)
-        multiply(layout.num_contracted_terms, layout.sizes[index]);
+    layout.num_output_elements = product(spec.output);
+    layout.num_contracted_terms = product(spec.contracted);
 
     size_t total = layout.num_output_elements;
     multiply(total, layout.num_contracted_terms);
@@ -1342,6 +1348,9 @@ A lambda function can be passed after the subscripts to combine the elements of 
 
 The products and sums are calculated in `Float32` if all the numbers are `Float32`, `BFloat16` or small integers,
 in `Float64` if there are other floating point numbers, and in `Int64` or `UInt64` for integers.
+The tensors are contracted pairwise from left to right, and an index that is used by only one tensor is summed before the multiplication,
+like `numpy.einsum` does with `optimize=True`. So the floating point result can differ by rounding from the sum of the complete products,
+and a partial sum that overflows to infinity gives `nan` when multiplied by zero.
 The result is a `FixedArray` if the sizes of all its dimensions are known from the types of the arguments, and an `Array` otherwise.
 All arrays of the same dimension of a tensor must have the same size, otherwise an exception is thrown.
 )";
