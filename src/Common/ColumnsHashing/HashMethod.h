@@ -1347,7 +1347,7 @@ private:
     }
 
     /// The first row in [begin, end) that a state that skips rows is not asked about, or `end`.
-    size_t nextSkippedRow(size_t begin, size_t end) const requires (prepare_keys)
+    [[nodiscard]] size_t nextSkippedRow(size_t begin, size_t end) const requires (prepare_keys)
     {
         while (begin + 8 <= end && unalignedLoad<UInt64>(prepared.skipped_rows + begin) == 0)
             begin += 8;
