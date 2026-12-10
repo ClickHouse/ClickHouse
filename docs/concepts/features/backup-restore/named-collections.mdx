@@ -62,7 +62,8 @@ the backup, including the ones an incremental backup takes from its base backup.
   `<collection>.sql.enc` with an encrypted storage. In a `BACKUP ON CLUSTER` backup, the entry names
   start with `shards/<shard>/replicas/<replica>/`.
 - A backup that skipped the collections has no such entry. It still has the entry
-  `metadata/system/named_collections.sql`, which is only the definition of the table.
+  `metadata/system/named_collections.sql`, which is only the definition of the table. A
+  `BACKUP ON CLUSTER` backup that skipped them doesn't have this entry either.
 
 For example, for a backup stored as a directory:
 
@@ -169,9 +170,9 @@ Using a named collection as the backup destination, as in `BACKUP ... TO S3(coll
 different feature. See [Using named collections](/concepts/features/backup-restore/overview#using-named-collections).
 
 To back up the collections on these versions, run the steps below as a user with
-`SHOW NAMED COLLECTIONS` on every collection. Without it, `system.named_collections` leaves the
-collection out, without an error. Steps 1 and 2 need version 25.5 or later: earlier versions don't
-have the `source` and `create_query` columns.
+`SELECT ON system.named_collections` and `SHOW NAMED COLLECTIONS` on every collection. Without
+`SHOW NAMED COLLECTIONS`, the table leaves the collection out, without an error. Steps 1 and 2 need
+version 25.5 or later: earlier versions don't have the `source` and `create_query` columns.
 
 1. List the collections and where they are defined:
 
@@ -184,14 +185,14 @@ have the `source` and `create_query` columns.
 2. Save the DDL-created collections as SQL statements:
 
    ```bash
-   (umask 077; rm -f named_collections.sql; clickhouse-client --format_display_secrets_in_show_and_select=1 --query "
+   (umask 077; set -C; rm -f named_collections.sql && clickhouse-client --format_display_secrets_in_show_and_select=1 --query "
        SELECT create_query || ';' FROM system.named_collections WHERE source = 'SQL'
        FORMAT TSVRaw" > named_collections.sql)
    ```
 
-   The file holds the credentials in clear text, so `umask 077` makes it readable by its owner
-   only. `rm -f` removes an older copy, whose permissions `>` would keep. Keep the file as protected
-   as the server configuration.
+   The file holds the credentials in clear text. `umask 077` makes a new file readable by its owner
+   only. `rm -f` removes an older copy, and `set -C` makes `>` fail on a file that still exists,
+   whose permissions it would keep. Keep the file as protected as the server configuration.
 
    The statements hold the secret values only when the server setting
    [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
