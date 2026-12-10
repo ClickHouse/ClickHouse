@@ -333,6 +333,10 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
     if (commands.size() < 2 || max_keys_per_command < 2 || !max_combined_key_bytes)
         return commands;
 
+    /// Coalescing would lose the per-command affected-row attribution.
+    if (std::ranges::any_of(commands, [](const auto & command) { return command.command_identifier.has_value(); }))
+        return commands;
+
     /// A larger `IN` set must not start throwing or silently truncate where each
     /// original singleton set would fit the effective background settings.
     const auto & settings = context->getSettingsRef();
@@ -401,8 +405,6 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
         }
         else
         {
-            /// The combined command keeps the identifier of the first command, so the rows affected by all
-            /// the coalesced commands are counted for the first one, and zero for the others.
             auto combined = commands[i];
             auto alter = combined.mutateAst();
             auto * predicate = alter->predicate->as<ASTFunction>();

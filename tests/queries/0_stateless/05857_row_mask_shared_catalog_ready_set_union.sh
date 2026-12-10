@@ -22,6 +22,7 @@ CREATE TABLE test_05857_off
 )
 ENGINE = SharedAggregatingMergeTree() ORDER BY k
 SETTINGS storage_policy = 's3_with_keeper', shared_merge_tree_use_blobs_list_for_parts = 1,
+    count_affected_rows_in_mutations = 0,
     min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_level_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
     min_level_for_full_part_storage = 0,
@@ -37,6 +38,7 @@ CREATE TABLE test_05857_on
 )
 ENGINE = SharedAggregatingMergeTree() ORDER BY k
 SETTINGS storage_policy = 's3_with_keeper', shared_merge_tree_use_blobs_list_for_parts = 1,
+    count_affected_rows_in_mutations = 0,
     min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_level_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
     min_level_for_full_part_storage = 0,

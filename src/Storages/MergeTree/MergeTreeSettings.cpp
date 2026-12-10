@@ -748,6 +748,7 @@ still be constrained by other settings).
 Coalesce adjacent singleton `UPDATE _row_exists = 0` commands while mutating a
 Wide part with Full storage. The persisted mutation commands and their
 versions are unchanged.
+Commands with per-command affected-row counting remain separate.
 Set to false to execute each command separately.
 )", 0, \
         {"26.10", true, true, "The change was backported to 26.8 and is recorded there."}, \
@@ -755,10 +756,12 @@ Set to false to execute each command separately.
     DECLARE(Bool, enable_row_mask_typed_set_union, false, R"(
 Unite compatible `Set`s for a bounded complete sequence of `UPDATE _row_exists = 0`
 commands with positive `IN` predicates over the same direct integer key or tuple.
-This experimental optimization applies to Wide parts with Full storage, without
+This experimental optimization applies to Wide parts with per-file storage, without
 transactions or patch parts. It unites compatible membership checks in the
 affected-row precheck and mutation rewrite, preserving original commands,
-expression and Set preparation, and the exact affected-row count. It requires
+expression and `Set` preparation. The rewrite union is skipped when per-command
+affected-row counting is active; on `MergeTree` tables, set
+`count_affected_rows_in_mutations` to false to enable it. It requires
 identical physical, expression and `Set` types. Other predicates retain their
 original execution. Finite background limits are respected.
 Literal `Set`s are not united with finite background `Set` or temporary-column

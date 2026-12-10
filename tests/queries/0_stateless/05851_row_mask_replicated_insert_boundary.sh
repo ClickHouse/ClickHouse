@@ -68,6 +68,7 @@ run_case()
         PARTITION BY generation
         ORDER BY (generation, id, item_key)
         SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+            count_affected_rows_in_mutations = 0,
             min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
             number_of_free_entries_in_pool_to_execute_mutation = 0,
             max_replicated_mutations_in_queue = 0,
@@ -86,6 +87,7 @@ run_case()
         PARTITION BY generation
         ORDER BY (generation, id, item_key)
         SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+            count_affected_rows_in_mutations = 0,
             min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
             number_of_free_entries_in_pool_to_execute_mutation = 0,
             max_replicated_mutations_in_queue = 0,
