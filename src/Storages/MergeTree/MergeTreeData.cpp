@@ -28,6 +28,9 @@
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <Analyzer/ArrayJoinNode.h>
+#include <Analyzer/IdentifierNode.h>
+#include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
@@ -7375,14 +7378,17 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 /// we will clear the index files (as we do with the column files) in any other case
                 if (index_mode == AlterColumnSecondaryIndexMode::THROW || index_mode == AlterColumnSecondaryIndexMode::COMPATIBILITY)
                 {
-                    if (auto it = columns_in_explicit_indices.find(command.column_name); it != columns_in_explicit_indices.end())
+                    for (const auto & column_name_to_drop : column_names_to_drop)
                     {
-                        throw Exception(
-                            ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                            "The ALTER CLEAR of the column '{}' is forbidden because it is used by the index '{}'. Check the "
-                            "MergeTree setting 'alter_column_secondary_index_mode' to change this behaviour",
-                            backQuoteIfNeed(command.column_name),
-                            it->second);
+                        if (auto it = columns_in_explicit_indices.find(column_name_to_drop); it != columns_in_explicit_indices.end())
+                        {
+                            throw Exception(
+                                ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                                "The ALTER CLEAR of the column '{}' is forbidden because it is used by the index '{}'. Check the "
+                                "MergeTree setting 'alter_column_secondary_index_mode' to change this behaviour",
+                                backQuoteIfNeed(command.column_name),
+                                it->second);
+                        }
                     }
                 }
             }
@@ -15777,6 +15783,17 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
     const bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
     const auto & columns = metadata_snapshot->getColumns();
+    const auto storage_id = getStorageID();
+    const String current_table_name = storage_id.table_name;
+    const String current_full_table_name = (!storage_id.database_name.empty() && !storage_id.table_name.empty())
+        ? storage_id.database_name + "." + storage_id.table_name
+        : String{};
+
+    auto is_current_table_name = [&](const String & table_ref) -> bool
+    {
+        return (!current_table_name.empty() && table_ref == current_table_name)
+            || (!current_full_table_name.empty() && table_ref == current_full_table_name);
+    };
 
     /// Expand a `Nested` group name to the physical columns it covers, so that a command naming the
     /// group and a command naming one member are recognised as touching the same storage columns.
@@ -15790,59 +15807,208 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     if (command.type == AlterCommand::DROP_COLUMN || command.type == AlterCommand::RENAME_COLUMN)
         affected_column_names = expand(command.column_name);
 
-    /// Resolve a candidate identifier against stored columns, subcolumns, and flattened `Nested` groups.
-    /// Returns `std::nullopt` when the candidate does not match any column/group in `columns`, allowing
-    /// the caller to retry after stripping a leading qualifier (`table.`, `alias.`, or `database.table.`).
-    auto matches_candidate = [&](const String & candidate) -> std::optional<bool>
+    struct QualifierScope
     {
-        bool resolved = false;
+        NameSet self_qualifiers;
+        NameSet other_qualifiers;
+        NameSet cte_names;
+    };
+
+    QualifierScope top_scope;
+    if (!current_table_name.empty())
+        top_scope.self_qualifiers.insert(current_table_name);
+    if (!current_full_table_name.empty())
+        top_scope.self_qualifiers.insert(current_full_table_name);
+
+    /// Resolve an unqualified column, subcolumn, or flattened `Nested` group name against `columns`.
+    auto matches_affected_candidate = [&](const String & candidate) -> bool
+    {
         if (columns.has(candidate))
-        {
-            resolved = true;
-            if (affected_column_names.contains(candidate))
-                return true;
-        }
-        if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, candidate))
-        {
-            resolved = true;
-            if (affected_column_names.contains(column->getNameInStorage()))
-                return true;
-        }
+            return affected_column_names.contains(candidate);
         if (columns.hasNested(candidate))
         {
-            resolved = true;
             for (const auto & nested_column : columns.getNested(candidate))
             {
                 if (affected_column_names.contains(nested_column.name))
                     return true;
             }
         }
-        if (resolved)
-            return false;
-        return std::nullopt;
+        if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, candidate))
+            return affected_column_names.contains(column->getNameInStorage());
+        return affected_column_names.contains(candidate);
     };
 
-    auto references_affected_column = [&](const String & name) -> bool
+    auto identifier_references_affected_column = [&](const String & name, const QualifierScope & scope) -> bool
     {
         if (affected_column_names.empty())
             return false;
 
-        /// Try the full identifier first, then strip up to two leading qualifiers
-        /// (`alias.` / `table.` or `database.table.`) when it does not resolve directly.
-        size_t pos = 0;
-        for (size_t stripped = 0; stripped <= 2; ++stripped)
+        /// Collect up to two leading dot-separated prefixes (`p1.p2` before `p1`) so `db.table.col`
+        /// is matched ahead of `db`. Foreign qualifiers take precedence over direct column lookup
+        /// so `s.n.a` in `FROM src AS s` is never attributed to the current table.
+        std::vector<size_t> dot_positions;
+        for (size_t pos = 0; dot_positions.size() < 2; )
         {
-            const String candidate = (pos == 0) ? name : name.substr(pos);
-            if (const auto matched = matches_candidate(candidate))
-                return *matched;
-
             const size_t dot = name.find('.', pos);
             if (dot == String::npos || dot + 1 >= name.size())
                 break;
+            dot_positions.push_back(dot);
             pos = dot + 1;
         }
 
-        return affected_column_names.contains(name);
+        for (auto it = dot_positions.rbegin(); it != dot_positions.rend(); ++it)
+        {
+            const String prefix = name.substr(0, *it);
+            if (scope.other_qualifiers.contains(prefix))
+                return false;
+        }
+
+        if (columns.has(name))
+            return affected_column_names.contains(name);
+
+        for (auto it = dot_positions.rbegin(); it != dot_positions.rend(); ++it)
+        {
+            const String prefix = name.substr(0, *it);
+            if (scope.self_qualifiers.contains(prefix))
+                return matches_affected_candidate(name.substr(*it + 1));
+        }
+
+        return matches_affected_candidate(name);
+    };
+
+    auto collect_join_tree = [&](auto && self, const QueryTreeNodePtr & node, QualifierScope & scope, QueryTreeNodes & nested_exprs) -> void
+    {
+        if (!node)
+            return;
+
+        if (const auto * join = node->as<JoinNode>())
+        {
+            self(self, join->getLeftTableExpressionNode(), scope, nested_exprs);
+            self(self, join->getRightTableExpressionNode(), scope, nested_exprs);
+            if (const auto & join_expr = join->getJoinExpression())
+                nested_exprs.push_back(join_expr);
+            return;
+        }
+        if (const auto * cross_join = node->as<CrossJoinNode>())
+        {
+            for (const auto & table_expr : cross_join->getTableExpressions())
+                self(self, table_expr, scope, nested_exprs);
+            return;
+        }
+        if (const auto * array_join = node->as<ArrayJoinNode>())
+        {
+            self(self, array_join->getTableExpressionNode(), scope, nested_exprs);
+            if (const auto & join_exprs = array_join->getJoinExpressionsNode())
+                nested_exprs.push_back(join_exprs);
+            return;
+        }
+
+        bool is_self = false;
+        Names qualifiers;
+        if (const auto * id = node->as<IdentifierNode>())
+        {
+            const String full = id->getIdentifier().getFullName();
+            is_self = !scope.cte_names.contains(full) && is_current_table_name(full);
+            if (node->hasAlias())
+                qualifiers.push_back(node->getAlias());
+            else
+            {
+                qualifiers.push_back(full);
+                if (const size_t dot = full.rfind('.'); dot != String::npos && dot + 1 < full.size())
+                    qualifiers.push_back(full.substr(dot + 1));
+            }
+        }
+        else if (const auto * tn = node->as<TableNode>())
+        {
+            const auto & tn_id = tn->getStorageID();
+            is_self = (tn_id == storage_id);
+            if (node->hasAlias())
+                qualifiers.push_back(node->getAlias());
+            else if (!tn_id.table_name.empty())
+            {
+                qualifiers.push_back(tn_id.table_name);
+                if (!tn_id.database_name.empty())
+                    qualifiers.push_back(tn_id.database_name + "." + tn_id.table_name);
+            }
+        }
+        else
+        {
+            /// Derived table, union subquery, or table function: not the current table,
+            /// but its own body still needs to be visited for references to the current table.
+            if (node->hasAlias())
+                qualifiers.push_back(node->getAlias());
+            nested_exprs.push_back(node);
+        }
+
+        for (const auto & qual : qualifiers)
+        {
+            if (qual.empty())
+                continue;
+            if (is_self)
+            {
+                scope.self_qualifiers.insert(qual);
+                scope.other_qualifiers.erase(qual);
+            }
+            else
+            {
+                scope.other_qualifiers.insert(qual);
+                scope.self_qualifiers.erase(qual);
+            }
+        }
+    };
+
+    auto query_tree_references_affected_column = [&](auto && self, const QueryTreeNodePtr & node, const QualifierScope & scope) -> bool
+    {
+        if (!node)
+            return false;
+
+        if (const auto * id = node->as<IdentifierNode>())
+            return identifier_references_affected_column(id->getIdentifier().getFullName(), scope);
+
+        if (const auto * query = node->as<QueryNode>())
+        {
+            QualifierScope child_scope = scope;
+            if (const auto & with_node = query->getWithNode())
+            {
+                if (self(self, with_node, scope))
+                    return true;
+                for (const auto & cte : query->getWith().getNodes())
+                {
+                    if (cte && cte->hasAlias() && (cte->getNodeType() == QueryTreeNodeType::QUERY || cte->getNodeType() == QueryTreeNodeType::UNION))
+                        child_scope.cte_names.insert(cte->getAlias());
+                }
+            }
+
+            QueryTreeNodes join_nested_exprs;
+            collect_join_tree(collect_join_tree, query->getJoinTreeNode(), child_scope, join_nested_exprs);
+
+            for (const auto & expr : join_nested_exprs)
+            {
+                if (self(self, expr, child_scope))
+                    return true;
+            }
+
+            for (const auto & child : query->getChildren())
+            {
+                if (!child || child == query->getWithNode() || child == query->getJoinTreeNode())
+                    continue;
+                if (self(self, child, child_scope))
+                    return true;
+            }
+            return false;
+        }
+
+        for (const auto & child : node->getChildren())
+        {
+            if (child && self(self, child, scope))
+                return true;
+        }
+        return false;
+    };
+
+    auto references_affected_column = [&](const String & name) -> bool
+    {
+        return identifier_references_affected_column(name, top_scope);
     };
 
     auto throw_exception = [] (
@@ -15905,9 +16071,8 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     normalizeSetOperations(predicate, local_context);
 
                     auto query_tree = buildQueryTree(predicate, local_context);
-                    auto identifiers = collectIdentifiersFullNames(query_tree);
 
-                    if (std::ranges::any_of(identifiers, references_affected_column))
+                    if (query_tree_references_affected_column(query_tree_references_affected_column, query_tree, top_scope))
                         throw_exception(mutation_name, action, "column", command.column_name);
                 }
 
@@ -15923,8 +16088,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         normalizeSetOperations(assignment_expression, local_context);
 
                         auto query_tree = buildQueryTree(assignment_expression, local_context);
-                        auto identifiers = collectIdentifiersFullNames(query_tree);
-                        if (std::ranges::any_of(identifiers, references_affected_column))
+                        if (query_tree_references_affected_column(query_tree_references_affected_column, query_tree, top_scope))
                             throw_exception(mutation_name, action, "column", command.column_name);
                     }
                 }

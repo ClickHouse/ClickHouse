@@ -446,6 +446,7 @@ SYSTEM START MERGES nested_drop_qualified_mutation;
 DROP TABLE nested_drop_qualified_mutation;
 
 -- Unfinished mutation reading the whole flattened Nested group (e.g. length(n)) must block dropping the group or a member
+SET flatten_nested = 1;
 DROP TABLE IF EXISTS nested_drop_whole_group_mutation;
 
 CREATE TABLE nested_drop_whole_group_mutation
@@ -501,3 +502,61 @@ FORMAT Null;
 
 SYSTEM START MERGES nested_drop_aliased_subquery_mutation;
 DROP TABLE nested_drop_aliased_subquery_mutation;
+
+-- Unfinished mutation referencing a column with the same suffix on another table via alias must NOT block dropping the current table's group
+DROP TABLE IF EXISTS nested_drop_foreign_subquery_dst;
+DROP TABLE IF EXISTS nested_drop_foreign_subquery_src;
+
+CREATE TABLE nested_drop_foreign_subquery_dst
+(
+    `n.a` UInt64,
+    x UInt64,
+    c UInt64
+)
+ENGINE = MergeTree
+ORDER BY x;
+
+CREATE TABLE nested_drop_foreign_subquery_src
+(
+    `n.a` UInt64,
+    y UInt64
+)
+ENGINE = MergeTree
+ORDER BY y;
+
+INSERT INTO nested_drop_foreign_subquery_dst VALUES (10, 1, 0);
+INSERT INTO nested_drop_foreign_subquery_src VALUES (100, 1);
+SYSTEM STOP MERGES nested_drop_foreign_subquery_dst;
+ALTER TABLE nested_drop_foreign_subquery_dst
+    UPDATE c = (SELECT max(s.`n.a`) FROM nested_drop_foreign_subquery_src AS s) + 1 WHERE 1
+    SETTINGS mutations_sync = 0;
+
+ALTER TABLE nested_drop_foreign_subquery_dst DROP COLUMN n SETTINGS alter_sync = 0;
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'nested_drop_foreign_subquery_dst' ORDER BY position;
+
+KILL MUTATION
+WHERE database = currentDatabase() AND table = 'nested_drop_foreign_subquery_dst'
+SYNC
+FORMAT Null;
+
+SYSTEM START MERGES nested_drop_foreign_subquery_dst;
+DROP TABLE nested_drop_foreign_subquery_dst;
+DROP TABLE nested_drop_foreign_subquery_src;
+
+-- CLEAR COLUMN of a Nested group must respect alter_column_secondary_index_mode = 'throw' for explicit secondary indices on member columns
+DROP TABLE IF EXISTS nested_clear_secondary_index;
+
+CREATE TABLE nested_clear_secondary_index
+(
+    `n.a` UInt64,
+    `n.b` UInt64,
+    x UInt64,
+    INDEX idx_na `n.a` TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY x
+SETTINGS alter_column_secondary_index_mode = 'throw';
+
+INSERT INTO nested_clear_secondary_index VALUES (1, 2, 3);
+ALTER TABLE nested_clear_secondary_index CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE nested_clear_secondary_index;
