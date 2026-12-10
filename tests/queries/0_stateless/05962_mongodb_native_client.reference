@@ -101,7 +101,7 @@ VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
 9
 8
 7
-{"server": "standalone", "command": {"find": "numbers", "filter": {"$and": [{"x": {"$gte": 3}}, {"s": {"$ne": "row 5"}}]}, "projection": {"x": 1, "s": 1}, "sort": {"x": -1}, "limit": {"$numberLong": "3"}, "lsid": {"id": "<session>"}, "$db": "db"}}
+{"server": "standalone", "command": {"find": "numbers", "filter": {"$and": [{"$or": [{"x": {"$gt": {"$numberLong": "2"}}}, {"x": {"$lt": {"$numberLong": "-2147483648"}}}, {"x": {"$gte": {"$numberLong": "2147483648"}}}, {"x": NaN}, {"x": {"$type": "string"}}]}, {"$or": [{"s": {"$ne": "row 5"}}, {"s": {"$type": "array"}}, {"s": {"$type": "symbol"}}]}]}, "projection": {"x": 1, "s": 1}, "sort": {"x": -1}, "lsid": {"id": "<session>"}, "$db": "db"}}
 --- Dictionaries
 value 3	40	
 value 2

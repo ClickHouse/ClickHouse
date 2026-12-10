@@ -1,7 +1,7 @@
 -- Tags: no-fasttest
 -- Tag no-fasttest: the MongoDB storage is not built in the Fast test build.
 
--- WHERE pushdown turns every constant of a comparison into a BSON value while the query is still being
+-- WHERE pushdown turns every constant of a comparison into BSON bounds while the query is still being
 -- built, before the collection is contacted.
 -- Expected behaviour: the "Supported clauses" section of the MongoDB engine documentation block in
 -- src/Storages/StorageMongoDB.cpp -- a simple `field = <constant>` comparison is translated, anything
@@ -17,13 +17,8 @@
 -- whatever else runs at the same time.
 
 -- One conjunct per integer / float / date / tuple / null constant type. The casts keep each constant at
--- its column's own type, otherwise the comparison is rewritten before the storage sees it. The two
--- values outside the Int32 range pin the width of the BSON number as well as its value.
--- The two columns named `...lossy_05881` carry the types whose conversion is lossy today: UInt64 and
--- Float32 both become a BSON double, which need not match the BSON number a stored document of the same
--- value holds. The pushed-down number of those two conjuncts is therefore replaced before the comparison
--- below instead of being recorded as expected: only the fact that both constants were converted and
--- pushed down is asserted, and that stays true once either arm is corrected.
+-- its column's own type, otherwise the comparison is rewritten before the storage sees it. Numeric
+-- comparisons use superset ranges around reader-converted values; their bounds are asserted too.
 SELECT * FROM mongodb('mongodb://127.0.0.1:1/db', 'c',
     'u16_05881 UInt16, u32_05881 UInt32, i8_05881 Int8, i16_05881 Int16, i64_05881 Int64,
      u64lossy_05881 UInt64, f32lossy_05881 Float32, d32_05881 Date32,
@@ -35,12 +30,10 @@ WHERE u16_05881 = 7::UInt16 AND u32_05881 = 4000000000::UInt32
   AND n_05881 IN (CAST(NULL, 'Nullable(Int32)'), 1::Nullable(Int32))
 SETTINGS mongodb_throw_on_unsupported_query = 1; -- { serverError ALL_CONNECTION_TRIES_FAILED }
 
--- The MongoDB query the statement above produced: a 32 bit integer for UInt16 / Int8 / Int16, a 64 bit
--- integer for UInt32 / Int64, a date for Date32, an array for the tuple and the null value for the NULL
--- member of the IN list.
+-- The MongoDB query the statement above produced: numeric bounds and compensating BSON types, a date
+-- for Date32, an array for the tuple and a null branch for the NULL member of the IN list.
 SYSTEM FLUSH LOGS text_log;
-SELECT DISTINCT replaceRegexpAll(extract(message, '\\{.*\\}'),
-    '("[a-z0-9]+lossy_05881" : \\{ "\\$eq" : )[-0-9.e+]+', '\\1<pushed down>')
+SELECT DISTINCT extract(message, '\\{.*\\}')
 FROM system.text_log
 WHERE event_time > now() - INTERVAL 10 MINUTE AND message LIKE 'MongoDB query has built%u16_05881%'
 SETTINGS max_rows_to_read = 0;

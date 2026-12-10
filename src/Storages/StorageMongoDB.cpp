@@ -710,6 +710,11 @@ static std::optional<BSON::Document> numberColumnFilter(
 
     for (const auto & member : (func_name == "$in" ? listMembers(const_value) : Array{const_value}))
     {
+        if (member.isNull())
+        {
+            filters.addDocument(BSON::DocumentBuilder().addNull(column_name).build());
+            continue;
+        }
         auto neighbours = numberNeighbours(member, type);
         if (!neighbours)
             return {};
@@ -784,19 +789,20 @@ static BSON::Document stringColumnFilter(
 {
     BSON::ArrayBuilder filters;
     filters.addDocument(BSON::DocumentBuilder().addDocument(column_name, comparisons).build());
-    /// Arrays are written as JSON starting with `[`. Avoid an unbounded index scan when that text cannot match.
-    auto array_may_match = [](std::string_view func_name, const BSON::Element & value)
+    /// Arrays and symbols are written as JSON starting with `[` and `"`. Avoid an unbounded index scan when that text cannot match.
+    auto json_may_match = [](std::string_view func_name, const BSON::Element & value, char first_byte)
     {
         if (value.type() != BSONType::STRING)
             return false;
         const auto bound = value.getString();
         if (func_name == "$lt" || func_name == "$lte")
-            return !bound.empty() && static_cast<unsigned char>(bound.front()) >= '[';
+            return !bound.empty() && static_cast<unsigned char>(bound.front()) >= first_byte;
         if (func_name == "$gt" || func_name == "$gte")
-            return bound.empty() || static_cast<unsigned char>(bound.front()) <= '[';
-        return !bound.empty() && bound.front() == '[';
+            return bound.empty() || static_cast<unsigned char>(bound.front()) <= first_byte;
+        return !bound.empty() && bound.front() == first_byte;
     };
     bool include_arrays = true;
+    bool include_symbols = true;
     bool is_negative = false;
     for (const auto & func_value : comparisons)
     {
@@ -806,19 +812,30 @@ static BSON::Document stringColumnFilter(
             is_negative = true;
             continue;
         }
-        bool may_match = false;
+        bool array_may_match = false;
+        bool symbol_may_match = false;
         if (func_name == "$in")
         {
             for (const auto & element : func_value.getArray())
-                may_match |= array_may_match(func_name, element);
+            {
+                array_may_match |= json_may_match(func_name, element, '[');
+                symbol_may_match |= json_may_match(func_name, element, '"');
+            }
         }
         else
-            may_match = array_may_match(func_name, func_value);
-        include_arrays &= may_match;
+        {
+            array_may_match = json_may_match(func_name, func_value, '[');
+            symbol_may_match = json_may_match(func_name, func_value, '"');
+        }
+        include_arrays &= array_may_match;
+        include_symbols &= symbol_may_match;
     }
     if (include_arrays)
         filters.addDocument(BSON::DocumentBuilder()
             .addDocument(column_name, BSON::DocumentBuilder().addString("$type", "array").build()).build());
+    if (include_symbols)
+        filters.addDocument(BSON::DocumentBuilder()
+            .addDocument(column_name, BSON::DocumentBuilder().addString("$type", "symbol").build()).build());
     if (!is_negative)
     {
         BSON::ArrayBuilder other_types;
@@ -1244,7 +1261,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
         return BSON::DocumentBuilder().addArray("$or", BSON::ArrayBuilder()
             .addDocument(make_condition(BSON::DocumentBuilder().addArray("$nin", excluded.build()).build()))
             .addDocument(make_condition(BSON::DocumentBuilder()
-                .addArray("$type", BSON::ArrayBuilder().addString("array").addString("undefined").build()).build()))
+                .addArray("$type", BSON::ArrayBuilder().addString("array").addString("undefined").addString("symbol").build()).build()))
             .build()).build();
     }
 

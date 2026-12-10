@@ -1242,6 +1242,16 @@ def test_where_numeric_reader_values(mongo_reader_table, column_type):
             )
             == "1\n"
         )
+    query = "SELECT id FROM {} WHERE n IN (NULL::Nullable(Int32), 1::Nullable(Int32)) ORDER BY id"
+    expected = node.query(query.format(reference))
+    for source in sources:
+        assert (
+            node.query(
+                query.format(source),
+                settings={"mongodb_throw_on_unsupported_query": 1},
+            )
+            == expected
+        )
 
 
 @pytest.mark.parametrize("column_type", ["String", "Nullable(String)"])
@@ -1310,6 +1320,41 @@ def test_where_string_reader_values(mongo_reader_table, column_type):
             )
             == "1\n"
         )
+
+
+@pytest.mark.parametrize("column_type", ["String", "Nullable(String)"])
+def test_where_string_reader_symbols(mongo_reader_table, column_type):
+    # PyMongo has no symbol encoder. Change the string element's BSON type without changing its payload.
+    documents = [
+        RawBSONDocument(
+            bson.encode({"id": i, "s": value}).replace(b"\x02s\x00", b"\x0es\x00", 1)
+        )
+        for i, value in enumerate(("z", ""), 1)
+    ]
+    node, sources, reference, _ = mongo_reader_table(
+        f"id Int32, s {column_type}", documents + [{"id": 3, "s": "z"}]
+    )
+    for predicate in (
+        """s = '"z"'""",
+        """s IN ('"z"', '""')""",
+        "s != 'z'",
+        "s NOT IN ('z')",
+        "notEmpty(s)",
+        "s != ''",
+        "s < 'a'",
+        """s <= '"z"'""",
+        """s BETWEEN '""' AND '"z"'""",
+    ):
+        query = f"SELECT id FROM {{}} WHERE {predicate} ORDER BY id"
+        expected = node.query(query.format(reference))
+        for source in sources:
+            assert (
+                node.query(
+                    query.format(source),
+                    settings={"mongodb_throw_on_unsupported_query": 1},
+                )
+                == expected
+            ), (query, source)
 
 
 @pytest.mark.parametrize("with_symbol", [False, True])
