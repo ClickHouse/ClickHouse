@@ -13,6 +13,8 @@
 #include <Processors/Formats/Impl/ArrowIPC/RecordBatchDecoder.h>
 #include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
 #include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <Processors/Formats/Impl/Vortex/VortexColumnExporter.h>
 #include <Processors/Formats/Impl/Vortex/VortexFFIHelpers.h>
 #include <Processors/Formats/Impl/Vortex/VortexScanPlanner.h>
@@ -21,6 +23,7 @@
 #include <base/unit.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/FieldAccurateComparison.h>
 #include <Common/assert_cast.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
@@ -41,6 +44,7 @@ extern const Event VortexScanSplits;
 extern const Event VortexScanEmptySplits;
 extern const Event VortexConvertMicroseconds;
 extern const Event VortexReadWaitMicroseconds;
+extern const Event VortexReadMinMaxFromStatistics;
 }
 
 namespace DB
@@ -582,6 +586,18 @@ void VortexBlockInputFormat::prepareReader()
     }
     scan_schema = std::move(new_scan_schema);
 
+    /// The statistics describe the whole file, not a selection of its rows or their numbers.
+    if (format_filter_info && format_filter_info->min_max_from_statistics && !plan.rows_to_read && !row_index_column)
+    {
+        if (auto piece = readMinMaxFromStatistics(column_name_pointers))
+        {
+            ProfileEvents::increment(ProfileEvents::VortexReadMinMaxFromStatistics);
+            min_max_from_statistics = true;
+            pending_split.emplace().pieces.push_back(std::move(*piece));
+            return;
+        }
+    }
+
     char * error = nullptr;
     auto * new_scan = vortex_ffi_scan_create(reader, &options, &callbacks, &error);
     if (!new_scan)
@@ -623,6 +639,57 @@ void VortexBlockInputFormat::prepareReader()
     {
         vortex_ffi_free_string(error);
     }
+}
+
+std::optional<VortexBlockInputFormat::DeliveredPiece>
+VortexBlockInputFormat::readMinMaxFromStatistics(const VectorWithMemoryTracking<const char *> & columns)
+{
+    /// The rows stand for the file only if all the columns of the header are columns of the file.
+    const Block & header = getPort().getHeader();
+    if (columns.size() != header.columns())
+        return {};
+    for (const auto & column : header)
+        if (!FormatFilterInfo::canTakeMinMaxFromStatistics(column.type))
+            return {};
+
+    char * error = nullptr;
+    FFI_VortexSplit * split = vortex_ffi_reader_min_max(reader, columns.data(), columns.size(), &error);
+    if (!split)
+    {
+        if (error)
+            throwVortexError(error, read_context->getException());
+        return {};
+    }
+    SCOPE_EXIT(vortex_ffi_split_free(split));
+
+    bool last = false;
+    const FFI_VortexColumnView view = vortex_ffi_split_next(split, std::numeric_limits<size_t>::max(), &last);
+    auto file_columns = exportVortexColumns(view, *scan_schema, format_settings, requested_types);
+    DeliveredPiece piece;
+    piece.missing_values = BlockMissingValues(header.columns());
+    piece.chunk = ArrowIPC::buildChunk(
+        header, file_columns, view.rows, format_settings, /* allow_missing_columns */ true, geo_columns,
+        format_settings.defaults_for_omitted_fields ? &piece.missing_values : nullptr);
+
+    /// The rows are converted to the header like the rows of the file, so their `min` and `max` are those of reading it if the
+    /// conversion keeps every value between the bounds. It does if it keeps both bounds and the header type has at least the
+    /// scale of the file type, because each of these types holds the multiples of its unit in a range.
+    for (size_t i = 0; i < header.columns(); ++i)
+    {
+        const DataTypePtr file_type = removeNullable(file_columns[i].type);
+        const DataTypePtr header_type = removeNullable(header.getByPosition(i).type);
+        if (!FormatFilterInfo::canTakeMinMaxFromStatistics(file_type)
+            || tryGetDecimalScale(*header_type).value_or(0) < tryGetDecimalScale(*file_type).value_or(0))
+            return {};
+
+        const Field min = (*file_columns[i].column)[0];
+        const Field max = (*file_columns[i].column)[1];
+        const IColumn & column = *piece.chunk.getColumns()[i];
+        /// Statistics with the minimum above the maximum are invalid.
+        if (accurateLess(max, min) || !accurateEquals(min, column[0]) || !accurateEquals(max, column[1]))
+            return {};
+    }
+    return piece;
 }
 
 std::shared_ptr<ChunkInfoRowNumbers> VortexBlockInputFormat::rowNumbersWithoutColumns(UInt64 first_delivered, size_t num_rows) const
@@ -840,6 +907,7 @@ void VortexBlockInputFormat::resetParser()
     rows_without_columns_delivered = 0;
     rows_without_columns_selection = nullptr;
     count_returned = false;
+    min_max_from_statistics = false;
     block_missing_values.clear();
     approx_bytes_read_for_chunk = 0;
     previous_approx_bytes_read = 0;
@@ -1034,6 +1102,8 @@ SELECT * FROM numbers(3) INTO OUTFILE 'numbers.vortex' FORMAT Vortex;
 | `input_format_vortex_preserve_order`     | Return the rows in file order. By default the row splits of a file are decoded in parallel and returned as soon as they are ready, so the row order is not guaranteed; with the setting a slow split holds back the ones after it. | `0` |
 | `input_format_vortex_max_block_size`     | The maximum number of rows in a block that the reader returns. | `65409` |
 | `output_format_vortex_string_as_string`  | Write [String](/reference/data-types/string) columns as `Utf8` instead of `Binary`. A value that is not valid UTF-8 throws an exception; disable the setting to write such data as `Binary`. | `1` |
+| `output_format_vortex_compression`       | The preset of the compressor: `default` uses lightweight encodings only; `compact` also tries Zstd for strings and binary data and Pco for numbers, which makes the files smaller, but slower to write and to decode. A filter or a point read on such a column decompresses the block first. | `default` |
+| `output_format_vortex_compression_by_column` | Map from exact top-level output column names to `default` or `compact`. Other columns use `output_format_vortex_compression`. | `{}` |
 | `max_parsing_threads`                    | The number of threads that decode Vortex files (shared by the files read in parallel by one query). `1` disables the thread pool: the file is then read inside `read`, on the thread of the query pipeline. | number of cores |
 | `max_download_threads`                   | The number of threads that read the file. `0` makes the reads share the decoding threads. | `4` |
 

@@ -47,7 +47,7 @@ SELECT * FROM icebergS3('http://test.s3.amazonaws.com/clickhouse-bucket/test_tab
 ```
 
 <Warning>
-  يدعم ClickHouse حاليًا قراءة الإصدارين v1 وv2 من صيغة Iceberg عبر دوال الجداول `icebergS3` و`icebergAzure` و`icebergHDFS` و`icebergLocal`، ومحركات الجداول `IcebergS3` و`icebergAzure` و`IcebergHDFS` و`IcebergLocal`. دعم الإصدار v3 جزئي: قراءة متجهات الحذف مدعومة؛ أما دمج manifest فغير مدعوم.
+  يدعم ClickHouse حاليًا قراءة الإصدارين v1 وv2 من تنسيق Iceberg عبر دوال الجداول `icebergS3` و`icebergAzure` و`icebergHDFS` و`icebergLocal`، ومحركات الجداول `IcebergS3` و`IcebergAzure` و`IcebergHDFS` و`IcebergLocal`. دعم الإصدار v3 جزئي: متجهات الحذف مدعومة؛ أما دمج ملف البيان فغير مدعوم.
 </Warning>
 
 ## تعريف مجموعة مسماة {#defining-a-named-collection}
@@ -127,7 +127,7 @@ ENGINE = IcebergS3(
 
 يدعم ClickHouse جداول Iceberg التي تستخدم [الحذف حسب الموضع](https://iceberg.apache.org/spec/#position-delete-files) و[الحذف بالمساواة](https://iceberg.apache.org/spec/#equality-delete-files). يُدعَم الحذف بالمساواة بدءًا من الإصدار v25.8.
 
-كما يدعم ClickHouse قراءة [متجهات الحذف](https://iceberg.apache.org/spec/#deletion-vectors) (أُضيفت في v3). هذا الدعم للقراءة فقط: لا يكتب ClickHouse متجهات الحذف ولا يحدّثها ولا يضغطها، كما أن `ALTER TABLE ... DELETE` و`ALTER TABLE ... UPDATE` غير مدعومين لجداول Iceberg ذات إصدار التنسيق 3.
+كما يدعم ClickHouse [متجهات الحذف](https://iceberg.apache.org/spec/#deletion-vectors) (أُضيفت في v3)، إذ يقرؤها. ويتطلب الأمران `ALTER TABLE ... DELETE` و`ALTER TABLE ... UPDATE` صيغة كتابة `Parquet` وملفات بيانات `Parquet` في اللقطة الحالية. ففي جداول format-version 2، يكتب هذان الأمران ملفات حذف حسب الموضع، أما في جداول format-version 3، فيكتبان متجهات حذف. ولا يضغط ClickHouse متجهات الحذف.
 
 ### الاستخدام الأساسي {#basic-usage}
 
@@ -317,6 +317,8 @@ SELECT * FROM spark_catalog.db.time_travel_example_3 TIMESTAMP AS OF ts; -- Fini
 * يُختار الملف ذو أعلى رقم إصدار
 
 * (يظهر الإصدار بصيغة `V` في أسماء الملفات المنسّقة على النحو `V.metadata.json` أو `V-uuid.metadata.json`)
+
+* عند القراءة، يُتجاهَل أي ملف لا يتضمن اسمه رقم إصدار (أي اسم يختلف عن `v<N>.metadata.json` أو `v<N>-<uuid>.metadata.json` أو `<N>-<uuid>.metadata.json`)
 
 **ملاحظة**: جميع الإعدادات المذكورة، باستثناء `iceberg_list_only_v_prefixed_metadata_files`، هي إعدادات دالة الجدول (وليست إعدادات عامة أو على مستوى الاستعلام) ويجب تحديدها كما هو موضح أدناه:
 

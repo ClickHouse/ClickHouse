@@ -34,6 +34,7 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
+#include <Disks/DiskFromAST.h>
 #include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
 #include <Disks/StoragePolicy.h>
@@ -45,6 +46,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Databases/IDatabase.h>
 #if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedCatalogIntentions.h>
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 
@@ -735,6 +737,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     const auto & initial_storage_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
     std::unique_ptr<MergeTreeSettings> storage_settings = std::make_unique<MergeTreeSettings>(initial_storage_settings);
 
+#if CLICKHOUSE_CLOUD
+    /// Runtime-only per-replica-group settings overrides (`SharedMergeTree` in Shared Catalog).
+    SettingsChanges local_group_settings_overrides;
+#endif
+
     const bool check_aliases = !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
 
     if (is_extended_storage_def)
@@ -978,10 +985,28 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// After the constraints, so a forbidden `storage_policy` is reported as such and not as an unknown policy.
         if ((*storage_settings)[MergeTreeSetting::storage_policy].changed)
             (void)args.getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
+        /// The disk itself was checked when the `disk` setting was resolved, with the exemptions of the `system` database.
+        if ((*storage_settings)[MergeTreeSetting::disk].changed && !isLoadingFromExistingMetadata(args.mode)
+            && !args.query.attach_short_syntax)
+            DiskFromAST::checkDiskSourceAccess(
+                args.getContext()->getDisk((*storage_settings)[MergeTreeSetting::disk]), args.getLocalContext());
 
         /// Updates the default storage_settings with settings specified via SETTINGS arg in a query
         if (args.storage_def->settings)
             metadata.setSettingsChanges(args.storage_def->settings->ptr());
+
+#if CLICKHOUSE_CLOUD
+        /// The settings overrides of this replica's group. The definition in the metadata is set above,
+        /// so they change only the runtime `storage_settings`.
+        if (const auto & intentions = args.getLocalContext()->getIntentionsSharedCatalog())
+        {
+            if (const auto * group_overrides = intentions->getReplicaGroupSettings(args.query.uuid))
+            {
+                local_group_settings_overrides = *group_overrides;
+                storage_settings->applyChanges(local_group_settings_overrides, args.getLocalContext(), /*is_loading_from_existing_metadata=*/true);
+            }
+        }
+#endif
 
         /// The codec-valued MergeTree settings accept an arbitrary codec expression and are applied without
         /// going through the codec gate that column codecs and `TTL ... RECOMPRESS` use, so a gated codec
@@ -1124,6 +1149,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         for (const auto & [name, ast] : column_ttl_asts)
         {
             auto new_ttl_entry = TTLDescription::getTTLFromAST(ast, columns, context, metadata.primary_key, ttl_validation_mode);
+            /// The analysis above is in the global context, where the aggregates are not checked against the settings of the
+            /// query (`IAggregateFunction::checkAllowedBySettings`), so a fresh definition is analyzed again with the query
+            /// context, as the table TTL is.
+            if (ttl_validation_mode == TTLValidationMode::Validate)
+                TTLDescription::getTTLFromAST(ast, columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode);
             metadata.column_ttls_by_name[name] = new_ttl_entry;
         }
 
