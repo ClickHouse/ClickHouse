@@ -1,3 +1,4 @@
+#include <Compression/CompressionCodecQuantized.h>
 #include <Compression/CompressionFactory.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -653,6 +654,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         command.ast = command_ast->clone();
         command.type = AlterCommand::MODIFY_SETTING;
         parseSettingsChangesAndResets(command_ast->settings_changes->as<ASTSetQuery &>(), command.settings_changes, command.settings_resets);
+        command.on_local_group = command_ast->on_local_group;
         return command;
     }
     if (command_ast->type == ASTAlterCommand::MODIFY_DATABASE_SETTING)
@@ -683,6 +685,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
             if (!insertion.second)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate setting name {}", backQuote(identifier.name()));
         }
+        command.on_local_group = command_ast->on_local_group;
         return command;
     }
     if (command_ast->type == ASTAlterCommand::MODIFY_QUERY)
@@ -790,6 +793,7 @@ std::optional<AlterCommand> AlterCommand::extractSettingsResets()
     AlterCommand reset_command;
     reset_command.ast = ast;
     reset_command.type = RESET_SETTING;
+    reset_command.on_local_group = on_local_group;
     reset_command.settings_resets = std::move(settings_resets);
     settings_resets.clear();
     return reset_command;
@@ -2341,10 +2345,26 @@ void validateSubcolumnCodecCommand(
         command.codec, subcolumn.type, CodecValidationSettings(context->getSettingsRef()));
 }
 
+void checkQuantizedCodecIsSupported(const AlterCommand & command, const StoragePtr & table, const ContextPtr & context)
+{
+    if (tryExtractQuantizedCodecParams(command.codec) && !table->supportsQuantizedCodec() && !isSecondaryDDLReplay(context))
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
+            table->getName(), backQuote(command.column_name));
+}
+
 }
 
 void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 {
+    /// `ON LOCAL GROUP` commands change only the runtime overrides, the storage checks them in `prepareLocalGroupSettings`.
+    if (anyOnLocalGroup())
+    {
+        if (!table->supportsLocalGroupSettings())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "`ON LOCAL GROUP` is only supported for `SharedMergeTree` tables and refreshable materialized views in `Shared` databases");
+        return;
+    }
+
     /// Load the table before taking its metadata: a table that is not loaded yet has no virtual columns.
     const auto table_merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
     const bool reject_reserved_names = (table_merge_tree || table->isMergeTree())
@@ -2457,6 +2477,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     command.codec,
                     command.data_type,
                     codec_validation_settings);
+                checkQuantizedCodecIsSupported(command, table, context);
             }
 
             /// Advance the working snapshot with the exact columns apply() would materialize
@@ -2511,6 +2532,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     command.codec,
                     command.data_type ? command.data_type : all_columns.get(column_name).type,
                     codec_validation_settings);
+                checkQuantizedCodecIsSupported(command, table, context);
             }
             auto column_default = all_columns.getDefault(column_name);
             if (column_default)
@@ -2886,6 +2908,32 @@ bool AlterCommands::areNonReplicatedAlterCommands() const
 bool AlterCommands::isSettingsAlter() const
 {
     return std::all_of(begin(), end(), [](const AlterCommand & c) { return c.isSettingsAlter(); });
+}
+
+bool AlterCommands::anyOnLocalGroup() const
+{
+    return std::ranges::any_of(*this, &AlterCommand::on_local_group);
+}
+
+void AlterCommands::applySettingsCommands(SettingsChanges & changes) const
+{
+    for (const auto & command : *this)
+    {
+        /// The resets first, as within one command.
+        std::erase_if(changes, [&](const SettingChange & change)
+        {
+            return std::ranges::any_of(command.settings_resets, [&](const String & name) { return isSameSetting(change.name, name); });
+        });
+
+        for (const auto & change : command.settings_changes)
+        {
+            auto it = std::ranges::find_if(changes, [&](const SettingChange & existing) { return isSameSetting(existing.name, change.name); });
+            if (it != changes.end())
+                *it = change;
+            else
+                changes.push_back(change);
+        }
+    }
 }
 
 bool AlterCommands::isCommentAlter() const

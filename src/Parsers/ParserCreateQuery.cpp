@@ -30,6 +30,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Core/UUID.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -1840,7 +1841,7 @@ bool ParserCreateNamedCollectionQuery::parseImpl(Pos & pos, ASTPtr & node, Expec
         return false;
 
     SettingsChanges changes;
-    std::unordered_map<String, bool> overridability;
+    UnorderedMapWithMemoryTracking<String, bool> overridability;
 
     while (true)
     {
@@ -2001,9 +2002,9 @@ bool ParserCreateQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         || dictionary_p.parse(pos, node, expected);
 }
 
-std::map<String, Documentation> ParserCreateQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE"] =
     {
@@ -3251,6 +3252,9 @@ This two-stage search reads fewer bytes than a normal full-precision scan at the
 For `Array(Int8)` and `Array(UInt8)` columns, the `int8` method and the `prefix` method with format `int8` are not supported.
 
 The codec can only be set in `CREATE TABLE`, it cannot be added, removed, or changed through `ALTER TABLE`, including with `ADD COLUMN ... CODEC(Quantized(...))`.
+Only tables of the `MergeTree` family store the codes.
+Since version 26.12, other table engines that store data, such as `Memory`, `StripeLog` or `File`, refuse the codec.
+`Log`, `TinyLog` and `Buffer` refuse it since version 26.11.
 It cannot be chained with any other codec (not even an encryption codec such as `AES_128_GCM_SIV`).
 For more details, see [Vector search with quantized codecs](/reference/engines/table-engines/mergetree-family/annindexes#vector-search-with-quantized-codecs).
 
@@ -3811,6 +3815,7 @@ Available refresh settings:
 * `refresh_retry_max_backoff_ms` - Limit on the exponential growth of delay between refresh attempts. Default: 60000 ms (1 minute).
 * `all_replicas` - In a [Replicated database](/reference/engines/database-engines/replicated) with `APPEND`, controls whether all replicas refresh independently or only one replica refreshes at each scheduled time. Cannot be changed after the view is created. Default: `false`.
 * `refresh_coordination_jitter_ms` - If refreshes are coordinated across replicas, each replica waits a random delay of up to this long before starting a due refresh, so that refreshes are spread across replicas even without `RANDOMIZE FOR`. The delay is not reflected in `next_refresh_time`. 0 disables the delay. Default: 1000 ms.
+* `allow_refresh` - Whether this replica starts refreshes. If `false`, the replica does not start new refreshes, a refresh that is already running finishes, and [`system.view_refreshes`](/reference/system-tables/view_refreshes) shows the status `RefreshNotAllowed`. In ClickHouse Cloud it can be changed for one service with [`MODIFY SETTING ... ON LOCAL GROUP`](/reference/statements/alter/setting#on-local-group), for example to refresh a view only on one service of a warehouse. Default: `true`.
 
 ### Changing Refresh Parameters {#changing-refresh-parameters}
 
