@@ -1,9 +1,10 @@
--- Tags: stateful, no-parallel
--- Tag no-parallel: `POPULATE` takes an exclusive lock on the shared `test.visits`, so concurrent copies wait for each other
+-- Tags: stateful
 -- Random settings limits: aggregation_in_order_max_block_bytes=(1048576, None)
 DROP TABLE IF EXISTS basic_00040;
 
 set allow_deprecated_syntax_for_merge_tree=1;
+-- The atomic `POPULATE` locks the shared `test.visits` exclusively, so concurrent runs of this test would wait for each other.
+set materialized_views_populate_atomically=0;
 CREATE MATERIALIZED VIEW basic_00040
 ENGINE = AggregatingMergeTree(StartDate, (CounterID, StartDate), 8192)
 POPULATE AS
