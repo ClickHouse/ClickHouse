@@ -15847,7 +15847,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
         /// is matched ahead of `db`. Foreign qualifiers take precedence over direct column lookup
         /// so `s.n.a` in `FROM src AS s` is never attributed to the current table.
         std::vector<size_t> dot_positions;
-        for (size_t pos = 0; dot_positions.size() < 2; )
+        for (size_t pos = 0; dot_positions.size() < 2;)
         {
             const size_t dot = name.find('.', pos);
             if (dot == String::npos || dot + 1 >= name.size())
