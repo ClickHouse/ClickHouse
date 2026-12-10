@@ -42,7 +42,9 @@
 #include <Common/UTF8Helpers.h>
 #include <Common/logger_useful.h>
 
+#include <algorithm>
 #include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Poco/String.h>
 
@@ -505,6 +507,62 @@ std::optional<String> updateDefaultNameMapping(Poco::JSON::Object::Ptr metadata,
     return value;
 }
 
+/// Whether every entry of `expected` has an entry of `actual` with the same field id, which lists the same name and, recursively,
+/// covers the nested entries. `actual` can have more entries and names, as a mapping keeps the names that a column had.
+bool nameMappingCovers(const Poco::JSON::Array::Ptr & actual, const Poco::JSON::Array::Ptr & expected)
+{
+    if (!expected)
+        return true;
+    for (const auto & expected_var : *expected)
+    {
+        const auto & expected_entry = expected_var.extract<Poco::JSON::Object::Ptr>();
+        const auto expected_id = expected_entry->getValue<Int64>("field-id");
+        const auto expected_name = expected_entry->getArray("names")->getElement<String>(0);
+        const auto expected_nested = expected_entry->has("fields") ? expected_entry->getArray("fields") : nullptr;
+
+        bool found = false;
+        if (actual)
+        {
+            for (const auto & actual_var : *actual)
+            {
+                if (actual_var.type() != typeid(Poco::JSON::Object::Ptr))
+                    continue;
+                const auto & actual_entry = actual_var.extract<Poco::JSON::Object::Ptr>();
+                if (!actual_entry->has("field-id") || actual_entry->isNull("field-id") || actual_entry->getValue<Int64>("field-id") != expected_id)
+                    continue;
+                const auto names = actual_entry->has("names") && !actual_entry->isNull("names") ? actual_entry->getArray("names") : nullptr;
+                if (!names || std::none_of(names->begin(), names->end(), [&](const auto & name) { return name.toString() == expected_name; }))
+                    continue;
+                const auto actual_nested = actual_entry->has("fields") && !actual_entry->isNull("fields") ? actual_entry->getArray("fields") : nullptr;
+                found = nameMappingCovers(actual_nested, expected_nested);
+                break;
+            }
+        }
+        if (!found)
+            return false;
+    }
+    return true;
+}
+
+/// An existing default name mapping is kept as is, but a file without field ids is read through it: a reader that resolves the
+/// columns by id finds none of the columns whose current name the mapping does not list for their id, and fails.
+void checkNameMappingResolvesSchema(const String & name_mapping, const Poco::JSON::Object::Ptr & current_schema, const String & registration_path)
+{
+    Poco::JSON::Object::Ptr schema_as_struct = new Poco::JSON::Object;
+    schema_as_struct->set(Iceberg::f_type, "struct");
+    schema_as_struct->set(Iceberg::f_fields, current_schema->getArray(Iceberg::f_fields));
+
+    Poco::JSON::Parser parser;
+    const auto parsed = parser.parse(name_mapping);
+    const auto & actual = parsed.extract<Poco::JSON::Array::Ptr>();
+    if (!nameMappingCovers(actual, buildNameMappingOfType(Poco::Dynamic::Var(schema_as_struct))))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "add_files: file {} has columns without parquet field ids, but the `{}` property of the table does not list the current "
+            "name of every column for its field id, so other readers could not find the columns of the file. Update the property or "
+            "write the files with field ids",
+            registration_path, name_mapping_property);
+}
+
 /// Expand trailing-slash paths into concrete *.parquet files below them.
 std::vector<String> expandPaths(
     const std::vector<String> & raw_paths,
@@ -804,6 +862,16 @@ struct NestedTypeCheckContext
     bool lacks_field_ids = false;
 };
 
+/// A primitive table column is checked by its column path with the leaves of the file, so a group of the file with
+/// the name of the column does not reach that check: its leaves have other paths, and the column would look missing.
+void checkPrimitiveIsNotGroup(const ParquetSchemaNode & node, const String & path, const String & primitive_type, const String & registration_path)
+{
+    if (node.isGroup() || node.repeated)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "add_files: column '{}' of file {} is a group or repeated in the file, but the primitive '{}' in the table schema",
+            path, registration_path, primitive_type);
+}
+
 /// Check that the parquet node has the shape and the leaf types of the Iceberg type, including the descendants of lists
 /// and maps, which the checks by column path do not see: their parquet paths have the extra repeated level. The
 /// statistics of such descendants are not used, but a reader would misread or fail on a wrong type.
@@ -833,10 +901,7 @@ void checkNestedParquetType(
 
     if (type_var.isString())
     {
-        if (node.isGroup() || node.repeated)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "add_files: column '{}' of file {} is a group or repeated in the file, but the primitive '{}' in the table schema",
-                path, check.registration_path, type_var.extract<String>());
+        checkPrimitiveIsNotGroup(node, path, type_var.extract<String>(), check.registration_path);
         checkParquetColumnType(check.leaf_columns[node.leaf_index], type_var.extract<String>(), check.registration_path);
         return;
     }
@@ -861,10 +926,14 @@ void checkNestedParquetType(
             const String nested_path = path + "." + nested_name;
             const auto nested_type = nested->get(Iceberg::f_type);
             const bool nested_required = nested->has(Iceberg::f_required) && nested->getValue<bool>(Iceberg::f_required);
+            const auto * child = node.findChild(nested_name);
             /// Outside of lists and maps, a primitive struct field has a column path and is checked with the other columns.
             if (!inside_collection && nested_type.isString())
+            {
+                if (child)
+                    checkPrimitiveIsNotGroup(*child, nested_path, nested_type.extract<String>(), check.registration_path);
                 continue;
-            const auto * child = node.findChild(nested_name);
+            }
             if (!child)
             {
                 if (nested_required)
@@ -1070,11 +1139,15 @@ AnalyzedFile analyzeFile(
     {
         const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
         const auto type_var = field->get(Iceberg::f_type);
-        if (type_var.isString())
-            continue;
         const String name = field->getValue<String>(Iceberg::f_name);
-        const bool required = field->has(Iceberg::f_required) && field->getValue<bool>(Iceberg::f_required);
         const auto * node = schema_info.root.findChild(name);
+        if (type_var.isString())
+        {
+            if (node)
+                checkPrimitiveIsNotGroup(*node, name, type_var.extract<String>(), registration_path);
+            continue;
+        }
+        const bool required = field->has(Iceberg::f_required) && field->getValue<bool>(Iceberg::f_required);
         if (!node)
         {
             if (required)
@@ -1729,6 +1802,18 @@ AddFilesResult addFiles(
                     "add_files: file {} lacks the column '{}', which is the source of a {} partition field and has an "
                     "`initial-default`: the partition value of the file would be NULL instead of derived from the default",
                     file.registration_path, field_id_to_column_path.at(source_id), transform);
+        }
+    }
+
+    /// A file without field ids is read through the existing default name mapping, if any.
+    if (metadata->has(Iceberg::f_properties) && !metadata->isNull(Iceberg::f_properties)
+        && metadata->getObject(Iceberg::f_properties)->has(name_mapping_property))
+    {
+        const String name_mapping = metadata->getObject(Iceberg::f_properties)->getValue<String>(name_mapping_property);
+        for (const auto & file : analyzed_files)
+        {
+            if (file.lacks_field_ids)
+                checkNameMappingResolvesSchema(name_mapping, current_schema, file.registration_path);
         }
     }
 

@@ -846,3 +846,44 @@ def test_add_files_rejects_row_lineage_columns(started_cluster_iceberg_with_spar
     env.write_parquet("data/import", "f1.parquet", "SELECT toInt32(1) AS x, toInt64(0) AS _row_id")
     error = env.add_files_error(env.table_path("data/import", "f1.parquet"))
     assert "row lineage column" in error, f"got {error}"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_rejects_group_in_place_of_scalar(started_cluster_iceberg_with_spark, storage_type):
+    """A struct of the file in place of a scalar column is incompatible, not a missing column, so allow_missing_columns
+    must not admit it."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_group_for_scalar",
+        schema="(a Nullable(Int32))",
+    )
+    env.write_parquet_arrow("data/import", "group.parquet", pa.table({
+        "a": pa.array([{"child": 7}], type=pa.struct([pa.field("child", pa.int32())])),
+    }))
+    error = env.add_files_error(env.table_path("data/import", "group.parquet"), allow_missing_columns=1)
+    assert "is a group or repeated in the file, but the primitive 'int'" in error, f"got {error}"
+    assert env.count() == 0
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_checks_existing_name_mapping(started_cluster_iceberg_with_spark, storage_type):
+    """A file without field ids is read through the default name mapping of the table, which is kept as is. If it does
+    not list the current name of a column for its field id, other readers cannot find the column, so the file is rejected."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_name_mapping",
+        schema="(a Nullable(Int32))",
+    )
+    metadata_dir = f"{TABLE_PREFIX}/{env.table_name}/metadata"
+    metadata_name = env.instance.exec_in_container(
+        ["bash", "-c", f"ls {metadata_dir} | grep '\\.metadata\\.json$' | sort -V | tail -n 1"]).strip()
+    metadata = json.loads(env.instance.exec_in_container(["cat", f"{metadata_dir}/{metadata_name}"]))
+    metadata.setdefault("properties", {})["schema.name-mapping.default"] = json.dumps([{"field-id": 1, "names": ["old_a"]}])
+    host_path = os.path.join(tempfile.gettempdir(), f"add_files_metadata_{get_uuid_str()}.json")
+    with open(host_path, "w") as f:
+        json.dump(metadata, f)
+    env.instance.copy_file_to_container(host_path, f"{metadata_dir}/{metadata_name}")
+    os.remove(host_path)
+
+    env.write_parquet_arrow("data/import", "no_ids.parquet", pa.table({"a": pa.array([7], type=pa.int32())}))
+    error = env.add_files_error(env.table_path("data/import", "no_ids.parquet"))
+    assert "schema.name-mapping.default" in error and "field ids" in error, f"got {error}"
+    assert env.count() == 0
