@@ -7,6 +7,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/IAST_fwd.h>
 
+#include <Parsers/Mongo/ParserMongoAggregateExpression.h>
 #include <Parsers/Mongo/Utils.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -32,6 +33,9 @@ bool ParserMongoFilter::parseImpl(ASTPtr & node)
     if (!data.IsObject())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A filter must be a document");
 
+    /// The conditions of the fields are kept together, so they are bounded together: see
+    /// `MongoExpressionSizeBudget`.
+    MongoExpressionSizeBudget budget;
     VectorWithMemoryTracking<ASTPtr> child_trees;
     for (auto it = data.MemberBegin(); it != data.MemberEnd(); ++it)
     {
@@ -58,6 +62,7 @@ bool ParserMongoFilter::parseImpl(ASTPtr & node)
         if (!child_node)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The filter of the field '{}' holds no condition", name);
 
+        budget.charge(child_node);
         child_trees.push_back(child_node);
     }
 

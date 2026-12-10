@@ -383,6 +383,8 @@ bool IMongoLogicalFunction::parseImpl(ASTPtr & node)
     if (data.Empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'{}' must be a non empty array of filters", getFunctionName());
 
+    /// The children are kept together, so they are bounded together: see `MongoExpressionSizeBudget`.
+    MongoExpressionSizeBudget budget;
     VectorWithMemoryTracking<ASTPtr> child_trees;
     for (unsigned int i = 0; i < data.Size(); ++i)
     {
@@ -395,6 +397,7 @@ bool IMongoLogicalFunction::parseImpl(ASTPtr & node)
         /// An empty filter `{}` matches every document, the same as it does at the top level.
         if (!child_node)
             child_node = make_intrusive<ASTLiteral>(Field(UInt64(1)));
+        budget.charge(child_node);
         child_trees.push_back(child_node);
     }
 

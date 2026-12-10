@@ -1,6 +1,7 @@
 -- one copy is fine
 ok
 ok
+ok
 -- the operands of an operator
 kept together
 (TOO_BIG_AST)
@@ -26,5 +27,15 @@ kept together
 kept together
 (TOO_BIG_AST)
 -- the stages of a pipeline
+kept together
+(TOO_BIG_AST)
+kept together
+(TOO_BIG_AST)
+-- the conditions of a filter
+ok
+kept together
+(TOO_BIG_AST)
+kept together
+(TOO_BIG_AST)
 kept together
 (TOO_BIG_AST)

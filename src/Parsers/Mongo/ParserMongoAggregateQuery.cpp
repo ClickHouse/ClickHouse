@@ -645,6 +645,10 @@ void translateSortByCount(SelectChain & chain, const rapidjson::Value & stage)
         chain.wrap();
 
     auto key = parseMongoAggregateExpression(stage);
+    /// The key is kept twice, as the column `_id` and as the grouping key, so both copies are
+    /// charged to the budget of the pipeline, the second one before it is made.
+    chain.budget.charge(key);
+    chain.budget.charge(key);
 
     auto select_list = make_intrusive<ASTExpressionList>();
     select_list->children.push_back(withAlias(key->clone(), "_id"));
