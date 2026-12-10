@@ -153,7 +153,7 @@ NLB target groups do not support domain names as targets, and Amazon DocumentDB 
 <Step title="Create the ClickPipes reverse private endpoint and accept it" id="documentdb-create-rpe">
 
 1. In ClickHouse Cloud, create a reverse private endpoint with `VPC endpoint type` set to `VPC Endpoint Service` and paste the endpoint service name into `Service name`.
-2. In `Custom private DNS names (optional)`, enter the node's advertised hostname if ClickPipes needs to reach the node by that hostname (required for replica set discovery and TLS hostname verification; see [Custom private DNS](/integrations/clickpipes/networking/aws-privatelink#custom-private-dns)).
+2. For a replica set, enter the node's advertised hostname in `Custom private DNS names (optional)` (required for replica set discovery and TLS hostname verification; see [Custom private DNS](/integrations/clickpipes/networking/aws-privatelink#custom-private-dns)). For a single-node setup, you can leave this blank.
 3. Click `Create`.
 4. In the AWS VPC console under `Endpoint services` → `Endpoint connections`, accept the pending connection request and wait until the reverse private endpoint shows `Ready` in ClickHouse Cloud.
 
@@ -164,7 +164,7 @@ When creating the MongoDB ClickPipe:
 
 - Enable `Use secure connection` and select `Reverse private endpoint`.
 - For a replica set, use the node hostnames that match the custom private DNS names configured on your reverse private endpoints.
-- For a single-node setup, use the endpoint's DNS name (or your custom private DNS name) and append `/?directConnection=true` to the connection string.
+- For a single-node setup, connect using the endpoint's DNS name, append `/?directConnection=true` to the connection string, and set `TLS Host` under [TLS settings](/integrations/clickpipes/mongodb/index#optional-changing-tls-settings) to the database certificate's hostname.
 
 </Step>
 </Steps>
