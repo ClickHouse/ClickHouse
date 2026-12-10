@@ -113,7 +113,8 @@ private:
     void releaseDeferredSource(size_t source_num);
     void insertRow(const SortCursorImpl & current);
     void insertRows(const SortCursorImpl & current, size_t num_rows);
-    void insertChunk(size_t source_num);
+    /// Moves the current chunk of the source whole into the result and returns it; `merged_data` must be empty.
+    Chunk insertChunk(size_t source_num);
 
     /// Per-input pending virtual-row boundary (empty when none), used for debug checks to ensure virtual rows are placed correctly.
     VectorWithMemoryTracking<Columns> virtual_row_boundary;

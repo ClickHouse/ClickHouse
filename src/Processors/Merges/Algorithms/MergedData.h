@@ -31,6 +31,11 @@ public:
 
     Chunk pull();
 
+    /// The same as `insertChunk` followed by `pull`, but a chunk whose columns need no conversion is
+    /// returned as it is. `insertChunk` makes every column mutable, and `IColumn::mutate` copies a column
+    /// that something else also holds, for example the columns cache, just to move it into the result.
+    Chunk insertChunkAndPull(Chunk && chunk, size_t rows_size);
+
     [[nodiscard]] bool hasEnoughRows() const;
 
     [[nodiscard]] size_t rowsToInsertBeforeFlush(
