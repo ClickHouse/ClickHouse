@@ -1,5 +1,6 @@
 #include <Parsers/ASTNameTypePair.h>
 #include <Parsers/ASTDataType.h>
+#include <Parsers/ASTWithAlias.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTJSONHelpers.h>
@@ -82,7 +83,12 @@ void ASTNameTypePair::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
     if (default_expression)
     {
         ostr << " DEFAULT ";
-        default_expression->format(ostr, settings, state, frame);
+        /// Wrap an aliased expression in parentheses (like `ASTColumnDeclaration` does), otherwise
+        /// `DEFAULT (b AS b)` is formatted as `DEFAULT (b) AS b`, which does not parse back the same way.
+        auto nested_frame = frame;
+        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(default_expression.get()); ast_alias && !ast_alias->tryGetAlias().empty())
+            nested_frame.need_parens = true;
+        default_expression->format(ostr, settings, state, nested_frame);
     }
 }
 
