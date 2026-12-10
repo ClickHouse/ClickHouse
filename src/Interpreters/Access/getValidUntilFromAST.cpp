@@ -124,15 +124,20 @@ namespace DB
             /// `plus` below adds the terms one after another, and an intermediate deadline outside the `DateTime64` range
             /// throws, wraps around or saturates, losing the terms that follow. Such an interval is decided by its exact
             /// length: by the bound of the clamp below that it reaches, or rejected when it comes back within the bounds.
+            /// A calendar term lands up to a few days away from its average length (leap days, month ends, time zone
+            /// changes), so an intermediate within a month per term of the range counts as leaving it.
             constexpr Int64 min_date_time64_seconds = -62167219200; /// 0000-01-01 00:00:00 UTC
             constexpr Int64 max_date_time64_seconds = 253402300799; /// 9999-12-31 23:59:59 UTC
+            const Int128 margin = static_cast<Int128>(interval_types.size()) * 31 * 86400;
             Int128 exact_deadline = static_cast<Int128>(now_seconds);
             bool leaves_range = false;
             for (size_t i = 0; i < interval_types.size(); ++i)
             {
                 exact_deadline += static_cast<Int128>(interval_counts[i])
                     * assert_cast<const DataTypeInterval &>(*interval_types[i]).getKind().toAvgSeconds();
-                leaves_range |= exact_deadline < min_date_time64_seconds || exact_deadline > max_date_time64_seconds;
+                if (i + 1 < interval_types.size())
+                    leaves_range |= exact_deadline < min_date_time64_seconds + margin
+                        || exact_deadline > max_date_time64_seconds - margin;
             }
             if (exact_deadline > static_cast<Int128>(MAX_VALID_UNTIL_TIME))
                 return MAX_VALID_UNTIL_TIME;
@@ -141,8 +146,8 @@ namespace DB
             if (leaves_range)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
-                    "VALID FOR interval {} has terms that cancel each other out after leaving the range of supported dates "
-                    "(years 0000 to 9999)",
+                    "VALID FOR interval {} has terms that cancel each other out after reaching the limits of the supported "
+                    "dates (years 0000 to 9999)",
                     interval_type->getName());
 
             /// The literal must stay signed: a pre-epoch clock (`now_seconds < 0`) cast to `UInt64`
