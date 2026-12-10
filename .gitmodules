@@ -406,3 +406,6 @@
 	path = contrib/gdeflate
 	url = https://github.com/ClickHouse/libdeflate.git
 	branch = gdeflate
+[submodule "contrib/misa77"]
+	path = contrib/misa77
+	url = https://github.com/welcome-to-the-sunny-side/misa77

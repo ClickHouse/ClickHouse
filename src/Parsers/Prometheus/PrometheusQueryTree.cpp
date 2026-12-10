@@ -12,6 +12,7 @@
 #include <fmt/ranges.h>
 
 #include <cmath>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -145,7 +146,7 @@ namespace
     }
 
     template <typename NodeType>
-    NodeType * cloneNodeImpl(const NodeType * node, std::vector<std::unique_ptr<Node>> & node_list)
+    NodeType * cloneNodeImpl(const NodeType * node, VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list)
     {
         checkStackSize();
 
@@ -162,52 +163,52 @@ namespace
     }
 }
 
-Node * PrometheusQueryTree::Scalar::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Scalar::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::StringLiteral::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::StringLiteral::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::InstantSelector::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::InstantSelector::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::RangeSelector::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::RangeSelector::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::Subquery::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Subquery::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::Offset::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Offset::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::Function::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Function::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::UnaryOperator::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::UnaryOperator::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::BinaryOperator::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::BinaryOperator::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::AggregationOperator::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::AggregationOperator::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
@@ -217,7 +218,7 @@ PrometheusQueryTree & PrometheusQueryTree::operator=(const PrometheusQueryTree &
     if (this != &src)
     {
         const Node * new_root = nullptr;
-        std::vector<std::unique_ptr<Node>> new_node_list;
+        VectorWithMemoryTracking<std::unique_ptr<Node>> new_node_list;
         new_node_list.reserve(src.node_list.size());
 
         if (src.root)
@@ -228,7 +229,7 @@ PrometheusQueryTree & PrometheusQueryTree::operator=(const PrometheusQueryTree &
     return *this;
 }
 
-PrometheusQueryTree::PrometheusQueryTree(std::vector<std::unique_ptr<Node>> node_list_, const Node * root_, UInt32 time_scale_)
+PrometheusQueryTree::PrometheusQueryTree(VectorWithMemoryTracking<std::unique_ptr<Node>> node_list_, const Node * root_, UInt32 time_scale_)
     : node_list(std::move(node_list_))
     , root(root_)
     , time_scale(time_scale_)
