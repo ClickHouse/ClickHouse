@@ -26,6 +26,7 @@ constexpr std::array group_placements = {
     GroupPlacement{MetricGroupKey::Right, Kind::join, "Right", {}},
     GroupPlacement{MetricGroupKey::HashTable, Kind::join, "HashTable", {}},
     GroupPlacement{MetricGroupKey::Buffer, Kind::join, "Buffer", {}},
+    /// Only whether the step spilled is under `Statistics`; the bytes of a join are fields of `Join`.
     GroupPlacement{MetricGroupKey::Spill, Kind::common, "Spill", {}},
     /// At the step only when the stage they belong to did not run; otherwise they are moved into it.
     GroupPlacement{MetricGroupKey::Build, Kind::join, "Build", {}},
@@ -138,8 +139,8 @@ std::string_view fieldName(MetricKey key)
         case MetricKey::Buckets: return "Buckets";
         case MetricKey::Rehashes: return "Rehashes";
 
-        case MetricKey::LeftSpilled: return "LeftSpilled";
-        case MetricKey::RightSpilled: return "RightSpilled";
+        case MetricKey::LeftSpilled: return "LeftSpill";
+        case MetricKey::RightSpilled: return "RightSpill";
         case MetricKey::Spilled: return "Spilled";
         case MetricKey::Compressed: return "Compressed";
 

@@ -69,6 +69,11 @@ BuildRuntimeFilter
 Expression
 └──ReadFromSystemOne
 4	
-5	Error: The query plan is too large
+5	Join
+│  Spill: yes · left spilled 1.05 MB · right spilled 2.10 MB
+│  I/O: rows 0 → 0
+└──Sorting
+      Spill: yes
+      I/O: rows 0 → 0
 6	Error: unsupported query plan version 99, this server reads version 1
 7	T

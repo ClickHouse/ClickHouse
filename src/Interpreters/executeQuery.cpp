@@ -935,18 +935,6 @@ static String formatHidingSecretsOnly(const IAST & ast)
     return buf.str();
 }
 
-/// A row whose plan could not be logged says why, in place of the plan.
-static Field queryPlanError(String reason)
-{
-    /// The reason can be the message of any exception thrown while building the plan, which may
-    /// quote what it was building.
-    maskSecretsInText(reason);
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(reason);
-
-    return QueryPlanLogColumn::fromError(reason);
-}
-
 static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
 {
     auto plan_log_capture = context->getPlanLogCapture();
@@ -958,7 +946,7 @@ static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
         return;
 
     /// Runs on the logging path of a query that has already returned its result, so failing to
-    /// log the plan must not fail the query.
+    /// log the plan must not fail the query. A plan that is not logged leaves the row without one.
     LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
 
     const size_t max_size = context->getSettingsRef()[Setting::log_query_plans_max_size];
@@ -971,23 +959,13 @@ static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
             return;
         }
 
-        /// Not logged: a plan over the limit is a query's own doing, not a fault of the server,
-        /// and the row carries the reason.
-        elem.query_plan = queryPlanError(
-            fmt::format("The text of the query plan is longer than {} bytes, the limit set by log_query_plans_max_size", max_size));
+        /// A plan over the limit is the query's own doing, not a fault of the server.
+        LOG_INFO(getLogger("executeQuery"),
+            "The query plan is not logged: its text is longer than {} bytes, the limit set by log_query_plans_max_size", max_size);
     }
     catch (...)
     {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-        try
-        {
-            elem.query_plan = queryPlanError(getCurrentExceptionMessage(/*with_stacktrace=*/ false));
-        }
-        catch (...)
-        {
-            /// Ok to swallow: building the error itself failed, and the row is logged without a plan.
-            elem.query_plan = Field();
-        }
+        tryLogCurrentException(__PRETTY_FUNCTION__, "The query plan is not logged");
     }
 }
 

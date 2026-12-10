@@ -32,8 +32,6 @@ namespace
 constexpr std::string_view type_template =
     "Tuple("
         "Version UInt32, "
-        /// Set in place of the plan, when it could not be logged.
-        "Error Nullable(String), "
         "Root UInt64, "
         "ExecutionTimeNs UInt64, "
         "MaxThreads UInt64, "
@@ -57,7 +55,8 @@ constexpr std::string_view type_template =
                     "Step Tuple(Numerator Float64, Denominator Float64), "
                     "Branch Tuple(Numerator Float64, Denominator Float64)), "
                 "Main {stage}, "
-                "Spill Tuple(Spilled UInt64, LeftSpilled UInt64, RightSpilled UInt64), "
+                /// Whether the step wrote data to temporary files. A join also says how much from each side.
+                "Spill Bool, "
 
                 "Join Tuple("
                     "Left Tuple("
@@ -69,6 +68,8 @@ constexpr std::string_view type_template =
                         "Size UInt64, Blocks UInt64, Storage LowCardinality(String), Spilled UInt64), "
                     "HashTable Tuple(UniqueKeys UInt64, Memory UInt64, Buckets UInt64, Rehashes UInt64), "
                     "Buffer Tuple(Memory UInt64, Compressed Bool), "
+                    "LeftSpill UInt64, "
+                    "RightSpill UInt64, "
                     "Cost Tuple(Estimated Nullable(Float64), Actual UInt64), "
                     "Selectivity Tuple(EstimatedNDV Nullable(Float64), ActualCartesian Float64), "
                     "Output Tuple(Estimated Nullable(UInt64), Actual UInt64, QError Float64), "
@@ -142,8 +143,8 @@ DataTypePtr makeType()
   * A field that is never set keeps the default of its type, which is what makes a statistic that does
   * not apply to a step zero. The names are checked against the type only once the value is complete,
   * in `toField`. A name the type has no field for is a statistic added to the plan without a place in
-  * the column: it throws, so that the row stores an `Error` naming it rather than lose it without a
-  * trace, and the query itself does not fail (see `attachQueryPlan`).
+  * the column: it throws, so that the server log names it rather than the plan silently losing it;
+  * the row then has no plan, and the query itself does not fail (see `attachQueryPlan`).
   */
 class PlanValue
 {
@@ -379,6 +380,9 @@ private:
                 case MetricGroupKey::Concurrency:
                     writeConcurrency(statistics, group);
                     break;
+                case MetricGroupKey::Spill:
+                    writeSpill(statistics, group);
+                    break;
                 default:
                     writeGroup(statistics, group);
                     break;
@@ -396,11 +400,6 @@ private:
 
         for (const auto & metric : group.metrics)
         {
-            /// The `yes`/`no` summary a join puts first in its `Spill` group, for the display. The
-            /// bytes that follow it say the same, and are zero when nothing was spilled.
-            if (group.key == MetricGroupKey::Spill && metric.key == MetricKey::Unnamed)
-                continue;
-
             auto value = metricToField(metric);
             if (!value)
                 continue;
@@ -426,6 +425,55 @@ private:
                 target.set(fieldName(metric.key), std::move(*value));
             }
         }
+    }
+
+    /// Whether the step spilled, as `Statistics.Spill`, and for a join the bytes it spilled from each
+    /// side, as `Statistics.Join.LeftSpill` and `RightSpill`.
+    static void writeSpill(PlanValue & statistics, const MetricGroup & group)
+    {
+        bool spilled = false;
+        for (const auto & metric : group.metrics)
+        {
+            switch (metric.key)
+            {
+                /// The `yes`/`no` summary a join puts first in the group, for the display.
+                case MetricKey::Unnamed:
+                {
+                    const auto * text = std::get_if<std::string>(&metric.value);
+                    if (!text || (*text != "yes" && *text != "no"))
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unexpected value of the summary of the `Spill` group");
+                    spilled |= *text == "yes";
+                    break;
+                }
+                case MetricKey::Spilled:
+                    spilled |= isNonZero(metric);
+                    break;
+                case MetricKey::LeftSpilled:
+                case MetricKey::RightSpilled:
+                    spilled |= isNonZero(metric);
+                    if (auto value = metricToField(metric))
+                        statistics.set(joinPath(PlanStatisticsKind::join, fieldName(metric.key)), std::move(*value));
+                    break;
+                default:
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "The `Spill` group has the metric `{}`, which the query plan column has no field for", toString(metric.key));
+            }
+        }
+        statistics.set(placementOf(MetricGroupKey::Spill).field, spilled);
+    }
+
+    static bool isNonZero(const StepMetric & metric)
+    {
+        return std::visit([&](const auto & value) -> bool
+        {
+            using T = std::decay_t<decltype(value)>;
+            if constexpr (std::is_same_v<T, std::monostate>)
+                return false;
+            else if constexpr (std::is_arithmetic_v<T>)
+                return value != T{0};
+            else
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The metric `{}` of the `Spill` group is not a number", toString(metric.key));
+        }, metric.value);
     }
 
     /// The group holds the time of the step and then that of its branch, under repeating metric keys.
@@ -554,14 +602,6 @@ DataTypePtr QueryPlanLogColumn::getType()
 std::optional<Field> QueryPlanLogColumn::fromCapturedPlan(const CapturedPlan & captured, size_t max_text_size)
 {
     return PlanValueWriter(max_text_size).write(captured);
-}
-
-Field QueryPlanLogColumn::fromError(const String & message)
-{
-    PlanValue root;
-    root.set(PlanJSONKeys::version, VERSION);
-    root.set(PlanJSONKeys::error, message);
-    return root.toField(*getType(), "");
 }
 
 }

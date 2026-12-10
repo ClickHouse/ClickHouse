@@ -6,7 +6,7 @@
 SET input_format_json_ignore_unknown_keys_in_named_tuple = 0;
 
 DROP TABLE IF EXISTS plans;
-CREATE TABLE plans ENGINE = Memory AS SELECT 0::UInt8 AS id, query_plan AS plan FROM system.query_log LIMIT 0;
+CREATE TABLE plans ENGINE = Memory AS SELECT 0::UInt8 AS id, query_plan AS plan FROM system.query_log WHERE current_database = currentDatabase() LIMIT 0;
 
 -- Every kind of line: details, a detail that a statistics group replaces (`Cost:` and `Left:`), indexes,
 -- projections, the time and concurrency groups, a concurrency that is unknown, labelled and unlabelled
@@ -23,8 +23,8 @@ INSERT INTO plans FORMAT JSONEachRow {"id": 3, "plan": {"Version": 1, "Root": 1,
 -- No plan, as on a `QueryStart` row: the default of the column.
 INSERT INTO plans (id) VALUES (4);
 
--- A plan that could not be logged is replaced by its reason.
-INSERT INTO plans FORMAT JSONEachRow {"id": 5, "plan": {"Version": 1, "Error": "The query plan is too large"}}
+-- A step that spilled says so, and a join also says how much from each side.
+INSERT INTO plans FORMAT JSONEachRow {"id": 5, "plan": {"Version": 1, "Root": 2, "Nodes": [{"NodeId": 2, "NodeType": "Join", "Children": [1], "Statistics": {"Spill": true, "Join": {"LeftSpill": 1048576, "RightSpill": 2097152}}}, {"NodeId": 1, "NodeType": "Sorting", "Statistics": {"Spill": true}}]}}
 
 -- A version this server does not read renders as an error of its own row, so the other rows of a query
 -- over the query log still render.

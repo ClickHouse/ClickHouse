@@ -37,12 +37,11 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryStart'
   AND log_comment = '05045_finish';
 
--- The captured plan is a plan rather than the reason it could not be logged, describes the tree
--- that ran, and carries statistics.
+-- A plan was logged, describes the tree that ran, and carries statistics.
 SELECT
     'finish',
     count(),
-    anyLast(query_plan.Error IS NULL),
+    anyLast(query_plan.Version != 0),
     anyLast(query_plan.Version),
     -- The root it names is one of its nodes.
     anyLast(has(arrayMap(n -> n.NodeId, query_plan.Nodes), query_plan.Root)),
@@ -60,7 +59,7 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish'
 SELECT
     'exception',
     count(),
-    anyLast(query_plan.Error IS NULL),
+    anyLast(query_plan.Version != 0),
     anyLast(has(arrayMap(n -> n.NodeId, query_plan.Nodes), query_plan.Root)),
     -- Every step has `Statistics` in the typed column, all zeros when nothing was measured.
     anyLast(arrayExists(n -> n.Statistics.IO.OutputRows > 0 OR n.Statistics.Main.Processors > 0, query_plan.Nodes))

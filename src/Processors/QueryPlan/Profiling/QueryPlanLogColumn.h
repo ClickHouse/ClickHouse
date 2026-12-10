@@ -23,8 +23,8 @@ struct CapturedPlan;
 class QueryPlanLogColumn
 {
 public:
-    /// `Version` of a row that holds a plan, or an error in place of one. A row without either, such
-    /// as a `QueryStart` row, has the default of 0.
+    /// `Version` of a row that holds a plan. A row without one, such as a `QueryStart` row, has the
+    /// default of 0.
     static constexpr UInt32 VERSION = 1;
 
     static DataTypePtr getType();
@@ -32,9 +32,6 @@ public:
     /// The value of the column for a captured plan. Empty when the text of the plan -- its strings,
     /// such as the details of its steps -- is longer than `max_text_size` bytes. `0` means no limit.
     static std::optional<Field> fromCapturedPlan(const CapturedPlan & captured, size_t max_text_size);
-
-    /// The value of the column for a plan that could not be logged: only `Version` and `Error` are set.
-    static Field fromError(const String & message);
 };
 
 }

@@ -12,8 +12,8 @@ namespace DB
 /** Where each part of a step's statistics lives under `Statistics` in `system.query_log.query_plan`,
   * whose type (`QueryPlanLogColumn::getType`) spells the layout out.
   *
-  * The statistics are grouped by the kind of step they belong to. What every step reports, and the
-  * spill of any step, sit directly under `Statistics`; the rest sit under one tuple per kind (`Join`,
+  * The statistics are grouped by the kind of step they belong to. What every step reports, and
+  * whether it spilled, sit directly under `Statistics`; the rest sit under one tuple per kind (`Join`,
   * `Aggregate`, ...), which is all zeros on a step of another kind. The stages of a step are named
   * fields of its kind too, so that `Statistics.Join.Probe.WallClockTimeNs` reads one stage directly.
   *

@@ -26,8 +26,8 @@ SYSTEM FLUSH LOGS query_log;
 SELECT
     'recursive_cte',
     count(),
-    -- A plan was stored at all, rather than the reason it could not be.
-    anyLast(query_plan.Version != 0 AND query_plan.Error IS NULL AND notEmpty(query_plan.Nodes)),
+    -- A plan was stored at all.
+    anyLast(query_plan.Version != 0 AND notEmpty(query_plan.Nodes)),
     -- The stored plan is the one whose output is the aggregate, not the recursive step's `n`.
     anyLast(arrayExists(o -> position(o, 'sum') > 0, query_plan.Output)),
     -- And the root it names really is a node of the same plan.

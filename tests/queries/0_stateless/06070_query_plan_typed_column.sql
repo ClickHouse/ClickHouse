@@ -16,6 +16,9 @@ SET log_query_plans = 1;
 SELECT l.k, count() FROM t_left AS l INNER JOIN t_right AS r ON l.k = r.k GROUP BY l.k
 SETTINGS join_algorithm = 'hash', log_comment = '06070_join', query_plan_join_swap_table = 0, optimize_aggregation_in_order = 0 FORMAT Null;
 
+SELECT count() FROM t_left AS l INNER JOIN t_right AS r ON l.k = r.k
+SETTINGS join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4, log_comment = '06070_grace', query_plan_join_swap_table = 0 FORMAT Null;
+
 SELECT number FROM numbers(100000) ORDER BY number DESC
 SETTINGS max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0, log_comment = '06070_sort', max_threads = 1 FORMAT Null;
 SET log_query_plans = 0;
@@ -28,7 +31,7 @@ SELECT '-- the type';
 SELECT type FROM system.columns WHERE database = 'system' AND table = 'query_log' AND name = 'query_plan';
 
 SELECT '-- the plan of a QueryStart row is the default of the type';
-SELECT query_plan.Version, query_plan.Error, length(query_plan.Nodes)
+SELECT query_plan.Version, length(query_plan.Nodes)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryStart' AND log_comment = '06070_join';
 
@@ -40,7 +43,9 @@ SELECT
     n.Statistics.Join.Probe.Processors > 0,
     n.Statistics.Join.Probe.WallClockTimeNs <= query_plan.ExecutionTimeNs,
     n.Statistics.Aggregate.MemoryBytes,
-    n.Statistics.Spill.Spilled
+    n.Statistics.Spill,
+    n.Statistics.Join.LeftSpill,
+    n.Statistics.Join.RightSpill
 FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_join' AND n.NodeType = 'Join';
 
@@ -62,9 +67,17 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_join'
     AND arrayExists(n -> n.NodeType = 'Join' AND n.Statistics.Join.Probe.Processors > 0, query_plan.Nodes);
 
-SELECT '-- a sort that spilled reports the bytes and its stages';
+SELECT '-- a grace hash join that spilled reports the bytes of each side';
 SELECT
-    n.Statistics.Spill.Spilled > 0,
+    n.Statistics.Spill,
+    n.Statistics.Join.LeftSpill > 0,
+    n.Statistics.Join.RightSpill > 0
+FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_grace' AND n.NodeType = 'Join';
+
+SELECT '-- a sort that spilled says so, and reports its stages';
+SELECT
+    n.Statistics.Spill,
     n.Statistics.Sort.Sorting.Processors > 0,
     n.Statistics.Join.Build.Processors
 FROM system.query_log ARRAY JOIN query_plan.Nodes AS n

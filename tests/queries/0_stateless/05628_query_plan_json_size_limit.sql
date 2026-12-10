@@ -6,8 +6,8 @@
 -- folded constant are all rendered into it, and the capture runs with the memory tracker blocked.
 -- Without a bound, one query can make a server store, and allocate, an arbitrarily large row.
 --
--- A plan that does not fit is not stored truncated, because half a plan is not a plan. The
--- column holds the reason instead, in `Error`.
+-- A plan that does not fit is not stored truncated, because half a plan is not a plan. The row
+-- is logged without a plan, and the server log says why.
 
 SET log_query_plans = 1;
 
@@ -30,7 +30,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT
     log_comment,
-    startsWith(query_plan.Error, 'The text of the query plan is longer than 4096 bytes') AS says_why,
+    query_plan.Version AS version,
     notEmpty(query_plan.Nodes) AS has_plan
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'

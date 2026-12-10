@@ -394,6 +394,12 @@ private:
                 continue;
 
             const auto group = placed(statistics, placement.kind, placement.field);
+            if (placement.group == MetricGroupKey::Spill)
+            {
+                if (!group.isDefault())
+                    result.push_back(placement.group);
+                continue;
+            }
             if (placement.group == MetricGroupKey::RuntimeFilter)
             {
                 if (!group.at(fieldName(MetricKey::FilterType)).isDefault())
@@ -524,6 +530,8 @@ private:
             const auto group = placed(statistics, placement.kind, placement.field);
             if (key == MetricGroupKey::RuntimeFilter)
                 renderRuntimeFilter(group, prefix);
+            else if (key == MetricGroupKey::Spill)
+                renderSpill(statistics, prefix);
             else if (placement.single_value)
             {
                 const std::string_view name = toString(*placement.single_value);
@@ -550,6 +558,20 @@ private:
 
     /// Mirrors `printRuntimeFilterGroup`: the type, then the reason if the filter is disabled, then the
     /// optional details, e.g. `Runtime filter (disabled: bloom filter saturated, size 524.29 KB, set bits 0.07%)`.
+    /// Whether the step spilled, and for a join the bytes it spilled from each side.
+    void renderSpill(const PlanView & statistics, const String & prefix)
+    {
+        VectorWithMemoryTracking<String> parts{"yes"};
+        const auto join = statistics.at(PlanStatisticsKind::join);
+        for (const auto key : {MetricKey::LeftSpilled, MetricKey::RightSpilled})
+            if (const auto bytes = join.at(fieldName(key)); !bytes.isDefault())
+                parts.push_back(fmt::format("{} {}", toString(key), formatMetricValue(key, bytes)));
+
+        out << prefix << toString(MetricGroupKey::Spill) << ": ";
+        writeJoined(out, parts);
+        out << "\n";
+    }
+
     void renderRuntimeFilter(const PlanView & group, const String & prefix)
     {
         out << prefix << toString(MetricGroupKey::RuntimeFilter) << " (" << group.at(fieldName(MetricKey::FilterType)).text();
@@ -742,17 +764,12 @@ private:
     static String render(const PlanView & plan)
     {
         const UInt64 version = plan.at(PlanJSONKeys::version).unsignedNumber();
-        const auto error = plan.at(PlanJSONKeys::error);
 
         WriteBufferFromOwnString out;
-        if (!error.value().isNull())
+        if (version == 0)
         {
-            /// Set in place of a plan that could not be logged.
-            out << "Error: " << error.text() << "\n";
-        }
-        else if (version == 0)
-        {
-            /// A `QueryStart` row, or one of a query run without `log_query_plans`, has no plan.
+            /// A `QueryStart` row, one of a query run without `log_query_plans`, or one whose plan
+            /// could not be logged has no plan.
             return {};
         }
         else if (version != QueryPlanLogColumn::VERSION)
@@ -786,7 +803,7 @@ The rendering is best effort: it shows the steps, their details, indexes, projec
 
 The column stores a statistic that does not apply to a step as zero, so a statistic that is zero is not shown, except for the rows and bytes of `I/O`. The time and the concurrency of the steps are shown when the query collected them.
 
-A row without a plan, such as a `QueryStart` row, renders as an empty string. A plan that could not be logged renders as `Error: ` followed by the reason, and so does a plan of a version that this server does not read, so that one such row does not fail a query over many rows.
+A row without a plan, such as a `QueryStart` row or one whose plan could not be logged, renders as an empty string. A plan of a version that this server does not read renders as `Error: ` followed by the reason, so that one such row does not fail a query over many rows.
     )";
     FunctionDocumentation::Syntax syntax = "planToASCII(query_plan)";
     FunctionDocumentation::Arguments arguments = {

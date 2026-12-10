@@ -14,7 +14,6 @@ constexpr const char * execution_time_ns = "ExecutionTimeNs";
 constexpr const char * max_threads = "MaxThreads";
 constexpr const char * output = "Output";
 constexpr const char * nodes = "Nodes";
-constexpr const char * error = "Error";
 
 /// How the query's execution time divides, when the work intervals were collected.
 constexpr const char * execution_time_breakdown = "ExecutionTimeBreakdown";

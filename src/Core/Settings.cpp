@@ -3492,7 +3492,7 @@ Maximum size, in bytes, of the text in the plan written to the `query_plan` colu
 
 A query decides how much text its own plan contains: a large `IN` list, a long alias or a folded constant are all rendered into it. This bounds what one query can store on its row, and the plan stops being built soon after it crosses the limit, so it also bounds what logging one plan can allocate.
 
-A plan that does not fit is not stored truncated, because half a plan is not a plan. The column holds the reason instead, in `query_plan.Error`.
+A plan that does not fit is not stored truncated, because half a plan is not a plan. The row is logged without a plan, as when `log_query_plans` is disabled, and the server log says why.
 
 `0` means no limit.
 )", EXPERIMENTAL, \
