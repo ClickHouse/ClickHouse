@@ -1,5 +1,7 @@
 -- A read that needs only the beginning of a ZSTD-compressed block decompresses only the ZSTD blocks of its frame up to
 -- the needed data; later reads of the same block continue the frame.
+-- Blocks smaller than a granule of `t` (8192 rows) make the prefix read decompress more than half of the full read.
+-- Random settings limits: max_block_size=(8192, None)
 -- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
 SET force_primary_key_reverse_order = 0;
 
@@ -15,7 +17,7 @@ ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0,
     min_compress_block_size = 65536, max_compress_block_size = 1048576,
     serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream',
-    ratio_of_defaults_for_sparse_serialization = 1;
+    ratio_of_defaults_for_sparse_serialization = 1, min_columns_to_activate_adaptive_write_buffer = 0;
 
 -- 16 granules with about 850 KB of `s` each: one compressed block per granule, at least 7 ZSTD blocks. Every row of every
 -- fourth granule passes `f = 1`, only the first 100 rows of the others.
@@ -54,7 +56,8 @@ ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 1024, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0,
     min_compress_block_size = 1048576, max_compress_block_size = 1048576,
     serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream',
-    ratio_of_defaults_for_sparse_serialization = 1, compress_marks = 0, compress_primary_key = 0;
+    ratio_of_defaults_for_sparse_serialization = 1, compress_marks = 0, compress_primary_key = 0,
+    min_columns_to_activate_adaptive_write_buffer = 0;
 INSERT INTO t2 SELECT * FROM t;
 OPTIMIZE TABLE t2 FINAL;
 
@@ -63,7 +66,8 @@ ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 1024, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0,
     min_compress_block_size = 1048576, max_compress_block_size = 1048576,
     serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream',
-    ratio_of_defaults_for_sparse_serialization = 1, compress_marks = 0, compress_primary_key = 0;
+    ratio_of_defaults_for_sparse_serialization = 1, compress_marks = 0, compress_primary_key = 0,
+    min_columns_to_activate_adaptive_write_buffer = 0;
 INSERT INTO t3 SELECT * FROM t;
 OPTIMIZE TABLE t3 FINAL;
 
