@@ -12,7 +12,14 @@ writer	0	1	1	0	0
 -- an ALTER of the structure
 40	780	220
 -- the reader does not write
-TABLE_IS_READ_ONLY
+TABLE_IS_PERMANENTLY_READ_ONLY
+-- the reader does not change the table through Keeper either
+ALTER TABLE reader DROP PARTITION 1: TABLE_IS_PERMANENTLY_READ_ONLY
+ALTER TABLE reader UPDATE value = 'reader' WHERE 1: TABLE_IS_PERMANENTLY_READ_ONLY
+ALTER TABLE reader ADD COLUMN y UInt8: TABLE_IS_PERMANENTLY_READ_ONLY
+OPTIMIZE TABLE reader FINAL: TABLE_IS_PERMANENTLY_READ_ONLY
+TRUNCATE TABLE reader: TABLE_IS_PERMANENTLY_READ_ONLY
+40	780	220
 -- the reader is restarted
 50	1225	240
 -- a partition is removed

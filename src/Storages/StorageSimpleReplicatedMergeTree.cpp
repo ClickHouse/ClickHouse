@@ -113,6 +113,7 @@ namespace ErrorCodes
     extern const int REPLICA_ALREADY_EXISTS;
     extern const int REPLICA_IS_ALREADY_ACTIVE;
     extern const int TABLE_IS_READ_ONLY;
+    extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
     extern const int TABLE_WAS_NOT_DROPPED;
     extern const int UNKNOWN_STATUS_OF_INSERT;
 }
@@ -300,6 +301,17 @@ void StorageSimpleReplicatedMergeTree::assertNotReadonly() const
 {
     if (is_readonly)
         throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (replica path: {})", replica_path);
+}
+
+void StorageSimpleReplicatedMergeTree::assertCanWrite() const
+{
+    assertNotReadonly();
+
+    /// A replica on read-only disks has a session with Keeper, but it must not change the common state of the table
+    /// through Keeper either: it is shown as readonly in `system.replicas`, see `getStatus`. The error is the same as
+    /// for `ReplicatedMergeTree` and for the queries that the interpreters reject: it is not transient, unlike `is_readonly`.
+    if (isStaticStorage())
+        throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY, "Table is in readonly mode due to static storage (replica path: {})", replica_path);
 }
 
 void StorageSimpleReplicatedMergeTree::checkCanContinueWaiting(const ContextPtr & query_context) const
@@ -4188,10 +4200,7 @@ SinkToStoragePtr StorageSimpleReplicatedMergeTree::write(
     if (local_context->getCurrentTransaction())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{} (table {}) does not support transactions", getName(), getStorageID().getNameForLogs());
 
-    assertNotReadonly();
-
-    if (isStaticStorage())
-        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode due to static storage");
+    assertCanWrite();
 
     stopDelayingMergesAfterStartup();
 

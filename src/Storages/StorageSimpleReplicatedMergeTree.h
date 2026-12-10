@@ -582,6 +582,9 @@ private:
     zkutil::ZooKeeperPtr getZooKeeper() const;
     void setZooKeeper(zkutil::ZooKeeperPtr zookeeper);
     void assertNotReadonly() const;
+    /// Throws if the replica cannot change the data or the state of the table: it is readonly, or its disks are read-only.
+    /// The queries that only read, wait or sync (such as `SYSTEM SYNC REPLICA`) need only `assertNotReadonly`.
+    void assertCanWrite() const;
     /// Throws if the table is shut down or the query is cancelled. It is called in the loops that wait for something.
     void checkCanContinueWaiting(const ContextPtr & query_context) const;
 

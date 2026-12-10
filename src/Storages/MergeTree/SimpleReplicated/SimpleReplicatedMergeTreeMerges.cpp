@@ -718,7 +718,7 @@ bool StorageSimpleReplicatedMergeTree::optimize(
     ContextPtr query_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::optimize");
-    assertNotReadonly();
+    assertCanWrite();
     stopDelayingMergesAfterStartup();
 
     auto metadata_snapshot_handle = getInMemoryMetadataPtr(query_context, false);

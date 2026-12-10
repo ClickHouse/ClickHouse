@@ -83,7 +83,7 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
     if (parts.empty())
         return {};
 
-    assertNotReadonly();
+    assertCanWrite();
     auto zookeeper = getZooKeeper();
 
     const auto & query_settings = query_context->getSettingsRef();
@@ -919,7 +919,7 @@ PartitionCommandsResultInfo StorageSimpleReplicatedMergeTree::attachPartition(
     const PartitionCommand & command, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr query_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::attachPartition");
-    assertNotReadonly();
+    assertCanWrite();
 
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
@@ -1127,7 +1127,7 @@ bool StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::
 
 void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<String> & partition_ids, bool detach, ContextPtr query_context)
 {
-    assertNotReadonly();
+    assertCanWrite();
     auto zookeeper = getZooKeeper();
 
     Strings markers;
@@ -1310,7 +1310,7 @@ void StorageSimpleReplicatedMergeTree::waitForDropMarkersOnReplicas(
 
 void StorageSimpleReplicatedMergeTree::dropPartImpl(const String & part_name, bool detach, bool throw_if_noop, ContextPtr query_context)
 {
-    assertNotReadonly();
+    assertCanWrite();
     auto zookeeper = getZooKeeper();
 
     const auto info = MergeTreePartInfo::fromPartName(part_name, format_version);
@@ -1475,7 +1475,7 @@ void StorageSimpleReplicatedMergeTree::dropPart(const String & part_name, bool d
 void StorageSimpleReplicatedMergeTree::dropPartition(const ASTPtr & partition, bool detach, ContextPtr query_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::dropPartition");
-    assertNotReadonly();
+    assertCanWrite();
 
     const auto * partition_ast = partition->as<ASTPartition>();
     if (partition_ast && partition_ast->all)
@@ -1492,7 +1492,7 @@ void StorageSimpleReplicatedMergeTree::dropPartition(const ASTPtr & partition, b
 void StorageSimpleReplicatedMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr query_context, TableExclusiveLockHolder &)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::truncate");
-    assertNotReadonly();
+    assertCanWrite();
     auto zookeeper = getZooKeeper();
     dropPartsInPartitions(zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "parts")), /*detach=*/ false, query_context);
 }

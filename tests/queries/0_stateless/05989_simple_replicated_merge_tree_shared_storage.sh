@@ -75,7 +75,19 @@ ${CLICKHOUSE_CLIENT} --query "SYSTEM SYNC REPLICA reader"
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(key), sum(x) FROM reader"
 
 echo '-- the reader does not write'
-${CLICKHOUSE_CLIENT} --query "INSERT INTO reader SELECT number, 'e', 1 FROM numbers(40, 10)" 2>&1 | grep -o -m1 'TABLE_IS_READ_ONLY'
+${CLICKHOUSE_CLIENT} --query "INSERT INTO reader SELECT number, 'e', 1 FROM numbers(40, 10)" 2>&1 | grep -o -m1 'TABLE_IS_PERMANENTLY_READ_ONLY'
+
+echo '-- the reader does not change the table through Keeper either'
+for query in \
+    "ALTER TABLE reader DROP PARTITION 1" \
+    "ALTER TABLE reader UPDATE value = 'reader' WHERE 1" \
+    "ALTER TABLE reader ADD COLUMN y UInt8" \
+    "OPTIMIZE TABLE reader FINAL" \
+    "TRUNCATE TABLE reader"
+do
+    echo "$query: $(${CLICKHOUSE_CLIENT} --query "$query" 2>&1 | grep -o -m1 'TABLE_IS_PERMANENTLY_READ_ONLY')"
+done
+${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(key), sum(x) FROM writer"
 
 echo '-- the reader is restarted'
 ${CLICKHOUSE_CLIENT} --query "DETACH TABLE reader SYNC"

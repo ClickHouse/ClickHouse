@@ -429,7 +429,7 @@ std::expected<void, PreformattedMessage> StorageSimpleReplicatedMergeTree::suppo
 void StorageSimpleReplicatedMergeTree::mutate(const MutationCommands & commands, ContextPtr query_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::mutate");
-    assertNotReadonly();
+    assertCanWrite();
     stopDelayingMergesAfterStartup();
     delayMutationOrThrowIfNeeded(nullptr, query_context);
 
@@ -749,7 +749,7 @@ std::vector<MergeTreeMutationStatus> StorageSimpleReplicatedMergeTree::getMutati
 CancellationCode StorageSimpleReplicatedMergeTree::killMutation(const String & mutation_id)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::killMutation");
-    assertNotReadonly();
+    assertCanWrite();
     auto zookeeper = getZooKeeper();
 
     const String mutations_path = zkutil::joinZooKeeperPath(zookeeper_path, "mutations");
@@ -1000,7 +1000,7 @@ void StorageSimpleReplicatedMergeTree::alter(
     const AlterCommands & commands, ContextPtr query_context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::alter");
-    assertNotReadonly();
+    assertCanWrite();
 
     auto table_id = getStorageID();
     const auto & query_settings = query_context->getSettingsRef();
