@@ -2,7 +2,6 @@
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/evaluateConstantExpression.h>
-#include <Core/Settings.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
