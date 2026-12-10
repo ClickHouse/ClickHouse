@@ -197,6 +197,7 @@ void readValue(const mysqlxx::Value & value)
         }
         catch (...) // NOLINT(bugprone-empty-catch)
         {
+            /// Ok: a value that is not a number or a date is not an error of the client.
         }
     };
 
