@@ -208,6 +208,8 @@ private:
     void setStorageMetadata(CommonArguments args);
 
     Strings getPathsSnapshot() const;
+    /// `getPathsSnapshot` plus, when the query enables `engine_file_allow_create_multiple_files`, the numbered files on disk.
+    Strings getPathsForQuery(const ContextPtr & context) const;
 
     std::string format_name;
     // We use format settings from global context + CREATE query for File table
@@ -553,7 +555,7 @@ public:
         size_t num_streams_)
         : SourceStepWithFilter(std::make_shared<const Block>(info_.source_header), column_names_, query_info_, storage_snapshot_, context_)
         , storage(std::move(storage_))
-        , paths_snapshot(storage->getPathsSnapshot())
+        , paths_snapshot(storage->getPathsForQuery(context_))
         , info(std::move(info_))
         , need_only_count(need_only_count_)
         , max_block_size(max_block_size_)

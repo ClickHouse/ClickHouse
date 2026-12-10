@@ -8093,6 +8093,10 @@ Enables or disables creating a new file on each insert in file engine tables if 
 
 `data.Parquet` -> `data.1.Parquet` -> `data.2.Parquet`, etc.
 
+Since version 26.12, a query with this setting enabled also reads all such numbered files of the path, so they are read again after `DETACH`/`ATTACH` or a server restart.
+
+`TRUNCATE TABLE` with this setting enabled truncates them too in the directory of a table created without a path. For a table with a path, it fails if some of them were written before the table was loaded.
+
 Possible values:
 - 0 — `INSERT` query appends new data to the end of the file.
 - 1 — `INSERT` query creates a new file.
