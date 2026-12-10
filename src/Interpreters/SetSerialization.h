@@ -27,6 +27,9 @@ struct SerializedSetsRegistry
     /// Standalone DAG serialization uses this binary's format; a transmitted
     /// query plan overrides it with the negotiated peer version.
     UInt64 query_plan_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
+    /// With `for_cache_key`: the key matches the two plans of automatic parallel replicas, see `for_autopr_plan_matching`
+    /// of `ActionsDAG::updateHash`.
+    bool for_autopr_plan_matching = false;
 };
 
 class ColumnSet;
