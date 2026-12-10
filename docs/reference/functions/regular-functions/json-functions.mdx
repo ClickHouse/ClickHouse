@@ -62,10 +62,12 @@ The results differ from `String` input in a few cases:
   With `json_type_escape_dots_in_keys = 1`, `'a.b'` is one key.
 - A value nested deeper than 1024 levels is read, and `isValidJSON(j)` returns `1`.
 - A number is the stored value, not the value read back from its text:
-  - an integral `Float64` or `Float32` of 2^53 and more, such as `9223372036854775808`, keeps all its digits;
+  - an integral `Float64` of 2^53 and more keeps all its digits, such as `9223372036854775808`;
+  - so does an integral `Float32` of 2^24 and more, such as `1099511627776`;
   - an integral `Float64` above the 64-bit integer range is a `Double`, not a string of digits;
   - a 128-bit or 256-bit integer above the 64-bit range is the string of its digits, also with `allow_simdjson = 0`;
-  - a `Float64` is not rounded by `allow_simdjson = 0` or by `output_format_float_precision`.
+  - a `Float64` is not rounded by `allow_simdjson = 0`;
+  - a `Float64` or a `Float32` is not rounded by `output_format_float_precision`.
 
 The result depends on the format settings of the session, such as `output_format_json_quote_64bit_integers`.
 Skip indexes, projections and keys over these functions on `JSON` columns, built before version 26.12, must be rebuilt.

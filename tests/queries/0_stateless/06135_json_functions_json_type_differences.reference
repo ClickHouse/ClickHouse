@@ -6,7 +6,7 @@
 1	1	2	['a.b','a']
 -- 2. Deeper than 1024 levels
 1	0	1	0
--- 6.1 Integral Float64 of 2^53 and more: the stored value
+-- 6.1 Integral Float64 of 2^53 and more, integral Float32 of 2^24 and more: the stored value
 9223372036854775808	9223372036854776000	9223372036854775808	9223372036854776000
 1099511627776	1099511600000
 -- 6.2 Integral Float64 above the 64-bit range, below 1e21: a Double
@@ -17,6 +17,7 @@ Double	String	100000000000000000000	"100000000000000000000"
 123456789.12345679	123456789.1234568
 -- output_format_float_precision: the stored value
 1	1	1.23
+1	1	1.23456	1.23
 -- Keys are in the order of the paths, as in the document
 ['a!','a-c','a']	['a!','a-c','a']	{"a!":3,"a-c":2,"a":{"x":1}}
 -- A value and a sub-object with the same key: the value is the first member

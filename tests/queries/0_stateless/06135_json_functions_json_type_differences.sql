@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: the Fast test build has no JSON parser
+-- no-fasttest: the RapidJSON parser is not built in the Fast test
 
 -- The allowed differences of the `JSONExtract*` family on a `JSON` value from its document `j::String`, and the
 -- consequences of the `JSON` type for these functions. Every line shows the result on `j` and on `j::String`.
@@ -25,7 +25,7 @@ SELECT '-- 2. Deeper than 1024 levels';
 SELECT isValidJSON(j), isValidJSON(j::String), JSONExtractInt(j, repeat('a.', 1099) || 'a'), JSONExtractInt(j::String, repeat('a.', 1099) || 'a')
 FROM (SELECT CAST(concat('{"', repeat('a.', 1099), 'a":1}'), 'JSON') AS j);
 
-SELECT '-- 6.1 Integral Float64 of 2^53 and more: the stored value';
+SELECT '-- 6.1 Integral Float64 of 2^53 and more, integral Float32 of 2^24 and more: the stored value';
 SELECT JSONExtractRaw(j, 'f'), JSONExtractRaw(j::String, 'f'), JSONExtractUInt(j, 'f'), JSONExtractUInt(j::String, 'f')
 FROM (SELECT '{"f":9223372036854775808}'::JSON(f Float64) AS j);
 SELECT JSONExtractRaw(j, 'f'), JSONExtractRaw(j::String, 'f')
@@ -53,6 +53,9 @@ DROP TABLE t_06135_numbers;
 SELECT '-- output_format_float_precision: the stored value';
 SELECT JSONExtractFloat(j, 'f') = 1.23456, JSONExtractFloat(j::String, 'f') = 1.23, JSONExtractRaw(j::String, 'f')
 FROM (SELECT '{"f":1.23456}'::JSON(f Float64) AS j)
+SETTINGS output_format_float_precision = 2;
+SELECT JSONExtractFloat(j, 'f') = 1.23456, JSONExtractFloat(j::String, 'f') = 1.23, JSONExtractRaw(j, 'f'), JSONExtractRaw(j::String, 'f')
+FROM (SELECT '{"f":1.23456}'::JSON(f Float32) AS j)
 SETTINGS output_format_float_precision = 2;
 
 SELECT '-- Keys are in the order of the paths, as in the document';
