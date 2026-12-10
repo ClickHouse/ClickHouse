@@ -729,8 +729,8 @@ TEST(Statistics, FunctionOfColumnDecidedByBounds)
     tryRegisterFunctions();
     tryRegisterAggregateFunctions();
 
-    const DataTypePtr int64 = std::make_shared<DataTypeInt64>();
-    const DataTypePtr float64 = std::make_shared<DataTypeFloat64>();
+    const DataTypePtr int64 = make_intrusive<DataTypeInt64>();
+    const DataTypePtr float64 = make_intrusive<DataTypeFloat64>();
     MutableColumnPtr i_column = int64->createColumn();
     MutableColumnPtr f_column = float64->createColumn();
     for (Int64 value = 100; value < 200; ++value)
@@ -757,11 +757,11 @@ TEST(Statistics, FunctionOfColumnDecidedByBounds)
     EXPECT_EQ(estimateRowsFor(estimator, "toFloat64(f) > 1000", columns), 33u);
 
     /// Statistics that predate a change of the column's type, as the Cascades optimizer sees them without metadata.
-    NamesAndTypesList columns_after_alter{{"i", int64}, {"f", std::make_shared<DataTypeString>()}};
+    NamesAndTypesList columns_after_alter{{"i", int64}, {"f", make_intrusive<DataTypeString>()}};
     EXPECT_EQ(estimateRowsFor(estimator, "lower(f) = 'a'", columns_after_alter), 1u);
 
     /// The same after a time zone change that left the statistics with the old zone.
-    const DataTypePtr utc = std::make_shared<DataTypeDateTime>("UTC");
+    const DataTypePtr utc = make_intrusive<DataTypeDateTime>("UTC");
     MutableColumnPtr t_column = utc->createColumn();
     for (UInt32 value = 1767297600; value < 1767297600 + 100 * 60; value += 60) /// 2026-01-01 20:00:00 UTC onwards
         t_column->insert(value);
@@ -770,7 +770,7 @@ TEST(Statistics, FunctionOfColumnDecidedByBounds)
     ConditionSelectivityEstimatorBuilder tz_builder(getContext().context);
     tz_builder.addStatistics("t", t_stats);
     tz_builder.incrementRowCount(100);
-    NamesAndTypesList tokyo_columns{{"t", std::make_shared<DataTypeDateTime>("Asia/Tokyo")}};
+    NamesAndTypesList tokyo_columns{{"t", make_intrusive<DataTypeDateTime>("Asia/Tokyo")}};
     EXPECT_EQ(estimateRowsFor(tz_builder.getEstimator(), "toDate(t) = '2026-01-02'", tokyo_columns), 100u);
 
     /// Statistics of `Int64` values for a column now read as `UInt64` are not used: their bounds would say every row matches.
@@ -782,7 +782,7 @@ TEST(Statistics, FunctionOfColumnDecidedByBounds)
     ConditionSelectivityEstimatorBuilder n_builder(getContext().context);
     n_builder.addStatistics("n", n_stats);
     n_builder.incrementRowCount(100);
-    NamesAndTypesList uint64_columns{{"n", std::make_shared<DataTypeUInt64>()}};
+    NamesAndTypesList uint64_columns{{"n", make_intrusive<DataTypeUInt64>()}};
     EXPECT_EQ(estimateRowsFor(n_builder.getEstimator(), "intDiv(n, 10) > 100", uint64_columns), 33u);
 }
 
