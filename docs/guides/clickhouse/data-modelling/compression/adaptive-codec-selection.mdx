@@ -7,14 +7,14 @@ keywords: ['compression', 'codec', 'adaptive', 'T64', 'ALP']
 doc_type: 'guide'
 ---
 
-Specialized codecs such as `T64` and `ALP` can shrink the right data dramatically. Choosing them by hand takes knowledge of the data and no single choice fits a column whose data changes over time. With adaptive codec selection, ClickHouse makes the choice for you, separately for every block of a column.
+ClickHouse chooses a compression codec for every block of a column by itself. This is adaptive codec selection. It is on by default since ClickHouse 26.12 and needs no change to your tables.
 
-It is on by default since ClickHouse 26.12 and needs no change to your tables:
+Specialized codecs such as `T64` and `ALP` can make the right column many times smaller. Choosing them by hand takes knowledge of the data and no single choice fits a column whose data changes over time. Selection tries them on your data, block by block:
 
-- Columns get smaller where a specialized codec helps and stay as they are where it doesn't.
+- Columns get smaller where a specialized codec helps and stay as they are where it doesn't. The [Cell Towers table below](#worked-example) is 15.7% smaller.
 - Queries often get faster. A smaller block is less to read and the specialized codecs are usually cheaper to decode than the default `LZ4` or `ZSTD`.
-- Inserts are not affected.
-- It can be turned off at any time. All data stays readable.
+- Inserts stay as fast as before.
+- You can turn it off at any time and all data stays readable.
 
 ## See it work {#see-it-work}
 
@@ -49,7 +49,7 @@ FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
    └─────────┴────────────────────┘
 ```
 
-`time` grows steadily, so `T64`, which stores only the bits that vary within a block, followed by `LZ4` (the default codec for a part this small) beat `LZ4` alone on every block. `user_id` holds hashes that no codec can shrink, so its blocks are stored raw.
+`time` grows steadily, so only a few bits vary within a block. `T64` stores just those bits and `LZ4`, the default codec for a part this small, compresses them further. Together they beat `LZ4` alone on every block. `user_id` holds hashes that no codec can shrink, so its blocks are stored raw.
 
 ## How it works {#how-it-works}
 
@@ -106,16 +106,16 @@ ORDER BY part_name, column;
 
 The merged part `all_1_2_1` has its own codecs. The new part `all_3_3_0` still uses the default `LZ4` on every block. In the merged part, two million `time` values take 392 KiB. In the new part, one million of them take 3.83 MiB, until a merge rewrites them.
 
-Keep in mind when you use this function:
+Limits of the function:
 
 - It returns one row for every stream of a column in every part. A `Nullable` or `String` column has more than one stream. For one row per column, group by `column` and use `sumMap(codec_block_counts)`.
 - It names a codec without its level, so `ZSTD(3)` shows as `ZSTD(1)`.
 - It returns no counts for `Compact` parts.
 - Selecting `codec_block_counts` reads the data files, so it takes time on a large table.
 
-## Worked example {#worked-example}
+## Worked example: Cell Towers {#worked-example}
 
-This example uses the [Cell Towers](/get-started/sample-datasets/cell-towers) dataset, 43 million rows of integers, dates and coordinates. Load it from the public file:
+This example uses the [Cell Towers](/get-started/sample-datasets/cell-towers) dataset, 43 million rows of integers, dates and coordinates. Load the table from the public file:
 
 ```sql
 CREATE TABLE cell_towers
@@ -229,11 +229,11 @@ No. The data read back is the same and it is often read faster.
 
 ### What happens if I turn it off? {#what-happens-if-i-turn-it-off}
 
+All data stays readable. Blocks keep the codec they were written with until a later merge or mutation rewrites them with the default codec. To turn it off for a table:
+
 ```sql
 ALTER TABLE adaptive MODIFY SETTING enable_adaptive_codec_selection = 0;
 ```
-
-All data stays readable. Blocks keep the codec they were written with until a later merge or mutation rewrites them with the default codec.
 
 ### How do I keep one column out of it? {#how-do-i-keep-one-column-out-of-it}
 
@@ -245,11 +245,11 @@ By default it is `LZ4` for parts smaller than 100 MiB and `ZSTD(3)` for larger o
 
 ### Does it work with `TTL ... RECOMPRESS`? {#does-it-work-with-ttl-recompress}
 
-A [`RECOMPRESS CODEC(...)`](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl) rule with an explicit codec, such as `ZSTD(17)`, wins. Parts rewritten by the rule use exactly that codec. With `RECOMPRESS CODEC(Default)`, selection still applies.
+Yes. A [`RECOMPRESS CODEC(...)`](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl) rule with an explicit codec, such as `ZSTD(17)`, wins. Parts rewritten by the rule use exactly that codec. With `RECOMPRESS CODEC(Default)`, selection still applies.
 
 ### Does it work with encryption codecs? {#does-it-work-with-encryption-codecs}
 
-When the table's default codec includes an encryption codec, such as `AES_128_GCM_SIV`, selection is skipped, so every block stays encrypted.
+Encryption wins. When the table's default codec includes an encryption codec, such as `AES_128_GCM_SIV`, ClickHouse skips selection and every block stays encrypted.
 
 ### Can it make a query slower? {#can-it-make-a-query-slower}
 
