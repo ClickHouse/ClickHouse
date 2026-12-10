@@ -13,6 +13,7 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/TypeTree.h>
 
+#include <Common/DateLUT.h>
 #include <Common/NaNUtils.h>
 #include <Common/quoteString.h>
 
@@ -139,12 +140,20 @@ static DataTypePtr getTypeOfLiteral(const IColumn & column, size_t row, const Da
 
 /// The time zones of the `DateTime` and `DateTime64` types in `type` without an explicit time zone, as `, '<time zone>'` each.
 /// The name of such a type does not tell its time zone, which comes from `session_timezone` or the server, but functions such as
-/// `toString` write the value in it.
+/// `toString` write the value in it. The types of the values in a `Dynamic` or a `JSON` are not in the type, so for them it is
+/// the current time zone, which such a type gets when it is created.
 static String getImplicitTimeZones(const IDataType & type)
 {
     String result;
     forEachInTypeTree(type, [&](const IDataType & element)
     {
+        if (isDynamic(element) || isObject(element))
+        {
+            result += ", ";
+            result += quoteString(DateLUT::instance().getTimeZone());
+            return;
+        }
+
         const TimezoneMixin * time_zone = nullptr;
         if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&element))
             time_zone = date_time;

@@ -96,13 +96,22 @@ CREATE TABLE t_tz (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tup
 INSERT INTO t_tz SELECT number FROM numbers(1000);
 CREATE TABLE t_tz64 (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, toDateTime64(0, 3)))) SETTINGS index_granularity = 1;
 INSERT INTO t_tz64 SELECT number FROM numbers(1000);
+CREATE TABLE t_tz_dynamic (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, CAST(toDateTime(0), 'Dynamic')))) SETTINGS index_granularity = 1;
+INSERT INTO t_tz_dynamic SELECT number FROM numbers(1000);
+CREATE TABLE t_tz_json (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, CAST(map('a', toDateTime(0)), 'JSON')))) SETTINGS index_granularity = 1;
+INSERT INTO t_tz_json SELECT number FROM numbers(1000);
 SET session_timezone = 'Asia/Kolkata';
+SELECT 'pk DateTime in Dynamic, other session_timezone', count() FROM t_tz_dynamic WHERE toString(tuple(x, CAST(toDateTime(0), 'Dynamic'))) = '(1,\'1970-01-01 05:30:00\')';
+SELECT 'pk DateTime in JSON, other session_timezone', count() FROM t_tz_json
+WHERE toString(tuple(x, CAST(map('a', toDateTime(0)), 'JSON'))) = (SELECT toString(tuple(toUInt64(1), CAST(map('a', toDateTime(0)), 'JSON'))));
 SELECT 'pk DateTime, other session_timezone', count() FROM t_tz WHERE toString(tuple(x, toDateTime(0))) = '(1,\'1970-01-01 05:30:00\')';
 SELECT 'pk DateTime64, other session_timezone', count() FROM t_tz64 WHERE toString(tuple(x, toDateTime64(0, 3))) = '(1,\'1970-01-01 05:30:00.000\')';
 SET session_timezone = 'UTC';
 SELECT 'pk DateTime, same session_timezone uses key', count() FROM t_tz WHERE toString(tuple(x, toDateTime(0))) = '(1,\'1970-01-01 00:00:00\')' SETTINGS force_primary_key = 1;
 DROP TABLE t_tz;
 DROP TABLE t_tz64;
+DROP TABLE t_tz_dynamic;
+DROP TABLE t_tz_json;
 
 -- Every NaN is spelled `nan`, but `cityHash64` reads its payload.
 -- https://github.com/ClickHouse/ClickHouse/pull/139025#discussion_r4875035018
