@@ -276,6 +276,20 @@ bool splitByPoint(PointsView line, const Point & point, Geometry & first, Geomet
     return true;
 }
 
+/// Gives the points of a half to a piece of the result. A half that uses less than half of its buffer is copied
+/// to a buffer of its size instead: a short piece must not keep the memory of a long one, in whatever order
+/// the points cut the line (a line cut by its own points in reverse order would hold memory quadratic in its length).
+void takeHalf(Vector<Point> & piece, Vector<Point> & half)
+{
+    if (half.size() * 2 >= half.capacity())
+    {
+        std::swap(piece, half);
+        return;
+    }
+    Vector<Point> exact(half.begin(), half.end());
+    std::swap(piece, exact);
+}
+
 /// A place where a point of the blade is on the line: on the segment that starts in the vertex `vertex` (the line is
 /// taken without repeated points), `t` of its length away from the vertex; `t` is zero for the vertex itself.
 struct Occurrence
@@ -596,9 +610,9 @@ void TopologySplitter::Impl::splitLineByPoints(PointsView line, const GeometryVi
                 checkInterruptAtStep(j - base);
                 if (!contains(piece_boxes[j - base], point) || !splitByPoint(result[j].points, point, first_half, second_half))
                     continue;
-                std::swap(nextPiece(result, count, GeometryType::LineString).points, first_half.points);
+                takeHalf(nextPiece(result, count, GeometryType::LineString).points, first_half.points);
                 piece_boxes.push_back(boxOf(result[count - 1].points));
-                std::swap(nextPiece(result, count, GeometryType::LineString).points, second_half.points);
+                takeHalf(nextPiece(result, count, GeometryType::LineString).points, second_half.points);
                 piece_boxes.push_back(boxOf(result[count - 1].points));
                 /// The second half takes the place of the piece.
                 std::swap(result[j], result[count - 1]);
