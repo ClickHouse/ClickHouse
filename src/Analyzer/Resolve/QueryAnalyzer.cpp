@@ -2522,6 +2522,11 @@ static void checkSemiAntiJoinTableAccess(
 
 static bool scopeOwnsMatcherColumnSource(const IdentifierResolveScope & scope, const QueryTreeNodePtr & column_source)
 {
+    /// Lambda arguments belong to the expression being expanded, even when they
+    /// are not table columns registered in the surrounding query scope.
+    if (column_source->as<LambdaArgumentsNode>())
+        return true;
+
     if (scope.table_expressions_in_resolve_process.contains(column_source.get()))
         return true;
 
