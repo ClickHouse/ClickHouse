@@ -155,6 +155,12 @@ public:
 
     Exception makeCoordinatedTableNotAvailableException(const String & table_name) const;
 
+    /// The wrapper that `startSynchronization` published for the table, or nothing (not replicated, or the map is
+    /// empty: the startup window or after `stopReplication`). The replication handler resets exactly this object
+    /// while it truncates and reloads the nested table, so a lookup that hands it out (instead of building a new
+    /// wrapper) lets `StorageMaterializedPostgreSQL::read` notice a reload that races with the query.
+    StoragePtr tryGetPublishedWrapper(const String & table_name) const;
+
 protected:
     ASTPtr getCreateTableQueryImpl(const String & table_name, ContextPtr local_context, bool throw_on_error) const override;
 

@@ -221,7 +221,7 @@ StoragePtr StorageMaterializedPostgreSQL::tryGetAvailableNested() const
     /// Size and row-count estimates (`EXPLAIN`, `system.tables`, optimizer statistics) must not observe the partial
     /// local copy of a coordinated replica that has not caught up yet (see `checkCoordinatedNestedAvailable`). They
     /// are optional, so report them as unknown instead of throwing.
-    if (is_standalone_coordinated && !has_nested.load())
+    if (isCoordinatedWrapper() && !has_nested.load())
         return nullptr;
     return tryGetNested();
 }
@@ -233,8 +233,10 @@ void StorageMaterializedPostgreSQL::checkCoordinatedNestedAvailable(int error_co
     /// complete initial snapshot (a standby, or any replica right after a restart, fetches it through ClickHouse
     /// replication). `PostgreSQLReplicationHandler::markCaughtUpNestedTablesAvailable` sets `has_nested` once it
     /// has caught up; until then reading or backing up the local copy would observe an empty or partial table.
-    /// The database engine enforces the same by hiding such tables (see `DatabaseMaterializedPostgreSQL`).
-    if (is_standalone_coordinated && !has_nested.load())
+    /// The database engine also hides such tables (see `DatabaseMaterializedPostgreSQL`), but a wrapper it has
+    /// already handed out to a query can be reset afterwards (when the snapshot is reloaded), so the published
+    /// wrappers of a coordinated database are checked here as well.
+    if (isCoordinatedWrapper() && !has_nested.load())
         throw Exception(error_code,
             "Cannot {} table {}: this replica of the coordinated MaterializedPostgreSQL setup has not caught up with "
             "its initial snapshot yet. Failing closed instead of exposing a partial result. Retry once the table is "
@@ -818,7 +820,7 @@ void StorageMaterializedPostgreSQL::read(
     /// share lock does not block that truncate. By the ordering described above, if the counter is unchanged here,
     /// the parts were not taken from a nested table that is being truncated or reloaded. Otherwise fail the same
     /// way as a read that starts after the reset.
-    if (is_standalone_coordinated && nested_reset_count.load() != reset_count_before_read)
+    if (isCoordinatedWrapper() && nested_reset_count.load() != reset_count_before_read)
         throw Exception(ErrorCodes::NOT_INITIALIZED,
             "Cannot read table {}: its nested table is being reloaded with a new initial snapshot. Failing closed "
             "instead of exposing a partial result. Retry once the table is available",

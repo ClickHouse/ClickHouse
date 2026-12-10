@@ -546,6 +546,22 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
                     exception->emplace(mat_pg_database->makeCoordinatedTableNotAvailableException(table_id.getTableName()));
                 return {};
             }
+            /// Hand out the wrapper the database has published, the same object the name-based lookup returns.
+            /// The replication handler resets it before it truncates the nested table to reload the snapshot, and
+            /// its `read` fails closed on such a reset. A new wrapper built here would not see the reset, so a
+            /// query that resolved the table just before a reload could read the emptied nested table.
+            /// A wrapper that was reset after the visibility check above is not available any more.
+            if (auto published_wrapper = mat_pg_database->tryGetPublishedWrapper(table_id.getTableName()))
+            {
+                if (!published_wrapper->as<StorageMaterializedPostgreSQL>()->hasNested())
+                {
+                    if (exception)
+                        exception->emplace(mat_pg_database->makeCoordinatedTableNotAvailableException(table_id.getTableName()));
+                    return {};
+                }
+                db_and_table.second = std::move(published_wrapper);
+                return db_and_table;
+            }
             /// Function-argument evaluation order is unspecified, so the table name must be read
             /// before `db_and_table.second` is moved into the wrapper's constructor.
             auto nested_table_name = db_and_table.second->getStorageID().table_name;

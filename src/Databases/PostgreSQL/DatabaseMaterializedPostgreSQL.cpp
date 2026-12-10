@@ -1865,6 +1865,16 @@ bool DatabaseMaterializedPostgreSQL::isTableHiddenFromUserAccess(const String & 
 }
 
 
+StoragePtr DatabaseMaterializedPostgreSQL::tryGetPublishedWrapper(const String & table_name) const
+{
+    std::lock_guard lock(tables_mutex);
+    auto it = materialized_tables.find(table_name);
+    if (it == materialized_tables.end())
+        return {};
+    return it->second;
+}
+
+
 bool DatabaseMaterializedPostgreSQL::isHiddenAfterStopReplication(const String & table_name) const
 {
     return materialized_tables.empty() && replication_stopped

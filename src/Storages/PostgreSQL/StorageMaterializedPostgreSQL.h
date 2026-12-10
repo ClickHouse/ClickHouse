@@ -180,12 +180,12 @@ public:
 
     StoragePtr tryGetNested() const;
 
-    /// Like `tryGetNested`, but returns nothing for a coordinated single-table engine whose local nested table has
-    /// not caught up with the initial snapshot yet.
+    /// Like `tryGetNested`, but returns nothing for a coordinated wrapper whose local nested table does not hold
+    /// the complete initial snapshot (not caught up yet, or being reloaded).
     StoragePtr tryGetAvailableNested() const;
 
-    /// Throw `error_code` if this is a coordinated single-table engine whose local nested table has not caught
-    /// up with the initial snapshot yet.
+    /// Throw `error_code` if this is a coordinated wrapper whose local nested table does not hold the complete
+    /// initial snapshot (not caught up yet, or being reloaded).
     void checkCoordinatedNestedAvailable(int error_code, const char * action) const;
 
     /// Create a temporary MaterializedPostgreSQL table with current_table_name + TMP_SUFFIX.
@@ -235,6 +235,11 @@ private:
     static VirtualColumnsDescription createVirtuals();
 
     String getNestedTableName() const;
+
+    /// A coordinated single-table engine, or a wrapper of a coordinated MaterializedPostgreSQL database. Their
+    /// nested tables can exist before the local replica holds the complete snapshot, and can be truncated to reload
+    /// it, so `has_nested` and `nested_reset_count` decide whether the nested table can be exposed.
+    bool isCoordinatedWrapper() const { return is_standalone_coordinated || is_coordinated; }
 
     LoggerPtr log;
 
