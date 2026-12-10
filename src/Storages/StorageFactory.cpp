@@ -22,7 +22,9 @@
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Core/Settings.h>
+#include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/StorageID.h>
 
@@ -279,6 +281,16 @@ void StorageFactory::checkEngineFeatures(
         check_feature(
             "SQL SECURITY clause",
             [](StorageFeatures features) { return features.supports_sql_security || features.parses_background_data_as_definer; });
+
+    if (!it->second.features.supports_quantized_codec && !isReplayedTableDefinition(mode, query, local_context))
+    {
+        for (const auto & column : columns.getAll())
+        {
+            if (hasQuantizedCodec(*column.type))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
+                    name, backQuote(column.name));
+        }
+    }
 }
 
 
