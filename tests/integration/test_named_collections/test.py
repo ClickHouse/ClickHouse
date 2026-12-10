@@ -1404,9 +1404,13 @@ def test_drop_collection_recreated_under_table_failed_to_load(cluster):
     assert "NAMED_COLLECTION_DOESNT_EXIST" in node.query_and_get_error(
         "SELECT count() FROM eager_recreate_db.t"
     )
-    assert "NAMED_COLLECTION_IS_USED" in node.query_and_get_error(
-        "DROP NAMED COLLECTION eager_holder_collection"
-    )
+    # Refused through the entry recorded from the metadata of `holder`, not through an active dependency:
+    # an attached `holder` would have registered one, and the error would name it among the tables using
+    # the collection.
+    error = node.query_and_get_error("DROP NAMED COLLECTION eager_holder_collection")
+    assert "NAMED_COLLECTION_IS_USED" in error
+    assert "may still be used by detached tables" in error, error
+    assert "holder" in error, error
 
     node.query(
         "CREATE NAMED COLLECTION eager_recreated_collection AS url = 'http://localhost:8123', format = 'CSV'"
@@ -1680,6 +1684,15 @@ def test_drop_while_used_by_url_table_function(cluster):
     node.query("DROP DATABASE url_tf_db")
 
 
+def assert_used_by_registered_dictionary(node, collection, dictionary):
+    """The drop is refused because of the dependency the load of the dictionary registered, not only
+    because the definition the loader holds references the collection: the two are reported differently."""
+    error = node.query_and_get_error(f"DROP NAMED COLLECTION {collection}")
+    assert "NAMED_COLLECTION_IS_USED" in error, error
+    assert "is used by tables:" in error, error
+    assert f"dictionary `{dictionary}`" in error, error
+
+
 def test_drop_while_used_by_config_defined_dictionary(cluster):
     """A dictionary defined in the configuration files records its dependency with an empty
     database name (`StorageID::fromDictionaryConfig`) and never appears in `DatabaseCatalog`:
@@ -1692,7 +1705,10 @@ def test_drop_while_used_by_config_defined_dictionary(cluster):
     while the source is created, before anything connects to the (non-existent) server."""
     node = cluster.instances["node"]
 
-    node.query("DROP NAMED COLLECTION IF EXISTS config_dict_collection")
+    node.query(
+        "DROP NAMED COLLECTION IF EXISTS config_dict_collection",
+        settings={"check_named_collection_dependencies": 0},
+    )
     node.query(
         "CREATE NAMED COLLECTION config_dict_collection AS "
         "uri = 'mongodb://mongo-is-not-running:27017/db?serverSelectionTimeoutMS=1000&connectTimeoutMS=1000', "
@@ -1704,9 +1720,7 @@ def test_drop_while_used_by_config_defined_dictionary(cluster):
 
     # Two attempts: the first one must not prune the dependency and let the second one through.
     for _ in range(2):
-        assert "NAMED_COLLECTION_IS_USED" in node.query_and_get_error(
-            "DROP NAMED COLLECTION config_dict_collection"
-        )
+        assert_used_by_registered_dictionary(node, "config_dict_collection", "config_dict_using_collection")
         assert (
             node.query(
                 "SELECT count() FROM system.named_collections WHERE name = 'config_dict_collection'"
@@ -1731,16 +1745,20 @@ def test_drop_collection_replaced_in_config_dictionary_source(cluster):
     dictionary_config = "/etc/clickhouse-server/dictionaries/config_dict_using_collection.xml"
     uri = "uri = 'mongodb://mongo-is-not-running:27017/db?serverSelectionTimeoutMS=1000&connectTimeoutMS=1000', collection = 'c'"
 
-    node.query("DROP NAMED COLLECTION IF EXISTS config_dict_collection")
-    node.query("DROP NAMED COLLECTION IF EXISTS config_dict_collection_new")
+    node.query(
+        "DROP NAMED COLLECTION IF EXISTS config_dict_collection",
+        settings={"check_named_collection_dependencies": 0},
+    )
+    node.query(
+        "DROP NAMED COLLECTION IF EXISTS config_dict_collection_new",
+        settings={"check_named_collection_dependencies": 0},
+    )
     node.query(f"CREATE NAMED COLLECTION config_dict_collection AS {uri}")
     node.query(f"CREATE NAMED COLLECTION config_dict_collection_new AS {uri}")
 
     # The load registers the dependency and then fails to connect, which does not matter here.
     node.query_and_get_error("SYSTEM RELOAD DICTIONARY config_dict_using_collection")
-    assert "NAMED_COLLECTION_IS_USED" in node.query_and_get_error(
-        "DROP NAMED COLLECTION config_dict_collection"
-    )
+    assert_used_by_registered_dictionary(node, "config_dict_collection", "config_dict_using_collection")
 
     def replace_in_dictionary_config(old, new):
         # The loader re-reads a definition only when the modification time of its file changes, which
@@ -1763,9 +1781,7 @@ def test_drop_collection_replaced_in_config_dictionary_source(cluster):
         node.query_and_get_error("SYSTEM RELOAD DICTIONARY config_dict_using_collection")
 
         node.query("DROP NAMED COLLECTION config_dict_collection")
-        assert "NAMED_COLLECTION_IS_USED" in node.query_and_get_error(
-            "DROP NAMED COLLECTION config_dict_collection_new"
-        )
+        assert_used_by_registered_dictionary(node, "config_dict_collection_new", "config_dict_using_collection")
     finally:
         replace_in_dictionary_config(
             "<name>config_dict_collection_new</name>",
@@ -1795,8 +1811,14 @@ def test_drop_collection_replaced_in_database_qualified_config_dictionary_source
     dictionary_config = "/etc/clickhouse-server/dictionaries/config_dict_in_database.xml"
     uri = "uri = 'mongodb://mongo-is-not-running:27017/db?serverSelectionTimeoutMS=1000&connectTimeoutMS=1000', collection = 'c'"
 
-    node.query("DROP NAMED COLLECTION IF EXISTS config_dict_db_collection")
-    node.query("DROP NAMED COLLECTION IF EXISTS config_dict_db_collection_new")
+    node.query(
+        "DROP NAMED COLLECTION IF EXISTS config_dict_db_collection",
+        settings={"check_named_collection_dependencies": 0},
+    )
+    node.query(
+        "DROP NAMED COLLECTION IF EXISTS config_dict_db_collection_new",
+        settings={"check_named_collection_dependencies": 0},
+    )
     node.query(f"CREATE NAMED COLLECTION config_dict_db_collection AS {uri}")
     node.query(f"CREATE NAMED COLLECTION config_dict_db_collection_new AS {uri}")
 
@@ -1844,8 +1866,8 @@ def test_drop_collection_replaced_in_database_qualified_config_dictionary_source
         )
 
         node.query("DROP NAMED COLLECTION config_dict_db_collection")
-        assert "NAMED_COLLECTION_IS_USED" in node.query_and_get_error(
-            "DROP NAMED COLLECTION config_dict_db_collection_new"
+        assert_used_by_registered_dictionary(
+            node, "config_dict_db_collection_new", "config_dict_db.config_dict_in_database"
         )
     finally:
         replace_in_dictionary_config(
@@ -1869,7 +1891,10 @@ def test_drop_while_used_by_never_loaded_config_dictionary(cluster):
     holds."""
     node = cluster.instances["node"]
 
-    node.query("DROP NAMED COLLECTION IF EXISTS config_dict_lazy_collection")
+    node.query(
+        "DROP NAMED COLLECTION IF EXISTS config_dict_lazy_collection",
+        settings={"check_named_collection_dependencies": 0},
+    )
     node.query(
         "CREATE NAMED COLLECTION config_dict_lazy_collection AS "
         "uri = 'mongodb://mongo-is-not-running:27017/db?serverSelectionTimeoutMS=1000&connectTimeoutMS=1000', "
@@ -1903,7 +1928,10 @@ def test_drop_while_used_by_database_qualified_config_dictionary(cluster):
     `configs/dictionaries/config_dict_in_database.xml`."""
     node = cluster.instances["node"]
 
-    node.query("DROP NAMED COLLECTION IF EXISTS config_dict_db_collection")
+    node.query(
+        "DROP NAMED COLLECTION IF EXISTS config_dict_db_collection",
+        settings={"check_named_collection_dependencies": 0},
+    )
     node.query(
         "CREATE NAMED COLLECTION config_dict_db_collection AS "
         "uri = 'mongodb://mongo-is-not-running:27017/db?serverSelectionTimeoutMS=1000&connectTimeoutMS=1000', "
@@ -1925,8 +1953,8 @@ def test_drop_while_used_by_database_qualified_config_dictionary(cluster):
 
     # Two attempts: the first one must not prune the dependency and let the second one through.
     for _ in range(2):
-        assert "NAMED_COLLECTION_IS_USED" in node.query_and_get_error(
-            "DROP NAMED COLLECTION config_dict_db_collection"
+        assert_used_by_registered_dictionary(
+            node, "config_dict_db_collection", "config_dict_db.config_dict_in_database"
         )
         assert (
             node.query(
@@ -1964,49 +1992,58 @@ def test_drop_waits_for_pending_table_load(cluster):
         "CREATE TABLE pending_load_db.t (x UInt32) ENGINE = URL(pending_load_collection)"
     )
 
+    # The number of threads waiting on the paused load jobs of the database.
+    waiters_query = (
+        "SELECT sum(waiters) FROM system.asynchronous_loader WHERE job LIKE '%pending_load_db%'"
+    )
+
     replace_in_server_config(
         node, f"<{failpoint}>false</{failpoint}>", f"<{failpoint}>true</{failpoint}>"
     )
+    drop_thread = None
     try:
         # The failpoint is enabled at startup and holds the load job of the table, while the server
         # already accepts queries.
         node.restart_clickhouse()
         node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+        # Nothing waits for the paused load yet, so a waiter that appears below is the drop.
+        assert node.query(waiters_query).strip() == "0"
 
         result = {}
 
         def drop():
             try:
-                node.query("DROP NAMED COLLECTION pending_load_collection")
+                node.query("DROP NAMED COLLECTION pending_load_collection", timeout=120)
                 result["error"] = ""
-            except QueryRuntimeException as e:
+            except Exception as e:
                 result["error"] = str(e)
 
         drop_thread = threading.Thread(target=drop)
         drop_thread.start()
 
-        # Release the load job only once the drop has started; without waiting for the load, the drop
-        # would already have finished by then.
+        # Release the load job only once the drop waits for it: if the drop did not wait for the load,
+        # it would finish while the load is still paused, and no waiter would ever appear.
         deadline = time.monotonic() + 60
-        while (
-            drop_thread.is_alive()
-            and node.query(
-                "SELECT count() FROM system.processes WHERE query LIKE 'DROP NAMED COLLECTION pending_load_collection%'"
-            ).strip()
-            == "0"
-        ):
-            assert time.monotonic() < deadline, "The drop did not start"
+        while node.query(waiters_query).strip() == "0":
+            assert drop_thread.is_alive(), f"The drop finished without waiting for the load: {result}"
+            assert time.monotonic() < deadline, "The drop did not wait for the load"
             time.sleep(0.1)
 
         node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
-        drop_thread.join(timeout=60)
+        drop_thread.join(timeout=120)
         assert not drop_thread.is_alive()
         assert "NAMED_COLLECTION_IS_USED" in result["error"], result["error"]
     finally:
-        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
-        replace_in_server_config(
-            node, f"<{failpoint}>true</{failpoint}>", f"<{failpoint}>false</{failpoint}>"
-        )
+        # The config is reset even if the server is down and the SQL cleanup fails, so that a later
+        # restart does not pause the loads again.
+        try:
+            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+            if drop_thread is not None:
+                drop_thread.join(timeout=120)
+        finally:
+            replace_in_server_config(
+                node, f"<{failpoint}>true</{failpoint}>", f"<{failpoint}>false</{failpoint}>"
+            )
 
     assert (
         node.query(

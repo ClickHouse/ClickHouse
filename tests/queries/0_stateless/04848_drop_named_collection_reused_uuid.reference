@@ -1,4 +1,4 @@
---- a failed CREATE TABLE ... UUID leaves a stale dependency ---
+--- a failed CREATE TABLE ... UUID ---
 --- DROP of the old collection during an in-flight CREATE reusing the UUID ---
 --- the committed table still protects its collection ---
 0

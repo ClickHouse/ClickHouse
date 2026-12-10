@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-replicated-database
+# Tags: no-fasttest, no-parallel, no-replicated-database, no-ordinary-database
 # no-fasttest: named collections are stored in SQL, which the fast test does not set up.
 # no-parallel: the `create_table_pause_before_commit` failpoint is process-global and would pause the
 # first `CREATE TABLE` of any concurrently running test.
 # no-replicated-database: `SYSTEM ENABLE FAILPOINT` is process-local, but the test cluster executes
 # the paused `CREATE TABLE` on all replicas; explicit UUIDs are also forbidden there.
+# no-ordinary-database: explicit table UUIDs need an `Atomic` database.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The cleanup of a stale dependency (a leftover of a failed `CREATE TABLE`) synchronizes on the
-# `DDLGuard` of the table name the dependency recorded, but `CREATE TABLE ... UUID` can reuse the UUID
-# of the failed create under a different table name, and the guard of the old name proves nothing about
-# such a create. The cleanup must remove only the exact stale entry: removing everything under the UUID
-# would erase the live dependency of the in-flight create, and the collection it uses could then be
-# dropped from under the committed table.
+# `CREATE TABLE ... UUID` can reuse the UUID of a failed create under a different table name. The failed
+# create removes the dependencies it registered under its exact name and UUID, and neither that cleanup
+# nor a later `DROP NAMED COLLECTION` of the collection of the failed create may touch the dependency
+# that an in-flight create reusing the UUID registered under its own name: otherwise the collection it
+# uses could be dropped from under the committed table.
 
 OLD_NC="old_nc_${CLICKHOUSE_DATABASE}"
 NEW_NC="new_nc_${CLICKHOUSE_DATABASE}"
@@ -30,10 +30,10 @@ trap cleanup EXIT
 
 uuid=$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")
 
-echo "--- a failed CREATE TABLE ... UUID leaves a stale dependency ---"
+echo "--- a failed CREATE TABLE ... UUID ---"
 # The collection resolves during the engine argument resolution (the dependency is registered), and the
-# storage constructor then rejects the unknown format: the create fails, leaving a stale dependency
-# that carries both the table name and the explicit UUID.
+# storage constructor then rejects the unknown format: the create fails and removes the dependency it
+# registered under its name and the explicit UUID.
 ${CLICKHOUSE_CLIENT} -m -q "
 CREATE NAMED COLLECTION ${OLD_NC} AS url = 'http://localhost:8123', format = 'ThisFormatDoesNotExist';
 CREATE TABLE old_t UUID '${uuid}' (x UInt32) ENGINE = URL(${OLD_NC}); -- { serverError UNKNOWN_FORMAT }
@@ -52,9 +52,8 @@ create_pid=$!
 
 ${CLICKHOUSE_CLIENT} -q "SYSTEM WAIT FAILPOINT create_table_pause_before_commit PAUSE"
 
-# The drop sees only the stale entry of `old_t`; nothing holds the `DDLGuard` of that name, so the drop
-# prunes the entry and succeeds - but it must remove only that exact entry, not everything recorded
-# under the UUID, which the in-flight create of `new_t` is reusing.
+# Nothing uses the old collection any more, so the drop succeeds - and it must not remove anything
+# recorded under the UUID, which the in-flight create of `new_t` is reusing.
 ${CLICKHOUSE_CLIENT} -q "DROP NAMED COLLECTION ${OLD_NC}" > "$drop_log" 2>&1
 cat "$drop_log"
 

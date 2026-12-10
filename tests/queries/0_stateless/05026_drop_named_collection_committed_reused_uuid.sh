@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-ordinary-database
 # no-fasttest: named collections are stored in SQL, which the fast test does not set up.
 # no-replicated-database: explicit UUIDs are forbidden there.
+# no-ordinary-database: explicit table UUIDs need an `Atomic` database.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

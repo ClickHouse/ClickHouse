@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-replicated-database
+# Tags: no-fasttest, no-parallel, no-replicated-database, no-ordinary-database
 # no-fasttest: named collections are stored in SQL, which the fast test does not set up.
 # no-parallel: the `create_table_pause_before_commit` failpoint is process-global and would pause the
 # first `CREATE TABLE` of any concurrently running test.
 # no-replicated-database: `SYSTEM ENABLE FAILPOINT` is process-local, but the test cluster executes
 # the paused `CREATE TABLE` on all replicas; explicit UUIDs are also forbidden there.
+# no-ordinary-database: explicit table UUIDs need an `Atomic` database.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
