@@ -779,3 +779,16 @@ TEST(TreeHashCompleteness, ExplicitUuidIsSignificant)
     EXPECT_NE(hashOf(one), hashOf(two));
     EXPECT_NE(hashOf(one), hashOf(none));
 }
+
+TEST(TreeHashCompleteness, AlterOnLocalGroupIsSignificant)
+{
+    /// `on_local_group` is a plain member of `ASTAlterCommand`.
+    const std::string local = "ALTER TABLE t MODIFY SETTING x = 1 ON LOCAL GROUP";
+    const std::string global = "ALTER TABLE t MODIFY SETTING x = 1";
+
+    EXPECT_NE(hashOf(local), hashOf(global));
+    /// The flag must survive a JSON round trip.
+    EXPECT_NE(hashOfJSONRoundTrip(local), hashOfJSONRoundTrip(global));
+    EXPECT_NE(hashOfJSONRoundTrip("ALTER TABLE t RESET SETTING x ON LOCAL GROUP"),
+              hashOfJSONRoundTrip("ALTER TABLE t RESET SETTING x"));
+}
