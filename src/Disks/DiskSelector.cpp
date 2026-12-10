@@ -230,6 +230,18 @@ DiskSelectorPtr DiskSelector::updateFromConfig(
         auto disk_config_prefix = config_prefix + "." + disk_name;
         if (!result->getDisksMap().contains(disk_name))
         {
+            /// A custom disk of the same name that is not used anymore but is not shut down yet may still work with
+            /// the state that a disk claims by its name alone, e.g. the local metadata directory `disks/<name>/`.
+            for (const auto & [retiring_disk_name, retiring_disk] : retiring_disks)
+            {
+                if (retiring_disk_name == disk_name)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot create the disk '{}' from the configuration yet: a custom disk with the same name "
+                        "is not used by any table or database anymore, but it is not shut down yet. "
+                        "Reload the configuration again later",
+                        disk_name);
+            }
+
             /// `addToDiskMap` checks the new disk only against the disks of the selector, after it is created.
             if (!skip_types.contains(config.getString(disk_config_prefix + ".type", "local")))
             {
