@@ -135,7 +135,7 @@ struct PartStreams
     size_t marks_count = 0;
 
     /// The bytes that the reader requests from the streams for the marks [begin, end).
-    UInt64 bytes(size_t begin, size_t end) const
+    [[nodiscard]] UInt64 bytes(size_t begin, size_t end) const
     {
         UInt64 result = 0;
         for (const auto & stream : streams)
