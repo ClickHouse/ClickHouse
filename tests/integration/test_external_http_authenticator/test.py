@@ -229,6 +229,19 @@ def test_profile_from_auth_response(started_cluster: ClickHouseCluster):
         assert error in instance.http_query_and_get_error(
             query, user=user, password=GOOD_PASSWORD
         )
+
+        user = "profile_and_readonly_user"
+        query = "SELECT getSetting('max_threads'), getSetting('readonly')"
+        assert instance.query(query, user=user, password=GOOD_PASSWORD) == "3\t1\n"
+        assert instance.http_query(query, user=user, password=GOOD_PASSWORD) == "3\t1\n"
+
+        user = "unknown_profile_user"
+        for error in [
+            instance.query_and_get_error(query, user=user, password=GOOD_PASSWORD),
+            instance.http_query_and_get_error(query, user=user, password=GOOD_PASSWORD),
+        ]:
+            assert "There is no settings profile" in error
+            assert "no_such_auth_profile" in error
     finally:
         for user in PROFILE_USER_RESPONSES:
             instance.query(f"DROP USER IF EXISTS {user}")

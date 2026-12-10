@@ -20,6 +20,10 @@ PROFILE_USER_RESPONSES = {
         "settings": {"profile": "auth_profile_bounded", "max_threads": "7"}
     },
     "quoted_profile_user": {"settings": {"profile": "'auth_profile'"}},
+    "profile_and_readonly_user": {
+        "settings": {"profile": "auth_profile", "readonly": "1"}
+    },
+    "unknown_profile_user": {"settings": {"profile": "no_such_auth_profile"}},
 }
 # The responses to this user start with an interim `103 Early Hints` response.
 EARLY_HINTS_USER = "early_hints_user"
