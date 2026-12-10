@@ -62,7 +62,7 @@ struct RequestSettings
     void validateUploadSettings() const;
 
     /// The error `validateUploadSettings` would throw, if any.
-    std::optional<PreformattedMessage> checkUploadSettings() const;
+    [[nodiscard]] std::optional<PreformattedMessage> checkUploadSettings() const;
 };
 
 struct Endpoint

@@ -51,7 +51,7 @@ function measure()
         SELECT value FROM system.metrics WHERE metric = 'MergesMutationsMemoryReservation';
         SYSTEM DISABLE FAILPOINT plain_merge_task_pause_before_prepare;
         OPTIMIZE TABLE t FINAL;
-        SELECT sum(secondary_indices_marks_bytes) FROM system.parts WHERE table = 't' AND active;
+        SELECT sum(secondary_indices_marks_bytes) FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active;
     " < /dev/null | tr '\n' ' '
 
     rm -rf "$data_dir"
