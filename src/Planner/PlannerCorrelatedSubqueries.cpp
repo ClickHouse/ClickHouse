@@ -1116,8 +1116,8 @@ QueryPlan decorrelateQueryPlan(
                     continue;
                 }
 
-                /// The -If form adapts Nullable arguments otherwise than the function, e.g. outside of -State, which
-                /// changes the result. The -Array form nests the function itself: a filler row passes empty arrays.
+                /// The -If form can put the Nullable adapter outside of the function (e.g. outside of -State), which
+                /// changes the result type. The -Array form nests the function itself: a filler row passes empty arrays.
                 DataTypes array_argument_types;
                 for (size_t argument_index = 0; argument_index < aggregate.argument_names.size(); ++argument_index)
                 {
