@@ -69,7 +69,7 @@ The specialized codec depends on the column type:
 - `ALP` for `Float32` and `Float64`.
 - Other types, such as `String`, have no specialized codec, so only the default codec is tried. The fallback to `NONE` applies to them too.
 
-To keep merges fast, not every block is tried with every codec. In each run of [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks, 8 by default, one block is sampled and its winner is remembered for the others. A block on which the winner stops doing well is tried again with every codec.
+To keep merges fast, not every block is tried with every codec. In each run of [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks, 8 by default, one block is sampled and its winner is remembered for the others. A block on which the winner stops doing well is sampled too. With the period set to 1, every block is tried with every codec. Each block then gets the smallest result and merges take longer.
 
 Selection runs during merges and mutations, where the data is rewritten anyway. Inserts always write with the default codec. A freshly inserted part therefore shows only the default codec. Its blocks get their own codecs when the part is merged. [`OPTIMIZE TABLE`](/reference/statements/optimize) starts a merge right away, as in the example above.
 
@@ -215,7 +215,7 @@ ORDER BY column;
 ![The codec of each compressed block of the lat column, with the blocks whose codec is not the smallest in black](/images/data-compression/adaptive_codec_selection_lat_vs_smallest.svg)
 </Frame>
 
-Each box is one compressed block, read left to right and top to bottom. Selection samples one block in eight, so it does not always write the smallest result. The 447 black blocks, 8.5% of the column, are the ones where trying every codec (`adaptive_codec_selection_period = 1`, at the cost of slower merges) would have chosen differently. They make `lat` 1.4% larger than it could be and the whole table 1.2% larger. The default gets 94% of the possible saving.
+Each box is one compressed block, read left to right and top to bottom. Selection samples one block in eight, so it does not always write the smallest result. The 447 black blocks, 8.5% of the column, are the ones where a period of 1 would have chosen differently. They make `lat` 1.4% larger than it could be and the whole table 1.2% larger. The default gets 94% of the possible saving. A period of 1 gets the rest. The merge of this table then takes about one and a half times as long.
 
 ## FAQ {#faq}
 
