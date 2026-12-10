@@ -40,7 +40,7 @@ using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 /// unbuilt sets, for a caller that plans a step to build them (see `addDelayedCreatingSetsStep`).
 ///
 /// When `keep_functions_apart_from_input_columns` is true, a function named like an input column
-/// gets another action node name instead of reading that column.
+/// is computed from its arguments instead of reading that column.
 ActionsDAG analyzeExpressionToActionsDAG(
     const ASTPtr & expression_ast,
     const NamesAndTypesList & available_columns,
