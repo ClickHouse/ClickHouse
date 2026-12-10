@@ -718,7 +718,8 @@ void decodeValueIntoTypedPath(
     /// TODO: A fast path for simple conversions (number -> number, string -> number, number -> string, etc.) without a column per value.
     auto value_column = type->createColumn();
     decodeValueIntoColumn(data, pos, context, depth, *value_column);
-    auto & cast = context.typed_path_casts->try_emplace(typed_type_name, typed_type).first->second;
+    const InternalCastSettings cast_settings{.check_conversion_from_numbers_to_enum = context.check_conversion_from_numbers_to_enum};
+    auto & cast = context.typed_path_casts->try_emplace(typed_type_name, typed_type, cast_settings).first->second;
     const ColumnPtr casted = cast({std::move(value_column), type, ""});
     target.insertFrom(*casted, 0);
 }

@@ -146,8 +146,9 @@ ColumnPtr castColumnAccurateOrNullSkipNulls(
     return result;
 }
 
-CastColumnToType::CastColumnToType(DataTypePtr type_)
+CastColumnToType::CastColumnToType(DataTypePtr type_, const InternalCastSettings & internal_settings_)
     : type(std::move(type_))
+    , internal_settings(internal_settings_)
 {
 }
 
@@ -164,7 +165,7 @@ ColumnPtr CastColumnToType::operator()(const ColumnWithTypeAndName & arg)
     PreparedCast & cast = casts[arg.type->getName()];
     if (!cast.executable)
     {
-        cast.function = createInternalCast(arg, type, CastType::nonAccurate, {}, nullptr);
+        cast.function = createInternalCast(arg, type, CastType::nonAccurate, {}, nullptr, internal_settings);
         cast.executable = cast.function->prepare(arguments);
     }
     return cast.executable->execute(arguments, type, rows, /* dry_run = */ false);

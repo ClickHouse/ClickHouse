@@ -59,7 +59,7 @@ ColumnPtr castColumnAccurateOrNullSkipNulls(
 class CastColumnToType
 {
 public:
-    explicit CastColumnToType(DataTypePtr type_);
+    explicit CastColumnToType(DataTypePtr type_, const InternalCastSettings & internal_settings_ = {});
 
     ColumnPtr operator()(const ColumnWithTypeAndName & arg);
 
@@ -72,6 +72,7 @@ private:
     };
 
     DataTypePtr type;
+    InternalCastSettings internal_settings;
     ColumnWithTypeAndName type_name;
     UnorderedMapWithMemoryTracking<String, PreparedCast> casts;
 };
