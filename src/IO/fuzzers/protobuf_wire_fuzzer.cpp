@@ -100,6 +100,7 @@ void walk(std::string_view message, size_t depth)
                     }
                     catch (...) // NOLINT(bugprone-empty-catch)
                     {
+                        /// Ok: the field is not a message.
                     }
                 }
                 try
@@ -111,6 +112,7 @@ void walk(std::string_view message, size_t depth)
                 }
                 catch (...) // NOLINT(bugprone-empty-catch)
                 {
+                    /// Ok: the field is not a packed repeated field.
                 }
                 break;
             }
@@ -168,6 +170,7 @@ VectorWithMemoryTracking<Target> makeTargets()
         }
         catch (...) // NOLINT(bugprone-empty-catch)
         {
+            /// Ok: the round trip below reports the malformed message by itself.
         }
         checkRoundTrip(message);
     });
