@@ -35,6 +35,8 @@ public:
 
     std::vector<std::pair<PartitionKey, Chunk>> partitionChunk(const Chunk & chunk);
 
+    [[nodiscard]] const std::vector<String> & getColumns() const { return columns_to_apply; }
+
     /// Names of the partition spec fields. A manifest names its partition fields by them, not by the source columns.
     [[nodiscard]] const std::vector<String> & getPartitionFieldNames() const { return partition_field_names; }
 
