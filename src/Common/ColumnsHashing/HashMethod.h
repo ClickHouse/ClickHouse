@@ -696,7 +696,7 @@ private:
             }
             else
             {
-                readDictionaryPositions();
+                replaceLowCardinalityColumnsWithDictionaries();
             }
         }
 
@@ -899,9 +899,9 @@ private:
         }
     }
 
-    /// For a state of a short sub-range: replaces the `LowCardinality` fixed-width key columns with their
-    /// dictionary values.
-    void readDictionaryPositions()
+    /// For a state of a short sub-range: replaces the `LowCardinality` fixed-width key columns with the
+    /// values of their dictionaries, which `packFixedKeysAtDictionaryPositions` reads at the rows' positions.
+    void replaceLowCardinalityColumnsWithDictionaries()
     {
         reads_dictionary_positions = true;
         for (size_t j = 0; j < fixed_columns.size(); ++j)
