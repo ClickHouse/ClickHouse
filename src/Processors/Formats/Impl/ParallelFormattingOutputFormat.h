@@ -107,11 +107,13 @@ public:
         {
             collectorThreadFunction();
         }));
+        accountPendingOutputBuffers();
     }
 
     ~ParallelFormattingOutputFormat() override
     {
         finishAndWait();
+        releasePendingOutputBuffers();
     }
 
     String getName() const override { return "ParallelFormattingOutputFormat"; }
@@ -265,6 +267,10 @@ private:
     bool collected_suffix = false;
     bool collected_finalize = false;
 
+    ThreadGroupPtr output_thread_group;
+    static constexpr size_t initial_segment_bytes = DBMS_DEFAULT_BUFFER_SIZE + Memory<>::pad_right;
+    void accountPendingOutputBuffers() noexcept;
+    void releasePendingOutputBuffers() noexcept;
     void finishAndWait() noexcept;
 
     void onBackgroundException()

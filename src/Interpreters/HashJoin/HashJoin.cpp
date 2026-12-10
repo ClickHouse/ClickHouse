@@ -1873,12 +1873,22 @@ bool HashJoin::fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, 
         return false;
     /// Include this probe thread's pending allocations in the query, user and server tracker readings.
     CurrentThread::flushUntrackedMemory();
+    /// A parallel formatter may allocate its segments after the join emits its last block.
+    /// Read its outstanding budget before the tracker: a segment transitioning to allocated
+    /// must be visible in at least one of the two readings.
+    size_t pending_output_bytes = 0;
+    if (fingerprint_mode == 4)
+        for (auto group = CurrentThread::getGroup(); group; group = group->getParent())
+            pending_output_bytes += group->pending_output_buffer_bytes.load(std::memory_order_acquire);
     auto available = getCurrentQueryAvailableMemory();
     if (!available)
         return true;
     if (bytes > *available)
         return false;
     size_t remaining = *available - bytes;
+    if (pending_output_bytes > remaining)
+        return false;
+    remaining -= pending_output_bytes;
 
     /// The index stays allocated across blocks. A short first block can precede a full one.
     /// Allow for a normal probe block or the delivered block if it is larger. The padded arrays

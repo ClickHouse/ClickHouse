@@ -108,6 +108,9 @@ public:
     ProfileEvents::Counters performance_counters{VariableContext::Process};
     MemoryTracker memory_tracker{VariableContext::Process};
 
+    /// Initial buffers of in-process parallel output formatters which this group has yet to allocate.
+    std::atomic<size_t> pending_output_buffer_bytes{0};
+
     /// This query's memory-pressure monitor; its parent is repointed to the user monitor at query start.
     MemoryPressureMonitor memory_pressure_monitor{memory_tracker, getGlobalMemoryPressureMonitor()};
 

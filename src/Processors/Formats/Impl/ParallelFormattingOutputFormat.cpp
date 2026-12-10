@@ -1,12 +1,31 @@
 #include <Processors/Formats/Impl/ParallelFormattingOutputFormat.h>
 
 #include <Processors/Port.h>
+#include <Common/CurrentThread.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 
 
 namespace DB
 {
+    void ParallelFormattingOutputFormat::accountPendingOutputBuffers() noexcept
+    {
+        output_thread_group = CurrentThread::getGroup();
+        if (output_thread_group)
+            output_thread_group->pending_output_buffer_bytes.fetch_add(processing_units.size() * initial_segment_bytes, std::memory_order_relaxed);
+    }
+
+    void ParallelFormattingOutputFormat::releasePendingOutputBuffers() noexcept
+    {
+        if (output_thread_group)
+        {
+            size_t unused = 0;
+            for (const auto & unit : processing_units)
+                unused += !unit.segment.data();
+            output_thread_group->pending_output_buffer_bytes.fetch_sub(unused * initial_segment_bytes, std::memory_order_relaxed);
+        }
+    }
+
     void ParallelFormattingOutputFormat::finalizeImpl()
     {
         /// Don't throw any background_exception here, because we want to finalize the execution.
@@ -210,7 +229,14 @@ namespace DB
 
             /// We want to preallocate memory buffer (increase capacity)
             /// and put the pointer at the beginning of the buffer
+            const bool first_allocation = !unit.segment.data();
             unit.segment.resize(DBMS_DEFAULT_BUFFER_SIZE);
+            if (first_allocation && output_thread_group)
+            {
+                /// Publish the allocation to the query tracker before removing it from the outstanding budget.
+                CurrentThread::flushUntrackedMemory();
+                output_thread_group->pending_output_buffer_bytes.fetch_sub(initial_segment_bytes, std::memory_order_release);
+            }
 
             unit.actual_memory_size = 0;
             BufferWithOutsideMemory<WriteBuffer> out_buffer(unit.segment);
