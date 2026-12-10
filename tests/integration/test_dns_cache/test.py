@@ -541,8 +541,9 @@ def test_reload_cluster_config_if_host_address_change(cluster_ready):
     assert node.query("SELECT ip_address FROM system.dns_cache WHERE hostname='node8' ORDER BY ip_address") == "127.0.0.1\n192.168.1.1\n192.168.1.2\n"
 
     # Change the resolved IPs' order of node8
-    log_anchor = node.count_log_lines() + 1
     node.exec_in_container(["bash", "-c", "echo -e '192.168.1.2 node8\n192.168.1.1 node8\n127.0.0.1 node8' > /etc/hosts"], privileged=True, user="root")
+    # `Updated DNS cache` is logged on every tick, so a tick that ended before the write must not count.
+    log_anchor = node.count_log_lines() + 1
     # During this update period, the cluster config was not reloaded yet
     assert node.wait_for_log_line(
         regexp="DNSResolver: Updated DNS cache",
