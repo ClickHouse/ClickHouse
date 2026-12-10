@@ -30,6 +30,7 @@ namespace ErrorCodes
 {
     extern const int FIRST_AND_NEXT_TOGETHER;
     extern const int LIMIT_BY_WITH_TIES_IS_NOT_SUPPORTED;
+    extern const int NOT_IMPLEMENTED;
     extern const int ROW_AND_ROWS_TOGETHER;
     extern const int SYNTAX_ERROR;
     extern const int TOP_AND_LIMIT_TOGETHER;
@@ -873,6 +874,10 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     /// WITH TIES was used without ORDER BY
     if (!order_expression_list && select_query->limit_with_ties)
         throw Exception(ErrorCodes::WITH_TIES_WITHOUT_ORDER_BY, "Can not use WITH TIES without ORDER BY");
+
+    /// There is no syntax for an offset without a length next to a range: `DISTINCT ON (x) ... OFFSET k LIMIT AFTER ...`.
+    if (limit_offset && !limit_length && (limit_after || limit_until))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "OFFSET is not supported together with LIMIT AFTER/UNTIL");
 
     /// SETTINGS key1 = value1, key2 = value2, ...
     if (s_settings.ignore(pos, expected))
