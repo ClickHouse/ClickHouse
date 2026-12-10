@@ -103,7 +103,7 @@ namespace impl
         }
 
         /// Replicate key columns so that each array element gets the key of its parent row.
-        [[nodiscard]] SipHashKeyColumns replicateForArray(const ColumnArray::Offsets & offsets) const
+        [[nodiscard]] SipHashKeyColumns replicateForArray(ColumnArray::OffsetsView offsets) const
         {
             if (is_const)
                 return *this;
@@ -451,6 +451,46 @@ struct MurmurHash2Impl64
         return MurmurHash64A(data, size, 0);
     }
 
+#if defined(__aarch64__)
+    /// AArch64 only: on x86-64 this is not faster than the inlined `MurmurHash64A` on every CPU.
+    static UInt64 applyPadded(const char * data, const size_t size)
+    {
+        return murmurHash64APadded(data, size, 0);
+    }
+
+    /// The same as `MurmurHash64A`, for data that is followed by at least 7 readable bytes, such as a value of a padded
+    /// column: the last partial block is read with one load and a mask.
+    static UInt64 murmurHash64APadded(const char * data, const size_t size, const UInt64 seed)
+    {
+        constexpr UInt64 m = 0xc6a4a7935bd1e995ULL;
+        constexpr int r = 47;
+
+        UInt64 h = seed ^ (size * m);
+
+        const char * end = data + (size & ~static_cast<size_t>(7));
+        for (; data != end; data += 8)
+        {
+            UInt64 k = unalignedLoadLittleEndian<UInt64>(data);
+            k *= m;
+            k ^= k >> r;
+            k *= m;
+            h ^= k;
+            h *= m;
+        }
+
+        if (const size_t remaining = size & 7)
+        {
+            h ^= unalignedLoadLittleEndian<UInt64>(data) & ((1ULL << (remaining * 8)) - 1);
+            h *= m;
+        }
+
+        h ^= h >> r;
+        h *= m;
+        h ^= h >> r;
+        return h;
+    }
+#endif
+
     static UInt64 combineHashes(UInt64 h1, UInt64 h2)
     {
         return IntHash64Impl::apply(h1) ^ h2;
@@ -470,6 +510,13 @@ struct GccMurmurHashImpl
     {
         return MurmurHash64A(data, size, 0xc70f6907UL);
     }
+
+#if defined(__aarch64__)
+    static UInt64 applyPadded(const char * data, const size_t size)
+    {
+        return MurmurHash2Impl64::murmurHash64APadded(data, size, 0xc70f6907UL);
+    }
+#endif
 
     static UInt64 combineHashes(UInt64 h1, UInt64 h2)
     {
@@ -544,6 +591,75 @@ struct MurmurHash3Impl64
         return h[0] ^ h[1];
     }
 
+    static UInt64 applyPadded(const char * data, const size_t size)
+    {
+        const auto [h1, h2] = murmurHash3_x64_128Padded(data, size, 0);
+        return h1 ^ h2;
+    }
+
+    /// The same as `MurmurHash3_x64_128`, for data that is followed by at least 7 readable bytes, such as a value of a
+    /// padded column (`PaddedPODArray`). Returns the two 64-bit halves of the hash, the low one first.
+    static std::pair<UInt64, UInt64> murmurHash3_x64_128Padded(const char * data, const size_t size, const UInt32 seed)
+    {
+        constexpr UInt64 c1 = 0x87c37b91114253d5ULL;
+        constexpr UInt64 c2 = 0x4cf5ad432745937fULL;
+
+        UInt64 h1 = seed;
+        UInt64 h2 = seed;
+
+        const char * end = data + (size & ~static_cast<size_t>(15));
+        for (; data != end; data += 16)
+        {
+            UInt64 k1 = unalignedLoadLittleEndian<UInt64>(data);
+            UInt64 k2 = unalignedLoadLittleEndian<UInt64>(data + 8);
+
+            k1 *= c1;
+            k1 = std::rotl(k1, 31);
+            k1 *= c2;
+            h1 ^= k1;
+            h1 = std::rotl(h1, 27);
+            h1 += h2;
+            h1 = h1 * 5 + 0x52dce729;
+
+            k2 *= c2;
+            k2 = std::rotl(k2, 33);
+            k2 *= c1;
+            h2 ^= k2;
+            h2 = std::rotl(h2, 31);
+            h2 += h1;
+            h2 = h2 * 5 + 0x38495ab5;
+        }
+
+        if (const size_t remaining = size & 15)
+        {
+            /// Bytes 9-15 of the block, if any: the load reads at most 7 bytes past the end.
+            if (remaining > 8)
+            {
+                UInt64 k2 = unalignedLoadLittleEndian<UInt64>(data + 8) & (~0ULL >> ((16 - remaining) * 8));
+                k2 *= c2;
+                k2 = std::rotl(k2, 33);
+                k2 *= c1;
+                h2 ^= k2;
+            }
+
+            UInt64 k1 = unalignedLoadLittleEndian<UInt64>(data) & (~0ULL >> ((8 - std::min<size_t>(remaining, 8)) * 8));
+            k1 *= c1;
+            k1 = std::rotl(k1, 31);
+            k1 *= c2;
+            h1 ^= k1;
+        }
+
+        h1 ^= size;
+        h2 ^= size;
+        h1 += h2;
+        h2 += h1;
+        h1 = intHash64(h1); /// The finalization mix `fmix64` of MurmurHash3.
+        h2 = intHash64(h2);
+        h1 += h2;
+        h2 += h1;
+        return {h1, h2};
+    }
+
     static UInt64 combineHashes(UInt64 h1, UInt64 h2) { return IntHash64Impl::apply(h1) ^ h2; }
 
     static constexpr bool use_int_hash_for_pods = false;
@@ -561,6 +677,15 @@ struct MurmurHash3Impl128
         char bytes[16];
         MurmurHash3_x64_128(data, size, 0, bytes);
         return *reinterpret_cast<UInt128 *>(bytes);
+    }
+
+    static UInt128 applyPadded(const char * data, const size_t size)
+    {
+        const auto [h1, h2] = MurmurHash3Impl64::murmurHash3_x64_128Padded(data, size, 0);
+        UInt128 res;
+        res.items[UInt128::_impl::little(0)] = h1;
+        res.items[UInt128::_impl::little(1)] = h2;
+        return res;
     }
 
     static UInt128 combineHashes(UInt128 h1, UInt128 h2) { return combineHashesFunc<UInt128, MurmurHash3Impl128>(h1, h2); }
@@ -1008,85 +1133,157 @@ public:
 private:
     using ToType = typename Impl::ReturnType;
 
-    template <typename FromType, bool first>
-    void executeIntType(const KeyColumnsType & key_cols, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
+    /// The functions read only the bytes of a value of a number, a decimal, a `UUID`, an `IPv4` or an `IPv6`. So the code
+    /// that hashes a column of such values is compiled for the size of the value, not for its type: the same code hashes
+    /// the columns of `Int32`, `UInt32`, `Float32`, `IPv4` and `Decimal32`. The structures below tell how a value is hashed.
+
+    /// The bytes of the value. On big-endian they are hashed in the little-endian order, so `reverse_bytes` is set there
+    /// for every type but `IPv6`.
+    ///
+    /// With `in_register` the value, which is of up to 8 bytes, is read as an integer first, and the function hashes
+    /// the bytes of this integer. A function that is inlined here then takes the parts of the value out of the register:
+    /// `xxh3` reads the two halves of an 8-byte value, which is one load and a rotation this way, and two loads and
+    /// a shift if it reads them from the column.
+    template <size_t size, bool reverse_bytes, bool in_register>
+    struct ValueBytesHash
     {
-        using ColVecType = ColumnVectorOrDecimal<FromType>;
+        static constexpr size_t value_size = size;
+
+        static ALWAYS_INLINE ToType apply(const KeyType & key, const char * pos)
+        {
+            if constexpr (in_register)
+            {
+                static_assert(size == 1 || size == 2 || size == 4 || size == 8);
+                using Value = std::conditional_t<size == 1, UInt8,
+                    std::conditional_t<size == 2, UInt16, std::conditional_t<size == 4, UInt32, UInt64>>>;
+
+                Value value = 0;
+                memcpy(&value, pos, sizeof(value));
+                if constexpr (reverse_bytes)
+                    value = std::byteswap(value);
+                return applyFixedSize<size>(key, reinterpret_cast<const char *>(&value));
+            }
+            else if constexpr (reverse_bytes)
+            {
+                char reversed[size];
+                std::reverse_copy(pos, pos + size, reversed);
+                return applyBytes(key, reversed);
+            }
+            else
+                return applyBytes(key, pos);
+        }
+
+    private:
+        /// `applyFixedSize`, which is inlined by force for a value of more than 8 bytes: see the comment there.
+        static ALWAYS_INLINE ToType applyBytes(const KeyType & key, const char * bytes)
+        {
+            if constexpr (size > 8)
+                [[clang::always_inline]] return applyFixedSize<size>(key, bytes);
+            else
+                return applyFixedSize<size>(key, bytes);
+        }
+    };
+
+    /// `intHash64` of the value extended with zeros to 64 bits, as `bit_cast<UInt64>` does: for the integers and
+    /// the floats of up to 8 bytes in the functions with `use_int_hash_for_pods`.
+    template <size_t size>
+    struct ValueIntHash
+    {
+        static constexpr size_t value_size = size;
+
+        static ALWAYS_INLINE ToType apply(const KeyType &, const char * pos)
+        {
+            static_assert(std::is_same_v<ToType, UInt64>);
+            static_assert(size <= sizeof(UInt64));
+
+            UInt64 value = 0;
+            if constexpr (std::endian::native == std::endian::little)
+                memcpy(&value, pos, size);
+            else
+                memcpy(reinterpret_cast<char *>(&value) + sizeof(value) - size, pos, size);
+            return IntHash64Impl::apply(value);
+        }
+    };
+
+    /// `javaHash` is the only function that depends on the type: a signed integer of up to 32 bits is its own hash,
+    /// and the unsigned integers are not supported.
+    template <typename FromType>
+    struct ValueJavaHash
+    {
+        static constexpr size_t value_size = sizeof(FromType);
+
+        static ALWAYS_INLINE ToType apply(const KeyType &, const char * pos)
+        {
+            FromType value{};
+            memcpy(&value, pos, sizeof(value));
+            return JavaHashImpl::apply(value);
+        }
+    };
+
+    /// Whether it is a column of values of this size that are stored one after another, such as a `ColumnVector`
+    /// or a `ColumnDecimal`.
+    static bool hasValuesOfSize(const IColumn & column, size_t value_size)
+    {
+        return dynamic_cast<const ColumnFixedSizeHelper *>(&column) && column.sizeOfValueIfFixed() == value_size;
+    }
+
+    /// The loop of `executeFixedSizeType` over the values of a full column. The hashes are in another column, which
+    /// `__restrict` tells to the compiler: it knew that while the values were read through a pointer to their type,
+    /// and it interleaves the iterations of the loops of the cheap functions only when it knows.
+    template <typename ValueHash, bool first>
+    static ALWAYS_INLINE void hashValues(
+        const KeyColumnsType & key_cols, KeyType key, const char * __restrict values, size_t size, ToType * __restrict hashes)
+    {
+        /// The values as an array, so that the address of a value is one step of the index, as with a pointer to their type.
+        const auto * value_array = reinterpret_cast<const char (*)[ValueHash::value_size]>(values);
+
+        for (size_t i = 0; i < size; ++i)
+        {
+            if constexpr (Keyed)
+                if (!key_cols.is_const && i != 0)
+                    key = Impl::getKey(key_cols, i);
+
+            const ToType hash = ValueHash::apply(key, value_array[i]);
+
+            if constexpr (first)
+                hashes[i] = hash;
+            else
+                hashes[i] = combineHashes(key, hashes[i], hash);
+        }
+    }
+
+    template <typename ValueHash, bool first>
+    void executeFixedSizeType(const KeyColumnsType & key_cols, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
+    {
+        static constexpr size_t value_size = ValueHash::value_size;
+
         KeyType key{};
         if constexpr (Keyed)
             key = Impl::getKey(key_cols, 0);
 
-        if (const ColVecType * col_from = checkAndGetColumn<ColVecType>(column))
+        if (hasValuesOfSize(*column, value_size))
         {
-            const typename ColVecType::Container & vec_from = col_from->getData();
-            const size_t size = vec_from.size();
-            if (hashManyValuesInPlace<first>(*col_from, vec_to))
+            if (hashManyValuesInPlace<first>(*column, vec_to))
                 return;
-            for (size_t i = 0; i < size; ++i)
-            {
-                ToType hash;
 
-                if constexpr (Keyed)
-                    if (!key_cols.is_const && i != 0)
-                        key = Impl::getKey(key_cols, i);
-
-                if constexpr (Impl::use_int_hash_for_pods)
-                {
-                    static_assert(std::is_same_v<ToType, UInt64>, "");
-                    hash = IntHash64Impl::apply(bit_cast<UInt64>(vec_from[i]));
-                }
-                else
-                {
-                    if constexpr (std::is_same_v<Impl, JavaHashImpl>)
-                        hash = JavaHashImpl::apply(vec_from[i]);
-                    else
-                    {
-                        auto value = vec_from[i];
-                        transformEndianness<std::endian::little>(value);
-                        hash = applyValue(key, value);
-                    }
-                }
-
-                if constexpr (first)
-                    vec_to[i] = hash;
-                else
-                    vec_to[i] = combineHashes(key, vec_to[i], hash);
-            }
+            const char * values = column->getRawData().data();
+            hashValues<ValueHash, first>(key_cols, key, values, column->size(), vec_to.data());
         }
-        else if (auto col_from_const = checkAndGetColumnConst<ColVecType>(column))
+        else if (const auto * col_const = checkAndGetColumn<ColumnConst>(column);
+            col_const && hasValuesOfSize(col_const->getDataColumn(), value_size))
         {
             if constexpr (Keyed)
             {
                 if (!key_cols.is_const)
                 {
-                    ColumnPtr full_column = col_from_const->convertToFullColumn();
-                    return executeIntType<FromType, first>(key_cols, full_column.get(), vec_to);
-                }
-            }
-            FromType value;
-            if constexpr (std::is_same_v<FromType, float>)
-                /// Float32 doesn't reliably roundtrip through Field (which only has Float64) in practice.
-                value = assert_cast<const ColumnFloat32 &>(col_from_const->getDataColumn()).getData()[0];
-            else
-                value = col_from_const->template getValue<FromType>();
-
-            ToType hash;
-            if constexpr (Impl::use_int_hash_for_pods)
-            {
-                static_assert(std::is_same_v<ToType, UInt64>, "");
-                hash = IntHash64Impl::apply(bit_cast<UInt64>(value));
-            }
-            else
-            {
-                if constexpr (std::is_same_v<Impl, JavaHashImpl>)
-                    hash = JavaHashImpl::apply(value);
-                else
-                {
-                    transformEndianness<std::endian::little>(value);
-                    hash = applyValue(key, value);
+                    ColumnPtr full_column = col_const->convertToFullColumn();
+                    return executeFixedSizeType<ValueHash, first>(key_cols, full_column.get(), vec_to);
                 }
             }
 
+            /// The value is read from the column, not from a `Field`: `Float32` does not survive a `Field`, which has only `Float64`.
+            const char * value = col_const->getDataColumn().getRawData().data();
+            const ToType hash = ValueHash::apply(key, value);
             const size_t size = vec_to.size();
             if constexpr (first)
                 vec_to.assign(size, hash);
@@ -1107,81 +1304,23 @@ private:
     }
 
     template <typename FromType, bool first>
+    void executeIntType(const KeyColumnsType & key_cols, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
+    {
+        if constexpr (std::is_same_v<Impl, JavaHashImpl>)
+            executeFixedSizeType<ValueJavaHash<FromType>, first>(key_cols, column, vec_to);
+        else if constexpr (Impl::use_int_hash_for_pods)
+            executeFixedSizeType<ValueIntHash<sizeof(FromType)>, first>(key_cols, column, vec_to);
+        else
+            executeFixedSizeType<ValueBytesHash<sizeof(FromType), std::endian::native == std::endian::big, true>, first>(key_cols, column, vec_to);
+    }
+
+    template <typename FromType, bool first>
     void executeBigIntType(const KeyColumnsType & key_cols, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
     {
-        using ColVecType = ColumnVectorOrDecimal<FromType>;
-        KeyType key{};
-        if constexpr (Keyed)
-            key = Impl::getKey(key_cols, 0);
-
-        static const auto to_little_endian = [](auto & value)
-        {
-            // IPv6 addresses are parsed into four 32-bit components in big-endian ordering on both platforms, so no change is necessary.
-            // Reference: `parseIPv6orIPv4` in src/Common/formatIPv6.h.
-            if constexpr (std::endian::native == std::endian::big && std::is_same_v<std::remove_reference_t<decltype(value)>, IPv6>)
-                return;
-
-            transformEndianness<std::endian::little>(value);
-        };
-
-        if (const ColVecType * col_from = checkAndGetColumn<ColVecType>(column))
-        {
-            const typename ColVecType::Container & vec_from = col_from->getData();
-            size_t size = vec_from.size();
-            if (hashManyValuesInPlace<first>(*col_from, vec_to))
-                return;
-            for (size_t i = 0; i < size; ++i)
-            {
-                ToType hash;
-                if constexpr (Keyed)
-                    if (!key_cols.is_const && i != 0)
-                        key = Impl::getKey(key_cols, i);
-                if constexpr (std::endian::native == std::endian::little)
-                    hash = applyValue(key, vec_from[i]);
-                else
-                {
-                    auto value = vec_from[i];
-                    to_little_endian(value);
-
-                    hash = applyValue(key, value);
-                }
-                if constexpr (first)
-                    vec_to[i] = hash;
-                else
-                    vec_to[i] = combineHashes(key, vec_to[i], hash);
-            }
-        }
-        else if (auto col_from_const = checkAndGetColumnConst<ColVecType>(column))
-        {
-            if constexpr (Keyed)
-            {
-                if (!key_cols.is_const)
-                {
-                    ColumnPtr full_column = col_from_const->convertToFullColumn();
-                    return executeBigIntType<FromType, first>(key_cols, full_column.get(), vec_to);
-                }
-            }
-            auto value = col_from_const->template getValue<FromType>();
-            to_little_endian(value);
-
-            const auto hash = applyValue(key, value);
-            const size_t size = vec_to.size();
-            if constexpr (first)
-                vec_to.assign(size, hash);
-            else if (!combineManyWith(vec_to, hash))
-            {
-                for (size_t i = 0; i < size; ++i)
-                {
-                    if constexpr (Keyed)
-                        if (!key_cols.is_const && i != 0)
-                            key = Impl::getKey(key_cols, i);
-                    vec_to[i] = combineHashes(key, vec_to[i], hash);
-                }
-            }
-        }
-        else
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}",
-                column->getName(), getName());
+        /// IPv6 addresses are parsed into four 32-bit components in big-endian ordering on both platforms, so no change is necessary.
+        /// Reference: `parseIPv6orIPv4` in src/Common/formatIPv6.h.
+        static constexpr bool reverse_bytes = std::endian::native == std::endian::big && !std::is_same_v<FromType, IPv6>;
+        executeFixedSizeType<ValueBytesHash<sizeof(FromType), reverse_bytes, false>, first>(key_cols, column, vec_to);
     }
 
     template <bool first>
@@ -1401,8 +1540,8 @@ private:
     /// that have an element there. Returns whether it did that.
     template <bool first>
     static NO_INLINE bool combineManyArrays(
-        const ColumnArray::Offsets & offsets,
-        const typename ColumnVector<ToType>::Container & element_hashes,
+        ColumnArray::OffsetsView offsets,
+        typename ColumnVector<ToType>::ContainerView element_hashes,
         typename ColumnVector<ToType>::Container & vec_to)
     {
         if constexpr (hashes_many_rows)
@@ -1479,8 +1618,8 @@ private:
     /// whether it did that.
     template <bool first>
     static bool combineManyNulls(
-        const NullMap & null_map,
-        const typename ColumnVector<ToType>::Container & original_vec_to,
+        NullMapView null_map,
+        typename ColumnVector<ToType>::ContainerView original_vec_to,
         ToType null_hash,
         typename ColumnVector<ToType>::Container & vec_to)
     {
@@ -1776,12 +1915,14 @@ private:
         else if (which.isUInt64()) executeIntType<UInt64, first>(key_cols, icolumn, vec_to);
         else if (which.isUInt128()) executeBigIntType<UInt128, first>(key_cols, icolumn, vec_to);
         else if (which.isUInt256()) executeBigIntType<UInt256, first>(key_cols, icolumn, vec_to);
+        else if (which.isUInt512()) executeBigIntType<UInt512, first>(key_cols, icolumn, vec_to);
         else if (which.isInt8()) executeIntType<Int8, first>(key_cols, icolumn, vec_to);
         else if (which.isInt16()) executeIntType<Int16, first>(key_cols, icolumn, vec_to);
         else if (which.isInt32()) executeIntType<Int32, first>(key_cols, icolumn, vec_to);
         else if (which.isInt64()) executeIntType<Int64, first>(key_cols, icolumn, vec_to);
         else if (which.isInt128()) executeBigIntType<Int128, first>(key_cols, icolumn, vec_to);
         else if (which.isInt256()) executeBigIntType<Int256, first>(key_cols, icolumn, vec_to);
+        else if (which.isInt512()) executeBigIntType<Int512, first>(key_cols, icolumn, vec_to);
         else if (which.isUUID()) executeBigIntType<UUID, first>(key_cols, icolumn, vec_to);
         else if (which.isIPv4()) executeIntType<IPv4, first>(key_cols, icolumn, vec_to);
         else if (which.isIPv6()) executeBigIntType<IPv6, first>(key_cols, icolumn, vec_to);
@@ -1795,6 +1936,7 @@ private:
         else if (which.isDecimal64()) executeBigIntType<Decimal64, first>(key_cols, icolumn, vec_to);
         else if (which.isDecimal128()) executeBigIntType<Decimal128, first>(key_cols, icolumn, vec_to);
         else if (which.isDecimal256()) executeBigIntType<Decimal256, first>(key_cols, icolumn, vec_to);
+        else if (which.isDecimal512()) executeBigIntType<Decimal512, first>(key_cols, icolumn, vec_to);
         else if (which.isFloat32()) executeIntType<Float32, first>(key_cols, icolumn, vec_to);
         else if (which.isFloat64()) executeIntType<Float64, first>(key_cols, icolumn, vec_to);
         else if (which.isString()) executeString<first>(key_cols, icolumn, vec_to);
@@ -2013,14 +2155,25 @@ public:
             return Impl::apply(begin, size);
     }
 
-    /// For a value of a fixed-size type.
-    template <typename T>
-    static ToType applyValue(const KeyType & key, const T & value)
+    /// For a value of a fixed-size type, which takes `size` bytes.
+    ///
+    /// For a value of more than 8 bytes the function of `Impl` is inlined by force, here and in `ValueBytesHash`,
+    /// so that it is compiled for this size. The compiler does not do it by itself in a loop that several types share,
+    /// and a function that takes the size as an argument has a loop over the blocks of the data and a switch for its
+    /// tail: `xxHash32` of a 16-byte value took twice the instructions when it was a call.
+    ///
+    /// The smaller values are left to the compiler, which inlines them. The inlining by force is done before the other
+    /// optimizations, and the code that comes out of it is different: the loop of `xxHash32` of an 8-byte value
+    /// had the same number of instructions and took 6% more cycles.
+    template <size_t size>
+    static ToType applyFixedSize(const KeyType & key, const char * value)
     {
-        if constexpr (!Keyed && requires { Impl::template applyFixedSize<sizeof(T)>(reinterpret_cast<const char *>(&value)); })
-            return Impl::template applyFixedSize<sizeof(T)>(reinterpret_cast<const char *>(&value));
+        if constexpr (!Keyed && requires { Impl::template applyFixedSize<size>(value); })
+            return Impl::template applyFixedSize<size>(value);
+        else if constexpr (!Keyed && size > 8)
+            [[clang::always_inline]] return Impl::apply(value, size);
         else
-            return apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
+            return apply(key, value, size);
     }
 
     /// For data that is followed by at least 7 readable bytes, such as a value of a padded column.

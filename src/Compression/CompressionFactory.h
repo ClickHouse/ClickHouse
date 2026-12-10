@@ -44,6 +44,10 @@ struct CompressionCodecFamilyProperties
     /// interpret the values and so applies to any type (e.g. `ZSTD`). Used by `FirstApplicable` to choose among
     /// alternatives: the choice must not depend on catching the exception the creator throws for a wrong type.
     std::function<bool(const IDataType & type)> is_applicable_to_type = {};
+
+    /// The settings that enable particular variants of the family in addition to the setting of the family itself, see
+    /// `ICompressionCodec::getVariantGateSettingName`. Declared here so that `getGateSettingNames` lists them.
+    Strings variant_gate_setting_names = {};
 };
 
 struct CodecValidationSettings
@@ -128,6 +132,12 @@ public:
     /// For backward compatibility with config settings
     [[nodiscard]] CompressionCodecPtr get(const String & family_name, std::optional<int> level) const;
 
+    /// The argument of a codec for a level that is given as a number (in the `compression` section of the server
+    /// configuration, in a setting) and not parsed from a codec expression. The literal has the type that the parser
+    /// gives it, `Int64` for a negative number and `UInt64` for the others, so that a codec with negative levels,
+    /// such as `MinLZ(-1)`, reads them the same way from both.
+    [[nodiscard]] static ASTPtr makeLevelLiteral(int level);
+
     /// Get codec by name with optional params. Example: LZ4, ZSTD(3)
     [[nodiscard]] CompressionCodecPtr get(const String & compression_codec) const;
 
@@ -135,7 +145,12 @@ public:
     /// For a caller that applies a codec chain directly to bytes, e.g. `estimateCompressionRatio`.
     void checkCodecChainIsNotDeclarative(const ASTPtr & ast) const;
 
-    /// Names of the dedicated settings gating registered codec families.
+    /// Throws if any codec of the chain in `ast`, or the variant of it selected by its arguments, is gated by a setting
+    /// that is disabled in `validation_settings`.
+    /// For a caller that creates a codec chain without the full validation, e.g. `estimateCompressionRatio`.
+    void checkCodecChainIsEnabled(const ASTPtr & ast, const CodecValidationSettings & validation_settings) const;
+
+    /// Names of the dedicated settings gating registered codec families and their variants.
     [[nodiscard]] Strings getGateSettingNames() const;
 
     /// Insert codec information into MutableColumns to show in the system table
@@ -204,8 +219,9 @@ private:
     /// so a lossy alternative would bypass the checks that keep lossy codecs away from a sorting key, a Map or a LowCardinality.
     void validateFirstApplicableAlternative(const ASTPtr & element, const Settings * settings, bool reject_lossy) const;
 
-    /// Throws if the codec family is gated by a setting that is disabled in `settings` (nullptr: accepts every codec).
-    static void checkCodecIsEnabled(const String & family_name, const Settings * settings);
+    /// Throws if the codec family, or the variant of it that `codec` is, is gated by a setting that is disabled in
+    /// `settings` (nullptr: accepts every codec).
+    static void checkCodecIsEnabled(const String & family_name, const ICompressionCodec & codec, const Settings * settings);
 
     /// Name of the gate setting: `enable_<lowercase family>_codec`.
     static String getGateSettingName(const String & family_name);
