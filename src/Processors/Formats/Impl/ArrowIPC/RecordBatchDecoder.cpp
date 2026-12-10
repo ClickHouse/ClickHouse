@@ -29,6 +29,9 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/NestedUtils.h>
+#include <Core/Block.h>
+#include <Interpreters/castColumn.h>
 #include <Common/assert_cast.h>
 #include <Common/FloatUtils.h>
 #include <Common/DateLUTImpl.h>
@@ -37,6 +40,7 @@
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -56,13 +60,11 @@ namespace ErrorCodes
 namespace DB::ArrowIPC
 {
 
-namespace
-{
 /// The type of a binary leaf that was converted to the raw-byte type its hint requests, or null when `column`
 /// is not such a leaf. `reinterpretStringLeaf` converts a variable binary leaf to `IPv6` or a big integer, and
 /// the rewrite of dictionary values (`reinterpretRawByteColumns` in `ArrowIPCBlockInputFormat`) also converts
 /// a `fixed_size_binary` one, to any of these types or to `UUID`.
-DataTypePtr rawByteLeafType(const IColumn & column)
+static DataTypePtr rawByteLeafType(const IColumn & column)
 {
     switch (column.getDataType())
     {
@@ -72,6 +74,8 @@ DataTypePtr rawByteLeafType(const IColumn & column)
         case TypeIndex::UInt128: return std::make_shared<DataTypeUInt128>();
         case TypeIndex::Int256: return std::make_shared<DataTypeInt256>();
         case TypeIndex::UInt256: return std::make_shared<DataTypeUInt256>();
+        case TypeIndex::Int512: return std::make_shared<DataTypeInt512>();
+        case TypeIndex::UInt512: return std::make_shared<DataTypeUInt512>();
         default: return nullptr;
     }
 }
@@ -128,6 +132,8 @@ DataTypePtr matchColumnNullability(const DataTypePtr & type, const ColumnPtr & c
     return is_nullable ? std::make_shared<DataTypeNullable>(nested_type) : nested_type;
 }
 
+namespace
+{
 void declareNullable(ArrowField & copy, const ArrowField & original, const UnorderedSetWithMemoryTracking<const ArrowField *> & fields)
 {
     if (fields.contains(&original))
@@ -174,6 +180,11 @@ void expandBitmapToBytes(const uint8_t * bits, size_t rows, UInt8 * out, bool in
 
 }
 
+static String childPath(const String & path, const String & child_name)
+{
+    return path.empty() ? child_name : path + "." + child_name;
+}
+
 DataTypePtr stripHint(const DataTypePtr & type)
 {
     if (!type)
@@ -188,26 +199,24 @@ DataTypePtr arrayElementHint(const DataTypePtr & hint)
     return nullptr;
 }
 
-DataTypePtr tupleElementHint(const DataTypePtr & hint, const String & child_name, size_t pos, bool case_insensitive)
+DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_names, bool by_position, bool case_insensitive)
 {
+    DataTypes hints(field_names.size());
     const auto * tuple = typeid_cast<const DataTypeTuple *>(stripHint(hint).get());
     if (!tuple)
-        return nullptr;
-    if (tuple->hasExplicitNames())
+        return hints;
+    const auto & elements = tuple->getElements();
+    if (by_position || !tuple->hasExplicitNames())
     {
-        if (const auto position = tuple->tryGetPositionByName(child_name, case_insensitive))
-            return tuple->getElements()[*position];
-        return nullptr;
+        for (size_t i = 0; i < hints.size() && i < elements.size(); ++i)
+            hints[i] = elements[i];
+        return hints;
     }
-    return tupleElementHintByPosition(hint, pos);
-}
-
-DataTypePtr tupleElementHintByPosition(const DataTypePtr & hint, size_t pos)
-{
-    const auto * tuple = typeid_cast<const DataTypeTuple *>(stripHint(hint).get());
-    if (tuple && pos < tuple->getElements().size())
-        return tuple->getElements()[pos];
-    return nullptr;
+    const auto fields = DataTypeTuple::matchElementsByName(field_names, tuple->getElementNames(), case_insensitive);
+    for (size_t i = 0; i < fields.size(); ++i)
+        if (fields[i])
+            hints[*fields[i]] = elements[i];
+    return hints;
 }
 
 DataTypePtr mapEntriesHint(const DataTypePtr & hint)
@@ -223,6 +232,8 @@ size_t rawByteWidth(const WhichDataType & which)
         return 16;
     if (which.isInt256() || which.isUInt256())
         return 32;
+    if (which.isInt512() || which.isUInt512())
+        return 64;
     return 0;
 }
 
@@ -375,6 +386,55 @@ MutableColumnPtr reinterpretStringLeaf(const ColumnString & str, const NullMap *
     return out;
 }
 
+MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, const DataTypePtr & to_no_null)
+{
+    const WhichDataType which(to_no_null);
+    const size_t n = fixed.getN();
+    const size_t rows = fixed.size();
+
+    auto require = [&](size_t width)
+    {
+        if (n != width)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Arrow fixed_size_binary of width {} cannot be read as {} (expected {})",
+                n, to_no_null->getName(), width);
+    };
+
+    if (which.isUUID())
+    {
+        require(16);
+        auto out = ColumnVector<UUID>::create(rows);
+        for (size_t i = 0; i < rows; ++i)
+        {
+            auto * dst = reinterpret_cast<uint8_t *>(&out->getData()[i]);
+            memcpy(dst, &fixed.getChars()[i * 16], 16);
+            std::reverse(dst, dst + 8);
+            std::reverse(dst + 8, dst + 16);
+        }
+        return out;
+    }
+
+    const size_t width = ArrowIPC::rawByteWidth(which);
+    if (width == 0)
+        return nullptr;
+
+    require(width);
+    auto out = to_no_null->createColumn();
+    auto copy = [&](auto & data) { data.resize(rows); if (rows) memcpy(data.data(), fixed.getChars().data(), rows * width); };
+    switch (which.idx)
+    {
+        case TypeIndex::IPv6: copy(assert_cast<ColumnVector<IPv6> &>(*out).getData()); break;
+        case TypeIndex::Int128: copy(assert_cast<ColumnVector<Int128> &>(*out).getData()); break;
+        case TypeIndex::UInt128: copy(assert_cast<ColumnVector<UInt128> &>(*out).getData()); break;
+        case TypeIndex::Int256: copy(assert_cast<ColumnVector<Int256> &>(*out).getData()); break;
+        case TypeIndex::Int512: copy(assert_cast<ColumnVector<Int512> &>(*out).getData()); break;
+        case TypeIndex::UInt512: copy(assert_cast<ColumnVector<UInt512> &>(*out).getData()); break;
+        default: copy(assert_cast<ColumnVector<UInt256> &>(*out).getData()); break;
+    }
+    return out;
+}
+
 /// Only the binary encoding needs this. The text one lands in a `Utf8` field, and the `String` -> type cast
 /// the caller applies afterwards parses it, that cast being the text route.
 MutableColumnPtr deserializeOpaqueBinaryLeaf(
@@ -514,6 +574,8 @@ FieldDictionaryValues dictionaryValuesFor(const ArrowField & field, const Dictio
     return {std::move(column), removeNullable(registered.type), registered.null_map.get()};
 }
 
+}
+
 /// The requested type hint of a field at dotted name `path`, `list_depth` lists below the top level. A
 /// hint derived from the parent (Array element, Tuple element, Map key/value) wins: it already reflects
 /// this exact node. Otherwise the dotted name is looked up in `types` (null: nothing to look up), which
@@ -538,6 +600,9 @@ DataTypePtr resolveHint(
         hint = arrayElementHint(hint);
     return hint;
 }
+
+namespace
+{
 
 /// A `Null` field has no buffers. A struct or fixed-size-list tree of such fields needs only optional
 /// validity buffers, so its logical row count can be independent of the message body size.
@@ -658,7 +723,7 @@ std::optional<IColumn::Filter> emptyInvisibleSlots(
 }
 
 std::optional<InvisibleRowsMask> RecordBatchDecoder::buildOffsetsChildInvisibleMask(
-    size_t rows, Int64 base, Int64 prev, const PaddedPODArray<UInt64> & offsets, const InvisibleRowsMask * invisible_rows) const
+    size_t rows, Int64 base, Int64 prev, PaddedSpan<const UInt64> offsets, const InvisibleRowsMask * invisible_rows) const
 {
     const size_t child_rows = peekNodeRows();
     const bool has_unreferenced_rows = static_cast<size_t>(base) > 0 || static_cast<size_t>(prev) < child_rows;
@@ -877,6 +942,52 @@ ColumnUInt8::Ptr RecordBatchDecoder::buildNullMap(const Slice & validity, size_t
     return null_map;
 }
 
+void readDate32Values(
+    std::span<const Int32> src, std::span<Int32> dst, const DataTypePtr & stripped_hint,
+    const FormatSettings & settings, const InvisibleRowsMask * invisible_rows)
+{
+    const bool date32_as_date = stripped_hint && isDate(*stripped_hint);
+    const bool date32_as_datetime = stripped_hint && isDateTime(*stripped_hint);
+    const auto * dt64_hint
+        = stripped_hint ? typeid_cast<const DataTypeDateTime64 *>(stripped_hint.get()) : nullptr;
+    const auto [dt64_min_day, dt64_max_day] = dt64_hint
+        ? getDateTime64DayNumRange(
+              DecimalUtils::scaleMultiplier<DateTime64::NativeType>(dt64_hint->getScale()), dt64_hint->getTimeZone())
+        : std::pair<Int32, Int32>{DATE_LUT_MIN_EXTEND_DAY_NUM, DATE_LUT_MAX_EXTEND_DAY_NUM};
+    const Int32 min_day = (date32_as_date || date32_as_datetime) ? 0
+        : dt64_hint ? dt64_min_day
+        : DATE_LUT_MIN_EXTEND_DAY_NUM;
+    const Int32 max_day = date32_as_date ? DATE_LUT_MAX_DAY_NUM
+        : date32_as_datetime ? static_cast<Int32>(MAX_DATETIME_DAY_NUM)
+        : dt64_hint ? dt64_max_day
+        : DATE_LUT_MAX_EXTEND_DAY_NUM;
+    const String target_type_name = date32_as_date ? "Date"
+        : date32_as_datetime ? "DateTime"
+        : dt64_hint ? stripped_hint->getName()
+        : "Date32";
+    const bool saturate = settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate;
+    for (size_t i = 0; i < src.size(); ++i)
+    {
+        if (isInvisible(invisible_rows, i))
+        {
+            dst[i] = 0;
+            continue;
+        }
+        Int32 days = src[i];
+        if (days > max_day || days < min_day)
+        {
+            if (saturate)
+                days = days < min_day ? min_day : max_day;
+            else
+                throw Exception(
+                    ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+                    "Arrow IPC date32 value {} is out of the allowed {} range [{}, {}]",
+                    days, target_type_name, min_day, max_day);
+        }
+        dst[i] = days;
+    }
+}
+
 ColumnPtr RecordBatchDecoder::decodeInner(
     const ArrowField & field, size_t rows, const DataTypePtr & target_hint, const String & path,
     size_t list_depth, const InvisibleRowsMask * invisible_rows)
@@ -1009,51 +1120,9 @@ ColumnPtr RecordBatchDecoder::decodeInner(
                 /// A `DateTime64` header type needs the same treatment, but its window is scale-dependent: the
                 /// context-less cast clamps whole seconds the target scale cannot represent, and a scale-9
                 /// `DateTime64` stops at `2262-04-11`, far below the Date32 upper bound.
-                const bool date32_as_date = stripped_effective_hint && isDate(*stripped_effective_hint);
-                const bool date32_as_datetime = stripped_effective_hint && isDateTime(*stripped_effective_hint);
-                const auto * dt64_hint
-                    = stripped_effective_hint ? typeid_cast<const DataTypeDateTime64 *>(stripped_effective_hint.get()) : nullptr;
-                const auto [dt64_min_day, dt64_max_day] = dt64_hint
-                    ? getDateTime64DayNumRange(
-                          DecimalUtils::scaleMultiplier<DateTime64::NativeType>(dt64_hint->getScale()), dt64_hint->getTimeZone())
-                    : std::pair<Int32, Int32>{DATE_LUT_MIN_EXTEND_DAY_NUM, DATE_LUT_MAX_EXTEND_DAY_NUM};
-                const Int32 min_day = (date32_as_date || date32_as_datetime) ? 0
-                    : dt64_hint ? dt64_min_day
-                    : DATE_LUT_MIN_EXTEND_DAY_NUM;
-                const Int32 max_day = date32_as_date ? DATE_LUT_MAX_DAY_NUM
-                    : date32_as_datetime ? static_cast<Int32>(MAX_DATETIME_DAY_NUM)
-                    : dt64_hint ? dt64_max_day
-                    : DATE_LUT_MAX_EXTEND_DAY_NUM;
-                const String target_type_name = date32_as_date ? "Date"
-                    : date32_as_datetime ? "DateTime"
-                    : dt64_hint ? stripped_effective_hint->getName()
-                    : "Date32";
                 auto & data = assert_cast<ColumnInt32 &>(*column).getData();
                 data.resize(rows);
-                const auto * src = reinterpret_cast<const Int32 *>(values.ptr);
-                const bool saturate = settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate;
-                for (size_t i = 0; i < rows; ++i)
-                {
-                    /// The bytes of an invisible slot (see `InvisibleRowsMask`) are undefined per the
-                    /// Arrow spec, so they must not be range-checked; decode them as the type default.
-                    if (isInvisible(invisible_rows, i))
-                    {
-                        data[i] = 0;
-                        continue;
-                    }
-                    Int32 days = src[i];
-                    if (days > max_day || days < min_day)
-                    {
-                        if (saturate)
-                            days = days < min_day ? min_day : max_day;
-                        else
-                            throw Exception(
-                                ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
-                                "Arrow IPC date32 value {} is out of the allowed {} range [{}, {}]",
-                                days, target_type_name, min_day, max_day);
-                    }
-                    data[i] = days;
-                }
+                readDate32Values({reinterpret_cast<const Int32 *>(values.ptr), rows}, data, stripped_effective_hint, settings, invisible_rows);
             }
             else
             {
@@ -1357,6 +1426,7 @@ ColumnPtr RecordBatchDecoder::decodeInner(
                 return ColumnTuple::create(rows); /// empty Tuple() has no element columns
             Columns elements;
             elements.reserve(type.children.size());
+            const DataTypes hints = structFieldHints(effective_hint, type, settings.arrow.case_insensitive_column_matching);
             for (size_t i = 0; i < type.children.size(); ++i)
             {
                 const ArrowField & child = type.children[i];
@@ -1365,7 +1435,7 @@ ColumnPtr RecordBatchDecoder::decodeInner(
                 /// unchanged: the bytes of a child slot under a null struct row are undefined per the
                 /// Arrow spec even when the child's own validity marks the slot valid.
                 ColumnPtr element = decodeField(
-                    child, /*allow_low_cardinality=*/false, structFieldHint(effective_hint, type, i),
+                    child, /*allow_low_cardinality=*/false, hints[i],
                     structFieldPath(path, type, i), list_depth, invisible_rows);
                 elements.push_back(std::move(element));
             }
@@ -1671,6 +1741,10 @@ bool RecordBatchDecoder::bufferlessSubtreeDeclaresNulls(const ArrowField & field
 ColumnPtr RecordBatchDecoder::buildSizeDeterminedColumn(
     const ArrowField & field, size_t rows, const DataTypePtr & target_hint, const String & path, size_t list_depth)
 {
+    /// No buffer bounds `rows`: keep its 8-byte offsets an octave below the allocator's ceiling, as for the decompressed body.
+    if (requiredBytes(rows, sizeof(UInt64)) >= 1ULL << 62)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow IPC field '{}' declares {} rows, too many to allocate", field.name, rows);
+
     /// The caller has validated the node's length and that it declares no nulls; the length only fixes what
     /// the children must declare.
     const size_t declared_rows = static_cast<size_t>(nextNode().length());
@@ -1700,17 +1774,18 @@ ColumnPtr RecordBatchDecoder::buildSizeDeterminedColumn(
     {
         Columns elements;
         elements.reserve(type.children.size());
+        const DataTypes hints = structFieldHints(effective_hint, type, settings.arrow.case_insensitive_column_matching);
         for (size_t i = 0; i < type.children.size(); ++i)
         {
             const ArrowField & child = type.children[i];
             expectNextNodeLength(declared_rows, fmt::format("struct field '{}'", child.name));
             elements.push_back(buildSizeDeterminedColumn(
-                child, rows, structFieldHint(effective_hint, type, i), structFieldPath(path, type, i), list_depth));
+                child, rows, hints[i], structFieldPath(path, type, i), list_depth));
         }
         inner = type.children.empty() ? ColumnTuple::create(rows) : ColumnTuple::create(elements);
     }
     /// Every row is valid: the same wrapper decision as `decodeField`, with an all-zero null map.
-    if (wrapsInNullable(field, *inner, effective_hint))
+    if (wrapsInNullable(field, *inner, effective_hint, settings))
         return ColumnNullable::create(inner, ColumnUInt8::create(rows, UInt8{0}));
     return inner;
 }
@@ -1812,6 +1887,19 @@ ColumnPtr RecordBatchDecoder::decodeDictionary(
     return keys->index(*indexes, 0);
 }
 
+namespace
+{
+
+ColumnPtr convertUnionChild(const ColumnPtr & column, const DataTypePtr & from, const DataTypePtr & to)
+{
+    if (const auto * fixed = typeid_cast<const ColumnFixedString *>(column.get()))
+        if (MutableColumnPtr raw = reinterpretFixedStringLeaf(*fixed, to))
+            return raw;
+    return castColumn({column, from, ""}, to);
+}
+
+}
+
 ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows, const InvisibleRowsMask * invisible_rows)
 {
     const ArrowType & type = field.type;
@@ -1845,6 +1933,8 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
     VectorWithMemoryTracking<ChildState> child_states;
     /// Maps an Arrow union type id to a local Variant element index, or -1 for the NULL placeholder.
     UnorderedMapWithMemoryTracking<int, int> type_id_to_local;
+    /// Whether every dense child holds exactly the values its rows select, each once and in row order.
+    bool dense_slots_in_row_order = true;
     /// No requested type reaches a child, as `fieldToCHType` declares the children below. The requested type
     /// of the union does not say which child it describes, and the children restart the dotted path, so a
     /// name looked up from it would belong to an unrelated column of the header.
@@ -1885,10 +1975,14 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
             const Int64 target = dense ? Int64(value_offsets[row]) : Int64(row);
             if (dense && (target < 0 || static_cast<size_t>(target) >= child_rows))
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow dense union offset {} out of range", target);
+            if (dense && !size_determined)
+                dense_slots_in_row_order &= static_cast<size_t>(target) == selected_rows;
             ++selected_rows;
             if (!size_determined)
                 child_invisible[static_cast<size_t>(target)] = 0;
         }
+        if (dense && !size_determined)
+            dense_slots_in_row_order &= selected_rows == child_rows;
 
         ColumnUInt8::Ptr child_null_map;
         ColumnPtr child_column = size_determined
@@ -1913,12 +2007,16 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
 
     /// The Variant's global discriminator order is defined by sorting element type names; build the
     /// local (child) -> global mapping accordingly.
-    auto variant_data_type = std::make_shared<DataTypeVariant>(variant_types);
+    /// Children that infer one type are told apart as the schema tells them apart, see `unionElementTypes`.
+    const DataTypes element_types = unionElementTypes(type, settings, /*allow_null_type=*/true);
+    chassert(element_types.size() == variant_types.size());
+    const auto converted = [&](size_t l) { return element_types[l]->getName() != variant_types[l]->getName(); };
+    auto variant_data_type = std::make_shared<DataTypeVariant>(element_types);
     /// `DataTypeVariant` deduplicates its element types by name, but the decoder keeps one local column
     /// per Arrow union child. If two children map to the same ClickHouse type, the locals would both point
     /// at a single global discriminator, producing a `ColumnVariant` whose physical layout does not match
     /// its declared type. Reject such a union rather than build an inconsistent column.
-    if (variant_data_type->getVariants().size() != variant_types.size())
+    if (variant_data_type->getVariants().size() != element_types.size())
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
             "Arrow IPC union has multiple children mapping to the same ClickHouse type, which Variant cannot represent");
@@ -1926,40 +2024,25 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
     for (size_t g = 0; g < variant_data_type->getVariants().size(); ++g)
         name_to_global[variant_data_type->getVariants()[g]->getName()] = static_cast<ColumnVariant::Discriminator>(g);
     VectorWithMemoryTracking<ColumnVariant::Discriminator> local_to_global(variant_columns.size());
-    for (size_t l = 0; l < variant_types.size(); ++l)
-        local_to_global[l] = name_to_global[variant_types[l]->getName()];
+    for (size_t l = 0; l < element_types.size(); ++l)
+        local_to_global[l] = name_to_global[element_types[l]->getName()];
 
     auto local_discriminators = ColumnVariant::ColumnDiscriminators::create(rows);
     auto offsets = ColumnVariant::ColumnOffsets::create(rows);
     auto & discr_data = local_discriminators->getData();
     auto & off_data = offsets->getData();
 
-    /// `ColumnVariant` requires each element column to hold exactly the values of the rows selecting it, in the
-    /// order of these rows. Sparse children hold a value for every union row, dense children may retain
-    /// unselected values after slicing or have a value selected by several rows, and a selected null value
-    /// becomes a `Variant` NULL that leaves the value unreferenced. In all these cases the selected values are
-    /// gathered into compact element columns.
-    bool compact_children = !dense || invisible_rows
+    /// `ColumnVariant` requires each element column to hold exactly the values of the rows selecting it, in
+    /// row order. Sparse children hold a value for every union row, dense children may retain unselected
+    /// values after slicing or select values out of order or more than once, and a selected null value
+    /// becomes a `Variant` NULL that leaves the value unreferenced. In all these cases the selected values
+    /// are gathered into compact element columns. So are the children converted to their alternative, which
+    /// must not see the undefined bytes of an unselected value.
+    bool any_converted = false;
+    for (size_t l = 0; l < element_types.size(); ++l)
+        any_converted |= converted(l);
+    const bool compact_children = !dense || invisible_rows || !dense_slots_in_row_order || any_converted
         || std::ranges::any_of(child_states, [](const ChildState & state) { return state.null_map != nullptr; });
-    if (!compact_children)
-    {
-        /// The children of a dense union are used as they are only if the offsets of the rows of each child are
-        /// 0, 1, 2, ... up to its size. A size-determined child is built this way from its selected rows.
-        VectorWithMemoryTracking<size_t> next_offsets(variant_columns.size(), 0);
-        for (size_t row = 0; row < rows && !compact_children; ++row)
-        {
-            /// An unknown type id is reported below.
-            const auto local_it = type_id_to_local.find(type_ids[row]);
-            if (local_it == type_id_to_local.end() || local_it->second < 0)
-                continue;
-            const size_t local = static_cast<size_t>(local_it->second);
-            const size_t expected_offset = next_offsets[local]++;
-            if (!child_states[local].size_determined && static_cast<size_t>(value_offsets[row]) != expected_offset)
-                compact_children = true;
-        }
-        for (size_t local = 0; local < variant_columns.size() && !compact_children; ++local)
-            compact_children = variant_columns[local]->size() != next_offsets[local];
-    }
     MutableColumns compact;
     if (compact_children)
     {
@@ -2017,8 +2100,13 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
     }
 
     if (compact_children)
+    {
+        for (size_t l = 0; l < compact.size(); ++l)
+            if (converted(l))
+                compact[l] = IColumn::mutate(convertUnionChild(std::move(compact[l]), variant_types[l], element_types[l]));
         return ColumnVariant::create(
             std::move(local_discriminators), std::move(offsets), std::move(compact), local_to_global);
+    }
     return ColumnVariant::create(
         std::move(local_discriminators), std::move(offsets), Columns(variant_columns), local_to_global);
 }
@@ -2097,7 +2185,7 @@ ColumnPtr RecordBatchDecoder::decodeField(
         return decodeDictionary(field, rows, allow_low_cardinality, effective_invisible, dictionaryUse(target_hint, path, list_depth));
 
     ColumnPtr inner = decodeInner(field, rows, target_hint, path, list_depth, effective_invisible);
-    if (wrapsInNullable(field, *inner, resolveTargetHint(target_hint, path, list_depth)))
+    if (wrapsInNullable(field, *inner, resolveTargetHint(target_hint, path, list_depth), settings))
     {
         ColumnUInt8::Ptr null_map = own_null_map ? own_null_map : buildNullMap(validity, rows, node.null_count());
         return ColumnNullable::create(inner, null_map);
@@ -2201,7 +2289,7 @@ ColumnPtr RecordBatchDecoder::decodeRunEndEncoded(
     return values->index(*indexes, 0);
 }
 
-bool RecordBatchDecoder::wrapsInNullable(const ArrowField & field, const IColumn & inner, const DataTypePtr & effective_hint) const
+bool wrapsInNullable(const ArrowField & field, const IColumn & inner, const DataTypePtr & effective_hint, const FormatSettings & settings)
 {
     const bool preserve_struct_nulls = settings.schema_inference_allow_nullable_tuple_type
         || (effective_hint && (effective_hint->isNullable() || effective_hint->isLowCardinalityNullable()
@@ -2419,49 +2507,16 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
     for (const ArrowField & field : schema.fields)
     {
         expectNextNodeLength(static_cast<size_t>(batch.length()), fmt::format("column '{}'", field.name));
-        const String normalized_name = normalizedName(field.name);
-        if (keep_top_level_fields && !keep_top_level_fields->contains(normalized_name))
+        if (keep_top_level_fields && !keep_top_level_fields->contains(normalizedName(field.name)))
         {
             /// Skip unrequested values after validating the column's root row count.
             advanceField(field);
             continue;
         }
-        /// `normalized_name` seeds the requested-type lookup in `target_types`.
+        /// The field name seeds the requested-type lookup in `target_types`.
         /// Nested fields derive their hints through `decodeField` and `decodeInner`.
         result.push_back(
-            decodeBatchColumn(field, /*target_hint=*/nullptr, normalized_name, /*list_depth=*/0, /*read_undeclared_nulls=*/true));
-    }
-
-    finishBatch();
-    return result;
-}
-
-RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeExternalBatch(
-    const ExternalBatch & batch, const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_)
-{
-    if (batch.length < 0)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow record batch has a negative length {}", batch.length);
-
-    target_types = target_types_;
-    current_nodes = batch.nodes.data();
-    current_num_nodes = batch.nodes.size();
-    current_length = batch.length;
-    node_index = 0;
-    buffer_index = 0;
-    variadic_index = 0;
-    variadic_counts = batch.variadic_counts;
-    buffer_slices = batch.buffers;
-    total_buffer_bytes = 0;
-    for (const auto & slice : buffer_slices)
-        total_buffer_bytes += static_cast<size_t>(slice.length);
-
-    DecodedColumns result;
-    result.reserve(schema.fields.size());
-    for (const ArrowField & field : schema.fields)
-    {
-        expectNextNodeLength(static_cast<size_t>(batch.length), fmt::format("column '{}'", field.name));
-        result.push_back(
-            decodeBatchColumn(field, /*target_hint=*/nullptr, normalizedName(field.name), /*list_depth=*/0, /*read_undeclared_nulls=*/true));
+            decodeBatchColumn(field, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*read_undeclared_nulls=*/true));
     }
 
     finishBatch();
@@ -2617,20 +2672,16 @@ String RecordBatchDecoder::normalizedName(const String & name) const
     return normalized;
 }
 
-String RecordBatchDecoder::childPath(const String & path, const String & child_name) const
+DataTypes structFieldHints(const DataTypePtr & hint, const ArrowType & type, bool case_insensitive)
 {
-    const String seg = normalizedName(child_name);
-    return path.empty() ? seg : path + "." + seg;
+    Strings names;
+    names.reserve(type.children.size());
+    for (const ArrowField & child : type.children)
+        names.push_back(child.name);
+    return tupleElementHints(hint, names, type.positional_fields, case_insensitive);
 }
 
-DataTypePtr RecordBatchDecoder::structFieldHint(const DataTypePtr & hint, const ArrowType & type, size_t i) const
-{
-    if (type.positional_fields)
-        return tupleElementHintByPosition(hint, i);
-    return tupleElementHint(hint, type.children[i].name, i, settings.arrow.case_insensitive_column_matching);
-}
-
-String RecordBatchDecoder::structFieldPath(const String & path, const ArrowType & type, size_t i) const
+String structFieldPath(const String & path, const ArrowType & type, size_t i)
 {
     return childPath(path, type.positional_fields ? std::to_string(i + 1) : type.children[i].name);
 }
@@ -2957,11 +3008,10 @@ UnorderedMapWithMemoryTracking<Int64, DictionaryUses> RecordBatchDecoder::collec
     for (const ArrowField & field : schema.fields)
     {
         /// The same kept-field test and starting position as `decodeBatch`.
-        const String normalized_name = normalizedName(field.name);
-        if (keep_top_level_fields && !keep_top_level_fields->contains(normalized_name))
+        if (keep_top_level_fields && !keep_top_level_fields->contains(normalizedName(field.name)))
             continue;
         collectDictionaryUses(
-            field, /*target_hint=*/nullptr, normalized_name, /*list_depth=*/0, /*below_union=*/false, target_types_, uses);
+            field, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*below_union=*/false, target_types_, uses);
     }
     return uses;
 }
@@ -2997,14 +3047,13 @@ void RecordBatchDecoder::collectDictionaryUses(
                 type.children.at(0), mapEntriesHint(effective_hint), path, list_depth + 1, below_union, lookup_types, uses);
             break;
         case TypeKind::Struct:
+        {
+            const DataTypes hints = structFieldHints(effective_hint, type, settings.arrow.case_insensitive_column_matching);
             for (size_t i = 0; i < type.children.size(); ++i)
-            {
-                const ArrowField & child = type.children[i];
                 collectDictionaryUses(
-                    child, structFieldHint(effective_hint, type, i), structFieldPath(path, type, i), list_depth,
-                    below_union, lookup_types, uses);
-            }
+                    type.children[i], hints[i], structFieldPath(path, type, i), list_depth, below_union, lookup_types, uses);
             break;
+        }
         case TypeKind::RunEndEncoded:
             /// The values are decoded with the field's own hint, path and list depth (see `decodeRunEndEncoded`);
             /// the run ends are a plain integer child.
@@ -3019,6 +3068,87 @@ void RecordBatchDecoder::collectDictionaryUses(
         default:
             break;
     }
+}
+
+UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequestedTypes(const Block & header) const
+{
+    UnorderedMapWithMemoryTracking<String, DataTypePtr> types;
+    for (const auto & column : header)
+        types.emplace(column.name, column.type);
+    if (!settings.arrow.case_insensitive_column_matching)
+        return types;
+
+    /// The paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them.
+    UnorderedSetWithMemoryTracking<String> top_level_fields;
+    UnorderedSetWithMemoryTracking<String> nested_fields;
+    auto collect = [&](this auto && self, const ArrowType & type, const String & path) -> void
+    {
+        switch (type.kind)
+        {
+            case TypeKind::List:
+            case TypeKind::LargeList:
+            case TypeKind::FixedSizeList:
+            case TypeKind::ListView:
+            case TypeKind::LargeListView:
+            case TypeKind::Map:
+                self(type.children.at(0).type, path);
+                break;
+            case TypeKind::Struct:
+                for (size_t i = 0; i < type.children.size(); ++i)
+                {
+                    String child_path = structFieldPath(path, type, i);
+                    self(type.children[i].type, child_path);
+                    nested_fields.insert(std::move(child_path));
+                }
+                break;
+            case TypeKind::RunEndEncoded:
+                self(type.children.at(1).type, path);
+                break;
+            default:
+                break;
+        }
+    };
+    for (const ArrowField & field : schema.fields)
+    {
+        top_level_fields.insert(field.name);
+        collect(field.type, field.name);
+    }
+
+    /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
+    auto find = [](const UnorderedSetWithMemoryTracking<String> & fields, const String & prefix, std::string_view name) -> std::optional<String>
+    {
+        String exact = prefix + String(name);
+        if (fields.contains(exact))
+            return exact;
+        std::optional<String> match;
+        for (const String & field : fields)
+        {
+            if (field.size() != exact.size() || !field.starts_with(prefix) || !boost::iequals(std::string_view(field).substr(prefix.size()), name))
+                continue;
+            if (match)
+                return {};
+            match = field;
+        }
+        return match;
+    };
+
+    /// As `ArrowIPCBlockInputFormat::buildChunk` finds a column: the whole name as a top-level field, else its first component
+    /// as a top-level field and the rest as a field below it.
+    UnorderedMapWithMemoryTracking<String, DataTypePtr> folded;
+    for (const auto & column : header)
+    {
+        auto path = find(top_level_fields, "", column.name);
+        if (const auto [table, rest] = Nested::splitName(std::string_view(column.name)); !path && !rest.empty())
+            if (const auto root = find(top_level_fields, "", table))
+                path = find(nested_fields, *root + ".", rest);
+        if (path && !types.contains(*path))
+            if (auto [it, inserted] = folded.try_emplace(*path, column.type); !inserted)
+                it->second = nullptr;
+    }
+    for (const auto & [path, type] : folded)
+        if (type)
+            types.emplace(path, type);
+    return types;
 }
 
 }

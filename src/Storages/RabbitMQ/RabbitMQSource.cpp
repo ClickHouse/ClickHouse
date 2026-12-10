@@ -22,7 +22,7 @@ extern const SettingsMilliseconds rabbitmq_max_wait_ms;
 /// Cap for the self-driven wait when the flush interval is 0 (i.e. no per-cycle time budget), so a
 /// REFRESH-while-stopped cycle never parks a pool worker indefinitely.
 static constexpr uint64_t DEFAULT_LOOP_DRIVE_WAIT_MS = 5000;
-/// Slice between event-loop iterations while self-driving the loop waiting for a message.
+/// Slice between the checks of the budget while waiting for a message.
 static constexpr uint64_t LOOP_DRIVE_POLL_MS = 50;
 
 static std::pair<Block, Block> getHeaders(const StorageSnapshotPtr & storage_snapshot, const Names & column_names)
@@ -64,8 +64,7 @@ RabbitMQSource::RabbitMQSource(
     bool ack_in_suffix_,
     LoggerPtr log_,
     std::optional<UInt64> cancel_epoch_,
-    bool drive_loop_on_worker_,
-    UInt64 first_poll_timeout_ms_)
+    bool wait_on_worker_)
     : RabbitMQSource(
         storage_,
         storage_snapshot_,
@@ -79,8 +78,7 @@ RabbitMQSource::RabbitMQSource(
         ack_in_suffix_,
         log_,
         cancel_epoch_,
-        drive_loop_on_worker_,
-        first_poll_timeout_ms_)
+        wait_on_worker_)
 {
 }
 
@@ -97,8 +95,7 @@ RabbitMQSource::RabbitMQSource(
     bool ack_in_suffix_,
     LoggerPtr log_,
     std::optional<UInt64> cancel_epoch_,
-    bool drive_loop_on_worker_,
-    UInt64 first_poll_timeout_ms_)
+    bool wait_on_worker_)
     : ISource(std::make_shared<const Block>(getSampleBlock(headers.first, headers.second)))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
@@ -108,22 +105,18 @@ RabbitMQSource::RabbitMQSource(
     , handle_error_mode(handle_error_mode_)
     , ack_in_suffix(ack_in_suffix_)
     , nack_broken_messages(nack_broken_messages_)
-    , drive_loop_on_worker(drive_loop_on_worker_)
-    , first_poll_timeout_ms(first_poll_timeout_ms_)
+    , wait_on_worker(wait_on_worker_)
     , non_virtual_header(std::move(headers.first))
     , virtual_header(std::move(headers.second))
     , cancel_epoch(cancel_epoch_.value_or(storage_.currentCancelEpoch()))
     , log(log_)
     , max_execution_time_ms(max_execution_time_)
 {
-    storage.incrementReader();
 }
 
 
 RabbitMQSource::~RabbitMQSource()
 {
-    storage.decrementReader();
-
     if (!consumer)
         return;
 
@@ -145,48 +138,37 @@ void RabbitMQSource::updateChannel()
     if (!consumer)
         return;
 
-    consumer->updateChannel(storage.getConnection());
+    consumer->updateChannel();
 }
 
 uint64_t RabbitMQSource::driveBudgetMs() const
 {
-    if (!drive_loop_on_worker)
-        return max_execution_time_ms ? std::min(first_poll_timeout_ms, max_execution_time_ms) : first_poll_timeout_ms;
     return max_execution_time_ms ? max_execution_time_ms : DEFAULT_LOOP_DRIVE_WAIT_MS;
 }
 
-bool RabbitMQSource::driveLoopUntilMessage()
+bool RabbitMQSource::waitUntilMessage()
 {
     const uint64_t drive_budget_ms = driveBudgetMs();
 
     auto is_cancelled = [this]{ return storage.isConsumeCancelRequested(cancel_epoch); };
-    auto & handler = storage.getConnection().getHandler();
-    /// A finite flush interval caps the whole cycle from its entry (drive_stopwatch, or total_stopwatch when
-    /// streaming). An unlimited cycle (flush=0) instead bounds only each wait for the next delivery by this
-    /// per-call idle window, so a live backlog drains in full while an empty queue still ends the cycle.
+    /// A finite flush interval caps the whole cycle from its entry (drive_stopwatch). An unlimited
+    /// cycle (flush=0) instead bounds only each wait for the next delivery by this per-call idle
+    /// window, so a live backlog drains in full while an empty queue still releases the permit.
     Stopwatch idle_stopwatch{CLOCK_MONOTONIC_COARSE};
     while (!consumer->hasPendingMessages())
     {
-        /// SYSTEM PAUSE blocks only future cycles; an idle streaming cycle must not start a block after it.
-        if (consumer->isConsumerStopped() || is_cancelled() || (!drive_loop_on_worker && storage.isConsumeBlocked()))
+        if (consumer->isConsumerStopped() || consumer->needChannelUpdate() || is_cancelled() || consumer->isPrefetchWindowUsedUp())
             return false;
         const uint64_t elapsed_ms = max_execution_time_ms
-            ? (drive_loop_on_worker ? *drive_stopwatch : total_stopwatch).elapsedMilliseconds()
+            ? drive_stopwatch->elapsedMilliseconds()
             : idle_stopwatch.elapsedMilliseconds();
         if (elapsed_ms >= drive_budget_ms)
             return false;
 
-        /// Drive the AMQP event loop on this worker instead of parking on the consumer's condition
-        /// variable: delivery would otherwise depend on the RabbitMQLoopingTask getting a
-        /// MessageBrokerSchedulePool worker, which a SYSTEM REFRESH ALL BACKGROUND fan-out can starve.
-        /// iterateLoop() is a no-op when the looping task already owns the loop (try_lock).
-        handler.iterateLoop();
-        if (!consumer->hasPendingMessages())
-            consumer->waitForMessages(std::min(LOOP_DRIVE_POLL_MS, drive_budget_ms - elapsed_ms), is_cancelled);
+        consumer->waitForMessages(std::min(LOOP_DRIVE_POLL_MS, drive_budget_ms - elapsed_ms), is_cancelled);
     }
 
-    /// A delivery may wake the wait right after SYSTEM PAUSE.
-    return drive_loop_on_worker || !storage.isConsumeBlocked();
+    return true;
 }
 
 Chunk RabbitMQSource::generate()
@@ -217,6 +199,10 @@ Chunk RabbitMQSource::generateImpl()
         consumer = storage.popConsumer(timeout);
     }
 
+    /// The connection failed or was closed by the broker.
+    if (consumer && !consumer->isConsumerStopped() && consumer->needChannelUpdate())
+        consumer->updateChannel();
+
     if (is_finished || !consumer || consumer->isConsumerStopped())
     {
         LOG_TRACE(
@@ -232,8 +218,8 @@ Chunk RabbitMQSource::generateImpl()
     is_finished = true;
 
     /// Start the self-driving cycle deadline now, so it bounds the whole cycle regardless of whether any
-    /// poll returns rows (a steady backlog otherwise never re-enters driveLoopUntilMessage).
-    if (drive_loop_on_worker)
+    /// poll returns rows (a steady backlog otherwise never re-enters waitUntilMessage).
+    if (wait_on_worker)
         drive_stopwatch.emplace(CLOCK_MONOTONIC_COARSE);
 
     MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
@@ -308,12 +294,14 @@ Chunk RabbitMQSource::generateImpl()
         exception_message.reset();
         size_t new_rows = 0;
         is_dead_letter = false;
+        bool consumed = false;
 
         if (consumer->hasPendingMessages())
         {
             /// A buffer containing a single RabbitMQ message.
             if (auto buf = consumer->consume())
             {
+                consumed = true;
                 try
                 {
                     new_rows = executor.execute(*buf);
@@ -416,11 +404,18 @@ Chunk RabbitMQSource::generateImpl()
 
             total_rows += new_rows;
         }
+        else if (consumed)
+        {
+            /// A message that yields no rows (e.g. only a newline) is committed together with the block, otherwise it
+            /// stays unacknowledged.
+            const auto & message = consumer->currentMessage();
+            commit_info.channel_id = message.channel_id;
+            commit_info.delivery_tag = std::max(commit_info.delivery_tag, message.delivery_tag);
+        }
         else if (total_rows == 0)
         {
-            /// Empty first poll: wait for a message instead of returning empty, so that an idle table
-            /// does not build its whole insert pipeline for every retry. See driveLoopUntilMessage.
-            if ((drive_loop_on_worker || first_poll_timeout_ms) && !consumer->isConsumerStopped() && driveLoopUntilMessage())
+            /// Empty first poll: wait for a message instead of returning empty. See waitUntilMessage.
+            if (wait_on_worker && !consumer->isConsumerStopped() && waitUntilMessage())
                 continue;
             break;
         }
@@ -433,22 +428,24 @@ Chunk RabbitMQSource::generateImpl()
         const uint64_t budget_ms = max_execution_time_ms;
         if (budget_ms)
         {
-            uint64_t elapsed_time_ms = (drive_loop_on_worker ? *drive_stopwatch : total_stopwatch).elapsedMilliseconds();
+            uint64_t elapsed_time_ms = (wait_on_worker ? *drive_stopwatch : total_stopwatch).elapsedMilliseconds();
             is_time_limit_exceeded = budget_ms <= elapsed_time_ms;
             if (!is_time_limit_exceeded)
                 remaining_execution_time = budget_ms - elapsed_time_ms;
         }
 
-        if (total_rows >= max_block_size || consumer->isConsumerStopped() || is_time_limit_exceeded)
+        /// A consumer that failed can not receive more messages until its channel is updated after the cycle.
+        if (total_rows >= max_block_size || consumer->isConsumerStopped() || consumer->needChannelUpdate() || is_time_limit_exceeded
+            || consumer->isPrefetchWindowUsedUp())
         {
             break;
         }
-        if (new_rows == 0)
+        if (new_rows == 0 && !consumed)
         {
             /// A false return (idle budget reached / stopped / cancelled) ends the cycle.
-            if (drive_loop_on_worker)
+            if (wait_on_worker)
             {
-                if (driveLoopUntilMessage())
+                if (waitUntilMessage())
                     continue;
                 break;
             }
@@ -477,6 +474,21 @@ Chunk RabbitMQSource::generateImpl()
 
     if (total_rows == 0)
         return {};
+
+    /// If the broker has closed the connection in the meantime, it delivers these messages again, so they are not inserted now.
+    if (!consumer->checkConnection())
+    {
+        LOG_DEBUG(log, "The connection was lost while reading, discarding the block of {} rows, which will be delivered again", total_rows);
+        return {};
+    }
+
+    /// `checkConnection` reads, so the consumption may have been cancelled in the meantime.
+    if (storage.isConsumeCancelRequested(cancel_epoch))
+    {
+        consumption_aborted = true;
+        LOG_TRACE(log, "Consumption interrupted: discarding in-flight block of {} rows", total_rows);
+        return {};
+    }
 
     auto result_columns = executor.getResultColumns();
     for (auto & column : virtual_columns)
