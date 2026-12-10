@@ -2978,7 +2978,8 @@ bool newLeafTypedPathsNeedFormatParse(
 
 /// Settings for writing values as JSON text that is parsed back right away: numbers are written unquoted
 /// so they are read back as numbers, and inf and nan, which JSON has no number for, are quoted instead of
-/// being written as null. Decimals keep the user's quoting: an unquoted decimal is read back through Float64.
+/// being written as null. Decimals keep the user's quoting: an unquoted decimal is read back from its text
+/// into a type that `jsonExtractTreeReadsNumberText` accepts, and through `Float64` into a `Dynamic`.
 FormatSettings getJSONRoundTripFormatSettings(const FormatSettings & format_settings)
 {
     FormatSettings result = format_settings;

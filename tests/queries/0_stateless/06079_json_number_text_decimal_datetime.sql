@@ -43,6 +43,8 @@ SELECT '-- Time64 and DateTime, next to a plain DateTime column';
 SELECT toString(CAST('{"x":0.58}' AS JSON(x Time64(2))).x), toString(CAST('{"x":-0.58}' AS JSON(x Time64(2))).x);
 SELECT toUnixTimestamp(CAST('{"x":1703363853.9999999}' AS JSON(x DateTime('UTC'))).x);
 SELECT toUnixTimestamp(x) FROM format(JSONEachRow, 'x DateTime(\'UTC\')', '{"x":1703363853.9999999}');
+SELECT toUnixTimestamp(CAST('{"x":1703363853000000000000000000000000000000e-30}' AS JSON(x DateTime('UTC'))).x), toUnixTimestamp64Milli(CAST('{"x":1703363853000000000000000000000000000000e-30}' AS JSON(x DateTime64(3, 'UTC'))).x), toUnixTimestamp(JSONExtract('{"x":1703363853000000000000000000000000000000e-30}', 'x', 'DateTime(\'UTC\')'));
+SELECT toString(CAST('{"x":0.50999999999999999990}' AS JSON(x Time64(2))).x);
 
 SELECT '-- the JSON that ClickHouse writes';
 SELECT toString(CAST(formatRow('JSONEachRow', toDecimal128('1577836800.123456789', 9) AS x) AS JSON(x Decimal(38, 9))).x);
@@ -101,6 +103,8 @@ SELECT '-- Time64 and DateTime, next to a plain DateTime column';
 SELECT toString(CAST('{"x":0.58}' AS JSON(x Time64(2))).x), toString(CAST('{"x":-0.58}' AS JSON(x Time64(2))).x);
 SELECT toUnixTimestamp(CAST('{"x":1703363853.9999999}' AS JSON(x DateTime('UTC'))).x);
 SELECT toUnixTimestamp(x) FROM format(JSONEachRow, 'x DateTime(\'UTC\')', '{"x":1703363853.9999999}');
+SELECT toUnixTimestamp(CAST('{"x":1703363853000000000000000000000000000000e-30}' AS JSON(x DateTime('UTC'))).x), toUnixTimestamp64Milli(CAST('{"x":1703363853000000000000000000000000000000e-30}' AS JSON(x DateTime64(3, 'UTC'))).x), toUnixTimestamp(JSONExtract('{"x":1703363853000000000000000000000000000000e-30}', 'x', 'DateTime(\'UTC\')'));
+SELECT toString(CAST('{"x":0.50999999999999999990}' AS JSON(x Time64(2))).x);
 
 SELECT '-- the JSON that ClickHouse writes';
 SELECT toString(CAST(formatRow('JSONEachRow', toDecimal128('1577836800.123456789', 9) AS x) AS JSON(x Decimal(38, 9))).x);
