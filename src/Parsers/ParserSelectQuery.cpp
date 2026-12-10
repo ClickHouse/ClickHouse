@@ -869,10 +869,12 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             parseLimitRange(pos, expected, limit_after, limit_until, select_query->limit_after_all);
         }
     }
-
-    /// `DISTINCT ON (x) ... OFFSET k` is formatted as `LIMIT 1 BY x OFFSET k`.
-    if (limit_by_length && !limit_length && !limit_offset && !limit_after && !limit_until && s_offset.ignore(pos, expected))
+    else if (s_offset.ignore(pos, expected))
     {
+        /// A query-level OFFSET after LIMIT BY: how `DISTINCT ON (x) ... OFFSET k` is formatted.
+        if (!limit_by_length || limit_length || limit_offset || limit_after || limit_until)
+            return false;
+
         if (!exp_elem.parse(pos, limit_offset, expected))
             return false;
     }
