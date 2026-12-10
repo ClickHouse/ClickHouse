@@ -1659,9 +1659,11 @@ size_t ReadFromMergeTree::getTasksForParallelReplicas(const RangesInDataParts & 
     /// pool gets the same number of marks of each of its parts: a task, or the bound of a request divided among the parts
     /// if a task of each would be more than the bound (see `MergeTreeReadPoolParallelReplicasInOrder`). So a pool has
     /// tasks for as long as a part of it lasts. This is an estimate: the parts are taken as equal, and every stream as
-    /// reading `parts / streams` of them, rounded up.
+    /// reading `parts / streams` of them, rounded up. One stream has one pool of all the parts, which lasts exactly as
+    /// long as the biggest of them.
     const size_t parts_of_stream = (parts_with_ranges.size() + streams - 1) / streams;
-    const size_t marks_of_part = info.sum_marks / streams / parts_of_stream;
+    const size_t marks_of_part
+        = streams == 1 ? *std::ranges::max_element(info.sum_marks_in_parts) : info.sum_marks / streams / parts_of_stream;
 
     size_t marks_of_part_in_request = min_marks_per_task;
     if (bound)
