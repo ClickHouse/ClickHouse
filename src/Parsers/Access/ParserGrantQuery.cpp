@@ -996,6 +996,7 @@ REVOKE READ ON S3 FROM john
 - **Filters are compared as strings:** `REVOKE` removes only the filter that is exactly the same as the granted one. Revoking `S3('s3://foo/bar/.*')` throws an exception instead of narrowing a grant on `S3('s3://foo/.*')`.
 - **Partial revokes are not allowed:** You cannot revoke a subset of a granted filter pattern. You must revoke the entire grant and re-grant with new patterns if needed.
 - **Wildcard grants are not allowed:** You cannot use `GRANT READ ON *('regexp')` or similar wildcard-only patterns. Specific source must be provided.
+- **A filter on `SFTP` matches only the server:** The filter of an `SFTP` grant is matched against `sftp://[user@]host[:port]`, without the path, so it can restrict the servers and the users, but not the files. For example, `GRANT READ ON SFTP('sftp://reader@example\.com(:22)?')` allows to read any file that the user `reader` can read on the server `example.com`, and a filter with a path never matches.
 
 ### dictGet {#dictget}
 
