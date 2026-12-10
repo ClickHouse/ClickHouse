@@ -57,9 +57,9 @@ struct AggregateFunctionProductData
         return (value_bits & exponent_mask) == exponent_mask && (value_bits & mantissa_mask) != 0;
     }
 
-    bool isEmpty() const { return std::bit_cast<UInt64>(product) == empty_bits; }
+    [[nodiscard]] bool isEmpty() const { return std::bit_cast<UInt64>(product) == empty_bits; }
     /// The empty-state sentinel is a NaN, so this also covers empty input.
-    bool isNullResult() const { return isNaNValue(product); }
+    [[nodiscard]] bool isNullResult() const { return isNaNValue(product); }
 
     void add(Float64 value)
     {
@@ -206,9 +206,9 @@ public:
     {
     }
 
-    String getName() const override { return "product"; }
+    [[nodiscard]] String getName() const override { return "product"; }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

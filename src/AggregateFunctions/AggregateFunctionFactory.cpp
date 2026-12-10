@@ -367,6 +367,7 @@ void combineProperties(AggregateFunctionProperties & res, const AggregateFunctio
     res.is_window_function = res.is_window_function && other.is_window_function;
     res.is_order_dependent = res.is_order_dependent || other.is_order_dependent;
     res.requires_ordered_rows_per_state = res.requires_ordered_rows_per_state || other.requires_ordered_rows_per_state;
+    res.preserve_distinct_input_order = res.preserve_distinct_input_order || other.preserve_distinct_input_order;
 }
 
 }

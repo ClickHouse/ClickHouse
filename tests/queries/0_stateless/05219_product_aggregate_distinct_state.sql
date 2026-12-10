@@ -116,6 +116,28 @@ FROM
 )
 SETTINGS max_threads = 1;
 
+-- A mixed tuple must keep the ordering requirement even if its first
+-- aggregate does not require ordered DISTINCT replay.
+SELECT 'mixed mergeTuple ordered state';
+SELECT
+    isNull(tupleElement(mergeTupleDistinct(tuple(s, p)), 2)),
+    isNull(tupleElement(finalizeAggregation(mergeTupleDistinctState(tuple(s, p))), 2)),
+    isNull(tupleElement(mergeTupleDistinct(tuple(p, s)), 1)),
+    isNull(tupleElement(finalizeAggregation(mergeTupleDistinctState(tuple(p, s))), 1))
+FROM
+(
+    SELECT
+        initializeAggregation('sumState', toUInt64(0)) AS s,
+        initializeAggregation('productState', x) AS p
+    FROM
+    (
+        SELECT x
+        FROM VALUES('k UInt8, x Float64', (1, 1e300), (2, 2e300), (3, 0))
+        ORDER BY k
+    )
+)
+SETTINGS max_threads = 1;
+
 -- Tuple retains the original base-name spelling, but product is case-insensitive.
 -- DISTINCT state copying must preserve the ordered result for either spelling.
 SELECT 'case-insensitive Tuple state copy';
