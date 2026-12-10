@@ -3,7 +3,7 @@
 -- with S3 storage and metadata in Keeper, where every statement pays an object-storage
 -- round trip. Untagged, that budget fails the check outright rather than reporting a flake.
 -- The arms below pin the merge-tree settings that decide whether a colliding stream exists at all
--- (part type, sparse ratio, packing threshold, hashing), so runner injection would invert them.
+-- (part type, packing threshold, hashing), so runner injection would invert them.
 -- packed_skip_index_max_bytes: a fully packed substream lives inside skp_idx.packed and takes no
 -- name in the part directory, so it can only collide with a column whose own on-disk name is
 -- logical. Where a filesystem forces every name to a hash (APFS), the pair stops sharing anything

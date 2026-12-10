@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -62,8 +64,9 @@ def test_index_filename_upgrade(started_cluster):
         "ALTER TABLE test_index_filename MATERIALIZE INDEX `minmax_index_ESPAÑA` SETTINGS mutations_sync = 2;"
     )
     # The mutation also writes statistics, which would prune the 1-row part before the index is used.
-    node.query("SELECT count() FROM test_index_filename WHERE `column` = 24 SETTINGS use_query_condition_cache=0, use_skip_indexes_on_data_read=0, use_statistics_for_part_pruning=0;")
-    node.wait_for_log_line("Index `minmax_index_ESPAÑA` has dropped 1")
+    query_id = uuid.uuid4().hex
+    node.query("SELECT count() FROM test_index_filename WHERE `column` = 24 SETTINGS use_query_condition_cache=0, use_skip_indexes_on_data_read=0, use_statistics_for_part_pruning=0;", query_id=query_id)
+    node.wait_for_log_line(f"{query_id}.*Index `minmax_index_ESPAÑA` has dropped 1/")
     assert (
         node.query("CHECK TABLE test_index_filename SETTINGS check_query_single_value_result = 1")
         == "1\n"
