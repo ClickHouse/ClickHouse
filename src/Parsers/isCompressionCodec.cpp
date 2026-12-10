@@ -16,7 +16,7 @@ namespace
 {
 
 /// Registered codec families, including the ones that depend on the build options, the alias `Default` and the combinator `FirstApplicable`.
-constexpr std::array<std::string_view, 26> codec_family_names
+constexpr std::array<std::string_view, 27> codec_family_names
 {
     "Default", "NONE", "Multiple", "FirstApplicable",
     "LZ4", "LZ4HC", "ZSTD", "ZSTD_QAT", "DEFLATE_QPL", "ZXC", "GDeflate", "MinLZ", "MISA77",
