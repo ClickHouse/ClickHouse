@@ -77,6 +77,26 @@ RowIds makeRowIds(UInt32 begin, UInt32 count, UInt32 step)
     return row_ids;
 }
 
+/// `addMany` of the row ids of each container, or `addRangeClosed` if they are more than 3 consecutive row ids.
+PostingList makeExpectedBitmap(const RowIds & row_ids)
+{
+    PostingList expected;
+    for (size_t begin = 0; begin < row_ids.size();)
+    {
+        size_t end = begin + 1;
+        while (end < row_ids.size() && row_ids[end] >> 16 == row_ids[begin] >> 16)
+            ++end;
+
+        const size_t count = end - begin;
+        if (count > 3 && row_ids[end - 1] - row_ids[begin] + 1 == count)
+            expected.addRangeClosed(row_ids[begin], row_ids[end - 1]);
+        else
+            expected.addMany(count, row_ids.data() + begin);
+        begin = end;
+    }
+    return expected;
+}
+
 }
 
 /// Bounding the deserialization must not reject posting lists that the index writer produces.
@@ -126,11 +146,14 @@ TEST(TextIndexPostingsDeserializationTest, TruncatedPayloadRejected)
     }
 }
 
-/// A decoded segment must be the same bitmap as `addMany` of its row ids, with the same containers.
+/// A decoded segment must be the same bitmap as `addMany` of its row ids, with the containers of `makeExpectedBitmap`.
 TEST(TextIndexPostingsDeserializationTest, SegmentedCodecBuildsSameBitmapAsAddMany)
 {
     std::vector<std::pair<String, RowIds>> cases = {
         {"13 values", makeRowIds(1000, 13, 3)},
+        {"3 consecutive values", makeRowIds(1000, 3, 1)},
+        {"4 consecutive values", makeRowIds(1000, 4, 1)},
+        {"consecutive values but one", [] { auto row_ids = makeRowIds(1000, 5000, 1); row_ids.erase(row_ids.begin() + 2500); return row_ids; }()},
         {"4096 values in one container", makeRowIds(0, 4096, 1)},
         {"4097 values in one container", makeRowIds(0, 4097, 1)},
         {"full container", makeRowIds(0, 65536, 1)},
@@ -161,7 +184,7 @@ TEST(TextIndexPostingsDeserializationTest, SegmentedCodecBuildsSameBitmapAsAddMa
 
             const PostingList decoded = decodeSegment(type, encodeSegment(type, row_ids));
             EXPECT_TRUE(decoded == reference);
-            EXPECT_EQ(serializePostings(decoded), serializePostings(reference));
+            EXPECT_EQ(serializePostings(decoded), serializePostings(makeExpectedBitmap(row_ids)));
 
             const char * reason = nullptr;
             EXPECT_TRUE(roaring::api::roaring_bitmap_internal_validate(&decoded.roaring, &reason)) << (reason ? reason : "");
