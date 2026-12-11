@@ -1,5 +1,4 @@
 #include <memory>
-#include <numeric>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentThread.h>
 #include <optional>
@@ -14,6 +13,7 @@
 #include <Common/ThreadPool.h>
 #include <Core/Settings.h>
 #include <Common/setThreadName.h>
+#include <Common/iota.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatParserSharedResources.h>
@@ -72,7 +72,10 @@ static std::optional<AccessTypeObjects::Source> getColumnsCacheSource(ObjectStor
 {
     switch (storage_type)
     {
-        case ObjectStorageType::S3: return AccessTypeObjects::Source::S3;
+        /// The `GCS` engine and the `gcs` table function are granted through the `S3` source as well.
+        case ObjectStorageType::S3:
+        case ObjectStorageType::GCS:
+            return AccessTypeObjects::Source::S3;
         case ObjectStorageType::Azure: return AccessTypeObjects::Source::AZURE;
         case ObjectStorageType::HDFS: return AccessTypeObjects::Source::HDFS;
         case ObjectStorageType::Web: return AccessTypeObjects::Source::URL;
@@ -170,7 +173,10 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
     , object_with_metadata(object_with_metadata_)
 {
     read_options.min_bytes_for_seek = min_bytes_for_seek;
-    read_options.bytes_per_read_task = min_bytes_for_seek * 4;
+    /// Saturate: `min_bytes_for_seek` comes from an unrestricted setting.
+    read_options.bytes_per_read_task = min_bytes_for_seek > std::numeric_limits<size_t>::max() / 4
+        ? std::numeric_limits<size_t>::max()
+        : min_bytes_for_seek * 4;
     read_options.is_remote_fs = is_remote_fs_;
 
     if (!format_filter_info)
@@ -179,7 +185,8 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
 
 void ParquetV3BlockInputFormat::prefetch()
 {
-    if (need_only_count)
+    /// Without random access, reading the footer reads the whole file, while the previous file may still be in memory.
+    if (need_only_count || !Parquet::Prefetcher::supportsRandomAccess(*in, read_options))
         return;
     readFileFooterIfNeeded();
 }
@@ -235,11 +242,25 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
             /// The cell may have been evicted and replaced since the split, then share nothing.
             if (has_bucket_footer && footer_cache_cell->footer != buckets_to_read->file_footer)
                 shared_column_chunks = nullptr;
-            new_reader->reader.setFileFooter(footer_cache_cell->footer, footer_cache_cell->column_chunks, shared_column_chunks);
+            /// Offset indexes lie outside the footer: use and keep them only under a key that identifies the file content.
+            const bool key_identifies_content = object_with_metadata->metadata->getContentCacheToken().has_value();
+            new_reader->reader.setFileFooter(
+                footer_cache_cell->footer,
+                footer_cache_cell->column_chunks,
+                shared_column_chunks,
+                key_identifies_content ? footer_cache_cell->kept_offset_indexes : nullptr);
             if (footer_cache_hit && object_with_metadata->metadata->isEtagUsableAsCacheKey())
             {
                 metadata_cache_cell = footer_cache_cell;
                 metadata_cache_key = *footer_cache_key;
+            }
+            /// Only a hit may add to the cell.
+            if (footer_cache_hit && key_identifies_content)
+            {
+                new_reader->reader.max_read_offset_indexes_bytes = footer_cache_cell->kept_offset_indexes->remainingBytes();
+                new_reader->reader.max_read_column_indexes_bytes = footer_cache_cell->kept_offset_indexes->remainingColumnIndexBytes();
+                if (new_reader->reader.max_read_offset_indexes_bytes || new_reader->reader.max_read_column_indexes_bytes)
+                    offset_indexes_cache_cell = footer_cache_cell;
             }
         }
         else if (has_bucket_footer)
@@ -484,6 +505,11 @@ Chunk ParquetV3BlockInputFormat::read()
         return chunk;
     }
     auto res = reader->read();
+    if (!res.chunk && offset_indexes_cache_cell)
+    {
+        metadata_cache->keepOffsetIndexes(*footer_cache_key, offset_indexes_cache_cell, reader->reader.takeReadOffsetIndexes());
+        offset_indexes_cache_cell.reset();
+    }
     previous_block_missing_values = res.block_missing_values;
     previous_approx_bytes_read_for_chunk = res.virtual_bytes_read;
     return std::move(res.chunk);
@@ -499,6 +525,13 @@ std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3Bloc
     for (const auto & row_group : reader->reader.row_groups)
     {
         if (!row_group.need_to_process)
+            continue;
+
+        /// A row group skipped by a threshold that also filters rows holds no row of the result: its whole
+        /// range of the sort column sorts strictly beyond the threshold, which only tightens. It may have been
+        /// skipped only when delivered, after its rows were read and counted in `rows_pass` (see
+        /// `ReadManager::read`), and then it never updates `top_k_best_value`, so it must not count as matched.
+        if (!top_k_statistics_only && row_group.skipped_by_top_k.load())
             continue;
 
         bool produced_rows = false;
@@ -599,6 +632,7 @@ void ParquetV3BlockInputFormat::resetParser()
         min_max_from_statistics = false;
         metadata_cache_cell.reset();
         metadata_cache_key.reset();
+        offset_indexes_cache_cell.reset();
     }
     previous_block_missing_values.clear();
     IInputFormat::resetParser();
@@ -874,7 +908,7 @@ VectorWithMemoryTracking<FileBucketInfoPtr> ParquetBucketSplitter::splitForParal
     for (size_t b = 0; b < num_buckets; ++b)
         bucket_sizes[b] = std::max(bucket_rows[b] / total_rows, total_bytes > 0 ? bucket_bytes[b] / total_bytes : 0.0);
     VectorWithMemoryTracking<size_t> order(num_buckets);
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t{0});
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return bucket_sizes[a] > bucket_sizes[b]; });
 
     VectorWithMemoryTracking<FileBucketInfoPtr> result;
@@ -1044,6 +1078,7 @@ When writing Parquet file, data types that don't have a matching Parquet type ar
 | [Date](/reference/data-types/date) (16 bits) | `DATE` (32 bits) |
 | [DateTime](/reference/data-types/datetime) (32 bits, seconds) | `TIMESTAMP` (64 bits, milliseconds) |
 | [Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint) | `FIXED_LEN_BYTE_ARRAY` (16/32 bytes, little-endian) |
+| [Int512/UInt512](/reference/data-types/int-uint) | `FIXED_LEN_BYTE_ARRAY` (64 bytes, little-endian) |
 | [Point](/reference/data-types/geo#point) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
 | [MultiPoint](/reference/data-types/geo#multipoint) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
 | [LineString](/reference/data-types/geo#linestring) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
@@ -1067,7 +1102,9 @@ Set `output_format_parquet_wide_integer_as_decimal = 1` to use the standard Parq
 | `Int128` | `DECIMAL(39, 0)` | `FIXED_LEN_BYTE_ARRAY(17)` | The 16-byte two's-complement value in big-endian order, sign-extended to 17 bytes |
 | `Int256` | `DECIMAL(77, 0)` | `FIXED_LEN_BYTE_ARRAY(33)` | The 32-byte two's-complement value in big-endian order, sign-extended to 33 bytes |
 
-The decimal representation provides numeric ordering for standard Parquet column-chunk statistics and page indexes, which lets ClickHouse use row-group and page min/max pruning. ClickHouse reads both encodings. For decimal precision 39, schema inference returns `Decimal(39, 0)`, backed by `Decimal256`; specify an explicit `Int128` or `UInt128` structure to recover a wide-integer type. Decimal precision 77 or 78 exceeds the range of ClickHouse `Decimal256`, so reading those files requires an explicit compatible `Int256` or `UInt256` structure. With an explicit wide-integer structure, ClickHouse accepts standard decimal values stored as either `BYTE_ARRAY` or `FIXED_LEN_BYTE_ARRAY` of any valid width, and range-checks every value after removing sign extension.
+The decimal representation provides numeric ordering for standard Parquet column-chunk statistics and page indexes, which lets ClickHouse use row-group and page min/max pruning. ClickHouse reads both encodings. For decimal precision 39, schema inference returns `Decimal(39, 0)`, backed by `Decimal256`; specify an explicit `Int128` or `UInt128` structure to recover a wide-integer type. For decimal precision 77 or 78, schema inference returns `Decimal(77, 0)` or `Decimal(78, 0)`, backed by `Decimal512`; specify an explicit `Int256` or `UInt256` structure to recover a wide-integer type. With an explicit wide-integer structure, ClickHouse accepts standard decimal values stored as either `BYTE_ARRAY` or `FIXED_LEN_BYTE_ARRAY` of any valid width, and range-checks every value after removing sign extension.
+
+`Int512` and `UInt512` are always written as unannotated `FIXED_LEN_BYTE_ARRAY(64)` values in little-endian order, whatever the setting is: their values need 154 or 155 decimal digits, more than a ClickHouse `Decimal` holds. Reading them back requires an explicit `Int512` or `UInt512` structure.
 
 Some Parquet clients support decimal precision only up to 38, while Arrow's high-level decimal types support precision only up to 76. Such clients can reject the precision-77/78 representation even though its schema and 33-byte physical width conform to Parquet. Keep the setting disabled when files must be read by older ClickHouse versions or clients with smaller decimal limits.
 
@@ -1083,9 +1120,11 @@ ClickHouse reads columns stored in the Parquet [`VARIANT`](https://github.com/ap
 
 Each value keeps its own type. Variant primitive types are read as the matching ClickHouse types (for example, `int32` as `Int32`, `decimal8` as `Decimal(18, S)`, `timestamp` as `DateTime64(6, 'UTC')`, `timestamp_ntz` as `DateTime64(6)`, `binary` and `string` as `String`, `uuid` as `UUID`), the variant `null` is read as `NULL`, variant objects are read as [`JSON`](/reference/data-types/newjson) with nested objects flattened into dot-separated paths (a `null` field is treated as absent), variant arrays whose elements are all objects are read as `Array(JSON)`, and other variant arrays are read as `Array(Dynamic)`. The top-level type is `Dynamic` rather than `JSON`, because a variant value is not necessarily an object.
 
-A variant column can also be read as [`JSON`](/reference/data-types/newjson) by requesting that type explicitly, for example in the table structure or in the structure argument of the `file` table function. Then every value must be an object, otherwise an exception is thrown. A variant `null` and a `null` of the whole column are read as an empty object. Typed paths of the requested `JSON` type are converted to their types, and paths listed in `SKIP` and `SKIP REGEXP` are skipped.
+A variant column can also be read as [`JSON`](/reference/data-types/newjson) by requesting that type explicitly, for example in the table structure or in the structure argument of the `file` table function. Then every value must be an object, otherwise an exception is thrown. A variant `null` and a `null` of the whole column are read as an empty object. Typed paths of the requested `JSON` type are converted to their types, and paths listed in `SKIP` and `SKIP REGEXP` are skipped. A variant column can also be read as an ordinary [`Variant`](/reference/data-types/variant) type by requesting it explicitly. Each value goes to the member that values of its variant type are written from (for example, `UInt8` for `int16`, `Date` for `date`, `Decimal(5, 2)` for `decimal4`, an `Array` for an array) and is converted to the member type; a value that matches no member throws an exception. When several members are written the same way, their values are all read into the member of exactly the type they are read as, so the member of a value can change on a round trip: in `Variant(UInt32, Int64)` both members are written as `int64`, and a `UInt32` value is read back as an `Int64` value. A `Variant` can be written only if this restores its values: its members are scalar types, `JSON` or arrays of them, and every group of members written the same way has such a member, otherwise an exception is thrown. For example, `Variant(UInt32, UInt64)` (both are read as `Int64`), `Variant(Array(UInt8), Array(Int64))` (all arrays are read as `Array(Dynamic)`) and `Variant(Map(String, Int64), String)` cannot be written, use `Dynamic` instead.
 
-Shredded variants (groups with a `typed_value` field) are not supported yet: reading such a column throws an exception, while the other columns of the file can still be read, and schema inference skips the column if `input_format_parquet_skip_columns_with_unsupported_types_in_schema_inference` is enabled. Writing `Dynamic` or `JSON` columns to Parquet as `VARIANT` is not supported either.
+Shredded variants (groups with a `typed_value` field) are not supported yet: reading such a column throws an exception, while the other columns of the file can still be read, and schema inference skips the column if `input_format_parquet_skip_columns_with_unsupported_types_in_schema_inference` is enabled.
+
+Columns of type [`Dynamic`](/reference/data-types/dynamic) and ordinary [`Variant`](/reference/data-types/variant) (but not `Geometry`), including such columns nested in `Array`, `Map` and `Tuple`, are written as unshredded `VARIANT` groups of specification version 1. A `NULL` is written as a null of the whole group, except for a map key, which must be present and gets the variant `null` instead. `JSON` values are written as variant objects: with the setting `json_type_escape_dots_in_keys` enabled, the escaped dots in keys are restored on write and escaped again on read, so a key containing a dot is distinct from a nested path. The nesting depth of the written objects is limited by the setting `max_parser_depth` (`0` means no limit). Strings that are not valid UTF-8 are written as variant `binary` values. Object keys must be valid UTF-8, otherwise an exception is thrown. Writing `JSON` columns themselves as `VARIANT` is not supported.
 
 ## File references {#file-type}
 
@@ -1172,8 +1211,8 @@ To exchange data with Hadoop, you can use the [`HDFS table engine`](/reference/e
 | `input_format_parquet_case_insensitive_column_matching`                        | Ignore case when matching Parquet columns with CH columns.                                                                                                                                                                          | `0`         |
 | `input_format_parquet_preserve_order`                                          | Avoid reordering rows when reading from Parquet files. Usually makes it much slower.                                                                                                                                              | `0`         |
 | `input_format_parquet_filter_push_down`                                        | When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and min/max statistics in the Parquet metadata.                                                                                          | `1`         |
-| `input_format_parquet_bloom_filter_push_down`                                  | When reading Parquet files, skip whole row groups based on the WHERE expressions and bloom filter in the Parquet metadata.                                                                                                          | `0`         |
-| `input_format_parquet_dictionary_filter_push_down`                             | When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, for equality and `IN` conditions, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to `0` to disable. Takes precedence over the bloom filter when both are available. | `1048576`   |
+| `input_format_parquet_bloom_filter_push_down`                                  | When reading Parquet files, skip whole row groups based on the WHERE expressions and bloom filter in the Parquet metadata.                                                                                                          | `1`         |
+| `input_format_parquet_dictionary_filter_push_down`                             | When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, for equality and `IN` conditions, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to `0` to disable. Since version 26.10, when bloom filters are also used, they are checked first. The dictionary filter then runs only on the row groups that they did not rule out. | `1048576`   |
 | `input_format_parquet_allow_missing_columns`                                   | Allow missing columns while reading Parquet input formats                                                                                                                                                                          | `1`         |
 | `input_format_parquet_local_file_min_bytes_for_seek`                           | Min bytes required for local read (file) to do seek, instead of read with ignore in Parquet input format                                                                                                                          | `8192`      |
 | `input_format_parquet_enable_row_group_prefetch`                               | Enable row group prefetching during parquet parsing. Currently, only single-threaded parsing can prefetch.                                                                                                                          | `1`         |
@@ -1190,6 +1229,7 @@ To exchange data with Hadoop, you can use the [`HDFS table engine`](/reference/e
 | `output_format_parquet_compression_method`                                     | Compression method for Parquet output format. Supported codecs: snappy, lz4, brotli, zstd, gzip, none (uncompressed)                                                                                                              | `zstd`      |
 | `output_format_parquet_parallel_encoding`                                      | Do Parquet encoding in multiple threads.                                                                                                                                          | `1`         |
 | `output_format_parquet_data_page_size`                                         | Target page size in bytes, before compression.                                                                                                                                                                                      | `1048576`   |
+| `output_format_parquet_data_page_row_limit`                                    | Maximum number of rows in a data page; a page also ends at `output_format_parquet_data_page_size`. 0 means no limit.                                                                                                                | `20000`     |
 | `output_format_parquet_batch_size`                                             | Check page size every this many rows. Consider decreasing if you have columns with average values size above a few KBs.                                                                                                              | `1024`      |
 | `output_format_parquet_write_page_index`                                       | Add a possibility to write page index into parquet files.                                                                                                                                                                          | `1`         |
 | `output_format_parquet_geometadata`                                            | Write GeoParquet `geo` metadata into the Parquet file footer and encode top-level ClickHouse geo columns ([`Point`](/reference/data-types/geo#point), [`MultiPoint`](/reference/data-types/geo#multipoint), [`LineString`](/reference/data-types/geo#linestring), [`Polygon`](/reference/data-types/geo#polygon), [`MultiLineString`](/reference/data-types/geo#multilinestring), [`MultiPolygon`](/reference/data-types/geo#multipolygon)) as WKB. If `0`, those columns are written using their native underlying representation (e.g. `Point` as `Tuple(Float64, Float64)`) and no GeoParquet metadata is emitted.                                                                                                                                                                          | `1`         |
@@ -1222,7 +1262,8 @@ void registerParquetSchemaReader(FormatFactory & factory)
                 "schema_inference_make_columns_nullable={};schema_inference_make_json_columns_nullable={};"
                 "schema_inference_allow_nullable_tuple_type={};"
                 "enable_json_parsing={};max_parser_depth={};"
-                "local_time_as_utc={};allow_geoparquet_parser={};skip_columns_with_unsupported_types={}",
+                "local_time_as_utc={};allow_geoparquet_parser={};skip_columns_with_unsupported_types={};"
+                "detect_variant_by_structure={}",
                 settings.schema_inference_make_columns_nullable,
                 settings.schema_inference_make_json_columns_nullable,
                 settings.schema_inference_allow_nullable_tuple_type,
@@ -1230,7 +1271,8 @@ void registerParquetSchemaReader(FormatFactory & factory)
                 settings.max_parser_depth,
                 settings.parquet.local_time_as_utc,
                 settings.parquet.allow_geoparquet_parser,
-                settings.parquet.skip_columns_with_unsupported_types_in_schema_inference);
+                settings.parquet.skip_columns_with_unsupported_types_in_schema_inference,
+                settings.parquet.detect_variant_by_structure);
         });
 }
 

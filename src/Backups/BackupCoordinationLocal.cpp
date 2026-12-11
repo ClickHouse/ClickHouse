@@ -16,7 +16,10 @@ BackupCoordinationLocal::BackupCoordinationLocal(
           BackupCoordinationFileInfos::Config{
               !backup_settings_.deduplicate_files,
               backup_settings_.data_file_name_generator,
-              *backup_settings_.data_file_name_prefix_length})
+              *backup_settings_.data_file_name_prefix_length,
+              backup_settings_.backup_use_packed_format,
+              backup_settings_.backup_pack_size,
+              backup_settings_.backup_pack_min_size})
 {
 }
 
@@ -82,25 +85,25 @@ Strings BackupCoordinationLocal::getReplicatedAccessFilePaths(const String & acc
 void BackupCoordinationLocal::addReplicatedSQLObjectsDir(const String & loader_zk_path, UserDefinedSQLObjectType object_type, const String & dir_path)
 {
     std::lock_guard lock{replicated_sql_objects_mutex};
-    replicated_sql_objects.addDirectory({loader_zk_path, object_type, "", dir_path});
+    replicated_sql_objects.addDirectory({{loader_zk_path, object_type}, "", dir_path});
 }
 
 Strings BackupCoordinationLocal::getReplicatedSQLObjectsDirs(const String & loader_zk_path, UserDefinedSQLObjectType object_type) const
 {
     std::lock_guard lock{replicated_sql_objects_mutex};
-    return replicated_sql_objects.getDirectories(loader_zk_path, object_type, "");
+    return replicated_sql_objects.getDirectories({loader_zk_path, object_type}, "");
 }
 
 void BackupCoordinationLocal::addReplicatedWorkloadEntitiesDir(const String & loader_zk_path, WorkloadEntityType entity_type, const String & dir_path)
 {
     std::lock_guard lock{replicated_workload_entities_mutex};
-    replicated_workload_entities.addDirectory({loader_zk_path, entity_type, "", dir_path});
+    replicated_workload_entities.addDirectory({{loader_zk_path, entity_type}, "", dir_path});
 }
 
 Strings BackupCoordinationLocal::getReplicatedWorkloadEntitiesDirs(const String & loader_zk_path, WorkloadEntityType entity_type) const
 {
     std::lock_guard lock{replicated_workload_entities_mutex};
-    return replicated_workload_entities.getDirectories(loader_zk_path, entity_type, "");
+    return replicated_workload_entities.getDirectories({loader_zk_path, entity_type}, "");
 }
 
 void BackupCoordinationLocal::addReplicatedNamedCollectionsDir(const String & replication_id, const String & dir_path)
@@ -113,6 +116,18 @@ Strings BackupCoordinationLocal::getReplicatedNamedCollectionsDirs(const String 
 {
     std::lock_guard lock{replicated_named_collections_mutex};
     return replicated_named_collections.getDirectories(replication_id, "");
+}
+
+void BackupCoordinationLocal::addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path)
+{
+    std::lock_guard lock{replicated_sql_defined_handlers_mutex};
+    replicated_sql_defined_handlers.addDirectory({replication_id, "", dir_path});
+}
+
+Strings BackupCoordinationLocal::getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const
+{
+    std::lock_guard lock{replicated_sql_defined_handlers_mutex};
+    return replicated_sql_defined_handlers.getDirectories(replication_id, "");
 }
 
 void BackupCoordinationLocal::addKeeperMapTable(const String & table_zookeeper_root_path, const String & table_id, const String & data_path_in_backup)
@@ -162,6 +177,18 @@ void BackupCoordinationLocal::forEachFileInfoForAllHosts(const std::function<voi
 {
     std::lock_guard lock{file_infos_mutex};
     file_infos.forEachFileInfoForAllHosts(callback);
+}
+
+size_t BackupCoordinationLocal::getNumEntries() const
+{
+    std::lock_guard lock{file_infos_mutex};
+    return file_infos.getNumEntries();
+}
+
+UInt64 BackupCoordinationLocal::getSizeOfEntries() const
+{
+    std::lock_guard lock{file_infos_mutex};
+    return file_infos.getSizeOfEntries();
 }
 
 bool BackupCoordinationLocal::startWritingFile(size_t data_file_index)

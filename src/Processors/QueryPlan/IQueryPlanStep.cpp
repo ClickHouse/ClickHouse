@@ -6,11 +6,13 @@
 #include <Common/ThreadStatus.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
+#include <Columns/ColumnConst.h>
+#include <DataTypes/NestedUtils.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
-
+#include <Processors/QueryPlan/Profiling/Analysis/StepStatsAnalyzer.h>
 #include <Analyzer/TableQualifiers.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <IO/WriteHelpers.h>
@@ -18,6 +20,7 @@
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <fmt/format.h>
 #include <algorithm>
+#include <ranges>
 #include <unordered_map>
 #include <unordered_set>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -33,10 +36,9 @@ namespace ErrorCodes
 
 IQueryPlanStep::IQueryPlanStep() = default;
 
-IQueryPlanStep::StepIndex::StepIndex()
-    : value(CurrentThread::isInitialized() ? CurrentThread::get().getNextPlanStepIndex() : 0)
-{
-}
+PlanStepIndex::PlanStepIndex()
+: value(CurrentThread::getGroup() ? CurrentThread::get().getNextPlanStepIndex() : NONE)
+{}
 
 void IQueryPlanStep::updateInputHeaders(SharedHeaders input_headers_)
 {
@@ -117,6 +119,178 @@ bool IQueryPlanStep::alignInputsWithPrunedChild(
         dag.addInput(column.name, column.type);
 
     return changed || !to_consume.empty();
+}
+
+namespace
+{
+
+/// the input and the name of its subcolumn, if the node is getSubcolumn(input, 'name')
+std::optional<std::pair<const ActionsDAG::Node *, String>> tryGetSubcolumnOfInput(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.function_base->getName() != "getSubcolumn")
+        return {};
+
+    const auto * input = node.children.at(0)->getWithoutAlias();
+    const auto & name = node.children.at(1)->column;
+    if (input->type != ActionsDAG::ActionType::INPUT || !name)
+        return {};
+
+    return std::pair{input, String(name->getDataAt(0))};
+}
+
+}
+
+IQueryPlanStep::ColumnsToSubcolumns
+IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed)
+{
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, NameOrderedSet> subcolumns;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> needed_whole;
+
+    /// a subcolumn of an output is named <output>.<subcolumn>, the output stays whole if that name is taken
+    NameSet names;
+    const auto has_free_names = [&](const String & output, const NameOrderedSet & output_subcolumns)
+    {
+        if (names.empty())
+            names = dag.updateHeader(input_header).getNames() | std::ranges::to<NameSet>();
+
+        return std::ranges::all_of(output_subcolumns, [&](const auto & subcolumn)
+        {
+            return names.insert(Nested::concatenateName(output, subcolumn)).second;
+        });
+    };
+
+    const auto & outputs = dag.getOutputs();
+    for (size_t i = 0; i < outputs.size(); ++i)
+    {
+        if (const auto it = needed.find(i); it != needed.end() && has_free_names(outputs[i]->result_name, it->second))
+            subcolumns[outputs[i]->getWithoutAlias()].insert_range(it->second);
+        else
+            needed_whole.insert(outputs[i]->getWithoutAlias());
+    }
+
+    for (const auto & node : dag.getNodes())
+    {
+        if (node.type == ActionsDAG::ActionType::ALIAS)
+            continue;
+
+        if (const auto subcolumn = tryGetSubcolumnOfInput(node))
+            subcolumns[subcolumn->first].insert(subcolumn->second);
+        else
+            needed_whole.insert_range(node.children | std::views::transform(&ActionsDAG::Node::getWithoutAlias));
+    }
+
+    /// the output header is the dag outputs, then the columns that pass by
+    ColumnsToSubcolumns result;
+    const auto header_columns = mapHeaderColumnsToInputs(dag.getInputs(), input_header);
+    size_t output_position = outputs.size();
+    for (size_t position = 0; position < input_header.columns(); ++position)
+    {
+        if (header_columns.passesThrough(position))
+        {
+            const auto it = needed.find(output_position++);
+            if (it != needed.end() && has_free_names(input_header.getByPosition(position).name, it->second))
+                result.emplace(position, it->second);
+            continue;
+        }
+
+        const auto * input = dag.getInputs()[header_columns.read_by[position]];
+        if (const auto it = subcolumns.find(input); it != subcolumns.end() && !needed_whole.contains(input))
+            result.emplace(position, it->second);
+    }
+
+    return result;
+}
+
+IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
+    ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed, const ReplacedColumns & replaced)
+{
+    if (replaced.empty())
+        return {};
+
+    /// outputs with their positions in the output header
+    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, size_t>> outputs;
+    for (const auto * output : dag.getOutputs())
+        outputs.emplace_back(output, outputs.size());
+
+    /// inputs that stay, and passing columns the dag has to read now
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> inputs;
+    ActionsDAG::NodeRawConstPtrs read_now;
+    MapWithMemoryTracking<std::pair<const ActionsDAG::Node *, String>, const ActionsDAG::Node *> subcolumn_inputs;
+
+    const auto header_columns = mapHeaderColumnsToInputs(dag.getInputs(), input_header);
+    size_t output_position = outputs.size();
+    for (size_t position = 0; position < input_header.columns(); ++position)
+    {
+        const auto & column = input_header.getByPosition(position);
+        const bool passes_by = header_columns.passesThrough(position);
+        const auto * input = passes_by ? nullptr : dag.getInputs()[header_columns.read_by[position]];
+        const auto it = replaced.find(position);
+        if (it == replaced.end())
+        {
+            output_position += passes_by;
+            if (input)
+                inputs.insert(input);
+            continue;
+        }
+
+        /// treat a replaced passing column as an input that is also an output
+        if (passes_by)
+        {
+            input = &dag.addInput(column.name, column.type);
+            outputs.emplace_back(input, output_position++);
+        }
+
+        for (const auto & [subcolumn, name] : it->second)
+        {
+            /// the expression may read the subcolumn already
+            const auto existing = std::ranges::find(dag.getInputs(), name, &ActionsDAG::Node::result_name);
+            const bool is_read = existing != dag.getInputs().end();
+            const auto * subcolumn_input = is_read ? *existing : &dag.addInput(name, column.type->getSubcolumnType(subcolumn));
+            if (!is_read && input_header.has(name))
+                read_now.push_back(subcolumn_input);
+
+            subcolumn_inputs.emplace(std::pair{input, subcolumn}, subcolumn_input);
+            inputs.insert(subcolumn_input);
+        }
+    }
+
+    for (const auto & node : dag.getNodes())
+        if (const auto subcolumn = tryGetSubcolumnOfInput(node))
+            if (const auto it = subcolumn_inputs.find(*subcolumn); it != subcolumn_inputs.end())
+                dag.replaceWithAlias(&node, *it->second);
+
+    ReplacedColumns result;
+    ActionsDAG::NodeRawConstPtrs new_outputs;
+    for (const auto & [output, position] : outputs)
+    {
+        const auto * source = output->getWithoutAlias();
+        if (source->type != ActionsDAG::ActionType::INPUT || inputs.contains(source))
+        {
+            new_outputs.push_back(output);
+            continue;
+        }
+
+        /// we asked for this input ourselves, so the output is in needed and the new names are free
+        for (const auto & subcolumn : needed.at(position))
+        {
+            const auto & input = *subcolumn_inputs.at({source, subcolumn});
+            auto name = Nested::concatenateName(output->result_name, subcolumn);
+            new_outputs.push_back(name == input.result_name ? &input : &dag.addAlias(input, name));
+            result[position].emplace(subcolumn, std::move(name));
+        }
+    }
+
+    /// a column that used to pass by must stay in the header
+    new_outputs.append_range(read_now);
+    dag.getOutputs() = std::move(new_outputs);
+    dag.removeUnusedActions(inputs);
+    return result;
+}
+
+IQueryPlanStep::ReplacedColumns IQueryPlanStep::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & /*needed*/, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
+{
+    return replaced.empty() ? ReplacedColumns{} : replaced.front();
 }
 
 IQueryPlanStep::RemoveUnusedColumnsResult
@@ -568,9 +742,26 @@ void IQueryPlanStep::appendExtraProcessors(const Processors & extra_processors)
     processors.insert(processors.end(), extra_processors.begin(), extra_processors.end());
 }
 
+StepAnalyzer IQueryPlanStep::makeAnalyzer() const
+{
+    StepAnalyzer analyzer;
+
+    analyzer.groups.clear();
+    for (size_t group : getStepGroups())
+        analyzer.groups.push_back({group, getStepGroupName(group)});
+
+    /// No reporter: a step reports no metrics of its own unless it overrides this.
+    analyzer.finish = [](const StepStatsContext & context, StepAnalysisReport report)
+    {
+        return analyzeDefaultStep(context, std::move(report));
+    };
+
+    return analyzer;
+}
+
 String IQueryPlanStep::getUniqID() const
 {
-    return fmt::format("{}_{}", getName(), step_index.value);
+    return fmt::format("{}_{}", getName(), step_index.get());
 }
 
 void IQueryPlanStep::serialize(Serialization & /*ctx*/) const

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/arithmeticOverflow.h>
 #include <base/demangle.h>
 #include <base/getL2CacheSize.h>
 #include <Common/HashTable/HashTable.h>
@@ -18,6 +19,9 @@
 
 #include <Core/Defines.h>
 #include <algorithm>
+#include <bit>
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <Common/HashTable/Hash.h>
 
@@ -339,6 +343,35 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         }
     }
 
+    /// Calls `f(row)` for the rows of [row_begin, row_end) whose position `emplaceKey` has not found since `resetCache`.
+    /// For the other rows `emplaceKey` returns the cached result, which is never inserted.
+    template <typename F>
+    ALWAYS_INLINE void forEachRowOfNewPosition(size_t row_begin, size_t row_end, F && f)
+    {
+        const auto for_each_row = [&]<typename Index>(PaddedSpan<const Index> indexes)
+        {
+            const Index * index_data = indexes.data();
+            const VisitValue * visited = visit_cache.data();
+            for (size_t row = row_begin; row < row_end; ++row)
+            {
+                if (visited[index_data[row]] != VisitValue::Found) [[unlikely]]
+                {
+                    f(row);
+                    visited = visit_cache.data();
+                }
+            }
+        };
+
+        switch (size_of_index_type)
+        {
+            case sizeof(UInt8): for_each_row(assert_cast<const ColumnUInt8 &>(*positions).getData()); return;
+            case sizeof(UInt16): for_each_row(assert_cast<const ColumnUInt16 &>(*positions).getData()); return;
+            case sizeof(UInt32): for_each_row(assert_cast<const ColumnUInt32 &>(*positions).getData()); return;
+            case sizeof(UInt64): for_each_row(assert_cast<const ColumnUInt64 &>(*positions).getData()); return;
+            default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type for low cardinality column.");
+        }
+    }
+
     ALWAYS_INLINE bool isNullAt(size_t i)
     {
         if (!is_nullable)
@@ -346,6 +379,10 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
 
         return getIndexAt(i) == 0;
     }
+
+    /// Whether a row of the block may have the NULL key, which `isNullAt` tells row by row: a nullable
+    /// dictionary may map any row to it. False means that no row has it.
+    [[nodiscard]] ALWAYS_INLINE bool mayHaveNullRows() const { return is_nullable; }
 
     template <typename Data>
     ALWAYS_INLINE FindResult findKey(Data & data, size_t row_, Arena & pool)
@@ -409,8 +446,9 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
 
     /// Calls `f(first_row, count)` once for every dictionary position that the rows [row_begin, row_end)
     /// reference, in the order of their first rows, with the number of those rows. Requires `canCountPositions`.
-    template <typename F>
-    void forEachPositionCount(size_t row_begin, size_t row_end, F && f)
+    /// With `skip_marked_rows`, the rows whose `skip_rows` byte is set are not counted.
+    template <bool skip_marked_rows = false, typename F>
+    void forEachPositionCount(size_t row_begin, size_t row_end, F && f, const UInt8 * skip_rows = nullptr)
     {
         const size_t dictionary_size = key_columns[0]->size();
         if (position_counts.size() < dictionary_size)
@@ -422,7 +460,7 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         counted_positions.clear();
         const auto count_rows = [&](const auto & indexes)
         {
-            for (size_t row = row_begin; row < row_end; ++row)
+            const auto count_row = [&](size_t row)
             {
                 const auto position = indexes[row];
                 if (position_counts[position]++ == 0)
@@ -430,6 +468,23 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
                     position_first_rows[position] = static_cast<UInt32>(row - row_begin);
                     counted_positions.push_back(static_cast<UInt32>(position));
                 }
+            };
+
+            size_t row = row_begin;
+            if constexpr (skip_marked_rows)
+            {
+                for (; row + 64 <= row_end; row += 64)
+                    for (UInt64 kept = ~bytes64MaskToBits64Mask(skip_rows + row); kept; kept &= kept - 1)
+                        count_row(row + std::countr_zero(kept));
+            }
+            for (; row < row_end; ++row)
+            {
+                if constexpr (skip_marked_rows)
+                {
+                    if (skip_rows[row])
+                        continue;
+                }
+                count_row(row);
             }
         };
 
@@ -475,11 +530,16 @@ public:
   * That is, for example, for strings, it contains first the serialized length of the string, and then the bytes.
   * Therefore, when aggregating by several strings, there is no ambiguity.
   */
-template <typename Value, typename Mapped, bool nullable, bool prealloc>
+template <
+    typename Value,
+    typename Mapped,
+    bool nullable,
+    bool prealloc,
+    bool for_sub_range = false>
 struct HashMethodSerialized
-    : public columns_hashing_impl::HashMethodBase<HashMethodSerialized<Value, Mapped, nullable, prealloc>, Value, Mapped, false>
+    : public columns_hashing_impl::HashMethodBase<HashMethodSerialized<Value, Mapped, nullable, prealloc, for_sub_range>, Value, Mapped, false>
 {
-    using Self = HashMethodSerialized<Value, Mapped, nullable, prealloc>;
+    using Self = HashMethodSerialized<Value, Mapped, nullable, prealloc, for_sub_range>;
     using Base = columns_hashing_impl::HashMethodBase<Self, Value, Mapped, false>;
     using EmplaceResult = typename Base::EmplaceResult;
     using FindResult = typename Base::FindResult;
@@ -533,6 +593,17 @@ struct HashMethodSerialized
     std::vector<size_t> lc_strides;
     ColumnRawPtrs lc_index_columns;
     std::vector<LcCacheValue> lc_cache;
+    /// A sub-range state with more positions than slots hashes the position to a slot that remembers it.
+    struct LcHashedSlot
+    {
+        size_t position = 0;
+        LcCacheValue value = nullptr;
+    };
+    std::vector<LcHashedSlot> lc_hashed_cache;
+    size_t lc_hashed_shift = 0;
+    /// The rows a sub-range state's cache is valid for: the keys constant over them are not part of the position.
+    size_t lc_range_begin = 0;
+    size_t lc_range_end = 0;
     /// Scratch for the non-batch `getKeyHolder`: the serialized key bytes must
     /// outlive `emplaceKey`, because the pre-emplace key snapshot returned in
     /// `EmplaceResult` is consumed after it returns (the top-K heap persists it).
@@ -565,7 +636,7 @@ struct HashMethodSerialized
     /// (e.g. `executeOnBlockSmall` with non-zero `row_begin`).
     size_t calibration_row = PrefetchingHelper::iterationsToMeasure();
 
-    HashMethodSerialized(const ColumnRawPtrs & key_columns_, const Sizes & /*key_sizes*/, const HashMethodContextPtr & context, RowRange /*rows*/ = {})
+    HashMethodSerialized(const ColumnRawPtrs & key_columns_, const Sizes & /*key_sizes*/, const HashMethodContextPtr & context, RowRange row_range = {})
         : key_columns(key_columns_), keys_size(key_columns_.size())
     {
         const auto * hash_serialized_context = typeid_cast<const HashMethodSerializedContext *>(context.get());
@@ -593,7 +664,7 @@ struct HashMethodSerialized
         if constexpr (!nullable && Base::has_mapped)
         {
             if (!hash_serialized_context->settings.simple_count)
-                initLowCardinalityCache();
+                initLowCardinalityCache(row_range);
         }
 
         if constexpr (prealloc)
@@ -635,16 +706,28 @@ struct HashMethodSerialized
         }
     }
 
-    /// Set up the dense `LowCardinality` position cache when every key column is a non-nullable
-    /// `LowCardinality` and the product of the dictionary sizes is small enough for a dense array.
-    void initLowCardinalityCache()
+    /// Set up the `LowCardinality` position cache when every key column is a non-nullable `LowCardinality`: a dense array
+    /// when the product of the dictionary sizes is small enough, otherwise (sub-range states only) a hashed one.
+    void initLowCardinalityCache(RowRange row_range)
     {
         if (keys_size < 2)
             return;
 
+        size_t range_begin = 0;
+        size_t range_end = 0;
+        if constexpr (for_sub_range)
+        {
+            range_end = std::min(row_range.end, key_columns[0]->size());
+            range_begin = std::min(row_range.begin, range_end);
+            /// A slot is filled at the second row of a key new to the table, so it first hits at the third.
+            if (range_end - range_begin < 3)
+                return;
+        }
+
         std::vector<size_t> dict_sizes;
         dict_sizes.reserve(keys_size);
         size_t product = 1;
+        constexpr size_t max_product = for_sub_range ? std::numeric_limits<size_t>::max() : lc_cache_max_size;
 
         for (size_t i = 0; i < keys_size; ++i)
         {
@@ -653,7 +736,14 @@ struct HashMethodSerialized
                 return;
 
             const size_t dict_size = low_cardinality->getDictionary().size();
-            if (dict_size == 0 || product > lc_cache_max_size / dict_size)
+
+            if constexpr (for_sub_range)
+            {
+                if (isConstantOnRange(low_cardinality->getIndexes(), range_begin, range_end))
+                    continue;
+            }
+
+            if (dict_size == 0 || product > max_product / dict_size)
                 return;
 
             product *= dict_size;
@@ -661,12 +751,35 @@ struct HashMethodSerialized
             lc_index_columns.push_back(low_cardinality->getIndexesPtr().get());
         }
 
-        lc_strides.assign(keys_size, 1);
-        for (size_t i = keys_size - 1; i > 0; --i)
-            lc_strides[i - 1] = lc_strides[i] * dict_sizes[i];
+        const size_t num_cached_keys = dict_sizes.size();
+        lc_strides.assign(num_cached_keys, 1);
+        for (size_t i = num_cached_keys; i > 1; --i)
+            lc_strides[i - 2] = lc_strides[i - 1] * dict_sizes[i - 1];
 
-        lc_cache.assign(product, nullptr);
         lc_cache_enabled = true;
+        if constexpr (for_sub_range)
+        {
+            lc_range_begin = range_begin;
+            lc_range_end = range_end;
+            /// At most twice the rows of the range, however large the dictionaries are.
+            const size_t slots = std::min(std::bit_ceil(2 * (range_end - range_begin)), lc_cache_max_size);
+            if (product > slots)
+            {
+                lc_hashed_cache.assign(slots, {});
+                lc_hashed_shift = 64 - std::countr_zero(slots);
+                return;
+            }
+        }
+        lc_cache.assign(product, nullptr);
+    }
+
+    static bool isConstantOnRange(const IColumn & column, size_t begin, size_t end)
+    {
+        if (end - begin < 2)
+            return true;
+        const size_t width = column.sizeOfValueIfFixed();
+        const char * data = column.getRawData().data() + begin * width;
+        return memcmp(data, data + width, (end - begin - 1) * width) == 0;
     }
 
     ALWAYS_INLINE size_t getLowCardinalityPosition(size_t row) const
@@ -677,6 +790,26 @@ struct HashMethodSerialized
         return position;
     }
 
+    ALWAYS_INLINE LcCacheValue & getLowCardinalityCacheSlot(size_t row)
+    {
+        const size_t position = getLowCardinalityPosition(row);
+        if constexpr (for_sub_range)
+        {
+            chassert(row >= lc_range_begin && row < lc_range_end);
+            if (lc_hashed_shift)
+            {
+                LcHashedSlot & slot = lc_hashed_cache[common::mulIgnoreOverflow(position, 0x9E3779B97F4A7C15ULL) >> lc_hashed_shift];
+                if (slot.position != position)
+                {
+                    slot.position = position;
+                    slot.value = nullptr;
+                }
+                return slot.value;
+            }
+        }
+        return lc_cache[position];
+    }
+
     template <typename Data>
     ALWAYS_INLINE EmplaceResult emplaceKey(Data & data, size_t row, Arena & pool)
     {
@@ -684,7 +817,7 @@ struct HashMethodSerialized
         {
             if (lc_cache_enabled)
             {
-                LcCacheValue & cached = lc_cache[getLowCardinalityPosition(row)];
+                LcCacheValue & cached = getLowCardinalityCacheSlot(row);
                 if (cached != nullptr)
                     return EmplaceResult(cached, cached, false);
 
@@ -704,7 +837,7 @@ struct HashMethodSerialized
         {
             if (lc_cache_enabled)
             {
-                LcCacheValue & cached = lc_cache[getLowCardinalityPosition(row)];
+                LcCacheValue & cached = getLowCardinalityCacheSlot(row);
                 if (cached != nullptr)
                     return FindResult(&cached, true, 0);
             }
@@ -832,7 +965,7 @@ struct HashMethodSerialized
 
         size_t l2_size = getL2CacheSize();
         // Calculate the average row size.
-        size_t avg_row_size = total_size / std::max(row_sizes.size(), 1UL);
+        size_t avg_row_size = total_size / std::max(row_sizes.size(), 1uz);
         // Use batch serialization only if total size fits in 4x L2 cache and average row size is small.
         return total_size <= 4 * l2_size && avg_row_size < 128;
     }
@@ -883,6 +1016,15 @@ struct HashMethodSerialized
             serializeKeysToPoolContiguous(row, keys_size, key_columns, pool, &serialization_settings),
             pool};
     }
+};
+
+/// Only a state that can build the position cache has a sub-range variant; the per-run in-order path never builds a
+/// `prealloc` state (`Aggregator::method_chosen_for_in_order`).
+template <typename Value, typename Mapped>
+requires (!std::is_void_v<Mapped>)
+struct SubRangeStateOf<HashMethodSerialized<Value, Mapped, false, false, false>>
+{
+    using Type = HashMethodSerialized<Value, Mapped, false, false, true>;
 };
 
 }

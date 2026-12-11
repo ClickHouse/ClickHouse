@@ -70,6 +70,11 @@ public:
     /// `getReturnType`. The size is always the first fixed parameter of the function.
     static constexpr bool return_fixed_string = []{ if constexpr (requires { Impl::return_fixed_string; }) return Impl::return_fixed_string; else return false; }();
 
+    /// Some functions (e.g. arrayFirst, arrayMin) fill rows that have no source element with the default of the result type,
+    /// which for an Enum is not the column zero. Such an implementation accepts the result type as a third argument of `execute`.
+    static constexpr bool execute_takes_result_type
+        = requires(const ColumnArray & array, ColumnPtr mapped, const DataTypePtr & type) { Impl::execute(array, mapped, type); };
+
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayMapped>(); }
 
     [[nodiscard]] String getName() const override { return name; }
@@ -78,6 +83,12 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool isHigherOrderFunction() const override { return true; }
+    [[nodiscard]] bool isBooleanValued() const override
+    {
+        if constexpr (requires { Impl::is_boolean_valued; })
+            return Impl::is_boolean_valued;
+        return false;
+    }
     [[nodiscard]] bool isDeterministic() const override { return IsDeterministic; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return IsDeterministic; }
 
@@ -184,7 +195,7 @@ public:
                 nested_types.size(),
                 arguments[0]->getName());
 
-        arguments[0] = std::make_shared<DataTypeFunction>(nested_types);
+        arguments[0] = make_intrusive<DataTypeFunction>(nested_types);
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
@@ -202,7 +213,7 @@ public:
                 return IFunction::getReturnTypeImpl(arguments);
 
             ColumnsWithTypeAndName normalized_arguments = arguments;
-            normalized_arguments[0].type = std::make_shared<DataTypeFunction>(
+            normalized_arguments[0].type = make_intrusive<DataTypeFunction>(
                 lambda_type->getArgumentTypes(), removeLowCardinality(lambda_type->getReturnType()));
             return IFunction::getReturnTypeImpl(normalized_arguments);
         }
@@ -323,7 +334,7 @@ public:
         return executeImplCommon(arguments, result_type, input_rows_count, /*dry_run=*/false);
     }
 
-    [[nodiscard]] ColumnPtr executeImplCommon(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/, bool dry_run) const
+    [[nodiscard]] ColumnPtr executeImplCommon(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type, size_t /*input_rows_count*/, bool dry_run) const
     {
         if (arguments.size() == 1 + num_fixed_params)
         {
@@ -346,6 +357,8 @@ public:
                     *column_array,
                     column_array->getDataPtr(),
                     arguments.data());
+            else if constexpr (execute_takes_result_type)
+                return Impl::execute(*column_array, column_array->getDataPtr(), return_type);
             else
                 return Impl::execute(*column_array, column_array->getDataPtr());
         }
@@ -468,7 +481,7 @@ public:
                 /// If result column is Nothing or Nullable(Nothing), just create const UInt8 column with 0 value.
                 if (isNothing(removeNullable(lambda_result.type)))
                 {
-                    auto result_type = std::make_shared<DataTypeUInt8>();
+                    auto result_type = make_intrusive<DataTypeUInt8>();
                     lambda_result.column = result_type->createColumnConst(lambda_result.column->size(), 0);
                 }
                 /// If result column is Nullable(UInt8), then extract nested column and write 0 in all rows
@@ -480,7 +493,7 @@ public:
                     if (isColumnConst(*result_column))
                     {
                         UInt8 value = result_column->empty() ? 0 : result_column->getBool(0);
-                        auto result_type = std::make_shared<DataTypeUInt8>();
+                        auto result_type = make_intrusive<DataTypeUInt8>();
                         lambda_result.column = result_type->createColumnConst(result_column->size(), value);
                     }
                     else
@@ -504,6 +517,8 @@ public:
                     *column_first_array,
                     lambda_result.column,
                     arguments.data() + 1);
+            else if constexpr (execute_takes_result_type)
+                return Impl::execute(*column_first_array, lambda_result.column, return_type);
             else
                 return Impl::execute(*column_first_array, lambda_result.column);
         }

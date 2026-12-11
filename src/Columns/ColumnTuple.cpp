@@ -355,7 +355,7 @@ void ColumnTuple::popBack(size_t n)
     if (n > size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot pop {} rows from {}: there are only {} rows", n, getName(), size());
 
-    column_length -= n;
+    column_length -= std::min(column_length, n);
     for (auto & column : columns)
         column->popBack(n);
 }
@@ -525,7 +525,7 @@ void ColumnTuple::doInsertRangeFrom(const IColumn & src, size_t start, size_t le
             start, length);
 }
 
-ColumnPtr ColumnTuple::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnTuple::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (columns.empty())
     {
@@ -542,7 +542,7 @@ ColumnPtr ColumnTuple::filter(const Filter & filt, ssize_t result_size_hint) con
     return ColumnTuple::create(new_columns);
 }
 
-void ColumnTuple::filter(const Filter & filt)
+void ColumnTuple::filter(FilterView filt)
 {
     if (columns.empty())
     {
@@ -558,7 +558,7 @@ void ColumnTuple::filter(const Filter & filt)
     column_length = columns[0]->size();
 }
 
-void ColumnTuple::expand(const Filter & mask, bool inverted)
+void ColumnTuple::expand(FilterView mask, bool inverted)
 {
     if (columns.empty())
     {
@@ -570,7 +570,7 @@ void ColumnTuple::expand(const Filter & mask, bool inverted)
         column->expand(mask, inverted);
 }
 
-ColumnPtr ColumnTuple::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnTuple::permute(PermutationView perm, size_t limit) const
 {
     if (columns.empty())
     {
@@ -612,7 +612,7 @@ ColumnPtr ColumnTuple::index(const IColumn & indexes, size_t limit) const
     return ColumnTuple::create(new_columns);
 }
 
-ColumnPtr ColumnTuple::replicate(const Offsets & offsets) const
+ColumnPtr ColumnTuple::replicate(OffsetsView offsets) const
 {
     if (columns.empty())
     {
@@ -631,7 +631,7 @@ ColumnPtr ColumnTuple::replicate(const Offsets & offsets) const
     return ColumnTuple::create(new_columns);
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnTuple::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnTuple::scatter(size_t num_columns, SelectorView selector) const
 {
     if (columns.empty())
     {
@@ -824,9 +824,12 @@ void ColumnTuple::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> 
 
 void ColumnTuple::shrinkToFit()
 {
+    /// `shrinkToFit` is best-effort. Skip subcolumns that are still shared
+    /// to avoid violating the `assumeMutableRef` deep ownership check.
     const size_t tuple_size = columns.size();
     for (size_t i = 0; i < tuple_size; ++i)
-        getColumn(i).shrinkToFit();
+        if (std::as_const(columns[i])->use_count() == 1)
+            getColumn(i).shrinkToFit();
 }
 
 void ColumnTuple::ensureOwnership()
@@ -1078,8 +1081,15 @@ ColumnPtr ColumnTuple::compress(bool force_compression) const
 
 void ColumnTuple::finalize()
 {
+    /// Each element of `columns` can be shared by a row-input format serializer that retains a
+    /// `ColumnPtr` to it between rows of the same chunk; the format then calls `finalize()` on the
+    /// owning column while the borrowed reference is still alive. Go through the const dereference
+    /// so that `WrappedPtr` does not trigger its `use_count() == 1` assertion in this safe case.
     for (auto & column : columns)
-        column->finalize();
+    {
+        const auto & element_ref = column;
+        const_cast<IColumn &>(*element_ref).finalize();
+    }
 }
 
 bool ColumnTuple::isFinalized() const
