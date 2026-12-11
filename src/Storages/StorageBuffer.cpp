@@ -103,6 +103,8 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_ddl;
+    extern const SettingsBool allow_introspection_functions;
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 readonly;
@@ -197,12 +199,20 @@ void restoreWriteIdentity(const ContextMutablePtr & insert_context, const Buffer
         return;
 
     const String database = insert_context->getCurrentDatabase();
+    Settings settings = insert_context->getSettingsCopy();
     insert_context->setUser(*identity.user_id, identity.external_roles, identity.authentication_grants, identity.authentication_valid_until);
     /// External roles are not granted locally.
     insert_context->setCurrentRoles(identity.current_roles, /*check_grants=*/ false);
     /// `setUser` switches to the default database of the user; keep the one of the buffer context, which may be none.
     if (database != insert_context->getCurrentDatabase())
         insert_context->setCurrentDatabaseUnchecked(database, /*allow_empty=*/ true);
+    /// `setUser` also applies the profile of the user, from which a flush takes only the settings the access check reads
+    /// (`ContextAccessParams`): the others stay those of the buffer context (`buffer_profile`).
+    const auto & user_settings = insert_context->getSettingsRef();
+    settings[Setting::readonly] = user_settings[Setting::readonly];
+    settings[Setting::allow_ddl] = user_settings[Setting::allow_ddl];
+    settings[Setting::allow_introspection_functions] = user_settings[Setting::allow_introspection_functions];
+    insert_context->setSettings(settings);
 
     insert_context->setCurrentUserName(identity.current_user);
     insert_context->setInitialUserName(identity.initial_user);
@@ -1999,7 +2009,7 @@ If the set of columns in the Buffer table does not match the set of columns in a
 If the types do not match for one of the columns in the Buffer table and a subordinate table, an error message is entered in the server log, and the buffer is cleared.
 The same happens if the subordinate table does not exist when the buffer is flushed.
 
-Buffered data is flushed on behalf of the user who inserted it, so the flush writes only what that user may write, as a direct `INSERT` would: into the destination table, every table the data is forwarded to, such as the destination of a nested Buffer table, the target of an `Alias` table, or the table of a local shard of a `Distributed` table, and, as their definers, the targets of materialized views. An `INSERT` into a Buffer table checks the `INSERT` privilege on the destination table; the rest is checked when the data is flushed.
+Buffered data is flushed on behalf of the user who inserted it, so the flush writes only what that user may write, as a direct `INSERT` would: into the destination table, every table the data is forwarded to, such as the destination of a nested Buffer table, the target of an `Alias` table, or the table of a local shard of a `Distributed` table, and, as their definers, the targets of materialized views. An `INSERT` into a Buffer table checks the `INSERT` privilege on the destination table; the rest is checked when the data is flushed. The flush runs with the settings of the profile named by the `buffer_profile` configuration parameter, except `readonly`, `allow_ddl` and `allow_introspection_functions`, which restrict access and are taken from the profile of the user.
 
 Access is checked when the data is flushed, against the access-control state current then, not the state when the data was inserted. If the flush is denied a privilege (for example, a grant was revoked, the user or one of their roles was dropped, or the definer of a materialized view may not write its target), the data is not written. It is dropped without a retry, and an error message is entered in the server log; the query that triggered the flush, if any, does not fail.
 
