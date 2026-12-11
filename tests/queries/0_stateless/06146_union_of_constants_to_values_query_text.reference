@@ -18,6 +18,12 @@ b
 c
 c
 3
+-- So it is in a query plan that is sent to another server instead of the text of the query: the rows of the chain are not data that the query reads there either
+2
+0	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+0	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+0	b
+0	b
 -- It is written as a UNION, so it is a UNION there as well: IN is not replaced by GLOBAL IN in a view
 2
 4

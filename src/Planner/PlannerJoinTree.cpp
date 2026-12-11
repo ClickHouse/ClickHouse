@@ -3079,7 +3079,16 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     }
                     else if (table_function_node)
                     {
-                        auto table_function_ast = table_function_node->toAST();
+                        /// A chain of `UNION` of constants is sent as the chain, in the `view` table function, as it is written
+                        /// into the text of a query (see `TableFunctionNode::isUnionOfConstants`). The table function
+                        /// that the chain is replaced with would be an ordinary `values` for the server that executes the plan,
+                        /// and it is read differently: its rows are data that the query reads, so the limits on reading apply
+                        /// to them. That server builds the chain again and replaces it by itself.
+                        ASTPtr table_function_ast;
+                        if (table_function_node->isUnionOfConstants())
+                            table_function_ast = makeASTFunction("view", table_function_node->getUnionOfConstantsAsSubquery()->children.at(0));
+                        else
+                            table_function_ast = table_function_node->toAST();
                         table_function_ast->setAlias({});
 
                         WriteBufferFromOwnString out;
