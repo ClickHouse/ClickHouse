@@ -2,6 +2,8 @@
 -- the experimental gate is checked only on DDL, and the posting list codec must be a part of the index definition.
 
 SET enable_analyzer = 1;
+-- The row numbers in the posting lists follow the physical order of the rows, which depends on the sorting key direction.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS tab_scoring_attach;
 DROP TABLE IF EXISTS tab_scoring_no_codec;
