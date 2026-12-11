@@ -15,7 +15,8 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
     DROP USER IF EXISTS ${user};
     CREATE USER ${user} NOT IDENTIFIED;
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user};
-    CREATE TABLE ${db}.ts ENGINE = TimeSeries;
+    -- Version 12 is the last one with a time ranges table, which timeSeriesTimeRanges returns.
+    CREATE TABLE ${db}.ts ENGINE = TimeSeries SETTINGS version = 12;
     CREATE TABLE ${db}.mf (metric_family String, type String, unit String, help String) ENGINE = MergeTree ORDER BY metric_family;
     CREATE TABLE ${db}.ts_external ENGINE = TimeSeries SETTINGS version = 9 METRIC FAMILIES ${db}.mf;
     INSERT INTO ${db}.mf VALUES ('external', 'gauge', '', '');

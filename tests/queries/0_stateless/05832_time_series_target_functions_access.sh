@@ -17,7 +17,8 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
     DROP USER IF EXISTS ${user};
     CREATE USER ${user} NOT IDENTIFIED;
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user};
-    CREATE TABLE ${db}.ts ENGINE = TimeSeries;
+    -- Version 12 is the last one with a time ranges table, which timeSeriesTimeRanges returns.
+    CREATE TABLE ${db}.ts ENGINE = TimeSeries SETTINGS version = 12;
     CREATE TABLE ${db}.mt (x UInt8) ENGINE = MergeTree ORDER BY x;
     INSERT INTO ${db}.ts (metric_name, tags, samples) VALUES ('m', map('job', 'a'), [(toDateTime64(140, 3), 1)]);
 "
