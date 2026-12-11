@@ -1,0 +1,12 @@
+n8191	65528	UInt16
+n16	UInt16
+const-const	65536	UInt32
+vector-const	65536	UInt32
+const-vector	65536	UInt32
+vector-vector	65536	UInt32
+rows	0	65536
+rows	1	57536
+rows	2	49536
+n100000	800000	UInt32
+nullable	65536	Nullable(UInt32)
+lowcardinality	65536	LowCardinality(UInt32)
