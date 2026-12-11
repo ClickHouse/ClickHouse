@@ -133,8 +133,7 @@ StoragePtr TableFunctionMergeTreeParts::executeImpl(
 ColumnsDescription TableFunctionMergeTreeParts::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
     /// `DESCRIBE` stops here and never creates the disk, so the restrictions on the disk description that
-    /// are known before the disk exists (the `dynamic_disk_allow_*` settings, the local paths, the S3
-    /// credentials) are checked here, so that `DESCRIBE` accepts only what a read would accept.
+    /// are known before the disk exists (the local paths, the S3 credentials) are checked here, so that `DESCRIBE` accepts only what a read would accept.
     DiskFromAST::validateTransientDisk(disk_function_ast, context);
     return parseColumnsListFromString(structure, context);
 }
@@ -464,8 +463,8 @@ void TableFunctionMergeTreeParts::parseArguments(const ASTPtr & ast_function, Co
 
         /// Access is checked before the disk exists, so the source to check it for has to be readable
         /// from the description itself: the `type` (and `object_storage_type`) must be given literally.
-        /// A substitution (`from_env`, `from_zk`, `include`) or a wrapper disk cannot tell what kind of
-        /// source the query is going to read, so they are rejected here, before any of it is resolved.
+        /// A wrapper disk cannot tell what kind of source the query is going to read, so it is rejected
+        /// here, before the disk is created.
         /// The location keys are taken along the way: they are what a filtered source grant is matched
         /// against.
         ///
@@ -486,13 +485,6 @@ void TableFunctionMergeTreeParts::parseArguments(const ASTPtr & ast_function, Co
             if (!key)
                 continue;
 
-            /// `include` pulls a part of the description out of the server configuration, so the disk that
-            /// is finally created can have a different backend than the `type` written in the query. The
-            /// access check runs before any of that is resolved, so `include` is rejected outright - it is
-            /// the only way to keep the checked source and the created source the same.
-            if (key->name() == "include")
-                throw_bad_argument(disk_arg_num, "`include` is not allowed in the disk description");
-
             /// The disk is query-local and never registered, so a `name` could not refer to anything.
             /// `createTransientDisk` rejects it as well, but `DESCRIBE` never gets that far, so it is
             /// rejected here, where every way of using the table function passes.
@@ -511,7 +503,7 @@ void TableFunctionMergeTreeParts::parseArguments(const ASTPtr & ast_function, Co
             {
                 auto value_literal = evaluateConstantExpressionOrIdentifierAsLiteral(value_ast, context);
                 auto literal_value = checkAndGetLiteralArgument<String>(value_literal, key->name());
-                if (!literal_value.starts_with("from_env") && !literal_value.starts_with("from_zk") && !literal_value.contains('{'))
+                if (!literal_value.contains('{'))
                     value = std::move(literal_value);
             }
 

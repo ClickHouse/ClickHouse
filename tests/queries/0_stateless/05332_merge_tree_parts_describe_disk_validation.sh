@@ -3,8 +3,7 @@
 # no-shared-merge-tree: custom disk
 
 # `DESCRIBE` of `mergeTreeParts` never creates the disk, but it must still reject a disk description
-# that every read rejects: a local path outside `custom_local_disks_base_directory`, or a `from_env`
-# substitution while `dynamic_disk_allow_from_env` is off.
+# that every read rejects: a local path outside `custom_local_disks_base_directory`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -36,8 +35,5 @@ describe "type = object_storage, object_storage_type = local, metadata_type = pl
 
 echo "-- the metadata of an object storage disk outside the base directory"
 describe "type = object_storage, object_storage_type = local, metadata_type = local, path = '${INSIDE_ROOT}object/', metadata_path = '${OUTSIDE_ROOT}'"
-
-echo "-- from_env without dynamic_disk_allow_from_env"
-describe "type = local, path = 'from_env CLICKHOUSE_MTP_DESCRIBE_PATH'"
 
 test -d "${OUTSIDE_ROOT}" && echo "a directory was created outside the base directory" || echo "no directory"
