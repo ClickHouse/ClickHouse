@@ -696,8 +696,8 @@ public:
     /// `__getScalar('<hash of the subquery>')`). Meant for keys where a wrong match only costs a worse
     /// estimate, such as the hash-table-stats key.
     ///
-    /// With `folded_constants`, which is for `build_independent`, a constant that the query folded from a
-    /// non-deterministic expression is hashed as that expression rather than by its value (see
+    /// With `folded_constants` (only with `build_independent`), a constant that the query folded from a non-deterministic
+    /// expression is hashed as that expression rather than by its value (see
     /// `QueryFoldedConstantsCache::recordSource`), and the names that spell the value of a constant are left out. The
     /// key is then the same in the next execution of a query filtering on `now()`, but it no longer tells apart the
     /// values the two builds of one query read, so it is not for matching them.

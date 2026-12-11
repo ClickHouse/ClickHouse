@@ -507,6 +507,7 @@ void ActionsDAG::Node::updateOwnHash(
     bool for_autopr_plan_matching,
     const QueryFoldedConstantsCache * folded_constants) const
 {
+    chassert(!folded_constants || build_independent);
     hash_state.update(type);
 
     /// A derived node's name is a label this build chose, not part of what the node computes - the type,
@@ -532,7 +533,7 @@ void ActionsDAG::Node::updateOwnHash(
     /// already the same in every build. Normalizing there would be all cost and no benefit: a column
     /// genuinely named `__table1.id` would be merged with one named `__table2.id`, and two different
     /// PREWHERE predicates would share a statistics entry.
-    /// The name of an INPUT holding a constant can spell the constant's value: a lambda names a captured constant so.
+    /// A lambda names a captured constant after its value: hashing that name would make the hash differ between executions.
     const bool name_spells_constant = folded_constants && type == ActionType::INPUT && column;
     if (!result_name.empty() && (!build_independent || type == ActionType::INPUT) && !name_spells_constant)
     {
@@ -627,6 +628,7 @@ void ActionsDAG::Node::updateOwnHash(
         /// the DAG around them. Skipping only its value keeps the single-replica and parallel-replicas
         /// plan builds matching without dropping any other constant's value (it still serializes
         /// normally for distributed propagation).
+        /// A folded constant is hashed as its source expression instead of its value, which changes between executions.
         if (auto source = folded_constants ? folded_constants->tryGetSource(*column) : 0)
             hash_state.update(source);
         else if (!is_runtime_filter_id && (with_variable_size_constant_values || isConstantValueInCacheKey(*this)))
