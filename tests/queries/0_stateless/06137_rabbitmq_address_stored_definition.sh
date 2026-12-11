@@ -27,6 +27,7 @@ echo "ATTACH TABLE invalid (x UInt64) ENGINE = RabbitMQ SETTINGS ${invalid_setti
 
 $CLICKHOUSE_LOCAL --path="${data}" -m -q "
     SELECT name FROM system.tables WHERE database = 'legacy' ORDER BY name;
+    INSERT INTO legacy.invalid VALUES (1); -- { serverError BAD_ARGUMENTS }
     DROP TABLE legacy.invalid;
     DROP TABLE legacy.literal;
     SELECT count() FROM system.tables WHERE database = 'legacy';
