@@ -71,13 +71,24 @@ void ColumnVector<T>::deserializeAndInsertFromArena(ReadBuffer & in, const IColu
 template <typename T>
 void ColumnVector<T>::updateHashWithValue(size_t n, SipHash & hash) const
 {
-    hash.update(data[n]);
+    /// `IPv6` is in network order on every platform.
+    if constexpr (std::is_same_v<T, IPv6>)
+        hash.update(reinterpret_cast<const char *>(&data[n]), sizeof(T));
+    else
+        hash.update(data[n]);
 }
 
 template <typename T>
 void ColumnVector<T>::updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const
 {
-    hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
+    /// Value by value on big-endian platforms, so that the hash is the same as on little-endian ones.
+    if constexpr (std::endian::native == std::endian::big && sizeof(T) > 1)
+    {
+        for (size_t i = begin; i < end; ++i)
+            updateHashWithValue(i, hash);
+    }
+    else
+        hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
 }
 
 /// Finalized per-row CRC32C hash of a value of type T (seeded with `WEAK_HASH32_INITIAL_VALUE`).
