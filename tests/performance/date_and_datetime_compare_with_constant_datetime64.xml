@@ -7,8 +7,8 @@
     <!-- A column of `Date` or `DateTime` compared with a constant `DateTime64`, which is, for example,
          the type of a `datetime` literal of the Kusto dialect. -->
     <query>SELECT count() FROM hits_100m_single WHERE EventDate >= toDateTime64('2013-07-15 00:00:00', 9, 'UTC')</query>
-    <query>SELECT count() FROM hits_100m_single WHERE EventDate >= toDateTime64('2013-07-14 00:00:00', 9, 'UTC') AND EventDate <= toDateTime64('2013-07-15 00:00:00', 9, 'UTC')</query>
+    <query>SELECT count() FROM hits_100m_single WHERE EventDate >= toDateTime64('2013-07-14 00:00:00', 9, 'UTC') AND EventDate &lt;= toDateTime64('2013-07-15 00:00:00', 9, 'UTC')</query>
     <query>SELECT count() FROM hits_100m_single WHERE EventDate = toDateTime64('2013-07-15 00:00:00', 3, 'UTC')</query>
     <query>SELECT count() FROM hits_100m_single WHERE EventTime >= toDateTime64('2013-07-15 12:00:00', 9, 'UTC')</query>
-    <query>SELECT count() FROM hits_100m_single WHERE EventTime >= toDateTime64('2013-07-14 00:00:00', 3, 'UTC') AND EventTime < toDateTime64('2013-07-15 00:00:00', 3, 'UTC')</query>
+    <query>SELECT count() FROM hits_100m_single WHERE EventTime >= toDateTime64('2013-07-14 00:00:00', 3, 'UTC') AND EventTime &lt; toDateTime64('2013-07-15 00:00:00', 3, 'UTC')</query>
 </test>
