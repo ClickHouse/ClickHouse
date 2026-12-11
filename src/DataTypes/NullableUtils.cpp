@@ -13,6 +13,8 @@
 #include <Interpreters/Context.h>
 #include <Common/assert_cast.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -103,7 +105,7 @@ ColumnPtr getOuterNullMap(const IColumn & column)
     return nullptr;
 }
 
-ColumnPtr extractNestedColumnsAndNullMap(ColumnRawPtrs & key_columns, ConstNullMapPtr & null_map)
+ColumnPtr extractNestedColumnsAndNullMap(ColumnRawPtrs & key_columns, std::optional<NullMapView> & null_map)
 {
     ColumnPtr null_map_holder;
     for (auto & column : key_columns)
@@ -124,7 +126,9 @@ ColumnPtr extractNestedColumnsAndNullMap(ColumnRawPtrs & key_columns, ConstNullM
         }
     }
 
-    null_map = null_map_holder ? &assert_cast<const ColumnUInt8 &>(*null_map_holder).getData() : nullptr;
+    null_map.reset();
+    if (null_map_holder)
+        null_map = assert_cast<const ColumnUInt8 &>(*null_map_holder).getData();
     return null_map_holder;
 }
 

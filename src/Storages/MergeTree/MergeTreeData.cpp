@@ -299,6 +299,7 @@ namespace Setting
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
     extern const SettingsBool allow_suspicious_indexes;
+    extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool allow_minmax_index_for_json;
     extern const SettingsBool alter_move_to_space_execute_async;
     extern const SettingsBool alter_partition_verbose_result;
@@ -1272,19 +1273,19 @@ VirtualColumnsDescription MergeTreeData::createVirtuals(const KeyDescription * p
 {
     VirtualColumnsDescription desc;
 
-    desc.addEphemeral("_part", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Name of part", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_part_index", std::make_shared<DataTypeUInt64>(), "Sequential index of the part in the query result", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
-    desc.addEphemeral("_part_starting_offset", std::make_shared<DataTypeUInt64>(), "Cumulative starting row of the part in the query result", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
-    desc.addEphemeral("_part_uuid", std::make_shared<DataTypeUUID>(), "Unique part identifier (if enabled MergeTree setting assign_part_uuids)", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_part", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Name of part", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_part_index", make_intrusive<DataTypeUInt64>(), "Sequential index of the part in the query result", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
+    desc.addEphemeral("_part_starting_offset", make_intrusive<DataTypeUInt64>(), "Cumulative starting row of the part in the query result", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
+    desc.addEphemeral("_part_uuid", make_intrusive<DataTypeUUID>(), "Unique part identifier (if enabled MergeTree setting assign_part_uuids)", VirtualsMaterializationPlace::Reader);
     desc.addEphemeral(PartitionIdColumn::name, PartitionIdColumn::type, "Name of partition", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_sample_factor", std::make_shared<DataTypeFloat64>(), "Sample factor (from the query)", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
-    desc.addEphemeral("_part_offset", std::make_shared<DataTypeUInt64>(), "Number of row in the part", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_part_granule_offset", std::make_shared<DataTypeUInt64>(), "Number of granule in the part", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_sample_factor", make_intrusive<DataTypeFloat64>(), "Sample factor (from the query)", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
+    desc.addEphemeral("_part_offset", make_intrusive<DataTypeUInt64>(), "Number of row in the part", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_part_granule_offset", make_intrusive<DataTypeUInt64>(), "Number of granule in the part", VirtualsMaterializationPlace::Reader);
     desc.addEphemeral(PartDataVersionColumn::name, PartDataVersionColumn::type, "Data version of part (either min block number or mutation version)", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_disk_name", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Disk name", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
-    desc.addEphemeral("_distance", std::make_shared<DataTypeFloat32>(), "Pre-computed distance for vector search queries", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
+    desc.addEphemeral("_disk_name", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Disk name", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
+    desc.addEphemeral("_distance", make_intrusive<DataTypeFloat32>(), "Pre-computed distance for vector search queries", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
 
     if (partition_key && partition_key->sample_block.columns() > 0)
         desc.addEphemeral(PartitionValueColumn::name, PartitionValueColumn::type(partition_key), "Value (a tuple) of a PARTITION BY expression", VirtualsMaterializationPlace::Reader);
@@ -1668,6 +1669,9 @@ void MergeTreeData::checkProperties(
     ContextPtr local_context,
     const MergeTreeSettings * alter_effective_settings) const
 {
+    /// The settings the table will have after this operation, used by the checks that also run on load.
+    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *getSettings();
+
     if (!new_metadata.sorting_key.definition_ast && !allow_empty_sorting_key)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "ORDER BY cannot be empty");
 
@@ -1680,6 +1684,8 @@ void MergeTreeData::checkProperties(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Primary key must be a prefix of the sorting key, but its length: "
             "{} is greater than the sorting key length: {}", primary_key_size, sorting_key_size);
 
+    /// These two are not checked on load, so they use the current settings.
+    /// A change that turns them off is then not rejected because of the existing indices.
     bool allow_suspicious_indices = (*getSettings())[MergeTreeSetting::allow_suspicious_indices];
     if (local_context)
         allow_suspicious_indices = local_context->getSettingsRef()[Setting::allow_suspicious_indexes];
@@ -1833,7 +1839,7 @@ void MergeTreeData::checkProperties(
 
                 if (!is_stored_definition && !allow_minmax_index_for_json)
                     checkMinMaxIndexForJSON(index);
-                MergeTreeIndexFactory::instance().validate(index, is_stored_definition, *getSettings());
+                MergeTreeIndexFactory::instance().validate(index, is_stored_definition, effective_settings);
 
                 if (!is_stored_definition)
                 {
@@ -1904,7 +1910,7 @@ void MergeTreeData::checkProperties(
     ///     INSERT INTO tab SELECT number, [toFloat32(number), 0.] FROM numbers(10000);
     ///     WITH [1., 0.] AS reference_vec SELECT id, L2Distance(vec, reference_vec) FROM tab PREWHERE toLowCardinality(10) ORDER BY L2Distance(vec, reference_vec) ASC LIMIT 100;
     /// As a workaround, force enabled adaptive index granularity for now (it is the default anyways).
-    if (new_metadata.secondary_indices.hasType("vector_similarity") && (*getSettings())[MergeTreeSetting::index_granularity_bytes] == 0)
+    if (new_metadata.secondary_indices.hasType("vector_similarity") && effective_settings[MergeTreeSetting::index_granularity_bytes] == 0)
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
             "Vector similarity index can only be used with MergeTree setting 'index_granularity_bytes' != 0");
 
@@ -1933,9 +1939,8 @@ void MergeTreeData::checkProperties(
             if (projections_names.contains(projection.name))
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Projection with name {} already exists", backQuote(projection.name));
 
-            const auto settings = getSettings();
-            if (projections_names.size() >= (*settings)[MergeTreeSetting::max_projections])
-                throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Maximum limit of {} projection(s) exceeded", (*settings)[MergeTreeSetting::max_projections].value);
+            if (projections_names.size() >= effective_settings[MergeTreeSetting::max_projections])
+                throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Maximum limit of {} projection(s) exceeded", effective_settings[MergeTreeSetting::max_projections].value);
 
             /// A projection body cannot be altered (`MODIFY PROJECTION` replaces settings only and is
             /// re-validated here as part of the new metadata), so we do not look it up in the old metadata.
@@ -1946,7 +1951,8 @@ void MergeTreeData::checkProperties(
                 is_stored_definition,
                 is_aggregate,
                 true /* allow_nullable_key */,
-                local_context);
+                local_context,
+                alter_effective_settings);
 
             projections_names.insert(projection.name);
         }
@@ -1969,7 +1975,6 @@ void MergeTreeData::checkProperties(
     /// to the default). `getDefaultSettings()` is virtual, so it must NOT be called here: this
     /// runs from `setProperties` during the base `MergeTreeData` constructor, before the derived
     /// vtable exists.
-    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *getSettings();
     /// The settings the table has BEFORE this operation. On CREATE / ATTACH this equals
     /// `effective_settings` (no pending change). On the `checkAlterIsPossible` path it is the OLD
     /// (pre-`ALTER`) value, while `effective_settings` is the post-`ALTER` value; the difference
@@ -2519,6 +2524,45 @@ void MergeTreeData::checkKeyExpressionNamesForCollision(const StorageInMemoryMet
             "other when it is written or queried. Rename the column or change the expression. "
             "To suppress this exception, rerun the command with setting 'allow_suspicious_indices = 1'",
             name, owner, backQuote(name));
+    }
+}
+
+void MergeTreeData::checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata)
+{
+    /// (is a column TTL, TTL, column). The column that owns a column TTL is only in the message.
+    using Violation = std::tuple<bool, String, String>;
+    using Violations = std::vector<std::pair<Violation, String>>;
+    auto get_violations = [](const StorageInMemoryMetadata & metadata)
+    {
+        Violations violations;
+        auto add = [&](const String & owner, bool is_column_ttl, const ASTPtr & definition, const TTLDescription & ttl)
+        {
+            for (const auto & column : ttl.columns_named_like_expressions)
+                violations.push_back({{is_column_ttl, definition->formatForErrorMessage(), column}, owner});
+        };
+
+        const auto & table_ttl = metadata.table_ttl;
+        add("table TTL", false, table_ttl.definition_ast, table_ttl.rows_ttl);
+        for (const auto * ttls : {&table_ttl.rows_where_ttl, &table_ttl.move_ttl, &table_ttl.recompression_ttl, &table_ttl.group_by_ttl})
+            for (const auto & ttl : *ttls)
+                add("table TTL", false, table_ttl.definition_ast, ttl);
+        for (const auto & [name, ttl] : metadata.column_ttls_by_name)
+            add("TTL of column " + backQuoteIfNeed(name), true, ttl.expression_ast, ttl);
+        return violations;
+    };
+
+    const Violations old_violations = old_metadata ? get_violations(*old_metadata) : Violations{};
+    for (const auto & [violation, owner] : get_violations(new_metadata))
+    {
+        if (std::ranges::contains(old_violations, violation, &Violations::value_type::first))
+            continue;
+
+        const auto & [is_column_ttl, definition, column] = violation;
+        throw Exception(ErrorCodes::BAD_TTL_EXPRESSION,
+            "The {} {} has a part with the same name as the column {}, so the TTL would use one in place of the other. "
+            "Rename the column or change the TTL. "
+            "To suppress this exception, rerun the command with setting 'allow_suspicious_ttl_expressions = 1'",
+            owner, definition, backQuote(column));
     }
 }
 
@@ -7750,6 +7794,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
         auto copy = getDefaultSettings();
         copy->applyChanges(new_changes, local_context, /*is_loading_from_existing_metadata=*/true);
+        if (auto runtime_overrides = getRuntimeSettingsOverrides())
+            copy->applyChanges(*runtime_overrides, local_context, /*is_loading_from_existing_metadata=*/true);
         alter_effective_settings = std::move(copy);
     }
 
@@ -7765,8 +7811,30 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// What this ALTER changes for the table, however it was written: `MODIFY SETTING`, `RESET SETTING`, or
     /// an override simply gone from the new list.
     if (!is_replay_on_another_replica)
+    {
         local_context->checkMergeTreeSettingsConstraints(
             *settings_from_storage, alter_effective_settings->changesFrom(*settings_from_storage));
+
+        /// A runtime override hides a definition change of its setting above, but the replicas without it get the change.
+        if (auto runtime_overrides = getRuntimeSettingsOverrides(); runtime_overrides && !runtime_overrides->empty())
+        {
+            const auto definition_settings = [&](const StorageInMemoryMetadata & metadata)
+            {
+                auto result = getDefaultSettings();
+                if (metadata.hasSettingsChanges())
+                    result->applyChangesLeavingDiskUnresolved(metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes);
+                return result;
+            };
+            const auto old_definition = definition_settings(old_metadata);
+            const auto new_definition = definition_settings(new_metadata);
+
+            SettingsChanges hidden_changes;
+            for (const auto & change : *runtime_overrides)
+                if (auto value = new_definition->get(change.name); value != old_definition->get(change.name))
+                    hidden_changes.emplace_back(change.name, std::move(value));
+            local_context->checkMergeTreeSettingsConstraints(*old_definition, hidden_changes);
+        }
+    }
 
     const auto & new_disk = (*alter_effective_settings)[MergeTreeSetting::disk];
     const auto new_storage_policy = new_disk.changed
@@ -7885,6 +7953,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkColumnTTLsForKeyColumns(new_metadata, old_metadata);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_indexes])
         checkKeyExpressionNamesForCollision(new_metadata, &old_metadata);
+    if (!is_secondary_replay && !settings[Setting::allow_suspicious_ttl_expressions])
+        checkTTLExpressionNamesForCollision(new_metadata, &old_metadata);
 
     /// The TTL is analyzed while the table is loaded, when the table itself cannot be read yet.
     const bool modifies_ttl = std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL; });
@@ -7907,77 +7977,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
 
     if (old_metadata.hasSettingsChanges())
-    {
-        auto current_changes = old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes;
-        auto new_changes = new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes;
-
-        MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
-        MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
-
-        bool found_disk_setting = false;
-        bool found_storage_policy_setting = false;
-
-        for (const auto & changed_setting : new_changes)
-        {
-            const auto & setting_name = changed_setting.name;
-            const auto & new_value = changed_setting.value;
-            MergeTreeSettings::checkCanSet(setting_name, new_value);
-            const Field * current_value = current_changes.tryGet(setting_name);
-
-            if ((!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
-            {
-                throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
-            }
-
-            if (!current_value && MergeTreeSettings::isPartFormatSetting(setting_name))
-            {
-                MergeTreeSettings copy = *getSettings();
-                copy.applyChange(changed_setting, local_context, /*is_loading_from_existing_metadata=*/true);
-                String reason;
-                if (!canUsePolymorphicParts(copy, reason) && !reason.empty())
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't change settings. Reason: {}", reason);
-            }
-
-            if (setting_name == "storage_policy")
-            {
-                checkStoragePolicy(local_context->getStoragePolicy(new_value.safeGet<String>()));
-                found_storage_policy_setting = true;
-            }
-            else if (setting_name == "disk")
-            {
-                checkStoragePolicy(local_context->getStoragePolicyFromDisk(new_value.safeGet<String>()));
-                found_disk_setting = true;
-            }
-        }
-
-        if (found_storage_policy_setting && found_disk_setting)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "MergeTree settings `storage_policy` and `disk` cannot be specified at the same time");
-
-        /// Check if it is safe to reset the settings
-        for (const auto & current_setting : current_changes)
-        {
-            const auto & setting_name = current_setting.name;
-            const Field * new_value = new_changes.tryGet(setting_name);
-            /// Prevent unsetting readonly setting
-            if (isReadonlySetting(setting_name) && !new_value)
-            {
-                throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
-            }
-
-            if (MergeTreeSettings::isPartFormatSetting(setting_name) && !new_value)
-            {
-                /// Use default settings + new and check if doesn't affect part format settings
-                auto copy = getDefaultSettings();
-                copy->applyChangesLeavingDiskUnresolved(new_changes);
-                String reason;
-                if (!canUsePolymorphicParts(*copy, reason) && !reason.empty())
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't change settings. Reason: {}", reason);
-            }
-
-        }
-    }
+        checkSettingsChange(
+            old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
+            new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
+            local_context,
+            disk_setting_changed);
 
     if (!dropped_columns.empty())
     {
@@ -8333,16 +8337,92 @@ bool MergeTreeData::containsTableDataOnNewDisk(const DiskPtr & disk) const
     return false;
 }
 
+void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const
+{
+    MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
+    MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
+
+    bool found_disk_setting = false;
+    bool found_storage_policy_setting = false;
+
+    for (const auto & changed_setting : new_changes)
+    {
+        const auto & setting_name = changed_setting.name;
+        const auto & new_value = changed_setting.value;
+        MergeTreeSettings::checkCanSet(setting_name, new_value);
+        const Field * current_value = current_changes.tryGet(setting_name);
+
+        if ((!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
+        {
+            throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
+        }
+
+        if (!current_value && MergeTreeSettings::isPartFormatSetting(setting_name))
+        {
+            MergeTreeSettings copy = *getSettings();
+            copy.applyChange(changed_setting, local_context, /*is_loading_from_existing_metadata=*/true);
+            String reason;
+            if (!canUsePolymorphicParts(copy, reason) && !reason.empty())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't change settings. Reason: {}", reason);
+        }
+
+        if (setting_name == "storage_policy")
+        {
+            checkStoragePolicy(local_context->getStoragePolicy(new_value.safeGet<String>()));
+            found_storage_policy_setting = true;
+        }
+        else if (setting_name == "disk")
+        {
+            checkStoragePolicy(local_context->getStoragePolicyFromDisk(new_value.safeGet<String>()));
+            found_disk_setting = true;
+        }
+    }
+
+    if (found_storage_policy_setting && found_disk_setting)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "MergeTree settings `storage_policy` and `disk` cannot be specified at the same time");
+
+    /// Check if it is safe to reset the settings
+    for (const auto & current_setting : current_changes)
+    {
+        const auto & setting_name = current_setting.name;
+        const Field * new_value = new_changes.tryGet(setting_name);
+        /// Prevent unsetting readonly setting
+        if (isReadonlySetting(setting_name) && !new_value)
+        {
+            throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
+        }
+
+        if (MergeTreeSettings::isPartFormatSetting(setting_name) && !new_value)
+        {
+            /// Use default settings + new and check if doesn't affect part format settings
+            auto copy = getDefaultSettings();
+            copy->applyChangesLeavingDiskUnresolved(new_changes);
+            String reason;
+            if (!canUsePolymorphicParts(*copy, reason) && !reason.empty())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't change settings. Reason: {}", reason);
+        }
+
+    }
+}
+
 void MergeTreeData::changeSettings(
     const ASTPtr & new_settings,
     AlterLockHolder & /* table_lock_holder */,
     bool run_sanity_checks)
 {
-    if (new_settings)
+    auto runtime_overrides = getRuntimeSettingsOverrides();
+    if (new_settings || runtime_overrides)
     {
         bool has_storage_policy_changed = false;
 
-        auto new_changes = new_settings->as<const ASTSetQuery &>().changes;
+        auto new_changes = new_settings ? new_settings->as<const ASTSetQuery &>().changes : SettingsChanges{};
+
+        /// Runtime-only overrides. The metadata below gets `new_settings` without them.
+        /// They go last, because the definition can repeat a setting and the last value wins.
+        if (runtime_overrides)
+            new_changes.insert(new_changes.end(), runtime_overrides->begin(), runtime_overrides->end());
         MergeTreeSettings::resolveDiskSetting(new_changes, getContext(), /*is_loading_from_existing_metadata=*/true);
 
         StoragePolicyPtr new_storage_policy = nullptr;
@@ -11293,6 +11373,13 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
 
 void MergeTreeData::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
+    /// Only `create_table = 'create'` guarantees that the RESTORE has created the table.
+    if (((*getSettings())[MergeTreeSetting::table_readonly] || isReadonlyCommitInFlight())
+        && restorer.getRestoreSettings().create_table != RestoreTableCreationMode::kCreate)
+        throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY,
+            "Table is in readonly mode: RESTORE adds data to a table with `table_readonly` only if it creates the table, "
+            "with the setting `create_table = 'create'`");
+
     auto backup = restorer.getBackup();
     if (!backup->hasFiles(data_path_in_backup))
         return;
