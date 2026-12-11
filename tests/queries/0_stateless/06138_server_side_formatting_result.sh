@@ -42,6 +42,14 @@ echo "--- the statistics of JSON"
 $CLICKHOUSE_CLIENT --server-side-formatting --query "SELECT sum(number) FROM numbers(100000) FORMAT JSON SETTINGS max_block_size = 1000" \
     | grep -o '"rows_read": [0-9]*'
 
+# The progress of a scalar subquery, read before the format is created, is counted once.
+for option in "" "--server-side-formatting"
+do
+    $CLICKHOUSE_CLIENT $option --query "SELECT (SELECT count() FROM numbers(100)) AS n FORMAT JSON" \
+        | grep -o '"rows_read": [0-9]*\|"bytes_read": [0-9]*' | tr '\n' ' '
+    echo
+done
+
 echo "--- a large result"
 check "SELECT number, toString(number) FROM numbers(1000000) FORMAT CSV"
 check "SELECT number, toString(number) FROM numbers(1000000) FORMAT JSONEachRow" --compression 1

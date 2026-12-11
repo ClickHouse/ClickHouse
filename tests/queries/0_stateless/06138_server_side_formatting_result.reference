@@ -24,6 +24,8 @@ TabSeparatedWithNames: OK
 OK
 --- the statistics of JSON
 "rows_read": 100000
+"rows_read": 101 "bytes_read": 801 
+"rows_read": 101 "bytes_read": 801 
 --- a large result
 OK
 OK

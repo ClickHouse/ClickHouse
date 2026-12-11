@@ -293,10 +293,21 @@ private:
 class FormattedQueryResult
 {
 public:
-    FormattedQueryResult(const String & format_name, const Block & header, const ContextPtr & context, WriteBufferToCallback::Callback send)
+    /// `progress_before_format` is the progress of the query before the format is created (e.g. of scalar subqueries),
+    /// which later calls of `onProgress` do not include.
+    FormattedQueryResult(
+        const String & format_name,
+        const Block & header,
+        const ContextPtr & context,
+        Progress progress_before_format,
+        WriteBufferToCallback::Callback send)
         : buffer(std::move(send))
         , format(FormatFactory::instance().getOutputFormatParallelIfPossible(format_name, buffer, materializeBlock(header), context))
     {
+        /// Replaces the progress that the format takes from the process list element at creation, which overlaps with it,
+        /// the same way as with the HTTP interface (see `OutputFormatForProgress`).
+        format->setProgress(std::move(progress_before_format));
+
         /// Each block reaches the client as soon as it is formatted, as with the `Native` encoding.
         format->setAutoFlush();
     }
@@ -1894,12 +1905,17 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
         const String format_name = discard_query_data ? "Null" : getOutputFormatNameOfQueryResult(state.query_context, state.parsed_query);
         const String content_type = FormatFactory::instance().getContentType(format_name, getFormatSettings(state.query_context));
 
-        formatted_result.emplace(format_name, pipeline.getHeader(), state.query_context, [this, &state](std::string_view data)
-        {
-            std::lock_guard lock(*callback_mutex);
-            sendFormattedData(state, data);
-            out->sync();
-        });
+        formatted_result.emplace(
+            format_name,
+            pipeline.getHeader(),
+            state.query_context,
+            state.progress_for_formatted_result.fetchAndResetPiecewiseAtomically(),
+            [this, &state](std::string_view data)
+            {
+                std::lock_guard lock(*callback_mutex);
+                sendFormattedData(state, data);
+                out->sync();
+            });
 
         std::lock_guard lock(*callback_mutex);
         sendResultFormat(format_name, content_type);
