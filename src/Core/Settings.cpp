@@ -2269,6 +2269,23 @@ The minimum length of the expression `expr = x1 OR ... expr = xN` for optimizati
     DECLARE(UInt64, optimize_min_inequality_conjunction_chain_length, 3, R"(
 The minimum length of the expression `expr <> x1 AND ... expr <> xN` for optimization
 )", 0) \
+    DECLARE(UInt64, optimize_min_union_of_constants_chain_length, 16, R"(
+The minimum number of queries in a chain of `UNION ALL` or `UNION DISTINCT` of queries that select only literals, with no `FROM` and no other clause, for the chain to be replaced by a single query from the [values](/reference/functions/table-functions/values) table function.
+
+For example, `SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'b' UNION ALL ...` is replaced by `SELECT c1 AS id, c2 AS name FROM values('c1 UInt8, c2 String', (1, 'a'), (2, 'b'), ...)`, and a chain of `UNION DISTINCT` by `SELECT DISTINCT` from the same table function.
+
+Chains of thousands of such queries are written by code generators and by tools that export a table as SQL. Without the replacement, every query of a chain is analyzed, planned and executed separately, which takes a lot of time and memory.
+
+The replacement does not change the names and the types of the columns, nor the rows of the result. Only the order of the rows can differ: without the replacement it is arbitrary, and with the replacement it is the order of the queries in the chain.
+
+A chain is replaced only if the values of every column have a common type that is a number, a string, `Bool`, or `Nullable`, `Array` or `Tuple` of them.
+
+Possible values:
+
+- 0 — The replacement is disabled.
+- Positive integer — The minimum number of queries in a chain.
+)", 0, \
+        {"26.12", 0, 16, "New setting to replace a long chain of `UNION ALL` / `UNION DISTINCT` of queries that select only literals with a single query from the `values` table function. The previous value is 0, so `compatibility` with the versions before 26.12 keeps such chains as they are written."}) \
     \
     DECLARE(UInt64, min_bytes_to_use_direct_io, 0, R"(
 The minimum data volume required for using direct I/O access to the storage disk.

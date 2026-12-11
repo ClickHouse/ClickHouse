@@ -7,11 +7,18 @@
 
 #include <Core/Block.h>
 #include <Storages/StorageValues.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
 
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/QueryTreeBuilder.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/IFunction.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -38,17 +45,96 @@ namespace ErrorCodes
 namespace
 {
 
+/** Evaluates the arguments of the table function, each of them is a row.
+  *
+  * The arguments come from the resolved query tree, where every row is already a constant, and a constant is converted
+  * to AST as `_CAST(<literal>, '<type name>')` if it has a compound type (a row with several columns is a tuple)
+  * or if it is a result of constant folding, see `ConstantNode::toASTImpl`. Evaluated as a generic constant expression,
+  * such an argument takes a separate query analysis, which is about a hundred microseconds for every row,
+  * so it took longer to analyze a table of ten thousand rows than to do anything else with it.
+  *
+  * Here such a cast is evaluated directly instead. It gives the same result as the generic evaluation, because it does
+  * the same: the literal becomes a constant of the same type as in the query tree, and the same function is executed on it.
+  */
+class ArgumentsEvaluator
+{
+public:
+    explicit ArgumentsEvaluator(ContextPtr context_)
+        : context(std::move(context_))
+    {
+    }
+
+    EvaluateConstantExpressionColumnResult evaluate(const ASTPtr & argument)
+    {
+        if (auto result = tryEvaluateCastOfLiteral(argument))
+            return std::move(*result);
+
+        return evaluateConstantExpressionAsColumn(argument, context);
+    }
+
+private:
+    std::optional<EvaluateConstantExpressionColumnResult> tryEvaluateCastOfLiteral(const ASTPtr & argument)
+    {
+        const auto * function = argument->as<ASTFunction>();
+        if (!function || function->name != "_CAST" || !function->arguments || function->arguments->children.size() != 2
+            || function->parameters || function->isWindowFunction() || function->getNullsAction() != NullsAction::EMPTY)
+            return {};
+
+        const auto * value_literal = function->arguments->children[0]->as<ASTLiteral>();
+        const auto * type_literal = function->arguments->children[1]->as<ASTLiteral>();
+        if (!value_literal || !type_literal || type_literal->value.getType() != Field::Types::String)
+            return {};
+
+        const auto & type_name = type_literal->value.safeGet<String>();
+
+        auto constant = buildConstantNodeFromLiteral(value_literal->value, context);
+        const auto & value_type = constant->getResultType();
+        ConstantValue value(constant->getColumn(), value_type);
+
+        /// A cast to the type that the value already has does nothing. The types are compared by name,
+        /// because `IDataType::equals` does not tell `Bool` from `UInt8`, while the cast does.
+        auto value_type_name = value_type->getName();
+        if (value_type_name == type_name)
+            return value;
+
+        ColumnsWithTypeAndName cast_arguments{
+            {value.getColumn(), value_type, ""},
+            {string_type->createColumnConst(1, type_name), string_type, ""}};
+
+        /// Rows of a table mostly have the same types, so the function built for the previous row fits.
+        if (!cast_function || type_name != cast_type_name || value_type_name != cast_value_type_name)
+        {
+            cast_function = FunctionFactory::instance().get("_CAST", context)->build(cast_arguments);
+            cast_type_name = type_name;
+            cast_value_type_name = std::move(value_type_name);
+        }
+
+        const auto & result_type = cast_function->getResultType();
+        auto result_column = cast_function->execute(cast_arguments, result_type, 1, /*dry_run=*/ false);
+        return ConstantValue(ConstantValue::wrapToColumnConst(result_column), result_type);
+    }
+
+    ContextPtr context;
+    const DataTypePtr string_type = std::make_shared<DataTypeString>();
+
+    FunctionBasePtr cast_function;
+    String cast_type_name;
+    String cast_value_type_name;
+};
+
 void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const Block & sample_block, size_t start, ContextPtr context)
 {
     /// The query's format settings, so that a constant outside the window of a `DateTime64` / `Time64` column
     /// follows `date_time_overflow_behavior` exactly as the same constant does in `INSERT ... VALUES`.
     const FormatSettings format_settings = getFormatSettings(context);
 
+    ArgumentsEvaluator evaluator(context);
+
     if (res_columns.size() == 1) /// Parsing arguments as single values
     {
         for (size_t i = start; i < args.size(); ++i)
         {
-            const auto value = evaluateConstantExpressionAsColumn(args[i], context);
+            const auto value = evaluator.evaluate(args[i]);
             const auto & value_column = value.getColumn();
             const auto & value_type = value.getType();
 
@@ -61,7 +147,7 @@ void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const
     {
         for (size_t i = start; i < args.size(); ++i)
         {
-            const auto value = evaluateConstantExpressionAsColumn(args[i], context);
+            const auto value = evaluator.evaluate(args[i]);
             const auto & value_column = value.getColumn();
             const auto & value_type = value.getType();
 
@@ -77,7 +163,7 @@ void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const
 
             /// Convert each tuple element to the corresponding column's type independently (same
             /// per-element semantics as the previous `Field` path), without materializing a `Field`.
-            const ColumnTuple & value_tuple = assert_cast<const ColumnTuple &>(*value_column->convertToFullColumnIfConst());
+            const ColumnTuple & value_tuple = assert_cast<const ColumnTuple &>(value_column->getDataColumn());
             for (size_t j = 0; j < value_types_tuple.size(); ++j)
             {
                 ColumnPtr converted = convertColumnToTypeOrThrow(
@@ -88,9 +174,9 @@ void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const
     }
 }
 
-DataTypes getTypesFromArgument(const ASTPtr & arg, ContextPtr context)
+DataTypes getTypesFromArgument(const ASTPtr & arg, ArgumentsEvaluator & evaluator)
 {
-    const auto value_type = evaluateConstantExpressionAsColumn(arg, context).getType();
+    const auto value_type = evaluator.evaluate(arg).getType();
     if (const DataTypeTuple * type_tuple = typeid_cast<const DataTypeTuple *>(value_type.get()))
         return type_tuple->getElements();
 
@@ -157,10 +243,11 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     }
 
     has_structure_in_arguments = false;
-    DataTypes data_types = getTypesFromArgument(args[0], types_context);
+    ArgumentsEvaluator evaluator(types_context);
+    DataTypes data_types = getTypesFromArgument(args[0], evaluator);
     for (size_t i = 1; i < args.size(); ++i)
     {
-        auto arg_types = getTypesFromArgument(args[i], types_context);
+        auto arg_types = getTypesFromArgument(args[i], evaluator);
         if (data_types.size() != arg_types.size())
             throw Exception(
                 ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,

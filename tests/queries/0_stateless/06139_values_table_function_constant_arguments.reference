@@ -1,0 +1,74 @@
+-- Rows of tuples
+1	a	UInt32	String
+2	b	UInt32	String
+3	c	UInt32	String
+1	a	UInt16	Nullable(String)
+2	b	UInt16	Nullable(String)
+300	\N	UInt16	Nullable(String)
+1	[1]	Float64	Array(Nullable(UInt8))
+-1	[]	Float64	Array(Nullable(UInt8))
+1.5	[NULL]	Float64	Array(Nullable(UInt8))
+-- Rows of single values
+[1]	Array(Nullable(UInt16))
+[]	Array(Nullable(UInt16))
+[NULL,300]	Array(Nullable(UInt16))
+\N	Nullable(Int16)
+1	Nullable(Int16)
+-1	Nullable(Int16)
+[1]	Array(Nullable(Int64))
+[]	Array(Nullable(Int64))
+[NULL,300]	Array(Nullable(Int64))
+\N	Nullable(String)
+a	Nullable(String)
+	Nullable(String)
+-- The values are converted to the types of the columns
+1	x	[1,2]	2020-01-01	1.5	2020-01-01 01:02:03
+1.5	\N	[]	2020-01-02	2	2020-01-01 01:02:03
+-1		[300]	1970-01-02	3.25	1970-01-01 00:00:00
+(1,'x')	{'k':1}	l	00000000-0000-0000-0000-000000000001
+(2,'y')	{}	l	00000000-0000-0000-0000-000000000002
+-- Bool
+true	Bool
+false	Bool
+true	Bool
+false	Bool
+1	UInt8
+0	UInt8
+true	1	Bool	UInt8
+false	2	Bool	UInt8
+true	1	Bool	UInt8
+false	0	Bool	UInt8
+1	true	UInt8	Bool
+0	false	UInt8	Bool
+-- Constant expressions
+2	ab
+3	4
+5	c
+1
+2
+3
+4
+-5
+1	Int64
+2	Int64
+3	Int64
+-- The internal function in the arguments
+1	Nullable(Int64)
+2	Nullable(Int64)
+3	Nullable(Int64)
+4	Nullable(Int64)
+5	Nullable(Int64)
+1	UInt8
+1	UInt8
+1	UInt8
+1	UInt8
+1	a	UInt64	Nullable(String)
+2	\N	UInt64	Nullable(String)
+3	c	UInt64	Nullable(String)
+1	a
+2	3
+-- The errors are the same
+-- The standard clause
+1	a	UInt16	Nullable(String)
+2	b	UInt16	Nullable(String)
+300	\N	UInt16	Nullable(String)

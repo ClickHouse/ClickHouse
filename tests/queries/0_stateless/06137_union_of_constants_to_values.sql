@@ -1,0 +1,111 @@
+-- A chain of `UNION ALL` / `UNION DISTINCT` of queries that select only literals is replaced
+-- by a single query from the `values` table function.
+
+SET optimize_min_union_of_constants_chain_length = 3;
+
+SELECT '-- UNION ALL';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'b' UNION ALL SELECT 3, 'c';
+
+SELECT '-- UNION DISTINCT';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS id, 'a' AS name UNION DISTINCT SELECT 2, 'b' UNION DISTINCT SELECT 1, 'a';
+
+SELECT '-- One column';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 'a' AS name UNION ALL SELECT 'b' UNION ALL SELECT 'c';
+
+SELECT '-- The names of the columns are the names in the first query';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1, 'a' AS x, NULL UNION ALL SELECT 2 AS y, 'b', 3 UNION ALL SELECT 4, 'c' AS z, 5;
+
+SELECT '-- The type of a column is the common type of its values';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS a, 1 AS b, [] AS c, (1, 'a') AS d UNION ALL SELECT 1000, 1.5, [1], (-1, NULL) UNION ALL SELECT -1, NULL, [NULL, 300], (65536, 'b');
+
+SELECT '-- A column of the chain that is named as a column of the table function';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS c2, 2 AS c1 UNION ALL SELECT 3, 4 UNION ALL SELECT 5, 6;
+
+SELECT '-- Parentheses, and the settings of the chain';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+(SELECT 1 AS x) UNION ALL (SELECT 2) UNION ALL (SELECT 3) SETTINGS max_threads = 1;
+
+SELECT '-- In a subquery, with a list of column aliases, in IN';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT x, a, b
+FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) AS t, (SELECT 1, 'a' UNION ALL SELECT 2, 'b' UNION ALL SELECT 3, 'c') AS u (a, b)
+WHERE x IN (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 4) AND a = x;
+
+SELECT '-- A part of a chain';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 UNION DISTINCT SELECT 3 UNION ALL SELECT number FROM numbers(2);
+
+SELECT '-- Not replaced: the chain is too short';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x UNION ALL SELECT 2;
+
+SELECT '-- Not replaced: the optimization is disabled';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS optimize_min_union_of_constants_chain_length = 0;
+
+SELECT '-- Not replaced: not only literals';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 1 + 2;
+
+SELECT '-- Not replaced: a query has something besides the list of literals';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 WHERE 1;
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT DISTINCT 3;
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 FROM system.one;
+
+SELECT '-- Not replaced: the common type is Variant';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 'a';
+
+SELECT '-- Not replaced: Bool and UInt8 are not converted to each other by UNION';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT true AS x UNION ALL SELECT false UNION ALL SELECT 2;
+
+SELECT '-- Not replaced: columns with the same name';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1, 1 UNION ALL SELECT 2, 3 UNION ALL SELECT 4, 5;
+
+SELECT '-- Not replaced: INTERSECT and EXCEPT';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x INTERSECT SELECT 1 INTERSECT SELECT 1;
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x EXCEPT SELECT 2 EXCEPT SELECT 3;
+
+SELECT '-- The errors are the same';
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3, 4; -- { serverError UNION_ALL_RESULT_STRUCTURES_MISMATCH }
+SELECT 1 AS x, 2 AS x UNION ALL SELECT 3, 4 UNION ALL SELECT 5, 6; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT 1 AS x, 2 AS y UNION ALL SELECT 3 AS z, 4 AS z UNION ALL SELECT 5, 6; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 'a' SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
+
+SELECT '-- The rows are in the order of the queries';
+SELECT 3 AS x, 'c' AS y UNION ALL SELECT 1, 'a' UNION ALL SELECT 2, 'b' UNION ALL SELECT 0, 'z';
+
+SELECT '-- INSERT ... SELECT, a view';
+CREATE TABLE t_union_values (id UInt64, name String, value Nullable(Float64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_union_values SELECT 3, 'c', NULL UNION ALL SELECT 1, 'a', 1.5 UNION ALL SELECT 2, 'b', 2;
+SELECT * FROM t_union_values ORDER BY id;
+
+CREATE VIEW v_union_values AS SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'b' UNION ALL SELECT 3, 'c';
+SELECT * FROM v_union_values ORDER BY id;
+SELECT name FROM v_union_values WHERE id = 2;
+
+DROP VIEW v_union_values;
+DROP TABLE t_union_values;
+
+SELECT '-- A subquery is sent to a remote server';
+SELECT dummy, x FROM remote('127.0.0.{1,2}', system.one) AS o
+INNER JOIN (SELECT 0 AS d, 'a' AS x UNION ALL SELECT 0, 'b' UNION ALL SELECT 1, 'c') AS j ON o.dummy = j.d
+ORDER BY ALL;
+SELECT count() FROM remote('127.0.0.{1,2}', system.one) WHERE dummy IN (SELECT 0 UNION ALL SELECT 1 UNION ALL SELECT 2);
+SELECT * FROM remote('127.0.0.2', view(SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, NULL UNION ALL SELECT 300, 'c')) ORDER BY id;
+
+SELECT '-- A read-only query';
+SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) ORDER BY x SETTINGS readonly = 1;

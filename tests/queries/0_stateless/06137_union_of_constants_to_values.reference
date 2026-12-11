@@ -1,0 +1,64 @@
+-- UNION ALL
+SELECT __table1.c1 AS id, __table1.c2 AS name FROM `values`(\'c1 UInt8, c2 String\', _CAST((1, \'a\'), \'Tuple(UInt8, String)\'), _CAST((2, \'b\'), \'Tuple(UInt8, String)\'), _CAST((3, \'c\'), \'Tuple(UInt8, String)\')) AS __table1
+-- UNION DISTINCT
+SELECT DISTINCT __table1.c1 AS id, __table1.c2 AS name FROM `values`(\'c1 UInt8, c2 String\', _CAST((1, \'a\'), \'Tuple(UInt8, String)\'), _CAST((2, \'b\'), \'Tuple(UInt8, String)\'), _CAST((1, \'a\'), \'Tuple(UInt8, String)\')) AS __table1
+-- One column
+SELECT __table1.c1 AS name FROM `values`(\'c1 String\', \'a\', \'b\', \'c\') AS __table1
+-- The names of the columns are the names in the first query
+SELECT __table1.c1 AS `1`, __table1.c2 AS x, __table1.c3 AS `NULL` FROM `values`(\'c1 UInt8, c2 String, c3 Nullable(UInt8)\', _CAST((1, \'a\', NULL), \'Tuple(UInt8, String, Nullable(UInt8))\'), _CAST((2, \'b\', 3), \'Tuple(UInt8, String, Nullable(UInt8))\'), _CAST((4, \'c\', 5), \'Tuple(UInt8, String, Nullable(UInt8))\')) AS __table1
+-- The type of a column is the common type of its values
+SELECT __table1.c1 AS a, __table1.c2 AS b, __table1.c3 AS c, __table1.c4 AS d FROM `values`(\'c1 Int32, c2 Nullable(Float64), c3 Array(Nullable(UInt16)), c4 Tuple(Int64, Nullable(String))\', _CAST((1, 1., [], (1, \'a\')), \'Tuple(Int32, Nullable(Float64), Array(Nullable(UInt16)), Tuple(Int64, Nullable(String)))\'), _CAST((1000, 1.5, [1], (-1, NULL)), \'Tuple(Int32, Nullable(Float64), Array(Nullable(UInt16)), Tuple(Int64, Nullable(String)))\'), _CAST((-1, NULL, [NULL, 300], (65536, \'b\')), \'Tuple(Int32, Nullable(Float64), Array(Nullable(UInt16)), Tuple(Int64, Nullable(String)))\')) AS __table1
+-- A column of the chain that is named as a column of the table function
+SELECT __table1._c1 AS c2, __table1._c2 AS c1 FROM `values`(\'_c1 UInt8, _c2 UInt8\', _CAST((1, 2), \'Tuple(UInt8, UInt8)\'), _CAST((3, 4), \'Tuple(UInt8, UInt8)\'), _CAST((5, 6), \'Tuple(UInt8, UInt8)\')) AS __table1
+-- Parentheses, and the settings of the chain
+SELECT __table1.c1 AS x FROM `values`(\'c1 UInt8\', 1, 2, 3) AS __table1
+-- In a subquery, with a list of column aliases, in IN
+SELECT __table1.x AS x, __table3.a AS a, __table3.b AS b FROM (SELECT __table2.c1 AS x FROM `values`(\'c1 UInt8\', 1, 2, 3) AS __table2) AS __table1 ALL INNER JOIN (SELECT __table4.c1 AS a, __table4.c2 AS b FROM `values`(\'c1 UInt8, c2 String\', _CAST((1, \'a\'), \'Tuple(UInt8, String)\'), _CAST((2, \'b\'), \'Tuple(UInt8, String)\'), _CAST((3, \'c\'), \'Tuple(UInt8, String)\')) AS __table4) AS __table3 ON equals(__table3.a, __table1.x) WHERE in(__table1.x, (SELECT __table1.c1 AS `1` FROM `values`(\'c1 UInt8\', 1, 2, 4) AS __table1))
+-- A part of a chain
+(SELECT DISTINCT __table2.c1 AS x FROM `values`(\'c1 UInt8\', 1, 2, 3, 3) AS __table2) UNION ALL (SELECT __table4.number AS number FROM numbers(2) AS __table4)
+-- Not replaced: the chain is too short
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4)
+-- Not replaced: the optimization is disabled
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL SELECT 3 AS `3` FROM system.one AS __table6 SETTINGS optimize_min_union_of_constants_chain_length = 0
+-- Not replaced: not only literals
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL (SELECT plus(1, 2) AS `plus(1, 2)` FROM system.one AS __table6)
+-- Not replaced: a query has something besides the list of literals
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL (SELECT 3 AS `3` FROM system.one AS __table6 WHERE 1)
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL (SELECT DISTINCT 3 AS `3` FROM system.one AS __table6)
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL (SELECT 3 AS `3` FROM system.one AS __table6)
+-- Not replaced: the common type is Variant
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL (SELECT \'a\' AS `\'a\'` FROM system.one AS __table6)
+-- Not replaced: Bool and UInt8 are not converted to each other by UNION
+(SELECT true AS x FROM system.one AS __table2) UNION ALL (SELECT false AS `false` FROM system.one AS __table4) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table6)
+-- Not replaced: columns with the same name
+(SELECT 1 AS `1`, 1 AS `1` FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2`, 3 AS `3` FROM system.one AS __table4) UNION ALL (SELECT 4 AS `4`, 5 AS `5` FROM system.one AS __table6)
+-- Not replaced: INTERSECT and EXCEPT
+((SELECT 1 AS x FROM system.one AS __table3) INTERSECT ALL (SELECT 1 AS `1` FROM system.one AS __table5)) INTERSECT ALL (SELECT 1 AS `1` FROM system.one AS __table7)
+((SELECT 1 AS x FROM system.one AS __table3) EXCEPT ALL (SELECT 2 AS `2` FROM system.one AS __table5)) EXCEPT ALL (SELECT 3 AS `3` FROM system.one AS __table7)
+-- The errors are the same
+-- The rows are in the order of the queries
+3	c
+1	a
+2	b
+0	z
+-- INSERT ... SELECT, a view
+1	a	1.5
+2	b	2
+3	c	\N
+1	a
+2	b
+3	c
+b
+-- A subquery is sent to a remote server
+0	a
+0	a
+0	b
+0	b
+2
+1	a
+2	\N
+300	c
+-- A read-only query
+1
+2
+3

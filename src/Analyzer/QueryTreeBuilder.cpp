@@ -48,6 +48,7 @@
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/UnionOfConstantsToValues.h>
 
 #include <Core/Settings.h>
 
@@ -331,6 +332,31 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
 
     apply_settings(select_with_union_query_typed.settings_ast);
     apply_settings(ASTSelectIntersectExceptQuery::getTrailingSettings(select_lists.children.back()));
+
+    const auto union_mode = select_with_union_query_typed.union_mode;
+    if (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT)
+    {
+        if (auto values = tryBuildValuesFromUnionOfConstants(select_lists.children, updated_context))
+        {
+            auto query_node = std::make_shared<QueryNode>(
+                std::move(updated_context), std::move(settings_changes), std::move(default_settings), std::move(query_parameters));
+
+            query_node->setIsSubquery(is_subquery);
+            query_node->setIsCTE(!cte_data.cte_name.empty());
+            query_node->setCTEName(std::string(cte_data.cte_name));
+            query_node->setIsMaterialized(cte_data.is_materialized);
+            query_node->setIsDistinct(union_mode == SelectUnionMode::UNION_DISTINCT);
+            query_node->setOriginalAST(select_with_union_query);
+
+            query_node->getJoinTreeNode() = std::move(values->table_function);
+            query_node->getProjectionNode() = std::move(values->projection);
+
+            if (aliases)
+                query_node->setProjectionAliasesToOverride(getColumnAliasNames(aliases));
+
+            return query_node;
+        }
+    }
 
     auto union_node = std::make_shared<UnionNode>(
         std::move(updated_context),
@@ -759,10 +785,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     }
     else if (const auto * ast_literal = expression->as<ASTLiteral>())
     {
-        if (context->getSettingsRef()[Setting::use_variant_as_common_type])
-            result = std::make_shared<ConstantNode>(ast_literal->value, applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), ast_literal->value));
-        else
-            result = std::make_shared<ConstantNode>(ast_literal->value);
+        result = buildConstantNodeFromLiteral(ast_literal->value, context);
     }
     else if (const auto * function = expression->as<ASTFunction>())
     {
@@ -1385,6 +1408,14 @@ std::shared_ptr<TableFunctionNode> buildTableFunctionQueryTree(ASTPtr query, Con
 {
     QueryTreeBuilder builder;
     return builder.buildTableFunction(query, context);
+}
+
+std::shared_ptr<ConstantNode> buildConstantNodeFromLiteral(const Field & literal, const ContextPtr & context)
+{
+    if (context->getSettingsRef()[Setting::use_variant_as_common_type])
+        return std::make_shared<ConstantNode>(literal, applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal));
+
+    return std::make_shared<ConstantNode>(literal);
 }
 
 }

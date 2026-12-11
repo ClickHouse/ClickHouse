@@ -1,0 +1,114 @@
+The first query is replaced
+1
+In subqueries
+The results are the same
+1	Tuple(UInt8, String, Nullable(Nothing), UInt64, Int16, Int64, Float64, Float64, Nullable(UInt16), Nullable(String), Bool, Nullable(Bool), UInt16, Array(UInt16), Array(Nothing), Array(Nullable(UInt8)), Array(Nullable(Nothing)), Array(Array(Nullable(Int16))), Array(String), Array(Nullable(Float64)), Tuple(UInt16, Nullable(String)), Tuple(Float64, Tuple(Nullable(UInt8), Nullable(String))), Tuple(Bool, UInt16))	{"1":1,"\'a\'":"a","NULL":null,"u64":1,"i16":1,"i64":-1,"f":1,"big":18446744073709552000,"n":1,"ns":null,"b":true,"nb":true,"bw":1,"a":[],"an":[],"ann":[null],"annn":[null],"aa":[[1],[]],"as":["a","b"],"af":[1,2.5],"t":[1,"a"],"tt":[1,[2,"a"]],"tb":[true,1000]}
+1	Tuple(UInt8, String, Nullable(Nothing), UInt64, Int16, Int64, Float64, Float64, Nullable(UInt16), Nullable(String), Bool, Nullable(Bool), UInt16, Array(UInt16), Array(Nothing), Array(Nullable(UInt8)), Array(Nullable(Nothing)), Array(Array(Nullable(Int16))), Array(String), Array(Nullable(Float64)), Tuple(UInt16, Nullable(String)), Tuple(Float64, Tuple(Nullable(UInt8), Nullable(String))), Tuple(Bool, UInt16))	{"1":1,"\'a\'":"back\\\\slash","NULL":null,"u64":4294967296,"i16":1,"i64":-9223372036854775808,"f":1e100,"big":18446744073709552000,"n":1,"ns":null,"b":false,"nb":true,"bw":1,"a":[],"an":[],"ann":[null],"annn":[null],"aa":[[1],[]],"as":["a","b"],"af":[1,2.5],"t":[1,"a"],"tt":[1,[2,"a"]],"tb":[true,1000]}
+1	Tuple(UInt8, String, Nullable(Nothing), UInt64, Int16, Int64, Float64, Float64, Nullable(UInt16), Nullable(String), Bool, Nullable(Bool), UInt16, Array(UInt16), Array(Nothing), Array(Nullable(UInt8)), Array(Nullable(Nothing)), Array(Array(Nullable(Int16))), Array(String), Array(Nullable(Float64)), Tuple(UInt16, Nullable(String)), Tuple(Float64, Tuple(Nullable(UInt8), Nullable(String))), Tuple(Bool, UInt16))	{"1":1,"\'a\'":"zero\\u0000byte","NULL":null,"u64":256,"i16":1,"i64":4294967295,"f":"nan","big":18446744073709552000,"n":1,"ns":null,"b":true,"nb":true,"bw":1,"a":[],"an":[],"ann":[null],"annn":[null],"aa":[[1],[]],"as":["a","b"],"af":[1,2.5],"t":[1,"a"],"tt":[1,[2,"a"]],"tb":[true,1000]}
+1	Tuple(UInt8, String, Nullable(Nothing), UInt64, Int16, Int64, Float64, Float64, Nullable(UInt16), Nullable(String), Bool, Nullable(Bool), UInt16, Array(UInt16), Array(Nothing), Array(Nullable(UInt8)), Array(Nullable(Nothing)), Array(Array(Nullable(Int16))), Array(String), Array(Nullable(Float64)), Tuple(UInt16, Nullable(String)), Tuple(Float64, Tuple(Nullable(UInt8), Nullable(String))), Tuple(Bool, UInt16))	{"1":2,"\'a\'":"","NULL":null,"u64":256,"i16":-1,"i64":4294967295,"f":1.5,"big":1,"n":null,"ns":"a","b":false,"nb":null,"bw":1000,"a":[1],"an":[],"ann":[],"annn":[null,null],"aa":[[]],"as":[],"af":[-1],"t":[2,"b"],"tt":[-1,[null,"b"]],"tb":[true,1]}
+1	Tuple(UInt8, String, Nullable(Nothing), UInt64, Int16, Int64, Float64, Float64, Nullable(UInt16), Nullable(String), Bool, Nullable(Bool), UInt16, Array(UInt16), Array(Nothing), Array(Nullable(UInt8)), Array(Nullable(Nothing)), Array(Array(Nullable(Int16))), Array(String), Array(Nullable(Float64)), Tuple(UInt16, Nullable(String)), Tuple(Float64, Tuple(Nullable(UInt8), Nullable(String))), Tuple(Bool, UInt16))	{"1":2,"\'a\'":"tab\\there","NULL":null,"u64":18446744073709551615,"i16":-1,"i64":9223372036854775807,"f":"inf","big":1,"n":null,"ns":"a","b":true,"nb":null,"bw":1000,"a":[1],"an":[],"ann":[],"annn":[null,null],"aa":[[]],"as":[],"af":[-1],"t":[2,"b"],"tt":[-1,[null,"b"]],"tb":[true,1]}
+1	Tuple(UInt8, String, Nullable(Nothing), UInt64, Int16, Int64, Float64, Float64, Nullable(UInt16), Nullable(String), Bool, Nullable(Bool), UInt16, Array(UInt16), Array(Nothing), Array(Nullable(UInt8)), Array(Nullable(Nothing)), Array(Array(Nullable(Int16))), Array(String), Array(Nullable(Float64)), Tuple(UInt16, Nullable(String)), Tuple(Float64, Tuple(Nullable(UInt8), Nullable(String))), Tuple(Bool, UInt16))	{"1":2,"\'a\'":"юникод `backtick` \\"quote\\" \'apostrophe\'","NULL":null,"u64":65536,"i16":-1,"i64":0,"f":1e-320,"big":1,"n":null,"ns":"a","b":false,"nb":null,"bw":1000,"a":[1],"an":[],"ann":[],"annn":[null,null],"aa":[[]],"as":[],"af":[-1],"t":[2,"b"],"tt":[-1,[null,"b"]],"tb":[true,1]}
+1	Tuple(UInt8, String, Nullable(Nothing), UInt64, Int16, Int64, Float64, Float64, Nullable(UInt16), Nullable(String), Bool, Nullable(Bool), UInt16, Array(UInt16), Array(Nothing), Array(Nullable(UInt8)), Array(Nullable(Nothing)), Array(Array(Nullable(Int16))), Array(String), Array(Nullable(Float64)), Tuple(UInt16, Nullable(String)), Tuple(Float64, Tuple(Nullable(UInt8), Nullable(String))), Tuple(Bool, UInt16))	{"1":3,"\'a\'":"it\'s","NULL":null,"u64":65536,"i16":255,"i64":0,"f":-0,"big":3.402823669209385e38,"n":300,"ns":"","b":true,"nb":false,"bw":2,"a":[1,300],"an":[],"ann":[1],"annn":[],"aa":[[null,-1]],"as":[""],"af":[null],"t":[300,null],"tt":[1.5,[2,null]],"tb":[false,0]}
+1	Tuple(UInt8, String, Nullable(Nothing), UInt64, Int16, Int64, Float64, Float64, Nullable(UInt16), Nullable(String), Bool, Nullable(Bool), UInt16, Array(UInt16), Array(Nothing), Array(Nullable(UInt8)), Array(Nullable(Nothing)), Array(Array(Nullable(Int16))), Array(String), Array(Nullable(Float64)), Tuple(UInt16, Nullable(String)), Tuple(Float64, Tuple(Nullable(UInt8), Nullable(String))), Tuple(Bool, UInt16))	{"1":3,"\'a\'":"new\\nline","NULL":null,"u64":1,"i16":255,"i64":-1,"f":"-inf","big":3.402823669209385e38,"n":300,"ns":"","b":false,"nb":false,"bw":2,"a":[1,300],"an":[],"ann":[1],"annn":[],"aa":[[null,-1]],"as":[""],"af":[null],"t":[300,null],"tt":[1.5,[2,null]],"tb":[false,0]}
+2	Tuple(UInt8)	{"a":1}
+2	Tuple(UInt8)	{"a":2}
+2	Tuple(UInt8)	{"a":3}
+3	Tuple(UInt8, UInt8, UInt8, UInt8, UInt8)	{"a b":1,"c1":2,"_c1":3,"__c3":4,"c 1":5}
+3	Tuple(UInt8, UInt8, UInt8, UInt8, UInt8)	{"a b":11,"c1":12,"_c1":13,"__c3":14,"c 1":15}
+3	Tuple(UInt8, UInt8, UInt8, UInt8, UInt8)	{"a b":6,"c1":7,"_c1":8,"__c3":9,"c 1":10}
+4	Tuple(Tuple(UInt16, Nullable(String)))	{"t":[1,"a"]}
+4	Tuple(Tuple(UInt16, Nullable(String)))	{"t":[2,"b"]}
+4	Tuple(Tuple(UInt16, Nullable(String)))	{"t":[300,null]}
+5	Tuple(UInt8, String)	{"a":1,"b":"x"}
+5	Tuple(UInt8, String)	{"a":2,"b":"y"}
+6	Tuple(Float64)	{"a":1}
+6	Tuple(Float64)	{"a":257}
+7	Tuple(Nullable(Float64))	{"a":"nan"}
+7	Tuple(Nullable(Float64))	{"a":1}
+7	Tuple(Nullable(Float64))	{"a":null}
+8	Tuple(UInt8)	{"a":1}
+8	Tuple(UInt8)	{"a":1}
+8	Tuple(UInt8)	{"a":1}
+8	Tuple(UInt8)	{"a":2}
+9	Tuple(UInt8)	{"a":1}
+9	Tuple(UInt8)	{"a":2}
+9	Tuple(UInt8)	{"a":3}
+9	Tuple(UInt8)	{"a":4}
+9	Tuple(UInt8)	{"a":5}
+9	Tuple(UInt8)	{"a":6}
+10	Tuple(UInt64)	{"a":0}
+10	Tuple(UInt64)	{"a":1}
+10	Tuple(UInt64)	{"a":1}
+10	Tuple(UInt64)	{"a":2}
+10	Tuple(UInt64)	{"a":2}
+10	Tuple(UInt64)	{"a":3}
+11	Tuple(UInt8)	{"a":1}
+11	Tuple(UInt8)	{"a":3}
+12	Tuple(UInt8)	{"a":1}
+12	Tuple(UInt8)	{"a":2}
+12	Tuple(UInt8)	{"a":3}
+13	Tuple(Variant(String, UInt8))	{"a":"a"}
+13	Tuple(Variant(String, UInt8))	{"a":1}
+13	Tuple(Variant(String, UInt8))	{"a":null}
+14	Tuple(Bool)	{"a":1}
+14	Tuple(Bool)	{"a":2}
+14	Tuple(Bool)	{"a":true}
+15	Tuple(Tuple(Bool, UInt16))	{"a":[2,1000]}
+15	Tuple(Tuple(Bool, UInt16))	{"a":[false,0]}
+15	Tuple(Tuple(Bool, UInt16))	{"a":[true,1]}
+16	Tuple(Array(Tuple(UInt8, Nullable(String))), Tuple(Float64, Array(Nullable(UInt8))))	{"a":[[1,"a"]],"b":[1,[2]]}
+16	Tuple(Array(Tuple(UInt8, Nullable(String))), Tuple(Float64, Array(Nullable(UInt8))))	{"a":[[2,null],[3,"c"]],"b":[-1,[]]}
+16	Tuple(Array(Tuple(UInt8, Nullable(String))), Tuple(Float64, Array(Nullable(UInt8))))	{"a":[],"b":[1.5,[null]]}
+17	Tuple(UInt8)	{"a":3}
+17	Tuple(UInt8)	{"a":5}
+18	Tuple(UInt8, String)	{"p":1,"q":"x"}
+18	Tuple(UInt8, String)	{"p":2,"q":"y"}
+18	Tuple(UInt8, String)	{"p":3,"q":"z"}
+19	Tuple(String, UInt8)	{"b":"x","a":1}
+19	Tuple(String, UInt8)	{"b":"y","a":2}
+19	Tuple(String, UInt8)	{"b":"z","a":3}
+20	Tuple(Nullable(UInt8))	{"m":3}
+21	Tuple(UInt8, String)	{"a":1,"t2.b":"y"}
+21	Tuple(UInt8, String)	{"a":2,"t2.b":"z"}
+22	Tuple(UInt8, UInt8)	{"c1":5,"a":1}
+22	Tuple(UInt8, UInt8)	{"c1":5,"a":2}
+22	Tuple(UInt8, UInt8)	{"c1":5,"a":3}
+23	Tuple(UInt8)	{"a":1}
+23	Tuple(UInt8)	{"a":2}
+23	Tuple(UInt8)	{"a":3}
+24	Tuple(UInt64, String)	{"number":0,"b":""}
+24	Tuple(UInt64, String)	{"number":1,"b":"x"}
+24	Tuple(UInt64, String)	{"number":2,"b":"y"}
+24	Tuple(UInt64, String)	{"number":2,"b":"z"}
+24	Tuple(UInt64, String)	{"number":3,"b":""}
+25	Tuple(UInt8, String)	{"a":2,"c":"x"}
+25	Tuple(UInt8, String)	{"a":2,"c":"y"}
+25	Tuple(UInt8, String)	{"a":3,"c":"x"}
+25	Tuple(UInt8, String)	{"a":3,"c":"y"}
+At the top level
+The results are the same
+1
+1	2	3	4	5
+1	\'a\'	NULL	u64	i16	i64	f	big	n	ns	b	nb	bw	a	an	ann	annn	aa	as	af	t	tt	tb
+1	a	\N	1	1	-1	1	18446744073709552000	1	\N	true	true	1	[]	[]	[NULL]	[NULL]	[[1],[]]	['a','b']	[1,2.5]	(1,'a')	(1,(2,'a'))	(true,1000)
+1	back\\slash	\N	4294967296	1	-9223372036854775808	1e100	18446744073709552000	1	\N	false	true	1	[]	[]	[NULL]	[NULL]	[[1],[]]	['a','b']	[1,2.5]	(1,'a')	(1,(2,'a'))	(true,1000)
+1	zero\0byte	\N	256	1	4294967295	nan	18446744073709552000	1	\N	true	true	1	[]	[]	[NULL]	[NULL]	[[1],[]]	['a','b']	[1,2.5]	(1,'a')	(1,(2,'a'))	(true,1000)
+11	12	13	14	15
+2
+2		\N	256	-1	4294967295	1.5	1	\N	a	false	\N	1000	[1]	[]	[]	[NULL,NULL]	[[]]	[]	[-1]	(2,'b')	(-1,(NULL,'b'))	(true,1)
+2	tab\there	\N	18446744073709551615	-1	9223372036854775807	inf	1	\N	a	true	\N	1000	[1]	[]	[]	[NULL,NULL]	[[]]	[]	[-1]	(2,'b')	(-1,(NULL,'b'))	(true,1)
+2	юникод `backtick` "quote" \'apostrophe\'	\N	65536	-1	0	1e-320	1	\N	a	false	\N	1000	[1]	[]	[]	[NULL,NULL]	[[]]	[]	[-1]	(2,'b')	(-1,(NULL,'b'))	(true,1)
+3
+3	it\'s	\N	65536	255	0	-0	3.402823669209385e38	300		true	false	2	[1,300]	[]	[1]	[]	[[NULL,-1]]	['']	[NULL]	(300,NULL)	(1.5,(2,NULL))	(false,0)
+3	new\nline	\N	1	255	-1	-inf	3.402823669209385e38	300		false	false	2	[1,300]	[]	[1]	[]	[[NULL,-1]]	['']	[NULL]	(300,NULL)	(1.5,(2,NULL))	(false,0)
+6	7	8	9	10
+UInt8
+UInt8	String	Nullable(Nothing)	UInt64	Int16	Int64	Float64	Float64	Nullable(UInt16)	Nullable(String)	Bool	Nullable(Bool)	UInt16	Array(UInt16)	Array(Nothing)	Array(Nullable(UInt8))	Array(Nullable(Nothing))	Array(Array(Nullable(Int16)))	Array(String)	Array(Nullable(Float64))	Tuple(UInt16, Nullable(String))	Tuple(Float64, Tuple(Nullable(UInt8), Nullable(String)))	Tuple(Bool, UInt16)
+UInt8	UInt8	UInt8	UInt8	UInt8
+a
+a b	c1	_c1	__c3	c 1
+A user with no grants
+6	z
+Long chains
+5500	15122250	name0	name999	15122250.5	5501	1	Tuple(UInt16, String, Float64, Array(Nullable(UInt16)), Nullable(UInt8))
+700	34650	['name0','name1','name2','name3','name4','name5','name6']
