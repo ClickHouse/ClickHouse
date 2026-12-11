@@ -136,7 +136,7 @@ void SerializationVariant::enumerateStreams(
 
     settings.path.push_back(Substream::VariantDiscriminators);
     auto discriminators_data = SubstreamData(discriminators_serialization)
-                             .withType(type_variant ? std::make_shared<DataTypeNumber<ColumnVariant::Discriminator>>() : nullptr)
+                             .withType(type_variant ? make_intrusive<DataTypeNumber<ColumnVariant::Discriminator>>() : nullptr)
                              .withColumn(column_variant ? column_variant->getLocalDiscriminatorsPtr() : nullptr)
                              .withSerializationInfo(data.serialization_info);
 
@@ -187,7 +187,7 @@ void SerializationVariant::enumerateStreams(
     /// serialization with null map subcolumn. To be able to read null map subcolumn from the variant subcolumn we use special serialization
     /// SerializationVariantElementNullMap.
     auto null_map_data = SubstreamData(SerializationNumber<UInt8>::create())
-                             .withType(type_variant ? std::make_shared<DataTypeUInt8>() : nullptr)
+                             .withType(type_variant ? make_intrusive<DataTypeUInt8>() : nullptr)
                              .withColumn(column_variant ? ColumnUInt8::create() : nullptr);
 
     chassert(variant_serializations.size() <= std::numeric_limits<ColumnVariant::Discriminator>::max());
@@ -1004,6 +1004,11 @@ const std::unordered_map<TypeIndex, size_t> & getTypesTextDeserializePriorityMap
             pm[priorities[i]] = (priorities.size() - i) * text_deserialize_priority_step;
 
         pm[TypeIndex::BFloat16] = pm.at(TypeIndex::Float32) + 1;
+        /// The 512-bit types go right after their 256-bit counterparts. They are ranked between the neighbours,
+        /// not added to the list, so that the scores of the other types, and with them the sums for tuples, stay as they were.
+        pm[TypeIndex::Int512] = pm.at(TypeIndex::Decimal32) + 3;
+        pm[TypeIndex::UInt512] = pm.at(TypeIndex::Decimal32) + 2;
+        pm[TypeIndex::Decimal512] = pm.at(TypeIndex::Float32) + 2;
         /// Times go before Dates: they reject any text with a date part,
         /// while DateTimes parsed with best_effort also accept a time alone.
         pm[TypeIndex::Time] = pm.at(TypeIndex::Date) + 2;

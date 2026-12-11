@@ -46,6 +46,11 @@ SKIP_EXACT = {"/docs", "/", "/play"}
 # `href: "/x"`, `href="/x"`, `href={'/x'}`, `to: "/x"`, ...; a `$` belongs
 # to a template literal handled by `TEMPLATE`, not a static href.
 HREF = re.compile(r"""\b(?:href|to)\s*[:=]\s*\{?\s*(['"`])(/[^'"`\s$]+)\1""")
+# Links in fenced code blocks document examples; they are not rendered component
+# navigation and must not be validated or rewritten.
+FENCED_CODE = re.compile(
+    r"^[ \t]{0,3}```.*?^[ \t]{0,3}```[^\n]*$", re.DOTALL | re.MULTILINE
+)
 # A template literal whose static prefix is a doc path, e.g.
 # `` `/get-started/quickstarts/${f.id}` `` -- the href fallbacks in
 # QuickStartsGrid/KBExplorer. lychee and the static HREF pattern both miss these,
@@ -56,6 +61,14 @@ TEMPLATE = re.compile(r"`(/[A-Za-z0-9][A-Za-z0-9/_.#-]*)\$\{")
 # structure) that lychee never checks; the referenced file must exist on disk.
 ASSET = re.compile(r"""\b(?:image|img|src)\s*[:=]\s*\{?\s*(['"`])(/(?:images|assets)/[^'"`\s]+)\1""")
 EXPLICIT_ANCHOR = re.compile(r"""\{#([^}\s]+)\}|\bid\s*=\s*['"]([^'"]+)['"]""")
+
+
+def is_in_fenced_code(source, match):
+    """Return whether a regex match falls inside a fenced code block."""
+    return any(block.start() <= match.start() < block.end()
+               for block in FENCED_CODE.finditer(source))
+
+
 SAMPLE_EXPLORER = os.path.join(
     "components", "SampleDatasetExplorer", "SampleDatasetExplorer.jsx"
 )
@@ -756,6 +769,8 @@ def main(argv=None):
 
                     def check(m):
                         nonlocal fixed
+                        if is_in_fenced_code(s, m):
+                            return m.group(0)
                         path = m.group(2)
                         raw = path
                         path, _, fragment = path.partition("#")
@@ -803,6 +818,8 @@ def main(argv=None):
 
                     def check_template(m):
                         nonlocal fixed
+                        if is_in_fenced_code(s, m):
+                            return m.group(0)
                         tbase = m.group(1).rstrip("/")
                         if tbase in SKIP_EXACT or tbase.startswith(SKIP_PREFIXES):
                             return m.group(0)
@@ -831,6 +848,8 @@ def main(argv=None):
                     # Asset refs are not rewritten (a broken image needs a content
                     # decision, not a mechanical fix) -- report only.
                     for am in ASSET.finditer(s):
+                        if is_in_fenced_code(s, am):
+                            continue
                         ap = am.group(2).split("#")[0].split("?")[0]
                         if not os.path.exists(os.path.join(docs_root, ap.lstrip("/"))):
                             violations.append((rel, am.group(2), "broken-asset", None))

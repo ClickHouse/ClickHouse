@@ -13,9 +13,7 @@ Esta guía muestra cómo migrar datos de [BigQuery](https://cloud.google.com/big
 
 Primero exportamos una tabla al [almacenamiento de objetos de Google (GCS)](https://cloud.google.com/storage) y luego importamos esos datos en [ClickHouse Cloud](https://clickhouse.com/cloud). Estos pasos deben repetirse para cada tabla que desee exportar de BigQuery a ClickHouse.
 
-<div id="how-long-will-exporting-data-to-clickhouse-take">
-  ## ¿Cuánto tarda exportar datos a ClickHouse?
-</div>
+## ¿Cuánto tarda exportar datos a ClickHouse? {#how-long-will-exporting-data-to-clickhouse-take}
 
 El tiempo necesario para exportar datos de BigQuery a ClickHouse depende del tamaño del conjunto de datos. Como referencia, exportar el [conjunto de datos público de Ethereum de 4 TB](https://cloud.google.com/blog/products/data-analytics/ethereum-bigquery-public-dataset-smart-contract-analytics) de BigQuery a ClickHouse con esta guía lleva aproximadamente una hora.
 
@@ -70,10 +68,6 @@ El tiempo necesario para exportar datos de BigQuery a ClickHouse depende del tam
     Primero debe [crear la tabla](/es/reference/statements/create/table) en ClickHouse:
 
     ```sql
-    -- If your BigQuery table contains a column of type STRUCT, you must enable this setting
-    -- to map that column to a ClickHouse column of type Nested
-    SET input_format_parquet_import_nested = 1;
-
     CREATE TABLE default.mytable
     (
             `timestamp` DateTime64(6),
@@ -82,6 +76,10 @@ El tiempo necesario para exportar datos de BigQuery a ClickHouse depende del tam
     ENGINE = MergeTree
     ORDER BY (timestamp);
     ```
+
+    <Note>
+      En las versiones 21.9 a 23.7, habilite la carga de matrices de structs, como una columna `ARRAY<STRUCT>` de BigQuery, en una columna `Nested` con `SET input_format_parquet_import_nested = 1;` antes de la inserción.
+    </Note>
 
     Después de crear la tabla, habilita el ajuste `parallel_distributed_insert_select` si tienes varias réplicas de ClickHouse en tu clúster para acelerar la exportación. Si solo tienes un nodo de ClickHouse, puedes omitir este paso:
 
@@ -128,9 +126,7 @@ El tiempo necesario para exportar datos de BigQuery a ClickHouse depende del tam
   </Step>
 </Steps>
 
-<div id="further-reading-and-support">
-  ## Lecturas complementarias y soporte
-</div>
+## Lecturas complementarias y soporte {#further-reading-and-support}
 
 Además de esta guía, también te recomendamos leer nuestra entrada del blog, donde mostramos [cómo usar ClickHouse para acelerar BigQuery y gestionar importaciones incrementales](https://clickhouse.com/blog/clickhouse-bigquery-migrating-data-for-realtime-queries).
 
