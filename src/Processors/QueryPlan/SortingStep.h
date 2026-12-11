@@ -161,6 +161,15 @@ public:
         scatter_partitions = partitions;
     }
 
+    /// `LIMIT group_length BY columns LIMIT limit` above the sort, which has no limit of its own.
+    struct TopKLimitBy
+    {
+        TopKThresholdTrackerPtr threshold_tracker;
+        Names columns;
+        UInt64 group_length;
+        UInt64 limit;
+    };
+
     /// Sorts the main streams, or only the totals stream if `sort_totals` is set.
     static void fullSortStreams(
         QueryPipelineBuilder & pipeline,
@@ -169,7 +178,8 @@ public:
         UInt64 limit_,
         bool skip_partial_sort = false,
         TopKThresholdTrackerPtr threshold_tracker = nullptr,
-        bool sort_totals = false);
+        bool sort_totals = false,
+        const TopKLimitBy * top_k_limit_by = nullptr);
 
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;
     void serialize(Serialization & ctx) const override;
@@ -189,7 +199,10 @@ public:
 
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
     void setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker_) { threshold_tracker = threshold_tracker_; }
-    [[nodiscard]] bool hasTopKThresholdTracker() const { return threshold_tracker != nullptr; }
+    [[nodiscard]] bool hasTopKThresholdTracker() const { return threshold_tracker != nullptr || top_k_limit_by.has_value(); }
+
+    /// Publishes to the tracker the first sort column value of the last row that the `LIMIT` returns.
+    void setTopKLimitBy(TopKLimitBy top_k_limit_by_) { top_k_limit_by = std::move(top_k_limit_by_); }
 
     void updateLimitByHint(
         Names limit_by_columns_,
@@ -278,6 +291,7 @@ private:
     bool apply_virtual_row_conversions = false;
 
     TopKThresholdTrackerPtr threshold_tracker;
+    std::optional<TopKLimitBy> top_k_limit_by;
 
     Settings sort_settings;
 
