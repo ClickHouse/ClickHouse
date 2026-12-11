@@ -1183,14 +1183,14 @@ TemporaryDataRawFile::TemporaryDataRawFile(TemporaryDataOnDiskScopePtr parent_, 
     , size(size_)
 {
     /// Throws before it changes anything, so only a failure to create the file needs the charge undone.
-    parent->deltaAllocAndCheck(static_cast<ssize_t>(size), static_cast<ssize_t>(size));
+    parent->deltaAllocAndCheck(static_cast<ssize_t>(size), static_cast<ssize_t>(size), /*written_compressed=*/size);
     try
     {
         file_holder = parent->file_provider(parent->getSettings(), getTemporaryFileReserveSize(size, min_free_disk_space));
     }
     catch (...)
     {
-        parent->deltaAllocAndCheck(-static_cast<ssize_t>(size), -static_cast<ssize_t>(size));
+        parent->deltaAllocAndCheck(-static_cast<ssize_t>(size), -static_cast<ssize_t>(size), /*written_compressed=*/0);
         throw;
     }
 }
@@ -1198,7 +1198,7 @@ TemporaryDataRawFile::TemporaryDataRawFile(TemporaryDataOnDiskScopePtr parent_, 
 TemporaryDataRawFile::~TemporaryDataRawFile()
 {
     file_holder.reset();
-    parent->deltaAllocAndCheck(-static_cast<ssize_t>(size), -static_cast<ssize_t>(size));
+    parent->deltaAllocAndCheck(-static_cast<ssize_t>(size), -static_cast<ssize_t>(size), /*written_compressed=*/0);
 }
 
 void TemporaryDataRawFile::writeFrom(ReadBuffer & in)
