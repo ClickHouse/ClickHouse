@@ -81,7 +81,7 @@ SharedHeader makeHeader()
 {
     ColumnWithTypeAndName column;
     column.name = "x";
-    column.type = std::make_shared<DataTypeUInt64>();
+    column.type = DB::make_intrusive<DataTypeUInt64>();
     column.column = column.type->createColumn();
     return std::make_shared<const Block>(Block{{column}});
 }
