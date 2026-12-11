@@ -2,6 +2,9 @@
 -- `formatRow`: it emits the names of its arguments, and a rewrite (`multiIf` to `if`) changes them.
 
 SET use_query_condition_cache = 0;
+-- The output of `formatRow` contains the names of its arguments, and they differ when a remote parallel replica
+-- evaluates the filter (e.g. `__table1.x`), so the filter would match no rows there.
+SET enable_parallel_replicas = 0;
 
 DROP TABLE IF EXISTS t_format_row_pk;
 DROP TABLE IF EXISTS t_format_row_part;
