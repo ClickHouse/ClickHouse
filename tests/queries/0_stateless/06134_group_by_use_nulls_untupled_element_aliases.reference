@@ -41,3 +41,37 @@ an alias of another element that the element does not use in a named APPLY lambd
 2
 3
 4
+only the aliases of other elements that the element uses are kept in a named APPLY lambda
+12
+13
+14
+37
+12
+13
+14
+37
+12
+13
+14
+37
+an alias of another element used in a nested scope or through a matcher in a named APPLY lambda
+11
+12
+13
+36
+11
+12
+13
+36
+11
+12
+13
+36
+11
+12
+13
+36
+11
+12
+13
+36

@@ -40,3 +40,31 @@ FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL;
 WITH ((x, y) -> sum(x) + y) AS f
 SELECT f(* APPLY (n -> untuple((n, toUInt64(if(isNullable(n), '1', 'invalid')) AS a)), 'p_')) AS r
 FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+
+SELECT 'only the aliases of other elements that the element uses are kept in a named APPLY lambda';
+WITH ((x, y, z) -> sum(y) + z) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10, toUInt64(if(isNullable(n), '1', 'invalid')))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y, z) -> sum(y) + z) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10, toUInt64(if(isNullable(n), '1', 'invalid')))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH ((x, y, z, w) -> sum(z) + w) AS f
+SELECT f(* APPLY (n -> untuple((n AS b, b + 1 AS a, a + 10, toUInt64(if(isNullable(n), '1', 'invalid')))), 'p_')) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL;
+
+SELECT 'an alias of another element used in a nested scope or through a matcher in a named APPLY lambda';
+WITH 1000 AS a, ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + (SELECT 10 AS a))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + (SELECT 10 AS a))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH 1000 AS a, ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + arraySum(arrayMap(z -> (z AS a), [10])))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH tuple(1000) AS a, ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((tuple(n + 1) AS a, plus(a.*, 10))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH tuple(1000) AS a, ((x, y) -> sum(y)) AS f
+SELECT f(* APPLY (n -> untuple((tuple(n + 1) AS a, plus(a.*, 10))), 'p_')) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
