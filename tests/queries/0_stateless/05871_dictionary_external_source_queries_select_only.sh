@@ -20,7 +20,8 @@ backend_user="${CLICKHOUSE_TEST_UNIQUE_NAME}_backend"
 nc="${CLICKHOUSE_TEST_UNIQUE_NAME}_nc"
 # A query `ON CLUSTER` another cluster than the one of a `Replicated` database is replicated by the database with the clause,
 # and its execution then fails with `ON CLUSTER is not allowed for Replicated database`. The test database is `Replicated`
-# in the `DBReplicated` runs, so the dictionaries created `ON CLUSTER` are in a separate `Atomic` database.
+# in the `DBReplicated` runs, so the dictionaries of the grant checks are in a separate `Atomic` database: the hosts of a `Replicated`
+# database cannot know which keys the collection stores either, so a `CREATE` there needs `SHOW NAMED COLLECTIONS SECRETS`.
 atomic_db="${CLICKHOUSE_DATABASE}_atomic"
 
 function cleanup()
@@ -131,8 +132,7 @@ function create_as_user()
     local on_cluster="$1"
     local name="$2"
     local statement="${3:-CREATE DICTIONARY}"
-    local db="$CLICKHOUSE_DATABASE"
-    [ -n "$on_cluster" ] && db="$atomic_db"
+    local db="$atomic_db"
     $CLICKHOUSE_CLIENT --user "$user" --distributed_ddl_output_mode=none --query "
         ${statement} ${db}.dict_nc ${on_cluster} (id UInt64, value String) PRIMARY KEY id
             SOURCE(MYSQL(NAME ${name} TABLE 't')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 1)" 2>&1 \
@@ -153,6 +153,8 @@ create_as_user "" "$nc" "CREATE OR REPLACE DICTIONARY"
 $CLICKHOUSE_CLIENT --query "GRANT NAMED COLLECTION ON $nc TO $user"
 echo 'With the grant: created'
 create_as_user "" "$nc"
+# The hosts of `ON CLUSTER` cannot know which keys the collection stores, so the other keys of the source need `SHOW NAMED COLLECTIONS SECRETS`.
+$CLICKHOUSE_CLIENT --query "GRANT SHOW NAMED COLLECTIONS SECRETS ON $nc TO $user"
 echo 'With the grant, ON CLUSTER: created'
 create_as_user "ON CLUSTER test_shard_localhost" "$nc"
 
