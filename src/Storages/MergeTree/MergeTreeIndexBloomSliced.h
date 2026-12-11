@@ -190,7 +190,7 @@ struct MergeTreeIndexAggregatorBloomSliced final : IMergeTreeIndexAggregator
     void flushFixedHashChunk(UInt64 group_count);
     void flushVariableHashChunk(UInt64 group_count);
     void inferParamsFromCurrentChunk(UInt64 group_count);
-    void collectTombstoneTokensForRow(const char * raw_data, size_t raw_size, const std::unordered_set<std::string_view> & stored_tokens);
+    void collectTombstoneTokensForRow(const char * raw_data, size_t raw_size, const UnorderedSetWithMemoryTracking<std::string_view> & stored_tokens);
     void finishTombstoneBloomForChunk(BloomSlicedChunkMetadata & chunk);
 
     /// The block passed to `update` holds the columns of all skip indexes of the part, so the
@@ -221,8 +221,8 @@ struct MergeTreeIndexAggregatorBloomSliced final : IMergeTreeIndexAggregator
     /// Bloom filter consumes) and a per-chunk memoization of the raw-token probe mapping
     /// `tokenize(processConstant(token))`, which is row-independent.
     UnorderedSetWithMemoryTracking<BloomSlicedHashPairKey, BloomSlicedHashPairKeyHash> chunk_tombstone_hashes;
-    UnorderedMapWithMemoryTracking<String, std::vector<String>> chunk_probe_tokens_cache;
-    std::unordered_set<std::string_view> row_stored_tokens;
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> chunk_probe_tokens_cache;
+    UnorderedSetWithMemoryTracking<std::string_view> row_stored_tokens;
     UInt64 chunk_first_group = 0;
     bool has_chunk = false;
 };
