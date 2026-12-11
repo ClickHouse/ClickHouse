@@ -16268,7 +16268,12 @@ void MergeTreeData::Transaction::prepareCommit(DataPartsLock & acquired_parts_lo
                         data.shared_from_this(), part, covered_parts_for_commit[idx], txn, LockKind::REMOVAL, &removal_locks);
                 ++idx;
             }
+
+            /// Everything above leaves the covered parts intact if it throws. This does not: it
+            /// writes the removal of the parts one by one. Tell the caller if it stopped in the middle.
+            removal_of_covered_parts_may_be_partially_stored = !removal_locks.empty();
             removal_locks.store();
+            removal_of_covered_parts_may_be_partially_stored = false;
         }
     }
 

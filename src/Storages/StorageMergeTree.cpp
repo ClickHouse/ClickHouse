@@ -6913,6 +6913,18 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
                 /// path.
                 if (!txn)
                 {
+                    /// The one step of the source that cannot be taken back is the removal of the
+                    /// parts it moves out: it is written part by part (`NonTransactionalRemovalLocks::store`),
+                    /// and a part whose removal is written stays removed on a storage that persists it,
+                    /// whatever happens to the empty part that was to cover it. If that step has thrown,
+                    /// the rows of such parts survive only in the destination copy, so it is committed
+                    /// right here: every step of its commit that can throw has already run. The source
+                    /// is retracted as usual, and the statement still returns the exception; the parts
+                    /// of the source whose removal was not written stay in both tables. A duplicate is
+                    /// preferable to a loss, and it is what committing the destination before the source
+                    /// (without `prepareCommit`) would give.
+                    const bool keep_destination_copy = src_transaction.removalOfCoveredPartsMayBePartiallyStored();
+
                     /// The two leases can expire independently, so the two undos must agree. The
                     /// source is undone first: if it can no longer retract its published empty
                     /// covering parts (the source lease was lost, and a successor may adopt them and
@@ -6931,11 +6943,16 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
                     }
                     catch (...)
                     {
-                        dest_transaction.abandonPublishedRenames();
+                        if (keep_destination_copy)
+                            dest_transaction.commit(dest_data_parts_lock);
+                        else
+                            dest_transaction.abandonPublishedRenames();
                         throw;
                     }
 
-                    if (src_transaction.publishMayHaveBeenAdopted())
+                    if (keep_destination_copy)
+                        dest_transaction.commit(dest_data_parts_lock);
+                    else if (src_transaction.publishMayHaveBeenAdopted())
                         dest_transaction.abandonPublishedRenames();
                     else
                         dest_transaction.undoPublishedRenames();
@@ -6952,7 +6969,7 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
                     /// Only the renames of a `leader_election` side are journaled and undone above. A side
                     /// without it is left to the regular path: the destination to the regular rollback, the
                     /// source empty parts to `removeRolledBackEmptyPartsAndRethrow` in the handler below.
-                    if (dest_table_storage->leader_election_ptr)
+                    if (dest_table_storage->leader_election_ptr && !keep_destination_copy)
                     {
                         dest_transaction.rollbackPartsToTemporaryState(&dest_data_parts_lock);
                         /// Restore temporary ownership (cleared by `preparePartForCommit`) so the

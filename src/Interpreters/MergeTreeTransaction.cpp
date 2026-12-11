@@ -38,6 +38,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ABORTED;
+    extern const int FAULT_INJECTED;
     extern const int INVALID_TRANSACTION;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -48,6 +49,7 @@ namespace ErrorCodes
 
 namespace FailPoints
 {
+    extern const char mt_throw_in_the_middle_of_storing_removal_of_parts[];
     extern const char transaction_after_commit_pause[];
     extern const char transaction_pause_before_mutation_csn_store[];
     extern const char transaction_rollback_pause_after_mark[];
@@ -211,6 +213,16 @@ void NonTransactionalRemovalLocks::store()
         /// Release via `unlockRemovalTID` so `UNLOCK_PART` pairs with the acquire's `LOCK_PART`.
         SCOPE_EXIT({ locked.part->version->unlockRemovalTID(Tx::NonTransactionalTID, locked.context, {}); });
         locked.part->version->setAndStoreRemovalTID(Tx::NonTransactionalTID);
+
+        /// Test hook for a write that fails in the middle of the batch: the removal of one part
+        /// is stored, the removal of the others is not.
+        if (!locked_parts.empty())
+        {
+            fiu_do_on(FailPoints::mt_throw_in_the_middle_of_storing_removal_of_parts,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure in the middle of storing the removal of parts");
+            });
+        }
     }
 }
 

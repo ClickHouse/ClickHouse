@@ -473,7 +473,17 @@ public:
         /// the source, even though the command returns an exception. Preparing both sides first and
         /// only then committing them removes that window entirely. Calling it twice is a no-op, and
         /// `commit` calls it itself when the caller did not.
+        ///
+        /// One step of it cannot be undone: `NonTransactionalRemovalLocks::store` writes the removal
+        /// of the covered parts one by one, and a part whose removal is written stays removed. If
+        /// that step throws, see `removalOfCoveredPartsMayBePartiallyStored`.
         void prepareCommit(DataPartsLock & acquired_parts_lock, bool is_refresh = false);
+
+        /// True if `prepareCommit` threw while it was writing the removal of the covered parts
+        /// without a `MergeTreeTransaction`: the removal of some of them may be stored, on a storage
+        /// that persists it, and nothing takes it back. A two-table operation whose other side
+        /// holds the copy of the rows of these parts must then keep that copy.
+        [[nodiscard]] bool removalOfCoveredPartsMayBePartiallyStored() const { return removal_of_covered_parts_may_be_partially_stored; }
 
         /// Rename the parts already published by `renameParts` back to the temporary directories
         /// they came from. For two-table operations (`MOVE PARTITION TO TABLE`) that publish
@@ -547,6 +557,9 @@ public:
         /// `covering_parts` carry the results of that work; they stay valid because the caller
         /// holds the parts lock across both calls.
         bool commit_prepared = false;
+        /// Set by `prepareCommit` for the time it writes the removal of the covered parts, so it
+        /// stays set if that has thrown. See `removalOfCoveredPartsMayBePartiallyStored`.
+        bool removal_of_covered_parts_may_be_partially_stored = false;
         std::vector<DataPartsVector> covered_parts_for_commit;
         std::vector<DataPartPtr> covering_parts;
 
