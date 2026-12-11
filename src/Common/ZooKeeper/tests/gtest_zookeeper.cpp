@@ -6,10 +6,16 @@
 #include <Common/ZooKeeper/ZooKeeperArgs.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperIO.h>
+#include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 using namespace Coordination;
 using namespace DB;
@@ -28,6 +34,74 @@ zkutil::ZooKeeper::Ptr makeTestKeeperClient(int32_t session_timeout_ms)
     args.implementation = "testkeeper";
     args.session_timeout_ms = session_timeout_ms;
     return zkutil::ZooKeeper::createWithoutKillingPreviousSessions(args);
+}
+
+/// An `IKeeper` that only remembers the callback of the latest `get` and lets the test invoke it
+/// at will, emulating responses of earlier requests that arrive late. All other operations are not supported.
+class GetCallbackKeeper final : public IKeeper
+{
+public:
+    std::shared_ptr<const GetCallback> getLatestGetCallback() const
+    {
+        std::lock_guard lock(mutex);
+        return latest_get_callback;
+    }
+
+    void get(const String &, GetCallback callback, WatchCallbackPtrOrEventPtr) override
+    {
+        auto callback_ptr = std::make_shared<const GetCallback>(std::move(callback));
+        std::lock_guard lock(mutex);
+        latest_get_callback = std::move(callback_ptr);
+    }
+
+    bool isExpired() const override { return false; }
+    silk::FiberEvent & getExpiredEvent() override { unsupported(); }
+    std::optional<int8_t> getConnectedNodeIdx() const override { return 0; }
+    String getConnectedHostPort() const override { return "GetCallbackKeeper:0000"; }
+    int64_t getConnectionXid() const override { return 0; }
+    int64_t getSessionID() const override { return 0; }
+    int64_t getLastZXIDSeen() const override { return 0; }
+    bool isFeatureEnabled(KeeperFeatureFlag) const override { return false; }
+    void finalize(const String &) override { }
+
+    void create(const String &, const String &, bool, bool, const ACLs &, CreateCallback) override { unsupported(); }
+    void remove(const String &, int32_t, RemoveCallback) override { unsupported(); }
+    void removeRecursive(const String &, uint32_t, RemoveRecursiveCallback) override { unsupported(); }
+    void listRecursive(const String &, uint32_t, ListRecursiveCallback) override { unsupported(); }
+    void listWithOptions(const String &, const ListOptions &, ListWithOptionsCallback, WatchCallbackPtrOrEventPtr) override { unsupported(); }
+    void exists(const String &, ExistsCallback, WatchCallbackPtrOrEventPtr) override { unsupported(); }
+    void set(const String &, const String &, int32_t, SetCallback) override { unsupported(); }
+    void list(const String &, ListRequestType, ListCallback, WatchCallbackPtrOrEventPtr, bool, bool) override { unsupported(); }
+    void check(const String &, int32_t, CheckCallback) override { unsupported(); }
+    void sync(const String &, SyncCallback) override { unsupported(); }
+    void reconfig(std::string_view, std::string_view, std::string_view, int32_t, ReconfigCallback) override { unsupported(); }
+    void multi(std::span<const RequestPtr>, MultiCallback) override { unsupported(); }
+    void multi(const Requests &, MultiCallback) override { unsupported(); }
+    void getACL(const String &, GetACLCallback) override { unsupported(); }
+
+private:
+    [[noreturn]] static void unsupported()
+    {
+        throw Coordination::Exception::fromMessage(Error::ZUNIMPLEMENTED, "Not supported by GetCallbackKeeper");
+    }
+
+    mutable std::mutex mutex;
+    std::shared_ptr<const GetCallback> latest_get_callback;
+};
+
+template <typename Response>
+void expectKeeperError(std::future<Response> future, Error code, const std::string & message_part)
+{
+    try
+    {
+        (void)future.get();
+        ADD_FAILURE() << "Expected " << errorMessage(code);
+    }
+    catch (const zkutil::KeeperException & e)
+    {
+        EXPECT_EQ(e.code, code);
+        EXPECT_NE(e.message().find(message_part), std::string::npos) << e.message();
+    }
 }
 
 }
@@ -270,4 +344,193 @@ TEST(ZooKeeperTest, MultiRequestRejectsCloseSubrequest)
     auto request = ZooKeeperRequestFactory::instance().get(OpNum::Multi);
     ReadBufferFromString in(out.str());
     EXPECT_THROW(request->readImpl(in), Coordination::Exception);
+}
+
+TEST(ZooKeeperTest, SetWatchesRequestWithoutDataWatchesGetPath)
+{
+    ZooKeeperSetWatchesRequest set_watches;
+    set_watches.child_watches = {"/child"};
+    EXPECT_EQ(set_watches.getPath(), "");
+
+    ZooKeeperSetWatches2Request set_watches2;
+    set_watches2.persistent_watches = {"/persistent"};
+    EXPECT_EQ(set_watches2.getPath(), "");
+
+    set_watches2.data_watches = {"/data"};
+    EXPECT_EQ(set_watches2.getPath(), "/data");
+}
+
+TEST(ZooKeeperTest, WaitForDisappearWithLateGetResponses)
+{
+    /// `waitForDisappear` issues a new `get` with the same callback in every iteration, so responses of earlier
+    /// requests may arrive at any moment and overwrite the stored code. Here threads keep delivering
+    /// alternating `ZOK` and `ZNONODE` responses. Each `ZNONODE` wakes up the waiter, which must then return
+    /// `true`, and must never throw `ZNONODE` because the code changed between two reads of it.
+    auto keeper_holder = std::make_unique<GetCallbackKeeper>();
+    auto & keeper = *keeper_holder;
+    auto zk = zkutil::ZooKeeper::createWithoutKillingPreviousSessions(std::unique_ptr<IKeeper>(std::move(keeper_holder)));
+
+    /// Several threads deliver responses to make the interleaving more likely.
+    struct ResponsesThreads
+    {
+        std::atomic<bool> stop = false;
+        std::vector<std::thread> threads;
+
+        ~ResponsesThreads()
+        {
+            stop = true;
+            for (auto & thread : threads)
+                thread.join();
+        }
+    };
+
+    /// Declared after `zk` so that the threads are joined before the keeper is destroyed.
+    ResponsesThreads responses;
+    for (size_t i = 0; i < 4; ++i)
+    {
+        responses.threads.emplace_back([&keeper, &stop = responses.stop]
+        {
+            GetResponse ok_response;
+            ok_response.error = Error::ZOK;
+            GetResponse no_node_response;
+            no_node_response.error = Error::ZNONODE;
+
+            while (!stop)
+            {
+                auto callback = keeper.getLatestGetCallback();
+                if (!callback)
+                {
+                    std::this_thread::yield();
+                    continue;
+                }
+                (*callback)(ok_response);
+                (*callback)(no_node_response);
+            }
+        });
+    }
+
+    for (size_t i = 0; i < 100000; ++i)
+        ASSERT_TRUE(zk->waitForDisappear("/node")) << "iteration " << i;
+}
+
+TEST(ZooKeeperTest, WaitForDisappearIsWokenByWatchOnEveryCall)
+{
+    auto zk = makeTestKeeperClient(/*session_timeout_ms=*/ 10000);
+    zk->create("/node", "", zkutil::CreateMode::Persistent);
+
+    /// Several waits for the same path in one session must each be woken by the watch.
+    for (size_t call = 0; call < 2; ++call)
+    {
+        /// The condition runs after the first `get` of the call. Recreating the node from here makes the next `get`
+        /// find the node again, so only the watch can report the removal.
+        size_t checks = 0;
+        const auto recreate_once = [&]
+        {
+            if (++checks > 1)
+                return true;
+            zk->remove("/node");
+            zk->create("/node", "", zkutil::CreateMode::Persistent);
+            return false;
+        };
+        EXPECT_TRUE(zk->waitForDisappear("/node", recreate_once)) << "call " << call;
+    }
+}
+
+TEST(ZooKeeperTest, AsyncTryGetIsAwaitedOnFirstAccess)
+{
+    auto zk = makeTestKeeperClient(/*session_timeout_ms=*/ 200);
+    zk->create("/first", "1", zkutil::CreateMode::Persistent);
+    zk->create("/second", "2", zkutil::CreateMode::Persistent);
+
+    /// Both requests are sent before either response is awaited; the number of responses is known before they arrive.
+    auto first = zk->asyncTryGet(Strings{"/first", "/missing"});
+    auto second = zk->asyncTryGet(Strings{"/second"});
+    EXPECT_EQ(first.size(), 2);
+    EXPECT_EQ(second.size(), 1);
+
+    /// Awaited in any order; a missing node is a per-path result, as with `tryGet`.
+    EXPECT_EQ(second[0].data, "2");
+    EXPECT_EQ(first[0].data, "1");
+    EXPECT_EQ(first[1].error, Error::ZNONODE);
+
+    /// `waitForResponses` awaits a request that has not been accessed yet.
+    auto third = zk->asyncTryGet(Strings{"/first", "/second"});
+    EXPECT_NO_THROW(third.waitForResponses());
+    EXPECT_EQ(third[1].data, "2");
+}
+
+TEST(ZooKeeperTest, MultiReadResponsesInFlightThrowHardwareErrorOnAccess)
+{
+    /// A MultiRead request whose response is a hardware error: `tryGet` throws it in the call,
+    /// `asyncTryGet` on the first access to the result.
+    std::promise<MultiResponse> promise;
+    zkutil::ZooKeeper::MultiTryGetResponse responses(promise.get_future(), /*num_requests=*/ 1);
+    EXPECT_EQ(responses.size(), 1);
+
+    MultiResponse multi_response;
+    multi_response.error = Error::ZSESSIONEXPIRED;
+    promise.set_value(multi_response);
+
+    EXPECT_THROW(responses[0], zkutil::KeeperException);
+    EXPECT_THROW(responses[0], zkutil::KeeperException);
+    EXPECT_THROW(responses.waitForResponses(), zkutil::KeeperException);
+}
+
+TEST(ZooKeeperTest, RemoveRootPathOfChrootNode)
+{
+    const String chroot = "/clickhouse";
+
+    ZooKeeperExistsRequest request;
+    request.path = "/";
+    request.addRootPath(chroot);
+    EXPECT_EQ(request.path, chroot);
+
+    ZooKeeperWatchResponse watch;
+    watch.path = request.path;
+    ASSERT_NO_THROW(watch.removeRootPath(chroot));
+    EXPECT_EQ(watch.path, "/");
+
+    ZooKeeperCreateResponse create;
+    create.path_created = chroot + "/node";
+    create.removeRootPath(chroot);
+    EXPECT_EQ(create.path_created, "/node");
+}
+
+TEST(ZooKeeperTest, FaultInjectionAsyncCallsAfterFault)
+{
+    /// A fault resets the keeper, so the next async calls must fail their future without touching it.
+    auto zk = makeTestKeeperClient(/*session_timeout_ms=*/ 30000);
+    ZooKeeperWithFaultInjection faulty(zk);
+    faulty.forceFailureBeforeOperation();
+    expectKeeperError(faulty.asyncTryGet("/node"), Error::ZSESSIONEXPIRED, "Fault injection before operation");
+    ASSERT_TRUE(faulty.isNull());
+    expectKeeperError(faulty.asyncTryGet("/node"), Error::ZSESSIONEXPIRED, "Called after fault injection");
+    expectKeeperError(faulty.asyncTryRemove("/node"), Error::ZSESSIONEXPIRED, "Called after fault injection");
+}
+
+TEST(ZooKeeperTest, FaultInjectionAsyncCallsWithoutKeeperAlwaysFaulty)
+{
+    /// No keeper and a fault before every operation: the future must be set exactly once.
+    ZooKeeperWithFaultInjection faulty(nullptr, /*fault_injection_probability=*/ 1.0, /*fault_injection_seed=*/ 1, "test", nullptr);
+    expectKeeperError(faulty.asyncTryGet("/node"), Error::ZSESSIONEXPIRED, "Called after fault injection");
+    expectKeeperError(faulty.asyncTryRemove("/node"), Error::ZSESSIONEXPIRED, "Called after fault injection");
+}
+
+TEST(ZooKeeperTest, FaultInjectionAsyncTryGetResponseAfterReturn)
+{
+    /// The response arrives after `asyncTryGet` returned and its argument was destroyed.
+    auto keeper_holder = std::make_unique<GetCallbackKeeper>();
+    auto & keeper = *keeper_holder;
+    auto zk = zkutil::ZooKeeper::createWithoutKillingPreviousSessions(std::unique_ptr<IKeeper>(std::move(keeper_holder)));
+    ZooKeeperWithFaultInjection faulty(zk);
+
+    const std::string path = "/fault_injection/a_path_longer_than_the_small_string_buffer";
+    auto future = faulty.asyncTryGet(path);
+    auto callback = keeper.getLatestGetCallback();
+    ASSERT_TRUE(callback);
+
+    GetResponse response;
+    response.error = Error::ZCONNECTIONLOSS;
+    (*callback)(response);
+    expectKeeperError(std::move(future), Error::ZCONNECTIONLOSS, path);
 }

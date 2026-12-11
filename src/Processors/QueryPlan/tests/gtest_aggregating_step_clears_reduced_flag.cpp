@@ -38,7 +38,7 @@ TEST(AggregatingStep, ClearsReadStreamCountWasReducedFlag)
     auto context = Context::createCopy(context_holder.context);
 
     /// Minimal header: a single UInt64 key column "k".
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = DB::make_intrusive<DataTypeUInt64>();
     Block header({ColumnWithTypeAndName(type->createColumn(), type, "k")});
     auto shared_header = std::make_shared<const Block>(header);
 
@@ -52,7 +52,8 @@ TEST(AggregatingStep, ClearsReadStreamCountWasReducedFlag)
         65536,                   // max_block_size
         0.5f,                    // min_hit_rate_to_use_consecutive_keys_optimization
         false,                   // serialize_string_with_zero_byte
-        true);                   // enable_packed_string_keys
+        true,                    // enable_packed_string_keys
+        true);                   // enable_fixed_and_packed_string_keys
 
     AggregatingStep step(
         shared_header,

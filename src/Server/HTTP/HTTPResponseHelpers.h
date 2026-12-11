@@ -35,7 +35,7 @@ struct ResponseOutput
         compression_holder = std::move(buf);
     }
 
-    WriteBuffer * get() const
+    [[nodiscard]] WriteBuffer * get() const
     {
         if (compression_holder)
             return compression_holder.get();
@@ -74,6 +74,23 @@ inline void addVaryField(HTTPResponse & response, const String & field)
     }
 
     response.set("Vary", existing + ", " + field);
+}
+
+/// The level of the transport-level compression of an HTTP response: the one negotiated by the
+/// `Accept-Encoding` request header and reported in `Content-Encoding` (see `enable_http_compression`).
+///
+/// `http_zlib_compression_level` is for the zlib-based methods only. Other methods have their own ranges
+/// and meanings of levels (e.g. level 12 is valid for zlib with `libdeflate`, but not for `xz`),
+/// so they use a fixed moderate level that is valid for all of them.
+///
+/// `output_format_compression_level` is deliberately not used here: it is the level of a query result
+/// written as a compressed file (`INTO OUTFILE`, the `file` or `s3` table functions, the `compression`
+/// setting of the HTTP interface), and not of the transport.
+inline int getContentEncodingCompressionLevel(CompressionMethod method, Int64 http_zlib_compression_level)
+{
+    if (method == CompressionMethod::Gzip || method == CompressionMethod::Zlib)
+        return static_cast<int>(http_zlib_compression_level);
+    return 3;
 }
 
 /// Create a write buffer for an HTTP response, optionally wrapped with

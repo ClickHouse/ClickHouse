@@ -3,6 +3,7 @@
 #include <type_traits>
 #include <typeinfo>
 #include <vector>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <gtest/gtest.h>
 #include <Common/Exception.h>
@@ -43,7 +44,7 @@ static MutableColumnPtr createColumn(size_t n)
     return column;
 }
 
-static bool checkFilter(const PaddedPODArray<UInt8> & flit, const IColumn & src, const IColumn & dst)
+static bool checkFilter(PaddedSpan<const UInt8> flit, const IColumn & src, const IColumn & dst)
 {
     size_t n = flit.size();
     size_t dst_size = dst.size();
@@ -69,10 +70,14 @@ static void testFilter()
         PaddedPODArray<UInt8> flit(rows);
         for (size_t i = 0; i < rows; ++i)
             flit[i] = rng() % filter_ratio == 0;
-        auto res_column = vector_column->filter(flit, -1);
+        const ssize_t exact_hint = countBytesInFilter(flit);
+        for (ssize_t hint : {static_cast<ssize_t>(-1), static_cast<ssize_t>(0), exact_hint})
+        {
+            auto res_column = vector_column->filter(flit, hint);
 
-        if (!checkFilter(flit, *vector_column, *res_column))
-            throw Exception(error_code, "VectorColumn filter failure, type: {}", typeid(T).name());
+            if (!checkFilter(flit, *vector_column, *res_column))
+                throw Exception(error_code, "VectorColumn filter failure, type: {}, hint: {}", typeid(T).name(), hint);
+        }
 
         auto in_place_column = vector_column->cloneResized(rows);
         in_place_column->filter(flit);
@@ -155,6 +160,8 @@ TEST(ColumnVector, Filter)
     testFilter<Int64>();
     testFilter<UInt128>();
     testFilter<Int256>();
+    testFilter<UInt512>();
+    testFilter<Int512>();
     testFilter<BFloat16>();
     testFilter<Float32>();
     testFilter<Float64>();

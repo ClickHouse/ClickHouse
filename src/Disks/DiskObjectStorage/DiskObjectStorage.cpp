@@ -82,6 +82,22 @@ ObjectStoragePtr DiskObjectStorage::getObjectStorage()
     return object_storages->takePointingTo(cluster->getLocalLocation());
 }
 
+DataSourceDescription DiskObjectStorage::getDataSourceDescription() const
+{
+    /// Built on each call: a config reload can change the local location and where its object storage points.
+    /// TODO: change description to cover multiple object storages
+    const auto object_storage = object_storages->takePointingTo(cluster->getLocalLocation());
+    return DataSourceDescription{
+        .type = DataSourceType::ObjectStorage,
+        .object_storage_type = object_storage->getType(),
+        .metadata_type = metadata_storage->getType(),
+        .description = object_storage->getDescription(),
+        .is_encrypted = false,
+        .is_cached = object_storage->supportsCache(),
+        .zookeeper_name = zookeeper_name,
+    };
+}
+
 DiskTransactionPtr DiskObjectStorage::createObjectStorageTransaction()
 {
     return std::make_shared<DiskObjectStorageTransaction>(cluster, metadata_storage, object_storages, blob_killer, copy_object_pool, wait_blob_removal);
@@ -94,16 +110,14 @@ DiskObjectStorage::DiskObjectStorage(const DiskObjectStorage & base, MetadataSto
     , cluster(base.cluster)
     , metadata_storage(std::move(metadata_storage_))
     , object_storages(base.object_storages)
-    , data_source_description(base.data_source_description)
     , blob_killer(base.blob_killer)
     , blob_copier(base.blob_copier)
     , copy_object_pool(base.copy_object_pool)
     , enable_distributed_cache(base.enable_distributed_cache.load())
     , wait_blob_removal(base.wait_blob_removal.load())
     , remove_shared_recursive_file_limit(base.remove_shared_recursive_file_limit)
+    , zookeeper_name(base.zookeeper_name)
 {
-    data_source_description.metadata_type = metadata_storage->getType();
-
     std::lock_guard lock(base.resource_mutex);
     read_resource_name_from_sql = base.read_resource_name_from_sql;
     write_resource_name_from_sql = base.write_resource_name_from_sql;
@@ -147,43 +161,30 @@ DiskObjectStorage::DiskObjectStorage(
     , enable_distributed_cache(config.getBool(config_prefix + ".enable_distributed_cache", true))
     , wait_blob_removal(config.getBool(config_prefix + ".wait_for_blob_removal", Context::getGlobalContextInstance()->getServerSettings()[ServerSetting::disk_transaction_wait_for_blob_removal]))
     , remove_shared_recursive_file_limit(config.getUInt64(config_prefix + ".remove_shared_recursive_file_limit", DEFAULT_REMOVE_SHARED_RECURSIVE_FILE_LIMIT))
+    , zookeeper_name(metadata_storage->getZooKeeperName())
 {
-    /// TODO: change description to cover multiple object storages
-    data_source_description = DataSourceDescription{
-        .type = DataSourceType::ObjectStorage,
-        .object_storage_type = object_storages->takePointingTo(cluster->getLocalLocation())->getType(),
-        .metadata_type = metadata_storage->getType(),
-        .description = object_storages->takePointingTo(cluster->getLocalLocation())->getDescription(),
-        .is_encrypted = false,
-        .is_cached = object_storages->takePointingTo(cluster->getLocalLocation())->supportsCache(),
-        .zookeeper_name = metadata_storage->getZooKeeperName(),
-    };
     resource_changes_subscription = Context::getGlobalContextInstance()->getWorkloadEntityStoragePtr()->getAllEntitiesAndSubscribe(
         [this] (const std::vector<IWorkloadEntityStorage::Event> & events)
         {
             std::unique_lock lock{resource_mutex};
 
-            // Sets of matching resource names. Required to resolve possible conflicts in deterministic way
-            std::set<String> new_read_resource_name_from_sql;
-            std::set<String> new_write_resource_name_from_sql;
-            std::set<String> new_read_resource_name_from_sql_any;
-            std::set<String> new_write_resource_name_from_sql_any;
-
-            // Current state
-            if (!read_resource_name_from_sql.empty())
-                new_read_resource_name_from_sql.insert(read_resource_name_from_sql);
-            if (!write_resource_name_from_sql.empty())
-                new_write_resource_name_from_sql.insert(write_resource_name_from_sql);
-            if (!read_resource_name_from_sql_any.empty())
-                new_read_resource_name_from_sql_any.insert(read_resource_name_from_sql_any);
-            if (!write_resource_name_from_sql_any.empty())
-                new_write_resource_name_from_sql_any.insert(write_resource_name_from_sql_any);
+            // All matching resources are kept, so the selection stays deterministic when the selected one goes away
+            auto & new_read_resource_name_from_sql = read_resource_candidates;
+            auto & new_write_resource_name_from_sql = write_resource_candidates;
+            auto & new_read_resource_name_from_sql_any = read_resource_any_candidates;
+            auto & new_write_resource_name_from_sql_any = write_resource_any_candidates;
 
             // Process all updates in specified order
             for (const auto & [entity_type, resource_name, resource] : events)
             {
                 if (entity_type == WorkloadEntityType::Resource)
                 {
+                    // A replaced resource may no longer serve the operations it served before
+                    new_read_resource_name_from_sql.erase(resource_name);
+                    new_write_resource_name_from_sql.erase(resource_name);
+                    new_read_resource_name_from_sql_any.erase(resource_name);
+                    new_write_resource_name_from_sql_any.erase(resource_name);
+
                     if (resource) // CREATE RESOURCE
                     {
                         auto * create = typeid_cast<ASTCreateResourceQuery *>(resource.get());
@@ -209,13 +210,6 @@ DiskObjectStorage::DiskObjectStorage(
                                 }
                             }
                         }
-                    }
-                    else // DROP RESOURCE
-                    {
-                        new_read_resource_name_from_sql.erase(resource_name);
-                        new_write_resource_name_from_sql.erase(resource_name);
-                        new_read_resource_name_from_sql_any.erase(resource_name);
-                        new_write_resource_name_from_sql_any.erase(resource_name);
                     }
                 }
             }
@@ -534,13 +528,6 @@ struct stat DiskObjectStorage::stat(const String & path) const
     return metadata_storage->stat(path);
 }
 
-void DiskObjectStorage::chmod(const String & path, mode_t mode)
-{
-    auto transaction = createObjectStorageTransaction();
-    transaction->chmod(path, mode);
-    transaction->commit();
-}
-
 void DiskObjectStorage::shutdown()
 {
     LOG_INFO(log, "Shutting down disk {}", name);
@@ -775,6 +762,24 @@ bool DiskObjectStorage::prefersRecursiveRemoval() const
     return metadata_storage->getType() == MetadataStorageType::PlainRewritable;
 }
 
+bool DiskObjectStorage::supportsAtomicFileCreation() const
+{
+    if (metadata_storage->getType() != MetadataStorageType::PlainRewritable)
+        return false;
+
+    /// `plain_rewritable` writes a new file and, in a directory with an explicit file list, its `prefix.path`, with
+    /// ordinary writes, which S3 and Azure Blob Storage publish at once.
+    const auto object_storage = object_storages->takePointingTo(cluster->getLocalLocation());
+    switch (object_storage->getType())
+    {
+        case ObjectStorageType::S3:
+        case ObjectStorageType::Azure:
+            return object_storage->supportsAtomicWrite();
+        default:
+            return false;
+    }
+}
+
 bool DiskObjectStorage::isSharedCompatible() const
 {
     switch (object_storages->takePointingTo(cluster->getLocalLocation())->getType())
@@ -801,7 +806,7 @@ bool DiskObjectStorage::isSharedCompatible() const
 
 bool DiskObjectStorage::supportsHardLinks() const
 {
-    return !metadata_storage->isWriteOnce() && !metadata_storage->isPlain();
+    return metadata_storage->supportsHardLinks();
 }
 
 String DiskObjectStorage::getReadResourceNameNoLock() const

@@ -17,8 +17,8 @@ using namespace DB;
 /// `enable_packed_string_keys_in_aggregation` must reach the wire whenever it can take effect on a peer that knows
 /// it, and only when correctness demands it on a peer that does not.
 ///
-/// `QueryPlanSerializationSettings` is a strict named schema: `readBinary` throws on a name it does not know, so a
-/// peer that predates the setting rejects any plan carrying it. Towards such a peer (a query-plan serialization
+/// The reader of `QueryPlanSerializationSettings` in a peer that predates the setting throws on a name it does not
+/// know, so such a peer rejects any plan carrying it. Towards such a peer (a query-plan serialization
 /// version below `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PACKED_STRING_KEYS_SETTING`), emitting it for a
 /// `count()` or `GROUP BY UInt64` aggregation - where the single-`String` method is unreachable - would break the
 /// peer for nothing. A peer at that version or above always receives the value when the legacy method is requested,
@@ -39,16 +39,17 @@ Aggregator::Params makeParams(const Names & keys, bool enable_packed_string_keys
         /*max_block_size=*/65536,
         /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
         /*serialize_string_with_zero_byte=*/false,
-        enable_packed_string_keys);
+        enable_packed_string_keys,
+        /*enable_fixed_and_packed_string_keys=*/true);
     params.group_by_two_level_threshold = group_by_two_level_threshold;
     return params;
 }
 
-/// The name as it appears in the binary settings stream written by `writeChangedBinary`.
+/// The name as it appears in the settings stream written by `QueryPlanSerializationSettings::write`.
 bool wireCarriesSetting(const QueryPlanSerializationSettings & settings)
 {
     WriteBufferFromOwnString out;
-    settings.writeChangedBinary(out);
+    settings.write(out);
     return out.str().contains("enable_packed_string_keys_in_aggregation");
 }
 
@@ -111,7 +112,7 @@ Block headerWithKey(const DataTypePtr & type)
 
 TEST(PackedStringKeysPlanSetting, EmittedOnlyForSingleStringKeyTowardsOldPeers)
 {
-    const Block string_key = headerWithKey(std::make_shared<DataTypeString>());
+    const Block string_key = headerWithKey(DB::make_intrusive<DataTypeString>());
 
     /// The only case that has to be communicated to a peer that does not know the name: the initiator asks for the
     /// legacy method for a key the packed method would otherwise be chosen for, and the plan can go two-level.
@@ -127,7 +128,7 @@ TEST(PackedStringKeysPlanSetting, EmittedOnlyForSingleStringKeyTowardsOldPeers)
 
 TEST(PackedStringKeysPlanSetting, AlwaysEmittedWhenDisabledTowardsCurrentPeers)
 {
-    const Block string_key = headerWithKey(std::make_shared<DataTypeString>());
+    const Block string_key = headerWithKey(DB::make_intrusive<DataTypeString>());
 
     /// A peer at the current version knows the name, so the value is written whenever the legacy method is
     /// requested - even for plans where it changes nothing - and the setting always takes effect remotely.
@@ -137,12 +138,12 @@ TEST(PackedStringKeysPlanSetting, AlwaysEmittedWhenDisabledTowardsCurrentPeers)
     /// In particular with both two-level thresholds at `0`, where an old peer would not receive it.
     EXPECT_TRUE(aggregatingStepCarriesSetting(string_key, {"k"}, false, current_version, /*group_by_two_level_threshold=*/0));
     EXPECT_TRUE(aggregatingStepCarriesSetting(
-        headerWithKey(std::make_shared<DataTypeUInt64>()), {"k"}, false, current_version));
+        headerWithKey(DB::make_intrusive<DataTypeUInt64>()), {"k"}, false, current_version));
 }
 
 TEST(PackedStringKeysPlanSetting, NotEmittedTowardsOldPeersWhenTwoLevelAggregationIsImpossible)
 {
-    const Block string_key = headerWithKey(std::make_shared<DataTypeString>());
+    const Block string_key = headerWithKey(DB::make_intrusive<DataTypeString>());
 
     /// With both serialized two-level thresholds at `0` the receiver can never produce a two-level state, so a method
     /// mismatch is unobservable and an old peer may safely run the plan with its default method.
@@ -156,21 +157,21 @@ TEST(PackedStringKeysPlanSetting, NotEmittedTowardsOldPeersWhenTwoLevelAggregati
 TEST(PackedStringKeysPlanSetting, NotEmittedTowardsOldPeersWhenTheMethodIsUnreachable)
 {
     /// `count()`: no keys at all.
-    EXPECT_FALSE(aggregatingStepCarriesSetting(headerWithKey(std::make_shared<DataTypeUInt64>()), {}, false, pre_setting_version));
+    EXPECT_FALSE(aggregatingStepCarriesSetting(headerWithKey(DB::make_intrusive<DataTypeUInt64>()), {}, false, pre_setting_version));
 
     /// A single non-`String` key.
-    EXPECT_FALSE(aggregatingStepCarriesSetting(headerWithKey(std::make_shared<DataTypeUInt64>()), {"k"}, false, pre_setting_version));
-    EXPECT_FALSE(mergingAggregatedStepCarriesSetting(headerWithKey(std::make_shared<DataTypeUInt64>()), {"k"}, false, pre_setting_version));
+    EXPECT_FALSE(aggregatingStepCarriesSetting(headerWithKey(DB::make_intrusive<DataTypeUInt64>()), {"k"}, false, pre_setting_version));
+    EXPECT_FALSE(mergingAggregatedStepCarriesSetting(headerWithKey(DB::make_intrusive<DataTypeUInt64>()), {"k"}, false, pre_setting_version));
 
     /// `Nullable(String)` and `LowCardinality(String)` get their own methods.
-    const auto nullable_string = makeNullable(std::make_shared<DataTypeString>());
+    const auto nullable_string = makeNullable(DB::make_intrusive<DataTypeString>());
     EXPECT_FALSE(aggregatingStepCarriesSetting(headerWithKey(nullable_string), {"k"}, false, pre_setting_version));
 
-    const auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    const auto low_cardinality_string = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
     EXPECT_FALSE(aggregatingStepCarriesSetting(headerWithKey(low_cardinality_string), {"k"}, false, pre_setting_version));
 
     /// More than one key - the packed method is single-key only.
-    auto string_type = std::make_shared<DataTypeString>();
+    auto string_type = DB::make_intrusive<DataTypeString>();
     Block two_keys({
         ColumnWithTypeAndName(string_type->createColumn(), string_type, "k"),
         ColumnWithTypeAndName(string_type->createColumn(), string_type, "k2")});
@@ -179,8 +180,8 @@ TEST(PackedStringKeysPlanSetting, NotEmittedTowardsOldPeersWhenTheMethodIsUnreac
 
 TEST(PackedStringKeysPlanSetting, EmittedWhenAnyGroupingSetUsesASingleStringKey)
 {
-    auto string_type = std::make_shared<DataTypeString>();
-    auto number_type = std::make_shared<DataTypeUInt64>();
+    auto string_type = DB::make_intrusive<DataTypeString>();
+    auto number_type = DB::make_intrusive<DataTypeUInt64>();
     Block header({
         ColumnWithTypeAndName(string_type->createColumn(), string_type, "s"),
         ColumnWithTypeAndName(number_type->createColumn(), number_type, "n")});
@@ -197,5 +198,5 @@ TEST(PackedStringKeysPlanSetting, EmittedWhenAnyGroupingSetUsesASingleStringKey)
 TEST(PackedStringKeysPlanSetting, EmittedWhenAKeyIsNotInTheHeader)
 {
     /// Fail closed: an unresolvable key must not silently leave the receiver on the other method.
-    EXPECT_TRUE(aggregationCanUsePackedStringKeys(headerWithKey(std::make_shared<DataTypeUInt64>()), {"absent"}, {}));
+    EXPECT_TRUE(aggregationCanUsePackedStringKeys(headerWithKey(DB::make_intrusive<DataTypeUInt64>()), {"absent"}, {}));
 }
