@@ -391,6 +391,7 @@ inline constexpr DecimalComparisonKernels decimal_comparison_kernels
 /// An integer and a decimal are compared exactly for every pair of values, whatever `check_overflow`. Two decimals
 /// with different scales are compared exactly with `check_overflow`; without it, the multiplication by the difference
 /// of the scales wraps around. It never throws `DECIMAL_OVERFLOW`.
+/// A 512-bit integer must be compared by `compare512BitIntegerWithDecimalColumns` instead (a large `UInt512` is a logical error here).
 ColumnPtr compareDecimalColumns(
     const DecimalComparisonKernels & kernels, const ColumnWithTypeAndName & left, const ColumnWithTypeAndName & right, bool check_overflow);
 

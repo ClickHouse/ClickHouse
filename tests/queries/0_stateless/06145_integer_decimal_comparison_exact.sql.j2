@@ -74,8 +74,11 @@ SELECT '-- the primary key and the filter agree';
 DROP TABLE IF EXISTS t_datetime64;
 CREATE TABLE t_datetime64 (d DateTime64(6, 'UTC'), x UInt64) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 1;
 INSERT INTO t_datetime64 SELECT toDateTime64(number, 6, 'UTC'), number FROM numbers(10);
-SELECT count(), sum(x) FROM t_datetime64 WHERE d < toUInt64(18446744073709551615);
-SELECT count(), sum(x) FROM t_datetime64 WHERE d < toUInt64(18446744073709551615) SETTINGS decimal_check_overflow = 0;
+SELECT count(), sum(x) FROM t_datetime64 WHERE d < toUInt64(18446744073709551615) SETTINGS force_primary_key = 1;
+SELECT count(), sum(x) FROM t_datetime64 WHERE d < toUInt64(18446744073709551615) SETTINGS decimal_check_overflow = 0, force_primary_key = 1;
+SELECT count(), sum(x) FROM t_datetime64 WHERE d > toUInt64(18446744073709551615) SETTINGS force_primary_key = 1;
+SELECT count(), sum(x) FROM t_datetime64 WHERE d > toUInt64(18446744073709551615) SETTINGS decimal_check_overflow = 0, force_primary_key = 1;
+-- The primary key analysis does not use a `UInt256` constant here, so these check only the result.
 SELECT count(), sum(x) FROM t_datetime64 WHERE d < bitNot(toUInt256(0));
 SELECT count(), sum(x) FROM t_datetime64 WHERE d < bitNot(toUInt256(0)) SETTINGS decimal_check_overflow = 0;
 DROP TABLE t_datetime64;
