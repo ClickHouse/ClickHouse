@@ -4588,9 +4588,10 @@ def test_rabbitmq_view_acks_a_window_selects_left_unacked(rabbitmq_cluster, db, 
 
 def test_rabbitmq_rejected_messages_do_not_use_up_the_prefetch_window(rabbitmq_cluster, db, unique):
     # A rejected message is settled. When rejections still counted as unacked, after 65535 of them the prefetch window
-    # looked used up after every message, and each block ended after one row: thousands of inserts.
+    # looked used up after every message, and each block ended after one row: thousands of inserts. The first message
+    # is good, so the first commit acks it below the rejected ones, which must stay settled after that ack.
     num_broken = 70000
-    _prequeue(rabbitmq_cluster, unique, ["not json"] * num_broken + [json.dumps({"key": 1})])
+    _prequeue(rabbitmq_cluster, unique, [json.dumps({"key": 1})] + ["not json"] * num_broken + [json.dumps({"key": 2})])
     instance.query(
         f"""
         CREATE TABLE {db}.rabbitmq (key UInt64)
@@ -4606,7 +4607,7 @@ def test_rabbitmq_rejected_messages_do_not_use_up_the_prefetch_window(rabbitmq_c
         CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key FROM {db}.rabbitmq;
         """
     )
-    check_expected_result_polling(num_broken + 1, f"SELECT count() FROM {db}.view")
+    check_expected_result_polling(num_broken + 2, f"SELECT count() FROM {db}.view")
     instance.query("SYSTEM FLUSH LOGS")
     inserts = int(instance.query(
         f"SELECT count() FROM system.part_log WHERE database = '{db}' AND table = 'view' AND event_type = 'NewPart'"))
@@ -4615,7 +4616,7 @@ def test_rabbitmq_rejected_messages_do_not_use_up_the_prefetch_window(rabbitmq_c
     connection.channel().queue_delete(queue=unique)
     connection.close()
     # Blocks end on the flush interval or when 65535 messages are read and not settled yet: a few inserts.
-    assert inserts < 100, f"{inserts} inserts for {num_broken + 1} messages"
+    assert inserts < 100, f"{inserts} inserts for {num_broken + 2} messages"
 
 
 def test_rabbitmq_empty_commit_does_not_ack_a_rejected_message(rabbitmq_cluster, db, unique):
