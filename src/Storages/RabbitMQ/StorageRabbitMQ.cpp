@@ -1,5 +1,6 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Settings.h>
+#include <Databases/IDatabase.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -34,13 +35,17 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
 
 #include <base/range.h>
 
+#include <algorithm>
+#include <tuple>
 #include <utility>
 
 #include <Poco/Util/AbstractConfiguration.h>
@@ -117,6 +122,93 @@ namespace ExchangeType
 }
 
 static const auto deadletter_exchange_setting = "x-dead-letter-exchange";
+
+/// `queue.delete` with `if-unused` keeps only a queue that has consumers, but a table subscribes to its queues only when
+/// it is read. So the tables of this server that use a queue are counted, and a dropped table deletes only the queues
+/// that no other table uses.
+class StorageRabbitMQ::QueueUsage
+{
+public:
+    QueueUsage(const AMQP::Address & broker, const Names & queue_names)
+    {
+        for (const auto & name : queue_names)
+            entries.push_back({.key = {broker.host, broker.port, broker.vhost, name}});
+
+        auto & users = getUsers();
+        std::lock_guard lock(users.mutex);
+        try
+        {
+            for (auto & entry : entries)
+            {
+                ++users.count[entry.key];
+                entry.counted = true;
+            }
+        }
+        catch (...)
+        {
+            releaseLocked(users);
+            throw;
+        }
+    }
+
+    ~QueueUsage() { release(); }
+
+    /// Stops counting the table, and remembers which of its queues no other table uses.
+    void release() noexcept
+    {
+        auto & users = getUsers();
+        std::lock_guard lock(users.mutex);
+        releaseLocked(users);
+    }
+
+    /// Whether no other table used the queue when this table was released.
+    bool isUnused(const String & queue) const
+    {
+        return std::ranges::any_of(entries, [&](const Entry & entry) { return entry.unused && std::get<3>(entry.key) == queue; });
+    }
+
+private:
+    /// The host, the port and the virtual host of the broker, and the name of the queue.
+    using Key = std::tuple<String, UInt16, String, String>;
+
+    struct Entry
+    {
+        Key key;
+        bool counted = false;
+        bool unused = false;
+    };
+
+    struct Users
+    {
+        std::mutex mutex;
+        MapWithMemoryTracking<Key, size_t> count;
+    };
+
+    static Users & getUsers()
+    {
+        static Users users;
+        return users;
+    }
+
+    /// Does not allocate, so it is safe in the destructor and on the error path of the constructor.
+    void releaseLocked(Users & users) noexcept
+    {
+        for (auto & entry : entries)
+        {
+            if (!entry.counted)
+                continue;
+            entry.counted = false;
+            auto it = users.count.find(entry.key);
+            if (--it->second == 0)
+            {
+                users.count.erase(it);
+                entry.unused = true;
+            }
+        }
+    }
+
+    VectorWithMemoryTracking<Entry> entries;
+};
 
 StorageRabbitMQ::StorageRabbitMQ(
         const StorageID & table_id_,
@@ -286,6 +378,14 @@ StorageRabbitMQ::StorageRabbitMQ(
     }
 
     bridge_exchange = sharding_exchange + "_bridge";
+
+    Names queue_names;
+    if (use_user_setup)
+        queue_names.push_back(queue_base);
+    else
+        for (const auto i : collections::range(0, num_queues))
+            queue_names.push_back(getQueueName(i + 1));
+    queue_usage = std::make_unique<QueueUsage>(configuration.getConnectionSettings().address, queue_names);
 
     try
     {
@@ -606,6 +706,12 @@ void StorageRabbitMQ::bindExchange(AMQP::Connection & rabbit_channel)
 }
 
 
+String StorageRabbitMQ::getQueueName(size_t queue_id) const
+{
+    return !hash_exchange ? queue_base : std::to_string(queue_id) + "_" + queue_base;
+}
+
+
 void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_channel)
 {
     AMQP::FieldTable queue_settings;
@@ -638,7 +744,7 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
     /// If queue_base - a single name, then it can be used as one specific queue, from which to read.
     /// Otherwise it is used as a generator (unique for current table) of queue names, because it allows to
     /// maximize performance - via setting `rabbitmq_num_queues`.
-    const String queue_name = !hash_exchange ? queue_base : std::to_string(queue_id) + "_" + queue_base;
+    const String queue_name = getQueueName(queue_id);
 
     AMQP::Connection::QueueInfo queue;
     try
@@ -875,6 +981,13 @@ void StorageRabbitMQ::shutdown(bool is_drop)
         for (auto & consumer : idle_consumers)
             consumer->closeConnections();
 
+        /// With asynchronous loading, the other tables of the database must exist before they can be counted.
+        if (is_drop && drop_table)
+            if (auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name))
+                database->waitDatabaseStarted();
+
+        queue_usage->release();
+
         /// checkTableCanBeDropped() latches drop_table before the statement it guards can fail, and
         /// nothing ever clears it, so the flag alone also marks a still-alive table whose TRUNCATE
         /// or dependency check threw. Deleting the queues needs the shutdown to be a drop as well.
@@ -910,6 +1023,17 @@ void StorageRabbitMQ::cleanupRabbitMQ() const
     if (use_user_setup)
         return;
 
+    Names queues_to_delete;
+    for (const auto & queue : queues)
+    {
+        if (queue_usage->isUnused(queue))
+            queues_to_delete.push_back(queue);
+        else
+            LOG_INFO(log, "Queue {} is not deleted, because another table of this server uses it", queue);
+    }
+    if (queues_to_delete.empty())
+        return;
+
     RabbitMQConnection cleanup_connection(configuration, log);
     try
     {
@@ -920,11 +1044,11 @@ void StorageRabbitMQ::cleanupRabbitMQ() const
         LOG_WARNING(log,
                     "RabbitMQ clean up not done, because there is no connection in table's shutdown: {}. "
                     "There are {} queues ({}), which might need to be deleted manually. Exchanges will be auto-deleted",
-                    getCurrentExceptionMessage(false), queues.size(), fmt::join(queues, ", "));
+                    getCurrentExceptionMessage(false), queues_to_delete.size(), fmt::join(queues_to_delete, ", "));
         return;
     }
 
-    for (const auto & queue : queues)
+    for (const auto & queue : queues_to_delete)
     {
         /// AMQP::ifunused is needed, because it is possible to share queues between multiple tables and dropping
         /// one of them should not affect others.

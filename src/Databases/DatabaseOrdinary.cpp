@@ -658,6 +658,11 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     if (query.storage && query.storage->engine && query.storage->engine->name == "Alias")
         return false;
 
+    /// A `RabbitMQ` table counts as a user of its queues only once it is created, otherwise dropping another table that
+    /// shares them deletes them. Load it eagerly, as views are.
+    if (query.storage && query.storage->engine && query.storage->engine->name == "RabbitMQ")
+        return false;
+
     if (query.storage && query.storage->engine && isEagerEngine(query.storage->engine->name))
         return false;
 
