@@ -431,6 +431,7 @@ SYSTEM REFRESH VIEW current_batch_v;
 * `refresh_retry_max_backoff_ms` - 刷新尝试之间延迟时间指数增长的上限。默认值：60000 毫秒 (1 分钟) 。
 * `all_replicas` - 在带有 `APPEND` 的 [Replicated 数据库](/zh/reference/engines/database-engines/replicated) 中，控制是让所有副本独立刷新，还是在每个计划时间点仅由一个副本刷新。视图创建后不可更改。默认值：`false`。
 * `refresh_coordination_jitter_ms` - 如果刷新由各副本协调执行，每个副本在执行到期的刷新任务前都会随机等待一段时间，最长不超过此设置值。这样，即使未使用 `RANDOMIZE FOR`，刷新任务也能分散到各个副本上执行。此延迟不会体现在 `next_refresh_time` 中。0 表示禁用延迟。默认值：1000 毫秒。
+* `allow_refresh` - 是否允许此副本发起刷新。如果为 `false`，该副本不会发起新的刷新，正在运行的刷新会继续执行直至完成，并且 [`system.view_refreshes`](/zh/reference/system-tables/view_refreshes) 会显示状态 `RefreshNotAllowed`。在 ClickHouse Cloud 中，可以使用 [`MODIFY SETTING ... ON LOCAL GROUP`](/zh/reference/statements/alter/setting#on-local-group) 单独更改某个服务的此设置，例如让视图仅在仓库中的某一个服务上刷新。默认值：`true`。
 
 ### 更改刷新参数 {#changing-refresh-parameters}
 
