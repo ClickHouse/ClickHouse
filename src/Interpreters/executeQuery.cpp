@@ -2868,8 +2868,8 @@ static BlockIO executeQueryImpl(
 
             /// Settings that align the query semantics with Trino: outer joins and
             /// the subtotal rows of `ROLLUP`, `CUBE` and `GROUPING SETS` produce NULLs
-            /// (not type defaults) and set operations use the numeric supertype
-            /// (not `Variant`).
+            /// (not type defaults) for the types that can be inside `Nullable`, and
+            /// set operations use the numeric supertype (not `Variant`).
             /// They are applied to the context rather than injected into the
             /// query text, so that they also hold for a query that carries its
             /// own `SETTINGS` clause and for wrappers such as `INSERT ... SELECT`
