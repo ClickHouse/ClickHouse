@@ -23,6 +23,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_WRITE_TO_FILE;
     extern const int CANNOT_WRITE_TO_OSTREAM;
+    extern const int UNKNOWN_FORMAT_VERSION;
 }
 
 namespace FailPoints
@@ -30,6 +31,12 @@ namespace FailPoints
     extern const char transaction_mutation_csn_store_fail[];
     extern const char transaction_mutation_csn_store_fail_after_write[];
 }
+
+/// Format version 2 appended the "author" field. Entries of both versions are readable.
+/// Version 2 is written only when the author is set (see the `persist_mutation_author`
+/// setting): entries without an author stay byte-for-byte identical to version 1, so
+/// they remain readable by servers that do not know about the "author" field.
+static constexpr UInt64 MUTATION_ENTRY_FORMAT_VERSION_LATEST = 2;
 
 String MergeTreeMutationEntry::versionToFileName(UInt64 block_number_)
 {
@@ -60,13 +67,14 @@ UInt64 MergeTreeMutationEntry::parseFileName(const String & file_name_)
                     file_name_);
 }
 
-MergeTreeMutationEntry::MergeTreeMutationEntry(MutationCommands commands_, DiskPtr disk_, const String & path_prefix_, UInt64 tmp_number,
-                                               const TransactionID & tid_, const WriteSettings & settings)
+MergeTreeMutationEntry::MergeTreeMutationEntry(MutationCommands commands_, DiskPtr disk_, const String & path_prefix_, const String & author_,
+                                               UInt64 tmp_number, const TransactionID & tid_, const WriteSettings & settings)
     : create_time(time(nullptr))
     , commands(std::make_shared<MutationCommands>(std::move(commands_)))
     , disk(std::move(disk_))
     , path_prefix(path_prefix_)
     , file_name("tmp_mutation_" + toString(tmp_number) + ".txt")
+    , author(author_)
     , is_temp(true)
     , tid(tid_)
 {
@@ -90,7 +98,7 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(MutationCommands commands_, DiskP
 
 void MergeTreeMutationEntry::writeRecord(WriteBuffer & out) const
 {
-    out << "format version: 1\n"
+    out << "format version: " << (author.empty() ? 1 : 2) << "\n"
         << "create time: " << LocalDateTime(create_time, DateLUT::serverTimezoneInstance()) << "\n";
     out << "commands: ";
     commands->writeText(out, /* with_pure_metadata_commands = */ false);
@@ -101,6 +109,9 @@ void MergeTreeMutationEntry::writeRecord(WriteBuffer & out) const
         TransactionID::write(tid, out);
         out << "\n";
     }
+
+    if (!author.empty())
+        out << "author: " << escape << author << "\n";
 }
 
 void MergeTreeMutationEntry::commit(UInt64 block_number_)
@@ -173,7 +184,10 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(DiskPtr disk_, const String & pat
     block_number = parseFileName(file_name);
     auto buf = disk->readFile(path_prefix + file_name, getReadSettings());
 
-    *buf >> "format version: 1\n";
+    UInt64 format_version = 0;
+    *buf >> "format version: " >> format_version >> "\n";
+    if (format_version < 1 || format_version > MUTATION_ENTRY_FORMAT_VERSION_LATEST)
+        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown mutation entry format version: {}", format_version);
 
     LocalDateTime create_time_dt;
     *buf >> "create time: " >> create_time_dt >> "\n";
@@ -186,20 +200,34 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(DiskPtr disk_, const String & pat
     *buf >> "\n";
     affected_rows_by_command.resize(commands->size());
 
-    if (buf->eof())
+    /// A marker whose first character matched must be read in full: a truncated marker
+    /// (e.g. a file cut right after `tid:`) is rejected instead of being treated as absent,
+    /// because `checkString` would consume the matching prefix and silently return false.
+    if (checkStringByFirstCharacterAndAssertTheRest("tid: ", *buf))
+    {
+        tid = TransactionID::read(*buf);
+        *buf >> "\n";
+    }
+    else
     {
         tid = Tx::NonTransactionalTID;
         csn = Tx::NonTransactionalCSN;
     }
-    else
-    {
-        *buf >> "tid: ";
-        tid = TransactionID::read(*buf);
-        *buf >> "\n";
 
-        if (!buf->eof())
+    while (!buf->eof())
+    {
+        if (checkStringByFirstCharacterAndAssertTheRest("author: ", *buf))
         {
-            *buf >> "csn: " >> csn >> "\n";
+            readEscapedStringUntilEOL(author, *buf);
+            *buf >> "\n";
+        }
+        else if (checkStringByFirstCharacterAndAssertTheRest("csn: ", *buf))
+        {
+            *buf >> csn >> "\n";
+        }
+        else
+        {
+            break;
         }
     }
 
@@ -212,6 +240,7 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(MergeTreeMutationEntry && other) 
     , disk(std::move(other.disk))
     , path_prefix(std::move(other.path_prefix))
     , file_name(std::exchange(other.file_name, {}))
+    , author(std::move(other.author))
     , is_temp(std::exchange(other.is_temp, false))
     , is_registered(std::exchange(other.is_registered, false))
     , is_done(other.is_done)
@@ -273,6 +302,11 @@ std::shared_ptr<const IBackupEntry> MergeTreeMutationEntry::backup() const
     out << "commands: ";
     commands->writeText(out, /* with_pure_metadata_commands = */ false);
     out << "\n";
+
+    /// Backed-up mutation entries are informational (`RESTORE` does not read them back),
+    /// so keep the initiator of the mutation there too for auditing.
+    if (!author.empty())
+        out << "author: " << escape << author << "\n";
 
     return std::make_shared<BackupEntryFromMemory>(out.str());
 }
