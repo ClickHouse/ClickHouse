@@ -393,6 +393,9 @@ struct BackupsWorker::BackupStarter
         backup_settings = BackupSettings::fromBackupQuery(*backup_query);
         backup_context->makeQueryContext();
 
+        /// `BACKUP ... ASYNC` works after the request has ended.
+        backup_context->resetClientRequestCallbacks();
+
         backup_info = BackupInfo::fromAST(*backup_query->backup_name);
         backup_name_for_logging = backup_info.toStringForLogging();
         is_internal_backup = backup_settings.internal;
@@ -875,6 +878,9 @@ struct BackupsWorker::RestoreStarter
     {
         restore_settings = RestoreSettings::fromRestoreQuery(*restore_query);
         restore_context->makeQueryContext();
+
+        /// `RESTORE ... ASYNC` works after the request has ended.
+        restore_context->resetClientRequestCallbacks();
 
         backup_info = BackupInfo::fromAST(*restore_query->backup_name);
         backup_name_for_logging = backup_info.toStringForLogging();
