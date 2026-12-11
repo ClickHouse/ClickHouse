@@ -18,3 +18,4 @@ GatherExchange (sorted by (a ASC, v ASC))
 window stays gathered without exchange optimization:	1
 17673460911174582527
 17673460911174582527
+window runs on several lanes in a bucket:	1

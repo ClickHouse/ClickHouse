@@ -1,7 +1,7 @@
 -- Window functions can be executed under make_distributed_plan=1: WindowStep is serialized for remote
 -- execution and produces the same result as the non-distributed plan. This includes windows with
 -- PARTITION BY, which may run per bucket below a sorted gather (see
--- 04837_distributed_plan_window_partition_shuffle for the plan shape); this file only checks results.
+-- 04837_distributed_plan_window_partition_shuffle for the plan shape); this file checks results, and the worker processors of its read-in-order case.
 
 DROP TABLE IF EXISTS t_window_dist;
 
@@ -65,6 +65,33 @@ SETTINGS make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_pl
     distributed_plan_max_rows_to_broadcast = 0, enable_join_runtime_filters = 0,
     distributed_plan_fallback_to_local_execution = 0, distributed_plan_default_reader_bucket_count = 1,
     optimize_read_in_order = 1, query_plan_reuse_storage_ordering_for_window_functions = 1,
-    read_in_order_use_virtual_row = 1, max_threads = 2, max_block_size = 42772;
+    read_in_order_use_virtual_row = 1, max_threads = 2, max_block_size = 42772, log_processors_profiles = 1, log_comment = '04506_window_in_order';
+
+-- The same window distributed and local; both lines must show the same value.
+SELECT sum(cityHash64(a, v, s)) FROM (SELECT a, v, sum(v) OVER (PARTITION BY a ORDER BY v) AS s FROM t_window_in_order)
+SETTINGS make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_execute_locally = 1,
+    distributed_plan_max_rows_to_broadcast = 0, enable_join_runtime_filters = 0,
+    distributed_plan_fallback_to_local_execution = 0, distributed_plan_default_reader_bucket_count = 1,
+    optimize_read_in_order = 1, query_plan_reuse_storage_ordering_for_window_functions = 1,
+    read_in_order_use_virtual_row = 1, max_threads = 2, max_block_size = 42772, max_rows_to_group_by = 0;
+SELECT sum(cityHash64(a, v, s)) FROM (SELECT a, v, sum(v) OVER (PARTITION BY a ORDER BY v) AS s FROM t_window_in_order)
+SETTINGS make_distributed_plan = 0;
+
+-- The task that read in order ran `FinishSortingTransform` and no `ScatterByPartitionTransform`.
+SET make_distributed_plan = 0;
+SYSTEM FLUSH LOGS query_log, processors_profile_log;
+SELECT 'read in order sort without scatter:', countIf(finish_sorting > 0) >= 1 AND sumIf(scatters, finish_sorting > 0) = 0
+FROM
+(
+    SELECT p.query_id, countIf(p.name = 'FinishSortingTransform') AS finish_sorting,
+        countIf(p.name = 'ScatterByPartitionTransform') AS scatters
+    FROM system.processors_profile_log AS p
+    WHERE p.event_date >= yesterday() AND p.event_time >= now() - INTERVAL 10 MINUTE
+      AND p.initial_query_id IN (
+        SELECT query_id FROM system.query_log
+        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
+          AND log_comment = '04506_window_in_order' AND type = 'QueryFinish' AND is_initial_query)
+    GROUP BY p.query_id
+);
 
 DROP TABLE t_window_in_order;
