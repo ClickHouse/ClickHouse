@@ -65,6 +65,14 @@ bool ChartOutputFormat::isUnicodeOutput(const FormatSettings & settings)
     }
 }
 
+size_t ChartOutputFormat::getAutoTextWidth(size_t terminal_width)
+{
+    /// One character less than the terminal, so that no terminal wraps the lines.
+    if (terminal_width > MIN_WIDTH_UNICODE)
+        return std::min(terminal_width - 1, MAX_AUTO_WIDTH_UNICODE);
+    return DEFAULT_WIDTH_UNICODE;
+}
+
 ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & settings_)
     : IOutputFormat(header_, out_)
     , format_settings(settings_)
@@ -97,12 +105,7 @@ ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, c
             std::tie(terminal_width, terminal_height) = getTerminalSize();
 
         if (!width)
-        {
-            width = DEFAULT_WIDTH_UNICODE;
-            /// One character less than the terminal, so that no terminal wraps the lines.
-            if (terminal_width > MIN_WIDTH_UNICODE)
-                width = std::min(terminal_width - 1, MAX_AUTO_WIDTH_UNICODE);
-        }
+            width = getAutoTextWidth(terminal_width);
 
         if (!height)
         {

@@ -52,6 +52,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/PNGTerminalOutput.h>
 
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
@@ -97,6 +98,7 @@
 #include <Interpreters/processColumnTransformers.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
 #include <Processors/Formats/IInputFormat.h>
+#include <Processors/Formats/Impl/ChartOutputFormat.h>
 #include <Processors/Formats/Impl/NullFormat.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
@@ -176,6 +178,11 @@ namespace Setting
     extern const SettingsUInt64 output_format_pretty_max_rows;
     extern const SettingsUInt64 output_format_pretty_max_value_width;
     extern const SettingsString output_format_pretty_grid_charset;
+    extern const SettingsUInt64Auto output_format_pretty_color;
+    extern const SettingsUInt64Auto output_format_pretty_glue_chunks;
+    extern const SettingsString output_format_image_terminal_mode;
+    extern const SettingsChartOutput chart_output;
+    extern const SettingsUInt64 chart_text_width;
     extern const SettingsBool partial_result_on_first_cancel;
     extern const SettingsBool throw_if_no_data_to_insert;
     extern const SettingsBool implicit_select;
@@ -1431,6 +1438,52 @@ String ClientBase::getOutputFormatName(const ASTPtr & parsed_query) const
 }
 
 
+void ClientBase::resolveTerminalDependentOutputSettings(Settings & settings, const ASTPtr & parsed_query) const
+{
+    const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(parsed_query.get());
+    const bool into_file = query_with_output && query_with_output->out_file;
+    const bool only_into_file = into_file && !query_with_output->isIntoOutfileWithStdout();
+
+    /// The same as `FormatSettings::is_writing_to_terminal` and the adjustments of the format settings in `initOutputFormat`.
+    if (stdout_is_a_tty && !into_file)
+    {
+        if (settings[Setting::output_format_pretty_color].is_auto)
+            settings.set("output_format_pretty_color", 1);
+        if (settings[Setting::output_format_pretty_glue_chunks].is_auto)
+            settings.set("output_format_pretty_glue_chunks", 1);
+        if (settings[Setting::chart_output].value == FormatSettings::ChartOutput::Auto)
+            settings.set("chart_output", "unicode");
+        if (settings[Setting::chart_text_width] == 0)
+            settings.set("chart_text_width", ChartOutputFormat::getAutoTextWidth(getTerminalSize().first));
+#if USE_SIMDUTF
+        /// The capabilities of the terminal are detected from the environment of the client.
+        if (boost::iequals(settings[Setting::output_format_image_terminal_mode].value, "auto"))
+        {
+            switch (parseImageTerminalMode("auto", /* is_writing_to_terminal */ true))
+            {
+                case ImageTerminalMode::None: settings.set("output_format_image_terminal_mode", ""); break;
+                case ImageTerminalMode::ITerm: settings.set("output_format_image_terminal_mode", "iterm"); break;
+                case ImageTerminalMode::Kitty: settings.set("output_format_image_terminal_mode", "kitty"); break;
+                case ImageTerminalMode::Sixel: settings.set("output_format_image_terminal_mode", "sixel"); break;
+            }
+        }
+#endif
+    }
+
+    if (stdout_is_a_tty
+        && !only_into_file
+        && !settings[Setting::output_format_pretty_grid_charset].changed
+        && !terminalSupportsUTF8())
+        settings.set("output_format_pretty_grid_charset", "ASCII");
+
+    if (parsed_query && hasStreamingTableExpression(*parsed_query))
+    {
+        settings.set("output_format_pretty_squash_consecutive_ms", 0);
+        settings.set("output_format_pretty_squash_max_wait_ms", 0);
+    }
+}
+
+
 void ClientBase::initOutputBuffers(const ASTPtr & parsed_query, String & non_empty_appended_file)
 {
     output_buffer_canceled = false;
@@ -2377,6 +2430,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
         data_encoding = Protocol::DataEncoding::Formatted;
         settings_with_output_format.emplace(*settings_to_send);
         settings_with_output_format->set("output_format", getOutputFormatName(parsed_query));
+        resolveTerminalDependentOutputSettings(*settings_with_output_format, parsed_query);
         settings_to_send = &*settings_with_output_format;
     }
 

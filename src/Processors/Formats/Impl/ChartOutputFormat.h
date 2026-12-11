@@ -32,6 +32,10 @@ public:
     /// Whether the chart is written as text for a terminal, as opposed to an image.
     static bool isUnicodeOutput(const FormatSettings & settings);
 
+    /// The width of a chart written as text when `chart_text_width` is not set, for a terminal of `terminal_width`
+    /// columns (0 if unknown). The client uses it when the server writes the chart for its terminal.
+    static size_t getAutoTextWidth(size_t terminal_width);
+
     /// A chart of a part of the result would be misleading, so nothing is drawn if the query has failed.
     void setException(const String & /*exception_message*/) override { failed = true; }
 

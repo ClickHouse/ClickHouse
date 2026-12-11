@@ -133,6 +133,8 @@ struct FormatSettings : FormatSettingsEnums
     bool check_integer_text_overflow = false;
     bool trim_fixed_string = false;
     bool defaults_for_omitted_fields = true;
+    /// With `clickhouse-client --server-side-formatting` the server encodes the result for the terminal of the client, so
+    /// the client resolves the settings whose `auto` value depends on this in `ClientBase::resolveTerminalDependentOutputSettings`.
     bool is_writing_to_terminal = false;
     bool try_infer_variant = false;
 

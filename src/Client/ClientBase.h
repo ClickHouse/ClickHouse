@@ -540,6 +540,9 @@ private:
     void initOutputFormat(const Block & block, ASTPtr parsed_query);
     /// The output format the client encodes the result of the query in.
     String getOutputFormatName(const ASTPtr & parsed_query) const;
+    /// With `server_side_formatting` the server encodes the result without knowing the terminal of the client. Sets the
+    /// settings whose `auto` value depends on the terminal (colors, `Chart`, ...) to the values the client would use.
+    void resolveTerminalDependentOutputSettings(Settings & settings, const ASTPtr & parsed_query) const;
     /// Sets up the buffers the result of the query is written into: stdout or the pager, the file of `INTO OUTFILE`,
     /// the compression. `non_empty_appended_file` is set if the result is appended to a file that is not empty.
     void initOutputBuffers(const ASTPtr & parsed_query, String & non_empty_appended_file);
