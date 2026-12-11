@@ -108,6 +108,8 @@ bool SubstraitType::hasPortableOrder() const
     }
 }
 
+bool SubstraitType::containsFloat() const { return isFloat() || (kind == Kind::List && element->containsFloat()); }
+
 /// A NULL or a NaN inside a list equals itself only in ClickHouse.
 bool SubstraitType::hasPortableEquality() const
 {

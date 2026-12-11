@@ -231,6 +231,11 @@ SubstraitResult<ResolvedAggregate> mapAggregateFunction(
         return blocked(fmt::format("aggregate function {} is not mapped to Substrait", name));
     const MappedAggregate & mapping = it->second;
 
+    /// ClickHouse counts 0 and -0 as two distinct values.
+    const bool is_distinct = mapping.invocation == substrait::AggregateFunction::AGGREGATION_INVOCATION_DISTINCT;
+    if (is_distinct && std::ranges::any_of(argument_types, &SubstraitType::containsFloat))
+        return blocked(fmt::format("aggregate function {} does not count distinct floats the same in every engine", name));
+
     const auto matches
         = [&](const AggregateOverload & overload) { return std::ranges::equal(overload.arg_types, argument_types, substraitArgumentFits); };
     const auto overload_it = std::ranges::find_if(mapping.overloads, matches);
