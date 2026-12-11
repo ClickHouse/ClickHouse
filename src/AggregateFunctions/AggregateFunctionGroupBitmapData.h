@@ -611,12 +611,11 @@ public:
                 return 0;
 
             const Value value = static_cast<Value>(static_cast<T>(x));
-            /// A key below `first_key` wraps around and is out of the table.
-            const UInt32 index = (value >> 16) - table.first_key;
-            if (index >= table.entries.size())
+            const UInt32 key = value >> 16;
+            if (key < table.first_key || key - table.first_key >= table.entries.size())
                 return 0;
 
-            const auto & entry = table.entries[index];
+            const auto & entry = table.entries[key - table.first_key];
             return entry.container && roaring::internal::container_contains(entry.container, value & 0xFFFF, entry.typecode);
         }
     }
