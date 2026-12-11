@@ -656,7 +656,7 @@ std::optional<DataTypes> getFileLogicalTypeElementTypes(const DataTypeTuple & ty
                     "Cannot write column {} as Parquet `FILE` logical type: element `{}` must be an integer, got {}. "
                     "Disable the setting `output_format_parquet_write_file_logical_type` to write it as an ordinary group",
                     name, element_name, element_type->getName());
-            result.push_back(makeNullable(std::make_shared<DataTypeInt64>()));
+            result.push_back(makeNullable(make_intrusive<DataTypeInt64>()));
         }
         else
         {
@@ -665,7 +665,7 @@ std::optional<DataTypes> getFileLogicalTypeElementTypes(const DataTypeTuple & ty
                     "Cannot write column {} as Parquet `FILE` logical type: element `{}` must be a `String` or `FixedString`, got {}. "
                     "Disable the setting `output_format_parquet_write_file_logical_type` to write it as an ordinary group",
                     name, element_name, element_type->getName());
-            result.push_back(makeNullable(std::make_shared<DataTypeString>()));
+            result.push_back(makeNullable(make_intrusive<DataTypeString>()));
         }
     }
     return result;
@@ -965,10 +965,10 @@ void prepareColumnVariant(
 
     const size_t child_states_begin = states.size();
     preparePrimitiveColumn(
-        std::move(metadata), std::make_shared<DataTypeString>(), "metadata", blob_options, states, schemas, std::nullopt,
+        std::move(metadata), make_intrusive<DataTypeString>(), "metadata", blob_options, states, schemas, std::nullopt,
         Nested::concatenateName(column_path, "metadata"), iceberg_optionality);
     preparePrimitiveColumn(
-        std::move(value), std::make_shared<DataTypeString>(), "value", blob_options, states, schemas, std::nullopt,
+        std::move(value), make_intrusive<DataTypeString>(), "value", blob_options, states, schemas, std::nullopt,
         Nested::concatenateName(column_path, "value"), iceberg_optionality);
 
     for (size_t i = child_states_begin; i < states.size(); ++i)
@@ -1127,7 +1127,7 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
             null_map->insertValue(0);
         }
         column = ColumnNullable::create(std::move(result), std::move(null_map));
-        type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+        type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
         return true;
     }
 
@@ -1157,7 +1157,7 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
         transformed_column->insert(transformed_field);
     }
     column = std::move(transformed_column);
-    type = std::make_shared<DataTypeString>();
+    type = make_intrusive<DataTypeString>();
     return true;
 }
 

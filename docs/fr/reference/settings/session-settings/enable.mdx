@@ -462,6 +462,36 @@ Active la stratégie de fusion des résultats partiels d’agrégation limitée 
 
 Si l’agrégation sur les serveurs distants est effectuée dans l’ordre des clés `GROUP BY` (voir `optimize_aggregation_in_order`), les serveurs distants envoient les résultats partiels triés selon ces clés, et l’initiateur les fusionne dans l’ordre : il ne conserve ainsi en mémoire qu’une petite partie de l’état d’agrégation à la fois.
 
+## enable_minlz_codec {#enable_minlz_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant d'activer le codec de compression expérimental `MinLZ`."}]}]} />
+
+Active le codec de compression `MinLZ`.
+
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant d’activer le codec de compression expérimental `MISA77`."}]}]} />
+
+Active le codec de compression `MISA77`.
+
+## enable_mssql {#enable_mssql}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre."}]}]} />
+
+Active le table engine `MSSQL` et la fonction de table `mssql` pour l&#39;intégration avec Microsoft SQL Server.
+
 ## enable_multiple_prewhere_read_steps {#enable_multiple_prewhere_read_steps}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -500,6 +530,16 @@ Utilisez `allow_nullable_tuple_in_extracted_subcolumns` pour définir si les sou
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Ajout d’un alias de paramètre : `allow_experimental_object_storage_queue_hive_partitioning`."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "Nouveau paramètre."}]}]} />
 
 Permet d’utiliser le partitionnement Hive avec les moteurs `S3Queue`/`AzureQueue`
+
+## enable_oracle {#enable_oracle}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre."}]}]} />
+
+Active le table engine `Oracle` et la fonction de table `oracle` pour l&#39;intégration avec Oracle Database.
 
 ## enable_order_by_all {#enable_order_by_all}
 
@@ -685,7 +725,7 @@ Valeurs possibles :
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nouveau paramètre. Dans la version 26.10, les tables de hachage de la jointure `parallel_hash` passaient en mode Robin Hood lorsqu'elles devenaient volumineuses, ce qui économise de la mémoire mais peut ralentir les jointures de grande taille."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nouveau paramètre. Aucune version n'utilisait par défaut le mode Robin Hood pour les tables de hachage des jointures, à l'exception de la 26.10 antérieure à la 26.10.15."}]}]} />
 
 Fait basculer en mode Robin Hood les tables de hachage d&#39;une jointure de hachage qui découpe sa table de hachage en plusieurs parts (voir `hash_join_layout`) lorsqu&#39;elles deviennent volumineuses, comme le font les tables de hachage utilisées pour l&#39;agrégation. La table de hachage d&#39;une table de droite comportant plus de 8 millions de clés environ occupe alors jusqu&#39;à deux fois moins de mémoire, mais les recherches de la jointure peuvent être plus lentes, selon les clés.
 
@@ -736,7 +776,11 @@ Notez qu’il s’agit d’un paramètre de compatibilité de l’analyseur perm
 Si cette option est activée, toutes les sous-requêtes d’une même requête partageront le même StorageSnapshot pour chaque table.
 Cela garantit une vue cohérente des données dans l’ensemble de la requête, même si la même table est accédée plusieurs fois.
 
-Ce paramètre est nécessaire pour les requêtes où la cohérence interne des data parts est importante. Exemple :
+Ce paramètre s’applique uniquement aux tables de la famille `MergeTree`.
+Les tables utilisant d’autres moteurs, comme `Iceberg`, ne partagent pas d’instantané.
+Une requête qui lit une telle table plus d’une fois peut voir des données différentes à chaque lecture.
+
+Ce paramètre est nécessaire pour les requêtes où la cohérence interne des data parts est importante. Exemple :
 
 ```sql
 SELECT
@@ -751,7 +795,7 @@ WHERE (_part, _part_offset) IN (
 
 Sans ce paramètre, la requête externe et la requête interne peuvent s’exécuter sur des instantanés de données différents, ce qui peut entraîner des résultats incorrects.
 
-Valeurs possibles :
+Valeurs possibles :
 
 * 0 - Désactivé
 * 1 - Activé
@@ -797,6 +841,16 @@ Une table comportant des codecs de sous-colonnes ne peut pas être rattachée pa
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Nouveau paramètre permettant d'activer individuellement le codec de compression expérimental `SZ3`, sans activer `allow_experimental_codecs`."}]}]} />
 
 Active le codec de compression `SZ3`.
+
+## enable_t64_codec_mask_variants {#enable_t64_codec_mask_variants}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant d'activer les variantes expérimentales `byte_mask` et `bit_mask` du codec de compression `T64`."}]}]} />
+
+Permet d&#39;utiliser les variantes expérimentales `byte_mask` et `bit_mask` du codec de compression `T64`.
 
 ## enable_table_namespaces {#enable_table_namespaces}
 

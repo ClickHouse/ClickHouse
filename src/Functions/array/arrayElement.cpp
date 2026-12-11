@@ -1900,7 +1900,7 @@ ColumnPtr FunctionArrayElement<mode>::executeMap2(const ColumnsWithTypeAndName &
         ColumnWithTypeAndName array_of_keys;
         array_of_keys.column
             = ColumnArray::create(ColumnArray::create(col_map_keys, col_map_nested->getOffsetsPtr()), col_array->getOffsetsPtr());
-        array_of_keys.type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(key_type));
+        array_of_keys.type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(key_type));
         temporary_results[0] = std::move(array_of_keys);
 
         auto type = getReturnTypeImpl({temporary_results[0].type, temporary_results[1].type});
@@ -1914,7 +1914,7 @@ ColumnPtr FunctionArrayElement<mode>::executeMap2(const ColumnsWithTypeAndName &
         ColumnWithTypeAndName array_of_values;
         array_of_values.column
             = ColumnArray::create(ColumnArray::create(col_map_values, col_map_nested->getOffsetsPtr()), col_array->getOffsetsPtr());
-        array_of_values.type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(value_type));
+        array_of_values.type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(value_type));
         temporary_results[0] = std::move(array_of_values);
 
         auto type = getReturnTypeImpl({temporary_results[0].type, temporary_results[1].type});
@@ -2111,7 +2111,7 @@ ColumnPtr FunctionArrayElement<mode>::executeTuple(const ColumnsWithTypeAndName 
     {
         ColumnWithTypeAndName array_of_tuple_section;
         array_of_tuple_section.column = ColumnArray::create(tuple_columns[i], col_array->getOffsetsPtr());
-        array_of_tuple_section.type = std::make_shared<DataTypeArray>(tuple_types[i]);
+        array_of_tuple_section.type = make_intrusive<DataTypeArray>(tuple_types[i]);
         temporary_results[0] = array_of_tuple_section;
 
         auto type = getReturnTypeImpl({temporary_results[0].type, temporary_results[1].type});
@@ -2582,8 +2582,8 @@ ColumnPtr FunctionArrayElement<mode>::executeMap(
 
     /// Prepare arguments to call arrayElement for array with values and calculated indices at previous step.
     ColumnsWithTypeAndName new_arguments
-        = {{values_array, std::make_shared<DataTypeArray>(type_map.getValueType()), ""},
-           {std::move(indices_column), std::make_shared<DataTypeNumber<UInt64>>(), ""}};
+        = {{values_array, make_intrusive<DataTypeArray>(type_map.getValueType()), ""},
+           {std::move(indices_column), make_intrusive<DataTypeNumber<UInt64>>(), ""}};
 
     return executeImpl(new_arguments, result_type, input_rows_count);
 }
@@ -3293,7 +3293,7 @@ DataTypePtr FunctionArrayElement<mode>::getReturnTypeImpl(const DataTypes & argu
     /// (see executeImpl). Reproduce the type of the default adapter for a NULL literal argument.
     /// This convention holds for every source type, QBit included.
     if (arguments[0]->onlyNull() || arguments[1]->onlyNull())
-        return makeNullable(std::make_shared<DataTypeNothing>());
+        return makeNullable(make_intrusive<DataTypeNothing>());
 
     if (const auto * map_type = checkAndGetDataType<DataTypeMap>(arguments[0].get()))
     {
@@ -3320,7 +3320,7 @@ DataTypePtr FunctionArrayElement<mode>::getReturnTypeImpl(const DataTypes & argu
             auto element_type = qbit_type->getElementType();
             if ((is_null_mode || index_element_is_nullable || qbit_is_nullable) && element_type->canBeInsideNullable())
                 element_type = makeNullable(element_type);
-            return std::make_shared<DataTypeArray>(element_type);
+            return make_intrusive<DataTypeArray>(element_type);
         }
 
         if (!isNativeInteger(removeNullable(arguments[1])))
@@ -3367,7 +3367,7 @@ DataTypePtr FunctionArrayElement<mode>::getReturnTypeImpl(const DataTypes & argu
         auto nested_type = recursiveRemoveLowCardinality(array_type->getNestedType());
         if ((is_null_mode || index_element_is_nullable) && nested_type->canBeInsideNullable())
             nested_type = makeNullable(nested_type);
-        return std::make_shared<DataTypeArray>(nested_type);
+        return make_intrusive<DataTypeArray>(nested_type);
     }
 
     auto nested_type = recursiveRemoveLowCardinality(array_type->getNestedType());
@@ -3404,7 +3404,7 @@ DataTypePtr FunctionArrayElement<mode>::getReturnTypeImpl(const ColumnsWithTypeA
 
         /// A NULL literal key follows the convention of the default adapter, as for every other source type.
         if (arguments[1].type->onlyNull())
-            return makeNullable(std::make_shared<DataTypeNothing>());
+            return makeNullable(make_intrusive<DataTypeNothing>());
 
         /// A `Nullable(String)` key is accepted like for `Array` and `Map`: the key itself must still be a
         /// constant, so it is resolved through its nested column. A constant NULL key cannot name a path
@@ -3420,7 +3420,7 @@ DataTypePtr FunctionArrayElement<mode>::getReturnTypeImpl(const ColumnsWithTypeA
                     getName());
 
             if (isColumnConst(*key_argument.column) && key_argument.column->onlyNull())
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
 
             key_argument = columnGetNested(key_argument);
         }
@@ -3652,7 +3652,7 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
 
         /// Put nested_col inside a ColumnArray.
         source_columns = {
-            {ColumnArray::create(nested_col, col_array->getOffsetsPtr()), std::make_shared<DataTypeArray>(input_type), ""},
+            {ColumnArray::create(nested_col, col_array->getOffsetsPtr()), make_intrusive<DataTypeArray>(input_type), ""},
             arguments[1],
         };
 
@@ -3666,7 +3666,7 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
 
         source_columns = {
             {ColumnConst::create(ColumnArray::create(nested_col, col_const_array->getOffsetsPtr()), input_rows_count),
-             std::make_shared<DataTypeArray>(input_type),
+             make_intrusive<DataTypeArray>(input_type),
              ""},
             arguments[1],
         };

@@ -52,7 +52,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     bool allocatesMemoryInArena() const override { return false; }
@@ -96,7 +96,7 @@ public:
     {
         /// Return normalized state type: count()
         AggregateFunctionProperties properties;
-        return std::make_shared<DataTypeAggregateFunction>(
+        return make_intrusive<DataTypeAggregateFunction>(
             AggregateFunctionFactory::instance().get(getName(), NullsAction::EMPTY, {}, {}, properties), DataTypes{}, Array{});
     }
 

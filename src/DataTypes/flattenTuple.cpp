@@ -36,7 +36,7 @@ void flattenTupleTypeImpl(const DataTypePtr & type, const String & current_path,
         for (size_t i = 0; i < flattened_element_paths.size(); ++i)
         {
             flattened_paths.push_back(flattened_element_paths[i]);
-            flattened_types.push_back(std::make_shared<DataTypeArray>(flattened_element_types[i]));
+            flattened_types.push_back(make_intrusive<DataTypeArray>(flattened_element_types[i]));
         }
     }
     else
@@ -86,7 +86,7 @@ DataTypePtr flattenTuple(const DataTypePtr & type)
     DataTypes flattened_types;
     flattenTupleTypeImpl(removeNullable(type), "", flattened_paths, flattened_types);
 
-    DataTypePtr result_type = std::make_shared<DataTypeTuple>(flattened_types, flattened_paths);
+    DataTypePtr result_type = make_intrusive<DataTypeTuple>(flattened_types, flattened_paths);
     return is_nullable_tuple ? makeNullable(result_type) : result_type;
 }
 

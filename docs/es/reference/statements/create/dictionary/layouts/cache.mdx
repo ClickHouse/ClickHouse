@@ -1,7 +1,7 @@
 ---
 slug: /sql-reference/statements/create/dictionary/layouts/cache
-title: 'layout del diccionario cache'
-sidebarTitle: 'cache'
+title: 'layout del diccionario caché'
+sidebarTitle: 'caché'
 description: 'Almacena un diccionario en una caché en memoria de tamaño fijo.'
 doc_type: 'reference'
 ---
@@ -35,21 +35,23 @@ SELECT count() FROM cache_dict WHERE id IN (1, 2, 3);
 3
 ```
 
-Por tanto, un diccionario cache está pensado para usarse mediante funciones de diccionario. Si necesita que la búsqueda de claves arbitrarias llegue siempre a la fuente, use `dictGet` con el layout [direct](/es/reference/statements/create/dictionary/layouts/direct), que consulta la fuente en cada búsqueda y no almacena nada en caché. Tenga en cuenta que leer un diccionario `direct` como tabla tampoco es una obtención por clave: `SELECT ... FROM <dictionary> WHERE key IN (...)` carga toda la fuente y filtra después, porque ClickHouse no traslada el filtro de clave al diccionario. Para leer un diccionario como una tabla, use un layout que lo contenga por completo, como [flat](/es/reference/statements/create/dictionary/layouts/flat) o [hashed](/es/reference/statements/create/dictionary/layouts/hashed).
+Por tanto, un diccionario de caché está pensado para usarse mediante funciones de diccionario. Si necesita que la búsqueda de claves arbitrarias llegue siempre a la fuente, use `dictGet` con el layout [direct](/es/reference/statements/create/dictionary/layouts/direct), que consulta la fuente en cada búsqueda y no almacena nada en caché. Tenga en cuenta que leer un diccionario `direct` como tabla tampoco es una obtención por clave: `SELECT ... FROM <dictionary> WHERE key IN (...)` carga toda la fuente y filtra después, porque ClickHouse no traslada el filtro de clave al diccionario. Para leer un diccionario como una tabla, use un layout que lo contenga por completo, como [flat](/es/reference/statements/create/dictionary/layouts/flat) o [hashed](/es/reference/statements/create/dictionary/layouts/hashed).
 
-Si las claves no se encuentran en el diccionario, se crea una tarea de actualización de la caché y se añade a la cola de actualización. Las propiedades de la cola de actualización pueden controlarse con las configuraciones `max_update_queue_size`, `update_queue_push_timeout_milliseconds`, `query_wait_timeout_milliseconds`, `max_threads_for_updates`.
+Si las claves no se encuentran en el diccionario, se crea una tarea de actualización de la caché y se añade a la cola de actualización. Las propiedades de la cola de actualización pueden controlarse con los parámetros de configuración `max_update_queue_size`, `update_queue_push_timeout_milliseconds`, `query_wait_timeout_milliseconds`, `max_threads_for_updates`.
 
-Para los diccionarios cache, se puede establecer el [lifetime](/es/reference/statements/create/dictionary/lifetime) de expiración de los datos de la caché. Si ha pasado más tiempo que `lifetime` desde que se cargaron los datos en una celda, el valor de la celda no se usa y la clave pasa a estar expirada. La clave se vuelve a solicitar la próxima vez que sea necesario usarla. Este comportamiento puede configurarse con la configuración `allow_read_expired_keys`.
+El parámetro de configuración `max_threads_for_updates` limita cuántas actualizaciones de un mismo diccionario se ejecutan simultáneamente. Los threads de actualización de todos los diccionarios de caché proceden de un único grupo, y el parámetro de configuración del servidor `max_cache_dictionary_update_thread_pool_size` limita su número total. Un diccionario usa un thread solo mientras tiene claves que solicitar a la fuente. Cuando todos los threads del grupo están ocupados y el diccionario no tiene ninguna actualización en ejecución, una búsqueda que necesite claves de la fuente falla con `CANNOT_SCHEDULE_TASK` una vez transcurrido el tiempo de `update_queue_push_timeout_milliseconds`. Esto incluye las búsquedas que leen claves expiradas.
 
-Esta es la forma menos eficaz de almacenar diccionarios. La velocidad de la caché depende en gran medida de una configuración correcta y del escenario de uso. Un diccionario de tipo cache funciona bien solo cuando la tasa de aciertos es lo bastante alta (se recomienda un 99% o más). Puede ver la tasa media de aciertos en la tabla [system.dictionaries](/es/reference/system-tables/dictionaries).
+Para los diccionarios de caché, se puede establecer la [duración](/es/reference/statements/create/dictionary/lifetime) de expiración de los datos en la caché. Si ha transcurrido más tiempo que `lifetime` desde que se cargaron los datos en una celda, el valor de la celda no se utiliza y la clave pasa a estar expirada. La clave se vuelve a solicitar la próxima vez que sea necesario usarla. Este comportamiento se puede configurar con el parámetro de configuración `allow_read_expired_keys`.
 
-Si la configuración `allow_read_expired_keys` se establece en 1 (de forma predeterminada es 0), el diccionario puede admitir actualizaciones asíncronas. Si un cliente solicita claves y todas están en la caché, pero algunas han expirado, el diccionario devolverá las claves expiradas al cliente y las solicitará de forma asíncrona a la fuente.
+Esta es la forma menos eficaz de todas para almacenar diccionarios. La velocidad de la caché depende en gran medida de unos parámetros de configuración correctos y del escenario de uso. Un diccionario de tipo caché solo ofrece un buen rendimiento cuando las tasas de aciertos son lo suficientemente altas (se recomienda un 99% o más). Puede consultar la tasa de aciertos media en la tabla [system.dictionaries](/es/reference/system-tables/dictionaries).
+
+Si el parámetro de configuración `allow_read_expired_keys` se establece en 1 (de forma predeterminada es 0), el diccionario puede admitir actualizaciones asíncronas. Si un cliente solicita claves y todas están en la caché, pero algunas han expirado, el diccionario devolverá las claves expiradas al cliente y las solicitará de forma asíncrona a la fuente.
 
 Para mejorar el rendimiento de la caché, use una subconsulta con `LIMIT` y llame a la función con el diccionario de forma externa.
 
 Se admiten todos los tipos de fuentes.
 
-Ejemplo de configuración:
+Ejemplo de parámetros de configuración:
 
 <Tabs>
   <Tab title="DDL">
@@ -72,7 +74,7 @@ Ejemplo de configuración:
             <update_queue_push_timeout_milliseconds>10</update_queue_push_timeout_milliseconds>
             <!-- Tiempo de espera máximo en milisegundos para que se complete la tarea de actualización. -->
             <query_wait_timeout_milliseconds>60000</query_wait_timeout_milliseconds>
-            <!-- Número máximo de hilos para la actualización del diccionario cache. -->
+            <!-- Número máximo de actualizaciones de este diccionario que se ejecutan simultáneamente. -->
             <max_threads_for_updates>4</max_threads_for_updates>
         </cache>
     </layout>

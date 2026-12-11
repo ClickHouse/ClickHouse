@@ -62,6 +62,7 @@ struct HasAction
 {
     using ResultType = UInt8;
     static constexpr const bool resume_execution = false;
+    static constexpr bool is_boolean_valued = true;
     static constexpr void apply(ResultType & current, size_t) noexcept { current = 1; }
 };
 
@@ -639,6 +640,13 @@ public:
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] bool isBooleanValued() const override
+    {
+        if constexpr (requires { ConcreteAction::is_boolean_valued; })
+            return ConcreteAction::is_boolean_valued;
+        return false;
+    }
+
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
     [[nodiscard]] String getSignatureString() const override
@@ -677,7 +685,7 @@ public:
                         "Second argument for function {} must be String when the first argument is JSON. Actual {}",
                         getName(), second_argument_type->getName());
 
-                return std::make_shared<DataTypeUInt8>();
+                return make_intrusive<DataTypeUInt8>();
             }
 
             inner_type = map_type ? map_type->getKeyType() : array_type->getNestedType();
@@ -705,7 +713,7 @@ public:
                 second_argument_type->getName());
         }
 
-        return std::make_shared<DataTypeNumber<ResultType>>();
+        return make_intrusive<DataTypeNumber<ResultType>>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /*input_rows_count*/) const override
@@ -818,7 +826,7 @@ private:
     {
         const auto & element_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
         const auto common_type = getLeastSupertype(DataTypes{element_type, arguments[1].type});
-        const auto common_array_type = std::make_shared<DataTypeArray>(common_type);
+        const auto common_array_type = make_intrusive<DataTypeArray>(common_type);
 
         ColumnsWithTypeAndName new_arguments = arguments;
         new_arguments[0].column = castColumn(arguments[0], common_array_type);
@@ -901,14 +909,14 @@ private:
             auto & data = source_columns[0];
 
             data.column = ColumnArray::create(nested_col, col_array->getOffsetsPtr());
-            data.type = std::make_shared<DataTypeArray>(
+            data.type = make_intrusive<DataTypeArray>(
                 static_cast<const DataTypeNullable &>(*static_cast<const DataTypeArray &>(*arguments[0].type).getNestedType())
                     .getNestedType());
 
             auto & null_map = source_columns[2];
 
             null_map.column = nullable->tryGetNullMapColumnPtr();
-            null_map.type = std::make_shared<DataTypeUInt8>();
+            null_map.type = make_intrusive<DataTypeUInt8>();
         }
         else
         {
@@ -924,7 +932,7 @@ private:
 
             auto & null_map = source_columns[3];
             null_map.column = arg_nullable->tryGetNullMapColumnPtr();
-            null_map.type = std::make_shared<DataTypeUInt8>();
+            null_map.type = make_intrusive<DataTypeUInt8>();
         }
         else
         {
@@ -1206,7 +1214,7 @@ private:
         auto array_column = ColumnArray::create(keys, offsets);
 
         const auto & type_map = assert_cast<const DataTypeMap &>(*arguments[0].type);
-        auto array_type = std::make_shared<DataTypeArray>(type_map.getKeyType());
+        auto array_type = make_intrusive<DataTypeArray>(type_map.getKeyType());
 
         auto arguments_copy = arguments;
         arguments_copy[0].column = std::move(array_column);
@@ -1511,9 +1519,9 @@ private:
 
             if (!isString(removeNullable(arguments[1].type)))
             {
-                DataTypePtr string_type = std::make_shared<DataTypeString>();
+                DataTypePtr string_type = make_intrusive<DataTypeString>();
                 if (arguments[1].type->isNullable())
-                    string_type = std::make_shared<DataTypeNullable>(string_type);
+                    string_type = make_intrusive<DataTypeNullable>(string_type);
 
                 searched_value_holder = castColumn(arguments[1], string_type);
                 item_arg = searched_value_holder.get();
@@ -1636,9 +1644,9 @@ private:
         {
             DataTypePtr wide_type;
             if (is_512_bit)
-                wide_type = std::make_shared<DataTypeDecimal512>(DecimalUtils::max_precision<Decimal512>, getDecimalScale(*type));
+                wide_type = make_intrusive<DataTypeDecimal512>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), getDecimalScale(*type));
             else
-                wide_type = std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, getDecimalScale(*type));
+                wide_type = make_intrusive<DataTypeDecimal256>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), getDecimalScale(*type));
             return ColumnWithTypeAndName{castColumn({column, type, ""}, wide_type), wide_type, ""};
         };
 

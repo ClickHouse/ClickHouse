@@ -564,7 +564,7 @@ FunctionBaseDynamicAdaptor::FunctionBaseDynamicAdaptor(
     if (auto type = function_overload_resolver->getReturnTypeForDefaultImplementationForDynamic(arguments))
         return_type = makeNullableSafe(type);
     else
-        return_type = std::make_shared<DataTypeDynamic>(result_max_dynamic_type);
+        return_type = make_intrusive<DataTypeDynamic>(result_max_dynamic_type);
 }
 
 }
