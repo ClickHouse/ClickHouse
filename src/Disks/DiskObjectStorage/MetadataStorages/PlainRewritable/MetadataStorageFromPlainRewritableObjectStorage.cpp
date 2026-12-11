@@ -29,6 +29,7 @@
 #include <IO/WriteSettings.h>
 #include <IO/S3Common.h>
 #include <IO/WriteBufferFromFileBase.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/SharedThreadPools.h>
 #include <Poco/Timestamp.h>
 #include <Common/CurrentMetrics.h>
@@ -75,6 +76,7 @@ namespace ErrorCodes
 
 namespace FailPoints
 {
+    extern const char plain_object_storage_pause_before_first_conditional_snapshot_write[];
     extern const char plain_rewritable_object_storage_azure_not_found_on_init[];
 }
 
@@ -1370,7 +1372,13 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(
         }
 
         if (shared_with_other_servers.load())
+        {
+            /// The write of the state will be conditional on this file, so it must be a file that cannot come back
+            /// after it is replaced, and only a file with the token of its writer is such.
+            if (observed.known && !written_for_storage_shared_with_other_servers)
+                observed = replaceSnapshotThatMayComeBack(std::move(observed), log);
             observed_snapshot_base = std::move(observed);
+        }
         else
             snapshot_base_lock.unlock();
     }
@@ -1553,6 +1561,92 @@ MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase MetadataStorageFro
     return {};
 }
 
+MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase MetadataStorageFromPlainRewritableObjectStorage::replaceSnapshotThatMayComeBack(
+    SnapshotBase observed, const LoggerPtr & log) const
+{
+    /// The file is replaced by other servers at any moment, so the condition may be refused. A few attempts are enough:
+    /// the base is only needed to publish the state, and a listing that has no base is repeated for that later.
+    static constexpr size_t MAX_ATTEMPTS = 3;
+    const auto key = layout->constructSnapshotObjectKey();
+
+    try
+    {
+        for (size_t attempt = 0; attempt < MAX_ATTEMPTS; ++attempt)
+        {
+            /// A file without the state is random, so no other file has its ETag (see `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`).
+            WriteBufferFromOwnString content_buffer;
+            writePlainRewritableSnapshotWithoutState(content_buffer);
+            const std::string content = content_buffer.str();
+
+            /// The readers may read the file at any moment, as in `writeSnapshotIfDirty`.
+            auto write_settings = getWriteSettings();
+            write_settings.object_storage_write_atomically = true;
+            if (observed.etag.empty())
+                write_settings.object_storage_write_if_none_match = "*";
+            else
+                write_settings.object_storage_write_if_match = observed.etag;
+
+            bool refused = false;
+            auto out = object_storage->writeObject(
+                StoredObject(key), WriteMode::Rewrite, ObjectAttributes{{SNAPSHOT_WRITER_ATTRIBUTE, snapshot_writer_token}}, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+            try
+            {
+                out->write(content.data(), content.size());
+                out->finalize();
+            }
+            catch (...)
+            {
+                out->cancel();
+                if (!isCurrentExceptionFailedWriteCondition())
+                    throw;
+                refused = true;
+            }
+
+            bool has_token = false;
+            auto current = observeSnapshotBase(has_token);
+            if (!current.known)
+                return {};
+
+            /// The file that was written, or a file that another server has written under the same rules since then.
+            if (has_token)
+            {
+                LOG_DEBUG(log, "The snapshot file '{}' was a file of a server that did not know that other servers write to the storage, "
+                    "or there was no file: the state will be written on the condition of the file that has replaced it", key);
+                return current;
+            }
+
+            if (!refused && !current.etag.empty())
+            {
+                /// The object storage does not keep the attributes, or a server that does not know has replaced the file
+                /// again. The file that was written is told by its content then. The read is pinned to the ETag that was
+                /// seen, and the file that was written never comes back, so if it is read now, the ETag is its ETag.
+                auto read_settings = getReadSettings();
+                read_settings.enable_filesystem_cache = false;
+
+                StoredObject object(key, /*local_path*/ "", content.size());
+                object.etag = current.etag;
+                auto in = object_storage->readObject(object, read_settings, content.size());
+
+                std::string read_content(content.size() + 1, '\0');
+                const size_t read_bytes = in->read(read_content.data(), read_content.size());
+                if (read_bytes == content.size() && read_content.compare(0, read_bytes, content) == 0)
+                    return current;
+            }
+
+            /// Another file without a token, or no file again: it is replaced in its turn.
+            observed = std::move(current);
+        }
+    }
+    catch (...)
+    {
+        /// The outcome of the write is not known then, so neither is the file. Nothing is lost: the state is not written
+        /// until a listing has a base.
+        tryLogCurrentException(log, fmt::format("Cannot replace the snapshot file '{}' with a file without the state", key));
+    }
+
+    return {};
+}
+
 bool MetadataStorageFromPlainRewritableObjectStorage::tryReloadToPublishSnapshot()
 {
     /// The same as a periodic `refresh`: waiting for the transactions in flight would stall every new transaction.
@@ -1720,6 +1814,11 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt6
                 snapshot_base.known = false;
                 snapshot_base.write_not_confirmed = true;
                 conditional_write_started = true;
+
+                /// Test hook: a server that has just started has taken the state it listed, and the storage and
+                /// the snapshot file change before its request gets to the object storage.
+                if (snapshot_publication_number == 1)
+                    FailPointInjection::pauseFailPoint(FailPoints::plain_object_storage_pause_before_first_conditional_snapshot_write);
             }
 
             out = object_storage->writeObject(StoredObject(key), WriteMode::Rewrite, attributes, DBMS_DEFAULT_BUFFER_SIZE, write_settings);

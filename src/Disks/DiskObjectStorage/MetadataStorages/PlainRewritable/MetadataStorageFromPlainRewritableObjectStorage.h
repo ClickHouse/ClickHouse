@@ -118,7 +118,12 @@ namespace DB
   *   keep the older state until the next change. Every such file has an identifier of its publication in it (see
   *   `SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID`), so its ETag is not the ETag of any earlier file, also of one with
   *   the same state: otherwise a server with an older state would pass the condition after the storage has returned
-  *   to the state of the file that the server remembers.
+  *   to the state of the file that the server remembers. For the same reason the condition never names a file of
+  *   a server that did not know that other servers write to the storage, nor the absence of the file: such a server
+  *   writes the same bytes for the same state, and without a condition, so it can put its file back over a newer
+  *   one, and it removes the file of an empty disk. A server that finds such a file, or no file, replaces it with
+  *   a file without the state before it lists the object storage, and names that file in the condition
+  *   (see `replaceSnapshotThatMayComeBack`).
   *
   *   Every server publishes its own changes, and a server that takes over the writes of another one publishes what it
   *   has listed. What a server picks up from the others by the periodic refresh, it does not publish. So while one
@@ -334,6 +339,12 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     /// Looks at the snapshot file after this server tried to replace the file of the given base. The base is known if
     /// the file is what this server wrote, or if it is still the file of the given base.
     SnapshotBase confirmSnapshotBase(const SnapshotBase & base_before_write) const;
+    /// Makes the base of a listing a file that never comes back after it is replaced. `observed` is a file without
+    /// the token of its writer, or no file (see the comment on the class): it is replaced with a file without the state,
+    /// on the condition that it is still there, and the result is the base with the ETag of the new file. If another
+    /// server has put a file with a token there meanwhile, that file is the base. The base is not known if neither
+    /// could be done.
+    SnapshotBase replaceSnapshotThatMayComeBack(SnapshotBase observed, const LoggerPtr & log) const;
     /// Lists the whole object storage again if nothing is in flight, so that the state includes the current snapshot
     /// file. Returns false if it has to be retried.
     bool tryReloadToPublishSnapshot();
