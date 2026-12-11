@@ -12,6 +12,7 @@ mkdir -p "$DIR/a/protected/sub" "$DIR/locked" "$DIR/readable/sub"
 echo 1 > "$DIR/a/data.csv"
 chmod 0 "$DIR/locked" "$DIR/a/protected"
 # Readable but not searchable: listing works and finds a subdirectory that cannot be entered.
+ln -s ../a "$DIR/readable/link"
 chmod 0444 "$DIR/readable"
 trap 'chmod 0755 "$DIR/locked" "$DIR/a/protected" "$DIR/readable"; rm -rf "$DIR"' EXIT
 

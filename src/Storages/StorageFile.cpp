@@ -874,6 +874,9 @@ void listFilesWithRegexpMatchingImpl(
         const bool is_directory = it->is_directory(is_dir_ec);
         if (is_dir_ec)
         {
+            /// An entry of a readable directory that cannot be searched cannot be resolved, which is that directory's denial.
+            if (is_dir_ec == std::errc::permission_denied && 0 != ::access(prefix_without_globs.c_str(), X_OK))
+                continue;
             skipUnresolvableOrThrow(is_dir_ec, full_path);
             /// Only an entry this level can select may hide a match.
             if (recursive || skip_regex || re2::RE2::FullMatch(file_name, matcher))
