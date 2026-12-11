@@ -44,6 +44,8 @@ SET NAMESgbk: ERR 2
 SET @@autocommit = 1, NAMES gbk: ERR 2
 SET autocommit = 1, CHARACTER SET big5: ERR 2
 SET @@autocommit = 1, CHARSET sjis: ERR 2
+SET autocommit = 1, sql_mode = '': OK
+SET @@autocommit = 1, NAMES utf8mb4: ERR 2
 SET @@lc_time_names = 'en_US': OK
 SET autocommit = 1; : OK
 SET @@autocommit = 1; SET NAMES gbk: ERR 62

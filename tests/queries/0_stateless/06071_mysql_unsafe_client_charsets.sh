@@ -159,6 +159,8 @@ try:
         "SET @@autocommit = 1, NAMES gbk",
         "SET autocommit = 1, CHARACTER SET big5",
         "SET @@autocommit = 1, CHARSET sjis",
+        "SET autocommit = 1, sql_mode = ''",
+        "SET @@autocommit = 1, NAMES utf8mb4",
         "SET @@lc_time_names = 'en_US'",
         "SET autocommit = 1; ",
         "SET @@autocommit = 1; SET NAMES gbk",
