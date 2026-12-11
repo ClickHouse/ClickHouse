@@ -139,7 +139,7 @@ static DataTypePtr substituteTimeZoneInDateTimeType(const DataTypePtr & target, 
         auto nested = substituteTimeZoneInDateTimeType(nullable_type->getNestedType(), timezone);
         if (nested.get() == nullable_type->getNestedType().get())
             return target;
-        return std::make_shared<DataTypeNullable>(nested);
+        return make_intrusive<DataTypeNullable>(nested);
     }
 
     if (const auto * lc_type = typeid_cast<const DataTypeLowCardinality *>(target.get()))
@@ -147,21 +147,21 @@ static DataTypePtr substituteTimeZoneInDateTimeType(const DataTypePtr & target, 
         auto nested = substituteTimeZoneInDateTimeType(lc_type->getDictionaryType(), timezone);
         if (nested.get() == lc_type->getDictionaryType().get())
             return target;
-        return std::make_shared<DataTypeLowCardinality>(nested);
+        return make_intrusive<DataTypeLowCardinality>(nested);
     }
 
     if (const auto * dt_type = typeid_cast<const DataTypeDateTime *>(target.get()))
     {
         if (dt_type->hasExplicitTimeZone())
             return target;
-        return std::make_shared<DataTypeDateTime>(timezone);
+        return make_intrusive<DataTypeDateTime>(timezone);
     }
 
     if (const auto * dt64_type = typeid_cast<const DataTypeDateTime64 *>(target.get()))
     {
         if (dt64_type->hasExplicitTimeZone())
             return target;
-        return std::make_shared<DataTypeDateTime64>(dt64_type->getScale(), timezone);
+        return make_intrusive<DataTypeDateTime64>(dt64_type->getScale(), timezone);
     }
 
     return target;
@@ -274,7 +274,7 @@ public:
 
         ColumnsWithTypeAndName arguments;
         arguments.emplace_back(std::move(from));
-        arguments.emplace_back().type = std::make_unique<DataTypeString>();
+        arguments.emplace_back().type = make_intrusive<DataTypeString>();
 
         return createFunctionBaseCast(
             createFunctionConvertSettings(

@@ -1,5 +1,4 @@
 #include <Storages/MergeTree/KeyCondition.h>
-#include <Analyzer/Utils.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/BoolMask.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -1530,7 +1529,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 /// `indexHint` returns 1 for every row, so an inverted hint is 0 for every row. Index
                 /// analysis re-reads a hint's arguments from the `FunctionIndexHint` object, not from the
                 /// cloned children, so an inverted hint node would contribute its condition un-inverted.
-                auto uint8_type = std::make_shared<DataTypeUInt8>();
+                auto uint8_type = make_intrusive<DataTypeUInt8>();
                 res = &inverted_dag.addColumn(uint8_type->createColumnConst(0, 0), uint8_type, "false");
                 handled_inversion = true;
             }
@@ -1739,7 +1738,7 @@ Block KeyCondition::getBlockWithConstants(
 {
     Block result
     {
-            { DataTypeUInt8().createColumnConstWithDefaultValue(1), std::make_shared<DataTypeUInt8>(), "_dummy" }
+            { DataTypeUInt8().createColumnConstWithDefaultValue(1), make_intrusive<DataTypeUInt8>(), "_dummy" }
     };
 
     if (syntax_analyzer_result)
@@ -2461,7 +2460,7 @@ bool KeyCondition::isFunctionReallyMonotonic(const IFunctionBase & func, const I
             type = nullable_type->getNestedType().get();
 
         /// toDateTime(date) may overflow, breaking monotonicity.
-        if (isDateOrDate32(type))
+        if (isDateOrDate32(*type))
             return false;
     }
 
@@ -2470,29 +2469,68 @@ bool KeyCondition::isFunctionReallyMonotonic(const IFunctionBase & func, const I
 
 /// Converts a text constant into a `DateTime` or `DateTime64` transform input with no explicit time zone.
 /// Such a type stores its construction-time zone, while comparison parses text through its serialization
-/// using the session's zone. Constants of other types retain their original columns and type information.
+/// using the session's zone. Tuple elements are converted by position, as the comparison pairs them.
+/// Other values keep their original columns: a `Dynamic` or `Variant` rebuilt from a `Field` loses its type.
 static bool tryNormalizeTextConstantForZonelessDateTimeInput(
     const DataTypePtr & transform_input_type, ColumnWithTypeAndName & constant)
 {
-    if (!isStringOrFixedString(removeLowCardinalityAndNullable(constant.type)))
-        return true;
-
     const auto input_type = removeLowCardinalityAndNullable(transform_input_type);
-    bool input_time_zone_is_implicit = false;
-    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(input_type.get()))
-        input_time_zone_is_implicit = !date_time->hasExplicitTimeZone();
-    else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(input_type.get()))
-        input_time_zone_is_implicit = !date_time64->hasExplicitTimeZone();
+    const auto constant_type = removeLowCardinalityAndNullable(constant.type);
+    if (isStringOrFixedString(constant_type))
+    {
+        bool input_time_zone_is_implicit = false;
+        if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(input_type.get()))
+            input_time_zone_is_implicit = !date_time->hasExplicitTimeZone();
+        else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(input_type.get()))
+            input_time_zone_is_implicit = !date_time64->hasExplicitTimeZone();
 
-    if (!input_time_zone_is_implicit)
+        if (!input_time_zone_is_implicit)
+            return true;
+
+        Field converted = tryConvertFieldToType((*constant.column)[0], *input_type);
+        if (converted.isNull())
+            return false;
+
+        auto converted_column = input_type->createColumn();
+        converted_column->insert(converted);
+        constant.column = std::move(converted_column);
+        constant.type = input_type;
+        return true;
+    }
+
+    const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get());
+    const auto * input_tuple = typeid_cast<const DataTypeTuple *>(input_type.get());
+    const auto * column_tuple = typeid_cast<const ColumnTuple *>(removeNullable(constant.column).get());
+    if (!constant_tuple || !input_tuple || !column_tuple || constant.column->isNullAt(0)
+        || constant_tuple->getElements().size() != input_tuple->getElements().size())
         return true;
 
-    Field converted = tryConvertFieldToType((*constant.column)[0], *input_type);
-    if (converted.isNull())
+    Columns element_columns = column_tuple->getColumnsCopy();
+    DataTypes element_types = constant_tuple->getElements();
+
+    bool changed = false;
+    for (size_t i = 0; i < element_types.size(); ++i)
+    {
+        ColumnWithTypeAndName element{element_columns[i], element_types[i], {}};
+        if (!tryNormalizeTextConstantForZonelessDateTimeInput(input_tuple->getElements()[i], element))
+            return false;
+        changed |= element.type != element_types[i];
+        element_columns[i] = std::move(element.column);
+        element_types[i] = std::move(element.type);
+    }
+
+    if (!changed)
+        return true;
+
+    /// A cast between named tuples pairs elements by name, while the comparison pairs them by position.
+    if (constant_tuple->hasExplicitNames() && input_tuple->hasExplicitNames()
+        && constant_tuple->getElementNames() != input_tuple->getElementNames())
         return false;
 
-    constant.column = input_type->createColumnConst(1, converted);
-    constant.type = input_type;
+    constant.column = ColumnTuple::create(element_columns);
+    constant.type = constant_tuple->hasExplicitNames()
+        ? make_intrusive<DataTypeTuple>(element_types, constant_tuple->getElementNames())
+        : make_intrusive<DataTypeTuple>(element_types);
     return true;
 }
 
@@ -2836,7 +2874,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
             if (fixedStringConstantLosesPadding(value, is_fixed_string, transform_input_type)
                 || enumConstantNameLosesZeroBytes(value, constant.type, transform_input_type)
                 || nestedFixedStringConversionChangesValues(constant.type, transform_input_type, &value)
-                || floatValuesMissKeyValues(constant.column, constant.type, transform_input_type, std::make_shared<DataTypeFloat64>())
+                || floatValuesMissKeyValues(constant.column, constant.type, transform_input_type, make_intrusive<DataTypeFloat64>())
                 || !tryNormalizeTextConstantForZonelessDateTimeInput(transform_input_type, normalized_constant))
                 continue;
             makeStrictBoundInclusive(func_name, transform_input_type, normalized_constant);
@@ -3653,7 +3691,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
         if (fixedStringConstantLosesPadding(value, is_fixed_string, candidate.dag.input_type)
             || enumConstantNameLosesZeroBytes(value, constant.type, candidate.dag.input_type)
             || nestedFixedStringConversionChangesValues(constant.type, candidate.dag.input_type, &value)
-            || floatValuesMissKeyValues(constant.column, constant.type, candidate.dag.input_type, std::make_shared<DataTypeFloat64>()))
+            || floatValuesMissKeyValues(constant.column, constant.type, candidate.dag.input_type, make_intrusive<DataTypeFloat64>()))
             continue;
 
         auto normalized_constant = constant;
@@ -4465,7 +4503,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryPrepareSetAtom(
             if (atom_set_columns.size() > 1 && tuple_size == atom_set_types.size())
             {
                 atom_set_columns = {ColumnTuple::create(atom_set_columns)};
-                atom_set_types = {std::make_shared<DataTypeTuple>(atom_set_types)};
+                atom_set_types = {make_intrusive<DataTypeTuple>(atom_set_types)};
             }
         }
     }
@@ -4665,12 +4703,12 @@ static DataTypePtr narrowVariantToOccupiedAlternatives(
     /// they are either dropped by the accurate-or-null conversion or match the NULL of a `Nullable`
     /// key.
     if (occupied_types.empty())
-        return std::make_shared<DataTypeNothing>();
+        return make_intrusive<DataTypeNothing>();
 
     if (occupied_types.size() == 1)
         return occupied_types.front();
 
-    return std::make_shared<DataTypeVariant>(occupied_types);
+    return make_intrusive<DataTypeVariant>(occupied_types);
 }
 
 /// With `optimize_rewrite_has_to_in = 1`, the analyzer rewrites eligible `has(const_array, x)` calls
@@ -4850,9 +4888,9 @@ public:
 
                 DataTypePtr type_with_time_zone;
                 if (typeid_cast<const DataTypeDateTime *>(type_ptr))
-                    type_with_time_zone = std::make_shared<DataTypeDateTime>(time_zone);
+                    type_with_time_zone = make_intrusive<DataTypeDateTime>(time_zone);
                 else if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(type_ptr))
-                    type_with_time_zone = std::make_shared<DataTypeDateTime64>(dt64->getScale(), time_zone);
+                    type_with_time_zone = make_intrusive<DataTypeDateTime64>(dt64->getScale(), time_zone);
                 else
                     return {}; /// In case we will have other types with time zone
 
@@ -5502,12 +5540,12 @@ static bool tryRewriteFloatLiteralForIntKeyComparison(
         if (is_unsigned)
         {
             const_value = static_cast<UInt64>(value);
-            const_type = std::make_shared<DataTypeUInt64>();
+            const_type = make_intrusive<DataTypeUInt64>();
         }
         else
         {
             const_value = static_cast<Int64>(value);
-            const_type = std::make_shared<DataTypeInt64>();
+            const_type = make_intrusive<DataTypeInt64>();
         }
     };
 
@@ -5770,7 +5808,7 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
     chassert(group.atoms.empty());
 
     const auto * node_dag = node.getDAGNode();
-    if (node_dag && node_dag->result_type->equals(DataTypeNullable(std::make_shared<DataTypeNothing>())))
+    if (node_dag && node_dag->result_type->equals(DataTypeNullable(make_intrusive<DataTypeNothing>())))
     {
         /// If the inferred result type is Nullable(Nothing) at the query analysis stage,
         /// we don't analyze this node further as its condition will always be false.
@@ -5793,7 +5831,7 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
         extractAtomsFromFunction(node, info, group);
 
         if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName())
-            && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
+            && node.toFunctionNode().getFunctionBase()->isBooleanValued())
             extractBareColumnAtoms(node, info, group);
     }
     else
@@ -5898,7 +5936,7 @@ void KeyCondition::extractAtomsFromFunction(const RPNBuilderTreeNode & node, con
         const auto * arg_dag_node = func.getArgumentAt(0).getDAGNode();
         if (arg_dag_node && isString(removeNullable(removeLowCardinality(arg_dag_node->result_type))))
         {
-            const auto string_type = std::make_shared<DataTypeString>();
+            const auto string_type = make_intrusive<DataTypeString>();
             const ColumnWithTypeAndName empty_string{string_type->createColumnConst(1, Field(String())), string_type, {}};
             extractComparisonAtomsForKeyArgument(
                 func.getArgumentAt(0),
@@ -6773,7 +6811,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 if (!key_expr_type_not_null->equals(*common_type))
                 {
                     auto common_type_maybe_nullable = (key_expr_type_is_nullable && !common_type->isNullable())
-                        ? DataTypePtr(std::make_shared<DataTypeNullable>(common_type))
+                        ? DataTypePtr(make_intrusive<DataTypeNullable>(common_type))
                         : common_type;
 
                     /// Declared against the type this cast is actually given, not the stripped
@@ -6883,7 +6921,7 @@ void KeyCondition::extractBareColumnAtoms(const RPNBuilderTreeNode & node, const
 
     /// `notEquals` is in `no_relaxed_atom_functions`, so the relaxed monotonic constant
     /// transform must stay disabled, same as for the explicit predicate.
-    const auto zero_type = std::make_shared<DataTypeUInt8>();
+    const auto zero_type = make_intrusive<DataTypeUInt8>();
     const ColumnWithTypeAndName zero{zero_type->createColumnConst(1, Field(UInt64(0))), zero_type, {}};
     extractComparisonAtomsForKeyArgument(
         node,

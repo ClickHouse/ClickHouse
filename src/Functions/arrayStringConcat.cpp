@@ -128,7 +128,7 @@ private:
             column = assert_cast<const ColumnNullable &>(*column).getNestedColumnPtr();
         }
 
-        return castColumn({column, type, "tmp"}, std::make_shared<DataTypeString>(), nullptr, cast_fixed_string_to_string_strip_trailing_zeros);
+        return castColumn({column, type, "tmp"}, make_intrusive<DataTypeString>(), nullptr, cast_fixed_string_to_string_strip_trailing_zeros);
     }
 
     /// The cast of the elements runs without a query context, so the setting is passed to it explicitly.
@@ -171,7 +171,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override

@@ -120,7 +120,7 @@ static String runtimeFilterName(UInt64 structural_hash)
 /// altogether, so there two carriers are told apart by the DAG around them.
 static const ActionsDAG::Node & addRuntimeFilterLabelColumn(ActionsDAG & actions_dag, const RuntimeFilterId & id)
 {
-    auto string_type = std::make_shared<DataTypeString>();
+    auto string_type = make_intrusive<DataTypeString>();
     auto id_column = string_type->createColumnConst(0, id.key);
     return actions_dag.addColumn(
         std::move(id_column), std::move(string_type), id.name,
@@ -579,7 +579,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     {
         auto id = make_id(0);
         const String filter_name = id.name;
-        auto tuple_type = std::make_shared<DataTypeTuple>(common_types);
+        auto tuple_type = make_intrusive<DataTypeTuple>(common_types);
         FunctionOverloadResolverPtr tuple_func = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
 
         /// Build side: compute tuple(key1, key2, ...) and build a single runtime filter on the tuple column.

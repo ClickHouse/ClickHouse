@@ -566,7 +566,7 @@ TEST(ColumnObject, HashSharedDataNothingEntry)
     auto & shared_data_values_chars = shared_data_values->getChars();
     {
         WriteBufferFromVector<ColumnString::Chars> value_buf(shared_data_values_chars, AppendModeTag());
-        encodeDataType(std::make_shared<DataTypeNothing>(), value_buf);
+        encodeDataType(DB::make_intrusive<DataTypeNothing>(), value_buf);
     }
     shared_data_values->getOffsets().push_back(shared_data_values_chars.size());
     object.getSharedDataOffsets().push_back(shared_data_paths->size());

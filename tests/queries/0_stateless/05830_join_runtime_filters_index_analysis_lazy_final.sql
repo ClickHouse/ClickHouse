@@ -78,7 +78,7 @@ SELECT
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('05830_overlap', '05830_overlap_non_key', '05830_overlap_global_row_index', '05830_single')
-    AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
+    AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
 ORDER BY log_comment;
 
 DROP TABLE rf_lazy_final_overlap;

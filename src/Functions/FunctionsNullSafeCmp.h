@@ -75,6 +75,8 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
+
     /// See `FunctionComparison::canThrowIfKnown`. Operands of different types are cast to their common type or compared
     /// by `FunctionComparison`, either of which can throw, so only the types that need no cast at all are reported as not throwing.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
@@ -125,14 +127,14 @@ public:
         const DataTypePtr & right_ele_type = arguments[1];
 
         if (containsNothing(left_ele_type) || containsNothing(right_ele_type))
-            return std::make_shared<DataTypeNothing>();
+            return make_intrusive<DataTypeNothing>();
 
         if ((isMap(left_ele_type) && right_ele_type->onlyNull())
                 || (left_ele_type->onlyNull() && isMap(right_ele_type))
                 || (isArray(left_ele_type) && right_ele_type->onlyNull())
                 || (left_ele_type->onlyNull() && isArray(right_ele_type)))
         {
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
         }
 
         if (!tryGetLeastSupertype(arguments))
@@ -174,7 +176,7 @@ public:
             }
         }
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr ALWAYS_INLINE executeForVariantOrDynamicAndNull(const ColumnWithTypeAndName & variant_or_dynamic_col) const

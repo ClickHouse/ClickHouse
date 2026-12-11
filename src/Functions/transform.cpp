@@ -337,15 +337,15 @@ namespace
             auto result = std::make_shared<LowCardinalityResult>();
             const size_t dictionary_size = known_values.dictionary->size();
             if (dictionary_size <= std::numeric_limits<UInt8>::max() + 1)
-                result->index_type = std::make_shared<DataTypeUInt8>();
+                result->index_type = make_intrusive<DataTypeUInt8>();
             else if (dictionary_size <= std::numeric_limits<UInt16>::max() + 1)
-                result->index_type = std::make_shared<DataTypeUInt16>();
+                result->index_type = make_intrusive<DataTypeUInt16>();
             else
-                result->index_type = std::make_shared<DataTypeUInt32>();
+                result->index_type = make_intrusive<DataTypeUInt32>();
 
             auto positions = ColumnUInt64::create();
             positions->getData().assign(known_values.positions.begin(), known_values.positions.end());
-            auto indexes = castColumn({std::move(positions), std::make_shared<DataTypeUInt64>(), ""}, result->index_type);
+            auto indexes = castColumn({std::move(positions), make_intrusive<DataTypeUInt64>(), ""}, result->index_type);
 
             auto index_cache = std::make_shared<TransformCache>();
             index_cache->table_num_to_idx = cache->table_num_to_idx;
@@ -1083,7 +1083,7 @@ namespace
             auto wrap_in_low_cardinality = [&](DataTypePtr ret)
             {
                 if (isString(ret))
-                    return std::make_shared<DataTypeLowCardinality>(ret)->getPtr();
+                    return make_intrusive<DataTypeLowCardinality>(ret)->getPtr();
                 if (isString(removeNullable(ret)))
                 {
                     /// Require at least one non-NULL string among the constant mapped values and the
@@ -1099,7 +1099,7 @@ namespace
                             array_to_values.begin(), array_to_values.end(), [](const Field & value) { return !value.isNull(); });
                     }
                     if (has_string_value)
-                        return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()))->getPtr();
+                        return make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()))->getPtr();
                 }
                 return ret;
             };

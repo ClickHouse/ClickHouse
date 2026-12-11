@@ -162,7 +162,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (arguments.empty())
-            return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+            return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
 
         /// Mirror `executeImpl`'s filter: skip `Nothing`/`Null` arguments and stop at
         /// the first argument that cannot be NULL. Strip `Nullable` from all but the
@@ -180,7 +180,7 @@ public:
         }
 
         if (filtered_types.empty())
-            return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+            return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
 
         for (size_t i = 0; i + 1 < filtered_types.size(); ++i)
             filtered_types[i] = removeNullable(filtered_types[i]);
@@ -250,7 +250,7 @@ public:
             {
                 tmp_args[0] = castNullableEnumToResultType(filtered_args[i], result_type);
 
-                DataTypePtr cond_type = std::make_shared<DataTypeUInt8>();
+                DataTypePtr cond_type = make_intrusive<DataTypeUInt8>();
                 ColumnPtr cond_column
                     = is_not_null->build(tmp_args)->execute(tmp_args, cond_type, input_rows_count, /* dry_run = */ false);
 

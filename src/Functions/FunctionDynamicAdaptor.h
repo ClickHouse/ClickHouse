@@ -76,6 +76,8 @@ public:
 
     bool isSpatialPredicate() const override { return function_overload_resolver->isSpatialPredicate(); }
 
+    bool isBooleanValued() const override { return function_overload_resolver->isBooleanValued(); }
+
     bool isExpensive() const override { return function_overload_resolver->isExpensive(); }
 
     /// The function rebuilt for each alternative captures its settings in the resolver, see `IFunctionOverloadResolver::updateHash`.
