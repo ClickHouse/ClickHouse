@@ -140,7 +140,7 @@ DataTypePtr tryGetNumberTypeOfColumn(const IDataType & type)
         type.createColumn()->getDataType(),
         [&](const auto & types)
         {
-            number_type = std::make_shared<DataTypeNumber<typename std::decay_t<decltype(types)>::RightType>>();
+            number_type = make_intrusive<DataTypeNumber<typename std::decay_t<decltype(types)>::RightType>>();
             return true;
         });
 

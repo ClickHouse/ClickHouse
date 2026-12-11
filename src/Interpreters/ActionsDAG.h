@@ -260,9 +260,6 @@ public:
     /// Same, but for the list of names.
     [[nodiscard]] NodeRawConstPtrs findInOutputs(const Names & names) const;
 
-    /// Find first column by name in input nodes, return nullptr if node not found. This search is linear.
-    [[nodiscard]] const Node * tryFindInInputs(const std::string & name) const;
-
     /// Find first node with the same name in output nodes and replace it.
     /// If was not found, add node to outputs end.
     void addOrReplaceInOutputs(const Node & node);

@@ -1,3 +1,4 @@
+#include <optional>
 #include <Planner/PlannerWindowFunctions.h>
 
 #include <Analyzer/ConstantNode.h>
@@ -5,21 +6,12 @@
 #include <Analyzer/WindowNode.h>
 
 #include <Core/Settings.h>
-#include <Core/callOnTypeIndex.h>
-
-#include <DataTypes/DataTypeDate32.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesNumber.h>
-
-#include <Functions/FunctionFactory.h>
 
 #include <Interpreters/Context.h>
 
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerSorting.h>
 #include <Planner/Utils.h>
-
-#include <Columns/IColumn.h>
 
 namespace DB
 {
@@ -31,87 +23,6 @@ namespace Setting
 
 namespace
 {
-
-DataTypePtr tryGetNumberTypeOfColumn(const IDataType & type)
-{
-    DataTypePtr number_type;
-    callOnBasicType<void, /*_int=*/true, /*_float=*/true, /*_decimal=*/false, /*_datetime=*/false>(
-        type.createColumn()->getDataType(),
-        [&](const auto & types)
-        {
-            number_type = std::make_shared<DataTypeNumber<typename std::decay_t<decltype(types)>::RightType>>();
-            return true;
-        });
-
-    return number_type;
-}
-
-const ActionsDAG::Node * castToType(ActionsDAG & actions, const ActionsDAG::Node * node, const DataTypePtr & type, const ContextPtr & context)
-{
-    if (removeNullable(node->result_type)->equals(*type))
-        return node;
-    else
-        return &actions.addCast(*node, node->result_type->isNullable() ? makeNullable(type) : type, {}, context);
-}
-
-const ActionsDAG::Node * addRangeBound(
-    ActionsDAG & actions,
-    const ActionsDAG::Node * key,
-    const ConstantNode & offset,
-    bool is_before_key,
-    const String & bound_name,
-    const ContextPtr & context)
-{
-    const DataTypePtr offset_type = removeNullable(offset.getResultType());
-    const ActionsDAG::Node * offset_node = &actions.addColumn(offset_type->createColumnConst(1, offset.getValue()), offset_type, calculateConstantActionNodeName(offset.getValue(), offset_type));
-    const FunctionOverloadResolverPtr shift = FunctionFactory::instance().get(is_before_key ? "minus" : "plus", context);
-
-    const DataTypePtr key_type = removeNullable(key->result_type);
-    const DataTypePtr number_type = tryGetNumberTypeOfColumn(*key_type);
-    const ActionsDAG::Node * bound = nullptr;
-
-    if (isInterval(offset_type) && isDate(key_type))
-    {
-        const ActionsDAG::Node * date32_key = castToType(actions, key, std::make_shared<DataTypeDate32>(), context);
-        const ActionsDAG::Node * shifted = &actions.addFunction(shift, {date32_key, offset_node}, {});
-        bound = castToType(actions, shifted, number_type, context);
-    }
-    else if (isInterval(offset_type))
-    {
-        bound = &actions.addFunction(shift, {key, offset_node}, {});
-    }
-    else if (number_type)
-    {
-        const ActionsDAG::Node * number_key = castToType(actions, key, number_type, context);
-        const ActionsDAG::Node * shifted = &actions.addFunction(shift, {number_key, offset_node}, {});
-        bound = castToType(actions, shifted, number_type, context);
-    }
-    else
-    {
-        const ActionsDAG::Node * shifted = &actions.addFunction(shift, {key, offset_node}, {});
-        bound = castToType(actions, shifted, key_type, context);
-    }
-
-    return &actions.addAlias(*bound, bound_name);
-}
-
-void addRangeBoundOutput(
-    ActionsDAG & actions,
-    const ActionsDAG::Node * key,
-    const ConstantNode & offset,
-    bool is_before_key,
-    const String & bound_name,
-    const ContextPtr & context)
-{
-    if (actions.tryFindInOutputs(bound_name))
-        return;
-
-    const ActionsDAG::Node * bound = actions.tryFindInInputs(bound_name);
-    if (!bound)
-        bound = addRangeBound(actions, key, offset, is_before_key, bound_name, context);
-
-    actions.getOutputs().push_back(bound);
-}
 
 WindowDescription extractWindowDescriptionFromWindowNode(const QueryTreeNodePtr & func_node_, const PlannerContext & planner_context)
 {
@@ -269,36 +180,6 @@ void sortWindowDescriptions(std::vector<WindowDescription> & window_descriptions
     };
 
     ::sort(window_descriptions.begin(), window_descriptions.end(), window_description_comparator);
-}
-
-void addRangeBounds(ActionsDAG & before_window_actions, const WindowDescription & window_description, const WindowNode & window_node, const ContextPtr & context)
-{
-    const WindowFrame & frame = window_description.frame;
-    const bool is_range = frame.type == WindowFrame::FrameType::RANGE;
-    const bool has_begin_bound = is_range && frame.begin_type == WindowFrame::BoundaryType::Offset;
-    const bool has_end_bound = is_range && frame.end_type == WindowFrame::BoundaryType::Offset;
-    if (!has_begin_bound && !has_end_bound)
-        return;
-
-    chassert(window_description.order_by.size() == 1);
-    const SortColumnDescription & order = window_description.order_by.front();
-    const ActionsDAG::Node * key = &before_window_actions.findInOutputs(order.column_name);
-
-    if (has_begin_bound)
-    {
-        const auto & offset = window_node.getFrameBeginOffsetNode()->as<ConstantNode &>();
-        const bool is_before_key = frame.begin_preceding == (order.direction > 0);
-        const String bound_name = window_description.getRangeBeginBoundColumnName();
-        addRangeBoundOutput(before_window_actions, key, offset, is_before_key, bound_name, context);
-    }
-
-    if (has_end_bound)
-    {
-        const auto & offset = window_node.getFrameEndOffsetNode()->as<ConstantNode &>();
-        const bool is_before_key = frame.end_preceding == (order.direction > 0);
-        const String bound_name = window_description.getRangeEndBoundColumnName();
-        addRangeBoundOutput(before_window_actions, key, offset, is_before_key, bound_name, context);
-    }
 }
 
 }

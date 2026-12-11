@@ -1,13 +1,24 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/IColumn.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/callOnTypeIndex.h>
+#include <DataTypes/DataTypeDate32.h>
+#include <DataTypes/DataTypeInterval.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/FieldToDataType.h>
 #include <DataTypes/IDataType.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Functions/FunctionFactory.h>
+#include <Interpreters/ActionsDAG.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Parsers/NullsAction.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
@@ -18,6 +29,7 @@
 #include <Processors/Transforms/WindowTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
+#include <Common/FieldVisitorToString.h>
 #include <Common/JSONBuilder.h>
 
 namespace DB
@@ -67,6 +79,118 @@ static Block addWindowFunctionResultColumns(const Block & block,
     return result;
 }
 
+static DataTypePtr tryGetNumberTypeOfColumn(const IDataType & type)
+{
+    DataTypePtr number_type;
+    callOnBasicType<void, /*_int=*/true, /*_float=*/true, /*_decimal=*/false, /*_datetime=*/false>(
+        type.createColumn()->getDataType(),
+        [&](const auto & types)
+        {
+            number_type = make_intrusive<DataTypeNumber<typename std::decay_t<decltype(types)>::RightType>>();
+            return true;
+        });
+
+    return number_type;
+}
+
+static const ActionsDAG::Node * castToType(ActionsDAG & actions, const ActionsDAG::Node * node, const DataTypePtr & type, const ContextPtr & context)
+{
+    if (removeNullable(node->result_type)->equals(*type))
+        return node;
+    else
+        return &actions.addCast(*node, node->result_type->isNullable() ? makeNullable(type) : type, {}, context);
+}
+
+static const ActionsDAG::Node * addRangeBound(
+    ActionsDAG & actions,
+    const ActionsDAG::Node * key,
+    const Field & offset,
+    const std::optional<IntervalKind> & offset_interval_kind,
+    bool is_before_key,
+    const String & bound_name,
+    const ContextPtr & context)
+{
+    DataTypePtr offset_type;
+    if (offset_interval_kind)
+        offset_type = make_intrusive<DataTypeInterval>(*offset_interval_kind);
+    else
+        offset_type = applyVisitor(FieldToDataType(), offset);
+
+    const String offset_name = applyVisitor(FieldVisitorToString(), offset) + "_" + offset_type->getName();
+    const ActionsDAG::Node * offset_node = &actions.addColumn(offset_type->createColumnConst(1, offset), offset_type, offset_name);
+    const FunctionOverloadResolverPtr shift = FunctionFactory::instance().get(is_before_key ? "minus" : "plus", context);
+
+    const DataTypePtr key_type = removeNullable(key->result_type);
+    const DataTypePtr number_type = tryGetNumberTypeOfColumn(*key_type);
+    const ActionsDAG::Node * bound = nullptr;
+
+    if (isInterval(offset_type) && isDate(key_type))
+    {
+        const ActionsDAG::Node * date32_key = castToType(actions, key, make_intrusive<DataTypeDate32>(), context);
+        const ActionsDAG::Node * shifted = &actions.addFunction(shift, {date32_key, offset_node}, {});
+        bound = castToType(actions, shifted, number_type, context);
+    }
+    else if (isInterval(offset_type))
+    {
+        bound = &actions.addFunction(shift, {key, offset_node}, {});
+    }
+    else if (number_type)
+    {
+        const ActionsDAG::Node * number_key = castToType(actions, key, number_type, context);
+        const ActionsDAG::Node * shifted = &actions.addFunction(shift, {number_key, offset_node}, {});
+        bound = castToType(actions, shifted, number_type, context);
+    }
+    else
+    {
+        const ActionsDAG::Node * shifted = &actions.addFunction(shift, {key, offset_node}, {});
+        bound = castToType(actions, shifted, key_type, context);
+    }
+
+    return &actions.addAlias(*bound, bound_name);
+}
+
+static std::optional<ActionsDAG> tryBuildRangeBounds(const Block & header, const WindowDescription & window_description, const ContextPtr & context)
+{
+    const WindowFrame & frame = window_description.frame;
+    const bool is_range = frame.type == WindowFrame::FrameType::RANGE;
+    const bool has_begin_bound = is_range && frame.begin_type == WindowFrame::BoundaryType::Offset;
+    const bool has_end_bound = is_range && frame.end_type == WindowFrame::BoundaryType::Offset;
+
+    if (has_begin_bound || has_end_bound)
+    {
+        ActionsDAG actions(header.getColumnsWithTypeAndName());
+        const SortColumnDescription & order = window_description.order_by.front();
+        const ActionsDAG::Node * key = &actions.findInOutputs(order.column_name);
+
+        if (has_begin_bound)
+        {
+            const bool is_before_key = frame.begin_preceding == (order.direction > 0);
+            const String bound_name = window_description.getRangeBeginBoundColumnName();
+            actions.getOutputs().push_back(addRangeBound(actions, key, frame.begin_offset, frame.begin_offset_interval_kind, is_before_key, bound_name, context));
+        }
+
+        if (has_end_bound)
+        {
+            const bool is_before_key = frame.end_preceding == (order.direction > 0);
+            const String bound_name = window_description.getRangeEndBoundColumnName();
+            actions.getOutputs().push_back(addRangeBound(actions, key, frame.end_offset, frame.end_offset_interval_kind, is_before_key, bound_name, context));
+        }
+
+        return actions;
+    }
+
+    return std::nullopt;
+}
+
+static ActionsDAG buildRangeBoundsRemoval(const Block & header, const WindowDescription & window_description)
+{
+    ActionsDAG actions(header.getColumnsWithTypeAndName());
+    const String begin_bound_name = window_description.getRangeBeginBoundColumnName();
+    const String end_bound_name = window_description.getRangeEndBoundColumnName();
+    std::erase_if(actions.getOutputs(), [&](const ActionsDAG::Node * node) { return node->result_name == begin_bound_name || node->result_name == end_bound_name; });
+    return actions;
+}
+
 WindowStep::WindowStep(
     const SharedHeader & input_header_,
     const WindowDescription & window_description_,
@@ -88,7 +212,7 @@ WindowStep::WindowStep(
 
 }
 
-void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
+void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     auto num_threads = pipeline.getNumThreads();
 
@@ -105,11 +229,35 @@ void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
             pipeline, sort_settings, window_description.full_sort_description, /*limit_=*/0,
             /*skip_partial_sort=*/false, /*threshold_tracker=*/nullptr, /*sort_totals=*/true);
 
+    std::optional<ActionsDAG> range_bounds = tryBuildRangeBounds(*input_headers.front(), window_description, Context::getGlobalContextInstance());
+    const bool has_range_bounds = range_bounds.has_value();
+    if (has_range_bounds)
+    {
+        auto range_bounds_expression = std::make_shared<ExpressionActions>(std::move(*range_bounds), settings.getActionsSettings());
+        pipeline.addSimpleTransform(
+            [&](const SharedHeader & header)
+            {
+                return std::make_shared<ExpressionTransform>(header, range_bounds_expression);
+            });
+    }
+
+    const SharedHeader transform_input_header = pipeline.getSharedHeader();
+    const SharedHeader transform_output_header = std::make_shared<const Block>(addWindowFunctionResultColumns(*transform_input_header, window_functions));
     pipeline.addSimpleTransform(
         [&](const SharedHeader & /*header*/)
         {
-            return std::make_shared<WindowTransform>(input_headers.front(), output_header, WindowTransformParams::create(*input_headers.front(), window_description, window_functions, function_settings));
+            return std::make_shared<WindowTransform>(transform_input_header, transform_output_header, WindowTransformParams::create(*transform_input_header, window_description, window_functions, function_settings));
         });
+
+    if (has_range_bounds)
+    {
+        auto range_bounds_removal = std::make_shared<ExpressionActions>(buildRangeBoundsRemoval(*transform_output_header, window_description), settings.getActionsSettings());
+        pipeline.addSimpleTransform(
+            [&](const SharedHeader & header)
+            {
+                return std::make_shared<ExpressionTransform>(header, range_bounds_removal);
+            });
+    }
 
     if (streams_fan_out)
     {
