@@ -102,13 +102,16 @@ stop_client
 
 # An interactive session leaves its own queries in the history of the user: three that begin with `SELECT` and do
 # not go on with `toTypeName`. After two sessions, there are more of them than of the queries that the user has run,
-# and if the model learned any of them, it would not be confident in the token after `SELECT` anymore.
+# and if the model learned any of them, it would not be confident in the token after `SELECT` anymore: the hints
+# would be a list, and Right takes nothing from a list in which no hint is selected.
 start_client "--user $user"
 stop_client
 run_queries "" "SYSTEM FLUSH LOGS query_log"
 start_client "--user $user"
 expect_hint_of_history
-send -- "\003"
+send -- "$RIGHT"
+send -- "(3)\r"
+expect -re {UInt8}
 expect ":) "
 stop_client
 

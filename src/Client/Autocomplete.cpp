@@ -7,6 +7,7 @@
 #include <Columns/ColumnString.h>
 #include <Common/Exception.h>
 #include <Common/QueryScope.h>
+#include <Common/StringUtils.h>
 #include <Common/setThreadName.h>
 #include <Common/typeid_cast.h>
 #include <Core/Protocol.h>
@@ -46,12 +47,19 @@ constexpr size_t QUERY_HISTORY_DAYS = 30;
 /// that complete what is typed, so the less probable ones are useful as well.
 constexpr size_t TYPED_TOKEN_PREDICTIONS = 10;
 
-/// When nothing of the next token is typed, a prediction is shown without being asked for, after
-/// every word break, so it must be right most of the time to be of use: the single most probable
-/// word is predicted, and only if the model gives it at least this probability. On a corpus of
-/// example queries, the most probable word was the next token at about one third of such
-/// positions, and at about nine out of ten of the positions where it had this probability.
-constexpr double NEXT_TOKEN_MIN_PROBABILITY = 0.8;
+/// When nothing of the next token is typed (the cursor is right after a word break), the predictions
+/// are shown without being asked for, so there are only a few of them, and each has to be probable
+/// enough to be worth a row on the screen. On a corpus of example queries, a rule of at most three
+/// words with at least this probability showed something at four out of five of such positions,
+/// with the next token among the shown words at about a half of them. A fourth word would be the
+/// next token at three of a hundred positions where it is shown, and a fifth one at two.
+constexpr size_t NEXT_TOKEN_PREDICTIONS = 3;
+constexpr double NEXT_TOKEN_MIN_PROBABILITY = 0.02;
+
+/// A word that the model is confident in is shown alone: a single hint is drawn in the line and is
+/// taken with one key. On the same corpus, the most probable word had this probability at about
+/// three positions out of ten, and it was the next token at about nine out of ten of them.
+constexpr double NEXT_TOKEN_CONFIDENT_PROBABILITY = 0.8;
 
 /// The history is read from `system.user_query_log`: it shows only the current user's records of
 /// the query log (matching them by the initiating user, which is also correct for queries that
@@ -166,16 +174,31 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
         std::lock_guard lock(mutex);
         if (!model)
             return {};
-        predictions = model->predictNextWords(lexer, required_prefix, unasked ? 1 : TYPED_TOKEN_PREDICTIONS);
+        predictions = model->predictNextWords(lexer, required_prefix, TYPED_TOKEN_PREDICTIONS);
+    }
+
+    if (unasked)
+    {
+        if (!predictions.empty() && predictions.front().probability >= NEXT_TOKEN_CONFIDENT_PROBABILITY)
+            predictions.resize(1);
+
+        /// The model keeps the words as they were typed, so it can give `FROM` and `from` both.
+        /// The hints for a word that is being typed are compared case-insensitively as well.
+        std::vector<AutocompleteModel::Prediction> shown;
+        for (auto & prediction : predictions)
+        {
+            if (shown.size() == NEXT_TOKEN_PREDICTIONS || prediction.probability < NEXT_TOKEN_MIN_PROBABILITY)
+                break;
+            if (std::none_of(shown.begin(), shown.end(), [&](const auto & other) { return equalsCaseInsensitive(other.word, prediction.word); }))
+                shown.push_back(std::move(prediction));
+        }
+        predictions = std::move(shown);
     }
 
     std::vector<std::string> result;
     result.reserve(predictions.size());
     for (auto & prediction : predictions)
     {
-        if (unasked && prediction.probability < NEXT_TOKEN_MIN_PROBABILITY)
-            continue;
-
         /// The part of a quoted identifier that is in the text already is not repeated.
         if (prediction.word.size() > open_quoted_identifier.size())
             result.push_back(prediction.word.substr(open_quoted_identifier.size()));

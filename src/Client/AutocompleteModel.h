@@ -56,7 +56,7 @@ public:
     {
         std::string word;
         /// The estimate of the model for the probability of the word in this context.
-        double probability;
+        double probability = 0;
     };
 
     /// Lex `lexer` into the normalized token-string stream the Markov model consumes.

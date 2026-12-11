@@ -65,9 +65,9 @@ public:
     ///
     /// `typed_word` is what is typed of that token already, if anything: only the tokens that begin
     /// with it are predicted (the comparison ignores the case if it has no upper case letters, like
-    /// the completion does). If nothing is typed, the prediction is shown without being asked for,
-    /// so at most one token is predicted, and only if the model is confident in it; nothing is
-    /// predicted for an empty query.
+    /// the completion does). If nothing is typed, the predictions are shown without being asked for,
+    /// so there are only a few, each of them probable enough, and a single one if the model is
+    /// confident in it; nothing is predicted for an empty query.
     ///
     /// When `prefix` ends inside a quoted identifier that is not closed yet (`` SELECT `my ``), the
     /// predictions are the quoted identifiers that begin this way, without the part that is in

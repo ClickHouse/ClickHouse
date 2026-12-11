@@ -1001,9 +1001,9 @@ LineReader::LineReader(Options && options)
                 /// Nothing is being typed (the cursor is right after a word break), so there is no
                 /// prefix for `Suggest` to match. A predictive model, however, can still suggest the
                 /// *next* token from the preceding context (e.g. `BY` right after `GROUP `). It
-                /// gives a prediction only when it is confident in it, and then only one, which is
-                /// drawn inline; several come only for a quoted identifier that is being typed.
-                /// `context_size` becomes 0: there is nothing to
+                /// gives a single prediction when it is confident in it, which is drawn inline,
+                /// and a few probable ones otherwise, which are drawn as a list, like the hints for
+                /// a word that is being typed. `context_size` becomes 0: there is nothing to
                 /// overwrite, so accepting inserts the whole predicted token. The completion snapshot
                 /// is filled exactly as below, so acceptance reuses it.
                 if (autocomplete)
