@@ -51,8 +51,6 @@ void registerDiskObjectStorage(DiskFactory & factory, bool global_skip_access_ch
             config.keys(config_prefix + ".locations", locations);
             LOG_DEBUG(getLogger("registerDiskObjectStorage"), "Configuring DiskObjectStorage with multiple locations: [{}]", fmt::join(locations, ", "));
 
-            ClusterConfiguration::checkHasLocalLocation(config, config_prefix, name);
-
             for (const auto & location : locations)
             {
                 const std::string object_storage_config_prefix = config_prefix + ".locations." + location;
