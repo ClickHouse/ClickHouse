@@ -191,7 +191,16 @@ public:
 
     /// Removes UUID from this create query.
     /// The function also removes UUIDs for inner target tables from this create query (see also generateRandomUUID()).
+    /// It also resets the UUIDs of the columns, so that a formatted query without any identity can be compared
+    /// or re-created (see also `resetColumnUUIDs`).
     void resetUUIDs();
+
+    /// Drop the UUIDs of the columns only, keeping the table UUID (used to hide `COLUMN_UUID` from
+    /// `SHOW CREATE TABLE` and `system.tables.create_table_query`).
+    void resetColumnUUIDs() const;
+
+    /// Give a fresh random UUID to every column that does not have one yet.
+    void generateColumnRandomUUIDs() const;
 
     /// Returns information about a target table.
     /// If that information isn't specified in this create query (or even not allowed) then the function returns an empty value.

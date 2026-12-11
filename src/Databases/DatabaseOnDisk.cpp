@@ -125,8 +125,12 @@ std::pair<String, StoragePtr> createTableFromAST(
         ColumnsDescription columns;
         if (ast_create_query.columns_list && ast_create_query.columns_list->columns)
             columns = InterpreterCreateQuery::getColumnsDescription(*ast_create_query.columns_list, context, mode);
-        StoragePtr storage = table_function->execute(table_function_ast, context, ast_create_query.getTable(), std::move(columns));
+        StoragePtr storage = table_function->execute(table_function_ast, context, ast_create_query.getTable(), columns);
         storage->renameInMemory(ast_create_query);
+
+        /// A table function rebuilds its columns from its arguments (`numbers`, `filesystem`, ...), so the
+        /// identities stored in the definition have to be published onto the storage explicitly.
+        InterpreterCreateQuery::publishColumnUUIDs(*storage, columns, context);
 
         /// The comment is not passed to a table function (unlike a table engine), so it has to be
         /// applied to the storage explicitly when the definition is loaded back from the metadata.

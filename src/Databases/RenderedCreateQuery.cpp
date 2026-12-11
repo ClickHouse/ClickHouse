@@ -65,6 +65,11 @@ RenderedCreateQueryPtr renderCreateQuery(const ASTPtr & ast, const RenderOptions
             ast_create->targets->resetInnerUUIDs();
     }
 
+    /// Column UUIDs are never shown in the rendered query (only their presence in the metadata matters),
+    /// so a `SHOW CREATE TABLE` or `system.tables.create_table_query` output stays copy-pasteable.
+    if (ast_create)
+        ast_create->resetColumnUUIDs();
+
     if (fields.create_table_query)
         rendered->create_table_query = formatWithOptions(*ast, options);
 

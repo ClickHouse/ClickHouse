@@ -2395,6 +2395,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          },
          {},
          false)},
+    {"enable_uuids_for_columns", trueOrFalseSettingNoOracle},
     {"wait_changes_become_visible_timeout_ms",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)

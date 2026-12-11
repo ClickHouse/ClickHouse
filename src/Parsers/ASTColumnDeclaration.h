@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/UUID.h>
 #include <Parsers/IAST.h>
 #include <Storages/ColumnDefault.h>
 
@@ -32,6 +33,10 @@ class ASTColumnDeclaration : public IAST
 public:
     String name;
     ColumnDefaultSpecifier default_specifier = ColumnDefaultSpecifier::Empty;
+
+    /// Identity of the column, preserved across `RENAME COLUMN`. `Nil` when the column has no UUID
+    /// (the feature is disabled, the database engine does not support UUIDs, or the metadata predates it).
+    UUID uuid = UUIDHelpers::Nil;
 
     std::optional<bool> null_modifier;
     bool ephemeral_default : 1 = false;

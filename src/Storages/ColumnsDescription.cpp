@@ -8,7 +8,6 @@
 #include <functional>
 #include <unordered_map>
 #include <Core/Defines.h>
-#include <Core/Settings.h>
 #include <Core/Names.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustom.h>
@@ -73,10 +72,6 @@
 namespace DB
 {
 
-namespace Setting
-{
-}
-
 namespace ErrorCodes
 {
     extern const int NO_SUCH_COLUMN_IN_TABLE;
@@ -110,6 +105,7 @@ ColumnDescription & ColumnDescription::operator=(const ColumnDescription & other
 
     name = other.name;
     type = other.type;
+    uuid = other.uuid;
     default_desc = other.default_desc;
     comment = other.comment;
     codec = other.codec ? other.codec->clone() : nullptr;
@@ -128,6 +124,7 @@ ColumnDescription & ColumnDescription::operator=(ColumnDescription && other) ///
 
     name = std::move(other.name);
     type = std::move(other.type);
+    uuid = std::move(other.uuid);
     default_desc = std::move(other.default_desc);
     comment = std::move(other.comment);
 
@@ -152,6 +149,7 @@ bool ColumnDescription::operator==(const ColumnDescription & other) const
 
     return name == other.name
         && type->equals(*other.type)
+        && uuid == other.uuid
         && default_desc == other.default_desc
         && statistics == other.statistics
         && ast_to_str(codec) == ast_to_str(other.codec)
@@ -172,7 +170,7 @@ static String formatASTStateAware(IAST & ast, IAST::FormatState & state)
     return buf.str();
 }
 
-void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec) const
+void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec, bool include_column_uuid) const
 {
     /// NOTE: Serialization format is insane.
 
@@ -227,6 +225,17 @@ void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, 
         DB::writeText(")", buf);
     }
 
+    /// The identity is written only where it has to survive a round trip: the replicated `ALTER_METADATA`
+    /// entry. The generic text forms (ZooKeeper `/columns` nodes created by `CREATE`, `KeeperMap` and
+    /// `S3Queue` metadata) deliberately stay UUID-free, so that replicas created by separate queries -
+    /// and therefore with their own UUIDs - remain compatible with each other.
+    if (include_column_uuid && uuid != UUIDHelpers::Nil)
+    {
+        writeChar('\t', buf);
+        DB::writeText("COLUMN_UUID ", buf);
+        writeEscapedString(quoteString(toString(uuid)), buf);
+    }
+
     writeChar('\n', buf);
 }
 
@@ -270,6 +279,8 @@ void ColumnDescription::readText(ReadBuffer & buf)
 
             if (auto col_statistics_desc = col_ast->getStatisticsDesc())
                 statistics = ColumnStatisticsDescription::fromStatisticsDescriptionAST(col_statistics_desc, name, type);
+
+            uuid = col_ast->uuid;
         }
         else
             throw Exception(ErrorCodes::CANNOT_PARSE_TEXT, "Cannot parse column description");
@@ -317,6 +328,12 @@ void ColumnsDescription::invalidateGetCache() const
 }
 
 ColumnsDescription::ColumnsDescription(std::initializer_list<ColumnDescription> ordinary)
+{
+    for (auto && elem : ordinary)
+        add(elem);
+}
+
+ColumnsDescription::ColumnsDescription(const std::vector<ColumnDescription> & ordinary)
 {
     for (auto && elem : ordinary)
         add(elem);
@@ -596,6 +613,10 @@ void ColumnsDescription::flattenNested()
             /// TODO: what to do with default expressions?
             nested_column.name = Nested::concatenateName(column.name, names[i]);
             nested_column.type = std::make_shared<DataTypeArray>(elements[i]);
+            /// The elements are distinct physical columns, so they must not share the UUID of the
+            /// `Nested` declaration (an identity has to be unique inside a table). A fresh `CREATE`
+            /// mints one for each of them later, in `InterpreterCreateQuery`.
+            nested_column.uuid = UUIDHelpers::Nil;
             /// The declared statistics were built from the unflattened `Nested(...)` type, while the
             /// physical subcolumn is an `Array(...)` of one element. Retarget them at the type they
             /// will actually be built for, otherwise `checkColumnTypeMatchesStatistics` reports a
@@ -1189,7 +1210,7 @@ void ColumnsDescription::resetColumnTTLs()
 }
 
 
-String ColumnsDescription::toString(bool include_comments, bool include_codecs) const
+String ColumnsDescription::toString(bool include_comments, bool include_codecs, bool include_column_uuids) const
 {
     WriteBufferFromOwnString buf;
     IAST::FormatState ast_format_state;
@@ -1199,7 +1220,7 @@ String ColumnsDescription::toString(bool include_comments, bool include_codecs) 
     writeCString(" columns:\n", buf);
 
     for (const ColumnDescription & column : columns)
-        column.writeText(buf, ast_format_state, include_comments, include_codecs);
+        column.writeText(buf, ast_format_state, include_comments, include_codecs, include_column_uuids);
 
     if (!include_codecs)
         return buf.str();

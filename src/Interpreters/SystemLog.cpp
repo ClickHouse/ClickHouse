@@ -479,8 +479,9 @@ ASTPtr getCreateTableQueryClean(const StorageID & table_id, ContextPtr context)
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     ASTPtr old_ast = database->getCreateTableQuery(table_id.table_name, context);
     auto & old_create_query_ast = old_ast->as<ASTCreateQuery &>();
-    /// Reset UUID
-    old_create_query_ast.uuid = UUIDHelpers::Nil;
+    /// Reset the UUIDs, both of the table and of its columns
+    old_create_query_ast.resetUUIDs();
+
     return old_ast;
 }
 

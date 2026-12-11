@@ -11,6 +11,7 @@
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/dataTypeToAST.h>
@@ -89,6 +90,7 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsBool disable_insertion_and_mutation;
+    extern const ServerSettingsBool enable_uuids_for_columns;
 }
 
 namespace ErrorCodes
@@ -706,6 +708,46 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         /// Resolve once here so every branch below validates against the real structure instead of
         /// the columns-only metadata a lazily loaded table reports.
         table = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
+    }
+
+    if (table_id && alter.command_list)
+    {
+        const bool enable_column_uuids = getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns];
+        /// On a `Replicated` database the statement is applied by the initiator only, and `ON CLUSTER`
+        /// sends this very query to every host, so the UUID has to be chosen here to be identical everywhere.
+        const bool is_initiator = !alter.cluster.empty();
+        DatabasePtr database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+        /// An unknown database is the normal case for `ON CLUSTER` when the submitting host does not have it.
+        /// The hosts may support UUIDs, so only a database that exists here and reports no UUID drops them.
+        const bool database_is_known = database != nullptr;
+        const bool database_supports_uuids = database_is_known && database->getUUID() != UUIDHelpers::Nil;
+
+        for (auto & child : alter.command_list->children)
+        {
+            auto * command_ast = child->as<ASTAlterCommand>();
+            if (!command_ast || command_ast->type != ASTAlterCommand::ADD_COLUMN || !command_ast->col_decl)
+                continue;
+
+            auto & col_decl = command_ast->col_decl->as<ASTColumnDeclaration &>();
+
+            /// An explicit `COLUMN_UUID` while the feature is off is a user mistake, but the internal form of
+            /// the query (a DDL replay from a host where the feature is on) is accepted and applied as is.
+            if (col_decl.uuid != UUIDHelpers::Nil && !enable_column_uuids && !getContext()->isDDLOrOnClusterInternal())
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting");
+
+            if (col_decl.uuid == UUIDHelpers::Nil
+                && enable_column_uuids
+                && (is_initiator || database_supports_uuids))
+                col_decl.uuid = UUIDHelpers::generateV4();
+
+            /// Only a database this host owns the table in can drop the identity: an `ON CLUSTER` initiator
+            /// merely dispatches the statement, and its own database engine need not match the engines of
+            /// the hosts that actually own the table.
+            if (!is_initiator && database_is_known && !database_supports_uuids)
+                col_decl.uuid = UUIDHelpers::Nil;
+        }
     }
 
     if (!alter.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))

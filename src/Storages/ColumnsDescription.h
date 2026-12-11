@@ -4,6 +4,7 @@
 #include <Core/Names.h>
 #include <Core/NamesAndAliases.h>
 #include <Core/NamesAndTypes.h>
+#include <Core/UUID.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/StatisticsDescription.h>
@@ -102,6 +103,7 @@ struct ColumnDescription
 {
     String name;
     DataTypePtr type;
+    UUID uuid = UUIDHelpers::Nil;
     ColumnDefault default_desc;
     String comment;
     ASTPtr codec;
@@ -124,7 +126,7 @@ struct ColumnDescription
     bool operator==(const ColumnDescription & other) const;
     bool operator!=(const ColumnDescription & other) const { return !(*this == other); }
 
-    void writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec) const;
+    void writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec, bool include_column_uuid = false) const;
     void readText(ReadBuffer & buf);
 };
 
@@ -150,6 +152,8 @@ public:
     explicit ColumnsDescription(NamesAndTypesList ordinary, bool with_subcolumns = true);
 
     ColumnsDescription(std::initializer_list<ColumnDescription> ordinary);
+
+    explicit ColumnsDescription(const std::vector<ColumnDescription> & ordinary);
 
     explicit ColumnsDescription(NamesAndTypesList ordinary, NamesAndAliases aliases);
 
@@ -293,7 +297,7 @@ public:
 
     /// Subcolumn codecs are written as `CODEC name (...)` lines after the columns.
     /// `include_codecs = false` is for readers that need only names, types and defaults, such as older clients.
-    String toString(bool include_comments, bool include_codecs = true) const;
+    String toString(bool include_comments, bool include_codecs = true, bool include_column_uuids = false) const;
     static ColumnsDescription parse(const String & str);
 
     size_t size() const

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <IO/ReadHelpers.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTColumnDeclaration.h>
@@ -151,6 +152,7 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
     ParserKeyword s_alias{Keyword::ALIAS};
     ParserKeyword s_auto_increment{Keyword::AUTO_INCREMENT};
     ParserKeyword s_comment{Keyword::COMMENT};
+    ParserKeyword s_column_uuid{Keyword::COLUMN_UUID};
     ParserKeyword s_codec{Keyword::CODEC};
     ParserKeyword s_stat{Keyword::STATISTICS};
     ParserKeyword s_ttl{Keyword::TTL};
@@ -212,6 +214,7 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
     bool ephemeral_default = false;
     ASTPtr default_expression;
     ASTPtr comment_expression;
+    std::optional<UUID> column_uuid;
     ASTPtr codec_expression;
     ASTPtr statistics_desc_expression;
     ASTPtr ttl_expression;
@@ -250,6 +253,7 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
         && !s_auto_increment.checkWithoutMoving(pos, expected)
         && !s_ttl.checkWithoutMoving(pos, expected)
         && !s_primary_key.checkWithoutMoving(pos, expected)
+        && !s_column_uuid.checkWithoutMoving(pos, expected)
         && (require_type
             || (!s_comment.checkWithoutMoving(pos, expected)
                 && !s_codec.checkWithoutMoving(pos, expected)
@@ -415,6 +419,14 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
         {
             primary_key_specifier = true;
         }
+        else if (!column_uuid && s_column_uuid.ignore(pos, expected))
+        {
+            /// A string literal holding a UUID; the metadata file carries the same form.
+            ASTPtr ast_uuid;
+            if (!string_literal_parser.parse(pos, ast_uuid, expected))
+                return false;
+            column_uuid = parseFromString<UUID>(ast_uuid->as<ASTLiteral>()->value.safeGet<String>());
+        }
         else if (!settings && s_settings.checkWithoutMoving(pos, expected))
         {
             /// When the keyword `SETTINGS` appear here, it can be a column settings declaration or query settings
@@ -460,6 +472,9 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
 
     if (comment_expression)
         column_declaration->setComment(std::move(comment_expression));
+
+    if (column_uuid)
+        column_declaration->uuid = *column_uuid;
 
     if (codec_expression)
         column_declaration->setCodec(std::move(codec_expression));
