@@ -1402,6 +1402,21 @@ public:
     [[nodiscard]] std::string name() const override { return "selectIf"; }
 };
 
+/// `lessOrEquals(a, b)`: `1` if the integer Field `a` is not greater than `b`, otherwise `0`.
+/// Combined with `selectIf` to pick a result type from a captured size, e.g. for `bitCount` of `FixedString`.
+class TypeFunctionLessOrEquals : public ITypeFunction
+{
+public:
+    [[nodiscard]] Value apply(const Values & args) const override
+    {
+        if (args.size() != 2)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Type function lessOrEquals takes 2 arguments");
+        return Value(Field(static_cast<UInt64>(args[0].field().safeGet<UInt64>() <= args[1].field().safeGet<UInt64>())));
+    }
+
+    [[nodiscard]] std::string name() const override { return "lessOrEquals"; }
+};
+
 
 /// IntervalType('week') → DataTypeInterval(Kind::Week). Used by functions that take a
 /// constant string naming an interval unit and return an Interval-typed value, such as
@@ -1537,6 +1552,7 @@ void registerTypeFunctions()
     factory.registerElement<TypeFunctionMakeNullableIfCanBe>();
     factory.registerElement<TypeFunctionAnyInteger>();
     factory.registerElement<TypeFunctionSelectIf>();
+    factory.registerElement<TypeFunctionLessOrEquals>();
     factory.registerElement<TypeFunctionIsFloat32OrSmaller>();
 
     /// Predicates.
