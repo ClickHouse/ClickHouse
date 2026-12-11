@@ -235,7 +235,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task, ObjectStoragePt
     bool execute_locally, std::function<bool()> is_cancelled = nullptr, ProgressCallback progress_callback = nullptr,
     std::function<void()> on_failure = nullptr);
 
-/// Returns object storage and path for temporary files
+/// Returns object storage and path for temporary files. The storage is created on the first call and belongs to
+/// the global context: see `Context::getOrCreateDistributedQueryTemporaryFilesStorage`.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context);
 
 /// The query context of a task of a distributed plan that runs in the process of the query, made from the

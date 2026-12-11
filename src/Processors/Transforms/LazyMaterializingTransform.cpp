@@ -386,7 +386,7 @@ void LazyMaterializingTransform::prepareMainChunk()
     {
         /// Here we create a block with one column with empty name, and sort description with empty name.
         /// It just works.
-        Block block({{index_col, std::make_shared<DataTypeUInt64>(), {}}});
+        Block block({{index_col, make_intrusive<DataTypeUInt64>(), {}}});
         SortDescription descr;
         descr.emplace_back(std::string{});
 

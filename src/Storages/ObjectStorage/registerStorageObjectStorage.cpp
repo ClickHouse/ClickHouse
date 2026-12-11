@@ -193,6 +193,7 @@ static void registerStorageAzure(StorageFactory & factory)
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::AZURE,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
     },
     Documentation{
@@ -854,6 +855,7 @@ ENGINE = S3('https://my-bucket.s3.amazonaws.com/data/*.csv', extra_credentials(r
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::S3,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
     },
     Documentation{
@@ -899,6 +901,7 @@ static void registerStorageHDFS(StorageFactory & factory)
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::HDFS,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
     },
     Documentation{
@@ -1271,6 +1274,7 @@ void registerStorageIceberg(StorageFactory & factory)
             .supports_schema_inference = true,
             /// This source access type is probably a bug which was overlooked and we do not know how to fix it simply, so we keep it as it is.
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -1754,6 +1758,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_sort_order = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -1795,6 +1800,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_sort_order = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -1817,6 +1823,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_sort_order = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::HDFS,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -1857,6 +1864,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_sort_order = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -1946,6 +1954,7 @@ void registerStoragePaimon(StorageFactory & factory)
             /// StorageFactory registration mechanism to support dynamic / deferred
             /// access-type resolution.
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2265,10 +2274,10 @@ The `Paimon` table engine auto-detects the storage backend from the `disk` setti
 |DOUBLE     |Float64      |
 |STRING,VARCHAR,BYTES,VARBINARY     |String      |
 |DATE     |Date32      |
-|TIME(p),TIME     |Time('UTC')      |
-|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64      |
-|TIMESTAMP(p)     |DateTime64('UTC')      |
-|CHAR     |FixedString(1)      |
+|TIME(p),TIME     |Int64      |
+|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
+|TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
+|CHAR(n)     |FixedString(n)      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |
@@ -2336,6 +2345,7 @@ Data types supported in Paimon partition keys:
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2385,6 +2395,7 @@ Data types supported in Paimon partition keys:
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2411,6 +2422,7 @@ Data types supported in Paimon partition keys:
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::HDFS,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2459,6 +2471,7 @@ Data types supported in Paimon partition keys:
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2517,6 +2530,7 @@ void registerStorageDeltaLake(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2727,6 +2741,7 @@ The `DeltaLake` table engine and table function support data caching, the same a
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2767,6 +2782,7 @@ The `DeltaLake` table engine and table function support data caching, the same a
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2807,6 +2823,7 @@ The `DeltaLake` table engine and table function support data caching, the same a
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
         },
         Documentation{
@@ -2833,6 +2850,7 @@ void registerStorageHudi(StorageFactory & factory)
             .supports_settings = false,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
         },
         Documentation{
