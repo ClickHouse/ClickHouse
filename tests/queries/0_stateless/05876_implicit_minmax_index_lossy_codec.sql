@@ -98,7 +98,7 @@ SELECT count() FROM t_lossy_type WHERE k = w.1 AND b = w.2;
 
 CREATE TABLE t_lossy_replicated (k UInt64, orig Float64, x Float64, y Float64 ALIAS x * 2)
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_lossy_replicated', 'r1') ORDER BY k
-SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
 
 ALTER TABLE t_lossy_replicated MODIFY COLUMN x CODEC(SZ3('ALGO_LORENZO_REG', 'ABS', 0.01)) SETTINGS alter_sync = 2;
 
