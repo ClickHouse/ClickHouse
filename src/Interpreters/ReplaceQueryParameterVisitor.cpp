@@ -22,8 +22,6 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/FieldFromAST.h>
-#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
-#include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/TablePropertiesQueriesASTs.h>
 #include <Analyzer/Utils.h>
 #include <Common/SettingsChanges.h>
@@ -147,24 +145,6 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
             else
                 visitChildren(ast);
         }
-        else if (auto * create_row_policy_query = dynamic_cast<ASTCreateRowPolicyQuery *>(ast.get()))
-        {
-            /// The filters are not children, see ASTCreateRowPolicyQuery::filters.
-            for (auto & [_, filter] : create_row_policy_query->filters)
-            {
-                if (filter)
-                    visit(filter);
-            }
-            visitChildren(ast);
-        }
-        else if (auto * create_masking_policy_query = dynamic_cast<ASTCreateMaskingPolicyQuery *>(ast.get()))
-        {
-            if (create_masking_policy_query->update_assignments)
-                visit(create_masking_policy_query->update_assignments);
-            if (create_masking_policy_query->where_condition)
-                visit(create_masking_policy_query->where_condition);
-            visitChildren(ast);
-        }
         else
             visitChildren(ast);
     }
@@ -229,7 +209,7 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
             [](const DataTypePtr & type) -> DataTypePtr
             {
                 if (isDateTime64(type) || isTime64(type))
-                    return std::make_shared<DataTypeDecimal<Decimal128>>(DecimalUtils::max_precision<Decimal128>, getDecimalScale(*type));
+                    return make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), getDecimalScale(*type));
                 /// Parsing the name checks the aggregate function's argument types, which may reject the decimals,
                 /// e.g. `SimpleAggregateFunction(timeSeriesGroupArray, ...)`.
                 if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))

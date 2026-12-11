@@ -1,0 +1,98 @@
+---
+title: 'فشل S3Queue بـ error "There is no Zookeeper configuration in server config" على خادم بعقدة واحدة'
+sidebarTitle: 'S3Queue: لا توجد إعدادات لـ Zookeeper'
+slug: /resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration
+description: 'يحتاج جدول S3Queue إلى ClickHouse Keeper حتى على خادم واحد مُدار ذاتيًا. عالج error NO_ELEMENTS_IN_CONFIG بتمكين ClickHouse Keeper المُضمَّن في clickhouse-server.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions', 'Data Ingestion']
+keywords: ['S3Queue', 'ClickHouse Keeper', 'NO_ELEMENTS_IN_CONFIG', 'There is no Zookeeper configuration in server config', 'keeper_server', 'single node']
+---
+
+يحتفظ محرك الجدول [`S3Queue`](/ar/reference/engines/table-engines/integrations/s3queue) بحالته في ClickHouse Keeper (أو ZooKeeper)، حتى عند وجود خادم واحد فقط. ولا تتضمن الإعدادات الافتراضية للخادم المُدار ذاتيًا أي اتصال بـ ClickHouse Keeper، لذا يفشل إنشاء جدول `S3Queue` بـ error `NO_ELEMENTS_IN_CONFIG`. على الخادم الواحد، مكّن ClickHouse Keeper المُضمَّن في `clickhouse-server` ثم أعد تشغيل الخادم.
+
+## الـ error {#the-error}
+
+```sql
+CREATE TABLE s3_queue
+(
+    id UInt64,
+    message String
+)
+ENGINE = S3Queue('https://my-bucket.s3.amazonaws.com/incoming/*.csv', NOSIGN, 'CSV')
+SETTINGS mode = 'ordered';
+```
+
+```text
+Code: 139. DB::Exception: There is no Zookeeper configuration in server config. (NO_ELEMENTS_IN_CONFIG)
+```
+
+## لماذا يحتاج `S3Queue` إلى ClickHouse Keeper {#why-s3queue-needs-clickhouse-keeper}
+
+يسجّل جدول `S3Queue` نفسه في ClickHouse Keeper ويدوّن فيه الملفات التي عالجها بالفعل، لضمان تحميل كل ملف مرة واحدة فقط، حتى بعد إعادة التشغيل أو عندما تقرأ عدة نسخ متماثلة من الحاوية نفسها. ويُحدَّد هذا الموقع عبر إعداد الجدول [`keeper_path`](/ar/reference/engines/table-engines/integrations/s3queue#keeper_path)، وقيمته الافتراضية مسار ضمن `/clickhouse/s3queue/`.
+
+يستمد الخادم عنوان ClickHouse Keeper من الإعدادات الخاصة به. وإذا لم يكن العنوان محددًا، تفشل العبارة بـ error المذكور أعلاه.
+
+وينطبق ذلك على جميع قيم الإعداد الإلزامي `mode`. فالجدول الذي يستخدم `mode = 'exclusive'` لا يتتبّع الملفات التي تمت معالجتها، لكن إنشاءه على خادم لا يتوفر فيه ClickHouse Keeper يفشل بـ error نفسه.
+
+## تمكين ClickHouse Keeper المُضمَّن {#enable-the-embedded-clickhouse-keeper}
+
+أنشئ ملفًا مثل `/etc/clickhouse-server/config.d/keeper.xml`:
+
+```xml
+<clickhouse>
+    <keeper_server>
+        <tcp_port>9181</tcp_port>
+        <server_id>1</server_id>
+        <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
+        <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
+        <raft_configuration>
+            <server>
+                <id>1</id>
+                <hostname>localhost</hostname>
+                <port>9234</port>
+            </server>
+        </raft_configuration>
+    </keeper_server>
+
+    <zookeeper>
+        <node>
+            <host>localhost</host>
+            <port>9181</port>
+        </node>
+    </zookeeper>
+</clickhouse>
+```
+
+* يُشغّل القسم `keeper_server` نسخة من ClickHouse Keeper بعقدة واحدة داخل عملية الخادم، وتستقبل هذه النسخة اتصالات العملاء على `tcp_port`.
+* يُحدّد القسم `zookeeper` للخادم الوجهة التي يتصل بها. وإذا حذفته، فسيتصل الخادم بالمضيفين المحددين في `raft_configuration` على `tcp_port`، وهو ما يؤدي إلى النتيجة نفسها هنا.
+
+أعد تشغيل الخادم، ثم نفّذ عبارة `CREATE TABLE` مرة أخرى. ستنجح العملية هذه المرة:
+
+```sql
+SELECT name, engine
+FROM system.tables
+WHERE name = 's3_queue';
+```
+
+```text
+   ┌─name─────┬─engine──┐
+1. │ s3_queue │ S3Queue │
+   └──────────┴─────────┘
+```
+
+<Note>
+  يكفي ClickHouse Keeper بعقدة واحدة مضمّنة في الخادم عند العمل على خادم واحد أو في بيئة اختبارية. أما في حالة العنقود، فاضبطه وفقًا لما هو موضّح في [دليل ClickHouse Keeper](/ar/guides/oss/deployment-and-scaling/keeper).
+</Note>
+
+## ملاحظات {#notes}
+
+* لا يبدأ الجدول بقراءة الملفات إلا بعد إرفاق عرض مُجسَّد به، كما هو موضح في [مرجع `S3Queue`](/ar/reference/engines/table-engines/integrations/s3queue#description).
+* تُسجَّل الملفات التي تمت معالجتها والملفات التي فشلت معالجتها في `system.s3queue_log` إذا كان القسم `s3queue_log` موجودًا في إعدادات الخادم وكان إعداد الجدول `enable_logging_to_queue_log` مفعّلًا، وهو الوضع الافتراضي. يُنشأ جدول السجلات عند أول عملية تفريغ؛ راجع [لماذا يكون جدول سجلات النظام مفقودًا بعد تمكينه؟](/ar/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling).
+* يؤدي غياب الإعدادات نفسها إلى فشل `CREATE TABLE ... ENGINE = ReplicatedMergeTree` برسالة مختلفة: `Can't create replicated table without ZooKeeper. (NO_ZOOKEEPER)`.
+
+## الصفحات ذات الصلة {#related-pages}
+
+* [محرك الجدول `S3Queue`](/ar/reference/engines/table-engines/integrations/s3queue)
+* [ClickHouse Keeper](/ar/guides/oss/deployment-and-scaling/keeper)
+* [إعداد الخادم `zookeeper`](/ar/reference/settings/server-settings/settings/zookeeper#zookeeper)
