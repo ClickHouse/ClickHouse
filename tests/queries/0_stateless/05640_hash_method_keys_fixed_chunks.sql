@@ -1,3 +1,4 @@
+-- Random settings limits: index_granularity=(1024, None); index_granularity_bytes=(100000, None)
 -- GROUP BY, DISTINCT, IN and JOIN over the fixed-width key sets that are batch-packed in clause order: sets with a key
 -- of another width than 1, 2, 4, 8 or 16 bytes, nullable sets and keys256 sets. A block of 50000 rows holds several
 -- chunks of a set packed in chunks. In order, runs of the sorting prefix are shorter and longer than 256 rows.
