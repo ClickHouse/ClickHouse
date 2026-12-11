@@ -882,6 +882,9 @@ void StorageMergeTree::alter(
             /// so `~MergeTreeMutationEntry` removes it on unwinding. Writing it before the
             /// durable commit keeps durable metadata and the mutation file in lockstep. See #80648.
             std::optional<PreparedMutationEntry> prepared;
+            /// See `engine_modification_mutex`. It is declared here to be held until the new metadata
+            /// is in memory, or until this ALTER is rolled back.
+            std::unique_lock engine_modification_lock(engine_modification_mutex, std::defer_lock);
             try
             {
                 changeSettings(new_metadata.getSettingsChanges(), table_lock_holder);
@@ -897,6 +900,7 @@ void StorageMergeTree::alter(
                 /// and after changeSettings (so getSettings() sees a MODIFY SETTING in the same statement).
                 if (new_metadata.new_engine)
                 {
+                    engine_modification_lock.lock();
                     checkNoUnfinishedMutationsForEngineModification();
                     applyEngineModification(new_metadata.new_engine, new_metadata, local_context);
                 }
@@ -1343,17 +1347,21 @@ void StorageMergeTree::checkNoUnfinishedMutationsForEngineModification() const
         }
     }
 
-    if (!unfinished_mutation)
+    /// The same for a lightweight update that has not committed its patch part yet. It has its block number
+    /// from its start to its end, and it gets the number under `engine_modification_mutex`, which the caller
+    /// holds exclusively. So an update that is not seen here gets its number after this `ALTER` and is refused
+    /// by `checkNoPendingEngineModificationForLightweightUpdate`. Besides the special columns, a patch part that
+    /// appears after `applyEngineModification` has looked for patches would be left to an engine without
+    /// support for patch parts.
+    std::optional<Int64> unfinished_update;
+
+    for (const auto & block : getCommittingBlocks())
     {
         /// A mutation that has its version but is not registered in `current_mutations_by_version` yet.
-        for (const auto & block : getCommittingBlocks())
-        {
-            if (block.op == CommittingBlock::Op::Mutation)
-            {
-                unfinished_mutation = block.number;
-                break;
-            }
-        }
+        if (block.op == CommittingBlock::Op::Mutation && !unfinished_mutation)
+            unfinished_mutation = block.number;
+        else if (block.op == CommittingBlock::Op::Update && !unfinished_update)
+            unfinished_update = block.number;
     }
 
     if (unfinished_mutation)
@@ -1361,6 +1369,12 @@ void StorageMergeTree::checkNoUnfinishedMutationsForEngineModification() const
             "Cannot change the engine with ALTER TABLE ... MODIFY ENGINE while mutation {} is not finished. "
             "Wait for the mutations to finish or kill them with KILL MUTATION",
             *unfinished_mutation);
+
+    if (unfinished_update)
+        throw Exception(ErrorCodes::UNFINISHED,
+            "Cannot change the engine with ALTER TABLE ... MODIFY ENGINE while a lightweight update or delete "
+            "with block number {} is not finished. Wait for it to finish",
+            *unfinished_update);
 }
 
 Int64 StorageMergeTree::startMutation(PreparedMutationEntry prepared, ContextPtr query_context)
@@ -1690,7 +1704,12 @@ QueryPipeline StorageMergeTree::updateLightweight(const MutationCommands & comma
     /// by `MutationsInterpreter` while it produces the patch.
     PlainLightweightUpdateHolder update_holder;
     update_holder.update_lock = getLockForLightweightUpdate(commands, context_copy);
-    update_holder.block_holder = allocateBlockNumber(CommittingBlock::Op::Update);
+    {
+        /// See `engine_modification_mutex`: the block number and the check are one step for `MODIFY ENGINE`.
+        std::shared_lock engine_modification_lock(engine_modification_mutex);
+        update_holder.block_holder = allocateBlockNumber(CommittingBlock::Op::Update);
+        checkNoPendingEngineModificationForLightweightUpdate();
+    }
 
     auto all_partitions = getAllPartitionIds();
     auto partition_id_to_max_block = std::make_shared<PartitionIdToMaxBlock>();

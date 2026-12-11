@@ -8647,6 +8647,15 @@ void MergeTreeData::checkNoPendingEngineModificationForMutation(const MutationCo
             "Reload the table (DETACH and ATTACH it, or restart the server) to apply the new engine first");
 }
 
+void MergeTreeData::checkNoPendingEngineModificationForLightweightUpdate() const
+{
+    /// As in `checkMutationIsPossible`: which columns the target engine lets an update change is known only after the reload.
+    if (hasPendingEngineModification())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Lightweight updates are not supported while an engine change from ALTER TABLE ... MODIFY ENGINE is pending. "
+            "Reload the table (DETACH and ATTACH it, or restart the server) to apply the new engine first");
+}
+
 void MergeTreeData::checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const
 {
     /// The guards on the special columns of an engine (for example, `UPDATE sign = ...`) read the live
@@ -16799,11 +16808,7 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
     if (it != commands.end())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Got unexpected command with type {} in lightweight update", it->type);
 
-    /// As in `checkMutationIsPossible`: which columns the target engine lets an update change is known only after the reload.
-    if (hasPendingEngineModification())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Lightweight updates are not supported while an engine change from ALTER TABLE ... MODIFY ENGINE is pending. "
-            "Reload the table (DETACH and ATTACH it, or restart the server) to apply the new engine first");
+    checkNoPendingEngineModificationForLightweightUpdate();
 
     LOG_DEBUG(log, "Executing lightweight update with commands: {}", commands.ast(false)->formatForLogging());
 

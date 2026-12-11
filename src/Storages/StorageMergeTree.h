@@ -219,6 +219,13 @@ private:
     std::map<Int64, PreparedSetsCachePtr::weak_type> mutation_prepared_sets_cache;
     PlainLightweightUpdatesSync lightweight_updates_sync;
 
+    /// A lightweight update takes it shared to get its block number and to check that no engine change is
+    /// pending. `ALTER TABLE ... MODIFY ENGINE` takes it exclusively from its check for unfinished updates
+    /// until the new engine is in the metadata of the table. So either the `ALTER` sees the block number of
+    /// the update and is refused, or the update sees the pending engine change and is refused:
+    /// no update commits its patch part after the engine change.
+    SharedMutex engine_modification_mutex;
+
     const bool support_transaction;
 
     void loadMutations();
@@ -292,11 +299,13 @@ private:
     /// `currently_processing_in_background_mutex`.
     void addPreparedMutationEntry(PreparedMutationEntry prepared);
 
-    /// Register a mutation prepared by `prepareMutationEntry` in the in-memory structures
-    /// and wake up the merge-mutation task. Returns the mutation version.
-    /// Throws if a mutation is unfinished or has its version allocated but is not registered yet.
+    /// Throws if a mutation is unfinished or has its version allocated but is not registered yet,
+    /// or if a lightweight update has not committed its patch part yet.
+    /// The caller holds `engine_modification_mutex` exclusively.
     void checkNoUnfinishedMutationsForEngineModification() const;
 
+    /// Register a mutation prepared by `prepareMutationEntry` in the in-memory structures
+    /// and wake up the merge-mutation task. Returns the mutation version.
     Int64 startMutation(PreparedMutationEntry prepared, ContextPtr query_context);
     /// Wait until mutation with version will finish mutation for all parts
     void waitForMutation(Int64 version, bool wait_for_another_mutation);

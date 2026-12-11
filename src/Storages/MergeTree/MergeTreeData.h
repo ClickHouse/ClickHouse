@@ -1531,6 +1531,9 @@ public:
     /// Throws if `commands` rewrite data while an engine change from `MODIFY ENGINE` is pending.
     void checkNoPendingEngineModificationForMutation(const MutationCommands & commands) const;
 
+    /// Throws if an engine change from `MODIFY ENGINE` is pending.
+    void checkNoPendingEngineModificationForLightweightUpdate() const;
+
     /// `adopted_partition` is the partition of this table for a part of a table with a different partition key
     /// (see `getPartitionOfAdoptedParts`). It replaces the partition of the source part in the clone.
     std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> cloneAndLoadDataPart(
