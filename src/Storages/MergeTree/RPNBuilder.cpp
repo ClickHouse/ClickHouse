@@ -4,6 +4,7 @@
 
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -24,6 +25,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnDynamic.h>
@@ -169,10 +171,19 @@ static String getImplicitTimeZones(const IDataType & type)
     return result;
 }
 
-/// Whether the value in `row` of `column` may contain a NaN. The spelling `nan` loses the sign and the payload of a NaN, but
-/// functions such as `cityHash64` read its bits. A column that this function does not look into, e.g. `Dynamic`, may contain one.
-static bool mayContainNaN(const IColumn & column, size_t row)
+/// Whether the value in `row` of `column` of `type` may contain a NaN. The spelling `nan` loses the sign and the payload of a NaN,
+/// but functions such as `cityHash64` read its bits. It is fail-closed: a column that this function does not look into, e.g.
+/// a `Dynamic`, may contain one if its type may hold a float.
+static bool mayContainNaN(const IColumn & column, size_t row, const IDataType & type)
 {
+    const bool may_hold_float = anyInTypeTree(type, [](const IDataType & element)
+    {
+        WhichDataType which(element);
+        return which.isFloat() || which.isDynamic() || which.isVariant() || which.isObject();
+    });
+    if (!may_hold_float)
+        return false;
+
     if (const auto * column_float32 = typeid_cast<const ColumnFloat32 *>(&column))
         return isNaN(column_float32->getData()[row]);
     if (const auto * column_float64 = typeid_cast<const ColumnFloat64 *>(&column))
@@ -180,29 +191,33 @@ static bool mayContainNaN(const IColumn & column, size_t row)
     if (const auto * column_bfloat16 = typeid_cast<const ColumnBFloat16 *>(&column))
         return isNaN(column_bfloat16->getData()[row]);
     if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(&column))
-        return !column_nullable->isNullAt(row) && mayContainNaN(column_nullable->getNestedColumn(), row);
+        return !column_nullable->isNullAt(row)
+            && mayContainNaN(column_nullable->getNestedColumn(), row, *assert_cast<const DataTypeNullable &>(type).getNestedType());
     if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
-        return mayContainNaN(*column_low_cardinality->getDictionary().getNestedColumn(), column_low_cardinality->getIndexAt(row));
+        return mayContainNaN(
+            *column_low_cardinality->getDictionary().getNestedColumn(),
+            column_low_cardinality->getIndexAt(row),
+            *removeNullable(assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType()));
+    if (const auto * column_map = typeid_cast<const ColumnMap *>(&column))
+        return mayContainNaN(column_map->getNestedColumn(), row, *assert_cast<const DataTypeMap &>(type).getNestedType());
     if (const auto * column_array = typeid_cast<const ColumnArray *>(&column))
     {
+        const auto & nested_type = *assert_cast<const DataTypeArray &>(type).getNestedType();
         const auto & offsets = column_array->getOffsets();
         for (size_t i = offsets[static_cast<ssize_t>(row) - 1]; i < offsets[row]; ++i)
-            if (mayContainNaN(column_array->getData(), i))
+            if (mayContainNaN(column_array->getData(), i, nested_type))
                 return true;
         return false;
     }
     if (const auto * column_tuple = typeid_cast<const ColumnTuple *>(&column))
     {
-        for (const auto & element : column_tuple->getColumns())
-            if (mayContainNaN(*element, row))
+        const auto & element_types = assert_cast<const DataTypeTuple &>(type).getElements();
+        for (size_t i = 0; i < element_types.size(); ++i)
+            if (mayContainNaN(column_tuple->getColumn(i), row, *element_types[i]))
                 return true;
         return false;
     }
-    /// A value of another type, e.g. a `Float64` in a `Variant` or a `Dynamic`.
-    if (typeid_cast<const ColumnVariant *>(&column) || typeid_cast<const ColumnDynamic *>(&column) || typeid_cast<const ColumnObject *>(&column))
-        return true;
-    /// Integers, decimals, strings and similar values cannot contain a NaN.
-    return false;
+    return true;
 }
 
 NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag)
@@ -277,7 +292,7 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
     if ((which.isArray() && assert_cast<const ColumnArray &>(constant).getOffsets()[0] > max_spelled_elements)
         || (which.isTuple() && assert_cast<const DataTypeTuple &>(*type).getElements().size() > max_spelled_elements)
         || which.isMap()
-        || mayContainNaN(constant, 0))
+        || mayContainNaN(constant, 0, *type))
     {
         SipHash hash;
         constant.updateHashWithValue(0, hash);

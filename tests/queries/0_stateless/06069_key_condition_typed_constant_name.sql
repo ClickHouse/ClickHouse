@@ -127,3 +127,12 @@ INSERT INTO t_nan SELECT number FROM numbers(1000);
 SELECT 'pk Array(Float64) NaN payload', count() FROM t_nan
 WHERE cityHash64(x, [reinterpretAsFloat64(toUInt64(9221120237041090562))]) = cityHash64(toUInt64(1), [reinterpretAsFloat64(toUInt64(9221120237041090562))]);
 DROP TABLE t_nan;
+
+-- A NaN in a `Map` inside a `Tuple`.
+-- https://github.com/ClickHouse/ClickHouse/pull/139025#discussion_r4875575936
+CREATE TABLE t_nan (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(cityHash64(x, tuple(map('a', reinterpretAsFloat32(toUInt32(2143289345)))))) SETTINGS index_granularity = 1;
+INSERT INTO t_nan SELECT number FROM numbers(1000);
+SELECT 'pk Tuple(Map(String, Float32)) NaN payload', count() FROM t_nan
+WHERE cityHash64(x, tuple(map('a', reinterpretAsFloat32(toUInt32(2143289346))))) = cityHash64(toUInt64(1), tuple(map('a', reinterpretAsFloat32(toUInt32(2143289346)))))
+SETTINGS enable_named_columns_in_function_tuple = 0;
+DROP TABLE t_nan;
