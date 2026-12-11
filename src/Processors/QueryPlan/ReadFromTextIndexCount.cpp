@@ -123,6 +123,9 @@ private:
     const CheckCancelledCallback & check_cancelled;
 };
 
+/// The rows of a window of the byte filter to which the posting-list cursors are applied.
+constexpr size_t cursor_window_rows = 65536;
+
 /// Counts the rows matched by the posting-list cursors in `range`, without materializing the postings.
 /// The cursors are applied window by window to a reusable byte filter, the same way the lazy reader fills its columns.
 template <typename CheckCancelledCallback>
@@ -133,8 +136,6 @@ UInt64 countWithCursors(
     const RowsRange & range,
     const CheckCancelledCallback & check_cancelled)
 {
-    static constexpr size_t window_size = 65536;
-
     std::vector<PostingListCursor *> sorted_cursors; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the `PostingListCursor` functions take std::vector
     sorted_cursors.reserve(cursors.size());
 
@@ -156,11 +157,11 @@ UInt64 countWithCursors(
     auto & filter_data = filter->getData();
     UInt64 count = 0;
 
-    for (size_t row_offset = range.begin; row_offset <= range.end; row_offset += window_size)
+    for (size_t row_offset = range.begin; row_offset <= range.end; row_offset += cursor_window_rows)
     {
         check_cancelled();
 
-        const size_t num_rows = std::min(window_size, range.end - row_offset + 1);
+        const size_t num_rows = std::min(cursor_window_rows, range.end - row_offset + 1);
         filter_data.clear();
         filter_data.resize_fill(num_rows, 0);
 
@@ -554,7 +555,7 @@ private:
     QueryStatusPtr query_status;
 };
 
-/// The rows of a slice of a part counted by one source with the cursors of the lazy mode.
+/// The rows of a slice of a large part counted by one source with the cursors of the lazy mode.
 constexpr size_t count_slice_rows = 10'000'000;
 
 /// The rows of a slice of a part counted by one source for a phrase of several tokens: about 64 chunks of phrase results.
@@ -600,8 +601,12 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
         && query_settings[Setting::text_index_posting_list_apply_mode] == TextIndexPostingListApplyMode::Lazy
         && text_index.getPostingListCodec()->getType() != IPostingListCodec::Type::None
         && resolved->query->getTokens().size() > 1;
+    const bool split_parts = split_phrase || split_lazy;
+
+    /// A slice is a whole number of phrase chunks or cursor windows.
+    const size_t target_slice_rows = split_phrase ? phrase_slice_rows : count_slice_rows;
+    const size_t slice_alignment = split_phrase ? TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS : cursor_window_rows;
     const size_t max_streams = std::max<size_t>(1, num_streams);
-    constexpr size_t chunk_rows = TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
     auto divide_round_up = [](size_t value, size_t divisor) { return (value + divisor - 1) / divisor; };
 
     size_t rows_of_all_parts = 0;
@@ -618,16 +623,12 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
         }
 
         size_t slice_rows = part_rows;
-        if (split_phrase)
+        if (split_parts)
         {
             /// A part gets a multiple of its share of the streams in slices of about equal size, so the streams finish together.
             const size_t part_streams = std::max<size_t>(1, max_streams * part_rows / rows_of_all_parts);
-            const size_t num_slices = std::max<size_t>(1, divide_round_up(part_rows, phrase_slice_rows) / part_streams) * part_streams;
-            slice_rows = divide_round_up(divide_round_up(part_rows, num_slices), chunk_rows) * chunk_rows;
-        }
-        else if (split_lazy)
-        {
-            slice_rows = count_slice_rows;
+            const size_t num_slices = std::max<size_t>(1, divide_round_up(part_rows, target_slice_rows) / part_streams) * part_streams;
+            slice_rows = divide_round_up(divide_round_up(part_rows, num_slices), slice_alignment) * slice_alignment;
         }
         for (size_t begin = 0; begin < part_rows; begin += slice_rows)
             state->slices.emplace_back(part_idx, RowsRange(begin, std::min(begin + slice_rows, part_rows) - 1));

@@ -1,7 +1,7 @@
 -- Tags: no-parallel-replicas
--- `ReadFromTextIndexCount` counts the parts of an index with a posting list codec in slices of 10'000'000 rows
--- claimed by all streams, so a large part is not counted by a single stream. The counts and the read rows must match
--- the normal read path.
+-- `ReadFromTextIndexCount` counts the parts of an index with a posting list codec in slices of rows claimed by all
+-- streams, so a large part is not counted by a single stream. A part gets a multiple of its share of the streams in
+-- slices of whole windows of the cursors (65536 rows). The counts and the read rows must match the normal read path.
 
 SET enable_analyzer = 1;
 SET use_skip_indexes = 1;
@@ -15,6 +15,8 @@ SET max_rows_to_group_by = 0;
 SET use_query_condition_cache = 0;
 -- `max_rows_to_read` with `read_overflow_mode = 'throw'` disables `use_skip_indexes_on_data_read`.
 SET max_rows_to_read = 0;
+-- Keep the rows of `edge` at the beginnings of the slices.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS tab;
 
@@ -27,51 +29,58 @@ CREATE TABLE tab
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
 
--- The large part has two slices: `edge` is in the first rows of both, `tail` only in the second one,
--- `needle` and `pin` are in a few granules of the first and the second slice.
+-- With 8 streams the large part has 5 slices of 131072 rows, and with 4 streams 3 slices of 262144 rows:
+-- `edge` is in the first rows of each of them, `tail` only in the last one,
+-- `needle` and `pin` are in a few granules of the first and the second slice of 262144 rows.
 INSERT INTO tab SELECT number, concat(
     'every',
     if(number % 2 = 0, ' half', ''),
     if(number % 3 = 0, ' third', ''),
     if(number % 7 = 0, ' seventh', ''),
-    if(number % 10000000 < 1000, ' edge', ''),
-    if(number >= 10400000, ' tail', ''),
+    if(number % 131072 < 1000, ' edge', ''),
+    if(number >= 550000, ' tail', ''),
     if(number < 1000, ' needle', ''),
-    if(number >= 10200000 AND number < 10210000, ' pin', ''))
-FROM numbers(10500000);
+    if(number >= 300000 AND number < 310000, ' pin', ''))
+FROM numbers(600000);
 
 OPTIMIZE TABLE tab FINAL;
 SYSTEM STOP MERGES tab;
 
-INSERT INTO tab SELECT 10500000 + number, concat('every', if(number % 2 = 0, ' half', ''), if(number % 5 = 0, ' third', ''))
-FROM numbers(200000);
+INSERT INTO tab SELECT 600000 + number, concat('every', if(number % 2 = 0, ' half', ''), if(number % 5 = 0, ' third', ''))
+FROM numbers(30000);
 
 SELECT count(), sum(rows) FROM system.parts WHERE database = currentDatabase() AND table = 'tab' AND active;
 
--- The large part has two slices and the small one has one, so all three slices are counted in parallel.
+-- The large part has 5 slices and the small one has one, so all six slices are counted in parallel.
 SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 8)
 WHERE explain LIKE '%TextIndexCount%';
 
+-- The large part has 3 slices.
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4)
+WHERE explain LIKE '%TextIndexCount%';
+
+-- One stream counts each part whole.
 SELECT 'max_threads = 1';
 SELECT 'all', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 1, query_plan_optimize_count_from_text_index = 1;
 SELECT 'all edge', count() FROM tab WHERE hasAllTokens(text, ['seventh', 'edge']) SETTINGS max_threads = 1, query_plan_optimize_count_from_text_index = 1;
 SELECT 'any', count() FROM tab WHERE hasAnyTokens(text, ['seventh', 'tail']) SETTINGS max_threads = 1, query_plan_optimize_count_from_text_index = 1;
 
--- Two streams take turns on the slices.
-SELECT 'max_threads = 2';
-SELECT 'all', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 2, query_plan_optimize_count_from_text_index = 1;
-SELECT 'all leapfrog', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 2, query_plan_optimize_count_from_text_index = 1, text_index_postings_intersection_algorithm = 'leapfrog';
-SELECT 'all bruteforce', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 2, query_plan_optimize_count_from_text_index = 1, text_index_postings_intersection_algorithm = 'bruteforce';
-SELECT 'all edge', count() FROM tab WHERE hasAllTokens(text, ['seventh', 'edge']) SETTINGS max_threads = 2, query_plan_optimize_count_from_text_index = 1;
-SELECT 'all edge leapfrog', count() FROM tab WHERE hasAllTokens(text, ['seventh', 'edge']) SETTINGS max_threads = 2, query_plan_optimize_count_from_text_index = 1, text_index_postings_intersection_algorithm = 'leapfrog';
-SELECT 'all tail', count() FROM tab WHERE hasAllTokens(text, ['third', 'tail']) SETTINGS max_threads = 2, query_plan_optimize_count_from_text_index = 1;
-SELECT 'any', count() FROM tab WHERE hasAnyTokens(text, ['seventh', 'tail']) SETTINGS max_threads = 2, query_plan_optimize_count_from_text_index = 1;
-SELECT 'any edge', count() FROM tab WHERE hasAnyTokens(text, ['edge', 'tail']) SETTINGS max_threads = 2, query_plan_optimize_count_from_text_index = 1;
+SELECT 'max_threads = 4';
+SELECT 'all', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'all leapfrog', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_postings_intersection_algorithm = 'leapfrog';
+SELECT 'all bruteforce', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_postings_intersection_algorithm = 'bruteforce';
+SELECT 'all edge', count() FROM tab WHERE hasAllTokens(text, ['seventh', 'edge']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'all edge leapfrog', count() FROM tab WHERE hasAllTokens(text, ['seventh', 'edge']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_postings_intersection_algorithm = 'leapfrog';
+SELECT 'all tail', count() FROM tab WHERE hasAllTokens(text, ['third', 'tail']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'any', count() FROM tab WHERE hasAnyTokens(text, ['seventh', 'tail']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'any edge', count() FROM tab WHERE hasAnyTokens(text, ['edge', 'tail']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 
 SELECT 'max_threads = 8';
 SELECT 'all', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1, log_comment = '05401_all_sliced';
 SELECT 'all edge', count() FROM tab WHERE hasAllTokens(text, ['seventh', 'edge']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
+SELECT 'all tail', count() FROM tab WHERE hasAllTokens(text, ['third', 'tail']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
 SELECT 'any', count() FROM tab WHERE hasAnyTokens(text, ['seventh', 'tail']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
+SELECT 'any edge', count() FROM tab WHERE hasAnyTokens(text, ['edge', 'tail']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
 SELECT 'single token', count() FROM tab WHERE hasToken(text, 'third') SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
 
 SELECT 'normal read';
@@ -89,7 +98,7 @@ SET use_skip_indexes_on_data_read = 0;
 
 SELECT 'selected ranges';
 SELECT count() FROM tab WHERE hasAnyTokens(text, ['needle', 'pin'])
-SETTINGS max_threads = 2, query_plan_optimize_count_from_text_index = 1, log_comment = '05401_selected_ranges';
+SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, log_comment = '05401_selected_ranges';
 SELECT count() FROM tab WHERE hasAnyTokens(text, ['needle', 'pin'])
 SETTINGS query_plan_optimize_count_from_text_index = 0, log_comment = '05401_selected_ranges_off';
 
