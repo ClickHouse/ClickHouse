@@ -34,7 +34,7 @@ name: {NAME}
 
 on:
   {EVENT}:
-    branches: [{BRANCHES}]
+    branches: [{BRANCHES}]{EVENT_TYPES}
 
 {CONCURRENCY}env:
   # Force the stdout and stderr streams to be unbuffered
@@ -83,7 +83,7 @@ on:
   workflow_dispatch:{DISPATCH_INPUTS_BLOCK}
 
 concurrency:
-  group: ${{{{{{{{ github.workflow }}}}}}}}{CONCURRENCY_QUEUE}
+  group: {CONCURRENCY_GROUP}{CONCURRENCY_QUEUE}
 
 env:
   PYTHONUNBUFFERED: 1
@@ -167,7 +167,7 @@ jobs:
         TEMPLATE_JOB_0 = """
   {JOB_NAME_NORMALIZED}:
     runs-on: [{RUNS_ON}]
-    needs: [{NEEDS}]{IF_EXPRESSION}
+    needs:{NEEDS}{IF_EXPRESSION}
     name: "{JOB_NAME_GH}"{TIMEOUT_MINUTES}
     outputs:
       data: ${{{{ steps.run.outputs.DATA }}}}
@@ -320,8 +320,14 @@ class PullRequestPushYamlGen:
         job_items = []
         for i, job in enumerate(self.workflow_config.jobs):
             job_name_normalized = Utils.normalize_string(job.name)
-            needs = ", ".join(
-                sorted(map(Utils.normalize_string, _all_needs(job.name)))
+            normalized_needs = sorted(
+                map(Utils.normalize_string, _all_needs(job.name))
+            )
+            # Keep an empty sequence compact, but render dependencies one per line.
+            needs = (
+                "\n" + "\n".join(f"    - {need}" for need in normalized_needs)
+                if normalized_needs
+                else " []"
             )
             job_name = job.name
             uploads_github = []
@@ -486,6 +492,12 @@ class PullRequestPushYamlGen:
                 ),
             }
             if self.workflow_config.event in (Workflow.Event.PULL_REQUEST,):
+                # The default types without `ready_for_review`: a draft runs only part
+                # of the CI (see `filter_job.py`), so marking it ready must start the
+                # workflow again.
+                format_kwargs["EVENT_TYPES"] = (
+                    "\n    types: [opened, synchronize, reopened, ready_for_review]"
+                )
                 ENV_CHECKOUT_REFERENCE = (
                     YamlGenerator.Templates.TEMPLATE_ENV_CHECKOUT_REF_PR
                 )
@@ -496,8 +508,14 @@ class PullRequestPushYamlGen:
                 ENV_CHECKOUT_REFERENCE = (
                     YamlGenerator.Templates.TEMPLATE_ENV_CHECKOUT_REF_DEFAULT
                 )
-                # github.event.pull_request is null on a push.
-                format_kwargs["CONCURRENCY"] = ""
+                format_kwargs["EVENT_TYPES"] = ""
+                # A fixed group serializes overlapping push runs; cancel-in-progress is left at its default false, so a running apply is never interrupted mid-tofu.
+                format_kwargs["CONCURRENCY"] = (
+                    "concurrency:\n"
+                    f"  group: {self.parser.config.concurrency_group}\n\n"
+                    if self.parser.config.concurrency_group
+                    else ""
+                )
         elif self.workflow_config.event in (Workflow.Event.SCHEDULE,):
             base_template = YamlGenerator.Templates.TEMPLATE_SCHEDULE
             format_kwargs = {
@@ -507,6 +525,11 @@ class PullRequestPushYamlGen:
                 # generated YAML is unchanged for inputs-less schedules.
                 "DISPATCH_INPUTS_BLOCK": (
                     f"\n    inputs:{dispatch_inputs}" if dispatch_inputs else ""
+                ),
+                # Four braces survive the second .format() pass as `${{ github.workflow }}`.
+                "CONCURRENCY_GROUP": (
+                    self.parser.config.concurrency_group
+                    or "${{{{ github.workflow }}}}"
                 ),
             }
             ENV_CHECKOUT_REFERENCE = (

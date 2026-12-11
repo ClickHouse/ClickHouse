@@ -17,6 +17,12 @@ struct BitHammingDistanceImpl
     using ResultType = std::conditional_t<(sizeof(A) * 8 >= 256), UInt16, UInt8>;
     static constexpr bool allow_fixed_string = true;
     static constexpr bool allow_string_integer = false;
+    /// A constant right argument is frequent, so there is a loop for it: see `NumericKernels`.
+    static constexpr bool has_right_constant_loop = true;
+
+    /// Documentation-only — result is `UInt16` for 256-bit inputs, otherwise
+    /// `UInt8`; this isn't expressible compactly in the DSL.
+    static constexpr auto signature_documentation = "(Number, Number) -> UInt";
 
     template <typename Result = ResultType>
     static NO_SANITIZE_UNDEFINED Result apply(A a, B b)

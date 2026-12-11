@@ -39,10 +39,10 @@ getArgument(const ASTPtr & arguments, size_t argument_index, const char * argume
     using NearestResultType = NearestFieldType<T>;
     const auto field_type = Field::TypeToEnum<NearestResultType>::value;
     const ASTLiteral * argument = nullptr;
+    if (arguments && arguments->children.size() > argument_index)
+        argument = arguments->children[argument_index]->as<ASTLiteral>();
 
-    if (!arguments || arguments->children.size() <= argument_index
-        || !(argument = arguments->children[argument_index]->as<ASTLiteral>())
-        || argument->value.getType() != field_type)
+    if (!argument || argument->value.getType() != field_type)
     {
         if constexpr (Kind == ArgumentKind::Optional)
             return {};
@@ -63,7 +63,7 @@ getArgument(const ASTPtr & arguments, size_t argument_index, const char * argume
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeDateTime>();
+        return make_intrusive<DataTypeDateTime>();
 
     const auto scale = getArgument<UInt64, ArgumentKind::Optional>(arguments, 0, "scale", "DateTime");
     const auto timezone = getArgument<String, ArgumentKind::Optional>(arguments, scale ? 1 : 0, "timezone", "DateTime");
@@ -74,15 +74,15 @@ static DataTypePtr create(const ASTPtr & arguments)
 
     /// If scale is defined, the data type is DateTime when scale = 0 otherwise the data type is DateTime64
     if (scale && scale.value() != 0)
-        return std::make_shared<DataTypeDateTime64>(scale.value(), timezone.value_or(String{}));
+        return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale.value()), timezone.value_or(String{}));
 
-    return std::make_shared<DataTypeDateTime>(timezone.value_or(String{}));
+    return make_intrusive<DataTypeDateTime>(timezone.value_or(String{}));
 }
 
 static DataTypePtr create32(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeDateTime>();
+        return make_intrusive<DataTypeDateTime>();
 
     if (arguments->children.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -90,13 +90,13 @@ static DataTypePtr create32(const ASTPtr & arguments)
 
     const auto timezone = getArgument<String, ArgumentKind::Mandatory>(arguments, 0, "timezone", "DateTime32");
 
-    return std::make_shared<DataTypeDateTime>(timezone);
+    return make_intrusive<DataTypeDateTime>(timezone);
 }
 
 static DataTypePtr create64(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeDateTime64>(DataTypeDateTime64::default_scale);
+        return make_intrusive<DataTypeDateTime64>(DataTypeDateTime64::default_scale);
 
     if (arguments->children.size() > 2)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -105,7 +105,7 @@ static DataTypePtr create64(const ASTPtr & arguments)
     const auto scale = getArgument<UInt64, ArgumentKind::Mandatory>(arguments, 0, "scale", "DateTime64");
     const auto timezone = getArgument<String, ArgumentKind::Optional>(arguments, 1, "timezone", "DateTime64");
 
-    return std::make_shared<DataTypeDateTime64>(scale, timezone.value_or(String{}));
+    return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), timezone.value_or(String{}));
 }
 
 void registerDataTypeDateTime(DataTypeFactory & factory)
@@ -453,7 +453,7 @@ FROM dt64;
 static DataTypePtr createTime(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeTime>();
+        return make_intrusive<DataTypeTime>();
 
     const auto scale = getArgument<UInt64, ArgumentKind::Optional>(arguments, 0, "scale", "Time");
     const auto timezone = getArgument<String, ArgumentKind::Optional>(arguments, scale ? 1 : 0, "timezone", "Time");
@@ -469,15 +469,15 @@ static DataTypePtr createTime(const ASTPtr & arguments)
 
     /// If scale is defined, the data type is Time when scale = 0 otherwise the data type is Time64
     if (scale && scale.value() != 0)
-        return std::make_shared<DataTypeTime64>(scale.value());
+        return make_intrusive<DataTypeTime64>(static_cast<UInt32>(scale.value()));
 
-    return std::make_shared<DataTypeTime>();
+    return make_intrusive<DataTypeTime>();
 }
 
 static DataTypePtr createTime64(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeTime64>(DataTypeTime64::default_scale);
+        return make_intrusive<DataTypeTime64>(DataTypeTime64::default_scale);
 
     if (arguments->children.size() > 2)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -491,7 +491,7 @@ static DataTypePtr createTime64(const ASTPtr & arguments)
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "Specifying timezone for Time64 type is not allowed");
 
-    return std::make_shared<DataTypeTime64>(scale);
+    return make_intrusive<DataTypeTime64>(static_cast<UInt32>(scale));
 }
 
 void registerDataTypeTime(DataTypeFactory & factory)

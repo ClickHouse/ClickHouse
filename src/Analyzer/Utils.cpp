@@ -1,4 +1,5 @@
 #include <Analyzer/Utils.h>
+#include <Formats/FormatSettings.h>
 
 #include <Core/Settings.h>
 
@@ -9,9 +10,13 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 
 #include <IO/WriteHelpers.h>
+#include <IO/ReadBufferFromMemory.h>
 
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -21,8 +26,9 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
-#include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
@@ -34,18 +40,27 @@
 #include <Columns/validateColumnType.h>
 
 #include <Common/FieldVisitorToString.h>
+#include <Common/SipHash.h>
+#include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 
 #include <base/unit.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
 #include <Storages/IStorage.h>
+#include <Storages/StorageView.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
+#include <TableFunctions/ITableFunction.h>
+#include <Interpreters/castColumn.h>
 
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
@@ -62,17 +77,18 @@
 
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 
-#include <Poco/String.h>
-
+#include <algorithm>
 #include <ranges>
 
 namespace DB
 {
 namespace Setting
 {
+    extern const SettingsDistributedProductMode distributed_product_mode;
     extern const SettingsBool extremes;
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 max_result_rows;
+    extern const SettingsBool prefer_global_in_and_join;
     extern const SettingsBool transform_null_in;
 }
 
@@ -241,9 +257,9 @@ std::optional<String> getInFunctionNameForPassCreatedNode(
     return String(null_in_function_name);
 }
 
-void makeUniqueColumnNamesInBlock(Block & block)
+void makeUniqueColumnNamesInBlock(Block & block, const NameSet & taken_names)
 {
-    NameSet block_column_names;
+    NameSet block_column_names = taken_names;
     size_t unique_column_name_counter = 1;
 
     for (auto & column_with_type : block)
@@ -323,6 +339,56 @@ bool containsCorrelatedSubquery(const QueryTreeNodePtr & node)
     }
 
     return false;
+}
+
+namespace
+{
+
+/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries, which are added to `subqueries` if it is set.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process, IQueryTreeNode::ReplacementMap * subqueries = nullptr)
+{
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes;
+    while (!nodes_to_process.empty())
+    {
+        const auto & node = *nodes_to_process.back();
+        nodes_to_process.pop_back();
+        if (!nodes.insert(node.get()).second)
+            continue;
+        if (isQueryOrUnionNode(node))
+        {
+            if (subqueries)
+                subqueries->emplace(node->asTableExpression(), std::static_pointer_cast<ITableExpressionNode>(node));
+            continue;
+        }
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_process.push_back(&child);
+    }
+    return nodes;
+}
+
+}
+
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries)
+{
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> roots;
+    /// Compare slots, not nodes: HAVING or QUALIFY can hold the very node WHERE holds.
+    for (const auto & child : query_node.getChildren())
+        if (child && &child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
+            roots.push_back(&child);
+    auto nodes = collectNodes(std::move(roots));
+
+    for (auto * filter : {&query_node.getPrewhere(), &query_node.getWhere()})
+    {
+        if (!*filter)
+            continue;
+        IQueryTreeNode::ReplacementMap subqueries;
+        auto filter_nodes = collectNodes({filter}, keep_subqueries ? &subqueries : nullptr);
+        if (std::ranges::any_of(filter_nodes, [&](const auto * node) { return nodes.contains(node); }))
+            *filter = (*filter)->cloneAndReplace(subqueries);
+    }
+    return nodes;
 }
 
 bool checkCorrelatedColumn(
@@ -414,7 +480,7 @@ QueryTreeNodePtr buildCastFunction(const QueryTreeNodePtr & expression,
     bool resolve)
 {
     std::string cast_type = type->getName();
-    auto cast_type_constant_node = std::make_shared<ConstantNode>(std::move(cast_type), std::make_shared<DataTypeString>());
+    auto cast_type_constant_node = std::make_shared<ConstantNode>(std::move(cast_type), make_intrusive<DataTypeString>());
 
     std::string cast_function_name = "_CAST";
     auto cast_function_node = std::make_shared<FunctionNode>(cast_function_name);
@@ -487,14 +553,7 @@ static ASTPtr convertIntoTableExpressionAST(
         const auto & identifier_node = table_expression_node->as<IdentifierNode &>();
         const auto & identifier = identifier_node.getIdentifier();
 
-        if (identifier.getPartsSize() == 1)
-            table_expression_node_ast = make_intrusive<ASTTableIdentifier>(identifier[0]);
-        else if (identifier.getPartsSize() == 2)
-            table_expression_node_ast = make_intrusive<ASTTableIdentifier>(identifier[0], identifier[1]);
-        else
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Identifier for table expression must contain 1 or 2 parts. Actual '{}'",
-                identifier.getFullName());
+        table_expression_node_ast = make_intrusive<ASTTableIdentifier>(std::vector<String>(identifier.getParts()));
 
         table_expression_node_ast->setAlias(identifier_node.getAlias());
     }
@@ -554,11 +613,17 @@ static ASTPtr convertIntoTableExpressionAST(
 
         const auto & sample_size_ratio = table_expression_modifiers->getSampleSizeRatio();
         if (sample_size_ratio.has_value())
+        {
             result_table_expression->sample_size = make_intrusive<ASTSampleRatio>(*sample_size_ratio);
+            result_table_expression->children.push_back(result_table_expression->sample_size);
+        }
 
         const auto & sample_offset_ratio = table_expression_modifiers->getSampleOffsetRatio();
         if (sample_offset_ratio.has_value())
+        {
             result_table_expression->sample_offset = make_intrusive<ASTSampleRatio>(*sample_offset_ratio);
+            result_table_expression->children.push_back(result_table_expression->sample_offset);
+        }
 
         const auto & stream_settings = table_expression_modifiers->getStreamSettings();
         if (stream_settings.has_value())
@@ -896,6 +961,14 @@ TableExpressionNodes buildTableExpressionsStack(const QueryTreeNodePtr & join_tr
     return result;
 }
 
+bool isGlobalJoin(const JoinNode & join_node, const Settings & settings)
+{
+    const auto distributed_product_mode = settings[Setting::distributed_product_mode];
+    return join_node.getLocality() == JoinLocality::Global
+        || distributed_product_mode == DistributedProductMode::GLOBAL
+        || (distributed_product_mode != DistributedProductMode::LOCAL && settings[Setting::prefer_global_in_and_join]);
+}
+
 namespace
 {
 
@@ -918,7 +991,7 @@ public:
         has_function = function_node->getFunctionName() == function_name;
     }
 
-    bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node) const
+    [[nodiscard]] bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node) const
     {
         if (has_function)
             return false;
@@ -927,7 +1000,7 @@ public:
         return !(child_node_type == QueryTreeNodeType::QUERY || child_node_type == QueryTreeNodeType::UNION);
     }
 
-    bool hasFunction() const
+    [[nodiscard]] bool hasFunction() const
     {
         return has_function;
     }
@@ -944,7 +1017,7 @@ inline DataTypes getArgumentNodeTypes(const FunctionNode & function_node)
         | std::ranges::to<DataTypes>();
 }
 
-inline AggregateFunctionPtr resolveAggregateFunctionImpl(FunctionNode & function_node, const String & function_name, AggregateFunctionStateVariant state_variant)
+inline Array getParameterValues(const FunctionNode & function_node)
 {
     Array parameters;
     for (const auto & param : function_node.getParameters())
@@ -953,19 +1026,32 @@ inline AggregateFunctionPtr resolveAggregateFunctionImpl(FunctionNode & function
         parameters.push_back(constant->getValue());
     }
 
-    AggregateFunctionProperties properties;
-    auto action = NullsAction::EMPTY;
-    return AggregateFunctionFactory::instance().get(function_name, action, getArgumentNodeTypes(function_node), parameters, properties, state_variant);
+    return parameters;
 }
 
 inline AggregateFunctionPtr resolveAggregateFunction(FunctionNode & function_node, const String & function_name)
 {
-    return resolveAggregateFunctionImpl(function_node, function_name, AggregateFunctionStateVariant::Aggregation);
+    AggregateFunctionProperties properties;
+    auto action = NullsAction::EMPTY;
+    return AggregateFunctionFactory::instance().get(function_name, action, getArgumentNodeTypes(function_node), getParameterValues(function_node), properties);
 }
 
-inline AggregateFunctionPtr resolveWindowFunction(FunctionNode & function_node, const String & function_name)
+inline GeneralWindowFunctionPtr resolveWindowFunctionImpl(FunctionNode & function_node, const String & function_name, const ContextPtr & context)
 {
-    return resolveAggregateFunctionImpl(function_node, function_name, AggregateFunctionStateVariant::Window);
+    const auto & window_function_factory = WindowFunctionFactory::instance();
+
+    auto & arguments = function_node.getArguments().getNodes();
+    auto argument_types = window_function_factory.bindArgumentTypes(function_name, getArgumentNodeTypes(function_node));
+    for (size_t i = 0; i < arguments.size(); ++i)
+        if (!arguments[i]->getResultType()->equals(*argument_types[i]))
+            arguments[i] = createCastFunction(arguments[i], argument_types[i], context);
+
+    return window_function_factory.get(function_name, NullsAction::EMPTY, argument_types, getParameterValues(function_node));
+}
+
+inline GeneralWindowFunctionPtr resolveWindowFunction(FunctionNode & function_node, const String & function_name, const ContextPtr & context)
+{
+    return resolveWindowFunctionImpl(function_node, function_name, context);
 }
 
 }
@@ -1034,7 +1120,7 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to rerun resolve of unresolved function '{}'", function_node->getFunctionName());
 
     const auto & name = function_node->getFunctionName();
-    if (function_node->isOrdinaryFunction())
+    if (function_node->isOrdinaryCall())
     {
         // Special case, don't need to be resolved. It must be processed by GroupingFunctionsResolvePass.
         if (name == "grouping")
@@ -1046,24 +1132,42 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         /// resolution, so no re-resolution is needed — same rationale as 'grouping' above.
         if (name == "exists")
             return;
-        auto function = FunctionFactory::instance().get(name, context);
+
+        /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.
+        /// It cannot have the name of a function from there, so the order of the lookups does not matter.
+        auto function = FunctionFactory::instance().tryGet(name, context);
+
+        if (!function)
+        {
+            /// An executable user defined function can have parameters.
+            Array parameters;
+            const auto & parameter_nodes = function_node->getParameters().getNodes();
+            parameters.reserve(parameter_nodes.size());
+            for (const auto & parameter_node : parameter_nodes)
+                parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
+
+            function = UserDefinedExecutableFunctionFactory::tryGet(name, context, std::move(parameters));
+        }
+
+        if (!function)
+            function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(name, context);
+
+        /// Throws the exception about an unknown function.
+        if (!function)
+            function = FunctionFactory::instance().get(name, context);
+
         function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
     }
-    else if (function_node->isAggregateFunction())
+    else if (function_node->getFunctionKind() == FunctionKind::AGGREGATE)
     {
         if (name == "nothing" || name == "nothingUInt64" || name == "nothingNull")
             return;
-        function_node->resolveAsAggregateFunction(resolveAggregateFunction(*function_node, function_node->getFunctionName()));
-    }
-    else if (function_node->isWindowFunction())
-    {
-        auto & arguments = function_node->getArguments().getNodes();
-        auto argument_types = bindWindowFunctionArgumentTypes(name, getArgumentNodeTypes(*function_node));
-        for (size_t i = 0; i < arguments.size(); ++i)
-            if (!arguments[i]->getResultType()->equals(*argument_types[i]))
-                arguments[i] = createCastFunction(arguments[i], argument_types[i], context);
 
-        function_node->resolveAsWindowFunction(resolveWindowFunction(*function_node, name));
+        function_node->resolveAsAggregateFunction(resolveAggregateFunction(*function_node, name));
+    }
+    else if (function_node->getFunctionKind() == FunctionKind::WINDOW)
+    {
+        function_node->resolveAsWindowFunction(resolveWindowFunction(*function_node, name, context));
     }
 }
 
@@ -1100,19 +1204,23 @@ NameSet collectIdentifiersFullNames(const QueryTreeNodePtr & node)
     return out;
 }
 
+QueryTreeNodePtr createResolvedFunction(const ContextPtr & context, const String & name, QueryTreeNodes arguments)
+{
+    auto function_node = std::make_shared<FunctionNode>(name);
+    function_node->getArguments().getNodes() = std::move(arguments);
+    resolveOrdinaryFunctionNodeByName(*function_node, name, context);
+    return function_node;
+}
+
+QueryTreeNodePtr createTupleElementFunction(const ContextPtr & context, QueryTreeNodePtr argument, UInt64 index)
+{
+    return createResolvedFunction(context, "tupleElement", {std::move(argument), std::make_shared<ConstantNode>(index)});
+}
+
 QueryTreeNodePtr createCastFunction(QueryTreeNodePtr node, DataTypePtr result_type, ContextPtr context)
 {
-    auto enum_literal_node = std::make_shared<ConstantNode>(result_type->getName(), std::make_shared<DataTypeString>());
-
-    auto cast_function = FunctionFactory::instance().get("_CAST", std::move(context));
-    QueryTreeNodes arguments{ std::move(node), std::move(enum_literal_node) };
-
-    auto function_node = std::make_shared<FunctionNode>("_CAST");
-    function_node->getArguments().getNodes() = std::move(arguments);
-
-    function_node->resolveAsFunction(cast_function->build(function_node->getArgumentColumns()));
-
-    return function_node;
+    auto type_name_node = std::make_shared<ConstantNode>(result_type->getName(), make_intrusive<DataTypeString>());
+    return createResolvedFunction(context, "_CAST", {std::move(node), std::move(type_name_node)});
 }
 
 QueryTreeNodePtr foldConstantCast(const QueryTreeNodePtr & cast_node)
@@ -1163,6 +1271,31 @@ QueryTreeNodePtr foldConstantCast(const QueryTreeNodePtr & cast_node)
         ConstantValue{column_const->getPtr(), std::move(result_type)}, cast_node, is_deterministic);
 }
 
+ColumnPtr tryGetScalarConstantColumn(const QueryTreeNodePtr & node, const ContextPtr & context)
+{
+    const auto * get_scalar_function_node = node->as<FunctionNode>();
+    if (!get_scalar_function_node || get_scalar_function_node->getFunctionName() != "__getScalar")
+        return nullptr;
+
+    const auto * get_scalar_const_arg = get_scalar_function_node->getArguments().getNodes().at(0)->as<ConstantNode>();
+    if (!get_scalar_const_arg || !context->hasQueryContext())
+        return nullptr;
+
+    auto query_context = context->getQueryContext();
+    auto scalar_string = fieldToString(get_scalar_const_arg->getValue());
+    if (!query_context->hasScalar(scalar_string))
+        return nullptr;
+
+    auto scalar = query_context->getScalar(scalar_string);
+    const auto & scalar_column = scalar.getByPosition(0).column;
+    /// The column comes from the scalars map while the type comes from the resolved node, and the
+    /// two disagree when the overload resolver wrapped the node's result type (a Nullable name).
+    if (scalar_column->size() != 1 || !columnMatchesType(*scalar_column, *get_scalar_function_node->getResultType()))
+        return nullptr;
+
+    return ColumnConst::create(scalar_column, 1);
+}
+
 void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const String & function_name, const ContextPtr & context)
 {
     auto function = FunctionFactory::instance().get(function_name, context);
@@ -1171,26 +1304,7 @@ void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const Strin
 
 void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const String & function_name)
 {
-    /// A node that keeps its window definition must stay a window function: one that reports both
-    /// aggregate and window is collected by both the aggregation and the window analysis.
-    if (function_node.hasWindow())
-        function_node.resolveAsWindowFunction(resolveWindowFunction(function_node, function_name));
-    else
-        function_node.resolveAsAggregateFunction(resolveAggregateFunction(function_node, function_name));
-}
-
-/// TODO(Michicosun): Move this to the window function factory.
-DataTypes bindWindowFunctionArgumentTypes(const String & function_name, DataTypes argument_types)
-{
-    const auto function_name_lowercase = Poco::toLower(function_name);
-
-    /// For lag/lead functions the value and the default are brought to their common type, like PostgreSQL's anycompatible.
-    const bool is_lag_or_lead = function_name_lowercase == "lag" || function_name_lowercase == "laginframe"
-                             || function_name_lowercase == "lead" || function_name_lowercase == "leadinframe";
-    if (is_lag_or_lead && argument_types.size() == 3)
-        argument_types[0] = argument_types[2] = getLeastSupertype(DataTypes{argument_types[0], argument_types[2]});
-
-    return argument_types;
+    function_node.resolveAsAggregateFunction(resolveAggregateFunction(function_node, function_name));
 }
 
 std::pair<TableExpressionNodePtr, bool> getExpressionSource(const QueryTreeNodePtr & node)
@@ -1228,6 +1342,55 @@ std::pair<TableExpressionNodePtr, bool> getExpressionSource(const QueryTreeNodeP
     return {nullptr, false};
 }
 
+namespace
+{
+
+class CollectPrewhereTableExpressionVisitor : public ConstInDepthQueryTreeVisitor<CollectPrewhereTableExpressionVisitor>
+{
+public:
+    [[nodiscard]] const TableExpressionNodePtr & getTableExpression() const
+    {
+        return table_expression;
+    }
+
+    void visitImpl(const QueryTreeNodePtr & node)
+    {
+        const auto * column_node = node->as<ColumnNode>();
+        if (!column_node)
+            return;
+
+        auto column_source = column_node->getColumnSourceOrNull();
+        if (!column_source || (!column_source->as<TableNode>() && !column_source->as<TableFunctionNode>()))
+            return;
+
+        if (!table_expression)
+            table_expression = std::static_pointer_cast<ITableExpressionNode>(std::move(column_source));
+    }
+
+    static bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node)
+    {
+        const auto child_type = child_node->getNodeType();
+        return child_type != QueryTreeNodeType::QUERY
+            && child_type != QueryTreeNodeType::UNION
+            && child_type != QueryTreeNodeType::LAMBDA;
+    }
+
+private:
+    TableExpressionNodePtr table_expression;
+};
+
+}
+
+TableExpressionNodePtr getPrewhereTableExpression(const QueryTreeNodePtr & prewhere)
+{
+    if (!prewhere)
+        return {};
+
+    CollectPrewhereTableExpressionVisitor visitor;
+    visitor.visit(prewhere);
+    return visitor.getTableExpression();
+}
+
 /** There are no limits on the maximum size of the result for the subquery.
   * Since the result of the query is not the result of the entire query.
   */
@@ -1262,7 +1425,7 @@ TableExpressionNodePtr buildQueryToReadColumnsFromTableExpression(const NamesAnd
 
     if (subquery_projection_nodes.empty())
     {
-        auto constant_data_type = std::make_shared<DataTypeUInt64>();
+        auto constant_data_type = make_intrusive<DataTypeUInt64>();
         subquery_projection_nodes.push_back(std::make_shared<ConstantNode>(1UL, constant_data_type));
         projection_columns.push_back({"1", std::move(constant_data_type)});
     }
@@ -1311,7 +1474,7 @@ TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const Table
     return buildSubqueryToReadColumnsFromTableExpression(columns_to_select, table_node, context);
 }
 
-std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, const ContextPtr & context)
+std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, bool is_compound_name, const ContextPtr & context)
 {
     String database_name = context->getCurrentDatabase();
     String table_name;
@@ -1327,7 +1490,21 @@ std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const 
         table_name = table_identifier[1];
     }
 
-    return { database_name, table_name };
+    if (is_compound_name || table_name == table_function_name)
+        return {database_name, table_name};
+
+    auto is_parameterized_view = [&](const String & database, const String & table)
+    {
+        StoragePtr storage = table.empty() ? nullptr : DatabaseCatalog::instance().tryGetTable({database, table}, context);
+        const auto * view = storage ? storage->as<StorageView>() : nullptr;
+        return view && view->isParameterizedView();
+    };
+
+    /// A view whose own name has a dot: `` `v.x`(...) ``.
+    if (!is_parameterized_view(database_name, table_name) && is_parameterized_view(context->getCurrentDatabase(), table_function_name))
+        return {context->getCurrentDatabase(), table_function_name};
+
+    return {database_name, table_name};
 }
 
 bool hasUnknownColumn(const QueryTreeNodePtr & node, QueryTreeNodePtr table_expression)
@@ -1452,6 +1629,9 @@ namespace
 /// literal instead: `Variant`, `Dynamic`, dynamic `JSON` paths, shared data and `JSON` object names.
 Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, const DataTypePtr & data_type, bool is_inside_object, bool datetime64_as_numbers, bool date_time_as_numbers)
 {
+    /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
+    checkStackSize();
+
     if (isColumnConst(*column))
         return getFieldFromColumnForASTLiteralImpl(assert_cast<const ColumnConst& >(*column).getDataColumnPtr(), 0, data_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers);
 
@@ -1483,7 +1663,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             if (data_type->getTypeId() == TypeIndex::Time64)
                 return (*column)[row];
             WriteBufferFromOwnString buf;
-            data_type->getDefaultSerialization()->serializeText(*column, row, buf, {});
+            data_type->getDefaultSerialization()->serializeText(*column, row, buf, getDefaultFormatSettings());
             return Field(buf.str());
         }
         case TypeIndex::DateTime:
@@ -1497,7 +1677,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
         {
             /// `Date`/`Date32` text is unambiguous, so it round-trips exactly.
             WriteBufferFromOwnString buf;
-            data_type->getDefaultSerialization()->serializeText(*column, row, buf, {});
+            data_type->getDefaultSerialization()->serializeText(*column, row, buf, getDefaultFormatSettings());
             return Field(buf.str());
         }
         case TypeIndex::UInt8:
@@ -1587,7 +1767,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             auto type = decodeDataType(buf);
             auto tmp_column = type->createColumn();
             tmp_column->reserve(1);
-            type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, {});
+            type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
             return getFieldFromColumnForASTLiteralImpl(std::move(tmp_column), 0, type, is_inside_object, false, false);
         }
         case TypeIndex::Object:
@@ -1602,13 +1782,13 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
                 object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, typed_paths_types.at(path), true, datetime64_as_numbers, date_time_as_numbers);
 
             for (const auto & [path, path_column] : object_column.getDynamicPaths())
-                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, std::make_shared<DataTypeDynamic>(), true, false, false);
+                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, make_intrusive<DataTypeDynamic>(), true, false, false);
 
             const auto & shared_data_offsets = object_column.getSharedDataOffsets();
             const auto [shared_paths, shared_values] = object_column.getSharedDataPathsAndValues();
             size_t start = shared_data_offsets[static_cast<ssize_t>(row) - 1];
             size_t end = shared_data_offsets[row];
-            auto dynamic_type = std::make_shared<DataTypeDynamic>();
+            auto dynamic_type = make_intrusive<DataTypeDynamic>();
             auto dynamic_serialization = dynamic_type->getDefaultSerialization();
 
             FormatSettings format_settings;
@@ -1639,18 +1819,16 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
 
 /// True if a value of this type cannot be printed as a plain literal and re-parsed into the same type:
 /// a static `Decimal`/`DateTime64`/`Time64` anywhere (all scaled decimals), a `Variant` anywhere (a literal
-/// does not keep the active member type), or a `Dynamic` whose value's type is not visible in the type.
+/// does not keep the active member type), a `Dynamic` whose value's type is not visible in the type, or a
+/// `QBit`, whose `Field` is its internal tuple of bit planes.
 bool typeNeedsExactLiteralSerialization(const IDataType & type)
 {
-    bool result = false;
-    auto check = [&](const IDataType & nested)
+    return anyInTypeTree(type, [](const IDataType & nested)
     {
         WhichDataType which(nested);
-        result |= which.isDecimal() || which.isDateTime64() || which.isTime64() || which.isVariant() || which.isDynamic();
-    };
-    check(type);
-    type.forEachChild(check);
-    return result;
+        return which.isDecimal() || which.isDateTime64() || which.isTime64() || which.isVariant() || which.isDynamic()
+            || which.isQBit();
+    });
 }
 
 namespace
@@ -1664,6 +1842,7 @@ UInt32 decimalFieldScale(const Field & field)
         case Field::Types::Decimal64: return field.safeGet<DecimalField<Decimal64>>().getScale();
         case Field::Types::Decimal128: return field.safeGet<DecimalField<Decimal128>>().getScale();
         case Field::Types::Decimal256: return field.safeGet<DecimalField<Decimal256>>().getScale();
+        case Field::Types::Decimal512: return field.safeGet<DecimalField<Decimal512>>().getScale();
         default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
     }
 }
@@ -1679,9 +1858,38 @@ String decimalFieldToText(const Field & field)
         case Field::Types::Decimal64: { const auto & d = field.safeGet<DecimalField<Decimal64>>(); writeText(d.getValue(), d.getScale(), wb); break; }
         case Field::Types::Decimal128: { const auto & d = field.safeGet<DecimalField<Decimal128>>(); writeText(d.getValue(), d.getScale(), wb); break; }
         case Field::Types::Decimal256: { const auto & d = field.safeGet<DecimalField<Decimal256>>(); writeText(d.getValue(), d.getScale(), wb); break; }
+        case Field::Types::Decimal512: { const auto & d = field.safeGet<DecimalField<Decimal512>>(); writeText(d.getValue(), d.getScale(), wb); break; }
         default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
     }
     return wb.str();
+}
+
+/// `String -> Decimal` rejects more digits than the precision of the type, while the type holds every value of
+/// its native integer, so a value beyond the precision is sent as that integer.
+template <typename T>
+ASTPtr makeDecimalLiteralASTImpl(const Field & field, const IDataType & type)
+{
+    using NativeType = typename T::NativeType;
+    const NativeType raw = field.safeGet<DecimalField<T>>().getValue().value;
+    const NativeType bound = DecimalUtils::scaleMultiplier<NativeType>(getDecimalPrecision(type));
+    if (raw > -bound && raw < bound)
+        return makeASTFunction("_CAST", make_intrusive<ASTLiteral>(decimalFieldToText(field)), make_intrusive<ASTLiteral>(type.getName()));
+
+    auto native = makeASTFunction("_CAST", make_intrusive<ASTLiteral>(toString(raw)), make_intrusive<ASTLiteral>(String(TypeName<NativeType>)));
+    return makeASTFunction("reinterpret", std::move(native), make_intrusive<ASTLiteral>(type.getName()));
+}
+
+ASTPtr makeDecimalLiteralAST(const Field & field, const IDataType & type)
+{
+    switch (field.getType())
+    {
+        case Field::Types::Decimal32: return makeDecimalLiteralASTImpl<Decimal32>(field, type);
+        case Field::Types::Decimal64: return makeDecimalLiteralASTImpl<Decimal64>(field, type);
+        case Field::Types::Decimal128: return makeDecimalLiteralASTImpl<Decimal128>(field, type);
+        case Field::Types::Decimal256: return makeDecimalLiteralASTImpl<Decimal256>(field, type);
+        case Field::Types::Decimal512: return makeDecimalLiteralASTImpl<Decimal512>(field, type);
+        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
+    }
 }
 
 ASTPtr makeASTFunctionFromList(std::string_view name, ASTs children)
@@ -1728,6 +1936,9 @@ ASTPtr makeExactDecimalCarrierAST(const Field & field)
 
 ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
 {
+    /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
+    checkStackSize();
+
     /// Subtrees the default literal path already serializes exactly are left unchanged.
     if (!typeNeedsExactLiteralSerialization(*type))
         return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(column, row, type, date_time_as_numbers));
@@ -1749,10 +1960,27 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
             /// Reconstruct with the value's exact decimal type so it stays a valid Variant member.
-            return makeASTFunction(
-                "_CAST", make_intrusive<ASTLiteral>(decimalFieldToText((*column)[row])),
-                make_intrusive<ASTLiteral>(type->getName()));
+            return makeDecimalLiteralAST((*column)[row], *type);
+        case TypeIndex::QBit:
+        {
+            /// A QBit `Field` is its tuple of bit planes, which does not cast back to QBit. The bit patterns of its elements do,
+            /// exactly (NaN sign and payload included) and whatever the byte order of either server.
+            const auto & element_type = assert_cast<const DataTypeQBit &>(*type).getElementType();
+            const auto elements = castColumn({column->cut(row, 1), type, ""}, make_intrusive<DataTypeArray>(element_type));
+            const auto & values = assert_cast<const ColumnArray &>(*elements).getData();
+            Array bit_patterns;
+            bit_patterns.reserve(values.size());
+            for (size_t i = 0; i < values.size(); ++i)
+                bit_patterns.push_back(values.get64(i));
+            auto patterns = makeASTFunction(
+                "_CAST", make_intrusive<ASTLiteral>(std::move(bit_patterns)),
+                make_intrusive<ASTLiteral>(fmt::format("Array(UInt{})", 8 * element_type->getSizeOfValueInMemory())));
+            auto bytes = makeASTFunction("reinterpret", std::move(patterns), make_intrusive<ASTLiteral>("String"));
+            auto array = makeASTFunction("reinterpret", std::move(bytes), make_intrusive<ASTLiteral>("Array(" + element_type->getName() + ")"));
+            return makeASTFunction("_CAST", std::move(array), make_intrusive<ASTLiteral>(type->getName()));
+        }
         case TypeIndex::DateTime64:
         case TypeIndex::Time64:
             /// DateTime64/Time64 are backed by a scaled decimal. Serialize the exact (UTC-based) decimal
@@ -1830,7 +2058,7 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             /// `Variant(String, UInt64)` would arrive as a `UInt64`. A single-member `Variant` is not parsed.
             if (variant_types.size() > 1 && isStringOrFixedString(removeNullable(removeLowCardinality(member_type))))
                 member_ast = makeCastToTypeNameAST(
-                    std::move(member_ast), std::make_shared<DataTypeVariant>(DataTypes{member_type})->getName());
+                    std::move(member_ast), make_intrusive<DataTypeVariant>(DataTypes{member_type})->getName());
             return makeCastToTypeNameAST(std::move(member_ast), type->getName());
         }
         case TypeIndex::Dynamic:
@@ -1841,17 +2069,24 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             if (global_discr == ColumnVariant::NULL_DISCRIMINATOR)
                 return make_intrusive<ASTLiteral>(Null());
 
+            /// A literal alone loses the member type (an `Enum8` is inferred back as its number): name it and the `Dynamic` type.
+            /// A consumer that clears `date_time_as_numbers` has no `Dynamic` and gets the bare member literal.
+            auto name_member = [&](ASTPtr member_ast, const DataTypePtr & member_type)
+            {
+                if (!date_time_as_numbers)
+                    return member_ast;
+                return makeCastToTypeNameAST(makeCastToTypeNameAST(std::move(member_ast), member_type->getName()), type->getName());
+            };
+
             if (global_discr != dynamic_column.getSharedVariantDiscriminator())
             {
-                /// Recurse into the active member itself rather than through the `Variant` branch above:
-                /// `Dynamic` accepts a value of any type, so its member type must not be named, and doing so
-                /// would change the stored subtype of values whose literal is inferred back as a wider or
-                /// narrower type than the initiator's.
                 const auto & variant_types
                     = assert_cast<const DataTypeVariant &>(*dynamic_column.getVariantInfo().variant_type).getVariants();
-                return columnConstantToExactLiteralASTImpl(
-                    variant_column.getVariantPtrByGlobalDiscriminator(global_discr), variant_column.offsetAt(row),
-                    variant_types[global_discr], /*date_time_as_numbers=*/false);
+                return name_member(
+                    columnConstantToExactLiteralASTImpl(
+                        variant_column.getVariantPtrByGlobalDiscriminator(global_discr), variant_column.offsetAt(row),
+                        variant_types[global_discr], date_time_as_numbers),
+                    variant_types[global_discr]);
             }
 
             /// Value stored in the shared binary variant (e.g. Dynamic(max_types=0)): decode its type
@@ -1862,8 +2097,9 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             auto decoded_type = decodeDataType(buf);
             auto tmp_column = decoded_type->createColumn();
             tmp_column->reserve(1);
-            decoded_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, FormatSettings{});
-            return columnConstantToExactLiteralASTImpl(std::move(tmp_column), 0, decoded_type, /*date_time_as_numbers=*/false);
+            decoded_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
+            return name_member(
+                columnConstantToExactLiteralASTImpl(std::move(tmp_column), 0, decoded_type, date_time_as_numbers), decoded_type);
         }
         case TypeIndex::Object:
         {
@@ -1963,6 +2199,151 @@ bool verifyMaterializedCTESubqueryMatchesStorage(
     }
 
     return true;
+}
+
+bool isInsertedDataOfTableFunction(const StoragePtr & storage, const StorageID & storage_id, const ContextPtr & context)
+{
+    auto view_source = context->getViewSource();
+    return view_source && storage == view_source && !context->isViewInnerQuery()
+        && storage_id.database_name == ITableFunction::getDatabaseName()
+        && !DatabaseCatalog::instance().isDatabaseExist(storage_id.database_name);
+}
+
+
+namespace
+{
+
+bool findPathInAST(const IAST & node, const IAST * target, std::vector<size_t> & path)
+{
+    if (&node == target)
+        return true;
+    for (size_t i = 0; i < node.children.size(); ++i)
+    {
+        path.push_back(i);
+        if (findPathInAST(*node.children[i], target, path))
+            return true;
+        path.pop_back();
+    }
+    return false;
+}
+
+/// The `SELECT` a query node was built from, if there is one with a `FROM`.
+const ASTSelectQuery * getScopeSelect(const IAST * scope_ast)
+{
+    /// A subquery's node keeps the union around its `SELECT`, which is the scope when it is the only one.
+    if (const auto * select_with_union = scope_ast ? scope_ast->as<ASTSelectWithUnionQuery>() : nullptr;
+        select_with_union && select_with_union->list_of_selects && select_with_union->list_of_selects->children.size() == 1)
+        scope_ast = select_with_union->list_of_selects->children.front().get();
+
+    const auto * select = scope_ast ? scope_ast->as<ASTSelectQuery>() : nullptr;
+    if (!select || !select->tables())
+        return nullptr;
+    return select;
+}
+
+/// The whole `SELECT` is hashed, with the role of each clause and its flags, so `WHERE` and `PREWHERE` over the
+/// same condition differ. A shallow copy without the `SETTINGS` clause leaves the query itself untouched.
+SipHash hashScopeSelect(const ASTSelectQuery & select)
+{
+    SipHash hash;
+    ASTSelectQuery scope_without_settings(select);
+    scope_without_settings.setExpression(ASTSelectQuery::Expression::SETTINGS, {});
+    scope_without_settings.updateTreeHash(hash, /*ignore_aliases=*/false);
+    return hash;
+}
+
+}
+
+TableOccurrences collectTableOccurrences(const QueryTreeNodePtr & tree)
+{
+    TableOccurrences result;
+    std::unordered_map<UInt128, size_t> counts;
+    std::vector<const IQueryTreeNode *> stack{tree.get()};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!node)
+            continue;
+
+        /// Walked by hand rather than with `extractTableExpressions`: an unresolved query, such as the argument
+        /// of a `view` table function, has an identifier for its join tree, and that is not an error here.
+        /// A scope without a `SELECT` to identify its tables by records none of them, and its subqueries are its children.
+        const auto * query_node = node->as<QueryNode>();
+        if (const auto * scope_select = query_node ? getScopeSelect(query_node->getOriginalAST().get()) : nullptr)
+        {
+            /// Taken at the first table found in this scope, and then for all of them.
+            std::optional<SipHash> scope_hash;
+            std::vector<const IQueryTreeNode *> join_tree{query_node->getJoinTreeNode().get()};
+            while (!join_tree.empty())
+            {
+                const auto * table_expression = join_tree.back();
+                join_tree.pop_back();
+                if (!table_expression)
+                    continue;
+
+                if (const auto * join_node = table_expression->as<JoinNode>())
+                {
+                    join_tree.push_back(join_node->getLeftTableExpressionNode().get());
+                    join_tree.push_back(join_node->getRightTableExpressionNode().get());
+                }
+                else if (const auto * cross_join_node = table_expression->as<CrossJoinNode>())
+                {
+                    for (const auto & cross_joined : cross_join_node->getTableExpressions())
+                        join_tree.push_back(cross_joined.get());
+                }
+                else if (const auto * array_join_node = table_expression->as<ArrayJoinNode>())
+                {
+                    join_tree.push_back(array_join_node->getTableExpressionNode().get());
+                }
+                else if (table_expression->getNodeType() == QueryTreeNodeType::TABLE)
+                {
+                    const auto & table_expression_ast = table_expression->getOriginalAST();
+                    std::vector<size_t> path;
+                    if (!table_expression_ast || !findPathInAST(*scope_select->tables(), table_expression_ast.get(), path))
+                        continue;
+
+                    if (!scope_hash)
+                        scope_hash = hashScopeSelect(*scope_select);
+                    /// Every table of one scope shares its hash: in `FROM d, t AS a, t AS b` both reads of `t` would get one
+                    /// identity, be counted twice and never be paired. The path to the table under `FROM` tells them
+                    /// apart, and it is the same in both builds: it is taken in the AST, which passes reordering the
+                    /// join tree do not touch.
+                    SipHash hash = *scope_hash;
+                    hash.update(path.size());
+                    for (size_t index : path)
+                        hash.update(index);
+                    const auto identity = hash.get128();
+
+                    ++counts[identity];
+                    result.identity_by_ast.emplace(table_expression_ast, identity);
+                }
+            }
+        }
+
+        for (const auto & child : node->getChildren())
+            stack.push_back(child.get());
+    }
+
+    std::erase_if(result.identity_by_ast, [&](const auto & table) { return counts.at(table.second) != 1; });
+    return result;
+}
+
+void removeAliasesRecursive(QueryTreeNodePtr & node)
+{
+    if (!node)
+        return;
+
+    node->removeAlias();
+
+    auto node_type = node->getNodeType();
+    if (node_type == QueryTreeNodeType::QUERY
+        || node_type == QueryTreeNodeType::UNION
+        || node_type == QueryTreeNodeType::LAMBDA)
+        return;
+
+    for (auto & child : node->getChildren())
+        removeAliasesRecursive(child);
 }
 
 }

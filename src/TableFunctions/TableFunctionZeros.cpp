@@ -49,7 +49,7 @@ template <bool multithreaded>
 ColumnsDescription TableFunctionZeros<multithreaded>::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     /// NOTE: https://bugs.llvm.org/show_bug.cgi?id=47418
-    return ColumnsDescription{{{"zero", std::make_shared<DataTypeUInt8>()}}};
+    return ColumnsDescription{{{"zero", make_intrusive<DataTypeUInt8>()}}};
 }
 
 template <bool multithreaded>
@@ -108,7 +108,7 @@ void registerTableFunctionZeros(TableFunctionFactory & factory)
 └───────────┘
 )"}},
             .category = FunctionDocumentation::Category::TableFunction
-    });
+    }, SecretArgumentsSpec{});
 
     factory.registerFunction<TableFunctionZeros<false>>(
         {.description = R"DOCS_MD(
@@ -140,7 +140,7 @@ SELECT * FROM system.zeros_mt LIMIT 10;
 │    0 │
 └──────┘
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
 }
 
 }

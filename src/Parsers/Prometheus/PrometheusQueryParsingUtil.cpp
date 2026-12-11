@@ -2,11 +2,13 @@
 #include <Parsers/Prometheus/PrometheusQueryParsingUtil.h>
 
 #include <Common/UTF8Helpers.h>
+#include <Common/isValidUTF8.h>
 #include <Common/quoteString.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/readDecimalText.h>
 #include <IO/readIntText.h>
+#include <Common/Hex.h>
 
 
 namespace DB
@@ -25,6 +27,13 @@ namespace
     {
         if (error_pos)
             *error_pos = value;
+    }
+
+    /// Parses a fixed-width hexadecimal number from an escape sequence, a sign isn't allowed there.
+    template <typename T>
+    bool tryParseHexDigits(T & x, std::string_view str)
+    {
+        return std::ranges::all_of(str, isHexDigit) && tryParseIntInBase<16>(x, str);
     }
 
     /// Parses escape sequences in a string literal and replaces them with the characters which they mean.
@@ -93,7 +102,7 @@ namespace
                         return false;
                     }
                     UInt8 byte = 0;
-                    if (!tryParseIntInBase<16>(byte, input.substr(pos + 2, 2)))
+                    if (!tryParseHexDigits(byte, input.substr(pos + 2, 2)))
                     {
                         setErrorMessage(error_message,
                                         "Invalid escape sequence {}: Cannot parse a hexadecimal number representing a single byte",
@@ -154,7 +163,7 @@ namespace
                         return false;
                     }
                     UInt16 code_point = 0;
-                    if (!tryParseIntInBase<16>(code_point, input.substr(pos + 2, 4)))
+                    if (!tryParseHexDigits(code_point, input.substr(pos + 2, 4)))
                     {
                         setErrorMessage(error_message,
                                         "Invalid escape sequence {}: Cannot parse a hexadecimal number representing a Unicode code point",
@@ -188,7 +197,7 @@ namespace
                         return false;
                     }
                     UInt32 code_point = 0;
-                    if (!tryParseIntInBase<16>(code_point, input.substr(pos + 2, 8)))
+                    if (!tryParseHexDigits(code_point, input.substr(pos + 2, 8)))
                     {
                         setErrorMessage(error_message,
                                         "Invalid escape sequence {}: Cannot parse a hexadecimal number representing a Unicode code point",
@@ -228,6 +237,62 @@ namespace
         }
         return true;
     }
+}
+
+String PrometheusQueryParsingUtil::quoteStringLiteral(std::string_view input)
+{
+    String result;
+    result.reserve(input.size() + 2);
+    result.push_back('"');
+
+    for (size_t i = 0; i < input.size();)
+    {
+        const auto c = static_cast<UInt8>(input[i]);
+
+        if (c >= 0x80)
+        {
+            const size_t sequence_length = UTF8::seqLength(c);
+            if (sequence_length <= input.size() - i
+                && UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(input.data() + i), sequence_length))
+            {
+                result.append(input.data() + i, sequence_length);
+                i += sequence_length;
+                continue;
+            }
+        }
+
+        switch (c)
+        {
+            case '"':
+            case '\\':
+                result.push_back('\\');
+                result.push_back(static_cast<char>(c));
+                break;
+            case '\a': result.append("\\a"); break;
+            case '\b': result.append("\\b"); break;
+            case '\f': result.append("\\f"); break;
+            case '\n': result.append("\\n"); break;
+            case '\r': result.append("\\r"); break;
+            case '\t': result.append("\\t"); break;
+            case '\v': result.append("\\v"); break;
+            default:
+                if (c < 0x20 || c == 0x7F || c >= 0x80)
+                {
+                    result.append("\\x");
+                    result += getHexUIntLowercase(c);
+                }
+                else
+                {
+                    result.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+
+        ++i;
+    }
+
+    result.push_back('"');
+    return result;
 }
 
 /// Converts a quoted string literal to its unquoted version.
@@ -271,18 +336,8 @@ bool PrometheusQueryParsingUtil::tryParseStringLiteral(
 
     /// A string literal enclosed in quotes or double quotes: escape sequences need to be parsed.
     std::string_view unquoted = input.substr(1, input.length() - 2);
-    const size_t newline_pos = unquoted.find('\n');
     size_t unescape_error_pos = 0;
-    const bool unescape_succeeded = tryUnescapeStringLiteral(unquoted, quote_char, res_string, error_message, &unescape_error_pos);
-
-    if (newline_pos != String::npos && (unescape_succeeded || newline_pos < unescape_error_pos))
-    {
-        setErrorMessage(error_message, "unterminated quoted string");
-        setErrorPos(error_pos, 0);
-        return false;
-    }
-
-    if (!unescape_succeeded)
+    if (!tryUnescapeStringLiteral(unquoted, quote_char, res_string, error_message, &unescape_error_pos))
     {
         setErrorPos(error_pos, unescape_error_pos + 1);
         return false;
@@ -813,7 +868,7 @@ bool PrometheusQueryParsingUtil::tryParseTimestamp(
     return tryParseNumber(input, timestamp_scale, res_timestamp, error_message, error_pos, allow_octal_literals);
 }
 
-bool PrometheusQueryParsingUtil::tryParseDuration(
+bool PrometheusQueryParsingUtil::tryParseOffset(
     std::string_view input,
     UInt32 duration_scale,
     DurationType & res_duration,
@@ -822,6 +877,27 @@ bool PrometheusQueryParsingUtil::tryParseDuration(
     bool allow_octal_literals)
 {
     return tryParseNumber(input, duration_scale, res_duration, error_message, error_pos, allow_octal_literals);
+}
+
+bool PrometheusQueryParsingUtil::tryParseDuration(
+    std::string_view input,
+    UInt32 duration_scale,
+    DurationType & res_duration,
+    String * error_message,
+    size_t * error_pos,
+    bool allow_octal_literals)
+{
+    if (!tryParseOffset(input, duration_scale, res_duration, error_message, error_pos, allow_octal_literals))
+        return false;
+
+    if (res_duration.value <= 0)
+    {
+        setErrorMessage(error_message, "duration must be greater than 0");
+        setErrorPos(error_pos, 0);
+        return false;
+    }
+
+    return true;
 }
 
 
