@@ -783,7 +783,9 @@ static DeletionVectorPlan planDeletionVectors(
     for (size_t manifest_index = 0; manifest_index < manifest_list.size(); ++manifest_index)
     {
         const auto & manifest = manifest_list[manifest_index];
-        auto files_handle = getManifestFileEntriesHandle(object_storage, persistent_table_components, context, log, manifest, current_schema_id);
+        auto files_handle = getManifestFileEntriesHandle(
+            object_storage, persistent_table_components, context, log, manifest, current_schema_id,
+            metadata->getValue<Int32>(f_format_version));
 
         for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -1352,7 +1354,13 @@ void validateSnapshotForMutation(
     for (const auto & manifest_list_entry : manifest_list_entries)
     {
         auto files_handle = getManifestFileEntriesHandle(
-            object_storage, persistent_table_components, context, log, manifest_list_entry, current_schema_id);
+            object_storage,
+            persistent_table_components,
+            context,
+            log,
+            manifest_list_entry,
+            current_schema_id,
+            metadata->getValue<Int32>(f_format_version));
         const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
 
         /// Position deletes carry the default spec id, and readers apply them only to data files of the
