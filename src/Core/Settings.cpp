@@ -10306,6 +10306,16 @@ Enables throwing an exception if there was an error when analyzing scan predicat
 Enables delta-kernel internal data pruning.
 )", 0, \
         {"25.8", true, true, "New setting"}) \
+    DECLARE(Bool, delta_lake_report_scan_totals_upfront, true, R"(
+When reading a Delta Lake table, find out from the table metadata how much the query has to read before it reads the data files, so that the totals are known soon after the query starts: `total_rows_approx` and `total_bytes_approx` in `system.processes`, the totals in the progress sent to the client, and the estimate checked by `max_estimated_execution_time` and `max_rows_to_read`.
+
+The totals are for the data files left after pruning by partitions and by the statistics in the Delta log. They are reported once, when all of these files are known. The number of rows is the sum of `numRecords` of the files (rows removed by deletion vectors are counted) and is reported only if every file has it; the number of bytes is the total size of the files. Rows skipped later while a file is read (by the statistics of a Parquet file, `PREWHERE`, the query condition cache) are in the totals, so the number of read rows may stay below the total.
+
+If a query reads more data files than one listing batch holds (`s3_list_object_keys_size` and the like), the totals take an additional pass over the Delta log, which reads its files once more.
+
+When disabled, the number of rows grows as the data files are opened. The same happens with a filter on the `_path` or `_file` virtual columns, and when the read is distributed over a cluster.
+)", 0, \
+        {"26.12", false, true, "New setting to report the totals of a read of a Delta Lake table (rows and bytes) from its metadata before the data files are read. Before, the total number of rows grew as the data files were opened."}) \
     DECLARE(NonZeroUInt64, delta_lake_insert_max_rows_in_data_file, 1000000, R"(
 Defines a rows limit for a single inserted data file in delta lake.
 )", 0, \

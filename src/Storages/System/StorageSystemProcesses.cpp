@@ -66,6 +66,7 @@ ColumnsDescription StorageSystemProcesses::getColumnsDescription()
         {"read_rows", make_intrusive<DataTypeUInt64>(), "The number of rows read from the table. For distributed processing, on the requestor server, this is the total for all remote servers."},
         {"read_bytes", make_intrusive<DataTypeUInt64>(), "The number of uncompressed bytes read from the table. For distributed processing, on the requestor server, this is the total for all remote servers."},
         {"total_rows_approx", make_intrusive<DataTypeUInt64>(), "The approximation of the total number of rows that should be read. For distributed processing, on the requestor server, this is the total for all remote servers. It can be updated during request processing, when new sources to process become known."},
+        {"total_bytes_approx", make_intrusive<DataTypeUInt64>(), "The approximation of the total size in bytes of the data that should be read, as it is stored (the size of the data files of a table in object storage). It is 0 unless a source of the query reports it: reads of Delta Lake tables do (see the setting `delta_lake_report_scan_totals_upfront`), and so do remote servers for distributed processing. Use it for the progress of a query when `total_rows_approx` is not known. It counts whole files while `read_bytes` counts only the data of the columns that are read, so compare it with `ProfileEvents['ObjectStorageFinishedObjectsBytes']`, the size of the files that the query has finished reading."},
         {"written_rows", make_intrusive<DataTypeUInt64>(), "The amount of rows written to the storage."},
         {"written_bytes", make_intrusive<DataTypeUInt64>(), "The amount of bytes written to the storage."},
         {"memory_usage", make_intrusive<DataTypeInt64>(), "Amount of RAM the query uses. It might not include some types of dedicated memory"},
@@ -143,6 +144,7 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i++]->insert(process.read_rows);
         res_columns[i++]->insert(process.read_bytes);
         res_columns[i++]->insert(process.total_rows);
+        res_columns[i++]->insert(process.total_bytes);
         res_columns[i++]->insert(process.written_rows);
         res_columns[i++]->insert(process.written_bytes);
         res_columns[i++]->insert(process.memory_usage);

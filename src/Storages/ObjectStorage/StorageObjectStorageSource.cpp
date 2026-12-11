@@ -108,6 +108,7 @@ namespace ProfileEvents
     extern const Event ObjectStorageHiddenFilteredObjects;
     extern const Event ObjectStoragePredicateFilteredObjects;
     extern const Event ObjectStorageReadObjects;
+    extern const Event ObjectStorageFinishedObjectsBytes;
     extern const Event QueryConditionCacheHits;
     extern const Event QueryConditionCacheMisses;
     extern const Event ObjectStorageMetadataFetchedForRead;
@@ -1499,6 +1500,8 @@ Chunk StorageObjectStorageSource::generate()
 
     while (true)
     {
+        addScanTotalsFromIterator();
+
         if (isCancelled() || !reader)
         {
             if (reader)
@@ -1792,6 +1795,7 @@ Chunk StorageObjectStorageSource::generate()
             addNumRowsToCache(*reader.getObjectInfo(), total_rows_in_file);
 
         total_rows_in_file = 0;
+        addFinishedObjectBytes(*reader.getObjectInfo());
 
         chassert(reader_future.valid());
         {
@@ -1814,7 +1818,39 @@ Chunk StorageObjectStorageSource::generate()
         reader_future = createReaderAsync();
     }
 
+    /// The iterator knows the totals at the latest when it has returned its last object.
+    addScanTotalsFromIterator();
     return {};
+}
+
+void StorageObjectStorageSource::addScanTotalsFromIterator()
+{
+    auto totals = file_iterator->takeScanTotals();
+    if (!totals)
+        return;
+
+    if (totals->rows)
+        addTotalRowsApprox(*totals->rows);
+    addTotalBytes(totals->bytes);
+}
+
+void StorageObjectStorageSource::addFinishedObjectBytes(const ObjectInfo & object_info)
+{
+    /// As in `addTotalRowsApproxFromMetadata`: an object split between several readers, or read once more
+    /// for lazy materialization, would be counted more than once.
+    if (object_info.file_bucket_info && !object_info.file_bucket_info_from_query_condition_cache)
+        return;
+    if (object_info.rows_to_read)
+        return;
+    /// The size in the metadata of an archive member is the size of the whole archive.
+    if (object_info.isArchive())
+        return;
+
+    /// The size in the table metadata first: it is what the totals of a scan are made of.
+    if (auto size = object_info.getFileSizeHint())
+        ProfileEvents::increment(ProfileEvents::ObjectStorageFinishedObjectsBytes, *size);
+    else if (auto metadata = object_info.getObjectMetadata(); metadata && metadata->is_size_known)
+        ProfileEvents::increment(ProfileEvents::ObjectStorageFinishedObjectsBytes, metadata->size_bytes);
 }
 
 void StorageObjectStorageSource::addTotalRowsApproxFromMetadata(const ObjectInfo & object_info)
@@ -1955,6 +1991,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
     while (true)
     {
+        /// The previous object was skipped without reading (it is empty, it does not exist,
+        /// or the query condition cache tells that none of its rows match).
+        if (object_info)
+            addFinishedObjectBytes(*object_info);
+
         object_info = file_iterator->next(processor);
 
         if (!object_info || object_info->getPath().empty())

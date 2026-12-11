@@ -1158,6 +1158,7 @@ QueryStatusInfo QueryStatus::getInfo(bool get_thread_list, bool get_profile_even
     res.read_rows         = progress_in.read_rows;
     res.read_bytes        = progress_in.read_bytes;
     res.total_rows        = progress_in.total_rows_to_read;
+    res.total_bytes       = progress_in.total_bytes_to_read;
 
     res.written_rows      = progress_out.written_rows;
     res.written_bytes     = progress_out.written_bytes;

@@ -2680,6 +2680,22 @@ Writes work for S3 and GCS, and for Azure from version 26.9.
 
 The `DeltaLake` table engine and table function support data caching, the same as `S3`, `AzureBlobStorage`, `HDFS` storages. See ["S3 table engine"](/reference/engines/table-engines/integrations/s3#data-cache) for more details.
 
+## Progress and estimated run time of a query {#query-progress}
+
+A query that reads a Delta Lake table finds out how much it has to read from the Delta log, before it reads the data files. The totals are in the `total_rows_approx` and `total_bytes_approx` columns of `system.processes` and in the progress sent to the client, soon after the query starts, so the run time of the query can be estimated as `elapsed * total_rows_approx / read_rows`. The `max_estimated_execution_time` and `max_rows_to_read` settings check the same total number of rows.
+
+The totals are reported once, when all the data files of the query are known, and they cover the data files left after:
+
+- pruning by the values of the partition columns;
+- pruning by the statistics of the data files recorded in the Delta log (`minValues`, `maxValues`, `nullCount`).
+
+What is skipped later, while a data file is read, is still in the totals: row groups and pages skipped by the statistics and Bloom filters of the Parquet file, rows filtered out by `PREWHERE`, row groups skipped by the query condition cache. With a selective filter `read_rows` can therefore stay below `total_rows_approx`, and the estimate of the run time is then an upper bound.
+
+- `total_rows_approx` is the sum of `numRecords` of the data files; the rows removed by deletion vectors are counted. It is reported only if every data file has `numRecords` in the Delta log. Otherwise the number of rows of the query is not known, and it is not reported at all, rather than as a sum over a part of the files.
+- `total_bytes_approx` is the total size of the data files, which the Delta log always has. Use it when `total_rows_approx` is not known. It counts whole files, while `read_bytes` counts only the columns that the query reads, so compare it with `ProfileEvents['ObjectStorageFinishedObjectsBytes']`, the size of the data files that the query has finished reading: `elapsed * total_bytes_approx / ProfileEvents['ObjectStorageFinishedObjectsBytes']`.
+
+If a query reads more data files than one listing batch holds (1000 by default for S3, see `s3_list_object_keys_size`), the totals take one more pass over the Delta log. The `delta_lake_report_scan_totals_upfront` setting turns this behaviour off: `total_rows_approx` then grows as the data files are opened. It also does so if the query has a filter on the `_path` or `_file` virtual columns, and if the read is distributed over a cluster.
+
 ## See also {#see-also}
 
 - [deltaLake table function](/reference/functions/table-functions/deltalake)
