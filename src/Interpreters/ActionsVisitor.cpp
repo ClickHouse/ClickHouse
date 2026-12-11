@@ -595,7 +595,7 @@ bool needsExactCompoundNumericInComparison(const DataTypePtr & left_type, const 
                 && !left_bare->equals(*right_bare))
             || (isEnum(left_bare) && isNumber(right_bare))
             || (isNumber(left_bare) && isEnum(right_bare))
-            || (isFloat(left_bare) && isFloat(right_bare) && !left_nested->equals(*right_nested))
+            || (isFloat(left_bare) && isFloat(right_bare))
             || (isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(left_bare) && isNumber(right_bare))
             || (isNumber(left_bare) && isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(right_bare))
             || needsExactCompoundNumericInComparison(left_nested, right_nested);

@@ -1629,7 +1629,7 @@ static bool needsExactCompoundNumericInComparison(const DataTypePtr & left_type,
                 && !left_bare->equals(*right_bare))
             || (isEnum(left_bare) && isNumber(right_bare))
             || (isNumber(left_bare) && isEnum(right_bare))
-            || (isFloat(left_bare) && isFloat(right_bare) && !left_nested->equals(*right_nested))
+            || (isFloat(left_bare) && isFloat(right_bare))
             || (temporal_left && isNumber(right_bare))
             || (isNumber(left_bare) && temporal_right)
             || needsExactCompoundNumericInComparison(left_nested, right_nested);
