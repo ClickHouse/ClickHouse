@@ -133,7 +133,7 @@ CREATE TABLE t_mat_source_ttl (x UInt64, m DateTime MATERIALIZED toDateTime(x), 
 ENGINE = MergeTree ORDER BY s TTL m + INTERVAL 1 SECOND
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
-INSERT INTO t_mat_source_ttl SELECT 2000000000, 'row' || toString(number) FROM numbers(4);
+INSERT INTO t_mat_source_ttl SELECT 4000000000, 'row' || toString(number) FROM numbers(4);
 
 ALTER TABLE t_mat_source_ttl MODIFY COLUMN x UInt16 SETTINGS mutations_sync = 2;
 
@@ -283,7 +283,7 @@ DROP TABLE IF EXISTS t_ttl_source_type;
 CREATE TABLE t_ttl_source_type (x UInt64, s String) ENGINE = MergeTree ORDER BY s
 TTL toDateTime(x) + INTERVAL 1 SECOND SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
-INSERT INTO t_ttl_source_type SELECT 2000000000, 'row' || toString(number) FROM numbers(4);
+INSERT INTO t_ttl_source_type SELECT 4000000000, 'row' || toString(number) FROM numbers(4);
 
 SELECT count() FROM t_ttl_source_type;
 
