@@ -1163,8 +1163,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             /*async_insert*/ is_deduplication_v2);
         auto block_io = interpreter.execute();
 
-        /// The views dropped or detached during the cycle are missing from this chain, which would discard
-        /// the rows and still commit the files, so end the cycle before any file is acquired.
+        /// A chain without views discards the rows, while the batch still commits its files as processed.
         const auto & insert_dependencies = block_io.pipeline.getResources().insert_dependencies_holders;
         if (std::ranges::none_of(insert_dependencies, [](const auto & dependencies) { return dependencies && dependencies->isViewsInvolved(); }))
         {
