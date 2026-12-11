@@ -48,3 +48,7 @@ ACCESS_DENIED
 ACCESS_DENIED
 === table-level grant through a hypothetical projection over _partition_value
 OK
+=== revoked source column through a materialized view
+ACCESS_DENIED
+=== revoked source column through _partition_value of a materialized view
+ACCESS_DENIED

@@ -12,8 +12,9 @@ u_revoke="u_revoke_06137_${db}"
 u_list="u_list_06137_${db}"
 u_full="u_full_06137_${db}"
 u_grant="u_grant_06137_${db}"
+u_view="u_view_06137_${db}"
 
-$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $u_revoke, $u_list, $u_full, $u_grant"
+$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $u_revoke, $u_list, $u_full, $u_grant, $u_view"
 
 $CLICKHOUSE_CLIENT -n -q "
 CREATE TABLE orders (id UInt32, item String, amount UInt32, customer String) ENGINE = MergeTree PARTITION BY customer ORDER BY id;
@@ -56,6 +57,11 @@ GRANT SELECT ON $db.orders_mv TO $u_full;
 
 CREATE USER $u_grant;
 GRANT SELECT(id, _partition_value) ON $db.orders TO $u_grant;
+
+CREATE USER $u_view;
+GRANT SELECT ON $db.orders_mv TO $u_view;
+GRANT SELECT ON $db.orders TO $u_view;
+REVOKE SELECT(customer) ON $db.orders FROM $u_view;
 "
 
 # Print the rows of the query (OK when there are none), or ACCESS_DENIED.
@@ -111,5 +117,7 @@ $CLICKHOUSE_CLIENT -q "GRANT SELECT(customer) ON $db.orders TO $u_grant"
 run "grant on _partition_value and the column" "$u_grant" "SELECT id, _partition_value.1 FROM orders ORDER BY id"
 run_session "revoked column through a hypothetical projection over _partition_value" "$u_revoke" "$whatif"
 run_session "table-level grant through a hypothetical projection over _partition_value" "$u_full" "$whatif"
+run "revoked source column through a materialized view" "$u_view" "SELECT customer FROM orders_mv ORDER BY customer"
+run "revoked source column through _partition_value of a materialized view" "$u_view" "SELECT _partition_value.1 AS c FROM orders_mv ORDER BY c"
 
-$CLICKHOUSE_CLIENT -q "DROP USER $u_revoke, $u_list, $u_full, $u_grant"
+$CLICKHOUSE_CLIENT -q "DROP USER $u_revoke, $u_list, $u_full, $u_grant, $u_view"
