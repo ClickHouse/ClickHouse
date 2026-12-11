@@ -55,6 +55,8 @@ namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool cache_temporarily_for_merges;
     extern const MergeTreeSettingsBool force_read_through_cache_for_merges;
+    extern const MergeTreeSettingsNonZeroUInt64 merge_max_block_size;
+    extern const MergeTreeSettingsUInt64 merge_max_block_size_bytes;
 }
 
 /// Lightweight (in terms of logic) stream for reading single part from
@@ -75,7 +77,8 @@ public:
         std::optional<MarkRanges> mark_ranges_,
         std::shared_ptr<std::atomic<size_t>> filtered_rows_count_,
         bool read_with_direct_io_,
-        bool allow_remote_fs_prefetch);
+        bool allow_remote_fs_prefetch,
+        bool one_granule_per_block);
 
     ~MergeTreeSequentialSource() override;
 
@@ -118,6 +121,14 @@ private:
     /// Number of rows to read from current mark
     size_t current_rows_to_read = 0;
 
+    /// End of the mark range that the reader reads
+    size_t current_range_end = 0;
+
+    /// A block takes the granules of the range while they fit, and it is at least one granule
+    size_t max_block_size_rows = 0;
+    size_t max_block_size_bytes = 0;
+    std::unique_ptr<MergeTreeBlockSizePredictor> size_predictor;
+
     /// Closes readers and unlock part locks
     void finish();
 };
@@ -131,7 +142,8 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
     std::optional<MarkRanges> mark_ranges_,
     std::shared_ptr<std::atomic<size_t>> filtered_rows_count_,
     bool read_with_direct_io_,
-    bool allow_remote_fs_prefetch)
+    bool allow_remote_fs_prefetch,
+    bool one_granule_per_block)
     : ISource(std::move(result_header))
     , storage(storage_)
     , storage_snapshot(std::move(storage_snapshot_))
@@ -234,6 +246,27 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
     MergeTreeRangeReader range_reader(readers.main.get(), {}, nullptr, counters, true, readers.main->canReadIncompleteGranules());
     readers_chain = MergeTreeReadersChain{{std::move(range_reader)}, readers.patches};
 
+    /// Compact parts have no sizes of columns to estimate the size of a block from
+    if (!one_granule_per_block && !read_task_info->data_part_info->isCompactPart())
+    {
+        const auto storage_settings = storage.getSettings();
+        max_block_size_rows = (*storage_settings)[MergeTreeSetting::merge_max_block_size];
+        max_block_size_bytes = (*storage_settings)[MergeTreeSetting::merge_max_block_size_bytes];
+    }
+
+    if (max_block_size_bytes)
+    {
+        Block sample_block_from_part;
+        for (const auto & column : read_task_info->task_columns.columns)
+        {
+            if (auto column_in_part = read_task_info->data_part_info->tryGetColumn(column.name))
+                sample_block_from_part.insert(ColumnWithTypeAndName(column_in_part->type->createColumn(), column_in_part->type, column_in_part->name));
+        }
+
+        size_predictor = std::make_unique<MergeTreeBlockSizePredictor>(
+            read_task_info->data_part_info, sample_block_from_part.getNames(), sample_block_from_part, /*allow_subcolumns_sizes_calculation=*/ false);
+    }
+
     /// Reading may start at a non-zero mark, so track the actual first mark
     if (!mark_ranges.empty())
         current_mark = mark_ranges.front().begin;
@@ -277,30 +310,56 @@ try
     /// (e.g. applying huge patch parts), to check that shutdown does not wait for it.
     fiu_do_on(FailPoints::merge_tree_sequential_source_sleep_before_read, { sleepForSeconds(10); });
 
-    /// past a gap between ranges the reader resumes at the next range, not at the next mark
-    if (readers_chain.isCurrentRangeFinished() && !mark_ranges.empty() && current_mark < mark_ranges.front().begin)
+    if (readers_chain.isCurrentRangeFinished() && !mark_ranges.empty())
     {
-        current_mark = mark_ranges.front().begin;
-        updateRowsToRead(current_mark);
+        /// past a gap between ranges the reader resumes at the next range, not at the next mark
+        if (current_mark < mark_ranges.front().begin)
+        {
+            current_mark = mark_ranges.front().begin;
+            updateRowsToRead(current_mark);
+        }
+        current_range_end = mark_ranges.front().end;
     }
 
-    auto read_result = readers_chain.read(current_rows_to_read, mark_ranges, patch_ranges);
+    if (size_predictor)
+        size_predictor->startBlock();
+
+    const size_t max_rows = size_predictor
+        ? std::min(max_block_size_rows, size_predictor->estimateNumRows(max_block_size_bytes))
+        : max_block_size_rows;
+    const size_t last_mark = std::min(current_range_end, index_granularity.getMarksCountWithoutFinal());
+
+    size_t rows_to_read = current_rows_to_read;
+    size_t end_mark = current_mark + 1;
+    for (; end_mark < last_mark; ++end_mark)
+    {
+        const size_t rows_in_mark = index_granularity.getMarkRows(end_mark);
+        if (rows_to_read + rows_in_mark > max_rows)
+            break;
+        rows_to_read += rows_in_mark;
+    }
+
+    auto read_result = readers_chain.read(rows_to_read, mark_ranges, patch_ranges);
     if (!read_result.num_rows)
         return {};
 
-    if (read_result.num_rows > current_rows_to_read)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Read {} rows, more than requested to read: {}", read_result.num_rows, current_rows_to_read);
+    if (read_result.num_rows > rows_to_read)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Read {} rows, more than requested to read: {}", read_result.num_rows, rows_to_read);
 
-    current_rows_to_read -= read_result.num_rows;
-
-    if (!current_rows_to_read)
+    size_t rows_left = read_result.num_rows;
+    while (current_mark < end_mark && rows_left >= current_rows_to_read)
     {
+        rows_left -= current_rows_to_read;
         ++current_mark;
         updateRowsToRead(current_mark);
     }
+    current_rows_to_read -= rows_left;
 
     const auto & result_header = getPort().getHeader();
     const auto & reader_header = readers_chain.getSampleBlock();
+
+    if (size_predictor)
+        size_predictor->update(reader_header, read_result.columns, read_result.num_rows);
 
     size_t num_result_rows = read_result.num_rows;
 
@@ -412,6 +471,7 @@ void MergeTreeSequentialSource::finish()
      */
     readers = {};
     read_task_info.reset();
+    size_predictor.reset();
 }
 
 MergeTreeSequentialSource::~MergeTreeSequentialSource() = default;
@@ -429,7 +489,8 @@ Pipe createMergeTreeSequentialSource(
     std::shared_ptr<std::atomic<size_t>> filtered_rows_count,
     bool apply_deleted_mask,
     bool read_with_direct_io,
-    bool allow_remote_fs_prefetch)
+    bool allow_remote_fs_prefetch,
+    bool one_granule_per_block)
 {
     auto info = std::make_shared<MergeTreeReadTaskInfo>();
     info->alter_conversions = std::move(alter_conversions);
@@ -490,7 +551,8 @@ Pipe createMergeTreeSequentialSource(
         std::move(mark_ranges),
         filtered_rows_count,
         read_with_direct_io,
-        allow_remote_fs_prefetch);
+        allow_remote_fs_prefetch,
+        one_granule_per_block);
 
     Pipe pipe(std::move(column_part_source));
 
@@ -528,6 +590,7 @@ public:
         std::optional<ActionsDAG> filter_,
         bool read_with_direct_io_,
         bool allow_remote_fs_prefetch_,
+        bool one_granule_per_block_,
         ContextPtr context_,
         LoggerPtr log_)
         : ISourceStep(std::make_shared<const Block>(storage_snapshot_->getSampleBlockForColumns(columns_to_read_)))
@@ -543,6 +606,7 @@ public:
         , filter(std::move(filter_))
         , read_with_direct_io(read_with_direct_io_)
         , allow_remote_fs_prefetch(allow_remote_fs_prefetch_)
+        , one_granule_per_block(one_granule_per_block_)
         , context(std::move(context_))
         , log(log_)
     {
@@ -592,7 +656,8 @@ public:
             filtered_rows_count,
             apply_deleted_mask,
             read_with_direct_io,
-            allow_remote_fs_prefetch);
+            allow_remote_fs_prefetch,
+            one_granule_per_block);
 
         pipeline.init(Pipe(std::move(source)));
     }
@@ -612,6 +677,7 @@ public:
             filter.has_value() ? std::make_optional(filter->clone()) : std::nullopt,
             read_with_direct_io,
             allow_remote_fs_prefetch,
+            one_granule_per_block,
             context,
             log);
     }
@@ -629,6 +695,7 @@ private:
     const std::optional<ActionsDAG> filter;
     const bool read_with_direct_io;
     const bool allow_remote_fs_prefetch;
+    const bool one_granule_per_block;
     const ContextPtr context;
     const LoggerPtr log;
 };
@@ -647,6 +714,7 @@ void createReadFromPartStep(
     std::optional<ActionsDAG> filter,
     bool read_with_direct_io,
     bool allow_remote_fs_prefetch,
+    bool one_granule_per_block,
     ContextPtr context,
     LoggerPtr log)
 {
@@ -663,6 +731,7 @@ void createReadFromPartStep(
         std::move(filter),
         read_with_direct_io,
         allow_remote_fs_prefetch,
+        one_granule_per_block,
         std::move(context),
         log);
 

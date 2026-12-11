@@ -1,0 +1,12 @@
+merge	50	50
+merge	1000	10000
+mutation	50	50
+mutation	1000	10000
+mutation after delete	50	43
+mutation after delete	1000	8571
+merge after delete and update	1
+merge with bytes limit	1	1	2000
+vertical merge	1	1	8571
+vertical merge data	1
+vertical merge granules	1
+projection	8571	8571

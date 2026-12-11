@@ -2906,6 +2906,7 @@ void MutationsInterpreter::Source::read(
             createFilterDAGForStage(first_stage),
             false,
             /*allow_remote_fs_prefetch=*/ canPrefetchInMergeOrMutation(*data, {part}, required_columns, context_),
+            /*one_granule_per_block=*/ false,
             context_,
             getLogger("MutationsInterpreter"));
     }
