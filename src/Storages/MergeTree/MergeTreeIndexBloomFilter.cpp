@@ -825,6 +825,19 @@ void fillJSONPathBloomPredicate(
 
 }
 
+/// `tryGetConstant` strips `Nullable` from a constant that is not NULL, but the array-search functions
+/// compare a `Nullable` constant differently from a plain one, so the index must see the type.
+static void restoreNullableOfConstant(
+    const String & function_name, const RPNBuilderTreeNode & constant_node, const Field & value, DataTypePtr & type)
+{
+    if (function_name != "has" && function_name != "indexOf" && function_name != "mapContains"
+        && function_name != "mapContainsKey" && function_name != "mapContainsValue")
+        return;
+
+    if (type && !value.isNull() && isNullableOrLowCardinalityNullable(constant_node.getDAGNode()->result_type))
+        type = makeNullable(type);
+}
+
 bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNode & node, RPNElement & out, const RPNBuilderTreeNode * parent)
 {
     if (!node.isFunction())
@@ -919,12 +932,14 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
 
         if (rhs_argument.tryGetConstant(const_value, const_type))
         {
+            restoreNullableOfConstant(function_name, rhs_argument, const_value, const_type);
             if (traverseTreeEquals(function_name, lhs_argument, const_type, const_value, out, parent))
                 return true;
         }
         else if (lhs_argument.tryGetConstant(const_value, const_type) &&
             (function_name == "equals" || function_name == "has" || function_name == "hasAny"))
         {
+            restoreNullableOfConstant(function_name, lhs_argument, const_value, const_type);
             if (traverseTreeEquals(function_name, rhs_argument, const_type, const_value, out, parent))
                 return true;
         }
