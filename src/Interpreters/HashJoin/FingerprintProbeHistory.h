@@ -46,6 +46,7 @@ struct FingerprintProbeHistory
         uint64_t next_row = 0;
         uint64_t first = 0;
         uint64_t second = 0;
+        bool search_initial_pair = false;
         bool capture = false;
         bool ordinary = false;
     } pattern;

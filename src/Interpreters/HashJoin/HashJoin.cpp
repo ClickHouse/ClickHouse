@@ -2310,10 +2310,51 @@ void FingerprintProbeHistory::observeShortBlockPair(uint64_t row, uint64_t first
     if (previous.hash == hash && distance >= AutoFingerprintPolicy::initial_sample_rows
         && distance <= AutoFingerprintPolicy::monitor_sample_rows * fingerprint_sample_stride)
     {
+        pattern.search_initial_pair = false;
         pattern.distance = distance;
         pattern.next_row = monitored_short_rows + intHash64(sample_seed ^ row) % distance;
         pattern.capture = true;
     }
+}
+
+/// Nominate a period early in a short-block run. Search at most one monitor window and
+/// verify another pair at the nominated distance before changing the lookup.
+template <typename Key>
+static void findInitialProbePeriod(FingerprintProbeHistory & stream, std::span<const Key> keys)
+{
+    auto & pattern = stream.pattern;
+    const size_t base = stream.monitored_short_rows - keys.size();
+    if (!base && keys.size() >= 2 && keys[0] != keys[1])
+    {
+        pattern.first = keys[0];
+        pattern.second = keys[1];
+        pattern.search_initial_pair = true;
+    }
+    constexpr size_t limit = AutoFingerprintPolicy::monitor_sample_rows * fingerprint_sample_stride;
+    constexpr size_t minimum = AutoFingerprintPolicy::initial_sample_rows;
+    if (base > limit)
+        pattern.search_initial_pair = false;
+    if (!pattern.search_initial_pair || keys.size() < 2)
+        return;
+
+    const size_t begin = base < minimum ? std::min(keys.size() - 1, minimum - base) : 0;
+    const size_t end = std::min(keys.size() - 1, limit - base + 1);
+    auto it = keys.begin() + begin;
+    const auto stop = keys.begin() + end;
+    while ((it = std::find(it, stop, static_cast<Key>(pattern.first))) != stop)
+    {
+        if (it[1] == pattern.second)
+        {
+            pattern.distance = base + static_cast<size_t>(it - keys.begin());
+            pattern.next_row = stream.monitored_short_rows + intHash64(stream.sample_seed ^ pattern.distance) % pattern.distance;
+            pattern.capture = true;
+            pattern.search_initial_pair = false;
+            return;
+        }
+        ++it;
+    }
+    if (stream.monitored_short_rows > limit)
+        pattern.search_initial_pair = false;
 }
 
 bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, FingerprintProbeHistory * stream)
@@ -2396,6 +2437,16 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, Fingerprint
     }
     /// Ordered misses can be cheap in a lightly occupied table. Denser tables need longer ordinary probe chains.
     auto * pair_history = stream && !positions.empty() && table.keys() <= table.bufferSizeInCells() / 4 ? stream : nullptr;
+    if (pair_history && !pair_history->pattern.distance
+        && (pair_history->monitored_short_rows == block.rows() || pair_history->pattern.search_initial_pair)
+        && block.getSelector().isContinuousRange() && !keys->indexes && !keys->nulls && keys->mask.getKind() == JoinCommon::JoinMask::Kind::AllTrue)
+    {
+        const size_t start = block.getSelector()[0];
+        if (keys->narrow)
+            findInitialProbePeriod(*pair_history, std::span(reinterpret_cast<const UInt32 *>(keys->data.data()) + start, block.rows()));
+        else
+            findInitialProbePeriod(*pair_history, std::span(reinterpret_cast<const UInt64 *>(keys->data.data()) + start, block.rows()));
+    }
     const auto sample = sampleFingerprintKeys(block, *keys, table, buffer, positions, pair_history);
     /// A block of `NULL` or masked keys has no tag comparisons to make. Keep the index for the next block.
     if (!sample.eligible)
