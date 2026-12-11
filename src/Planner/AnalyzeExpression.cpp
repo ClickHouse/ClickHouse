@@ -629,7 +629,9 @@ String getConstantASTName(const String & spelling, const DataTypePtr & type)
         /*max_query_size=*/ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /*skip_insignificant=*/ true);
     if (const auto * literal = ast ? ast->as<ASTLiteral>() : nullptr)
     {
-        if (applyVisitor(FieldToDataType(), literal->value)->equals(*type))
+        /// A literal without a common element type (e.g. a folded `Array(Variant)`) has no type of its own.
+        const auto literal_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Null>(), literal->value);
+        if (literal_type && literal_type->equals(*type))
             return spelling;
     }
 

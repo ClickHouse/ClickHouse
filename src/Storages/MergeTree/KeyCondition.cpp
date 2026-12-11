@@ -1432,6 +1432,21 @@ static const ActionsDAG::Node * tryRewriteBooleanCondition(
     return nullptr;
 }
 
+/// `Variant` and `Dynamic` constants do not keep the type of the stored value in their `Field`, and a
+/// folded constant of such a type may not even be re-parsed back to its type, so they are not named by type.
+static bool hasVariantOrDynamicType(const DataTypePtr & type)
+{
+    if (isVariant(type) || isDynamic(type))
+        return true;
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+        return hasVariantOrDynamicType(array->getNestedType());
+    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+        return hasVariantOrDynamicType(map->getKeyType()) || hasVariantOrDynamicType(map->getValueType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+        return std::ranges::any_of(tuple->getElements(), hasVariantOrDynamicType);
+    return false;
+}
+
 static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
     const ActionsDAG::Node & node,
     ActionsDAG & inverted_dag,
@@ -1472,7 +1487,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 /// DAG from the PK does not use it. This breaks matching by column name sometimes.
                 /// Ideally, we should not compare names, but DAG subtrees instead.
                 name = ASTLiteral(node.column->getField()).getColumnName();
-                if (node.result_type->getTypeId() != TypeIndex::Set)
+                if (node.result_type->getTypeId() != TypeIndex::Set && !hasVariantOrDynamicType(node.result_type))
                     /// A `Nullable` constant keeps the name of its nested type: the matching code reconciles the `Nullable`.
                     name = getConstantASTName(name, removeNullable(node.result_type));
             }
