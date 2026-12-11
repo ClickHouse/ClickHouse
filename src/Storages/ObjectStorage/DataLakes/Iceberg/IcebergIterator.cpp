@@ -491,6 +491,9 @@ void IcebergIterator::ensureDeletesReady()
 Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
     const ManifestFileCacheKey & manifest_list_entry, const Iceberg::ManifestFileCacheableInfo & manifest_file) const
 {
+    /// The manifests are the entries of the manifest list of `data_snapshot`, so it is set whenever a manifest is opened.
+    if (!data_snapshot)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "An Iceberg manifest is opened without a data snapshot");
     return Iceberg::ManifestFileIterator::create(
         manifest_file.getDeserializer(),
         manifest_list_entry.manifest_file_path,
@@ -503,6 +506,7 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         local_context,
         manifest_filter_dag,
         table_state_snapshot->schema_id,
+        data_snapshot->format_version,
         data_snapshot ? data_snapshot->legacy_schema_scope : nullptr);
 }
 

@@ -53,9 +53,9 @@ import RowBinaryFormatSettings from '/snippets/ko/common-row-binary-format-setti
 
 `String`, `Array`, `Map`과 같은 가변 크기 데이터 타입의 길이를 인코딩하는 데 사용되는 **부호 없는 리틀 엔디언 방식의** 가변 길이 정수 인코딩입니다. 샘플 구현은 [LEB128 위키 페이지](https://en.wikipedia.org/wiki/LEB128#Decode_unsigned_integer)에서 확인할 수 있습니다.
 
-### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256 {#integer-types}
+### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256, (U)Int512 {#integer-types}
 
-모든 정수 타입은 **리틀 엔디언**으로 적절한 수의 바이트를 사용해 인코딩됩니다. 부호 있는 타입(`Int8`부터 `Int256`까지)은 **2의 보수** 표현을 사용합니다. 대부분의 언어에서는 내장 도구 또는 널리 사용되는 라이브러리를 사용해 바이트 배열에서 이러한 정수를 추출할 수 있습니다. `Int128`/`Int256` 및 `UInt128`/`UInt256`는 대부분의 언어에서 지원하는 네이티브 정수 크기를 초과하므로, 사용자 정의 역직렬화가 필요할 수 있습니다.
+모든 정수 타입은 **리틀 엔디언**으로 적절한 수의 바이트를 사용해 인코딩됩니다. 부호 있는 타입(`Int8`부터 `Int512`까지)은 **2의 보수** 표현을 사용합니다. 대부분의 언어에서는 내장 도구 또는 널리 사용되는 라이브러리를 사용해 바이트 배열에서 이러한 정수를 추출할 수 있습니다. `Int128`/`Int256`/`Int512` 및 `UInt128`/`UInt256`/`UInt512`(16, 32, 64바이트)는 대부분의 언어에서 지원하는 네이티브 정수 크기를 초과하므로, 사용자 정의 역직렬화가 필요할 수 있습니다.
 
 ### Bool {#bool}
 
@@ -101,7 +101,7 @@ SELECT CAST(1.25, 'BFloat16')
 0xA0, 0x3F, // BFloat16로 표현한 1.25
 ```
 
-### Decimal32, Decimal64, Decimal128, Decimal256 {#decimal}
+### Decimal32, Decimal64, Decimal128, Decimal256, Decimal512 {#decimal}
 
 Decimal 타입은 각 비트 폭에 맞는 **리틀 엔디언** 정수로 표현됩니다.
 
@@ -109,12 +109,13 @@ Decimal 타입은 각 비트 폭에 맞는 **리틀 엔디언** 정수로 표현
 * `Decimal64` - 8바이트 또는 `Int64`
 * `Decimal128` - 16바이트 또는 `Int128`
 * `Decimal256` - 32바이트 또는 `Int256`
+* `Decimal512` - 64바이트 또는 `Int512`
 
 Decimal 값을 역직렬화할 때 정수부와 소수부는 다음 의사 코드로 계산할 수 있습니다.
 
 ```text
 let scale_multiplier = 10 ** scale
-let whole_part = trunc(value / scale_multiplier)  // 0 방향으로 절삭
+let whole_part = trunc(value / scale_multiplier)  // truncate toward zero
 let fractional_part = value % scale_multiplier
 let result = Decimal(whole_part, fractional_part)
 ```

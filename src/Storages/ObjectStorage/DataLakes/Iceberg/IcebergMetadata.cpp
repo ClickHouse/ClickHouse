@@ -448,7 +448,7 @@ void IcebergMetadata::backgroundMetadataPrefetcherThread()
                 /// second, we fetch, parse and cache each manifest file
                 auto manifest_file_ptr = getManifestFileEntriesHandle(
                     object_storage, persistent_components, ctx, log, entry, actual_table_state_snapshot.schema_id,
-                    actual_data_snapshot->legacy_schema_scope);
+                    actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
             }
         }
 
@@ -510,12 +510,11 @@ static Poco::JSON::Object::Ptr traverseMetadataAndFindNecessarySnapshotObject(
 IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSON(
     Poco::JSON::Object::Ptr metadata_object, Poco::JSON::Object::Ptr snapshot_object, Int64 snapshot_id, ContextPtr local_context) const
 {
-    if (!snapshot_object->has(f_manifest_list))
+    if (!snapshot_object->has(f_manifest_list) && !snapshot_object->has(f_manifests))
         throw Exception(
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-            "Snapshot object doesn't contain a manifest list path for snapshot with id `{}`",
-            snapshot_id);
-    IcebergPathFromMetadata manifest_list_file_path = IcebergPathFromMetadata::deserialize(snapshot_object->getValue<String>(f_manifest_list));
+            "Snapshot with id `{}` has neither '{}' nor '{}'",
+            snapshot_id, f_manifest_list, f_manifests);
     std::optional<size_t> total_rows;
     std::optional<size_t> total_bytes;
     std::optional<size_t> total_position_deletes;
@@ -548,9 +547,39 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
         ? snapshot_object->getValue<Int32>(f_schema_id)
         : parseCurrentTableSchema(metadata_object).second;
 
+    const Poco::JSON::Array::Ptr partition_specs = tryGetPartitionSpecs(metadata_object);
+
+    ManifestFileCacheKeys manifest_list_entries;
+    if (snapshot_object->has(f_manifest_list))
+    {
+        const auto manifest_list_file_path = IcebergPathFromMetadata::deserialize(snapshot_object->getValue<String>(f_manifest_list));
+        manifest_list_entries = getManifestList(object_storage, persistent_components, local_context, manifest_list_file_path, log);
+
+        /// A manifest list entry names one of the table's partition specs.
+        UnorderedSetWithMemoryTracking<Int32> spec_ids;
+        if (partition_specs)
+            for (UInt32 i = 0; i < partition_specs->size(); ++i)
+                if (const auto spec = partition_specs->getObject(i); spec && spec->has(f_spec_id))
+                    spec_ids.insert(spec->getValue<Int32>(f_spec_id));
+
+        for (const auto & entry : manifest_list_entries)
+            if (!spec_ids.contains(entry.partition_spec_id))
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Manifest '{}' in the manifest list '{}' refers to the partition spec {}, which is not in '{}' of the table metadata",
+                    entry.manifest_file_path,
+                    manifest_list_file_path,
+                    entry.partition_spec_id,
+                    f_partition_specs);
+    }
+    else
+    {
+        /// The manifests embedded in a snapshot have no manifest list entries, and so no partition spec ids to check.
+        manifest_list_entries = getEmbeddedManifests(snapshot_object);
+    }
 
     return std::make_shared<IcebergDataSnapshot>(
-        getManifestList(object_storage, persistent_components, local_context, manifest_list_file_path, log),
+        std::move(manifest_list_entries),
         snapshot_id,
         schema_id,
         total_rows,
@@ -558,8 +587,9 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
         total_position_deletes,
         total_equality_deletes,
         refresh_cursor,
-        metadata_object->has(f_partition_specs) ? metadata_object->get(f_partition_specs).extract<Poco::JSON::Array::Ptr>() : nullptr,
+        partition_specs,
         metadata_object->getArray(f_statistics),
+        metadata_object->getValue<Int32>(f_format_version),
         IcebergSchemaProcessor::makeLegacySchemaScope(metadata_object));
 }
 
@@ -800,7 +830,7 @@ void IcebergMetadata::registerManifestSchemaIfUnknown(const ContextPtr & local_c
     for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
         getManifestFileEntriesHandle(
             object_storage, persistent_components, local_context, log, manifest_list_entry, table_state_snapshot.schema_id,
-            data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
 }
 
 std::shared_ptr<NamesAndTypesList> IcebergMetadata::getInitialSchemaByPath(ContextPtr local_context, ObjectInfoPtr object_info) const
@@ -1496,7 +1526,8 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
 
         const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
         history_record.snapshot_id = snapshot->getValue<Int64>(f_metadata_snapshot_id);
-        history_record.manifest_list_path = IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(f_manifest_list));
+        if (snapshot->has(f_manifest_list))
+            history_record.manifest_list_path = IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(f_manifest_list));
 
         if (const auto summary = snapshot->getObject(f_summary))
         {
@@ -1724,7 +1755,7 @@ IcebergMetadata::IcebergFiles IcebergMetadata::getFilesForManifest(
     const auto & manifest_list_entry = data_snapshot->manifest_list_entries[manifest_index];
     auto handle = getManifestFileEntriesHandle(
         object_storage, persistent_components, local_context, log, manifest_list_entry, table_state.schema_id,
-        data_snapshot->legacy_schema_scope);
+        data_snapshot->format_version, data_snapshot->legacy_schema_scope);
 
     IcebergFiles result;
     for (auto content_type : {FileContentType::DATA, FileContentType::POSITION_DELETE, FileContentType::EQUALITY_DELETE})
@@ -1775,7 +1806,7 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
     {
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id,
-            data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
 
         if (!files_handle.areAllDataFilesSortedBySortOrderID(sorting_key.sort_order_id.value()))
             return false;
@@ -1840,7 +1871,7 @@ bool IcebergMetadata::supportsLazyMaterialization(StorageMetadataPtr storage_met
     {
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id,
-            data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
 
         if (!files_handle.areAllDataFilesEligibleForLazyMaterialization(table_state_snapshot->schema_id))
             return false;
@@ -2055,7 +2086,7 @@ IcebergMetadata::estimateRead(
         const auto & manifest_list_entry = fetch->key();
         const auto files_handle = getManifestFileEntriesHandle(
             fetch->get(), persistent_components, context, manifest_list_entry, table_state_snapshot->schema_id,
-            data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
 
         const auto & manifest_position_deletes = files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE);
         position_deletes.insert(position_deletes.end(), manifest_position_deletes.begin(), manifest_position_deletes.end());
@@ -2147,7 +2178,8 @@ std::optional<size_t> IcebergMetadata::totalRows(ContextPtr local_context, const
     while (auto fetch = manifests.take())
     {
         auto manifest_file_ptr = getManifestFileEntriesHandle(
-            fetch->get(), persistent_components, local_context, fetch->key(), schema_id, actual_data_snapshot->legacy_schema_scope);
+            fetch->get(), persistent_components, local_context, fetch->key(), schema_id,
+            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
 
         if (!manifest_file_ptr.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty()
             || !manifest_file_ptr.getFilesWithoutDeleted(FileContentType::POSITION_DELETE).empty())
@@ -2180,7 +2212,7 @@ std::optional<size_t> IcebergMetadata::totalBytes(ContextPtr local_context) cons
     {
         auto manifest_file_ptr = getManifestFileEntriesHandle(
             object_storage, persistent_components, local_context, log, manifest_list_entry, actual_table_state_snapshot.schema_id,
-            actual_data_snapshot->legacy_schema_scope);
+            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
         auto count = manifest_file_ptr.getBytesCountInAllDataFilesExcludingDeleted();
         if (!count.has_value())
             return {};
@@ -2393,7 +2425,7 @@ IcebergMetadata::getMinMaxCountStatistics(
 
                         auto manifest_file = getManifestFileEntriesHandle(
                             object_storage, persistent_components, local_context, log, entries[manifest], schema_id,
-                            actual_data_snapshot->legacy_schema_scope);
+                            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
                         auto & manifest_result = workers_state->manifest_results[manifest];
                         manifest_result = getManifestMinMaxCountStatistics(
                             manifest_file, *persistent_components.schema_processor, workers_state->requested_columns);
@@ -2623,7 +2655,7 @@ void IcebergMetadata::addDeleteTransformers(
             ColumnConst::Ptr set_col = ColumnConst::create(ColumnSet::create(1, future_set), 0);
             ActionsDAG dag(header->getColumnsWithTypeAndName());
             /// Construct right argument of 'not in' expression, it is the column set.
-            const ActionsDAG::Node * in_rhs_arg = &dag.addColumn(std::move(set_col), std::make_shared<DataTypeSet>(), "set column");
+            const ActionsDAG::Node * in_rhs_arg = &dag.addColumn(std::move(set_col), make_intrusive<DataTypeSet>(), "set column");
             /// Construct left argument of 'not in' expression
             ActionsDAG::NodeRawConstPtrs left_columns;
             std::unordered_map<std::string_view, const ActionsDAG::Node *> outputs;

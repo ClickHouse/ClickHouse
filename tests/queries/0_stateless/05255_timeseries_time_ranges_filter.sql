@@ -14,7 +14,7 @@ SET session_timezone = 'UTC';
 DROP TABLE IF EXISTS ts;
 
 -- The identifiers are written explicitly into the inner tables, so they are declared as UInt64.
-CREATE TABLE ts ENGINE = TimeSeries TAGS INNER COLUMNS (id UInt64);
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 12 TAGS INNER COLUMNS (id UInt64);
 
 -- A time series written through the table gets the time range of its samples.
 INSERT INTO ts (metric_name, tags, samples) VALUES ('m', map('host', 'h2'), [(toDateTime64(2000, 3), 3.)]);

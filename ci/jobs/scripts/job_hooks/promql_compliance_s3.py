@@ -36,6 +36,7 @@ URL_TIMEOUT_SEC = 30
 
 SUITE_COMPLIANCE = "compliance"
 SUITE_EXTENDED = "extended_support"
+SUITE_NATIVE_HISTOGRAMS = "native_histograms"
 SCHEMA_VERSION = 2
 COUNT_KEYS = ("passed", "failed", "unsupported")
 
@@ -78,10 +79,13 @@ def suites_from_payload(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def build_result_payload(
     compliance: dict[str, Any],
     extended: Optional[dict[str, Any]] = None,
+    native_histograms: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     suites = {SUITE_COMPLIANCE: compliance}
     if extended is not None:
         suites[SUITE_EXTENDED] = extended
+    if native_histograms is not None:
+        suites[SUITE_NATIVE_HISTOGRAMS] = native_histograms
     return {"schema_version": SCHEMA_VERSION, "suites": suites}
 
 

@@ -33,18 +33,6 @@ namespace ErrorCodes
 
 namespace
 {
-    std::optional<std::string> getCollectionName(ASTs asts)
-    {
-        if (asts.empty())
-            return std::nullopt;
-
-        const auto * identifier = asts[0]->as<ASTIdentifier>();
-        if (!identifier)
-            return std::nullopt;
-
-        return identifier->name();
-    }
-
     std::optional<std::pair<std::string, std::variant<Field, ASTPtr>>>
     getKeyValueFromASTImpl(ASTPtr ast, bool fallback_to_ast_value, ContextPtr context)
     {
@@ -228,6 +216,18 @@ namespace
     }
 }
 
+std::optional<std::string> getNamedCollectionName(const ASTs & asts)
+{
+    if (asts.empty())
+        return std::nullopt;
+
+    const auto * identifier = asts[0]->as<ASTIdentifier>();
+    if (!identifier)
+        return std::nullopt;
+
+    return identifier->name();
+}
+
 void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key)
 {
     checkOverrideLockAndFindStoredKey(collection, key, /* is_replayed_definition= */ false);
@@ -248,10 +248,8 @@ void checkNamedCollectionOverridesInDictionarySource(
     if (collection_name.empty())
         return;
 
-    NamedCollectionFactory::instance().loadIfNot();
-
     /// A missing collection is reported when the dictionary source is created.
-    auto collection = NamedCollectionFactory::instance().tryGet(collection_name);
+    auto collection = NamedCollectionFactory::instance().tryGet(collection_name, context);
     if (!collection)
         return;
 
@@ -326,19 +324,15 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     if (asts.empty())
         return nullptr;
 
-    NamedCollectionFactory::instance().loadIfNot();
-
-    auto collection_name = getCollectionName(asts);
+    auto collection_name = getNamedCollectionName(asts);
     if (!collection_name.has_value())
         return nullptr;
 
-    context->checkAccess(AccessType::NAMED_COLLECTION, *collection_name);
-
     NamedCollectionPtr collection;
     if (throw_unknown_collection)
-        collection = NamedCollectionFactory::instance().get(*collection_name);
+        collection = NamedCollectionFactory::instance().get(*collection_name, context);
     else
-        collection = NamedCollectionFactory::instance().tryGet(*collection_name);
+        collection = NamedCollectionFactory::instance().tryGet(*collection_name, context);
 
     if (!collection)
         return nullptr;
@@ -408,9 +402,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     if (collection_name.empty())
         return nullptr;
 
-    context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
-
-    const auto & collection = NamedCollectionFactory::instance().get(collection_name);
+    const auto & collection = NamedCollectionFactory::instance().get(collection_name, context);
     auto collection_copy = collection->duplicate();
 
     Poco::Util::AbstractConfiguration::Keys keys;
@@ -454,6 +446,17 @@ HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collecti
     for (const auto & key : keys)
         headers.emplace_back(collection.get<String>(key + ".name"), collection.get<String>(key + ".value"));
     return headers;
+}
+
+bool isNamedCollectionHeaderKey(const String & key)
+{
+    static const re2::RE2 header_key(R"(headers\.header(\[[0-9]*\])?\.(name|value))");
+    return re2::RE2::FullMatch(key, header_key);
+}
+
+bool isNamedCollectionHeaderValueKey(const String & key)
+{
+    return key.ends_with(".value") && isNamedCollectionHeaderKey(key);
 }
 
 SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot)
