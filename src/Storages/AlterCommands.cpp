@@ -1461,8 +1461,21 @@ void AlterCommand::apply(
     {
         /// Carry the new ENGINE clause so the stored CREATE query is rewritten
         /// (applyMetadataChangesToCreateQuery). The new merge semantics take effect on the next table
-        /// load (reload-only); the live MergingParams is not swapped. Nothing else in the metadata changes.
+        /// load (reload-only); the live MergingParams is not swapped.
         metadata.new_engine = engine;
+
+        /// The only other change. It gets into the stored CREATE query together with the new engine, so
+        /// a table whose engine was changed always has it: see `MergeTreeData::max_part_level_of_previous_engines`.
+        /// It is also what makes a server that knows nothing about the levels of previous engines refuse the table.
+        auto settings_changes_ast = metadata.getSettingsChanges();
+        if (!settings_changes_ast)
+        {
+            auto changes = make_intrusive<ASTSetQuery>();
+            changes->is_standalone = false;
+            settings_changes_ast = std::move(changes);
+        }
+        settings_changes_ast->as<ASTSetQuery &>().changes.setSetting("engine_was_modified", Field(UInt64(1)));
+        metadata.setSettingsChanges(settings_changes_ast);
     }
     else
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong parameter type in ALTER query");

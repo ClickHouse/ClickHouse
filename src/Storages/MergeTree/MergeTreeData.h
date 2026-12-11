@@ -2067,6 +2067,10 @@ protected:
     /// the new engine produces by a merge gets a greater level (see `getLevelForMergedPart`).
     /// Zero if the engine was never changed. It is set while the parts are loaded and does not change
     /// afterwards. It is stored in the file `ENGINE_CHANGE_FILE_NAME` in the directory of the table.
+    /// The file is taken into account only if the table has the setting `engine_was_modified`, which
+    /// `MODIFY ENGINE` adds to the definition of the table together with the new engine. A server that
+    /// does not know the setting does not load the table, so it cannot merge the old parts, or read them
+    /// with `FINAL`, as if their levels were levels of the current engine.
     UInt32 max_part_level_of_previous_engines = 0;
 
     /// The content of the file `ENGINE_CHANGE_FILE_NAME`.
@@ -2083,14 +2087,16 @@ protected:
     /// Returns false if no disk of the table can be written to.
     [[nodiscard]] bool writeEngineChangeState(const EngineChangeState & state) const;
 
-    /// Sets `max_part_level_of_previous_engines` from the file. If the engine change is pending, this is the
-    /// first load with the new engine: every part found on the disks, in `detached` too, was written by
-    /// another engine, so the value is raised to the maximum of their levels and stored (if `can_write`).
+    /// Sets `max_part_level_of_previous_engines` from the file. It is called for a table with the setting
+    /// `engine_was_modified`. If the engine change is pending, this is the first load with the new engine:
+    /// every part found on the disks, in `detached` too, was written by another engine, so the value is
+    /// raised to the maximum of their levels and stored (if `can_write`). The same is done if there is no file.
     void loadMaxPartLevelOfPreviousEngines(UInt32 max_part_level_on_disks, bool can_write);
 
-    /// Makes the next load of the table distrust the levels of all the parts it finds. Called by
-    /// `MODIFY ENGINE` before the new engine is written to the metadata of the table.
-    void setEngineChangePending() const;
+    /// Called by `MODIFY ENGINE` before the new engine is written to the metadata of the table.
+    /// If the merge semantics changes, makes the next load of the table distrust the levels of all the parts
+    /// it finds. Otherwise only makes sure that the file exists, so that the levels stay trusted as they are.
+    void storeEngineChange(bool merge_semantics_changed) const;
 
     static const MergeTreePartInfo & dataPartPtrToInfo(const DataPartPtr & part)
     {

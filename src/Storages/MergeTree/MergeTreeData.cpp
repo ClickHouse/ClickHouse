@@ -357,6 +357,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool table_disk;
     extern const MergeTreeSettingsSeconds empty_parts_lifetime;
     extern const MergeTreeSettingsBool enable_mixed_granularity_parts;
+    extern const MergeTreeSettingsBool engine_was_modified;
     extern const MergeTreeSettingsBool escape_index_filenames;
     extern const MergeTreeSettingsBool fsync_after_insert;
     extern const MergeTreeSettingsBool fsync_part_directory;
@@ -905,9 +906,12 @@ bool MergeTreeData::writeEngineChangeState(const EngineChangeState & state) cons
 
 void MergeTreeData::loadMaxPartLevelOfPreviousEngines(UInt32 max_part_level_on_disks, bool can_write)
 {
+    /// Without the file nothing is known about the parts that are found, so none of their levels is trusted.
+    /// It is so if the file is lost. A table that is created with the setting, for example by
+    /// `CREATE TABLE ... AS` or by `RESTORE`, has no file as well, but it has no parts yet.
     auto state = readEngineChangeState();
     if (!state)
-        return;
+        state = EngineChangeState{.max_part_level_of_previous_engines = 0, .pending = true};
 
     if (state->pending)
     {
@@ -929,22 +933,30 @@ void MergeTreeData::loadMaxPartLevelOfPreviousEngines(UInt32 max_part_level_on_d
         const bool is_stored = can_write && writeEngineChangeState(*state);
 
         LOG_INFO(log,
-            "The engine of the table was changed by ALTER TABLE ... MODIFY ENGINE. The parts with levels up to {} "
-            "were written by the previous engines, and their levels are not taken as a proof that their rows are merged{}",
+            "The table has the setting `engine_was_modified`. The parts with levels up to {} are taken as written "
+            "by the previous engines of the table, and their levels are not taken as a proof that their rows are merged{}",
             max_level, is_stored ? "" : " (it is not stored, because the table cannot be written to)");
     }
 
     max_part_level_of_previous_engines = state->max_part_level_of_previous_engines;
 }
 
-void MergeTreeData::setEngineChangePending() const
+void MergeTreeData::storeEngineChange(bool merge_semantics_changed) const
 {
-    auto state = readEngineChangeState().value_or(EngineChangeState{});
-    if (state.pending)
+    auto state = readEngineChangeState();
+
+    /// The levels are already distrusted on the next load, or nothing changes for them.
+    if (state && (state->pending || !merge_semantics_changed))
         return;
 
-    state.pending = true;
-    if (!writeEngineChangeState(state))
+    /// Without the file, what this table knows about its previous engines is only in memory.
+    /// It is stored even if the merge semantics is the same: the table gets the setting `engine_was_modified`,
+    /// and a table with the setting and without the file trusts no levels.
+    if (!state)
+        state = EngineChangeState{.max_part_level_of_previous_engines = max_part_level_of_previous_engines, .pending = false};
+
+    state->pending = merge_semantics_changed;
+    if (!writeEngineChangeState(*state))
         throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
             "Cannot store the state of the engine change of table {}: none of its disks can be written to",
             getStorageID().getNameForLogs());
@@ -3467,14 +3479,14 @@ void MergeTreeData::applyEngineModification(const ASTPtr & new_engine_ast, const
             assertNoPatchesForParts(partition_parts, getPatchPartsVectorForPartition(partition_id), "MODIFY ENGINE = " + engine_func->name);
     }
 
-    /// The parts that exist now, and the ones that this engine writes until the table is loaded with the
-    /// new one, are not merged the way the new engine merges, whatever their levels are. It must be
-    /// known on that load, so it is stored before the new engine gets into the metadata of the table.
-    /// It is not taken back if this ALTER fails later: whether the new engine got into the metadata is not
-    /// always known then, and distrusting the levels for nothing costs only the optimizations for merged
-    /// parts until the parts are merged again, while trusting them wrongly gives wrong results.
-    if (!merging_params.hasSameMergeSemantics(new_params))
-        setEngineChangePending();
+    /// If the merge semantics changes, the parts that exist now, and the ones that this engine writes until
+    /// the table is loaded with the new one, are not merged the way the new engine merges, whatever their
+    /// levels are. It must be known on that load, so it is stored before the new engine gets into the
+    /// metadata of the table. It is not taken back if this ALTER fails later. The file is read only by a table
+    /// with the setting `engine_was_modified`, which gets into the metadata together with the new engine.
+    /// If the table already had the setting, its levels are distrusted for nothing, which costs only the
+    /// optimizations for merged parts until the parts are merged again.
+    storeEngineChange(/*merge_semantics_changed=*/ !merging_params.hasSameMergeSemantics(new_params));
 
     LOG_INFO(log, "MODIFY ENGINE: merge semantics will change from {} to {} on next table load",
         merging_params.getModeName().empty() ? "MergeTree" : merging_params.getModeName(),
@@ -4289,10 +4301,6 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
 
     ThreadPoolCallbackRunnerLocal<void> runner(getActivePartsLoadingThreadPool().get(), ThreadName::MERGETREE_LOAD_ACTIVE_PARTS);
 
-    /// The file exists only in a table whose engine was changed, so it is looked for in the listing
-    /// of the directory, which is needed anyway, instead of asking every disk of every table for it.
-    std::atomic_bool has_engine_change_file = false;
-
     bool all_disks_are_readonly = true;
     for (size_t i = 0; i < disks.size(); ++i)
     {
@@ -4309,18 +4317,11 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
         /// expected_parts outlives runner
         /// unexpected_disk_parts references unexpected_parts_to_load_by_disk which outlives runner
         /// disk_parts references parts_to_load_by_disk which outlives runner
-        /// has_engine_change_file outlives runner
-        runner.enqueueAndKeepTrack([&expected_parts, &unexpected_disk_parts, &disk_parts, &has_engine_change_file, this, disk_ptr, component_name = Coordination::getCurrentComponent()]()
+        runner.enqueueAndKeepTrack([&expected_parts, &unexpected_disk_parts, &disk_parts, this, disk_ptr, component_name = Coordination::getCurrentComponent()]()
         {
             auto local_component_guard = Coordination::setCurrentComponent(component_name);
             for (auto it = disk_ptr->iterateDirectory(relative_data_path); it->isValid(); it->next())
             {
-                if (it->name() == MergeTreeData::ENGINE_CHANGE_FILE_NAME)
-                {
-                    has_engine_change_file = true;
-                    continue;
-                }
-
                 /// Skip temporary directories, file 'format_version.txt' and directory 'detached'.
                 if (startsWith(it->name(), "tmp")
                     || it->name() == MergeTreeData::FORMAT_VERSION_FILE_NAME
@@ -4344,7 +4345,9 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
     /// Check if the table is explicitly marked as readonly via the `table_readonly` setting.
     const bool is_table_readonly = (*settings)[MergeTreeSetting::table_readonly];
 
-    if (has_engine_change_file)
+    /// Only `ALTER TABLE ... MODIFY ENGINE` writes the file, and it sets the setting in the same definition
+    /// that gets the new engine. So the other tables do not ask their disks for the file.
+    if ((*settings)[MergeTreeSetting::engine_was_modified])
     {
         /// All the directories, not only the parts that become active: a part that is covered now
         /// can be restored later, if the part that covers it turns out to be broken.
@@ -8526,11 +8529,20 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
 
     if (old_metadata.hasSettingsChanges())
+    {
+        auto current_changes = old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes;
+
+        /// `MODIFY ENGINE` sets `engine_was_modified` itself, and it is the only command that is allowed to.
+        /// The other commands of this ALTER still cannot change it or remove it.
+        if (std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_ENGINE; }))
+            current_changes.setSetting("engine_was_modified", Field(UInt64(1)));
+
         checkSettingsChange(
-            old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
+            current_changes,
             new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
             local_context,
             disk_setting_changed);
+    }
 
     if (!dropped_columns.empty())
     {

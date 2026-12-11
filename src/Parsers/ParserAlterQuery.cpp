@@ -2493,12 +2493,18 @@ ALTER TABLE [db].name [ON CLUSTER cluster] MODIFY ENGINE = new_engine
 
 Changes the engine of a [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree)-family table, for example a plain `MergeTree` table into a [`ReplacingMergeTree`](/reference/engines/table-engines/mergetree-family/replacingmergetree), [`SummingMergeTree`](/reference/engines/table-engines/mergetree-family/summingmergetree), [`AggregatingMergeTree`](/reference/engines/table-engines/mergetree-family/aggregatingmergetree), [`CollapsingMergeTree`](/reference/engines/table-engines/mergetree-family/collapsingmergetree), [`VersionedCollapsingMergeTree`](/reference/engines/table-engines/mergetree-family/versionedcollapsingmergetree), [`CoalescingMergeTree`](/reference/engines/table-engines/mergetree-family/coalescingmergetree) or [`GraphiteMergeTree`](/reference/engines/table-engines/mergetree-family/graphitemergetree).
 
-Only the merge semantics change. The columns, `ORDER BY`, `PARTITION BY`, `PRIMARY KEY`, `SAMPLE BY` and table settings are kept. Existing data is not rewritten.
+Only the merge semantics change. The columns, `ORDER BY`, `PARTITION BY`, `PRIMARY KEY`, `SAMPLE BY` and table settings are kept, and the setting `engine_was_modified`, described below, is added. Existing data is not rewritten.
 
 <Note>
 A part keeps its merge level, the one shown in `system.parts`. Normally, a part above level zero is known to be merged by the engine of the table, so `FINAL` and merges do not look for rows with equal sorting keys inside it. The parts that exist when the engine change takes effect were merged by the previous engine, so their levels are not trusted: `SELECT ... FINAL` and merges, including `OPTIMIZE TABLE ... FINAL`, process them like parts that were never merged, and collapse the rows with equal sorting keys that the previous engine left in one part. The table remembers the highest level of such parts in the file `engine_change.txt` of its data directory, and the parts merged by the new engine get higher levels. In a backup, such parts are stored with level zero.
 
 Until the new engine merges the old parts, `FINAL` queries over them can be slower, because the optimizations for merged parts, such as `do_not_merge_across_partitions_select_final`, do not apply to them.
+</Note>
+
+<Note>
+`MODIFY ENGINE` adds the MergeTree setting `engine_was_modified` to the definition of the table, where `SHOW CREATE TABLE` shows it. It tells the server to take the file `engine_change.txt` into account, and it cannot be changed or removed with `MODIFY SETTING` or `RESET SETTING`.
+
+A server version that does not support `MODIFY ENGINE` does not know this setting and refuses to load the table. It is intended: such a version would trust the levels of the old parts and return rows that are not merged. So after `MODIFY ENGINE`, the server cannot be downgraded to such a version while the table exists. Do not remove the setting from the metadata of the table to make an older version load it.
 </Note>
 
 ```sql
