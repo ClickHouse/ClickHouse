@@ -751,8 +751,18 @@ namespace
 
         };
 
+        /// Inference descends only into the kinds of types_to_descend and merges the others together with the simple types.
+        const TypeIndexesSet types_to_descend = {TypeIndex::Nullable, TypeIndex::Array, TypeIndex::Tuple, TypeIndex::Map};
+        const TypeIndexesSet types_to_not_descend = {TypeIndex::LowCardinality, TypeIndex::Object, TypeIndex::Variant};
+
         auto transform_complex_types = [&](DataTypes & data_types, TypeIndexesSet & type_indexes)
         {
+            if (std::ranges::none_of(types_to_descend, [&](TypeIndex index) { return type_indexes.contains(index); }))
+            {
+                transform_simple_types(data_types, type_indexes);
+                return;
+            }
+
             /// Make types Nullable if needed.
             transformNullableTypes(data_types, type_indexes, settings);
 
@@ -787,7 +797,7 @@ namespace
                 transformVariant(data_types, type_indexes);
         };
 
-        transformTypesRecursively(types, transform_simple_types, transform_complex_types, &settings);
+        transformTypesRecursively(types, transform_simple_types, transform_complex_types, &settings, types_to_not_descend);
     }
 
     template <bool is_json>
