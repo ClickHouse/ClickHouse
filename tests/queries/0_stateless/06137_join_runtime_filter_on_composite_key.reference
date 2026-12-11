@@ -24,41 +24,8 @@ Runtime filter (bloom filter)
 -- merged partial filters
 300	13499850
 300	13499850
--- kinds of join
-300	13499850
-300	13499850
-89700	4036455150
-150	10126575
-150	10126575
--- three keys, with casts to the common types
-300	13499850
-300	13499850
-300	13499850
--- Nullable and LowCardinality keys
-210	9454500
-210	9454500
-210	9454500
-240	10835880
-240	10835880
--- tuple as a key
-720	31281750
-720	31281750
-720	31281750
--- index analysis
-300	13499850
-300	13499850
--- index analysis, Nullable primary key
-159	7121030
-159	7121030
-14468	642583229
-14468	642583229
 -- rows rejected by the filters
 06137_bloom_off	0
 06137_exact_off	0
 06137_exact_on	89700
 06137_bloom_on	1
--- granules dropped
-06137_index_nullable_and	1
-06137_index_nullable_tuple	1
-06137_index_off	0
-06137_index_on	1
