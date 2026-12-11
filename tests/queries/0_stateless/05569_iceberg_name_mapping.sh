@@ -111,7 +111,8 @@ AROUND_10_20="[(9., 19.), (11., 19.), (11., 21.), (9., 21.)]"
 
 LAZY="query_plan_optimize_lazy_materialization = 1, query_plan_optimize_lazy_materialization_for_object_storage = 1"
 RUNTIME_FILTER="join_algorithm = 'hash', query_plan_join_swap_table = 0, enable_join_runtime_filters = 1, \
-enable_join_runtime_filters_index_analysis = 1, use_join_runtime_filters_for_iceberg_pruning = 1, use_iceberg_partition_pruning = 1"
+enable_join_runtime_filters_index_analysis = 1, use_join_runtime_filters_for_iceberg_pruning = 1, use_iceberg_partition_pruning = 1, \
+join_runtime_filter_min_probe_rows = 0"
 
 $CLICKHOUSE_LOCAL -q "
 SELECT 'struct, list and map fields';
