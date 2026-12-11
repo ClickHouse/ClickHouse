@@ -2914,9 +2914,13 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         }
     }
 
-    /// The database engine cannot keep column identities (and UUIDs may have been generated on the
-    /// initiator of an `ON CLUSTER` query), so they are dropped before the metadata is written.
-    if (!create.isTemporary() && create.columns_list && target_database && !database_supports_uuids)
+    /// A database that cannot keep identities never stores one, including the columns an engine copies
+    /// from another table (`ENGINE = Merge`) or infers while it is constructed.
+    const bool reset_column_uuids = !create.isTemporary() && target_database && !database_supports_uuids;
+
+    /// UUIDs may have been generated on the initiator of an `ON CLUSTER` query), so they are dropped
+    /// before the metadata is written.
+    if (create.columns_list && reset_column_uuids)
         create.resetColumnUUIDs();
 
     /// The UUIDs are minted on the initiator, so that every host of an `ON CLUSTER` query (and every
@@ -3100,7 +3104,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         || (create.replace_view && (database->getEngineName() == "Atomic" || database->getEngineName() == "Replicated")))
     {
         chassert(!ddl_guard);
-        return doCreateOrReplaceTable(create, properties, mode, generate_column_uuids);
+        return doCreateOrReplaceTable(create, properties, mode, generate_column_uuids, reset_column_uuids);
     }
 
     /// A plain `CREATE TABLE ... AS SELECT` (no REPLACE) on an Atomic database is executed by creating a
@@ -3125,7 +3129,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         && database && database->getUUID() != UUIDHelpers::Nil)
     {
         chassert(!ddl_guard);
-        return doCreateOrReplaceTable(create, properties, mode, generate_column_uuids);
+        return doCreateOrReplaceTable(create, properties, mode, generate_column_uuids, reset_column_uuids);
     }
 
     /// An atomically populated materialized view also needs the DDL guard of its *source table's name*
@@ -3206,7 +3210,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     }
 
     /// Actually creates table
-    bool created = doCreateTable(create, properties, ddl_guard, mode, generate_column_uuids);
+    bool created = doCreateTable(create, properties, ddl_guard, mode, generate_column_uuids, reset_column_uuids);
 
     if (!created)   /// Table already exists
     {
@@ -3332,12 +3336,11 @@ catch (...)
     throw;
 }
 
-/// A table function rebuilds its columns from its arguments, so the UUIDs of the normalized definition
-/// may be missing from the storage it returns (e.g. `filesystem` has a fixed schema and ignores the
-/// cached columns). Publish them, so that `system.columns` and the stored metadata agree.
-void publishColumnUUIDs(IStorage & storage, const ColumnsDescription & definition, ContextPtr context)
+}
+
+void InterpreterCreateQuery::publishColumnUUIDs(IStorage & storage, const ColumnsDescription & definition, ContextPtr query_context)
 {
-    auto metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+    auto metadata = storage.getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
 
     auto columns = metadata->getColumns();
     Names columns_to_update;
@@ -3359,12 +3362,46 @@ void publishColumnUUIDs(IStorage & storage, const ColumnsDescription & definitio
     storage.setInMemoryMetadata(updated_metadata);
 }
 
+void InterpreterCreateQuery::applyColumnUUIDPolicyToInferredColumns(
+    IStorage & storage, ASTCreateQuery & create, bool generate_column_uuids, bool reset_column_uuids) const
+{
+    if (!generate_column_uuids && !reset_column_uuids)
+        return;
+
+    auto metadata = storage.getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
+    auto columns = metadata->getColumns();
+
+    Names columns_to_update;
+    for (const auto & column : columns)
+    {
+        if (generate_column_uuids && column.uuid == UUIDHelpers::Nil)
+            columns_to_update.push_back(column.name);
+        else if (reset_column_uuids && column.uuid != UUIDHelpers::Nil)
+            columns_to_update.push_back(column.name);
+    }
+
+    if (columns_to_update.empty())
+        return;
+
+    for (const auto & name : columns_to_update)
+        columns.modify(name, [&](ColumnDescription & column)
+        {
+            column.uuid = generate_column_uuids ? UUIDHelpers::generateV4() : UUIDHelpers::Nil;
+        });
+
+    StorageInMemoryMetadata updated_metadata = *metadata;
+    updated_metadata.setColumns(columns);
+    storage.setInMemoryMetadata(updated_metadata);
+
+    /// The stored definition is the query, so it has to carry the final identities too.
+    if (create.columns_list)
+        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(columns));
 }
 
 bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                                            const InterpreterCreateQuery::TableProperties & properties,
                                            DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode,
-                                           bool generate_column_uuids)
+                                           bool generate_column_uuids, bool reset_column_uuids)
 {
     if (create.isTemporary())
     {
@@ -3592,8 +3629,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         res = table_function->execute(table_function_ast, getContext(), create.getTable(), properties.columns, /*use_global_context=*/true, /*is_insert_query=*/true);
         res->renameInMemory({create.getDatabase(), create.getTable(), create.uuid});
 
-        if (generate_column_uuids)
-            publishColumnUUIDs(*res, properties.columns, getContext());
+        /// A table function rebuilds its columns from its arguments; the definition carries the identities,
+        /// so publish them for every mode, including `ATTACH` and DDL replays (it only fills missing ones).
+        publishColumnUUIDs(*res, properties.columns, getContext());
 
         /// A table engine picks the comment up from the arguments the storage factory passes to it,
         /// while a table function does not receive it at all, so apply it here: otherwise the comment
@@ -3646,6 +3684,12 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             /// If schema was inferred while storage creation, add columns description to create query.
             auto & create_query = query_ptr->as<ASTCreateQuery &>();
             addColumnsDescriptionToCreateQueryIfNecessary(create_query, res);
+
+            /// The engine may infer the columns while it is constructed (`File`, `URL`, `Distributed`) or copy
+            /// them from another table (`Merge`), so the column UUID policy has to cover the inferred list too.
+            if (properties.columns.empty() && !create.is_dictionary && res->getName() != "Alias")
+                applyColumnUUIDPolicyToInferredColumns(*res, create_query, generate_column_uuids, reset_column_uuids);
+
             /// Add any inferred engine args if needed. For example, data format for engines File/S3/URL/etc
             if (auto * engine_args = getEngineArgsFromCreateQuery(create_query))
                 res->addInferredEngineArgsToCreateQuery(*engine_args, getContext());
@@ -3765,7 +3809,7 @@ void InterpreterCreateQuery::throwIfTooManyEntities(ASTCreateQuery & create) con
 
 BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(
     ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode,
-    bool generate_column_uuids)
+    bool generate_column_uuids, bool reset_column_uuids)
 {
     /// This function creates the table under a temporary name, populates it, and then atomically publishes it
     /// under the final name. It serves both REPLACE / CREATE OR REPLACE (publish via EXCHANGE / rename) and a
@@ -3989,7 +4033,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(
         DDLGuardPtr ddl_guard;
         InterpreterCreateQuery create_interpreter(query_ptr, create_context);
         create_interpreter.setInternal(internal);
-        [[maybe_unused]] bool done = create_interpreter.doCreateTable(create, properties, ddl_guard, mode, generate_column_uuids);
+        [[maybe_unused]] bool done = create_interpreter.doCreateTable(create, properties, ddl_guard, mode, generate_column_uuids, reset_column_uuids);
         ddl_guard.reset();
         chassert(done);
         created = true;

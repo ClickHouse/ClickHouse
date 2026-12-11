@@ -1195,7 +1195,11 @@ bool StorageReplicatedMergeTree::createTableIfNotExistsAttempt(const StorageMeta
 
         ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path + "/metadata", metadata_str,
             zkutil::CreateMode::Persistent));
-        ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path + "/columns", metadata_snapshot->getColumns().toString(true),
+        /// The table's schema in ZooKeeper carries the column identities, so that the definition rebuilt from
+        /// it (`BACKUP`, replica cloning, `registerStorageMergeTree`) keeps them. Structure comparisons ignore
+        /// them (`ColumnsDescription::operator==` uses the identity-free text form).
+        ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path + "/columns",
+            metadata_snapshot->getColumns().toString(/*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true),
             zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path + "/log", "",
             zkutil::CreateMode::Persistent));
@@ -1251,7 +1255,8 @@ bool StorageReplicatedMergeTree::createTableIfNotExistsAttempt(const StorageMeta
             zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(replica_path + "/metadata", metadata_str,
             zkutil::CreateMode::Persistent));
-        ops.emplace_back(zkutil::makeCreateRequest(replica_path + "/columns", metadata_snapshot->getColumns().toString(true),
+        ops.emplace_back(zkutil::makeCreateRequest(replica_path + "/columns",
+            metadata_snapshot->getColumns().toString(/*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true),
             zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(replica_path + "/metadata_version", toString(metadata_snapshot->getMetadataVersion()),
             zkutil::CreateMode::Persistent));

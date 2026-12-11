@@ -96,6 +96,10 @@ public:
     /// (ordinary views and external-target materialized views).
     /// The codecs declared with `CODEC name (...)` in the list are applied to the columns. `columns_list.columns` must not be null.
     static ColumnsDescription getColumnsDescription(const ASTColumns & columns_list, ContextPtr context, LoadingStrictnessLevel mode, bool is_restore_from_backup = false, bool check_defaults_over_virtual_columns = true);
+
+    /// A table function may rebuild its columns from its arguments and drop the UUIDs that the definition
+    /// carries; publish them onto the storage, so that `system.columns` agrees with the metadata.
+    static void publishColumnUUIDs(IStorage & storage, const ColumnsDescription & definition, ContextPtr query_context);
     static ConstraintsDescription
     getConstraintsDescription(
         const ASTExpressionList * constraints,
@@ -173,8 +177,12 @@ private:
     void checkDictionaryEngineAccess(ASTCreateQuery & create) const;
 
     /// Create IStorage and add it to database. If table already exists and IF NOT EXISTS specified, do nothing and return false.
-    bool doCreateTable(ASTCreateQuery & create, const TableProperties & properties, DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode, bool generate_column_uuids);
-    BlockIO doCreateOrReplaceTable(ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode, bool generate_column_uuids);
+    bool doCreateTable(ASTCreateQuery & create, const TableProperties & properties, DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode, bool generate_column_uuids, bool reset_column_uuids);
+    BlockIO doCreateOrReplaceTable(ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode, bool generate_column_uuids, bool reset_column_uuids);
+    /// The engine may infer its columns while it is constructed (`File`, `URL`, `Distributed`) or copy them
+    /// from another table (`Merge`), so a new table's column UUID policy is applied to the final list here,
+    /// and the stored definition (the create query) is updated to match.
+    void applyColumnUUIDPolicyToInferredColumns(IStorage & storage, ASTCreateQuery & create, bool generate_column_uuids, bool reset_column_uuids) const;
     BlockIO doCreateOrReplaceTemporaryTable(ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode);
 #if CLICKHOUSE_CLOUD
     /// Converts the "*MergeTree" table engine to "Replicated*MergeTree" or "Shared*MergeTree" if the corresponding settings are enabled.

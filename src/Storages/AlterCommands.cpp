@@ -1341,11 +1341,24 @@ void AlterCommand::apply(
             select->clone(), context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
 
         /// A comment, unlike the other column attributes, stays valid for any type the new query gives the column.
+        /// The identity identifies the output column across ALTERs, so it is kept for a column that survives the
+        /// query change too. A genuinely new output column has no previous identity: derive one from the query
+        /// text and the name, so that every host applying the same `MODIFY QUERY` computes the same UUID. The
+        /// derivation is skipped while the view has no identities at all (the feature is disabled, or the
+        /// database cannot keep them).
+        const bool identities_are_used = std::any_of(metadata.columns.begin(), metadata.columns.end(),
+            [](const ColumnDescription & column) { return column.uuid != UUIDHelpers::Nil; });
+
         ColumnsDescription new_columns;
         for (const auto & column : as_select_sample->getNamesAndTypesList())
         {
             const auto * previous_column = metadata.columns.tryGet(column.name);
-            new_columns.add(ColumnDescription(column.name, column.type, previous_column ? previous_column->comment : String{}));
+            ColumnDescription description(column.name, column.type, previous_column ? previous_column->comment : String{});
+            if (previous_column)
+                description.uuid = previous_column->uuid;
+            else if (identities_are_used)
+                description.uuid = UUIDHelpers::makeUUIDv4FromHash(select->formatForLogging() + "." + column.name);
+            new_columns.add(std::move(description));
         }
         metadata.columns = std::move(new_columns);
     }
