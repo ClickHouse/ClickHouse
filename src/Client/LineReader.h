@@ -32,12 +32,15 @@ public:
         /// Supplies additional completion candidates for the current input (e.g. the predictions of
         /// the autocomplete model), unique and ordered by relevance, most relevant first. Candidates
         /// matching the typed prefix are ranked above everything else, in the returned order.
+        /// `prefix` is the text up to the cursor, and its last `prefix_length` bytes are the word
+        /// being typed.
         using Callback = std::function<Words(const String & prefix, size_t prefix_length)>;
 
         /// Get vector for the matched range of words if any. Words supplied by the completions
         /// callback are ranked first, then words used earlier in this session, then
         /// `priority_words` (identifiers present in the current input line), so the most relevant
-        /// completions come first.
+        /// completions come first. `prefix_length` is the length of the word being typed as the
+        /// line editor counts it, in code points.
         LineEditor::Completions getCompletions(
             const String & prefix, size_t prefix_length, const char * break_characters,
             const Words & priority_words = {});

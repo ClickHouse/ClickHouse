@@ -46,6 +46,7 @@
 #include <fmt/format.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/UTF8Helpers.h>
 #include <Common/quoteString.h>
 #include "config.h" // USE_CLIENT_AI
 
@@ -439,6 +440,15 @@ LineReader::Suggest::Words LineReader::Suggest::getMatchingWords(
         last_word = std::string_view{prefix}.substr(last_word_pos + 1, std::string::npos);
 
     last_word_empty = last_word.empty();
+
+    /// The line editor measures the word being typed in code points, and here the words are compared and
+    /// cut in bytes of UTF-8: with a word like `да`, two bytes are only its first letter.
+    {
+        const auto * prefix_data = reinterpret_cast<const UInt8 *>(prefix.data());
+        const size_t code_points = UTF8::countCodePoints(prefix_data, prefix.size());
+        prefix_length = prefix.size()
+            - UTF8::computeBytesBeforeCodePoint(prefix_data, prefix.size(), code_points - std::min(prefix_length, code_points));
+    }
 
     std::pair<Words::const_iterator, Words::const_iterator> range;
 
@@ -857,9 +867,9 @@ LineReader::LineReader(Options && options)
     /// machinery.
     ///
     /// The model predicts the *next* token, so it must see the context *before* the word being
-    /// typed: `prefix` is the text up to the cursor and `prefix_length` the length of that word, so
-    /// the text without its last `prefix_length` characters is the context to predict from, and
-    /// these characters are the beginning of the token to predict (e.g. prefix `SELECT co`,
+    /// typed: `prefix` is the text up to the cursor and `prefix_length` the length of that word in
+    /// bytes, so the text without its last `prefix_length` bytes is the context to predict from,
+    /// and these bytes are the beginning of the token to predict (e.g. prefix `SELECT co`,
     /// length 2 -> predict the tokens that begin with `co` after `SELECT `). The returned words are
     /// unique and ordered most likely first; `Suggest` relies on that order for its ranking.
     ///

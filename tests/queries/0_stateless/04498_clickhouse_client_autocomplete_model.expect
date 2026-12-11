@@ -120,6 +120,14 @@ expect -re {\e\[0;90m(al)?ias`}
 send -- "$DOWN\t"
 run_query "" {\e\[1mquoted alias\e\[0m[^\r\n]*\r\n[^\r\n]*13}
 
+# The line editor counts the word being typed in code points, and the model takes it in bytes: an identifier of
+# characters that take several bytes each is completed as well.
+run_query "SELECT 14 AS `数据`" {\e\[1m数据\e\[0m}
+send -- "SELECT 15 AS `数"
+expect -re {\e\[0;90m(数)?据`}
+send -- "$DOWN\t"
+run_query "" {\e\[1m数据\e\[0m[^\r\n]*\r\n[^\r\n]*15}
+
 send -- "\004"
 expect eof
 
