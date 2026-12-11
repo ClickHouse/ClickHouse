@@ -177,36 +177,13 @@ CREATE TABLE {table_name}(id UInt32, name String, age UInt32, money UInt32) ENGI
     conn.close()
 
 
-@pytest.mark.parametrize("replace_query", ["true", "false", "1", "0"])
-def test_replace_query_literals(started_cluster, replace_query):
-    table_name = f"test_replace_query_{replace_query}"
-    node1.query(f"DROP TABLE IF EXISTS {table_name}")
-
-    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
-    drop_mysql_table(conn, table_name)
-    create_mysql_table(conn, table_name)
-
-    node1.query(
-        f"""
-        CREATE TABLE {table_name}
-        (id UInt32, name String, age UInt32, money UInt32)
-        ENGINE = MySQL('mysql80:3306', 'clickhouse', '{table_name}', 'root', '{mysql_pass}', {replace_query});
-        """
-    )
-    assert node1.query(f"SELECT count() FROM {table_name}").rstrip() == "0"
-
-    conn.close()
-
-
 @pytest.mark.parametrize(
     "replace_query, expected_replace",
     [("true", True), ("false", False), ("1", True), ("0", False)],
 )
-@pytest.mark.parametrize("override", [False, True], ids=["stored", "override"])
-def test_named_collection_replace_query_literals(
-    started_cluster, replace_query, expected_replace, override
-):
-    table_name = f"test_named_replace_query_{replace_query}_{int(override)}"
+@pytest.mark.parametrize("mode", ["positional", "stored", "override"])
+def test_replace_query_literals(started_cluster, replace_query, expected_replace, mode):
+    table_name = f"test_replace_query_{replace_query}_{mode}"
     collection_name = f"{table_name}_collection"
     node1.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
     node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection_name}")
@@ -216,19 +193,24 @@ def test_named_collection_replace_query_literals(
         drop_mysql_table(conn, table_name)
         create_mysql_table(conn, table_name)
 
-        # Use the opposite value in the collection when testing an override.
-        stored_replace_query = int(not expected_replace) if override else replace_query
-        node1.query(
-            f"""
-            CREATE NAMED COLLECTION {collection_name} AS
-                host = 'mysql80', port = 3306, database = 'clickhouse',
-                table = '{table_name}', user = 'root', password = '{mysql_pass}',
-                replace_query = {stored_replace_query} OVERRIDABLE
-            """
-        )
-        args = collection_name
-        if override:
-            args += f", replace_query = {replace_query}"
+        if mode == "positional":
+            args = f"'mysql80:3306', 'clickhouse', '{table_name}', 'root', '{mysql_pass}', {replace_query}"
+        else:
+            # Use the opposite value in the collection when testing an override.
+            stored_replace_query = (
+                int(not expected_replace) if mode == "override" else replace_query
+            )
+            node1.query(
+                f"""
+                CREATE NAMED COLLECTION {collection_name} AS
+                    host = 'mysql80', port = 3306, database = 'clickhouse',
+                    table = '{table_name}', user = 'root', password = '{mysql_pass}',
+                    replace_query = {stored_replace_query} OVERRIDABLE
+                """
+            )
+            args = collection_name
+            if mode == "override":
+                args += f", replace_query = {replace_query}"
 
         node1.query(
             f"""
