@@ -5397,7 +5397,7 @@ TemporaryDataOnDiskScopePtr MergeTreeData::createPartDiskTemporaryDataScope(cons
     String name = "tmp_data_" + (postfix.empty() ? "" : postfix + "_") + toString(UUIDHelpers::generateV4());
     auto claim = claimTemporaryPartDirectory(disk, name, /*may_have_leftover=*/ false);
 
-    String directory = fs::path(relative_data_path) / name;
+    String directory = pathToGenericString(fs::path(relative_data_path) / name);
     disk->createDirectories(directory);
     return std::make_shared<PartDiskTemporaryDataScope>(settings, disk, directory, std::move(claim), log.load());
 }

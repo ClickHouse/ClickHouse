@@ -1117,7 +1117,7 @@ private:
     mutable std::mutex registered_mark_cache_keys_mutex;
     /// Only a region read of a JSON column registers keys here, so it stays unallocated on other parts. Server-owned: it
     /// lives as long as the part, not as the query that registers first.
-    using MarkCacheKeys = std::unordered_set<UInt128, UInt128TrivialHash, std::equal_to<UInt128>, ServerOwnedAllocator<UInt128>>;
+    using MarkCacheKeys = std::unordered_set<UInt128, UInt128TrivialHash, std::equal_to<>, ServerOwnedAllocator<UInt128>>;
     mutable std::shared_ptr<MarkCacheKeys> registered_mark_cache_keys TSA_GUARDED_BY(registered_mark_cache_keys_mutex);
 
     /// If it's true then the statistics of this part may have been put into the statistics cache.
