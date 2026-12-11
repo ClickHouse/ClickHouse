@@ -41,6 +41,7 @@ public:
         const UInt16 port;
         const bool is_local;
         const bool secure;
+        const bool send_client_certificate = true;
         /// Set for a source that reads from this server and names no credentials, if the dictionary has SQL security
         /// (see `getSQLSecurityOfSourceWithoutCredentials`). The queries are then not run by a user who authenticates
         /// with `user` and `password`, but by `definer` (`DEFINER`) or without a user, with full access (`NONE`).

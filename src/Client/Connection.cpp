@@ -63,6 +63,8 @@
 
 #if USE_SSL
 #    include <Poco/Net/SecureStreamSocket.h>
+#    include <Poco/Net/SecureStreamSocketImpl.h>
+#    include <openssl/ssl.h>
 #endif
 
 namespace CurrentMetrics
@@ -124,6 +126,7 @@ Connection::Connection(const String & host_, UInt16 port_,
     , std::shared_ptr<JWTProvider> jwt_provider_
 #endif
     , SocketFactory socket_factory_
+    , bool send_client_certificate_
 )
     : host(host_), port(port_), default_database(default_database_)
     , user(user_), password(password_)
@@ -141,6 +144,7 @@ Connection::Connection(const String & host_, UInt16 port_,
     , client_name(client_name_)
     , compression(compression_)
     , secure(secure_)
+    , send_client_certificate(send_client_certificate_)
     , tls_sni_override(tls_sni_override_)
     , bind_host(bind_host_)
     , socket_factory(std::move(socket_factory_))
@@ -198,6 +202,19 @@ void Connection::adoptSocket(Poco::Net::StreamSocket connected_socket)
     socket->setBlocking(true);
     current_resolved_address = adopted_address;
     have_more_addresses_to_connect = false;
+}
+
+
+void Connection::removeClientCertificate()
+{
+#if USE_SSL
+    /// `SSL_new` copies the certificate and the certificate callback of the context, so this changes only this connection.
+    SSL * ssl = static_cast<Poco::Net::SecureStreamSocketImpl *>(socket->impl())->ssl();
+    if (!ssl || SSL_in_before(ssl) != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove the client certificate of a TLS connection whose handshake has started");
+    SSL_set_cert_cb(ssl, nullptr, nullptr);
+    SSL_certs_clear(ssl);
+#endif
 }
 
 
@@ -355,6 +372,9 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
             adoptSocket(*socket_to_adopt);
         else
             connectToAnyAddress(timeouts);
+
+        if (static_cast<bool>(secure) && !send_client_certificate)
+            removeClientCertificate();
 
         /// Use handshake timeout as send and receive timeout. Note that in the case of secure sockets,
         /// these timeouts also apply to the TLS handshake. The TLS handshake is deferred until the

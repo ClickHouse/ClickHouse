@@ -6,6 +6,7 @@
 #include <Client/ConnectionPool.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Interpreters/Cluster.h>
+#include <Interpreters/Context.h>
 #include <base/range.h>
 #include <base/sort.h>
 #include <Poco/Util/AbstractConfiguration.h>
@@ -13,6 +14,7 @@
 #include <Common/Config/AbstractConfigurationComparison.h>
 #include <Common/Config/ConfigHelper.h>
 #include <Common/DNSResolver.h>
+#include <Common/NamedCollections/NamedCollections.h>
 #include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isLocalAddress.h>
@@ -180,6 +182,7 @@ Cluster::Address::Address(
     replica_group = info.replica_group;
     port = parsed_host_port.second;
     secure = params.secure ? Protocol::Secure::Enable : Protocol::Secure::Disable;
+    send_client_certificate = params.send_client_certificate;
     bind_host = params.bind_host;
     priority = params.priority;
     if (info.is_local.has_value())
@@ -494,7 +497,8 @@ Cluster::Cluster(const Poco::Util::AbstractConfiguration & config,
                 address.compression,
                 address.secure,
                 address.bind_host,
-                address.priority);
+                address.priority,
+                address.send_client_certificate);
 
             info.pool = std::make_shared<ConnectionPoolWithFailover>(ConnectionPoolPtrs{pool}, settings[Setting::load_balancing]);
             info.per_replica_pools = {std::move(pool)};
@@ -588,6 +592,25 @@ String Cluster::makeShardScopeIdentity(std::string_view prefix, const String & s
 String Cluster::makeKeeperScopeKey(const String & zookeeper_name, const String & zookeeper_path)
 {
     return toString(zookeeper_name.size()) + ':' + zookeeper_name + zookeeper_path;
+}
+
+bool Cluster::canSendClientCertificateToHostsFromQuery(
+    const ContextPtr & context, const NamedCollection * collection, bool consult_setting)
+{
+    const bool restricted = consult_setting
+        ? context->shouldRestrictUserQueryS3Credentials()
+        : context->shouldRestrictUserQueryS3Credentials(/* allow_server_credentials_in_user_queries = */ false);
+    if (!restricted)
+        return true;
+
+    if (!collection || collection->getSourceId() != NamedCollection::SourceId::CONFIG)
+        return false;
+    if (!collection->getOrDefault<String>("addresses_expr", "").empty() || !collection->has("port"))
+        return false;
+    for (const auto * key : {"addresses_expr", "host", "hostname", "port", "secure", "user", "username"})
+        if (collection->isQueryOverridden(key))
+            return false;
+    return true;
 }
 
 Cluster::Cluster(
@@ -735,7 +758,8 @@ void Cluster::addShard(
             replica.compression,
             replica.secure,
             replica.bind_host,
-            replica.priority);
+            replica.priority,
+            replica.send_client_certificate);
 
         all_replicas_pools.emplace_back(replica_pool);
         if (replica.is_local && !treat_local_as_remote)
@@ -916,7 +940,8 @@ Cluster::Cluster(Cluster::ReplicasAsShardsTag, const Cluster & from, const Setti
                     address.compression,
                     address.secure,
                     address.bind_host,
-                    address.priority);
+                    address.priority,
+                    address.send_client_certificate);
 
                 info.pool = std::make_shared<ConnectionPoolWithFailover>(ConnectionPoolPtrs{pool}, settings[Setting::load_balancing]);
                 info.per_replica_pools = {std::move(pool)};

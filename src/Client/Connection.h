@@ -77,6 +77,7 @@ public:
         , std::shared_ptr<JWTProvider> jwt_provider_ = nullptr
 #endif
         , SocketFactory socket_factory_ = &Connection::defaultSocketFactory
+        , bool send_client_certificate_ = true
     );
 
     ~Connection() override;
@@ -307,6 +308,7 @@ private:
     String query_id;
     Protocol::Compression compression;        /// Enable data compression for communication.
     Protocol::Secure secure;             /// Enable data encryption for communication.
+    bool send_client_certificate;        /// Present the client certificate of `openSSL.client` in the TLS handshake.
     String tls_sni_override;             /// Override for TLS SNI field.
     String bind_host;
     SocketFactory socket_factory;
@@ -379,6 +381,7 @@ private:
     /// resolves to, or by taking over a connection that has already been established (see setAdoptedSocket).
     void connectToAnyAddress(const ConnectionTimeouts & timeouts);
     void adoptSocket(Poco::Net::StreamSocket connected_socket);
+    void removeClientCertificate();
     void sendHello();
 
     void cancel() noexcept;

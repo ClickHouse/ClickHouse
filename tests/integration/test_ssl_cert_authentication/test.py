@@ -31,6 +31,17 @@ instance = cluster.add_instance(
     ],
     user_configs=["configs/users_with_ssl_auth.xml"],
 )
+# Its `openSSL.client` holds the certificate of `client1`, i.e. of `john` on `node`.
+initiator = cluster.add_instance(
+    "initiator",
+    main_configs=[
+        "configs/remote_initiator.xml",
+        "certs/client1-cert.pem",
+        "certs/client1-key.pem",
+        "certs/ca-cert.pem",
+    ],
+    user_configs=["configs/initiator_users.xml"],
+)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -768,3 +779,149 @@ def test_session_log_certificate_far_future_validity():
         check_callback=lambda r: r.strip() not in ("", "0"),
     ).strip()
     assert result == "2126", result
+
+
+# `john` has no authentication method on `node` other than the certificate of `client1`, so a read as `john`
+# from `initiator` succeeds exactly when `initiator` presents the certificate of its `openSSL.client`.
+def assert_authentication_failed(query, settings=None):
+    error = initiator.query_and_get_error(query, settings=settings)
+    assert "AUTHENTICATION_FAILED" in error, error
+
+
+def create_dictionary(name, source, settings=None):
+    initiator.query(
+        f"CREATE DICTIONARY IF NOT EXISTS {name} (dummy UInt8) PRIMARY KEY dummy "
+        f"SOURCE(CLICKHOUSE({source})) LAYOUT(FLAT()) LIFETIME(0)",
+        settings=settings,
+    )
+
+
+def test_query_named_host_gets_no_server_certificate():
+    try:
+        for query in [
+            "SELECT * FROM remoteSecure('node:9440', system.one, 'john')",
+            # A destination given in the query, even with the value of the collection.
+            "SELECT * FROM remoteSecure(cert_remote, port = 9440)",
+            # Without `port`, the function name chooses the port.
+            "SELECT * FROM remoteSecure(cert_remote_no_port)",
+        ]:
+            assert_authentication_failed(query)
+
+        initiator.query(
+            "CREATE NAMED COLLECTION IF NOT EXISTS sql_cert_remote AS "
+            "host = 'node', port = 9440, user = 'john', database = 'system', table = 'one'"
+        )
+        assert_authentication_failed("SELECT * FROM remoteSecure(sql_cert_remote)")
+
+        initiator.query(
+            "CREATE TABLE IF NOT EXISTS remote_secure_table (dummy UInt8) "
+            "ENGINE = RemoteSecure('node:9440', 'system', 'one', 'john')"
+        )
+        assert_authentication_failed("SELECT * FROM remote_secure_table")
+
+        initiator.query(
+            "CREATE DATABASE IF NOT EXISTS remote_secure_database "
+            "ENGINE = RemoteSecure('node:9440', 'system', 'john')"
+        )
+        assert_authentication_failed("SELECT * FROM remote_secure_database.one")
+
+        create_dictionary(
+            "literal_dictionary",
+            "HOST 'node' PORT 9440 SECURE 1 USER 'john' DB 'system' TABLE 'one'",
+        )
+        assert_authentication_failed("SYSTEM RELOAD DICTIONARY literal_dictionary")
+
+        create_dictionary("secure_override_dictionary", "NAME cert_dictionary SECURE 1")
+        assert_authentication_failed(
+            "SYSTEM RELOAD DICTIONARY secure_override_dictionary"
+        )
+    finally:
+        initiator.query("DROP DICTIONARY IF EXISTS secure_override_dictionary")
+        initiator.query("DROP DICTIONARY IF EXISTS literal_dictionary")
+        initiator.query("DROP DATABASE IF EXISTS remote_secure_database")
+        initiator.query("DROP TABLE IF EXISTS remote_secure_table")
+        initiator.query("DROP NAMED COLLECTION IF EXISTS sql_cert_remote")
+
+
+def test_operator_configured_destination_keeps_server_certificate():
+    assert initiator.query("SELECT * FROM cluster('cert_cluster', system.one)") == "0\n"
+    assert initiator.query("SELECT * FROM remoteSecure(cert_remote)") == "0\n"
+    # A key that does not choose the destination or the user.
+    assert (
+        initiator.query("SELECT * FROM remoteSecure(cert_remote, table = 'one')")
+        == "0\n"
+    )
+
+    try:
+        create_dictionary("collection_dictionary", "NAME cert_dictionary")
+        initiator.query("SYSTEM RELOAD DICTIONARY collection_dictionary")
+        assert (
+            initiator.query("SELECT dictHas('collection_dictionary', toUInt64(0))")
+            == "1\n"
+        )
+    finally:
+        initiator.query("DROP DICTIONARY IF EXISTS collection_dictionary")
+
+
+def test_server_credentials_setting():
+    allowed = {"allow_server_credentials_in_user_queries": 1}
+    assert (
+        initiator.query(
+            "SELECT * FROM remoteSecure('node:9440', system.one, 'john')",
+            settings=allowed,
+        )
+        == "0\n"
+    )
+
+    # A dictionary created with a DDL query is loaded with the global context, whose profile enables the setting.
+    try:
+        create_dictionary(
+            "allowed_literal_dictionary",
+            "HOST 'node' PORT 9440 SECURE 1 USER 'john' DB 'system' TABLE 'one'",
+            settings=allowed,
+        )
+        assert_authentication_failed(
+            "SYSTEM RELOAD DICTIONARY allowed_literal_dictionary", settings=allowed
+        )
+    finally:
+        initiator.query("DROP DICTIONARY IF EXISTS allowed_literal_dictionary")
+
+
+def test_clickhouse_local_keeps_its_certificate():
+    config = """<clickhouse>
+    <openSSL>
+        <client>
+            <certificateFile>/etc/clickhouse-server/config.d/client1-cert.pem</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/client1-key.pem</privateKeyFile>
+            <caConfig>/etc/clickhouse-server/config.d/ca-cert.pem</caConfig>
+            <verificationMode>strict</verificationMode>
+            <extendedVerification>false</extendedVerification>
+            <invalidCertificateHandler>
+                <name>RejectCertificateHandler</name>
+            </invalidCertificateHandler>
+        </client>
+    </openSSL>
+</clickhouse>"""
+    directory = f"/tmp/local_certificate_{uuid.uuid4().hex}"
+    initiator.exec_in_container(["mkdir", "-p", directory])
+    initiator.exec_in_container(
+        ["bash", "-c", f"cat > {directory}/config.xml <<'EOF'\n{config}\nEOF"]
+    )
+    try:
+        assert (
+            initiator.exec_in_container(
+                [
+                    "clickhouse",
+                    "local",
+                    "--config-file",
+                    f"{directory}/config.xml",
+                    "--path",
+                    f"{directory}/data",
+                    "--query",
+                    "SELECT * FROM remoteSecure('node:9440', system.one, 'john')",
+                ]
+            )
+            == "0\n"
+        )
+    finally:
+        initiator.exec_in_container(["rm", "-rf", directory])

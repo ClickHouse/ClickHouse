@@ -1,0 +1,56 @@
+<clickhouse>
+    <system_profile>server_credentials</system_profile>
+
+    <!-- Every secure connection this server is allowed to make presents the certificate of `client1`,
+         which authenticates as `john` on `node`. -->
+    <openSSL replace="replace">
+        <client>
+            <certificateFile>/etc/clickhouse-server/config.d/client1-cert.pem</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/client1-key.pem</privateKeyFile>
+            <caConfig>/etc/clickhouse-server/config.d/ca-cert.pem</caConfig>
+            <verificationMode>strict</verificationMode>
+            <!-- The certificate of `node` is issued for integration-tests.clickhouse.com. -->
+            <extendedVerification>false</extendedVerification>
+            <invalidCertificateHandler>
+                <name>RejectCertificateHandler</name>
+            </invalidCertificateHandler>
+        </client>
+    </openSSL>
+
+    <remote_servers>
+        <cert_cluster>
+            <shard>
+                <replica>
+                    <host>node</host>
+                    <port>9440</port>
+                    <secure>1</secure>
+                    <user>john</user>
+                </replica>
+            </shard>
+        </cert_cluster>
+    </remote_servers>
+
+    <named_collections>
+        <cert_remote>
+            <host>node</host>
+            <port>9440</port>
+            <user>john</user>
+            <database>system</database>
+            <table>one</table>
+        </cert_remote>
+        <cert_remote_no_port>
+            <host>node</host>
+            <user>john</user>
+            <database>system</database>
+            <table>one</table>
+        </cert_remote_no_port>
+        <cert_dictionary>
+            <host>node</host>
+            <port>9440</port>
+            <secure>1</secure>
+            <user>john</user>
+            <db>system</db>
+            <table>one</table>
+        </cert_dictionary>
+    </named_collections>
+</clickhouse>

@@ -469,7 +469,8 @@ ClusterPtr DatabaseReplicated::updateCluster(bool all_groups, bool force_overwri
         /* bind_host= */ "",
         Priority{1},
         cluster_name,
-        cluster_auth_info.cluster_secret};
+        cluster_auth_info.cluster_secret,
+        /* send_client_certificate= */ true};
 
     /// The shard-scope identity (see `Cluster::getShardScopeIdentity`) is keyed by the Keeper name and
     /// path rather than by `cluster_name`: `<db>` and `all_groups.<db>` are two spellings of this one

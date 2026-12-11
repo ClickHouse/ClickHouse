@@ -3,9 +3,11 @@
 #include <Client/ConnectionPool_fwd.h>
 #include <Core/Protocol.h>
 #include <Core/Types.h>
+#include <Interpreters/Context_fwd.h>
 #include <Common/Macros.h>
 #include <Common/Exception.h>
 #include <Common/MultiVersion.h>
+#include <Common/NamedCollections/NamedCollections_fwd.h>
 #include <Common/Priority.h>
 #include <Common/SecretString.h>
 
@@ -62,6 +64,7 @@ struct ClusterConnectionParameters
     Priority priority{1};
     String cluster_name;
     std::string_view cluster_secret;
+    bool send_client_certificate = false;
 };
 
 /// Cluster contains connection pools to each node
@@ -137,6 +140,10 @@ public:
     /// length-prefixed so the boundary between the two parts cannot slide.
     static String makeKeeperScopeKey(const String & zookeeper_name, const String & zookeeper_path);
 
+    /// A named collection of the server configuration that sets the host and the port names the operator's destination and user.
+    static bool canSendClientCertificateToHostsFromQuery(
+        const ContextPtr & context, const NamedCollection * collection, bool consult_setting = true);
+
     Cluster(const Cluster &)= delete;
     Cluster & operator=(const Cluster &) = delete;
 
@@ -200,6 +207,8 @@ public:
 
         Protocol::Compression compression = Protocol::Compression::Enable;
         Protocol::Secure secure = Protocol::Secure::Disable;
+        /// Whether a secure connection presents the client certificate of the server (`openSSL.client`).
+        bool send_client_certificate = true;
 
         String bind_host;
 
@@ -243,7 +252,7 @@ public:
         /// Returns resolved address if it does resolve.
         [[nodiscard]] std::optional<Poco::Net::SocketAddress> getResolvedAddress() const;
 
-        [[nodiscard]] auto tuple() const { return std::tie(host_name, port, secure, user, password, default_database, bind_host); }
+        [[nodiscard]] auto tuple() const { return std::tie(host_name, port, secure, send_client_certificate, user, password, default_database, bind_host); }
         bool operator==(const Address & other) const { return tuple() == other.tuple(); }
 
     private:

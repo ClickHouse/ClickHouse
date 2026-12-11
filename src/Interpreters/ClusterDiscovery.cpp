@@ -434,7 +434,8 @@ ClusterPtr ClusterDiscovery::makeCluster(const ClusterInfo & cluster_info)
         /* bind_host= */ "",
         /* priority= */ Priority{1},
         /* cluster_name= */ cluster_info.name,
-        /* cluster_secret= */ cluster_info.cluster_secret};
+        /* cluster_secret= */ cluster_info.cluster_secret,
+        /* send_client_certificate= */ true};
     /// The nodes register at `<zk_root>/shards/<server uuid>` with no component for the name the cluster
     /// is configured under, so two `remote_servers` entries over one discovery path read the same znodes
     /// and agree on which shard a node belongs to. Keying the identity by the discovery path rather than
