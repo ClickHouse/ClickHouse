@@ -426,10 +426,8 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
     return splitSingleAndFilter(dag, atoms.front());
 }
 
-/// Combining the remaining filters can evaluate their expressions on rows an earlier filter would discard.
-/// This is safe for deterministic, row-local expressions with no side effects or exceptions, such as `number % 17 AND number % 19`.
-/// Keep `number % 2` separate from `intDiv(10, number)` so the division only sees rows with a nonzero divisor.
-/// Reject lambda expressions because their bodies live in separate DAGs.
+/// Checks whether the remaining `AND` conditions can run in one filter.
+/// Allows only deterministic, row-local expressions that can run on more rows without throwing or causing side effects.
 static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
 {
     for (const auto & node : dag.getNodes())
