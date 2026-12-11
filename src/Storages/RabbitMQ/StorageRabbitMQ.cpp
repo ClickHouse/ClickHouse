@@ -331,8 +331,7 @@ VirtualColumnsDescription StorageRabbitMQ::createVirtuals(StreamingHandleErrorMo
         desc.addEphemeral("_error", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     }
 
-    /// A column of the table with this name (also a `Nested` one) is read from the message instead: the same name twice would
-    /// make every insert into the dependent views fail.
+    /// The table's own column `_headers` (also a `Nested` one) shadows this virtual column.
     if (!columns.hasColumnOrNested(GetColumnsOptions::All, "_headers"))
         desc.addEphemeral("_headers", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
