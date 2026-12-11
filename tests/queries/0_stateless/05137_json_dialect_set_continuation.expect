@@ -34,7 +34,7 @@ expect ":) "
 
 # A JSON `SET dialect = 'clickhouse'` followed by an unfinished `SELECT (`.
 # The pause between the sends is required: two immediate sends arrive in one
-# pty read and replxx folds them as a paste, regardless of the probe.
+# pty read and the line editor folds them as a paste, regardless of the probe.
 send -- "\{\"type\":\"SetQuery\",\"is_standalone\":true,\"changes\":\[\{\"name\":\"dialect\",\"value\":\{\"field_type\":\"String\",\"value\":\"clickhouse\"\}\}\]\}; SELECT (\r"
 sleep 1
 # Complete the `SELECT` on the continuation line: the whole buffer runs as one,

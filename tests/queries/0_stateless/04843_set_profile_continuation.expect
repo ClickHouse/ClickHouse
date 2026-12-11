@@ -55,7 +55,7 @@ expect "profile_dialect_kusto"
 expect ":) "
 
 # Wait before the next line: two `send`s back to back arrive in a single read
-# and `replxx` inserts them as one pasted block, which folds the buffer no
+# and the line editor inserts them as one pasted block, which folds the buffer no
 # matter what the probe decides, making the assertion below vacuous.
 sleep 1
 

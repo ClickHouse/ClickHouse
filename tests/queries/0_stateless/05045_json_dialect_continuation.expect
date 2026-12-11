@@ -33,7 +33,7 @@ expect ":) "
 # A `SET` switching to `clickhouse_json` followed by an unfinished JSON object:
 # the first <ENTER> must not commit the buffer (the `SET` would already run).
 # The pause between the sends is required: two immediate sends arrive in one
-# pty read and replxx folds them as a paste, regardless of the probe.
+# pty read and the line editor folds them as a paste, regardless of the probe.
 send -- "SET dialect = 'clickhouse_json'; \{\"type\": \"bogus\"\r"
 sleep 1
 send -- "\}\r"
