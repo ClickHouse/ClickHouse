@@ -41,7 +41,7 @@ namespace DiskFromAST
         std::string wrapped_disk_name;
     };
     /// Resolves the names of a `disk(...)` function by the same rules as `createCustomDisk` for a definition loaded from
-    /// existing metadata (including numeric values, `from_env` and `from_zk`), without creating the disk. The nested
+    /// existing metadata (including numeric values), without creating the disk. The nested
     /// `disk(...)` functions must already be replaced with the names of the disks they describe.
     CustomDiskNames resolveCustomDiskNames(const ASTPtr & disk_function, ContextPtr context);
     /// Rejects an inline `disk(...)` definition, for the settings that take only a disk name.

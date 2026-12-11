@@ -39,7 +39,7 @@ public:
     /// If the last registration is being destroyed and the disk is not unregistered yet, the disk stays, and the
     /// new registration owns the same nested registrations as the one being destroyed, not `nested`. Those are
     /// the registrations of the disks this disk wraps, while `nested` are the ones its definition names now, which
-    /// may be other disks: e.g. `disk = 'from_zk /path'` in the definition of a wrapper may resolve to another name.
+    /// may be other disks: a definition with another wrapped disk under the same name is refused only after this.
     CustomDiskRegistrationPtr getOrCreate(const String & name, CustomDiskRegistrations & nested);
     /// The registration of the disk `name`, or nullptr if there is none. Throws if the last registration
     /// of the disk is being destroyed: the disk is about to be unregistered, so it must not get a new user.

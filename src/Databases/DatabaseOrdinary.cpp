@@ -109,8 +109,8 @@ namespace
 
 /// Collects the names of the disks defined by the `disk(...)` functions in `ast` and the names of the disks they
 /// refer to (a `disk` argument with a name instead of a nested `disk(...)` function, as the disk wrapped by a `cache`
-/// or `encrypted` disk). The names are resolved as in `DiskFromAST::createCustomDisk` (a numeric value, `from_env`,
-/// `from_zk`, or a name generated from the definition of a disk without a `name` argument), so `ast` must be a copy:
+/// or `encrypted` disk). The names are resolved as in `DiskFromAST::createCustomDisk` (a numeric value, or a name
+/// generated from the definition of a disk without a `name` argument), so `ast` must be a copy:
 /// its nested `disk(...)` functions are replaced with the names of the disks they describe.
 void collectCustomDiskNames(ASTPtr & ast, const ContextPtr & context, NameSet & defined, NameSet & referenced)
 {
@@ -207,7 +207,7 @@ bool hasInlineDiskDefinition(const ASTCreateQuery & create_query)
 
 /// Whether the storage settings of the table refer by name to a disk that does not exist now: with the `disk` setting
 /// or with the implicit storage policy of the disk (`storage_policy = '__<disk>'`). Unlike `collectCustomDiskNames`,
-/// it resolves nothing, so it does not need `include`, `from_env` or `from_zk`.
+/// it resolves nothing.
 bool refersToMissingDiskByName(const ASTCreateQuery & create_query, const ContextPtr & context)
 {
     if (!create_query.storage || !create_query.storage->settings)
@@ -420,8 +420,8 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(
     /// An inline `disk(...)` definition is resolved only with `create_custom_disk`, because resolving it
     /// instantiates the custom disk. Without `lazy_load_tables` the table is loaded right after the metadata
     /// scan, which creates the same disk anyway, so it costs nothing. With `lazy_load_tables` it would create
-    /// the disk (and fail on an unavailable `include` or `from_zk`) for a table that is otherwise deferred
-    /// until first access, so nullptr is returned instead and the flag is not looked for. The same is done for
+    /// the disk for a table that is otherwise deferred until first access, so nullptr is returned instead and
+    /// the flag is not looked for. The same is done for
     /// a reference by name to a custom disk (with the `disk` setting or the implicit storage policy of the disk):
     /// the disk may be defined inline by another table, which is deferred too, so it does not exist yet.
     auto is_configured_disk = [&](const String & disk_name)
@@ -706,8 +706,8 @@ void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTables
                 /// With `lazy_load_tables`, the scan creates no custom disks and does not look up the disks referenced
                 /// by name (see `getStoragePolicyFromCreateQuery`), so the order does not matter here: a table referring
                 /// by name to a disk that does not exist loads the tables defining disks inline before it is loaded itself
-                /// (see `loadLazyTablesDefiningDisks`). The names are not resolved then either: that may need `include`,
-                /// `from_env` or `from_zk`, which would make attaching the database depend on them before any table is accessed.
+                /// (see `loadLazyTablesDefiningDisks`). The names are not resolved then either, so that attaching the
+                /// database does not fail on a definition that cannot be resolved before any table is accessed.
                 TableWithNamedDiskReferences table_with_references{.ast = ast, .file_name = file_name, .defined_disks = {}, .referenced_disks = {}};
                 if (!database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables])
                     collectCustomDiskNames(*create_query, local_context, table_with_references.defined_disks, table_with_references.referenced_disks);
