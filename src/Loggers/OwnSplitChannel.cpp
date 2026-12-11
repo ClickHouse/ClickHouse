@@ -43,11 +43,6 @@ namespace
 
 std::atomic<size_t> max_log_message_size = 0;
 
-/// A secret that crosses a cut is masked only if it is inside the part of the text that is masked before the cut:
-/// the kept head and tail, and this many bytes of the text that is going to be dropped next to each of them.
-/// A secret longer than this that crosses a cut can be partially kept; it is not realistic, so it is not handled.
-constexpr size_t masking_margin_at_cut = 64 * 1024;
-
 /// Applies `query_masking_rules`, then hides credentials with `maskSecretsInText`: the configured rules may match text
 /// that the built-in masking would change. Runs in the thread that logs, which has the secrets of its query.
 /// Returns the masked text, or nothing if there is nothing to mask. It does not copy or allocate if there is nothing to mask.
@@ -104,39 +99,21 @@ String cutMaskedLogText(std::string_view masked, size_t head_size, size_t tail_s
 
 /// Masks `text` and, if the result is longer than `max_size`, cuts it: the head and the tail are kept, the middle is
 /// replaced with a marker, and the result is not longer than `max_size` (but for a `max_size` smaller than the marker).
-/// Returns the new text, or nothing if the text is unchanged. A text that is going to be cut is masked only near the
-/// kept parts, because masking all of a huge text is expensive and the result would be dropped anyway. Cutting
-/// masked text is safe: it can only show less than the masked text does.
+/// Returns the new text, or nothing if the text is unchanged. All the text is masked before the cut, even if most of it
+/// is dropped: masking only the parts that are kept loses their context (e.g. the scheme of a URL with a secret in its
+/// query), so a secret could be kept unmasked. The masking does not copy the text if there is nothing to mask.
+/// Cutting masked text is safe: it can only show less than the masked text does.
 std::optional<String> maskAndCutLogText(std::string_view text, size_t max_size)
 {
-    if (!max_size)
-        return maskLogText(text);
+    std::optional<String> masked = maskLogText(text);
+    const std::string_view masked_text = masked ? std::string_view(*masked) : text;
+    if (!max_size || masked_text.size() <= max_size)
+        return masked;
 
     const size_t kept_size = max_size > max_cut_marker_size ? max_size - max_cut_marker_size : 0;
     const size_t tail_size = kept_size / 4;
     const size_t head_size = kept_size - tail_size;
-
-    /// The text is short or the parts to mask overlap or touch: mask all the text. The masking can make it longer.
-    if (text.size() <= max_size + 2 * masking_margin_at_cut)
-    {
-        std::optional<String> masked = maskLogText(text);
-        const std::string_view masked_text = masked ? std::string_view(*masked) : text;
-        if (masked_text.size() <= max_size)
-            return masked;
-        return cutMaskedLogText(masked_text, head_size, tail_size);
-    }
-
-    const std::string_view head_window = text.substr(0, head_size + masking_margin_at_cut);
-    const std::string_view tail_window = text.substr(text.size() - tail_size - masking_margin_at_cut);
-
-    const std::optional<String> masked_head = maskLogText(head_window);
-    const std::optional<String> masked_tail = maskLogText(tail_window);
-    const std::string_view head = masked_head ? std::string_view(*masked_head) : head_window;
-    const std::string_view tail = masked_tail ? std::string_view(*masked_tail) : tail_window;
-
-    const size_t head_end = alignCutHeadEnd(head, head_size);
-    const size_t tail_begin = alignCutTailBegin(tail, tail.size() > tail_size ? tail.size() - tail_size : 0);
-    return joinCutLogText(head.substr(0, head_end), tail.substr(tail_begin), text.size() - head_end - (tail.size() - tail_begin));
+    return cutMaskedLogText(masked_text, head_size, tail_size);
 }
 
 /// Masks and cuts the arguments of the format string, they go to `text_log`. Returns the new arguments, or nothing if
