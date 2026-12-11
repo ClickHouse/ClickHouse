@@ -1426,6 +1426,7 @@ bool canGetAvroType(const DataTypePtr & type)
         case TypeIndex::Float64:
         case TypeIndex::String:
         case TypeIndex::UUID:
+        case TypeIndex::UUID2:
         case TypeIndex::Decimal32:
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
@@ -2975,7 +2976,8 @@ Field normalizePartitionValue(const Field & value, const DataTypePtr & type)
     if (value.getType() == Field::Types::String && WhichDataType(value_type).isDecimal())
         return decodePartitionDecimalByType(value.safeGet<String>(), *value_type);
 
-    if (value.getType() == Field::Types::String && WhichDataType(value_type).isUUID())
+    /// Both `UUID` and `UUID2` hold the logical UUID value in a `Field`, so the same decoding applies.
+    if (value.getType() == Field::Types::String && (WhichDataType(value_type).isUUID() || WhichDataType(value_type).isUUID2()))
     {
         if (auto uuid = deserializeUUIDFromBinaryRepr(value.safeGet<String>()))
             return *uuid;
