@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 
+#include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -223,7 +224,7 @@ Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node)
             {
                 return (*function->getFunctionBase()->execute(arguments, key_expression_type, 1, /*dry_run=*/false))[0];
             }
-            catch (const Exception &)
+            catch (const Exception &) /// NOLINT(bugprone-empty-catch)
             {
                 /// The query throws on such a row as well, keep the previous behavior.
             }
