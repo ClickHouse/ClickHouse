@@ -6,6 +6,7 @@
 #include <span>
 #include <vector>
 
+#include <base/arithmeticOverflow.h>
 #include <base/types.h>
 #include <Common/Allocator.h>
 #include <Common/Arena.h>
@@ -247,13 +248,13 @@ public:
             /// An offset below the page wraps around and ends the run like an offset beyond it.
             if (page.bits_per_val == 0)
             {
-                const UInt32 delta = static_cast<UInt32>(page.min_val) - page_begin;
-                for (; i < offsets.size() && offsets[i] - page_begin < PACKED_PAGE_SIZE; ++i)
-                    offsets[i] += delta;
+                const UInt32 delta = common::subIgnoreOverflow(static_cast<UInt32>(page.min_val), page_begin);
+                for (; i < offsets.size() && common::subIgnoreOverflow(offsets[i], page_begin) < PACKED_PAGE_SIZE; ++i)
+                    offsets[i] = common::addIgnoreOverflow(offsets[i], delta);
             }
             else
             {
-                for (; i < offsets.size() && offsets[i] - page_begin < PACKED_PAGE_SIZE; ++i)
+                for (; i < offsets.size() && common::subIgnoreOverflow(offsets[i], page_begin) < PACKED_PAGE_SIZE; ++i)
                     offsets[i] = static_cast<UInt32>(page[offsets[i] - page_begin]);
             }
         }

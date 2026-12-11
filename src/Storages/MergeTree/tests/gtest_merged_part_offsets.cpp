@@ -629,22 +629,38 @@ TEST(PackedPartOffsetsTest, MapOffsetsDensityBoundary)
 // Posting lists are sorted, but nothing in the mapping relies on it
 TEST(PackedPartOffsetsTest, MapOffsetsUnsortedOffsets)
 {
-    std::vector<UInt64> values(3 * TEST_PAGE_SIZE);
-    for (size_t i = 0; i < values.size(); ++i)
-        values[i] = 1 + (i * 3);
+    std::mt19937 gen(42); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): deterministic seed for reproducible test
+
+    for (const auto & [layout, values] : offsetMapLayouts())
+    {
+        PackedPartOffsets offsets;
+        insertAll(offsets, values);
+
+        std::vector<UInt32> to_map = stridedOffsets(0, 1, values.size(), values.size());
+        std::shuffle(to_map.begin(), to_map.end(), gen);
+
+        expectMapOffsetsMatchesLookup(offsets, to_map, layout + ", shuffled offsets");
+    }
+}
+
+// A map with repeated values, as the mapping with dropped rows builds: a page of one value repeated, then a page of
+// consecutive values whose first value is below the page's first offset
+TEST(PackedPartOffsetsTest, MapOffsetsRepeatedValues)
+{
+    std::vector<UInt64> values(TEST_PAGE_SIZE, 0);
+    for (size_t i = 1; i <= TEST_PAGE_SIZE; ++i)
+        values.push_back(i);
 
     PackedPartOffsets offsets;
+    offsets.allowRepeatedValues();
     insertAll(offsets, values);
 
-    std::vector<UInt32> to_map;
-    to_map.reserve(values.size());
-    for (size_t i = 0; i < values.size(); ++i)
-        to_map.push_back(static_cast<UInt32>(i));
+    std::vector<UInt32> to_map = stridedOffsets(0, 1, values.size(), values.size());
+    expectMapOffsetsMatchesLookup(offsets, to_map, "repeated values");
 
     std::mt19937 gen(42); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): deterministic seed for reproducible test
     std::shuffle(to_map.begin(), to_map.end(), gen);
-
-    expectMapOffsetsMatchesLookup(offsets, to_map, "shuffled offsets");
+    expectMapOffsetsMatchesLookup(offsets, to_map, "repeated values, shuffled offsets");
 }
 
 // A part with no rows has no pages, and a token of it has no posting list to map
