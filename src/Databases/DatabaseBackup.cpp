@@ -85,6 +85,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_GET_CREATE_TABLE_QUERY;
+    extern const int ENGINE_REQUIRED;
 }
 
 namespace
@@ -115,6 +116,12 @@ String buildStoragePolicyName(const String & local_database_name, const Database
     hash.update(backup_info_string);
 
     return fmt::format("__database_backup_config_{}", getSipHash128AsHexString(hash));
+}
+
+/// The deprecated syntax `MergeTree(date, key, granularity)` has no clauses after the engine and does not accept SETTINGS.
+bool hasDeprecatedMergeTreeSyntax(const ASTStorage & storage)
+{
+    return storage.engine->arguments && !storage.engine->arguments->children.empty() && !storage.isExtendedStorageDefinition();
 }
 
 void updateCreateQueryWithDatabaseBackupStoragePolicy(
@@ -161,10 +168,9 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
     /// Set new engine for the old query
     create_query->storage->set(create_query->storage->engine, engine->clone());
 
-    ASTSetQuery * settings = storage->settings->as<ASTSetQuery>();
-    bool has_settings = settings != nullptr;
+    ASTSetQuery * settings = storage->settings;
 
-    if (has_settings)
+    if (settings)
     {
         while (settings->changes.removeSetting("disk"))
             ;
@@ -175,6 +181,7 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
     else
     {
         auto settings_ast = make_intrusive<ASTSetQuery>();
+        settings_ast->is_standalone = false;
         storage->set(storage->settings, settings_ast);
         settings = storage->settings;
     }
@@ -381,9 +388,20 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
                 return;
             }
 
+            if (!create_query->storage->engine)
+                throw Exception(ErrorCodes::ENGINE_REQUIRED,
+                    "Table {} has a storage definition without an engine", create_query->getTable());
+
             if (!create_query->storage->engine->name.ends_with("MergeTree"))
             {
                 LOG_INFO(log, "Skipping table {} with engine {}. Only MergeTree engine is supported.",
+                    create_query->getTable(), create_query->storage->engine->name);
+                return;
+            }
+
+            if (hasDeprecatedMergeTreeSyntax(*create_query->storage))
+            {
+                LOG_INFO(log, "Skipping table {} with deprecated syntax of engine {}. Only extended syntax is supported.",
                     create_query->getTable(), create_query->storage->engine->name);
                 return;
             }

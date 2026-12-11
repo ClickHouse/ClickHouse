@@ -1,0 +1,14 @@
+a table with the deprecated syntax is skipped
+edited
+extended_syntax
+10	45
+--
+a definition without the SETTINGS clause is loaded
+edited
+extended_syntax
+20	190
+1
+--
+a definition without the ENGINE clause is rejected
+has a storage definition without an engine
+0
