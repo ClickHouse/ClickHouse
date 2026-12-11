@@ -1564,6 +1564,8 @@ index serialization path cannot handle heterogeneous Field values that JSON colu
         {"26.7", true, false, "Forbid creating minmax skip index on JSON columns by default because the index serialization cannot handle heterogeneous Field values"}) \
     DECLARE(Bool, allow_suspicious_ttl_expressions, false, R"(
 Reject TTL expressions that don't depend on any of table's columns. It indicates a user error most of the time.
+
+Since version 26.12, also reject a TTL with a part that has the name of a stored column, for example `DELETE WHERE a = b` next to a column named `a = b`. Such a TTL uses the column in place of that part, or the other way around.
 )", 0, \
         {"23.12", true, false, "It is a new setting, and in previous versions the behavior was equivalent to allowing."}) \
     DECLARE(Bool, allow_suspicious_variant_types, false, R"(
