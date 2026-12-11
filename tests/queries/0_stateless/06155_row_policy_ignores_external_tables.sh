@@ -15,7 +15,7 @@ RO="ro_${DB}"
 F="f_${DB}"
 POLICY="rp_${DB}"
 
-FORMS="sub tbl cte udf scalar ifscalar jg jgid glob tv tr ts mcte pvj pvt"
+FORMS="sub tbl cte udf scalar ifscalar jg jgid glob tv tr ts mcte pvj pvt mcte2"
 
 function cleanup()
 {
@@ -104,6 +104,7 @@ create_policy "${DB}.protected_mcte" "tenant IN (WITH m AS MATERIALIZED (SELECT 
 create_policy "${DB}.protected_pvj" "tenant IN (SELECT tenant FROM pvj(p = 1))"
 # Passes every row while the column of `pvj` has the type of the real `allowed_join`.
 create_policy "${DB}.protected_pvt" "(SELECT any(toTypeName(tenant)) FROM pvj(p = 1)) = 'UInt8'"
+create_policy "${DB}.protected_mcte2" "tenant IN (WITH m AS MATERIALIZED (SELECT tenant FROM allowed) SELECT tenant FROM allowed_dist WHERE tenant IN (SELECT tenant FROM m) AND tenant IN (SELECT tenant FROM m))"
 create_policy "${DB}.v" "tenant IN (SELECT tenant FROM allowed)"
 create_policy "${DB}_star.*" "tenant IN (SELECT tenant FROM allowed)"
 
@@ -222,6 +223,8 @@ echo -n "N7 the shards ignore the external table shipped to them (t1): "
 native "${U}" allowed_join "SELECT DISTINCT secret FROM remote('127.0.0.{1,2}', ${DB}, protected_jg, '${U}') ORDER BY secret SETTINGS prefer_localhost_replica = 0" 2
 echo -n "N8 a MATERIALIZED CTE in the policy (t1): "
 native "${U}" allowed "SELECT DISTINCT secret FROM protected_mcte ORDER BY secret SETTINGS enable_materialized_cte = 1" 2
+echo -n "N9 a MATERIALIZED CTE that a distributed read in the policy uses (t1): "
+native "${U}" allowed "SELECT DISTINCT secret FROM protected_mcte2 ORDER BY secret SETTINGS enable_materialized_cte = 1, prefer_localhost_replica = 0" 2
 
 echo "-- T: table functions in the policy"
 echo -n "T1 view() (t1): "; native "${U}" allowed "SELECT secret FROM protected_tv ORDER BY secret" 2

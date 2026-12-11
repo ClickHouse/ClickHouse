@@ -14,6 +14,7 @@ A1 ts: t1
 A1 mcte: t1
 A1 pvj: t1
 A1 pvt: t1 t2 t3
+A1 mcte2: t1
 A2 Native: t1
 A3 HTTP: t1
 A4 temporary table: t1
@@ -53,6 +54,7 @@ N5 GLOBAL IN of the reader, prefer_localhost_replica = 1 (t1): t1
 N6 parallel replicas, IN with a subquery (t1): t1
 N7 the shards ignore the external table shipped to them (t1): t1
 N8 a MATERIALIZED CTE in the policy (t1): t1
+N9 a MATERIALIZED CTE that a distributed read in the policy uses (t1): t1
 -- T: table functions in the policy
 T1 view() (t1): t1
 T1 view() over an external table of another type (t1): t1

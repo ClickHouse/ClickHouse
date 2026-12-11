@@ -1757,7 +1757,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     auto * union_node = cte_node->as<UnionNode>();
 
     bool is_materialized_cte = (query_node && query_node->isMaterialized()) || (union_node && union_node->isMaterialized());
-    if (is_materialized_cte)
+    /// The table of a materialized CTE would be a temporary table of the query, which a row policy does not see: inline it.
+    if (is_materialized_cte && !scope.context->areExternalTablesIsolated())
     {
         if (scope.context->getSettingsRef()[Setting::enable_materialized_cte])
         {
