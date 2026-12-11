@@ -534,9 +534,11 @@ bool MergeTreeIndexConditionText::answersRewrittenFunctions() const
 
     /// Only `lower` and `upper` of the index column: they give the same result when applied again, so the index stores the
     /// tokens of the preprocessed column itself. A postprocessor would also have to be matched, so it is not supported.
+    /// Only for a string column: for an array the preprocessor is applied through `arrayMap`, which is not matched.
     /// Not for a `Nullable` column: the direct read does not keep its NULLs, see https://github.com/ClickHouse/ClickHouse/issues/106922,
     /// and a function on the preprocessed column, which is not read directly now, must not start to be.
-    return preprocessor->isASCIILowerOrUpper() && header.columns() == 1 && !isNullableOrLowCardinalityNullable(header.getByPosition(0).type);
+    return preprocessor->isASCIILowerOrUpper() && header.columns() == 1
+        && isStringOrFixedString(removeLowCardinality(header.getByPosition(0).type));
 }
 
 bool MergeTreeIndexConditionText::isPreprocessedIndexColumn(const RPNBuilderTreeNode & node, const Field & value) const

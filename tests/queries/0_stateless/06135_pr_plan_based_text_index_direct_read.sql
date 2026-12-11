@@ -49,6 +49,14 @@ SELECT count() > 0 FROM (EXPLAIN SELECT count() FROM t_text_reverse WHERE hasTok
 SELECT count(), sum(k) FROM t_text_reverse WHERE hasToken(s2, 'ERROR') SETTINGS force_data_skipping_indices = 'idx2';
 DROP TABLE t_text_reverse;
 
+-- Nor for an array column, whose preprocessor is applied through `arrayMap`.
+DROP TABLE IF EXISTS t_text_array;
+CREATE TABLE t_text_array (k UInt64, s Array(String), INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(s)))
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
+INSERT INTO t_text_array SELECT number, [if(number % 3 = 0, 'Disk ERROR on node', 'all good')] FROM numbers(100000);
+SELECT count(), sum(k) FROM t_text_array WHERE hasAllTokens(s, 'ERROR') SETTINGS force_data_skipping_indices = 'idx';
+DROP TABLE t_text_array;
+
 -- The function on the preprocessed `Nullable` column is not read directly: the direct read does not keep the NULLs.
 DROP TABLE IF EXISTS t_text_nullable;
 CREATE TABLE t_text_nullable (k UInt8, s Nullable(String), INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(s)))
