@@ -37,14 +37,17 @@
 #include <Common/Macros.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/Stopwatch.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
 
 #include <base/range.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <tuple>
 #include <utility>
 
@@ -125,17 +128,26 @@ static const auto deadletter_exchange_setting = "x-dead-letter-exchange";
 
 /// `queue.delete` with `if-unused` keeps only a queue that has consumers, but a table subscribes to its queues only when
 /// it is read. So the tables of this server that use a queue are counted, and a dropped table deletes only the queues
-/// that no other table uses.
+/// that no other table uses. A table that starts to use a queue while it is being deleted waits until it is gone.
 class StorageRabbitMQ::QueueUsage
 {
 public:
-    QueueUsage(const AMQP::Address & broker, const Names & queue_names)
+    explicit QueueUsage(const StorageRabbitMQ & storage)
     {
-        for (const auto & name : queue_names)
-            entries.push_back({.key = {broker.host, broker.port, broker.vhost, name}});
+        const auto broker = storage.configuration.getConnectionSettings().address;
+        auto add = [&](String name) { entries.push_back({.key = {broker.host, broker.port, broker.vhost, std::move(name)}}); };
+        if (storage.use_user_setup)
+            add(storage.queue_base);
+        else
+            for (const auto i : collections::range(0, storage.num_queues))
+                add(storage.getQueueName(i + 1));
 
         auto & users = getUsers();
-        std::lock_guard lock(users.mutex);
+        std::unique_lock lock(users.mutex);
+        users.deletion_finished.wait(lock, [&]
+        {
+            return std::ranges::none_of(entries, [&](const Entry & entry) { return users.deleting.contains(entry.key); });
+        });
         try
         {
             for (auto & entry : entries)
@@ -153,7 +165,7 @@ public:
 
     ~QueueUsage() { release(); }
 
-    /// Stops counting the table, and remembers which of its queues no other table uses.
+    /// Stops counting the table.
     void release() noexcept
     {
         auto & users = getUsers();
@@ -161,10 +173,42 @@ public:
         releaseLocked(users);
     }
 
-    /// Whether no other table used the queue when this table was released.
-    bool isUnused(const String & queue) const
+    /// Whether a table of this server uses the queue.
+    bool isUsed(const String & queue) const
     {
-        return std::ranges::any_of(entries, [&](const Entry & entry) { return entry.unused && std::get<3>(entry.key) == queue; });
+        const Key * key = findKey(queue);
+        if (!key)
+            return true;
+        auto & users = getUsers();
+        std::lock_guard lock(users.mutex);
+        return users.count.contains(*key);
+    }
+
+    /// If no table of this server uses the queue and no table deletes it yet, the queue is marked as being deleted until
+    /// `finishDeletion`.
+    bool tryStartDeletion(const String & queue)
+    {
+        const Key * key = findKey(queue);
+        if (!key)
+            return false;
+        auto & users = getUsers();
+        std::lock_guard lock(users.mutex);
+        if (users.count.contains(*key))
+            return false;
+        return users.deleting.insert(*key).second;
+    }
+
+    void finishDeletion(const String & queue) noexcept
+    {
+        const Key * key = findKey(queue);
+        if (!key)
+            return;
+        auto & users = getUsers();
+        {
+            std::lock_guard lock(users.mutex);
+            users.deleting.erase(*key);
+        }
+        users.deletion_finished.notify_all();
     }
 
 private:
@@ -175,19 +219,26 @@ private:
     {
         Key key;
         bool counted = false;
-        bool unused = false;
     };
 
     struct Users
     {
         std::mutex mutex;
+        std::condition_variable deletion_finished;
         MapWithMemoryTracking<Key, size_t> count;
+        SetWithMemoryTracking<Key> deleting;
     };
 
     static Users & getUsers()
     {
         static Users users;
         return users;
+    }
+
+    const Key * findKey(const String & queue) const
+    {
+        const auto it = std::ranges::find_if(entries, [&](const Entry & entry) { return std::get<3>(entry.key) == queue; });
+        return it == entries.end() ? nullptr : &it->key;
     }
 
     /// Does not allocate, so it is safe in the destructor and on the error path of the constructor.
@@ -200,10 +251,7 @@ private:
             entry.counted = false;
             auto it = users.count.find(entry.key);
             if (--it->second == 0)
-            {
                 users.count.erase(it);
-                entry.unused = true;
-            }
         }
     }
 
@@ -379,13 +427,7 @@ StorageRabbitMQ::StorageRabbitMQ(
 
     bridge_exchange = sharding_exchange + "_bridge";
 
-    Names queue_names;
-    if (use_user_setup)
-        queue_names.push_back(queue_base);
-    else
-        for (const auto i : collections::range(0, num_queues))
-            queue_names.push_back(getQueueName(i + 1));
-    queue_usage = std::make_unique<QueueUsage>(configuration.getConnectionSettings().address, queue_names);
+    queue_usage = std::make_unique<QueueUsage>(*this);
 
     try
     {
@@ -1023,13 +1065,13 @@ void StorageRabbitMQ::cleanupRabbitMQ() const
     if (use_user_setup)
         return;
 
-    Names queues_to_delete;
+    VectorWithMemoryTracking<String> queues_to_delete;
     for (const auto & queue : queues)
     {
-        if (queue_usage->isUnused(queue))
-            queues_to_delete.push_back(queue);
-        else
+        if (queue_usage->isUsed(queue))
             LOG_INFO(log, "Queue {} is not deleted, because another table of this server uses it", queue);
+        else
+            queues_to_delete.push_back(queue);
     }
     if (queues_to_delete.empty())
         return;
@@ -1055,6 +1097,13 @@ void StorageRabbitMQ::cleanupRabbitMQ() const
         /// AMQP::ifempty is not used on purpose.
         try
         {
+            if (!queue_usage->tryStartDeletion(queue))
+            {
+                LOG_INFO(log, "Queue {} is not deleted, because another table of this server uses it", queue);
+                continue;
+            }
+            SCOPE_EXIT(queue_usage->finishDeletion(queue));
+
             /// The broker closes the channel when it refuses to delete a queue.
             if (!cleanup_connection.isConnected())
                 cleanup_connection.connect();
