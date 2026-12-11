@@ -4157,6 +4157,9 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
             /* async_isnert */ false);
         /// The caller authorized `INSERT` on `published_table_name` before the populate.
         interpreter.setSkipTargetInsertAccessCheck(target_is_temporary);
+        /// `POPULATE` writes the output of the materialized view into its target table.
+        if (create.is_materialized_view)
+            interpreter.setInsertSource(CountingTransform::InsertSource::MaterializedView);
         return interpreter.execute();
     }
 
@@ -4549,14 +4552,16 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomicallyImp
     /// the live pushes, which are not bound to a pinned snapshot) keeps them.
     removeSettingsFromQuery(insert->select, settings_incompatible_with_pinned_snapshot);
 
-    auto populate_io = InterpreterInsertQuery(
-                           insert,
-                           populate_context,
-                           populate_context->getSettingsRef()[Setting::insert_allow_materialized_columns],
-                           /* no_squash */ false,
-                           /* no_destination */ false,
-                           /* async_insert */ false)
-                           .execute();
+    InterpreterInsertQuery populate_interpreter(
+        insert,
+        populate_context,
+        populate_context->getSettingsRef()[Setting::insert_allow_materialized_columns],
+        /* no_squash */ false,
+        /* no_destination */ false,
+        /* async_insert */ false);
+    /// `POPULATE` writes the output of the materialized view into its target table.
+    populate_interpreter.setInsertSource(CountingTransform::InsertSource::MaterializedView);
+    auto populate_io = populate_interpreter.execute();
 
     /// Run the population right here, eagerly, like `doCreateOrReplaceTable` runs its populating insert.
     /// `InterpreterInsertQuery::execute` only builds the pipeline; returning the lazy `BlockIO` to the

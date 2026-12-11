@@ -18,6 +18,8 @@ namespace ProfileEvents
 {
     extern const Event InsertedRows;
     extern const Event InsertedBytes;
+    extern const Event DirectInsertedRows;
+    extern const Event DirectInsertedBytes;
 }
 
 namespace DB
@@ -143,6 +145,8 @@ void RemoteInserter::write(Block block)
 {
     sent_rows += block.rows();
     sent_bytes += block.bytes();
+    sent_direct_rows += block.rows();
+    sent_direct_bytes += block.bytes();
 
     try
     {
@@ -212,6 +216,13 @@ void RemoteInserter::processProfileEventsPacket(Block block)
     /// so subtracting what this side has sent from the sum of the packet keeps the total exact.
     ProfileEvents::subtractIncrements(block, ProfileEvents::InsertedRows, sent_rows);
     ProfileEvents::subtractIncrements(block, ProfileEvents::InsertedBytes, sent_bytes);
+    /// The remote server counts the rows it receives as `DirectInsertedRows` / `DirectInsertedBytes`, while this
+    /// side has already counted them, either as direct inserts or as writes of a materialized view into a
+    /// `Distributed` table. The writes of the materialized views on the remote server are counted there in
+    /// `MaterializedViewInsertedRows` / `MaterializedViewInsertedBytes` and are kept. `subtractIncrements`
+    /// consumes its budget, so these events have their own.
+    ProfileEvents::subtractIncrements(block, ProfileEvents::DirectInsertedRows, sent_direct_rows);
+    ProfileEvents::subtractIncrements(block, ProfileEvents::DirectInsertedBytes, sent_direct_bytes);
 
     if (process_list_element)
         process_list_element->addRemoteProfileEvents(block, /* from_insert = */ true);

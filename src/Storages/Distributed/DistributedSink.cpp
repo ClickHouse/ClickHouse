@@ -558,6 +558,9 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
                     /* no_squash= */ false,
                     /* no_destination= */ false,
                     /* async_insert_= */ false);
+                /// The outer insert pipeline has already counted these rows as direct inserts (or as the output of a
+                /// materialized view writing into this `Distributed` table).
+                interp.setInsertSource(CountingTransform::InsertSource::Other);
                 auto block_io = interp.execute();
 
                 job.pipeline = std::move(block_io.pipeline);
@@ -878,6 +881,8 @@ void DistributedSink::writeToLocal(const Cluster::ShardInfo & shard_info, const 
             /* no_squash= */ false,
             /* no_destination= */ false,
             /* async_insert_= */ false);
+        /// The outer insert pipeline has already counted these rows, see `runWritingJob`.
+        interp.setInsertSource(CountingTransform::InsertSource::Other);
 
         auto block_io = interp.execute();
         PushingPipelineExecutor executor(block_io.pipeline);

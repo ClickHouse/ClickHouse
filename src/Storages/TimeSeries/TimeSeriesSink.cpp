@@ -1121,6 +1121,9 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
         /* no_squash= */ false,
         /* no_destination= */ false,
         async_insert);
+    /// The outer insert pipeline into the `TimeSeries` table has already counted the inserted rows;
+    /// the writes into its inner target tables are not counted again in the split insert events.
+    interpreter.setInsertSource(CountingTransform::InsertSource::Other);
 
     pipeline->io = interpreter.execute();
     pipeline->executor = std::make_unique<PushingPipelineExecutor>(pipeline->io.pipeline);

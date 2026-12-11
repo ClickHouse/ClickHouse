@@ -5,6 +5,7 @@
 #include <Interpreters/IInterpreter.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Processors/Transforms/CountingTransform.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/TableLockHolder.h>
 #include <QueryPipeline/QueryPipeline.h>
@@ -83,6 +84,13 @@ public:
     /// The pipeline is built only to be printed by `EXPLAIN PIPELINE` and is not executed.
     void setExplainOnly(bool value) { explain_only = value; }
 
+    /// How the rows entering this insert pipeline are counted in the split insert events. `Direct` (the default)
+    /// counts them in `DirectInsertedRows` / `DirectInsertedBytes`. A nested insert forwarding the rows that an outer
+    /// insert pipeline has already counted (the local shard of a `Distributed` table, an `Alias` or a `TimeSeries`
+    /// table) uses `Other`. The population of a materialized view (`POPULATE`) uses `MaterializedView`.
+    /// A background streaming push (`no_destination`) always counts as `Other`.
+    void setInsertSource(CountingTransform::InsertSource value) { insert_source = value; }
+
     static bool shouldAddSquashingForStorage(const StoragePtr & table, ContextPtr context);
 
     static void setInsertContextValues(ContextMutablePtr context_, const ASTInsertQuery & insert_query, const StoragePtr & table);
@@ -113,7 +121,8 @@ public:
         size_t max_threads_,
         bool no_squash_,
         bool async_insert_,
-        ProcessorPtr * returning_output = nullptr);
+        ProcessorPtr * returning_output = nullptr,
+        CountingTransform::InsertSource insert_source_ = CountingTransform::InsertSource::Direct);
 
 private:
     static Block getSampleBlock(
@@ -135,6 +144,7 @@ private:
     const bool positional_arguments_already_resolved;
     bool select_query_sorted = false;
     bool skip_target_insert_access_check = false;
+    CountingTransform::InsertSource insert_source = CountingTransform::InsertSource::Direct;
 
     size_t max_threads = 0;
     size_t max_insert_threads = 0;

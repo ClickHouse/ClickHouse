@@ -275,6 +275,9 @@ public:
             /* no_squash */ already_squashed_strictly,
             /* no_destination */ false,
             /* async_insert */ async_insert);
+        /// The outer insert pipeline has already counted these rows as direct inserts (or as the output of a
+        /// materialized view writing into this `Alias` table).
+        interpreter.setInsertSource(CountingTransform::InsertSource::Other);
 
         block_io = interpreter.execute();
         executor = std::make_unique<PushingPipelineExecutor>(block_io.pipeline);
