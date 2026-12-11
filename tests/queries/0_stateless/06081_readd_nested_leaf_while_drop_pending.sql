@@ -15,6 +15,8 @@ ALTER TABLE t_readd_nested ADD COLUMN x String, ADD COLUMN `n.d` Array(String),
     ADD COLUMN c String DEFAULT arrayStringConcat(`n.d`);
 
 SELECT 'while the drop is pending', id, x, `n.a`, `n.d`, c FROM t_readd_nested;
+SELECT 'no sibling is read', id, c, `n.d` FROM t_readd_nested;
+SELECT 'arrayJoin', count() FROM (SELECT arrayJoin(`n.d`) FROM t_readd_nested);
 
 SYSTEM START MERGES t_readd_nested;
 ALTER TABLE t_readd_nested DELETE WHERE 0 SETTINGS mutations_sync = 2;

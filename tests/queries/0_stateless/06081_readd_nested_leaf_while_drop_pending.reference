@@ -1,2 +1,4 @@
 while the drop is pending	1		['a','b']	['','']	
+no sibling is read	1		['','']
+arrayJoin	2
 after it materialized	1		['a','b']	['','']	

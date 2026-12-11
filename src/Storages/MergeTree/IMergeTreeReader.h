@@ -251,6 +251,13 @@ protected:
     /// of its parent. alter_conversions must not be null.
     [[nodiscard]] bool isColumnOrNestedLeafDropped(const NameAndTypePair & column) const;
 
+    /// The `Nested` leaf check of `isColumnOrNestedLeafDropped` alone. alter_conversions must not be null.
+    [[nodiscard]] bool isNestedLeafDropped(const NameAndTypePair & column) const;
+
+    /// Returns true if the column at position @pos is dropped by a pending mutation only as a `Nested` leaf. Its data is
+    /// stale, but its offsets are shared with the other leaves, so a reader that can read nothing else still reads them.
+    [[nodiscard]] bool isOnlyNestedLeafDroppedByPendingMutation(size_t pos) const;
+
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
 

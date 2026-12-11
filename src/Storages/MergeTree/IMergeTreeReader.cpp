@@ -243,14 +243,28 @@ bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
 bool IMergeTreeReader::isColumnOrNestedLeafDropped(const NameAndTypePair & column) const
 {
     bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
-    if (alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested))
-        return true;
+    return alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested) || isNestedLeafDropped(column);
+}
+
+bool IMergeTreeReader::isNestedLeafDropped(const NameAndTypePair & column) const
+{
+    bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
 
     /// A `Nested` leaf read as a subcolumn of its parent (`n.z` as the subcolumn `z` of `n`) is dropped under its own name.
     auto leaf_length = getNestedLeafLength(column);
     return leaf_length
         && alter_conversions->isColumnDropped(
             Nested::concatenateName(column.getNameInStorage(), column.getSubcolumnName().substr(0, *leaf_length)), share_nested);
+}
+
+bool IMergeTreeReader::isOnlyNestedLeafDroppedByPendingMutation(size_t pos) const
+{
+    if (data_part_info_for_read->isProjectionPart() || !alter_conversions)
+        return false;
+
+    const auto & column = columns_to_read[pos];
+    bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+    return !alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested) && isNestedLeafDropped(column);
 }
 
 bool IMergeTreeReader::isSystemColumnInvalidated(size_t pos) const
