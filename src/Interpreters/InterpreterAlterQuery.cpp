@@ -580,15 +580,17 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             if (mutation_commands->hasNonEmptyMutationCommands())
             {
                 auto share_lock = table->lockForShare(context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
-                /// Checked, validated and run on the storage that a view, an `Alias` or a proxy hands the mutation to.
+                /// Checked, validated and run on the storage that a view, an `Alias` or a proxy hands the mutation to, share-locked like `table`.
                 /// Before the snapshot: the walk loads a lazily loaded table, and only then does the snapshot carry the sorting
                 /// key, partition key and projections that `MutationsInterpreter` validates against.
                 VectorWithMemoryTracking<StoragePtr> mutation_chain{table};
+                VectorWithMemoryTracking<TableLockHolder> mutation_chain_locks;
                 while (auto next = mutation_chain.back()->getStorageForMutations(context))
                 {
                     if (std::ranges::contains(mutation_chain, next))
                         throw Exception(ErrorCodes::INFINITE_LOOP, "The mutation of {} is handed on in a cycle that reaches {} again",
                             table->getStorageID().getNameForLogs(), next->getStorageID().getNameForLogs());
+                    mutation_chain_locks.push_back(next->lockForShare(context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]));
                     mutation_chain.push_back(std::move(next));
                 }
                 const StoragePtr & mutated_table = mutation_chain.back();

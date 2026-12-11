@@ -50,7 +50,7 @@ ALTER TABLE mv_to MATERIALIZE TTL; -- { serverError INCORRECT_QUERY }
 
 -- Case 7: an UPDATE of a sorting key column of the inner table is refused upfront.
 CREATE MATERIALIZED VIEW mv_key ENGINE = MergeTree ORDER BY k AS SELECT v AS k, d FROM src;
-ALTER TABLE mv_key UPDATE k = 1 WHERE 1; -- { serverError CANNOT_UPDATE_COLUMN }
+ALTER TABLE mv_key UPDATE k = 1 WHERE 1 SETTINGS alter_update_mode = 'heavy'; -- { serverError CANNOT_UPDATE_COLUMN }
 
 -- Case 8: an Alias of the view of cases 1 and 2.
 CREATE TABLE mv_col_alias ENGINE = Alias(mv_col);
@@ -59,7 +59,7 @@ ALTER TABLE mv_col_alias MATERIALIZE TTL SETTINGS mutations_sync = 2;
 -- Case 9: an UPDATE of a sorting key column of an Alias table's target is refused upfront.
 CREATE TABLE key_target (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE key_alias ENGINE = Alias(key_target);
-ALTER TABLE key_alias UPDATE k = 1 WHERE 1; -- { serverError CANNOT_UPDATE_COLUMN }
+ALTER TABLE key_alias UPDATE k = 1 WHERE 1 SETTINGS alter_update_mode = 'heavy'; -- { serverError CANNOT_UPDATE_COLUMN }
 
 -- Case 10: a lightweight DELETE through an Alias table still runs.
 CREATE TABLE del_target (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
