@@ -46,9 +46,9 @@ template <bool positive, typename ColumnType>
 struct NullableLess
 {
     const ColumnType & nested_column;
-    const NullMap & null_map;
+    NullMapView null_map;
 
-    explicit NullableLess(const IColumn & nested_column_, const NullMap & null_map_)
+    explicit NullableLess(const IColumn & nested_column_, NullMapView null_map_)
         : nested_column(assert_cast<const ColumnType &>(nested_column_))
         , null_map(null_map_)
     {
@@ -191,7 +191,7 @@ void sortRangesByColumn(
     else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped))
     {
         const IColumn & nested_column = nullable->getNestedColumn();
-        const NullMap & null_map = nullable->getNullMapData();
+        NullMapView null_map = nullable->getNullMapData();
 
         if (checkAndGetColumn<ColumnString>(&nested_column))
             sortRanges(offsets, limit_column, permutation, NullableLess<positive, ColumnString>(nested_column, null_map));
@@ -217,7 +217,8 @@ ColumnPtr sortNumericValues(const ColumnType & column, const ColumnArray & array
     else
         res_nested = ColumnType::create();
     typename ColumnType::Container & data = res_nested->getData();
-    data.assign(column.getData());
+    const auto & src_data = column.getData();
+    data.assign(src_data.begin(), src_data.end());
 
     auto sort_range = [](T * from, T * to)
     {
@@ -227,7 +228,7 @@ ColumnPtr sortNumericValues(const ColumnType & column, const ColumnArray & array
             ::sort(from, to, std::greater<T>());
     };
 
-    const ColumnArray::Offsets & offsets = array.getOffsets();
+    ColumnArray::OffsetsView offsets = array.getOffsets();
     T * base = data.data();
     ColumnArray::Offset current_offset = 0;
     for (auto next_offset : offsets)
@@ -309,7 +310,7 @@ ColumnPtr ArraySortImpl<positive, is_partial>::execute(
     IColumn::Permutation permutation(nested_size);
     iota(permutation.data(), nested_size, IColumn::Permutation::value_type(0));
 
-    const ColumnArray::Offsets & offsets = array.getOffsets();
+    ColumnArray::OffsetsView offsets = array.getOffsets();
     if (!trySortRangesByKeys(offsets, *mapped, positive, limit_column, permutation))
         sortRangesByColumn<positive>(offsets, *mapped, limit_column, permutation);
 

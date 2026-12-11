@@ -219,15 +219,15 @@ DataTypePtr setTimezoneForTimestamptz(const DataTypePtr & type, const String & t
     if (const auto * datetime = typeid_cast<const DataTypeDateTime64 *>(type.get()))
     {
         if (datetime->hasExplicitTimeZone() && datetime->getTimeZone().getTimeZone() == "UTC")
-            return std::make_shared<DataTypeDateTime64>(datetime->getScale(), timezone);
+            return make_intrusive<DataTypeDateTime64>(datetime->getScale(), timezone);
         return type;
     }
     if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
         return makeNullable(setTimezoneForTimestamptz(nullable->getNestedType(), timezone));
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(setTimezoneForTimestamptz(array->getNestedType(), timezone));
+        return make_intrusive<DataTypeArray>(setTimezoneForTimestamptz(array->getNestedType(), timezone));
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return std::make_shared<DataTypeMap>(
+        return make_intrusive<DataTypeMap>(
             setTimezoneForTimestamptz(map->getKeyType(), timezone), setTimezoneForTimestamptz(map->getValueType(), timezone));
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
@@ -235,8 +235,8 @@ DataTypePtr setTimezoneForTimestamptz(const DataTypePtr & type, const String & t
         for (const auto & element : tuple->getElements())
             elements.push_back(setTimezoneForTimestamptz(element, timezone));
         if (tuple->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, tuple->getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, tuple->getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     }
     return type;
 }
@@ -1303,15 +1303,24 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
         return nullptr;
     const auto & engine = *create.storage->engine;
 
-    /// If there are engine arguments, they specify the location. In such cases the storage factory creates the table.
-    if (engine.arguments && !engine.arguments->children.empty())
-        return nullptr;
-
     const auto engine_storage_type = getIcebergEngineStorageType(engine.name);
     if (!engine_storage_type)
         return nullptr;
 
     auto catalog = getCatalog();
+
+    /// Checked before the storage factory writes the first metadata file of the table.
+    if (typeid_cast<const DataLake::UnityCatalog *>(catalog.get()))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot create Iceberg table {} in database {}: the Unity catalog with `use_unity_catalog_v2 = 0` holds only DeltaLake tables. "
+            "Set `use_unity_catalog_v2 = 1` to create Iceberg tables",
+            create.getTable(), backQuoteIfNeed(getDatabaseName()));
+
+    /// If there are engine arguments, they specify the location. In such cases the storage factory creates the table.
+    if (engine.arguments && !engine.arguments->children.empty())
+        return nullptr;
+
     if (!catalog->writesInitialMetadata())
         return nullptr;
 
