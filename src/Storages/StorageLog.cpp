@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/StorageLog.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageLogSettings.h>
@@ -8,6 +9,7 @@
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/assert_cast.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
@@ -31,7 +33,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
-#include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <DataTypes/TypeTree.h>
 
 #include <Interpreters/Context.h>
@@ -41,6 +42,7 @@
 #include <Processors/Sources/NullSource.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromAppendOnlyFile.h>
 #include <Backups/BackupEntryFromMemory.h>
@@ -229,6 +231,7 @@ String LogSource::getCacheKey(const NameAndTypePair & name_and_type_on_disk) con
 
 Chunk LogSource::generate()
 {
+    auto component_guard = Coordination::setCurrentComponent("LogSource::generate");
     if (isFinished())
     {
         /// Close the files (before destroying the object).
@@ -453,6 +456,7 @@ public:
 
     ~LogSink() override
     {
+        auto component_guard = Coordination::setCurrentComponent("LogSink::~LogSink");
         try
         {
             if (!done)
@@ -543,6 +547,7 @@ private:
 
 void LogSink::consume(Chunk & chunk)
 {
+    auto component_guard = Coordination::setCurrentComponent("LogSink::consume");
     auto block = getHeader().cloneWithColumns(chunk.getColumns());
     metadata_snapshot->check(block, true);
 
@@ -559,6 +564,7 @@ void LogSink::consume(Chunk & chunk)
 
 void LogSink::onFinish()
 {
+    auto component_guard = Coordination::setCurrentComponent("LogSink::onFinish");
     if (done)
         return;
 
@@ -805,7 +811,7 @@ StorageLog::StorageLog(
             file_checker.setEmpty(marks_file_path);
     }
 
-    if (mode < LoadingStrictnessLevel::ATTACH)
+    if (!expectsExistingState(mode))
     {
         /// create directories if they do not exist
         disk->createDirectories(table_path);
@@ -829,8 +835,8 @@ StorageLog::StorageLog(
 VirtualColumnsDescription StorageLog::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -1019,6 +1025,7 @@ static std::chrono::seconds getLockTimeout(ContextPtr context)
 
 size_t StorageLog::getMaxReadStreams(size_t num_streams, ContextPtr local_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::getMaxReadStreams");
     if (!use_marks_file)
         return 1;
 
@@ -1035,11 +1042,13 @@ size_t StorageLog::getMaxReadStreams(size_t num_streams, ContextPtr local_contex
 
 void StorageLog::drop()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::drop");
     disk->removeRecursive(table_path);
 }
 
 void StorageLog::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::truncate");
     WriteLock lock{rwlock, getLockTimeout(local_context)};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -1080,6 +1089,7 @@ Pipe StorageLog::createReadingPipe(
     size_t num_streams
 )
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::createReadingPipe");
     auto lock_timeout = getLockTimeout(local_context);
     loadMarks(lock_timeout);
 
@@ -1168,6 +1178,7 @@ void StorageLog::readImpl(
 
 SinkToStoragePtr StorageLog::write(const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::write");
     WriteLock lock{rwlock, getLockTimeout(local_context)};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -1190,6 +1201,7 @@ IStorage::DataValidationTasksPtr StorageLog::getCheckTaskList(
 
 std::optional<CheckResult> StorageLog::checkDataNext(DataValidationTasksPtr & check_task_list)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::checkDataNext");
     return file_checker.checkNextEntry(assert_cast<DataValidationTasks *>(check_task_list.get())->file_checker_tasks);
 }
 
@@ -1270,6 +1282,7 @@ std::optional<UInt64> StorageLog::totalBytes(ContextPtr) const
 
 void StorageLog::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::backupData");
     auto lock_timeout = getLockTimeout(backup_entries_collector.getContext());
 
     loadMarks(lock_timeout);
@@ -1281,10 +1294,9 @@ void StorageLog::backupData(BackupEntriesCollector & backup_entries_collector, c
     if (hasNothingToBackUp())
         return;
 
-    fs::path data_path_in_backup_fs = data_path_in_backup;
     auto temp_dir_owner = std::make_shared<TemporaryFileOnDisk>(disk, "tmp/");
     fs::path temp_dir = temp_dir_owner->getRelativePath();
-    disk->createDirectories(temp_dir);
+    disk->createDirectories(pathToGenericString(temp_dir));
 
     const auto & read_settings = backup_entries_collector.getReadSettings();
     const auto & backup_settings = backup_entries_collector.getBackupSettings();
@@ -1296,12 +1308,12 @@ void StorageLog::backupData(BackupEntriesCollector & backup_entries_collector, c
     {
         /// We make a copy of the data file because it can be changed later in write() or in truncate().
         String data_file_name = fileName(data_file.path);
-        String hardlink_file_path = temp_dir / data_file_name;
+        String hardlink_file_path = pathToGenericString(temp_dir / data_file_name);
         disk->createHardLink(data_file.path, hardlink_file_path);
         BackupEntryPtr backup_entry = std::make_unique<BackupEntryFromAppendOnlyFile>(
             disk, hardlink_file_path, copy_encrypted, file_checker.getFileSize(data_file.path), allow_checksums_from_remote_paths);
         backup_entry = wrapBackupEntryWith(std::move(backup_entry), temp_dir_owner);
-        backup_entries_collector.addBackupEntry(data_path_in_backup_fs / data_file_name, std::move(backup_entry));
+        backup_entries_collector.addBackupEntry(joinBackupPath(data_path_in_backup, data_file_name), std::move(backup_entry));
     }
 
     /// __marks.mrk
@@ -1309,23 +1321,23 @@ void StorageLog::backupData(BackupEntriesCollector & backup_entries_collector, c
     {
         /// We make a copy of the data file because it can be changed later in write() or in truncate().
         String marks_file_name = fileName(marks_file_path);
-        String hardlink_file_path = temp_dir / marks_file_name;
+        String hardlink_file_path = pathToGenericString(temp_dir / marks_file_name);
         disk->createHardLink(marks_file_path, hardlink_file_path);
         BackupEntryPtr backup_entry = std::make_unique<BackupEntryFromAppendOnlyFile>(
             disk, hardlink_file_path, copy_encrypted, file_checker.getFileSize(marks_file_path), allow_checksums_from_remote_paths);
         backup_entry = wrapBackupEntryWith(std::move(backup_entry), temp_dir_owner);
-        backup_entries_collector.addBackupEntry(data_path_in_backup_fs / marks_file_name, std::move(backup_entry));
+        backup_entries_collector.addBackupEntry(joinBackupPath(data_path_in_backup, marks_file_name), std::move(backup_entry));
     }
 
     /// sizes.json
     String files_info_path = file_checker.getPath();
     backup_entries_collector.addBackupEntry(
-        data_path_in_backup_fs / fileName(files_info_path), std::make_unique<BackupEntryFromSmallFile>(disk, files_info_path, read_settings, copy_encrypted));
+        joinBackupPath(data_path_in_backup, fileName(files_info_path)), std::make_unique<BackupEntryFromSmallFile>(disk, files_info_path, read_settings, copy_encrypted));
 
     /// columns.txt
     auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
     backup_entries_collector.addBackupEntry(
-        data_path_in_backup_fs / "columns.txt",
+        joinBackupPath(data_path_in_backup, "columns.txt"),
         std::make_unique<BackupEntryFromMemory>(metadata_snapshot->getColumns().getAllPhysical().toString()));
 
     /// count.txt
@@ -1333,7 +1345,7 @@ void StorageLog::backupData(BackupEntriesCollector & backup_entries_collector, c
     {
         size_t num_rows = data_files[INDEX_WITH_REAL_ROW_COUNT].marks.empty() ? 0 : data_files[INDEX_WITH_REAL_ROW_COUNT].marks.back().rows;
         backup_entries_collector.addBackupEntry(
-            data_path_in_backup_fs / "count.txt", std::make_unique<BackupEntryFromMemory>(toString(num_rows)));
+            joinBackupPath(data_path_in_backup, "count.txt"), std::make_unique<BackupEntryFromMemory>(toString(num_rows)));
     }
 }
 
@@ -1357,6 +1369,7 @@ void StorageLog::restoreDataFromBackup(RestorerFromBackup & restorer, const Stri
 
 void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::restoreDataImpl");
     WriteLock lock{rwlock, lock_timeout};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -1369,12 +1382,11 @@ void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_p
 
     try
     {
-        fs::path data_path_in_backup_fs = data_path_in_backup;
 
         /// Append data files.
         for (const auto & data_file : data_files)
         {
-            String file_path_in_backup = data_path_in_backup_fs / fileName(data_file.path);
+            String file_path_in_backup = joinBackupPath(data_path_in_backup, fileName(data_file.path));
             if (!backup->fileExists(file_path_in_backup))
                 throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", file_path_in_backup);
 
@@ -1385,7 +1397,7 @@ void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_p
         {
             /// Append marks.
             size_t num_extra_marks = 0;
-            String file_path_in_backup = data_path_in_backup_fs / fileName(marks_file_path);
+            String file_path_in_backup = joinBackupPath(data_path_in_backup, fileName(marks_file_path));
             if (!backup->fileExists(file_path_in_backup))
                 throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", file_path_in_backup);
 
@@ -1473,9 +1485,8 @@ void registerStorageLog(StorageFactory & factory)
 
     auto create_fn = [](const StorageFactory::Arguments & args)
     {
+        auto component_guard = Coordination::setCurrentComponent("registerStorageLog");
         checkStorageSettingNames(args);
-        if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
-            checkNoQuantizedCodec(args.columns.getAll(), args.engine_name);
 
         if (!args.engine_args.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Engine {} doesn't support any arguments ({} given)",

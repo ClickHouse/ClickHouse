@@ -294,6 +294,34 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 * 0 — معطّل.
 * 1 — مفعّل.
 
+## input_format_excel_header {#input_format_excel_header}
+
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "إعداد جديد لتنسيقَي الإدخال `XLSX` و`XLS`: يحدد ما إذا كان الصف الأول صف ترويسة."}]}]} />
+
+يحدد ما إذا كان الصف الأول من النطاق في بيانات الإدخال بتنسيق `XLSX` و`XLS` صفَّ ترويسة يتضمن أسماء الأعمدة. القيم الممكنة: `1` أو `0` أو `auto`، وفي الحالة الأخيرة يُعدّ الصف الأول صف ترويسة إذا كانت جميع خلاياه غير الفارغة سلاسل نصية.
+
+## input_format_excel_range {#input_format_excel_range}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "إعداد جديد لتنسيقات الإدخال `XLSX` و`XLS`: نطاق الخلايا المراد قراءتها."}]}]} />
+
+نطاق الخلايا المراد قراءتها من مُدخلات `XLSX` و`XLS`، مثل `B2:D10`. يمكن أن يكون النطاق مفتوح النهاية: `B2:D` (من الصف 2 حتى نهاية البيانات)، أو `A:C` (أعمدة كاملة)، أو `3:10` (صفوف كاملة)، أو الخلية العلوية اليسرى فقط مثل `B2`. إذا تُرك فارغًا، يُقرأ النطاق المستخدم في الورقة. والنطاق الذي يحدد العمود الأخير يشمل جميع أعمدته، حتى لو كانت الأعمدة الأخيرة فارغة.
+
+## input_format_excel_sheet {#input_format_excel_sheet}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "إعداد جديد لتنسيقات الإدخال `XLSX` و`XLS`: الورقة المراد القراءة منها."}]}]} />
+
+الورقة المراد القراءة منها عند إدخال بيانات بتنسيق `XLSX` أو `XLS`: تُحدَّد باسمها، أو بفهرسها الذي يبدأ من 1 إذا لم توجد ورقة بهذا الاسم. وإذا تُركت القيمة فارغة، فستُقرأ أول ورقة عمل مرئية.
+
+## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لتنسيقات الإدخال `XLSX` و`XLS`: تخطي الصفوف الفارغة."}]}]} />
+
+يتخطى الصفوف الفارغة الواقعة داخل البيانات في مدخلات `XLSX` و`XLS`. إذا كان هذا الإعداد معطّلًا، فتُقرأ الصفوف الفارغة على أنها صفوف جميع قيمها فارغة (`NULL` أو القيم الافتراضية). أما الصفوف الفارغة الواقعة قبل البيانات وبعدها فتُتخطى، ما لم يُحدَّد النطاق عبر `input_format_excel_range`؛ إذ تُقرأ حينئذٍ الصفوف الفارغة أيضًا بدءًا من الصف الأول في النطاق وحتى صفه الأخير.
+
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -761,9 +789,9 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "23.3"},{"label": "1"},{"label": "السماح بتحويل أنواع البيانات في صيغة الإدخال Native"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "23.3"},{"label": "1"},{"label": "السماح بتحويل الأنواع في تنسيق الإدخال Native"}]}]} />
 
-السماح بتحويل أنواع البيانات في صيغة الإدخال Native
+السماح بتحويل أنواع البيانات في تنسيق الإدخال Native
 
 ## input_format_native_decode_types_in_binary_format {#input_format_native_decode_types_in_binary_format}
 
@@ -856,7 +884,7 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "1"},{"label": "إعداد جديد لاستخدام الأعمدة الجغرافية في ملف Parquet"}]}]} />
 
-عند قراءة ملفات Parquet، يُفَك ترميز أعمدة البيانات الهندسية إلى أنواع البيانات الهندسية في ClickHouse (`Point` أو `MultiPoint` أو `LineString` أو `Polygon` أو `MultiLineString` أو `MultiPolygon` أو `Geometry`). ينطبق ذلك على الأعمدة الموصوفة في البيانات الوصفية `geo` الخاصة بـ GeoParquet، وعلى الأعمدة المُعلَّمة بالنوع المنطقي `GEOMETRY` أو `GEOGRAPHY` في Parquet. إذا كان هذا الإعداد معطّلًا، فتُقرأ هذه الأعمدة بنوع `String` يحتوي على بايتات WKB (أو WKT) الخام، ما لم يُطلب نوع بيانات جغرافي صراحةً.
+عند قراءة ملفات Parquet، يُفَك ترميز أعمدة البيانات الهندسية إلى أنواع البيانات الهندسية في ClickHouse (`Point` أو `MultiPoint` أو `LineString` أو `Polygon` أو `MultiLineString` أو `MultiPolygon` أو `Geometry`). ينطبق ذلك على الأعمدة الموصوفة في البيانات الوصفية `geo` الخاصة بـ GeoParquet، وعلى الأعمدة المُعلَّمة بالنوع المنطقي `GEOMETRY` أو `GEOGRAPHY` في Parquet. إذا كان هذا الإعداد معطّلًا، فتُقرأ هذه الأعمدة بنوع `String` يحتوي على بايتات WKB (أو WKT) الخام، ما لم يُطلب نوع بيانات جغرافي صراحةً. وفي هذه الحالة، تُقرأ الأعمدة ذات الترميز الأصلي (GeoArrow) في GeoParquet 1.1 بأنواعها المتداخلة الأساسية `Array` و`Tuple`.
 
 ## input_format_parquet_allow_missing_columns {#input_format_parquet_allow_missing_columns}
 
@@ -892,9 +920,11 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "إعداد جديد يتيح استبعاد مجموعات الصفوف في Parquet استنادًا إلى محتويات صفحات القاموس (القارئ v3). القيمة هي الحد الأقصى لحجم صفحة القاموس بالبايت الذي ينطبق عليه هذا التحسين؛ ويؤدي تعيينها إلى 0 (السلوك السابق) إلى تعطيله."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "إعداد جديد يتيح استبعاد مجموعات الصفوف في Parquet استنادًا إلى محتويات صفحات القاموس (القارئ الإصدار 3). القيمة هي الحد الأقصى لحجم صفحة القاموس بالبايت الذي ينطبق عليه هذا التحسين؛ ويؤدي تعيينها إلى 0 (السلوك السابق) إلى تعطيله."}]}]} />
 
-عند قراءة ملفات Parquet (باستخدام القارئ v3)، تُتجاوز مجموعات الصفوف كاملةً استنادًا إلى تعبيرات WHERE/PREWHERE ومحتويات صفحات القاموس، إذا كانت جميع صفحات البيانات في جزء من العمود مرمّزة باستخدام القاموس. القيمة هي الحد الأقصى لحجم صفحة القاموس (بالبايت) الذي يُطبّق عليه هذا التحسين؛ اضبطها على 0 لتعطيله. يتقدّم هذا التحسين على bloom filter عند توفرهما معًا.
+عند قراءة ملفات Parquet (باستخدام القارئ الإصدار 3)، تُتجاوز مجموعات الصفوف كاملةً استنادًا إلى تعبيرات WHERE/PREWHERE ومحتويات صفحات القاموس، إذا كانت جميع صفحات البيانات في مقطع العمود مرمّزة باستخدام القاموس. القيمة هي الحد الأقصى لحجم صفحة القاموس (بالبايت) الذي يُطبّق عليه هذا التحسين؛ اضبطها على 0 لتعطيله.
+
+بدءًا من الإصدار 26.10، عند استخدام مرشحات بلوم أيضًا (راجع `input_format_parquet_bloom_filter_push_down`)، تُفحص هذه المرشحات أولًا، ثم يُطبَّق عامل تصفية القاموس على مجموعات الصفوف التي لم تستبعدها مرشحات بلوم فقط.
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 
@@ -912,6 +942,22 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 
 تمكين الجلب المسبق لمجموعات الصفوف أثناء تحليل Parquet. لا يدعم الجلب المسبق حاليًا إلا التحليل أحادي الخيط.
 
+## input_format_parquet_filesystem_cache_min_bytes_for_seek {#input_format_parquet_filesystem_cache_min_bytes_for_seek}
+
+<SettingsInfoBlock type="UInt64" default_value="8192" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8192"},{"label": "إعداد جديد: عتبة تغيير موضع القراءة لملف Parquet تقع جميع نطاقاته في ذاكرة التخزين المؤقت لنظام الملفات؛ وعند ضبطه على قيمة `remote_read_min_bytes_for_seek` (‏4 MiB افتراضيًا) تُقرأ هذه الملفات كما في السابق."}]}]} />
+
+الحد الأدنى من البايتات اللازم لإجراء تغيير موضع القراءة بدلًا من القراءة مع التجاهل، في تنسيق الإدخال Parquet (القارئ الإصدار 3)، وذلك لملف مخزَّن في التخزين الكائني عندما يكون كل ما سيقرؤه القارئ وفق هذه العتبة موجودًا مسبقًا في ذاكرة التخزين المؤقت لنظام الملفات. ولأن لكل عملية قراءة من ذاكرة التخزين المؤقت تكلفة ثابتة، فإن الفجوة الأقصر بين النطاقات المطلوبة تُقرأ من ذاكرة التخزين المؤقت بدلًا من تجاهلها. وإذا كانت القيمة لا تقل عن `remote_read_min_bytes_for_seek`، فستُتجاهَل الفجوات في هذه الملفات كما لو لم تكن مخزّنة مؤقتًا. أما تقسيم مقاطع الأعمدة إلى صفحات فيتحكم فيه الإعداد `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
+
+## input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read {#input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read}
+
+<SettingsInfoBlock type="UInt64" default_value="4194304" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4194304"},{"label": "إعداد جديد: الطول الذي يُقرأ ابتداءً منه مقطع العمود في ملف Parquet صفحةً تلو الأخرى عندما تكون جميع نطاقاته موجودة في ذاكرة التخزين المؤقت لنظام الملفات؛ أما القيمة الافتراضية، وهي مماثلة للقيمة الافتراضية لـ `remote_read_min_bytes_for_seek`، فتقسّم هذه الملفات كما في السابق."}]}]} />
+
+الحد الأدنى لطول مقطع العمود (أو مرشّح بلوم) الذي يقرؤه تنسيق الإدخال Parquet (القارئ الإصدار 3) صفحةً تلو الأخرى (كتلةً تلو الأخرى) بدلًا من قراءته دفعةً واحدة، وذلك عندما يكون الملف في التخزين الكائني وتكون جميع النطاقات المطلوب قراءتها منه موجودة في ذاكرة التخزين المؤقت لنظام الملفات (راجع `input_format_parquet_filesystem_cache_min_bytes_for_seek`). ولأن لكل عملية قراءة من ذاكرة التخزين المؤقت تكلفة ثابتة، يُقرأ المقطع الأقصر بعملية قراءة واحدة بدلًا من عملية قراءة لكل مجموعة صفوف فرعية. أما القيمة التي لا تقل عن `remote_read_min_bytes_for_seek` فتقسّم هذه الملفات كما لو لم تكن مخزّنة مؤقتًا.
+
 ## input_format_parquet_filter_push_down {#input_format_parquet_filter_push_down}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -924,7 +970,7 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "إعداد جديد لحجم القراءة الأولية لتذييل Parquet؛ القيمة 0 تقرأ 64 KiB من الملف المحلي وتُحدِّد حجم القراءة تكيفيًا للمصادر الأخرى."}]}]} />
 
-حجم القراءة الأولية (بالبايت) من نهاية الملف، والتي تجلب تذييل Parquet (`FileMetaData`) عند فتح ملف باستخدام القارئ v3. عند استخدام القيمة `0` (الافتراضية)، تُقرأ 64 KiB من نهاية الملف عند قراءته مباشرةً من نظام الملفات المحلي، أما بالنسبة إلى المصادر الأخرى (التخزين الكائني، وURL، وHDFS) فيُحدَّد حجم القراءة تكيفيًا، أي 1% من حجم الملف مقيَّدًا ضمن النطاق `[128 KiB, 2 MiB]`، بحيث تغطي القراءة عادةً التذييل بأكمله دفعةً واحدة، حتى في الملفات العريضة التي تحتوي على مئات الأعمدة. اضبط قيمة غير صفرية لفرض حجم ثابت للقراءة الأولية بدلًا من الحجم التكيفي؛ ويفيد ذلك مع التخزين الكائني ذي زمن الاستجابة المرتفع جدًا، إذ إن قراءة جزء أكبر من نهاية الملف منذ البداية تُغني عن رحلة ذهاب وإياب ثانية. تُقيَّد القيمة بحجم الملف.
+حجم القراءة الأولية (بالبايت) من نهاية الملف، والتي تجلب تذييل Parquet (`FileMetaData`) عند فتح ملف باستخدام القارئ الإصدار 3. عند استخدام القيمة `0` (الافتراضية)، تُقرأ 64 KiB من نهاية الملف عند قراءته مباشرةً من نظام الملفات المحلي أو عندما يكون الجزء التكيفي من نهاية الملف موجودًا بالفعل في ذاكرة التخزين المؤقت لنظام الملفات، وفيما عدا ذلك (التخزين الكائني، وURL، وHDFS) يُحدَّد حجم القراءة تكيفيًا، أي 1% من حجم الملف مقيَّدًا ضمن النطاق `[128 KiB, 2 MiB]`، بحيث تغطي القراءة عادةً التذييل بأكمله دفعةً واحدة، حتى في الملفات العريضة التي تحتوي على مئات الأعمدة. اضبط قيمة غير صفرية لفرض حجم ثابت للقراءة الأولية بدلًا من الحجم التكيفي؛ ويفيد ذلك مع التخزين الكائني ذي زمن الاستجابة المرتفع جدًا، إذ إن قراءة جزء أكبر من نهاية الملف منذ البداية تُغني عن رحلة ذهاب وإياب ثانية. تُقيَّد القيمة بحجم الملف.
 
 ## input_format_parquet_local_file_min_bytes_for_seek {#input_format_parquet_local_file_min_bytes_for_seek}
 
@@ -993,6 +1039,14 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 تخطَّ الأعمدة ذات الأنواع غير المدعومة أثناء استنتاج المخطط لتنسيق Parquet
+
+## input_format_parquet_skip_prewhere_for_matching_row_groups {#input_format_parquet_skip_prewhere_for_matching_row_groups}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد."}]}]} />
+
+عند قراءة ملفات Parquet، لا يُقيَّم PREWHERE في مجموعات الصفوف التي تُظهر فيها إحصاءات min/max المخزّنة في البيانات الوصفية لملف Parquet أن جميع الصفوف تستوفي شرطه، ولا تُقرأ في تلك المجموعات الأعمدة التي يقتصر استخدامها على PREWHERE. لا يُطبَّق هذا الإعداد عندما تسري سياسة صفوف على الاستعلام. يتطلب تفعيل `input_format_parquet_filter_push_down`.
 
 ## input_format_parquet_spatial_filter_push_down {#input_format_parquet_spatial_filter_push_down}
 
@@ -1066,6 +1120,23 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 ## input_format_record_errors_file_path {#input_format_record_errors_file_path}
 
 مسار الملف المستخدَم لتسجيل الأخطاء أثناء قراءة تنسيقات النص (CSV، TSV).
+
+## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد لتخطي مرات الظهور المتكررة لحقل ضمن صف من بيانات الإدخال بدلاً من إطلاق استثناء."}]}]} />
+
+يُفعّل أو يُعطّل تخطي مرات الظهور المتكررة لحقل ضمن صف واحد من بيانات الإدخال.
+
+عند تفعيله، يحتفظ الحقل الذي يتكرر في الصف بقيمته الأولى، وتُتخطّى مرات ظهوره الأخرى بدلاً من إطلاق الاستثناء `Duplicate field found`. وعندئذٍ يُحدَّد نوع هذا الحقل عند استنتاج المخطط بناءً على قيمته الأولى.
+
+الصيغ المدعومة:
+
+* `JSONEachRow` والصيغ التي تقرأ كائنات JSON بالطريقة نفسها (`JSONStringsEachRow`، و`JSONObjectEachRow`، وصفوف `JSON`)، بما في ذلك الحقول المتداخلة التي تُقرأ باستخدام `input_format_import_nested_json`
+* `BSONEachRow`
+* `TSKV`
+* `Form`
 
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
@@ -1219,6 +1290,30 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 في Values format: إذا تعذّر على streaming parser تحليل الحقل، فشغّل SQL parser وحاول تفسيره على أنه تعبير SQL.
+
+## input_format_vortex_filter_push_down {#input_format_vortex_filter_push_down}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "إعداد جديد لدفع الأجزاء القابلة للترجمة من شروط WHERE المطبقة على أعمدة top-level من أنواع الأعداد الصحيحة، والفاصلة العائمة، وstring\/binary، و`Bool`، و`Date`، و`Date32`، و`DateTime64` إلى داخل عملية الفحص في صيغة Vortex، مما قد يقلل عدد الصفوف التي يُفك ترميزها؛ أما الشرط الذي لا يمكن ترجمته إلا جزئيًا فيُوسَّع إلى شرط يحتفظ بكل صف مطابق على الأقل، ثم يعيد ClickHouse تطبيق عامل التصفية الكامل بعد الفحص."}]}]} />
+
+عند قراءة ملفات Vortex، تُدفع الأجزاء القابلة للترجمة من شروط WHERE المطبقة على أعمدة top-level من أنواع الأعداد الصحيحة، والفاصلة العائمة، وstring/binary، و`Bool`، و`Date`، و`Date32`، و`DateTime64` إلى داخل عملية الفحص، بحيث يقرأ الاستعلام الانتقائي بيانات أقل ويفك ترميز كمية أقل منها. ولا يُطبَّق داخل الفحص إلا الجزء المترجَم من الشرط؛ إذ يُوسَّع الشرط الذي لا يمكن ترجمته إلا جزئيًا إلى شرط يحتفظ بكل صف مطابق على الأقل، ومن ثَمّ قد تُقرأ صفوف غير مطابقة ويُفك ترميزها. ويعيد ClickHouse تطبيق عامل التصفية الكامل بعد الفحص.
+
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "إعداد جديد للحد الأقصى لعدد الصفوف في الكتلة التي يُعيدها قارئ Vortex."}]}]} />
+
+الحد الأقصى لعدد الصفوف في الكتلة التي يُعيدها قارئ Vortex. يحوّل القارئ كل جزء مُقسَّم من الملف إلى كتل لا يتجاوز عدد صفوف كل منها هذه القيمة. إذا كان أحد الأعمدة التي يقرؤها الاستعلام من النوع `IPv6` أو `Int128` أو `UInt128` أو `Int256` أو `UInt256`، ولو كان متداخلًا داخل نوع آخر، فإن كل جزء يُشكّل كتلة واحدة، لأن القارئ يعتمد على جميع قيم الكتلة ليحدد ما إذا كانت السلاسل النصية تمثل البايتات الخام لهذه الأنواع أم نصًا.
+
+## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "إعداد جديد لإرجاع صفوف ملف Vortex بترتيبها نفسه في الملف؛ إذ يُفك ترميز الملف افتراضيًا بالتوازي، فلا يكون ترتيب الصفوف مضمونًا."}]}]} />
+
+يُرجع صفوف ملف Vortex بترتيبها نفسه في الملف. افتراضيًا، يُفك ترميز تقسيمات الصفوف في الملف بالتوازي (راجع `max_parsing_threads`) وتُرجَع فور جاهزيتها، لذا لا يكون ترتيب الصفوف مضمونًا؛ أما عند تفعيل هذا الإعداد، فإن أي تقسيم بطيء يؤخّر التقسيمات التي تليه. لا يُنصح باستخدامه، لأن ترتيب الصفوف غير مضمون عمومًا، وقد تُخلّ به أجزاء أخرى من خط تنفيذ الاستعلام.
 
 ## input_format_with_names_use_header {#input_format_with_names_use_header}
 
