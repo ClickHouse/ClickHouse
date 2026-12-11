@@ -478,20 +478,28 @@ namespace
 
             ReadBufferFromString buf(str);
 
+            /// Read into `Decimal128`, so a value whose scaled form fits `T` is never rejected because the text has
+            /// more digits than `T` holds (for example "4000000000" at scale 9). Excess fractional digits are cut.
+            static_assert(sizeof(typename T::NativeType) <= sizeof(Int64));
+            Decimal128 wide_result;
             UInt32 target_scale = scale;
-            if (!tryReadDecimalText(buf, result, DecimalUtils::max_precision<T> + 1 + scale, target_scale))
+            if (!tryReadDecimalText(buf, wide_result, DecimalUtils::max_precision<Decimal128>, target_scale))
             {
                 setErrorMessage(error_message, "Cannot parse {} {}", getTypeName<T>(), quoteString(str));
                 setErrorPos(error_pos, 0);
                 return false;
             }
 
-            if (common::mulOverflow(result.value, DecimalUtils::scaleMultiplier<T>(target_scale), result.value))
+            /// The reader keeps `digits + scale` within 38, so this product fits `Int128`.
+            Int128 scaled_value = wide_result.value * DecimalUtils::scaleMultiplier<Decimal128>(target_scale);
+            if (scaled_value > std::numeric_limits<typename T::NativeType>::max()
+                || scaled_value < std::numeric_limits<typename T::NativeType>::min())
             {
                 setErrorMessage(error_message, "Cannot parse {} {}: Overflow, the number is too big", getTypeName<T>(), quoteString(str));
                 setErrorPos(error_pos, 0);
                 return false;
             }
+            result.value = static_cast<typename T::NativeType>(scaled_value);
         }
         else
         {
