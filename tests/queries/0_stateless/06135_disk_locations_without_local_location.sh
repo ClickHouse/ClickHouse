@@ -38,7 +38,7 @@ XML
 
 location()
 {
-    echo "<one><local>$1</local><enabled>true</enabled><object_storage_type>local</object_storage_type><path>${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_one/</path></one>"
+    echo "<$1><local>$2</local><enabled>true</enabled><object_storage_type>local</object_storage_type><path>${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_$1/</path></$1>"
 }
 
 query_disk()
@@ -56,16 +56,24 @@ echo "$ERROR" | grep -oF "INVALID_CONFIG_PARAMETER" | head -n 1
 echo "$ERROR" | grep -oF "has no local location" | head -n 1
 
 # A single location that is not local.
-write_config "$(location false)"
+write_config "$(location one false)"
 ERROR=$(query_disk)
 echo "$ERROR" | grep -oF "INVALID_CONFIG_PARAMETER" | head -n 1
 echo "$ERROR" | grep -oF "has no local location" | head -n 1
 # The definition is refused before its location is built: building a local location creates its directory.
 [ -e "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_one" ] && echo "built" || echo "not built"
 
+# A local location next to a non-local one passes the check, in both orders: both locations are built.
+for LOCATIONS in "$(location one false)$(location two true)" "$(location two true)$(location one false)"; do
+    rm -rf "${CLICKHOUSE_TMP:?}/${CLICKHOUSE_DATABASE}_one" "${CLICKHOUSE_TMP:?}/${CLICKHOUSE_DATABASE}_two"
+    write_config "${LOCATIONS}"
+    query_disk | grep -cF "has no local location"
+    [ -e "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_one" ] && [ -e "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_two" ] && echo "built" || echo "not built"
+done
+
 # The same configuration with a local location works.
-write_config "$(location true)"
+write_config "$(location one true)"
 query_disk
 
-rm -rf "${CONFIG}" "${CLICKHOUSE_TMP:?}/${CLICKHOUSE_DATABASE}_db" "${CLICKHOUSE_TMP:?}/${CLICKHOUSE_DATABASE}_one" \
+rm -rf "${CONFIG}" "${CLICKHOUSE_TMP:?}/${CLICKHOUSE_DATABASE}_db" "${CLICKHOUSE_TMP:?}/${CLICKHOUSE_DATABASE}_one" "${CLICKHOUSE_TMP:?}/${CLICKHOUSE_DATABASE}_two" \
     "${CLICKHOUSE_TMP:?}/${CLICKHOUSE_DATABASE}_metadata" "${CLICKHOUSE_DISKS_FILES:?}/${CLICKHOUSE_DATABASE}_blobs"
