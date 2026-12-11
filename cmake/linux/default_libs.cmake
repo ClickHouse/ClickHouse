@@ -77,6 +77,10 @@ elseif (USE_MUSL)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,pack-relative-relocs")
 else ()
     set (DEFAULT_LIBS "${DEFAULT_LIBS} -lc -lm -lrt -lpthread -ldl")
+    if (USE_BTI)
+        # The startup objects of the sysroot lack the BTI property, see base/glibc-compatibility/crt/aarch64/crt1.c.
+        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -nostartfiles ${CMAKE_BINARY_DIR}/base/glibc-compatibility/crt1.o")
+    endif ()
 endif ()
 
 # The GPU island is built against the system libstdc++, so a binary carrying it needs that library.
@@ -133,5 +137,20 @@ if (NOT OS_ANDROID)
         add_subdirectory(base/glibc-compatibility)
         enable_dummy_launchers_if_needed()
     endif ()
+    # Built for real in a clang-tidy build too: the code generators that it links (protoc, flatc,
+    # grpc_cpp_plugin) reference the traps through libc++.
+    disable_dummy_launchers_if_needed()
     add_subdirectory(base/harmful)
+    enable_dummy_launchers_if_needed()
+    if (USE_MUSL)
+        # Our musl does not have the functions that base/harmful traps, so the traps are their only
+        # definitions and every executable gets them. All of them are loaded ahead of the objects and
+        # archives (linker flags precede them on the link line) instead of on demand: a sanitizer
+        # runtime defines the names it intercepts as weak symbols, and the linker does not load an
+        # archive member to replace a weak definition, so a call would reach the interceptor and its
+        # null REAL() pointer instead of the trap.
+        set (HARMFUL_LIBRARY "${CMAKE_BINARY_DIR}/base/harmful/libharmful.a")
+        target_link_libraries(global-libs INTERFACE harmful)
+        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--whole-archive ${HARMFUL_LIBRARY} -Wl,--no-whole-archive")
+    endif ()
 endif ()
