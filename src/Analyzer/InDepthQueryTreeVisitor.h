@@ -3,6 +3,7 @@
 #include <base/scope_guard.h>
 
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
@@ -56,6 +57,8 @@ public:
 
     void visit(VisitQueryTreeNodeType & query_tree_node)
     {
+        checkStackSize();
+
         bool traverse_top_to_bottom = getDerived().shouldTraverseTopToBottom();
         if (!traverse_top_to_bottom)
             visitChildren(query_tree_node);
@@ -147,6 +150,8 @@ public:
 
     void visit(VisitQueryTreeNodeType & query_tree_node)
     {
+        checkStackSize();
+
         /// Only a query or a union node changes the context and the subquery depth.
         if (auto * query_node = query_tree_node->template as<QueryNode>())
         {

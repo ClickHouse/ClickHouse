@@ -120,7 +120,7 @@ public:
         if (readsGroupByKey(node) || readsGroupByKey(lhs_argument) || readsGroupByKey(rhs_argument))
             return;
 
-        if (function_node->getResultType()->equals(DataTypeNullable(std::make_shared<DataTypeNothing>())))
+        if (function_node->getResultType()->equals(DataTypeNullable(make_intrusive<DataTypeNothing>())))
             /** The function `equals` can return Nullable(Nothing), e.g., in the case of (a, b) == (NULL, 1).
               * On the other hand, `AND` returns Nullable(UInt8), so we would need to convert types.
               * It's better to just skip this trivial case.
