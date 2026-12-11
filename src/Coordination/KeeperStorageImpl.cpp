@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <limits>
 #include <ranges>
 #include <shared_mutex>
@@ -201,9 +202,9 @@ auto callOnConcreteRequestType(Coordination::ZooKeeperRequest & zk_request, F fu
 
 /// The path of the node that `processLocal` of a read request looks up first, or an empty view for the
 /// requests whose nodes are not prefetched. (No valid path is empty.)
-std::string_view readRequestPath(const Coordination::ZooKeeperRequest & zk_request)
+std::string_view readRequestPath(const Coordination::ZooKeeperRequest & zk_request, Coordination::OpNum op)
 {
-    switch (zk_request.getOpNum())
+    switch (op)
     {
         case Coordination::OpNum::Get:
             return static_cast<const Coordination::ZooKeeperGetRequest &>(zk_request).path;
@@ -2536,9 +2537,10 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         {
             if (prefetch_group_size > 1)
             {
-                std::array<std::string_view, KeeperMemNodesStorage::max_read_prefetch_batch_size> paths;
-                std::array<size_t, KeeperMemNodesStorage::max_read_prefetch_batch_size> path_hashes;
-                std::array<bool, KeeperMemNodesStorage::max_read_prefetch_batch_size> is_get;
+                chassert(prefetch_group_size <= KeeperMemNodesStorage::max_read_prefetch_batch_size);
+                std::array<std::string_view, KeeperMemNodesStorage::max_read_prefetch_batch_size> paths{};
+                std::array<size_t, KeeperMemNodesStorage::max_read_prefetch_batch_size> path_hashes{};
+                std::array<bool, KeeperMemNodesStorage::max_read_prefetch_batch_size> is_get{};
 
                 for (size_t group_begin = begin; group_begin < end; group_begin += prefetch_group_size)
                 {
@@ -2551,12 +2553,13 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
                         if (!task.thread_safe)
                             continue;
                         const Coordination::ZooKeeperRequest & zk_request = **task.request;
-                        const std::string_view path = readRequestPath(zk_request);
+                        const Coordination::OpNum op = zk_request.getOpNum();
+                        const std::string_view path = readRequestPath(zk_request, op);
                         if (path.empty())
                             continue;
                         paths[count] = path;
                         path_hashes[count] = nodes.hashCommittedPath(path);
-                        is_get[count] = zk_request.getOpNum() == Coordination::OpNum::Get;
+                        is_get[count] = op == Coordination::OpNum::Get;
                         nodes.prefetchCommittedCell(path_hashes[count]);
                         ++count;
                     }
@@ -2592,7 +2595,10 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
     {
         {
             std::shared_lock lock(storage_mutex);
-            read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(), run_range);
+            /// `std::cref`: `run_range` has 4 captures, which do not fit the inline buffer of `std::function`, so
+            /// a copy would allocate for every batch, and `execute` copies the function after it changed the state
+            /// of the pool, where an exception could leave it inconsistent. `run_range` outlives `execute`.
+            read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(), std::cref(run_range));
         }
 
         /// Phase 2 (sequential): session expiry, watch registration, processWatches.

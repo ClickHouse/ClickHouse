@@ -796,7 +796,7 @@ TEST_P(CoordinationTest, SnapshotableHashMapPrefetchLookups)
     using Table = DB::SnapshotableHashTable<IntNode>;
     Table map;
 
-    std::mt19937_64 rng(42);
+    std::mt19937_64 rng(42); /// NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) deterministic seed, so a failure is reproducible
     std::set<std::string> used_keys;
     auto random_key = [&]
     {
@@ -818,7 +818,9 @@ TEST_P(CoordinationTest, SnapshotableHashMapPrefetchLookups)
     while (keys.size() < 10000)
         keys.push_back(random_key());
 
+    /// The empty key is the zero key of the hash table, which it keeps outside of its buffer.
     std::vector<std::string> probe_keys = keys;
+    probe_keys.emplace_back();
     for (size_t i = 0; i < 1000; ++i)
         probe_keys.push_back(random_key()); /// never inserted
 
@@ -863,7 +865,8 @@ TEST_P(CoordinationTest, SnapshotableHashMapPrefetchLookups)
     /// Full table: 10000 keys in a table of this size have many home-cell collisions.
     for (size_t i = 0; i < keys.size(); ++i)
         EXPECT_TRUE(map.insert(keys[i], static_cast<int>(i)).second);
-    EXPECT_EQ(map.size(), keys.size());
+    EXPECT_TRUE(map.insert("", -1).second);
+    EXPECT_EQ(map.size(), keys.size() + 1);
     check_round(map);
     for (size_t i = 0; i < keys.size(); ++i)
         EXPECT_TRUE(map.find(keys[i], map.hash(keys[i])) != map.end());
@@ -877,7 +880,7 @@ TEST_P(CoordinationTest, SnapshotableHashMapPrefetchLookups)
         else
             EXPECT_TRUE(map.erase(keys[i]));
     }
-    EXPECT_EQ(map.size(), live_keys.size());
+    EXPECT_EQ(map.size(), live_keys.size() + 1); /// and the empty key
     check_round(map);
 
     /// Insert enough keys to rehash the table.
@@ -888,7 +891,7 @@ TEST_P(CoordinationTest, SnapshotableHashMapPrefetchLookups)
         probe_keys.push_back(key);
         live_keys.push_back(std::move(key));
     }
-    EXPECT_EQ(map.size(), live_keys.size());
+    EXPECT_EQ(map.size(), live_keys.size() + 1); /// and the empty key
     check_round(map);
 
     /// An outstanding read view: updates copy the elements, erases keep them in the list.

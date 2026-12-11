@@ -3836,10 +3836,20 @@ TEST_P(CoordinationTest, TestReadBatchPrefetchGroups)
     for (size_t kind = 0; kind < num_kinds; ++kind)
         ASSERT_EQ(make_request(kind, "/t/n0", kind)->getOpNum(), expected_ops[kind]);
 
+    /// A read request that is not thread-safe: the groups skip it, phase 2 of `processLocalRequests` runs it.
+    const auto make_list_recursive = [](const String & path) -> ZooKeeperRequestPtr
+    {
+        auto request = std::make_shared<ZooKeeperListRecursiveRequest>();
+        request->path = path;
+        return request;
+    };
+    ASSERT_EQ(make_list_recursive("/t")->getOpNum(), OpNum::ListRecursive);
+
     /// Deterministic batches. A batch is built again for every run: a request keeps the state of its processing.
     ///   0: two `MultiRead`s of 200 subrequests (the same subrequests) from sessions 2 and 1;
     ///   1: 300 top-level requests from sessions 1-4 in turn (the read pool);
     ///   2: 20 top-level requests (the serial path, fewer than `parallel_read_min_batch`).
+    /// In batches 1 and 2, every 13th request is a `ListRecursive`.
     constexpr size_t num_batches = 3;
     const auto make_batch = [&](size_t batch) -> KeeperRequestsForSessions
     {
@@ -3900,6 +3910,11 @@ TEST_P(CoordinationTest, TestReadBatchPrefetchGroups)
             for (size_t k = 0; k < count; ++k)
             {
                 auto request = make_request(k % num_kinds, pick_path(k), rng());
+                if (k % 13 == 6) /// Not one of the fixed `Get` positions (multiples of 11 below 44).
+                {
+                    const size_t n = k / 13;
+                    request = make_list_recursive(n % 2 == 0 ? "/t" : fmt::format("/t/n{}", parents[n % parents.size()]));
+                }
                 request->xid = ++xid;
                 requests.push_back(KeeperRequestForSession{.session_id = static_cast<int64_t>(1 + k % 4), .request = request});
             }
@@ -3908,11 +3923,11 @@ TEST_P(CoordinationTest, TestReadBatchPrefetchGroups)
     };
 
     /// The parameters of the read pool are set each time: `updateSettings` takes all the hot-reloadable values of the new object.
-    const auto set_settings = [&](UInt64 prefetch_batch_size)
+    const auto set_settings = [&](UInt64 prefetch_batch_size, UInt64 parallel_read_threads = 4)
     {
         auto settings = std::make_shared<CoordinationSettings>();
         (*settings)[CoordinationSetting::read_prefetch_batch_size] = prefetch_batch_size;
-        (*settings)[CoordinationSetting::parallel_read_threads] = 4;
+        (*settings)[CoordinationSetting::parallel_read_threads] = parallel_read_threads;
         (*settings)[CoordinationSetting::parallel_read_chunk_size] = 16;
         (*settings)[CoordinationSetting::parallel_read_min_batch] = 128;
         this->keeper_context->updateSettings(settings);
@@ -3949,12 +3964,14 @@ TEST_P(CoordinationTest, TestReadBatchPrefetchGroups)
     };
 
     /// Runs `batch` with each of `prefetch_batch_sizes` and compares it with `reference`.
-    const auto compare_with_reference = [&](size_t batch, const BatchResult & reference, const std::vector<UInt64> & prefetch_batch_sizes)
+    const auto compare_with_reference = [&](
+        size_t batch, const BatchResult & reference, const std::vector<UInt64> & prefetch_batch_sizes, UInt64 parallel_read_threads = 4)
     {
         for (const UInt64 prefetch_batch_size : prefetch_batch_sizes)
         {
-            SCOPED_TRACE(fmt::format("batch {}, read_prefetch_batch_size {}", batch, prefetch_batch_size));
-            set_settings(prefetch_batch_size);
+            SCOPED_TRACE(fmt::format(
+                "batch {}, read_prefetch_batch_size {}, parallel_read_threads {}", batch, prefetch_batch_size, parallel_read_threads));
+            set_settings(prefetch_batch_size, parallel_read_threads);
             const auto result = run_batch(batch);
             ASSERT_EQ(result.bytes.size(), reference.bytes.size());
             for (size_t i = 0; i < result.bytes.size(); ++i)
@@ -4038,6 +4055,11 @@ TEST_P(CoordinationTest, TestReadBatchPrefetchGroups)
 
     for (size_t batch = 0; batch < num_batches; ++batch)
         ASSERT_NO_FATAL_FAILURE(compare_with_reference(batch, references[batch], all_prefetch_batch_sizes));
+
+    /// Without the read pool, `KeeperReadThreadPool::execute` runs all the tasks as one range, so the groups are not
+    /// cut at chunk boundaries. Idle pool threads of the runs above stay until the pool is destroyed.
+    for (size_t batch = 0; batch < 2; ++batch)
+        ASSERT_NO_FATAL_FAILURE(compare_with_reference(batch, references[batch], {3, 16, 64, 1000}, /*parallel_read_threads=*/0));
 
     /// Change the tree while a read view is outstanding, so that the elements of the changed nodes are copies.
     auto read_view = storage.issueReadView();
