@@ -317,8 +317,11 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
 namespace
 {
 
+/// With `constants_by_value`, a constant is named by its value and type with `getConstantNameForIndexAnalysis`. It is for the DAG of a key,
+/// whose constants have the names of the analyzer, e.g. `1_UInt8`. The predicate clone already has such names (see `cloneDAGWithInversionPushDown`).
 void appendColumnNameWithoutAlias(
-    const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy = false, bool remove_nullable_and_low_cardinality = true);
+    const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy = false,
+    bool remove_nullable_and_low_cardinality = true, bool constants_by_value = false);
 
 /// Produces the lambda's column name in the AST format `lambda(tuple(args), body)`.
 /// Used both for live FUNCTION nodes wrapping `ExecutableFunctionCapture`/`FunctionCapture` and for
@@ -408,7 +411,8 @@ bool tryAppendConstantFunctionColumnName(
 /// gives the same values as `t % 19`. It is false below other functions: `byteSize(t % toNullable(19))` gives other values than
 /// `byteSize(t % 19)`. The constants are then named with their types, the same as in the key, so they do not match.
 void appendColumnNameWithoutAlias(
-    const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy, bool remove_nullable_and_low_cardinality)
+    const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy,
+    bool remove_nullable_and_low_cardinality, bool constants_by_value)
 {
     switch (node.type)
     {
@@ -423,11 +427,15 @@ void appendColumnNameWithoutAlias(
             if (tryAppendConstantFunctionColumnName(node, out, context, legacy))
                 break;
 
+            /// A set or a lambda has no value to spell: keep its name. A set is found by its column, not by its name.
+            const bool is_value = node.column && isColumnConst(*node.column)
+                && node.column->getDataType() != TypeIndex::Function && node.column->getDataType() != TypeIndex::Set;
+
             /// The predicate clone names a constant with its type (see `cloneDAGWithInversionPushDown`).
-            if (remove_nullable_and_low_cardinality && node.column && isColumnConst(*node.column)
-                && (node.result_type->isNullable() || node.result_type->lowCardinality()))
+            if (is_value && (constants_by_value
+                || (remove_nullable_and_low_cardinality && (node.result_type->isNullable() || node.result_type->lowCardinality()))))
             {
-                writeString(getConstantNameForIndexAnalysis(*node.column, node.result_type, /*remove_nullable_and_low_cardinality=*/ true), out);
+                writeString(getConstantNameForIndexAnalysis(*node.column, node.result_type, remove_nullable_and_low_cardinality), out);
                 break;
             }
 
@@ -435,11 +443,11 @@ void appendColumnNameWithoutAlias(
             break;
         }
         case ActionsDAG::ActionType::ALIAS:
-            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, remove_nullable_and_low_cardinality);
+            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, remove_nullable_and_low_cardinality, constants_by_value);
             break;
         case ActionsDAG::ActionType::ARRAY_JOIN:
             writeCString("arrayJoin(", out);
-            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false);
+            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false, constants_by_value);
             writeChar(')', out);
             break;
         case ActionsDAG::ActionType::FUNCTION:
@@ -489,7 +497,7 @@ void appendColumnNameWithoutAlias(
                     writeCString(", ", out);
                 first = false;
 
-                appendColumnNameWithoutAlias(*arg, out, context, legacy, remove_in_arguments);
+                appendColumnNameWithoutAlias(*arg, out, context, legacy, remove_in_arguments, constants_by_value);
             }
             writeChar(')', out);
             break;
@@ -508,6 +516,13 @@ String getColumnNameWithoutAlias(const ActionsDAG::Node & node, const ContextPtr
     return std::move(out.str());
 }
 
+}
+
+String getKeyNodeNameForIndexAnalysis(const ActionsDAG::Node & node, const ContextPtr & context)
+{
+    WriteBufferFromOwnString out;
+    appendColumnNameWithoutAlias(node, out, context, /*legacy=*/ false, /*remove_nullable_and_low_cardinality=*/ false, /*constants_by_value=*/ true);
+    return std::move(out.str());
 }
 
 RPNBuilderTreeNode::RPNBuilderTreeNode(const ActionsDAG::Node * dag_node_, const ContextPtr & query_context_)

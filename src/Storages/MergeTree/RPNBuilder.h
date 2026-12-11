@@ -37,6 +37,13 @@ String getConstantNameForIndexAnalysis(const IColumn & constant, const DataTypeP
   */
 NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag);
 
+/** The name of a node of the DAG of a key or an index, built in the same way as `RPNBuilderTreeNode::getColumnName` builds
+  * the name of a predicate node, so that index analysis can match them. The DAG names its constants as the analyzer does,
+  * e.g. `1_UInt8`, so the constants are named here by their values (see `getConstantNameForIndexAnalysis`).
+  * A `Nullable` or `LowCardinality` constant keeps its type, because the key can compute another value for it.
+  */
+String getKeyNodeNameForIndexAnalysis(const ActionsDAG::Node & node, const ContextPtr & context);
+
 /** RPNBuilderTreeNode is wrapper around an ActionsDAG node.
   * It defines unified interface for index analysis.
   */

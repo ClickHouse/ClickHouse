@@ -1744,38 +1744,52 @@ Block KeyCondition::getBlockWithConstants(
     return result;
 }
 
-static NameSet getAllSubexpressionNames(const ExpressionActions & key_expr)
+/// The nodes of the key DAG by their names for index analysis. A node whose value depends on the names of its arguments
+/// (see `getNamesDependingOnArgumentNames`) is left out: the same name does not give the same value.
+/// Several nodes can have the same name, e.g. an alias and its argument. They compute the same value, and a key column is preferred.
+static std::unordered_map<String, const ActionsDAG::Node *> getKeyNodesByIndexName(
+    const ActionsDAG & key_dag, const KeyCondition::ColumnIndices & key_columns, const NameSet & excluded_names, const ContextPtr & context)
 {
-    NameSet names;
-    for (const auto & action : key_expr.getActions())
-        names.insert(action.node->result_name);
+    std::unordered_map<String, const ActionsDAG::Node *> result;
+    for (const auto & node : key_dag.getNodes())
+    {
+        if (excluded_names.contains(node.result_name))
+            continue;
 
-    return names;
+        auto [it, inserted] = result.emplace(getKeyNodeNameForIndexAnalysis(node, context), &node);
+        if (!inserted && !key_columns.contains(it->second->result_name) && key_columns.contains(node.result_name))
+            it->second = &node;
+    }
+
+    return result;
 }
 
 /// A filter names a column by its raw name and a key node by its expression, so a column
 /// named `f(x)` and the key node computing `f(x)` look the same.
-static NameSet getColumnsNamedLikeKeyExpressions(const ActionsDAGWithInversionPushDown & filter_dag, const ExpressionActions & key_expr)
+static NameSet getColumnsNamedLikeKeyExpressions(
+    const ActionsDAGWithInversionPushDown & filter_dag, const std::unordered_map<String, const ActionsDAG::Node *> & key_nodes_by_index_name)
 {
     if (!filter_dag.dag)
         return {};
 
-    NameSet computed_names;
-    NameSet input_names;
-    for (const auto & node : key_expr.getActionsDAG().getNodes())
-    {
-        if (node.type == ActionsDAG::ActionType::INPUT)
-            input_names.insert(node.result_name);
-        else if (node.type != ActionsDAG::ActionType::COLUMN)
-            computed_names.insert(node.result_name);
-    }
-
     NameSet result;
     for (const auto * input : filter_dag.dag->getInputs())
-        if (computed_names.contains(input->result_name) && !input_names.contains(input->result_name))
+    {
+        auto it = key_nodes_by_index_name.find(input->result_name);
+        if (it != key_nodes_by_index_name.end()
+            && it->second->type != ActionsDAG::ActionType::INPUT && it->second->type != ActionsDAG::ActionType::COLUMN)
             result.insert(input->result_name);
+    }
 
     return result;
+}
+
+String KeyCondition::findKeyName(const BuildInfo & info, const String & index_name)
+{
+    auto it = info.key_nodes_by_index_name.find(index_name);
+    if (it == info.key_nodes_by_index_name.end())
+        return {};
+    return it->second->result_name;
 }
 
 static bool readsInputNamedIn(const ActionsDAG::Node & root, const NameSet & names)
@@ -1895,17 +1909,17 @@ KeyCondition::KeyCondition(
     }
 
     /// The same name of such a key expression does not give the same value, so no condition can use it.
-    NameSet key_subexpr_names = getAllSubexpressionNames(*key_expr_);
-    for (const auto & name : getNamesDependingOnArgumentNames(key_expr_->getActionsDAG()))
-    {
+    const NameSet names_depending_on_argument_names = getNamesDependingOnArgumentNames(key_expr_->getActionsDAG());
+    for (const auto & name : names_depending_on_argument_names)
         key_columns.erase(name);
-        key_subexpr_names.erase(name);
-    }
+
+    auto key_nodes_by_index_name = getKeyNodesByIndexName(key_expr_->getActionsDAG(), key_columns, names_depending_on_argument_names, context);
+    auto columns_named_like_key_expressions = getColumnsNamedLikeKeyExpressions(filter_dag, key_nodes_by_index_name);
 
     auto info = BuildInfo {
         .key_expr = key_expr_,
-        .key_subexpr_names = std::move(key_subexpr_names),
-        .columns_named_like_key_expressions = getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
+        .key_nodes_by_index_name = std::move(key_nodes_by_index_name),
+        .columns_named_like_key_expressions = std::move(columns_named_like_key_expressions),
         .require_ready_sets = require_ready_sets_};
 
     if (context->getSettingsRef()[Setting::analyze_index_with_space_filling_curves])
@@ -2772,12 +2786,11 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     const ColumnWithTypeAndName & constant,
     std::function<bool(const IFunctionBase &, const IDataType &)> allow_key_function) const
 {
-    String expr_name = node.getColumnName();
-
     /// Unlike the deterministic transforms, this does not try the `moduloLegacy`
     /// replacement: the case `f(modulo(...))` for totally monotonic `f` is considered
     /// to be rare.
-    if (!info.key_subexpr_names.contains(expr_name))
+    String expr_name = findKeyName(info, node.getColumnName());
+    if (expr_name.empty())
         return {};
 
     /// With the multiple-key-columns analysis disabled, only the first key-wrapping chain is even
@@ -3499,27 +3512,21 @@ static bool isDeterministicTransformInjective(const ActionsDAG & dag, const Stri
     return dfs(output_node, dfs).injective;
 }
 
+/// A partition key stored with `moduloLegacy` can match a predicate written with `modulo`.
+/// Look up that spelling as well for deterministic transforms. Monotonic constant transforms
+/// do not use this substitution; a surrounding monotonic function of `modulo` is rarely useful
+/// for such a match. For negative values, the substitution can filter more partitions than needed.
+String KeyCondition::findKeySubexpressionName(const RPNBuilderTreeNode & node, const BuildInfo & info)
+{
+    String expr_name = findKeyName(info, node.getColumnName());
+    if (!expr_name.empty())
+        return expr_name;
+
+    return findKeyName(info, node.getColumnNameWithModuloLegacy());
+}
+
 namespace
 {
-
-/// Returns the name under which `node` appears among the key subexpressions (its own name, or
-/// its `moduloLegacy` spelling), or an empty string when it does not appear at all.
-String findKeySubexpressionName(const RPNBuilderTreeNode & node, const NameSet & key_subexpr_names)
-{
-    String expr_name = node.getColumnName();
-    if (key_subexpr_names.contains(expr_name))
-        return expr_name;
-
-    /// A partition key stored with `moduloLegacy` can match a predicate written with `modulo`.
-    /// Look up that spelling as well for deterministic transforms. Monotonic constant transforms
-    /// do not use this substitution; a surrounding monotonic function of `modulo` is rarely useful
-    /// for such a match. For negative values, the substitution can filter more partitions than needed.
-    expr_name = node.getColumnNameWithModuloLegacy();
-    if (key_subexpr_names.contains(expr_name))
-        return expr_name;
-
-    return {};
-}
 
 /// Whether `normalized`, the conversion of `constant` into `column_type`, is the value that a comparison of
 /// such a column with a `String` constant compares with. A `String` constant does not name a value in its own
@@ -3597,7 +3604,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     const ColumnWithTypeAndName & constant,
     bool nested_null_is_ordinary_value) const
 {
-    const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
+    const String expr_name = findKeySubexpressionName(node, info);
     if (expr_name.empty())
         return {};
 
@@ -3706,7 +3713,7 @@ std::vector<KeyCondition::SetTransformSource> KeyCondition::collectSetTransformS
     /// it alone: with `ORDER BY tuple(x, y)`, `x` is a subexpression, but the key column also reads `y`.
     auto add_source = [&](const RPNBuilderTreeNode & node, size_t component, bool is_whole_tuple)
     {
-        const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
+        const String expr_name = findKeySubexpressionName(node, info);
         if (expr_name.empty())
             return;
 
@@ -4948,7 +4955,7 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
     const auto & sample_block = info.key_expr->getSampleBlock();
 
     /// Key columns should use canonical names for the index analysis.
-    String name = node.getColumnName();
+    String name = findKeyName(info, node.getColumnName());
 
     auto it = key_columns.find(name);
     if (key_columns.end() != it)
@@ -4999,7 +5006,7 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
 
         /// The key column under such a cast is matched as the key column itself: the monotonicity of the cast
         /// is not known for every type, e.g. for `FixedString`, `UUID` or `Nullable(String)`.
-        if (isCastDroppingLowCardinality(function_node) && key_columns.contains(function_node.getArgumentAt(0).getColumnName()))
+        if (isCastDroppingLowCardinality(function_node) && key_columns.contains(findKeyName(info, function_node.getArgumentAt(0).getColumnName())))
             return tryMatchKeyColumnThroughMonotonicChainImpl(
                 function_node.getArgumentAt(0),
                 info,
@@ -5260,7 +5267,7 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
 std::optional<KeyCondition::DeterministicKeyDag> KeyCondition::tryGetDeterministicKeyTransform(
     const RPNBuilderTreeNode & node, const BuildInfo & info) const
 {
-    const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
+    const String expr_name = findKeySubexpressionName(node, info);
     if (expr_name.empty())
         return std::nullopt;
 
@@ -5686,7 +5693,7 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
     {
         extractAtomsFromFunction(node, info, group);
 
-        if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName())
+        if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_nodes_by_index_name.contains(node.getColumnName())
             && node.toFunctionNode().getFunctionBase()->isBooleanValued())
             extractBareColumnAtoms(node, info, group);
     }
@@ -5935,7 +5942,7 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
         auto first_argument = point_argument.toFunctionNode();
         for (size_t i = 0; i < 2; ++i)
         {
-            auto name = first_argument.getArgumentAt(i).getColumnName();
+            auto name = findKeyName(info, first_argument.getArgumentAt(i).getColumnName());
             auto it = key_columns.find(name);
             if (it == key_columns.end())
             {
@@ -5952,7 +5959,7 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
         /// e.g. a `Point` column. Tuple values are ordered lexicographically, so the range
         /// of such key column constrains the coordinates of the point - see the evaluation
         /// in `checkInHyperrectangle`.
-        auto name = point_argument.getColumnName();
+        auto name = findKeyName(info, point_argument.getColumnName());
         auto it = key_columns.find(name);
         if (it == key_columns.end())
             return;
