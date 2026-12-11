@@ -1,18 +1,10 @@
 #include <Storages/MergeTree/Compaction/PartProperties.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
-#include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
 namespace DB
 {
-
-namespace MergeTreeSetting
-{
-    extern const MergeTreeSettingsBool enable_block_number_column;
-    extern const MergeTreeSettingsBool enable_block_offset_column;
-}
 
 namespace
 {
@@ -101,19 +93,8 @@ BlockColumnsPresence getBlockColumnsPresence(const MergeTreeDataPartPtr & part)
     if (stored.has_block_number || stored.has_block_offset)
         return stored;
 
-    /// Only merges and mutations store the columns, so a part without them is merged with the parts that
-    /// a merge in this table produces. If no column is enabled, a merge drops them, and only the parts
-    /// that store one column without another stay apart.
-    const auto data_settings = part->storage.getSettings();
-
-    BlockColumnsPresence enabled{
-        .has_block_number = (*data_settings)[MergeTreeSetting::enable_block_number_column],
-        .has_block_offset = (*data_settings)[MergeTreeSetting::enable_block_offset_column],
-    };
-
-    if (enabled.has_block_number || enabled.has_block_offset)
-        return enabled;
-
+    /// Only merges and mutations store the columns. A part that stores neither of them
+    /// is merged with the parts that store both.
     return {.has_block_number = true, .has_block_offset = true};
 }
 
