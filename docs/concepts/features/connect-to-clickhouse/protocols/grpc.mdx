@@ -59,7 +59,7 @@ To use the gRPC interface set `grpc_port` in the main [server configuration](/co
 Since version 26.12, gRPC calls are served like the connections of the other protocols:
 
 - They run in the threads that serve client connections, at most [`max_connections`](/reference/settings/server-settings/settings/max#max_connections) at a time. When all are busy, a new call waits, and when [`listen_backlog`](/reference/settings/server-settings/settings/listen#listen_backlog) calls already wait, it is cancelled.
-- A streaming call whose first `QueryInfo` does not arrive within [`handshake_timeout_milliseconds`](/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds) is cancelled.
+- A streaming call whose first `QueryInfo` does not arrive within [`handshake_timeout_milliseconds`](/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds) is cancelled. A call that fails before authentication, for example with a wrong password, is cancelled in the same way when its client does not receive the error within this time.
 
 ## Authentication {#grpc-authentication}
 

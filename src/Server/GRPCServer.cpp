@@ -680,6 +680,16 @@ namespace
             return changed.wait_for(lock, timeout, [this, wanted_value]() { return value == wanted_value; });
         }
 
+        /// Like `waitFor`, but a timeout of any length is waited in slices that `wait_for` can take.
+        bool waitForMilliseconds(bool wanted_value, UInt64 timeout_ms) const
+        {
+            Stopwatch watch;
+            for (UInt64 elapsed_ms = 0; elapsed_ms < timeout_ms; elapsed_ms = watch.elapsedMilliseconds())
+                if (waitFor(wanted_value, saturatedMilliseconds(timeout_ms - elapsed_ms)))
+                    return true;
+            return false;
+        }
+
     private:
         bool value;
         mutable std::mutex mutex;
@@ -757,6 +767,20 @@ namespace
         }
 
         void waitWritten() const { sending.wait(false); }
+
+        /// Waits for the pending write at most `timeout_ms` milliseconds, then cancels the call: the write completes with `ok = false`.
+        void waitWrittenOrCancel(UInt64 timeout_ms)
+        {
+            if (sending.waitForMilliseconds(false, timeout_ms))
+                return;
+            {
+                std::lock_guard lock{mutex};
+                if (responder)
+                    responder->cancel();
+            }
+            sending.wait(false);
+        }
+
         bool failedToSend() const { return failed_to_send; }
 
         bool isFinished() const
@@ -951,6 +975,7 @@ namespace
         GRPCResult result;
 
         bool initial_query_info_read = false;
+        bool authenticated = false;
         bool finalize = false;
         bool cancelled = false;
 
@@ -1048,6 +1073,7 @@ namespace
         }
 
         session->authenticate(user, password, user_address);
+        authenticated = true;
         session->setQuotaClientKey(quota_key);
 
         ClientInfo client_info = session->getClientInfo();
@@ -1766,10 +1792,8 @@ namespace
             return;
         }
 
-        Stopwatch watch;
-        for (UInt64 elapsed_ms = 0; elapsed_ms < timeout_ms; elapsed_ms = watch.elapsedMilliseconds())
-            if (reading_query_info.waitFor(false, saturatedMilliseconds(timeout_ms - elapsed_ms)))
-                return;
+        if (reading_query_info.waitForMilliseconds(false, timeout_ms))
+            return;
 
         call_responder->cancel();
         reading_query_info.wait(false);
@@ -2019,7 +2043,12 @@ namespace
         if (send_final_message)
         {
             /// Wait until the result is actually sent.
-            call_responder->waitWritten();
+            /// A client that has not authenticated must not hold the call's thread by not taking its error.
+            const UInt64 timeout_ms = authenticated ? 0 : iserver.context()->getServerSettings()[ServerSetting::handshake_timeout_milliseconds];
+            if (timeout_ms)
+                call_responder->waitWrittenOrCancel(timeout_ms);
+            else
+                call_responder->waitWritten();
             waited_for_client_reading += client_reading_final_watch.elapsedNanoseconds();
             throwIfFailedToSendResult();
             LOG_TRACE(log, "Final result has been sent to the client");
