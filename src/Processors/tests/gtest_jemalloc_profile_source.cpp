@@ -95,7 +95,7 @@ UInt64 sumCollapsedValues(std::string_view collapsed_output)
 std::string runCollapsedProfile(const std::string & input_filename, bool collapsed_use_count)
 {
     Block header;
-    header.insert({ColumnString::create(), std::make_shared<DataTypeString>(), "line"});
+    header.insert({ColumnString::create(), DB::make_intrusive<DataTypeString>(), "line"});
     auto source = std::make_shared<JemallocProfileSource>(
         input_filename,
         std::make_shared<const Block>(std::move(header)),
@@ -212,6 +212,16 @@ TEST(JemallocProfileSource, CollapsedMalformedHeaderRawPassthrough)
         UInt64 total = sumCollapsedValues(collapsed_output);
         EXPECT_EQ(total, expected_raw_count_total);
     }
+
+    std::filesystem::remove(input);
+}
+
+/// jemalloc writes a bare `@` line for a sample whose stack it could not unwind.
+TEST(JemallocProfileSource, CollapsedEmptyStack)
+{
+    auto input = writeToTempFile("heap\n@\n  t*: 1: 128 [0: 0]\n  t5: 1: 128 [0: 0]\n", "gtest_jemalloc_profile_empty_stack.heap");
+
+    EXPECT_EQ(runCollapsedProfile(input, /* collapsed_use_count= */ false), "[unknown] 128\n");
 
     std::filesystem::remove(input);
 }

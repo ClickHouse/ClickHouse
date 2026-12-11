@@ -1,3 +1,4 @@
+#include <Common/VectorWithMemoryTracking.h>
 #include "config.h"
 #include <Storages/System/SystemTableSourceRegistry.h>
 
@@ -19,6 +20,7 @@
 #    include <Processors/ISource.h>
 #    include <Processors/Sources/JemallocProfileSource.h>
 #    include <Common/Jemalloc.h>
+#    include <Common/StackTrace.h>
 #    include <Common/StringUtils.h>
 #    include <Common/filesystemHelpers.h>
 #endif
@@ -100,6 +102,7 @@ protected:
                     throw Exception(ErrorCodes::CANNOT_PARSE_TEXT,
                         "Malformed backtrace line in heap profile '{}': '{}'", filename, line);
                 current_stack.clear();
+                seen_backtrace = true;
                 continue;
             }
 
@@ -109,8 +112,8 @@ protected:
                 continue;
             record.remove_prefix(std::string_view("f:").size());
 
-            /// Allocation records are emitted only under a backtrace block.
-            if (current_addresses.empty())
+            /// Allocation records are emitted only under a backtrace block; its stack is empty if jemalloc could not unwind.
+            if (!seen_backtrace)
                 throw Exception(ErrorCodes::CANNOT_PARSE_TEXT,
                     "Allocation record without a preceding backtrace in heap profile '{}'", filename);
 
@@ -140,7 +143,10 @@ protected:
             /// Materialize the stack as Fields lazily: most stacks carry only "t:" records
             /// and never produce a row.
             if (current_stack.empty())
-                current_stack.assign(current_addresses.begin(), current_addresses.end());
+            {
+                for (UInt64 address : current_addresses)
+                    current_stack.push_back(StackTrace::resolveAddressForStorage(reinterpret_cast<const void *>(address)));
+            }
 
             size_t col_num = 0;
             res_columns.at(col_num++)->insert(current_stack);
@@ -166,8 +172,9 @@ private:
     std::string filename;
     size_t max_block_size;
     std::unique_ptr<ReadBufferFromFile> file_input;
-    std::vector<UInt64> current_addresses;
+    VectorWithMemoryTracking<UInt64> current_addresses;
     Array current_stack;
+    bool seen_backtrace = false;
     UInt64 sample_interval = 0;
     bool is_finished = false;
 };
@@ -188,8 +195,8 @@ StorageSystemJemallocSampledAllocations::StorageSystemJemallocSampledAllocations
 VirtualColumnsDescription StorageSystemJemallocSampledAllocations::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -197,28 +204,30 @@ ColumnsDescription StorageSystemJemallocSampledAllocations::getColumnsDescriptio
 {
     auto description = ColumnsDescription
     {
-        {"trace", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()),
-            "Addresses of the allocating backtrace, leaf frame first (same convention as `system.trace_log.trace`). "
+        {"trace", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()),
+            "Addresses of the allocating backtrace, leaf frame first. Addresses inside the main ClickHouse binary are stored as "
+            "offsets in it (same convention as `system.trace_log.trace`), and frames outside it are stored as 0. "
+            "Empty if jemalloc could not unwind the stack. "
             "Symbolize with `addressToSymbol` and `demangle` (requires `allow_introspection_functions`)."},
-        {"age_ns", std::make_shared<DataTypeUInt64>(),
+        {"age_ns", make_intrusive<DataTypeUInt64>(),
             "Time in nanoseconds the allocation has been alive, relative to the moment the profile was flushed."},
-        {"size", std::make_shared<DataTypeUInt64>(),
+        {"size", make_intrusive<DataTypeUInt64>(),
             "Requested allocation size in bytes."},
-        {"usize", std::make_shared<DataTypeUInt64>(),
+        {"usize", make_intrusive<DataTypeUInt64>(),
             "Usable size in bytes, i.e. the size class the request was rounded up to."},
-        {"size_class", std::make_shared<DataTypeUInt16>(),
+        {"size_class", make_intrusive<DataTypeUInt16>(),
             "Index of the size class. Joins to `system.jemalloc_bins.index` for small size classes."},
-        {"arena", std::make_shared<DataTypeUInt32>(),
+        {"arena", make_intrusive<DataTypeUInt32>(),
             "Index of the arena the allocation was served from."},
-        {"thr_uid", std::make_shared<DataTypeUInt64>(),
+        {"thr_uid", make_intrusive<DataTypeUInt64>(),
             "jemalloc-internal unique id of the allocating thread."},
-        {"sample_interval", std::make_shared<DataTypeUInt64>(),
+        {"sample_interval", make_intrusive<DataTypeUInt64>(),
             "Average number of allocated bytes between samples, taken from the profile header. The same for all rows."},
     };
 
     description.setAliases({
-        {"alloc_time", std::make_shared<DataTypeDateTime>(), "now() - intDiv(age_ns, 1000000000)"},
-        {"weight", std::make_shared<DataTypeFloat64>(), "1 / (1 - exp(-usize / sample_interval))"},
+        {"alloc_time", make_intrusive<DataTypeDateTime>(), "now() - intDiv(age_ns, 1000000000)"},
+        {"weight", make_intrusive<DataTypeFloat64>(), "1 / (1 - exp(-usize / sample_interval))"},
     });
 
     return description;

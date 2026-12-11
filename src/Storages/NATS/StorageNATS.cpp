@@ -8,18 +8,21 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Storages/NATS/NATS_fwd.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <QueryPipeline/Pipe.h>
+#include <QueryPipeline/QueryPipeline.h>
 #include <Storages/MessageQueueSink.h>
 #include <Storages/NATS/NATSCoreConsumer.h>
 #include <Storages/NATS/NATSCoreProducer.h>
@@ -36,6 +39,8 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
+#include <Common/HiddenSecret.h>
 #include <Common/Macros.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
@@ -47,7 +52,6 @@ namespace DB
 {
 namespace Setting
 {
-extern const SettingsBool allow_named_collection_override_by_default;
 extern const SettingsNonZeroUInt64 max_insert_block_size;
 extern const SettingsMilliseconds rabbitmq_max_wait_ms;
 extern const SettingsMilliseconds stream_flush_interval_ms;
@@ -58,7 +62,7 @@ extern const SettingsUInt64 output_format_avro_rows_in_file;
 
 namespace NATSSetting
 {
-extern const NATSSettingsString nats_credentials;
+extern const NATSSettingsSecretString nats_credentials;
 extern const NATSSettingsString nats_credential_file;
 extern const NATSSettingsString nats_ca_file;
 extern const NATSSettingsString nats_client_cert_file;
@@ -71,8 +75,8 @@ extern const NATSSettingsStreamingHandleErrorMode nats_handle_error_mode;
 extern const NATSSettingsUInt64 nats_max_block_size;
 extern const NATSSettingsUInt64 nats_max_rows_per_message;
 extern const NATSSettingsString nats_consumer_name;
-extern const NATSSettingsUInt64 nats_num_consumers;
-extern const NATSSettingsString nats_password;
+extern const NATSSettingsNonZeroUInt64 nats_num_consumers;
+extern const NATSSettingsSecretString nats_password;
 extern const NATSSettingsString nats_queue_group;
 extern const NATSSettingsUInt64 nats_reconnect_wait;
 extern const NATSSettingsString nats_schema;
@@ -81,14 +85,14 @@ extern const NATSSettingsString nats_server_list;
 extern const NATSSettingsUInt64 nats_skip_broken_messages;
 extern const NATSSettingsUInt64 nats_startup_connect_tries;
 extern const NATSSettingsString nats_subjects;
-extern const NATSSettingsString nats_token;
+extern const NATSSettingsSecretString nats_token;
 extern const NATSSettingsString nats_url;
 extern const NATSSettingsString nats_stream;
 extern const NATSSettingsString nats_username;
 }
 
-static const uint32_t QUEUE_SIZE = 100000;
 static const auto RESCHEDULE_MS = 500;
+static constexpr size_t KEEPALIVE_DURING_STREAMING_MS = 200;
 static const auto MAX_THREAD_WORK_DURATION_MS = 60000;
 
 
@@ -98,24 +102,39 @@ extern const int LOGICAL_ERROR;
 extern const int BAD_ARGUMENTS;
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 extern const int CANNOT_CONNECT_NATS;
+extern const int INVALID_STATE;
 extern const int QUERY_NOT_ALLOWED;
+}
+
+namespace FailPoints
+{
+extern const char nats_pause_before_building_insert_pipeline[];
+extern const char nats_pause_before_checking_direct_select_connection[];
 }
 
 namespace
 {
 
 /// Checks a NATS address against the remote host filter and returns the address rebuilt from its parsed
-/// parts - the string to hand to libnats in place of the original value. The remote host filter must see
-/// exactly the host and port libnats will dial, so the value is not passed on as it was written: the
-/// rebuilt address is `[scheme://][credentials@]host:port` with an explicit port, a form libnats
+/// parts - the string to hand to the NATS client in place of the original value. The remote host filter must see
+/// exactly the host and port the client will dial, so the value is not passed on as it was written: the
+/// rebuilt address is `[scheme://][credentials@]host:port` with an explicit port, a form the client
 /// re-parses to the same host and port.
 ///
-/// libnats reads a URL of the form `[scheme://][user[:password]@]host[:port]` as a C string, splits the
-/// credentials at the last `@`, substitutes `localhost` for an empty host, allows a `/path` after the
-/// port, and connects to port 4222 when none is given (`natsUrl_Create`). An address which such a
+/// The client (`NATSClient::ServerAddress::parse`) reads a URL of the form `[scheme://][user[:password]@]host[:port]`, splits the
+/// credentials at the last `@`, allows a `/path` after the port, and connects to port 4222 when none is given. An address which such a
 /// re-parse could read differently - a NUL, a `/`, an empty host, a character outside printable ASCII -
 /// is rejected instead of repaired. Throws `UNACCEPTABLE_URL` for a host the filter does not allow and
 /// `BAD_ARGUMENTS` for an address it cannot parse safely.
+/// An address for an error message: the credentials are hidden with everything before them, since the
+/// address may have no scheme or one that is not valid.
+String addressForErrorMessage(const String & address)
+{
+    if (const auto at_sign = address.rfind('@'); at_sign != String::npos)
+        return String(HIDDEN_SECRET) + address.substr(at_sign);
+    return address;
+}
+
 String validateNATSAddress(const String & address, const RemoteHostFilter & remote_host_filter)
 {
     if (address.contains('\0'))
@@ -131,7 +150,7 @@ String validateNATSAddress(const String & address, const RemoteHostFilter & remo
 
         for (const char c : scheme.substr(0, scheme_end))
             if (!isAlphaASCII(c))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid scheme in NATS address '{}'", address);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid scheme in NATS address '{}'", addressForErrorMessage(address));
     }
 
     String credentials;
@@ -144,10 +163,16 @@ String validateNATSAddress(const String & address, const RemoteHostFilter & remo
         /// non-ASCII), only ASCII control characters (which include DEL) are rejected.
         for (const char c : credentials)
             if (isASCII(c) && !isPrintableASCII(c))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected character in the credentials of NATS address '{}'", address);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected character in the credentials of NATS address '{}'", addressForErrorMessage(address));
     }
 
-    return scheme + credentials + remote_host_filter.checkAndGetCanonicalHostAndPort(host_and_port, 4222, "NATS address");
+    String canonical = remote_host_filter.checkAndGetCanonicalHostAndPort(host_and_port, 4222, "NATS address");
+    /// The canonical form has an IPv6 address without brackets (`2001:db8::1:4222`), which the client cannot read back:
+    /// it needs `[2001:db8::1]:4222`.
+    if (const auto colon = canonical.rfind(':'); colon != String::npos && !canonical.starts_with('[')
+        && canonical.find(':') != colon)
+        canonical = "[" + canonical.substr(0, colon) + "]" + canonical.substr(colon);
+    return scheme + credentials + canonical;
 }
 
 }
@@ -171,22 +196,27 @@ StorageNATS::StorageNATS(
     , num_consumers((*nats_settings)[NATSSetting::nats_num_consumers].value)
     , max_rows_per_message((*nats_settings)[NATSSetting::nats_max_rows_per_message])
     , log(getLogger("StorageNATS (" + table_id_.getFullTableName() + ")"))
-    , event_handler(log)
     , semaphore(0, static_cast<int>(num_consumers))
-    , queue_size(std::max(QUEUE_SIZE, static_cast<uint32_t>(getMaxBlockSize())))
-    , throw_on_startup_failure(mode <= LoadingStrictnessLevel::CREATE)
+    , throw_on_startup_failure(mode == LoadingStrictnessLevel::CREATE)
     , fresh_definition(fresh_definition_)
 {
+    if (fresh_definition
+        && (subjects.empty() || std::any_of(subjects.begin(), subjects.end(), [](const String & s) { return s.empty(); })))
+    {
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Setting `nats_subjects` must contain at least one subject, and subjects must not be empty");
+    }
     auto nats_username = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_username]);
-    auto nats_password = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_password]);
-    auto nats_token = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_token]);
+    auto nats_password = getContext()->getMacros()->expand(String((*nats_settings)[NATSSetting::nats_password].value));
+    auto nats_token = getContext()->getMacros()->expand(String((*nats_settings)[NATSSetting::nats_token].value));
     auto nats_credential_file = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_credential_file]);
-    auto nats_credentials = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_credentials]);
+    auto nats_credentials = getContext()->getMacros()->expand(String((*nats_settings)[NATSSetting::nats_credentials].value));
     auto nats_ca_file = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_ca_file]);
     auto nats_client_cert_file = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_client_cert_file]);
     auto nats_client_key_file = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_client_key_file]);
 
-    /// `libnats` sends every configured authentication method in the `CONNECT` frame, so a table
+    /// The client sends every configured authentication method in the `CONNECT` frame, so a table
     /// authentication method must not be combined with the server-global fallback: inline
     /// credentials can be used with a query-supplied destination.
     /// The decision is made on provenance rather than on the resulting values. A query which
@@ -210,16 +240,24 @@ StorageNATS::StorageNATS(
         = {.url = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_url]),
            .servers = parseList(getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_server_list]), ','),
            .username = nats_username.empty() ? global_username : nats_username,
-           .password = nats_password.empty() ? global_password : nats_password,
-           .token = nats_token.empty() ? global_token : nats_token,
+           .password = SecretString(nats_password.empty() ? global_password : nats_password),
+           .token = SecretString(nats_token.empty() ? global_token : nats_token),
            .credential_file = nats_credential_file.empty() ? global_credential_file : nats_credential_file,
-           .credentials = nats_credentials,
+           .credentials = SecretString(nats_credentials),
            .ca_file = nats_ca_file,
            .client_cert_file = nats_client_cert_file,
            .client_key_file = nats_client_key_file,
            .max_connect_tries = static_cast<UInt64>((*nats_settings)[NATSSetting::nats_startup_connect_tries].value),
            .reconnect_wait = static_cast<int>((*nats_settings)[NATSSetting::nats_reconnect_wait].value),
-           .secure = (*nats_settings)[NATSSetting::nats_secure].value};
+           .secure = (*nats_settings)[NATSSetting::nats_secure].value,
+           /// The servers that the cluster advertises are checked by the same filter as the configured ones.
+           .check_discovered_server = [weak_context = ContextWeakPtr(context_->getGlobalContext())](const String & address)
+           {
+               const auto context = weak_context.lock();
+               if (!context)
+                   throw Exception(ErrorCodes::CANNOT_CONNECT_NATS, "The server is shutting down");
+               return validateNATSAddress(address, context->getRemoteHostFilter());
+           }};
 
     const auto & remote_host_filter = context_->getRemoteHostFilter();
     if (!configuration.url.empty())
@@ -248,20 +286,20 @@ StorageNATS::StorageNATS(
     nats_context = addSettings(getContext());
     nats_context->makeQueryContext();
 
-    event_loop_thread = std::make_unique<ThreadFromGlobalPool>([this] { event_handler.runLoop(); });
-
     try
     {
+        /// The server must be reachable with these credentials, so that a wrong definition is reported at once.
+        /// The consumers connect themselves later.
         if (!getContext()->getMessageQueueDisableInsertion())
-            createConsumersConnection();
+        {
+            NATSConnection probe(configuration, log);
+            connectWithRetries(probe);
+        }
     }
     catch (...)
     {
         if (throw_on_startup_failure)
-        {
-            stopEventLoop();
             throw;
-        }
 
         tryLogCurrentException(log);
     }
@@ -273,28 +311,33 @@ StorageNATS::StorageNATS(
     initialize_consumers_task = getContext()->getMessageBrokerSchedulePool()->createTask(
         getStorageID(), "NATSInitializeConsumersTask", [this] { initializeConsumersFunc(); });
     initialize_consumers_task->deactivate();
+
+    idle_consumers_task = getContext()->getMessageBrokerSchedulePool()->createTask(
+        getStorageID(), "NATSIdleConsumersTask", [this] { idleConsumersFunc(); });
+    idle_consumers_task->deactivate();
+
+    reconnect_consumers_task = getContext()->getMessageBrokerSchedulePool()->createTask(
+        getStorageID(), "NATSReconnectConsumersTask", [this] { reconnectConsumersFunc(); });
+    reconnect_consumers_task->deactivate();
 }
-StorageNATS::~StorageNATS()
-{
-    stopEventLoop();
-}
+StorageNATS::~StorageNATS() = default;
 
 VirtualColumnsDescription StorageNATS::createVirtuals(StreamingHandleErrorMode handle_error_mode)
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_subject", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_subject", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
     desc.addEphemeral(
-        "_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+        "_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     if (handle_error_mode == StreamingHandleErrorMode::STREAM)
     {
         desc.addEphemeral(
             "_raw_message",
-            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
             "",
             VirtualsMaterializationPlace::Reader);
         desc.addEphemeral(
-            "_error", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+            "_error", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     }
 
     return desc;
@@ -353,19 +396,30 @@ ContextMutablePtr StorageNATS::addSettings(ContextPtr local_context) const
 }
 
 
-void StorageNATS::stopEventLoop()
+void StorageNATS::connectWithRetries(NATSConnection & connection) const
 {
-    event_handler.stopLoop();
-
-    LOG_TRACE(log, "Waiting for event loop thread");
-    Stopwatch watch;
-    if (event_loop_thread)
+    const UInt64 tries = std::max<UInt64>(configuration.max_connect_tries, 1);
+    for (UInt64 i = 0;; ++i)
     {
-        if (event_loop_thread->joinable())
-            event_loop_thread->join();
-        event_loop_thread.reset();
+        try
+        {
+            connection.connect();
+            return;
+        }
+        catch (...)
+        {
+            if (i + 1 >= tries)
+                throw Exception(
+                    ErrorCodes::CANNOT_CONNECT_NATS, "Cannot connect to NATS {}: {}", connectionInfoForLog(), getCurrentExceptionMessage(false));
+            LOG_DEBUG(log, "Connect to {} attempt #{} failed: {}", connectionInfoForLog(), i + 1, getCurrentExceptionMessage(false));
+        }
     }
-    LOG_TRACE(log, "Event loop thread finished in {} ms.", watch.elapsedMilliseconds());
+}
+
+String StorageNATS::connectionInfoForLog() const
+{
+    /// The addresses can contain credentials.
+    return configuration.url.empty() ? "cluster: [hidden]" : "url: [hidden]";
 }
 
 void StorageNATS::initializeConsumersFunc()
@@ -373,21 +427,29 @@ void StorageNATS::initializeConsumersFunc()
     if (consumers_ready)
         return;
 
-    try
+    createConsumers();
+
+    if (const auto error = maintainIdleConsumers(); !error.empty())
     {
-        createConsumersConnection();
-        createConsumers();
-    }
-    catch (...)
-    {
-        LOG_WARNING(log, "Cannot initialize consumers: {}", getCurrentExceptionMessage(false));
+        /// Retried every `RESCHEDULE_MS`: the same error is not repeated in the log at the warning level.
+        if (error != last_initialize_error)
+            LOG_WARNING(log, "Cannot initialize consumers: {}", error);
+        else
+            LOG_TRACE(log, "Cannot initialize consumers: {}", error);
+        last_initialize_error = error;
         initialize_consumers_task->scheduleAfter(RESCHEDULE_MS);
         return;
     }
+    last_initialize_error.clear();
 
     size_t num_views = DatabaseCatalog::instance().getDependentViews(getStorageID()).size();
     if (num_views == 0)
     {
+        /// A direct `SELECT` can hand a consumer back still subscribed after the last view is gone.
+        /// A stopped or paused table must hold no subscription, see `threadFunc`.
+        if (stream_control.isBlocked())
+            unsubscribeHandedBackConsumers();
+
         stream_control.claimCycle(last_seen_refresh_epoch);
         initialize_consumers_task->scheduleAfter(RESCHEDULE_MS);
         return;
@@ -395,6 +457,9 @@ void StorageNATS::initializeConsumersFunc()
 
     if (!subscribeConsumers())
     {
+        /// The consumers that did subscribe would take messages (with core NATS, also from the other members of a queue
+        /// group) while nothing streams them: they subscribe again together with the rest on the next attempt.
+        unsubscribeConsumers(/* discard_unread */ false);
         initialize_consumers_task->scheduleAfter(RESCHEDULE_MS);
         return;
     }
@@ -402,60 +467,22 @@ void StorageNATS::initializeConsumersFunc()
     streaming_task->activateAndSchedule();
 }
 
-void StorageNATS::createConsumersConnection()
-{
-    /// The NATS client library closes a connection for good once the server has rejected the same
-    /// credentials on two consecutive reconnect attempts - a rotated password and an expired token
-    /// both take that path - and it never reopens a closed connection. Build a new one, otherwise
-    /// the table would stay silently idle until it is detached and attached again.
-    if (consumers_connection && consumers_connection->isClosed())
-    {
-        /// The table name is in the logger. The error handler of the client library reports the
-        /// rejected credentials too, but it knows only the connection, so this is the line which
-        /// tells an operator which table lost its connection and why.
-        LOG_WARNING(
-            log,
-            "The NATS client library closed the connection to {} for good. Last error: {}. Creating a new one",
-            consumers_connection->connectionInfoForLog(),
-            consumers_connection->lastErrorForLog());
-
-        dropConsumers();
-        consumers_connection.reset();
-    }
-
-    if (consumers_connection)
-        return;
-
-    auto connect_future = event_handler.createConnection(configuration);
-    consumers_connection = connect_future.get();
-}
-
-void StorageNATS::dropConsumers()
-{
-    unsubscribeConsumers();
-
-    /// A consumer subscribes through the connection it was created with, so it cannot outlive it.
-    const size_t num_consumers_to_drop = num_created_consumers.exchange(0);
-    for (size_t i = 0; i < num_consumers_to_drop; ++i)
-        popConsumer();
-}
-
 void StorageNATS::createConsumers()
 {
+    std::lock_guard setup_lock(consumers_setup_mutex);
+
     if (num_created_consumers != 0)
         return;
 
     for (size_t i = 0; i < num_consumers; ++i)
     {
-        try
+        auto consumer = createConsumer();
         {
-            pushConsumer(createConsumer());
-            ++num_created_consumers;
+            std::lock_guard lock(created_consumers_mutex);
+            created_consumers.push_back(consumer);
         }
-        catch (...)
-        {
-            tryLogCurrentException(log);
-        }
+        pushConsumer(consumer);
+        ++num_created_consumers;
     }
 }
 
@@ -465,10 +492,31 @@ bool StorageNATS::subscribeConsumers()
     size_t num_initialized = 0;
     for (auto & consumer : consumers)
     {
+        auto consumer_lock = consumer->lockForUse();
         try
         {
-            consumer->dropBuffered();
-            consumer->subscribe();
+            /// A consumer that is still subscribed (e.g. handed back by a direct `SELECT`) keeps its subscription
+            /// and what it has received: replacing it would drop core NATS messages that cannot be delivered again.
+            /// Only a consumer that lost its connection connects and subscribes again.
+            if (consumer->isSubscriptionStale())
+            {
+                /// Handed back subscribed by a direct `SELECT` while the table had no views: what it received meanwhile
+                /// is returned to the server (JetStream) or dropped (core NATS), as for any viewless table.
+                consumer->finishAndReturnUnprocessed(INATSConsumer::SkippedMessages::Acknowledge);
+                consumer->unsubscribe();
+                consumer->discardUnreadCoreMessages();
+                consumer->subscribe();
+            }
+            else if (consumer->needsResubscribe())
+            {
+                String error;
+                if (!consumer->maintainConnection(error))
+                    throw Exception(ErrorCodes::CANNOT_CONNECT_NATS, "Cannot connect to NATS {}: {}", connectionInfoForLog(), error);
+            }
+            else
+            {
+                consumer->subscribe();
+            }
             ++num_initialized;
         }
         catch (...)
@@ -488,22 +536,83 @@ bool StorageNATS::subscribeConsumers()
     return are_consumers_initialized;
 }
 
-bool StorageNATS::consumersNeedResubscribe()
+String StorageNATS::maintainIdleConsumers()
 {
     std::lock_guard lock(consumers_mutex);
-    return std::ranges::any_of(consumers, [](const auto & consumer) { return consumer->needsResubscribe(); });
+    String first_error;
+    for (auto & consumer : consumers)
+    {
+        auto consumer_lock = consumer->lockForUse();
+        const bool was_subscribed = consumer->isSubscribed();
+        String error;
+        if (!consumer->maintainConnection(error) && first_error.empty())
+            first_error = error;
+
+        /// A consumer that could not subscribe again has to be subscribed by `subscribeConsumers`.
+        if (was_subscribed && !consumer->isSubscribed())
+            consumers_ready.store(false);
+    }
+
+    /// The consumers that sources hold are not checked: they are used.
+    if (!consumers.empty())
+        consumers_connected.store(first_error.empty());
+    return first_error;
 }
 
-void StorageNATS::unsubscribeConsumers()
+void StorageNATS::unsubscribeHandedBackConsumers()
 {
     std::lock_guard lock(consumers_mutex);
     for (auto & consumer : consumers)
     {
-        consumer->unsubscribe(/*finish_queue=*/true);
-        consumer->dropBuffered();
+        auto consumer_lock = consumer->lockForUse();
+        if (!consumer->isSubscribed())
+            continue;
+
+        consumer->finishAndReturnUnprocessed(INATSConsumer::SkippedMessages::Acknowledge);
+        consumer->unsubscribe();
+        consumer->discardUnreadCoreMessages();
+    }
+}
+
+void StorageNATS::unsubscribeConsumers(bool discard_unread)
+{
+    std::lock_guard lock(consumers_mutex);
+    for (auto & consumer : consumers)
+    {
+        auto consumer_lock = consumer->lockForUse();
+        consumer->finishAndReturnUnprocessed(INATSConsumer::SkippedMessages::Acknowledge);
+        consumer->unsubscribe();
+        if (discard_unread)
+            consumer->discardUnreadCoreMessages();
     }
 
     consumers_ready.store(false);
+}
+
+std::vector<INATSConsumerPtr> StorageNATS::getCreatedConsumers()
+{
+    std::lock_guard lock(created_consumers_mutex);
+    return created_consumers;
+}
+
+void StorageNATS::idleConsumersFunc()
+{
+    if (shutdown_called)
+        return;
+    /// Does not wait for anything: a consumer that is used or reconnecting is locked and skipped.
+    for (const auto & consumer : getCreatedConsumers())
+        consumer->keepAlive();
+    idle_consumers_task->scheduleAfter(RESCHEDULE_MS);
+}
+
+void StorageNATS::reconnectConsumersFunc()
+{
+    if (shutdown_called)
+        return;
+    for (const auto & consumer : getCreatedConsumers())
+        if (!consumer->reconnectIfNeeded())
+            consumers_ready.store(false);
+    reconnect_consumers_task->scheduleAfter(RESCHEDULE_MS);
 }
 
 
@@ -536,7 +645,7 @@ void StorageNATS::read(
     size_t /* max_block_size */,
     size_t /* num_streams */)
 {
-    if (!consumers_connection || num_created_consumers == 0)
+    if (num_created_consumers == 0)
         throw Exception(ErrorCodes::CANNOT_CONNECT_NATS, "NATS consumers setup not finished. Connection might be not established");
 
     if (!local_context->getSettingsRef()[Setting::stream_like_engine_allow_direct_select])
@@ -554,8 +663,10 @@ void StorageNATS::read(
     auto sample_block = storage_snapshot->getSampleBlockForColumns(column_names);
     auto modified_context = addSettings(local_context);
 
-    if (!consumers_connection->isConnected())
-        throw Exception(ErrorCodes::CANNOT_CONNECT_NATS, "No connection to {}", consumers_connection->connectionInfoForLog());
+    FailPointInjection::pauseFailPoint(FailPoints::nats_pause_before_checking_direct_select_connection);
+
+    if (!consumers_connected)
+        throw Exception(ErrorCodes::CANNOT_CONNECT_NATS, "No connection to {}", connectionInfoForLog());
 
     Pipes pipes;
     pipes.reserve(num_created_consumers);
@@ -614,7 +725,12 @@ StorageNATS::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot,
                 "This NATS engine reads from multiple subjects. "
                 "You must specify `stream_like_engine_insert_queue` to choose the subject to write to");
         }
-
+        if (subjects.empty() || subjects[0].empty())
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "This NATS engine has no valid subject to write to, check the `nats_subjects` setting");
+        }
         subject = subjects[0];
     }
 
@@ -630,6 +746,7 @@ StorageNATS::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot,
     if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
         max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     return std::make_shared<MessageQueueSink>(
+        std::make_shared<const Block>(metadata_snapshot->getSampleBlock()),
         std::make_shared<const Block>(metadata_snapshot->getSampleBlockNonMaterialized()),
         getFormatName(),
         max_rows,
@@ -648,6 +765,8 @@ void StorageNATS::startup()
     }
 
     initialize_consumers_task->activateAndSchedule();
+    idle_consumers_task->activateAndSchedule();
+    reconnect_consumers_task->activateAndSchedule();
 }
 
 void StorageNATS::scheduleStreamingTasksImpl()
@@ -664,9 +783,26 @@ ActionLock StorageNATS::getActionLock(StorageActionBlockType action_type)
 }
 
 
+void StorageNATS::stopBackgroundWrites()
+{
+    /// The consumers initialization task activates streaming, so it stops first.
+    deactivateTask(initialize_consumers_task);
+    /// Blocking lets the in-flight cycle finish instead of streaming until the time limit, and stopping the consumers
+    /// closes its batch with the rows already read instead of waiting for the flush interval.
+    auto lock = stream_control.block();
+    consumers_stopped = true;
+    deactivateTask(streaming_task);
+    /// The stopped task cannot unsubscribe, and a subscribed consumer keeps taking messages away from its queue group.
+    unsubscribeConsumers(/* discard_unread */ true);
+}
+
 void StorageNATS::shutdown(bool /* is_drop */)
 {
     shutdown_called = true;
+    consumers_stopped = true;
+
+    deactivateTask(idle_consumers_task);
+    deactivateTask(reconnect_consumers_task);
 
     /// The order of deactivating tasks is important: wait for streamingToViews() func to finish and
     /// then wait for background event loop to finish.
@@ -678,25 +814,24 @@ void StorageNATS::shutdown(bool /* is_drop */)
     /// Just a paranoid try catch, it is not actually needed.
     try
     {
-        unsubscribeConsumers();
-
-        if (consumers_connection)
-        {
-            if (consumers_connection->isConnected())
-                natsConnection_Flush(consumers_connection->getConnection());
-
-            consumers_connection->disconnect();
-        }
-
+        /// Wait until direct `SELECT` queries give the consumers back. They are stopped, so it does not take long.
+        std::vector<INATSConsumerPtr> all_consumers;
         for (size_t i = 0; i < num_created_consumers; ++i)
-            popConsumer();
+            all_consumers.push_back(popConsumer());
+
+        for (auto & consumer : all_consumers)
+        {
+            auto consumer_lock = consumer->lockForUse();
+            consumer->finishAndReturnUnprocessed(INATSConsumer::SkippedMessages::Acknowledge);
+            consumer->unsubscribe();
+            consumer->disconnect();
+        }
+        consumers_ready.store(false);
     }
     catch (...)
     {
         tryLogCurrentException(log);
     }
-
-    stopEventLoop();
 }
 
 void StorageNATS::pushConsumer(INATSConsumerPtr consumer)
@@ -739,64 +874,30 @@ INATSConsumerPtr StorageNATS::createConsumer()
     {
         auto queue_name = (*nats_settings)[NATSSetting::nats_queue_group].changed ? (*nats_settings)[NATSSetting::nats_queue_group].value
                                                                                   : getStorageID().getFullTableName();
-        return std::make_shared<NATSCoreConsumer>(consumers_connection, subjects, queue_name, log, queue_size, shutdown_called);
+        return std::make_shared<NATSCoreConsumer>(configuration, subjects, queue_name, log, consumers_stopped);
     }
 
     auto queue_name = (*nats_settings)[NATSSetting::nats_queue_group];
 
     return std::make_shared<NATSJetStreamConsumer>(
-        consumers_connection, std::move(stream_name), getConsumerName(), subjects, queue_name, log, queue_size, shutdown_called);
+        configuration, std::move(stream_name), getConsumerName(), subjects, queue_name, log, consumers_stopped);
 }
 
 INATSProducerPtr StorageNATS::createProducer(String subject)
 {
-    auto connection_future = event_handler.createConnection(configuration);
+    auto connection = std::make_shared<NATSConnection>(configuration, log);
+    connectWithRetries(*connection);
 
     if (!getStreamName().empty())
-        return std::make_unique<NATSJetStreamProducer>(connection_future.get(), std::move(subject), shutdown_called, log);
+        return std::make_unique<NATSJetStreamProducer>(std::move(connection), std::move(subject), shutdown_called, log);
     else
-        return std::make_unique<NATSCoreProducer>(connection_future.get(), std::move(subject), shutdown_called, log);
+        return std::make_unique<NATSCoreProducer>(std::move(connection), std::move(subject), shutdown_called, log);
 }
 
 bool StorageNATS::isSubjectInSubscriptions(const std::string & subject)
 {
-    auto subject_levels = parseList(subject, '.');
-
-    for (const auto & nats_subject : subjects)
-    {
-        auto nats_subject_levels = parseList(nats_subject, '.');
-        size_t levels_to_check = 0;
-        if (!nats_subject_levels.empty() && nats_subject_levels.back() == ">")
-            levels_to_check = nats_subject_levels.size() - 1;
-        if (levels_to_check)
-        {
-            if (subject_levels.size() < levels_to_check)
-                continue;
-        }
-        else
-        {
-            if (subject_levels.size() != nats_subject_levels.size())
-                continue;
-            levels_to_check = nats_subject_levels.size();
-        }
-
-        bool is_same = true;
-        for (size_t i = 0; i < levels_to_check; ++i)
-        {
-            if (nats_subject_levels[i] == "*")
-                continue;
-
-            if (subject_levels[i] != nats_subject_levels[i])
-            {
-                is_same = false;
-                break;
-            }
-        }
-        if (is_same)
-            return true;
-    }
-
-    return false;
+    /// With the wildcards of NATS, as the server matches them: `foo.>` does not match `foo`, `>` matches `foo.bar`.
+    return std::any_of(subjects.begin(), subjects.end(), [&](const auto & pattern) { return NATSClient::subjectCovers(pattern, subject); });
 }
 
 bool StorageNATS::checkDependencies(const StorageID & table_id)
@@ -808,46 +909,19 @@ void StorageNATS::threadFunc()
 {
     auto table_id = getStorageID();
 
-    /// A closed connection is dead for good, and the cycle below only waits for one to reconnect,
-    /// so build a new connection and new consumers here. Only the connection: whether the new
-    /// consumers subscribe is decided below, the same way as for any other cycle. A stopped or
-    /// paused table must hold no subscription - with core NATS a message delivered to it is
-    /// dropped, and in a queue group it is taken away from the members which are still running -
-    /// but it does keep its connection, so it can still run the one-shot cycle a `SYSTEM REFRESH`
-    /// entitles it to, and `SYSTEM START` finds it ready.
-    ///
-    /// No connection at all means a previous attempt dropped the closed one and then failed to
-    /// connect, so try again.
-    if (!shutdown_called && (!consumers_connection || consumers_connection->isClosed()))
-    {
-        try
-        {
-            createConsumersConnection();
-            createConsumers();
-        }
-        catch (...)
-        {
-            LOG_WARNING(log, "Cannot reinitialize consumers: {}", getCurrentExceptionMessage(false));
-            streaming_task->scheduleAfter(RESCHEDULE_MS);
-            return;
-        }
-    }
+    /// Keep the connections of the consumers alive, also of a stopped table, so that `SYSTEM REFRESH` and `SYSTEM START`
+    /// find it ready, and connect again the lost ones. A stopped or paused table must hold no subscription - with core NATS
+    /// a message delivered to it is dropped, and in a queue group it is taken away from the members which are still running.
+    if (!shutdown_called)
+        maintainIdleConsumers();
 
     bool consumers_queues_are_empty = false;
 
     if (consumers_ready && subscription_stale.exchange(false))
-        unsubscribeConsumers();
-
-    /// A consumer whose subscription the NATS client has closed never receives another message,
-    /// so drop the subscriptions here and let the cycle below subscribe again.
-    if (consumers_ready && consumersNeedResubscribe())
-    {
-        LOG_INFO(log, "A subscription was closed by the NATS server, resubscribing");
-        unsubscribeConsumers();
-    }
+        unsubscribeConsumers(/* discard_unread */ true);
 
     const size_t num_views = DatabaseCatalog::instance().getDependentViews(table_id).size();
-    const bool is_connected = consumers_connection && consumers_connection->isConnected();
+    const bool is_connected = consumers_connected;
     const UInt64 cycle_epoch = stream_control.currentCancelEpoch();
     const UInt64 refresh_epoch = last_seen_refresh_epoch.load();
     const bool deps_ready = num_views == 0 || checkDependencies(table_id);
@@ -862,7 +936,7 @@ void StorageNATS::threadFunc()
                 /// Give back a REFRESH permit consumed by `claimCycle`, so the refresh still
                 /// runs once subscribing succeeds, even if the table is stopped by then.
                 last_seen_refresh_epoch.store(refresh_epoch);
-                unsubscribeConsumers();
+                unsubscribeConsumers(/* discard_unread */ false);
                 streaming_task->scheduleAfter(RESCHEDULE_MS);
                 return;
             }
@@ -904,6 +978,13 @@ void StorageNATS::threadFunc()
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
+        /// A failed cycle is not repeated at once: a persistent error (e.g. the JetStream consumer was deleted) must not
+        /// make a loop that floods the log.
+        consumers_queues_are_empty = true;
+        /// A consumer that the server refused for good subscribes again, which looks the JetStream consumer up again
+        /// (it may have been created again meanwhile).
+        if (getCurrentExceptionCode() == ErrorCodes::INVALID_STATE && consumers_ready)
+            unsubscribeConsumers(/* discard_unread */ false);
     }
 
     if (shutdown_called)
@@ -911,12 +992,26 @@ void StorageNATS::threadFunc()
 
     if (num_views != 0)
     {
-        if (stream_control.isBlocked() && consumers_ready)
-            unsubscribeConsumers();
+        /// Evaluated again: a consumer may have lost its connection, or the last view may have gone, during the cycle.
+        const bool is_connected_now = consumers_connected;
+        const bool deps_ready_now = checkDependencies(table_id);
 
-        /// While paused/stopped/views unready the loop above does no work, so reschedule with a delay to avoid
+        if (stream_control.isBlocked())
+        {
+            /// Also if a consumer failed meanwhile: a stopped or paused table drops what was received but not read.
+            unsubscribeConsumers(/* discard_unread */ true);
+        }
+        else if (!is_connected_now || !deps_ready_now)
+        {
+            /// Nothing streams until all consumers are connected and the views are ready: the consumers that are still
+            /// subscribed would take messages (with core NATS, also from the other members of a queue group) meanwhile.
+            /// They subscribe again together once the table can stream. What they received is kept.
+            unsubscribeConsumers(/* discard_unread */ false);
+        }
+
+        /// While paused/stopped/views unready/disconnected the loop above does no work, so reschedule with a delay to avoid
         /// busy-looping; SYSTEM START reschedules it promptly via `scheduleStreamingTasks`.
-        if (consumers_queues_are_empty || stream_control.isBlocked() || !deps_ready)
+        if (consumers_queues_are_empty || stream_control.isBlocked() || !deps_ready_now || !is_connected_now)
             streaming_task->scheduleAfter(RESCHEDULE_MS);
         else
             streaming_task->schedule();
@@ -924,7 +1019,7 @@ void StorageNATS::threadFunc()
         return;
     }
     else if (consumers_ready)
-        unsubscribeConsumers();
+        unsubscribeConsumers(/* discard_unread */ true);
 
     initialize_consumers_task->schedule();
 }
@@ -947,6 +1042,8 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
     /// ensure no stale state is reused.
     new_context->makeQueryContext();
 
+    FailPointInjection::pauseFailPoint(FailPoints::nats_pause_before_building_insert_pipeline);
+
     // Only insert into dependent views and expect that input blocks contain virtual columns
     InterpreterInsertQuery interpreter(
         insert,
@@ -956,6 +1053,16 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
         /* no_destination */ true,
         /* async_isnert */ false);
     auto block_io = interpreter.execute();
+
+    /// A `DROP VIEW` or `DETACH TABLE` after the check in `threadFunc` leaves the interpreter a
+    /// pipeline that discards what it consumes, and acknowledging that would lose the messages.
+    /// Repeat the same readiness check: the dependency metadata survives a plain `DETACH TABLE`,
+    /// and a view with a `Null` target ends in the same discarding sink legitimately.
+    if (!checkDependencies(table_id))
+    {
+        LOG_DEBUG(log, "The last materialized view was dropped or detached while the streaming cycle was being prepared, nothing to stream to");
+        return true;
+    }
 
     const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
     auto storage_snapshot = getStorageSnapshot(metadata_snapshot, getContext());
@@ -991,12 +1098,33 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
         /// Only hold blocks open for the whole flush interval when `nats_wait_for_flush_interval` is set.
         source->setWaitForFlushInterval(
             (*nats_settings)[NATSSetting::nats_wait_for_flush_interval] && max_execution_time.totalMicroseconds() > 0);
+        source->setBackgroundStreaming(true);
     }
 
     block_io.pipeline.complete(Pipe::unitePipes(std::move(pipes)));
+    /// Read all consumers in parallel when CPU slots are available, as Kafka and RabbitMQ do.
+    /// Each NATSSource measures its flush deadline from when its own read begins in generateImpl,
+    /// so consumers also make progress when concurrency control limits available slots.
+    block_io.pipeline.setNumThreads(std::max(block_io.pipeline.getNumThreads(), sources.size()));
 
     {
         CompletedPipelineExecutor executor(block_io.pipeline);
+        /// The pipeline runs in other threads, and this one keeps the connections of the consumers alive meanwhile: the
+        /// tasks of the schedule pool that do it otherwise may have no thread while streaming tasks occupy all of them.
+        executor.setCancelCallback(
+            [this]
+            {
+                /// Also connects again the consumers that lost their connection (e.g. the server restarted during a slow
+                /// insert): the task that does it otherwise may have no thread either.
+                for (const auto & consumer : getCreatedConsumers())
+                {
+                    consumer->keepAlive();
+                    if (!consumer->reconnectIfNeeded())
+                        consumers_ready.store(false);
+                }
+                return false;
+            },
+            KEEPALIVE_DURING_STREAMING_MS);
         executor.execute();
     }
 
@@ -1005,10 +1133,13 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
         if (source->wasConsumptionAborted())
             continue;
         if (auto source_consumer = source->getConsumer())
+        {
+            auto consumer_lock = source_consumer->lockForUse();
             source_consumer->ackConsumed();
+        }
     }
 
-    if (!consumers_connection || !consumers_connection->isConnected())
+    if (!consumers_connected)
     {
         LOG_TRACE(log, "Reschedule streaming. Unable to restore connection");
         return true;
@@ -1111,7 +1242,6 @@ bool resolveCredentialSource(
     bool password_assigned_by_query,
     bool token_assigned_by_query,
     bool destination_assigned_by_query,
-    bool allow_named_collection_override_by_default,
     bool loading_from_existing_metadata)
 {
     /// The value the named collection defines itself, before a query override of the same key.
@@ -1137,7 +1267,7 @@ bool resolveCredentialSource(
     const bool username_from_collection = !username_in_collection.empty() && !username_assigned_by_query;
     const bool password_from_collection = !password_in_collection.empty() && !password_assigned_by_query;
     const bool token_from_collection = !token_in_collection.empty() && !token_assigned_by_query;
-    /// Query-supplied inline credentials replace a configured credentials file before `libnats`
+    /// Query-supplied inline credentials replace a configured credentials file before the client
     /// opens the connection. In that case the file is no longer a credential source that needs
     /// to stay bound to the collection's destination.
     const bool credential_file_remains_from_collection = credential_file_from_collection && !credentials_assigned_by_query;
@@ -1156,7 +1286,7 @@ bool resolveCredentialSource(
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "The named collection can specify only one of `nats_credential_file` and `nats_credentials`");
 
-    /// `libnats` sends all configured authentication fields in its `CONNECT` frame. The final
+    /// The client sends all configured authentication fields in its `CONNECT` frame. The final
     /// effective settings must therefore select exactly one authentication family. This is checked
     /// independently of provenance: query overrides can otherwise combine methods on an auth-empty
     /// named collection, and a named collection itself can store the ambiguous configuration.
@@ -1180,55 +1310,6 @@ bool resolveCredentialSource(
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "`nats_url` and `nats_server_list` cannot be overridden when credentials come from the server configuration file");
-
-    /// Credentials the operator explicitly locked (`<nats_credential_file overridable="false">`) cannot be
-    /// replaced from a query. `tryGetNamedCollectionWithOverrides` checks this for the engine-argument
-    /// spelling - `nats_credentials` inherits the permission of the path key it replaces, see
-    /// `findOverrideForbiddingKey` - but the `SETTINGS` clause is applied on top of the collection values
-    /// without passing through that check, so the permission is enforced here for both spellings. It is
-    /// enforced when loading from metadata as well, for the same reason it is enforced there for the
-    /// engine-argument spelling: the lock is a policy on a named collection that is still in use, and the
-    /// alternative is to authenticate with credentials the operator forbade. This must be based on key
-    /// existence, not the value: `tryGetNamedCollectionWithOverrides` also refuses a new key when
-    /// `allow_named_collection_override_by_default` is disabled. When the collection already stores
-    /// `nats_credentials`, this is a same-key override and uses `allow_named_collection_override_by_default`.
-    /// Replacing `nats_credential_file` uses `true`: passing the contents is the only way to supply these
-    /// credentials from SQL, so the operator states the permission with the attribute.
-    if (named_collection)
-    {
-        /// This exactly mirrors `findOverrideForbiddingKey`: inline credentials replace a configured
-        /// file path, but otherwise they are either a same-key override or a new key. The collection
-        /// has already been mutated by the engine-argument override, so use its pre-override state.
-        const auto is_defined_in_collection = [&](const std::string & key)
-        {
-            return named_collection->isQueryOverridden(key) ? named_collection->getValueBeforeQueryOverride(key).has_value()
-                                                            : named_collection->has(key);
-        };
-        const auto check_override_allowed = [&](const char * key, bool default_value)
-        {
-            if (!named_collection->isOverridable(key, default_value))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Override not allowed for '{}'", key);
-        };
-
-        if (credentials_assigned_by_query)
-        {
-            const auto * key = is_defined_in_collection("nats_credentials") || !is_defined_in_collection("nats_credential_file")
-                ? "nats_credentials"
-                : "nats_credential_file";
-            check_override_allowed(key, std::string_view{key} == "nats_credential_file" || allow_named_collection_override_by_default);
-        }
-
-        /// `nats_username`, `nats_password`, and `nats_token` do not have an alternative spelling,
-        /// so their query overrides follow the regular named-collection policy. In particular, this
-        /// prevents a `SETTINGS` clause from clearing operator-provided credentials and bypassing the
-        /// destination-binding check above.
-        if (username_assigned_by_query)
-            check_override_allowed("nats_username", allow_named_collection_override_by_default);
-        if (password_assigned_by_query)
-            check_override_allowed("nats_password", allow_named_collection_override_by_default);
-        if (token_assigned_by_query)
-            check_override_allowed("nats_token", allow_named_collection_override_by_default);
-    }
 
     /// A path to a credentials file is only accepted from the server configuration file: the server opens
     /// the file with its own privileges, and during authentication the credentials are sent to `nats_url`,
@@ -1304,7 +1385,13 @@ void registerStorageNATS(StorageFactory & factory)
         bool client_key_file_assigned_by_query = false;
         /// Whether the named collection is defined in the server configuration file rather than created by SQL.
         bool collection_defined_in_config = false;
-        auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), true, nullptr, &args.table_id);
+        auto named_collection = tryGetNamedCollectionWithOverrides(
+            args.engine_args,
+            args.getLocalContext(),
+            /*throw_unknown_collection=*/ true,
+            /*complex_args=*/ nullptr,
+            &args.table_id,
+            args.storage_def->settings);
         if (named_collection)
         {
             nats_settings->loadFromNamedCollection(named_collection);
@@ -1366,15 +1453,15 @@ void registerStorageNATS(StorageFactory & factory)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "You must specify `nats_subjects` setting");
 
         /// Credential validation makes decisions from the effective settings, so it must see the
-        /// same macro-expanded values that `StorageNATS` passes to `libnats`. In particular, an
+        /// same macro-expanded values that `StorageNATS` passes to the client. In particular, an
         /// empty macro must not turn a non-empty query credential into an empty replacement after
         /// the check that prevents dropping credentials from a named collection.
         auto macros = args.getContext()->getMacros();
         (*nats_settings)[NATSSetting::nats_username] = macros->expand((*nats_settings)[NATSSetting::nats_username]);
-        (*nats_settings)[NATSSetting::nats_password] = macros->expand((*nats_settings)[NATSSetting::nats_password]);
-        (*nats_settings)[NATSSetting::nats_token] = macros->expand((*nats_settings)[NATSSetting::nats_token]);
+        (*nats_settings)[NATSSetting::nats_password] = macros->expand(String((*nats_settings)[NATSSetting::nats_password].value));
+        (*nats_settings)[NATSSetting::nats_token] = macros->expand(String((*nats_settings)[NATSSetting::nats_token].value));
         (*nats_settings)[NATSSetting::nats_credential_file] = macros->expand((*nats_settings)[NATSSetting::nats_credential_file]);
-        (*nats_settings)[NATSSetting::nats_credentials] = macros->expand((*nats_settings)[NATSSetting::nats_credentials]);
+        (*nats_settings)[NATSSetting::nats_credentials] = macros->expand(String((*nats_settings)[NATSSetting::nats_credentials].value));
         (*nats_settings)[NATSSetting::nats_ca_file] = macros->expand((*nats_settings)[NATSSetting::nats_ca_file]);
         (*nats_settings)[NATSSetting::nats_client_cert_file] = macros->expand((*nats_settings)[NATSSetting::nats_client_cert_file]);
         (*nats_settings)[NATSSetting::nats_client_key_file] = macros->expand((*nats_settings)[NATSSetting::nats_client_key_file]);
@@ -1389,7 +1476,6 @@ void registerStorageNATS(StorageFactory & factory)
             password_assigned_by_query,
             token_assigned_by_query,
             destination_assigned_by_query,
-            args.getLocalContext()->getSettingsRef()[Setting::allow_named_collection_override_by_default],
             (isLoadingFromExistingMetadata(args.mode) || args.query.attach_short_syntax)
                 && (!named_collection || collection_defined_in_config));
 
@@ -1404,6 +1490,25 @@ void registerStorageNATS(StorageFactory & factory)
         if ((*nats_settings)[NATSSetting::nats_consumer_name].changed && !(*nats_settings)[NATSSetting::nats_stream].changed)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "To use NATS jet stream, you must specify `nats_stream` setting");
 
+        /// The consumer semaphore takes an `int`. A bigger value can wrap to a valid one, so it is rejected only for a new definition,
+        /// to keep existing tables loadable.
+        const bool is_fresh_definition = isFreshDefinition(args.mode);
+        const UInt64 num_consumers = (*nats_settings)[NATSSetting::nats_num_consumers].value;
+        if (is_fresh_definition && num_consumers > std::numeric_limits<int>::max())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Setting `nats_num_consumers` can not be bigger than {}, got {}",
+                std::numeric_limits<int>::max(),
+                num_consumers);
+
+        const UInt64 reconnect_wait = (*nats_settings)[NATSSetting::nats_reconnect_wait].value;
+        if (is_fresh_definition && reconnect_wait > std::numeric_limits<int>::max())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Setting `nats_reconnect_wait` can not be bigger than {}, got {}",
+                std::numeric_limits<int>::max(),
+                reconnect_wait);
+
         return std::make_shared<StorageNATS>(
             args.table_id,
             args.getContext(),
@@ -1412,15 +1517,22 @@ void registerStorageNATS(StorageFactory & factory)
             std::move(nats_settings),
             args.mode,
             authentication_determined_by_table,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax));
+            isFreshDefinition(args.mode));
     };
 
     factory.registerStorage(
         "NATS",
         creator_fn,
+        SecretArgumentsSpec{
+            /// NATS(named_collection, nats_password = 'password', nats_credentials = '...', ...)
+            .secret_settings = NATS::settingsToHide(),
+            .settings_as_arguments = true,
+            .custom = [](FunctionSecretArgumentsFinder & finder) { finder.maskPositionalsAfterCollectionName(); },
+        },
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .source_access_type = AccessTypeObjects::Source::NATS,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = NATSSettings::hasBuiltin,
         },
         Documentation{
@@ -1620,9 +1732,7 @@ The number of rows in one NATS message depends on whether the format is row-base
 ## Using JetStream {#using-jetstream}
 
 Before using NATS engine with NATS JetStream, you must create a NATS stream and a durable pull consumer. For this, you can use, for example, the nats utility from the [NATS CLI](https://github.com/nats-io/natscli) package:
-<details>
-<summary>creating stream</summary>
-
+<Accordion title="creating stream">
 ```bash
 $ nats stream add
 ? Stream Name stream_name
@@ -1677,11 +1787,9 @@ State:
            Last Sequence: 0
         Active Consumers: 0
 ```
-</details>
+</Accordion>
 
-<details>
-<summary>creating durable pull consumer</summary>
-
+<Accordion title="creating durable pull consumer">
 ```bash
 $ nats consumer add
 ? Select a Stream stream_name
@@ -1717,7 +1825,7 @@ Last Delivered Message: Consumer sequence: 0 Stream sequence: 0
     Unprocessed Messages: 0
            Waiting Pulls: 0 of maximum 512
 ```
-</details>
+</Accordion>
 
 After creating stream and durable pull consumer, we can create a table with NATS engine. To do this, you need to initialize: nats_stream, nats_consumer_name, and nats_subjects:
 

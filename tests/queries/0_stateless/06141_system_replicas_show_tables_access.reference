@@ -1,0 +1,8 @@
+--- the fixture, as the administrator sees it ---
+GRANTED	rep_by_database
+OWN	rep_by_name
+OWN	rep_sibling
+Dictionary
+--- without SHOW TABLES globally: only the granted tables, over every database ---
+GRANTED	rep_by_database
+OWN	rep_by_name

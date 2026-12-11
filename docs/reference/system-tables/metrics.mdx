@@ -30,6 +30,14 @@ Total count of addresses which are used for creation connections with connection
 
 Total count of addresses which are banned as faulty for creation connections with connection pools
 
+### AddressToLineCacheBytes {#addresstolinecachebytes}
+
+Approximate memory used by the cache of resolved source locations (file:line:column) used for symbolizing stack traces, in bytes.
+
+### AddressToLineCacheEntries {#addresstolinecacheentries}
+
+Number of code addresses in the cache of resolved source locations (file:line:column) used for symbolizing stack traces in system.trace_log, system.errors and system.error_log.
+
 ### AggregatorThreads {#aggregatorthreads}
 
 Number of threads in the Aggregator thread pool.
@@ -41,6 +49,34 @@ Number of threads in the Aggregator thread pool running a task.
 ### AggregatorThreadsScheduled {#aggregatorthreadsscheduled}
 
 Number of queued or active jobs in the Aggregator thread pool.
+
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+Total size of the AI call result cache in bytes
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+Total number of entries in the AI call result cache
+
+### AIRequestThreads {#airequestthreads}
+
+Number of threads in the AI request thread pool.
+
+### AIRequestThreadsActive {#airequestthreadsactive}
+
+Number of threads in the AI request thread pool running a task.
+
+### AIRequestThreadsScheduled {#airequestthreadsscheduled}
+
+Number of queued or active jobs in the AI request thread pool.
+
+### AmberConnectionsStored {#amberconnectionsstored}
+
+Total count of sessions stored in the session pool for Amber
+
+### AmberConnectionsTotal {#amberconnectionstotal}
+
+Total count of all sessions: stored in the pool and actively used right now for Amber
 
 ### ASTFuzzerAccumulatedFragments {#astfuzzeraccumulatedfragments}
 
@@ -85,6 +121,10 @@ Active dictionaries.
 ### AttachedReplicatedTable {#attachedreplicatedtable}
 
 Active replicated tables.
+
+### AttachedSharedTable {#attachedsharedtable}
+
+Active SharedMergeTree tables.
 
 ### AttachedTable {#attachedtable}
 
@@ -256,7 +296,7 @@ Number of queued or active tasks in the thread pool of the object storage disk b
 
 ### BrokenDisks {#brokendisks}
 
-Number of disks disks that were marked as broken during disk check.
+Number of disks that were marked as broken during disk check.
 
 ### BrokenDistributedBytesToInsert {#brokendistributedbytestoinsert}
 
@@ -310,6 +350,18 @@ Number of existing cache file segments
 
 Total size of remote file segments waiting to be asynchronously loaded into filesystem cache.
 
+### ColumnsCacheBytes {#columnscachebytes}
+
+Total size of columns cache in bytes. The columns cache stores deserialized columns from MergeTree tables to avoid repeated decompression and deserialization.
+
+### ColumnsCacheEntries {#columnscacheentries}
+
+Total number of entries in the columns cache.
+
+### ColumnsCacheSizeLimit {#columnscachesizelimit}
+
+The size limit of the columns cache in bytes currently in effect. It is lowered below the configured `columns_cache_size` while the rest of the server is short of memory, and raised back towards it once that usage subsides, see `columns_cache_free_memory_ratio`.
+
 ### ColumnsDescriptionsCacheSize {#columnsdescriptionscachesize}
 
 Size of ColumnsDescriptions cache (per-table cache)
@@ -346,6 +398,10 @@ Total number of acquired CPU slots
 
 Total number of acquired CPU slots that are not considered competing (the first thread if fair_round_robin scheduler is in use)
 
+### ConcurrencyControlParked {#concurrencycontrolparked}
+
+Current number of threads that have parked (released) their CPU slot for a non-CPU wait, such as blocking I/O or having no task to run
+
 ### ConcurrencyControlPreempted {#concurrencycontrolpreempted}
 
 Total number of preempted threads waiting for CPU slot
@@ -357,18 +413,6 @@ Total number of CPU slot requests are being scheduled currently
 ### ConcurrencyControlSoftLimit {#concurrencycontrolsoftlimit}
 
 Value of soft limit on number of CPU slots
-
-### ConcurrentHashJoinPoolThreads {#concurrenthashjoinpoolthreads}
-
-Number of threads in the thread pool for concurrent hash join.
-
-### ConcurrentHashJoinPoolThreadsActive {#concurrenthashjoinpoolthreadsactive}
-
-Number of threads in the thread pool for concurrent hash join running a task.
-
-### ConcurrentHashJoinPoolThreadsScheduled {#concurrenthashjoinpoolthreadsscheduled}
-
-Number of queued or active jobs in the thread pool for concurrent hash join.
 
 ### ConcurrentQueryAcquired {#concurrentqueryacquired}
 
@@ -582,21 +626,49 @@ Number of distributed cache registered servers
 
 Number of distributed cache registered servers in current az
 
+### DistrCacheServerClientsSlowingDown {#distrcacheserverclientsslowingdown}
+
+Number of distributed cache clients whose slow-down window is open, as of the last stuck-request scan
+
+### DistrCacheServerCommittedTemporaryFiles {#distrcacheservercommittedtemporaryfiles}
+
+Number of committed temporary files owned by this distributed cache server process
+
+### DistrCacheServerCommittedTemporaryFilesBytes {#distrcacheservercommittedtemporaryfilesbytes}
+
+Total size in bytes of committed temporary files owned by this distributed cache server process
+
 ### DistrCacheServerConnections {#distrcacheserverconnections}
 
 Number of open connections to ClickHouse server from Distributed Cache
 
 ### DistrCacheServerRegistryConnections {#distrcacheserverregistryconnections}
 
-Number of active connections to ClickHouse server from Distributed Cache (not marked as cancelled because of limit)
+Number of client connections listed in the distributed cache server's registry, the ones marked for closing included
 
 ### DistrCacheServerS3CachedClients {#distrcacheservers3cachedclients}
 
 Number of distributed cache S3 cached clients
 
+### DistrCacheServerStuckRequests {#distrcacheserverstuckrequests}
+
+Number of in-flight distributed cache server requests that made no progress for at least `distributed_cache_stuck_request_no_progress_timeout_ms`, or ran past `distributed_cache_max_request_processing_time_ms` without ending itself within one scan interval, as of the last stuck-request scan
+
 ### DistrCacheSharedLimitCount {#distrcachesharedlimitcount}
 
 Number of opened connections according to DistributedCache::ConnectionPool::SharedLimit
+
+### DistrCacheTemporaryDataActiveIds {#distrcachetemporarydataactiveids}
+
+Number of active committed temporary-data IDs
+
+### DistrCacheTemporaryDataConnectionsBypassingPool {#distrcachetemporarydataconnectionsbypassingpool}
+
+Distributed Cache client metric. Number of connections opened by temporary data bypassing the connection pool
+
+### DistrCacheTemporaryDataServers {#distrcachetemporarydataservers}
+
+Number of servers with committed temporary data
 
 ### DistrCacheUsedConnections {#distrcacheusedconnections}
 
@@ -698,6 +770,14 @@ Number of threads in the distributed exchange server handshake thread pool runni
 
 Number of queued or active jobs in the distributed exchange server handshake thread pool.
 
+### ExternalSetCacheBytes {#externalsetcachebytes}
+
+Total size, in bytes, of the blocks held in the caches of `IN` sets in external memory
+
+### ExternalSetCacheCells {#externalsetcachecells}
+
+Total number of blocks held in the caches of `IN` sets in external memory
+
 ### FiberStackBytes {#fiberstackbytes}
 
 Sum size of currently allocated fiber stacks.
@@ -705,6 +785,18 @@ Sum size of currently allocated fiber stacks.
 ### FiberStacks {#fiberstacks}
 
 Number of currently allocated fiber stacks (fibers are used for asynchronous communication with remote replicas).
+
+### FilesystemCacheCleanupHelperThreads {#filesystemcachecleanuphelperthreads}
+
+Number of helper threads in the filesystem cache background cleanup, which removes the keys without file segments from the cache metadata and from disk, and the empty key directories found at startup
+
+### FilesystemCacheCleanupHelperThreadsActive {#filesystemcachecleanuphelperthreadsactive}
+
+Number of helper threads in the filesystem cache background cleanup running a task
+
+### FilesystemCacheCleanupHelperThreadsScheduled {#filesystemcachecleanuphelperthreadsscheduled}
+
+Number of queued or active jobs of the helper threads in the filesystem cache background cleanup
 
 ### FilesystemCacheDelayedCleanupElements {#filesystemcachedelayedcleanupelements}
 
@@ -822,6 +914,14 @@ Number of threads in global thread pool running a task.
 
 Number of queued or active jobs in global thread pool.
 
+### GPUExpressionKernelCacheBytes {#gpuexpressionkernelcachebytes}
+
+Bytes of the PTX of the kernels that the GPU engine compiled for expressions and keeps loaded on the device.
+
+### GPUExpressionKernelCacheCount {#gpuexpressionkernelcachecount}
+
+Kernels that the GPU engine compiled for expressions and keeps loaded on the device.
+
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 Number of threads in the HashedDictionary thread pool.
@@ -833,6 +933,18 @@ Number of threads in the HashedDictionary thread pool running a task.
 ### HashedDictionaryThreadsScheduled {#hasheddictionarythreadsscheduled}
 
 Number of queued or active jobs in the HashedDictionary thread pool.
+
+### HashJoinDestroyThreads {#hashjoindestroythreads}
+
+Number of threads in the thread pool for destroying the right table of a hash join.
+
+### HashJoinDestroyThreadsActive {#hashjoindestroythreadsactive}
+
+Number of threads in the thread pool for destroying the right table of a hash join running a task.
+
+### HashJoinDestroyThreadsScheduled {#hashjoindestroythreadsscheduled}
+
+Number of queued or active jobs in the thread pool for destroying the right table of a hash join.
 
 ### HiveFilesCacheBytes {#hivefilescachebytes}
 
@@ -876,7 +988,7 @@ Number of queued or active jobs in the IcebergCatalog thread pool.
 
 ### IcebergCompactionCleanupTasks {#icebergcompactioncleanuptasks}
 
-Number of background tasks for removing data files superseded by Iceberg compaction, which are scheduled or still retained by Iceberg tables.
+Number of Iceberg tables with the background task that expires their outdated snapshots and removes the files only these snapshots reference, enabled by `enable_cleanup_old_data_files_compaction`.
 
 ### IcebergCompactionMerge {#icebergcompactionmerge}
 
@@ -902,18 +1014,6 @@ Number of threads in the IcebergCompaction thread pool running a task.
 
 Number of queued or active jobs in the IcebergCompaction thread pool.
 
-### IcebergManifestDecodeThreads {#icebergmanifestdecodethreads}
-
-Number of threads in the thread pool used for decoding Iceberg data manifest files.
-
-### IcebergManifestDecodeThreadsActive {#icebergmanifestdecodethreadsactive}
-
-Number of threads in the thread pool used for decoding Iceberg data manifest files running a task.
-
-### IcebergManifestDecodeThreadsScheduled {#icebergmanifestdecodethreadsscheduled}
-
-Number of queued or active jobs in the thread pool used for decoding Iceberg data manifest files.
-
 ### IcebergMetadataFilesCacheBytes {#icebergmetadatafilescachebytes}
 
 Size of the Iceberg metadata cache in bytes
@@ -921,6 +1021,14 @@ Size of the Iceberg metadata cache in bytes
 ### IcebergMetadataFilesCacheFiles {#icebergmetadatafilescachefiles}
 
 Number of cached files in the Iceberg metadata cache
+
+### IcebergRESTCatalogWarehouseCacheEntries {#icebergrestcatalogwarehousecacheentries}
+
+Number of warehouses in the warehouse cache of the Iceberg REST catalog server
+
+### IcebergRESTCatalogWarehouseCacheSize {#icebergrestcatalogwarehousecachesize}
+
+Size of the warehouse cache of the Iceberg REST catalog server. Each warehouse counts as 1
 
 ### IcebergSchedulePoolSize {#icebergschedulepoolsize}
 
@@ -1030,10 +1138,6 @@ Number of consumers which are currently used by direct or background reads
 
 Number of active Kafka consumers which have some partitions assigned.
 
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-Number of active librdkafka threads
-
 ### KafkaProducers {#kafkaproducers}
 
 Number of active Kafka producer created
@@ -1085,6 +1189,10 @@ Number of container nodes currently stored in Keeper.
 ### KeeperOutstandingRequests {#keeperoutstandingrequests}
 
 Number of outstanding requests
+
+### KeeperRaftThreadsWaitingForLogsPreprocessing {#keeperraftthreadswaitingforlogspreprocessing}
+
+Number of Raft event loop threads waiting for the local log entries to be preprocessed after startup. The Raft event loop also runs the listener, the election and heartbeat timers and every RPC completion, so this should stay at zero or one.
 
 ### KeeperReadThreads {#keeperreadthreads}
 
@@ -1157,6 +1265,10 @@ Total number of currently allocated (approved) bytes for memory reservations
 ### MemoryReservationDemand {#memoryreservationdemand}
 
 Total number of outstanding increase request bytes for memory reservations
+
+### MemoryReservationReclaimable {#memoryreservationreclaimable}
+
+Total number of reclaimable memory
 
 ### MemoryTracking {#memorytracking}
 
@@ -1278,6 +1390,18 @@ Number of active threads used to commit snapshot
 
 Number of scheduled threads used to commit snapshot
 
+### MergeTreeStatisticsLoaderThreads {#mergetreestatisticsloaderthreads}
+
+Number of threads in the thread pool for loading the statistics of data parts.
+
+### MergeTreeStatisticsLoaderThreadsActive {#mergetreestatisticsloaderthreadsactive}
+
+Number of threads in the thread pool for loading the statistics of data parts running a task.
+
+### MergeTreeStatisticsLoaderThreadsScheduled {#mergetreestatisticsloaderthreadsscheduled}
+
+Number of queued or active jobs in the thread pool for loading the statistics of data parts.
+
 ### MergeTreeSubcolumnsReaderThreads {#mergetreesubcolumnsreaderthreads}
 
 Number of threads in the thread pool used for subcolumns reading in MergeTree.
@@ -1350,6 +1474,34 @@ Number of threads in the AzureObjectStorage thread pool running a task.
 
 Number of queued or active jobs in the AzureObjectStorage thread pool.
 
+### ObjectStorageExclusiveLeases {#objectstorageexclusiveleases}
+
+Number of exclusive leases, such as the compaction of an Iceberg table, currently held in object storage by this server.
+
+### ObjectStorageGCSThreads {#objectstoragegcsthreads}
+
+Number of threads in the GCSObjectStorage thread pool.
+
+### ObjectStorageGCSThreadsActive {#objectstoragegcsthreadsactive}
+
+Number of threads in the GCSObjectStorage thread pool running a task.
+
+### ObjectStorageGCSThreadsScheduled {#objectstoragegcsthreadsscheduled}
+
+Number of queued or active jobs in the GCSObjectStorage thread pool.
+
+### ObjectStorageParallelListingThreads {#objectstorageparallellistingthreads}
+
+Number of threads in the object storage parallel listing thread pool.
+
+### ObjectStorageParallelListingThreadsActive {#objectstorageparallellistingthreadsactive}
+
+Number of threads in the object storage parallel listing thread pool running a task.
+
+### ObjectStorageParallelListingThreadsScheduled {#objectstorageparallellistingthreadsscheduled}
+
+Number of queued or active jobs in the object storage parallel listing thread pool.
+
 ### ObjectStorageQueueMetadataCacheSizeBytes {#objectstoragequeuemetadatacachesizebytes}
 
 Size in bytes of ObjectStorageQueue metadata cache.
@@ -1386,6 +1538,10 @@ Number of threads in the S3ObjectStorage thread pool running a task.
 
 Number of queued or active jobs in the S3ObjectStorage thread pool.
 
+### ObjectStorageSharedLeases {#objectstoragesharedleases}
+
+Number of keys, such as Iceberg snapshots being read, currently leased in object storage by the queries of this server.
+
 ### OpenFileForRead {#openfileforread}
 
 Number of files open for reading
@@ -1417,6 +1573,10 @@ Number of active threads in the threadpool for loading Outdated data parts.
 ### OutdatedPartsLoadingThreadsScheduled {#outdatedpartsloadingthreadsscheduled}
 
 Number of queued or active jobs in the threadpool for loading Outdated data parts.
+
+### PackedPartsBufferedBytes {#packedpartsbufferedbytes}
+
+Amount of memory (bytes) allocated for the buffered data of packed data parts being written. The data moved to temporary files is not included.
 
 ### PageCacheBytes {#pagecachebytes}
 
@@ -1822,6 +1982,18 @@ Number of blob reference-count nodes (one per data blob shared by 2+ blob-list p
 
 How many broken condemned part records stored in keeper
 
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+Number of threads in the thread pool that fills the disk metadata cache of SharedMergeTree parts at table startup.
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+Number of threads in the SharedMergeTree metadata cache hints thread pool running a task.
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+Number of queued or active jobs in the SharedMergeTree metadata cache hints thread pool.
+
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 
 How many condemned part records stored in keeper
@@ -1865,6 +2037,10 @@ The minimum number of replicas registered in Keeper across all tables. Note it m
 ### SharedMergeTreeOutdatedPartsInKeeper {#sharedmergetreeoutdatedpartsinkeeper}
 
 How many outdated part records stored in keeper
+
+### SharedMergeTreePartsUpdateLeaderLocksHeld {#sharedmergetreepartsupdateleaderlocksheld}
+
+Parts update leader locks held or being acquired by this replica, one per SharedMergeTree table where it is the leader
 
 ### SharedMergeTreeThreads {#sharedmergetreethreads}
 
@@ -1910,6 +2086,18 @@ Number of threads in the StartupSystemTables thread pool running a task.
 
 Number of queued or active jobs in the StartupSystemTables thread pool.
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+Number of threads in the pool that sends lease requests to the stateless worker discovery service.
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+Number of threads in the pool that sends lease requests to the stateless worker discovery service, running a request.
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+Number of queued or running lease requests to the stateless worker discovery service.
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 Number of stateless workers that have been evicted and are awaiting removal, as tracked by the stateless worker discovery service.
@@ -1934,6 +2122,18 @@ Number of stateless workers currently held by the server but not used by any run
 
 Number of stateless workers currently in use by running queries.
 
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+Number of threads in the pool that checks whether newly leased stateless workers are reachable.
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+Number of threads in the pool that checks whether newly leased stateless workers are reachable, running a check.
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+Number of queued or running reachability checks of newly leased stateless workers.
+
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
 Number of query execution tasks currently active on a stateless worker (accepted from a tenant and not yet released).
@@ -1949,6 +2149,14 @@ Number of threads in the stateless worker thread pool running a task.
 ### StatelessWorkerThreadsScheduled {#statelessworkerthreadsscheduled}
 
 Number of queued or active jobs in the stateless worker thread pool.
+
+### StatisticsCacheBytes {#statisticscachebytes}
+
+Total size of the statistics cache in bytes. Holds the column statistics of data parts of MergeTree tables, one entry per part and column.
+
+### StatisticsCacheCells {#statisticscachecells}
+
+Total number of entries (one per data part and column) in the statistics cache
 
 ### StorageBufferBytes {#storagebufferbytes}
 
@@ -2098,9 +2306,25 @@ Number of queued or active jobs in the distributed query remote task tracker thr
 
 Number of connections to TCP server (clients with native interface), also included server-server distributed query connections
 
+### TCPServerThreads {#tcpserverthreads}
+
+Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`.
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+Number of threads in the thread pool of the TCP-based listeners serving a connection.
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection, or ends at once if its listener stopped before it started.
+
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 Number of temporary files created for external aggregation
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+Number of temporary files with the pack objects of a packed backup downloaded by RESTORE
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 
@@ -2110,9 +2334,21 @@ Number of temporary files created for external DISTINCT
 
 Number of temporary files created for JOIN
 
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+Number of temporary files created for external LIMIT BY
+
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
 Number of temporary files for vertical merge
+
+### TemporaryFilesForPackedParts {#temporaryfilesforpackedparts}
+
+Number of temporary files with the buffered data of packed data parts being written
+
+### TemporaryFilesForSet {#temporaryfilesforset}
+
+Number of temporary files created for `IN` sets in external memory
 
 ### TemporaryFilesForSort {#temporaryfilesforsort}
 
@@ -2194,6 +2430,18 @@ Number of entries in the deduplication caches of the tags tables of TimeSeries t
 
 Number of temporary files created
 
+### TransactionLogEntries {#transactionlogentries}
+
+Number of entries in the transaction log (`/log`) at its last listing
+
+### TransactionsRunning {#transactionsrunning}
+
+Number of running transactions started on this replica
+
+### TransactionWatermarkLag {#transactionwatermarklag}
+
+Latest transaction snapshot minus the global watermark; new transactions read this many CSNs behind
+
 ### UDFDriverInvokerThreads {#udfdriverinvokerthreads}
 
 Number of threads in thread pools servicing pipes of executable UDF driver commands.
@@ -2222,6 +2470,14 @@ Total size of UNIQUE KEY index cache in bytes
 
 Total number of UNIQUE KEY index blocks cached
 
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+Total size of the UNIQUE KEY SST reader cache in bytes
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+Total number of UNIQUE KEY SST readers cached
+
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 
 Size of the vector similarity index cache in bytes
@@ -2233,6 +2489,10 @@ Number of entries in the vector similarity index cache
 ### VersionInteger {#versioninteger}
 
 Version of the server in a single integer number in base-1000. For example, version 11.22.33 is translated to 11022033.
+
+### WaitingQuery {#waitingquery}
+
+Number of queries waiting for asynchronous loading or startup to finish, limited by the 'max_waiting_queries' server setting
 
 ### Write {#write}
 
