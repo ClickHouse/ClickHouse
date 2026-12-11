@@ -13,6 +13,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Aggregator.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/PreparedSets.h>
 #include <Functions/FunctionHelpers.h>
 #include <Parsers/ExpressionOperatorPrettyLookup.h>
@@ -687,11 +688,12 @@ namespace QueryPlanFormat
         PrettySetNameMap & subquery_set_names,
         PerPlanColumnMaps & per_plan_columns,
         bool only_built_child_plans,
+        CancellationBudget & budget,
         FragmentWalk * fragment_walk = nullptr)
     {
         for (auto it = node->children.rbegin(); it != node->children.rend(); ++it)
             buildPrettyNamesForNode(
-                *it, pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns, only_built_child_plans, fragment_walk);
+                *it, pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns, only_built_child_plans, budget, fragment_walk);
 
         /// Continue into the fragment that sends to a receive step, so that the fragments are walked in the order of the
         /// plan before the cut, as plain `EXPLAIN` walks it, and in the same naming scope.
@@ -703,7 +705,7 @@ namespace QueryPlanFormat
                 if (fragment_walk->visited.insert(sending_plan).second && sending_plan->getRootNode())
                     buildPrettyNamesForNode(
                         sending_plan->getRootNode(), pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns,
-                        only_built_child_plans, fragment_walk);
+                        only_built_child_plans, budget, fragment_walk);
             }
         }
 
@@ -720,7 +722,7 @@ namespace QueryPlanFormat
                 auto & child_columns = per_plan_columns[child_plan];
                 buildPrettyNamesForNode(
                     child_plan->getRootNode(), child_columns, runtime_filter_names, subquery_set_names, per_plan_columns,
-                    only_built_child_plans, fragment_walk);
+                    only_built_child_plans, budget, fragment_walk);
             }
         }
 
@@ -732,16 +734,26 @@ namespace QueryPlanFormat
             const auto & dag = static_cast<const ExpressionStep *>(step.get())->getExpression();
             PrettyNodeCache cache;
             for (const auto * output : dag.getOutputs())
-                if (output->type != ActionsDAG::ActionType::INPUT)
-                    pretty_names[output->result_name] = PrettyColumnName(formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names, cache, MAX_PRETTY_EXPRESSION_LENGTH));
+            {
+                if (output->type == ActionsDAG::ActionType::INPUT)
+                    continue;
+                String text = formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names, cache, MAX_PRETTY_EXPRESSION_LENGTH);
+                budget.charge(text.size());
+                pretty_names[output->result_name] = PrettyColumnName(std::move(text));
+            }
         }
         else if (step_name == "Filter")
         {
             const auto & dag = static_cast<const FilterStep *>(step.get())->getExpression();
             PrettyNodeCache cache;
             for (const auto * output : dag.getOutputs())
-                if (output->type != ActionsDAG::ActionType::INPUT)
-                    pretty_names[output->result_name] = PrettyColumnName(formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names, cache, MAX_PRETTY_EXPRESSION_LENGTH));
+            {
+                if (output->type == ActionsDAG::ActionType::INPUT)
+                    continue;
+                String text = formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names, cache, MAX_PRETTY_EXPRESSION_LENGTH);
+                budget.charge(text.size());
+                pretty_names[output->result_name] = PrettyColumnName(std::move(text));
+            }
         }
         else if (step_name == "Aggregating")
         {
@@ -762,8 +774,13 @@ namespace QueryPlanFormat
             {
                 PrettyNodeCache cache;
                 for (const auto * output : dag->getOutputs())
-                    if (output->type != ActionsDAG::ActionType::INPUT)
-                        pretty_names[output->result_name] = PrettyColumnName(formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names, cache, MAX_PRETTY_EXPRESSION_LENGTH));
+                {
+                    if (output->type == ActionsDAG::ActionType::INPUT)
+                        continue;
+                    String text = formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names, cache, MAX_PRETTY_EXPRESSION_LENGTH);
+                    budget.charge(text.size());
+                    pretty_names[output->result_name] = PrettyColumnName(std::move(text));
+                }
             }
         }
         else if (step_name == "Window")
@@ -861,8 +878,10 @@ namespace QueryPlanFormat
         /// Reserve the top plan's slot first so it is keyed even if it has no expression columns.
         auto & top_columns = per_plan_columns[&plan];
         auto * root = plan.getRootNode();
+        auto check = makeCancellationCheck("EXPLAIN");
+        CancellationBudget budget(check);
         if (root)
-            buildPrettyNamesForNode(root, top_columns, runtime_filter_names, subquery_set_names, per_plan_columns, only_built_child_plans);
+            buildPrettyNamesForNode(root, top_columns, runtime_filter_names, subquery_set_names, per_plan_columns, only_built_child_plans, budget);
 
         return makePrettyNamesPerPlan(std::move(per_plan_columns), runtime_filter_names, subquery_set_names);
     }
@@ -876,11 +895,13 @@ namespace QueryPlanFormat
         PrettyColumnNameMap fragment_columns;
 
         FragmentWalk fragment_walk{.inputs = fragment_inputs, .visited = {}};
+        auto check = makeCancellationCheck("EXPLAIN");
+        CancellationBudget budget(check);
         for (const auto * plan : fragment_plans)
             if (fragment_walk.visited.insert(plan).second && plan->getRootNode())
                 buildPrettyNamesForNode(
                     plan->getRootNode(), fragment_columns, runtime_filter_names, subquery_set_names, per_plan_columns,
-                    /*only_built_child_plans=*/ false, &fragment_walk);
+                    /*only_built_child_plans=*/ false, budget, &fragment_walk);
 
         for (const auto * plan : fragment_plans)
             per_plan_columns[plan] = fragment_columns;

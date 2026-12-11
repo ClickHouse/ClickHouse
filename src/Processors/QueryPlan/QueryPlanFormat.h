@@ -43,7 +43,9 @@ struct PrettyColumnName
         : expression(std::move(expression_)), annotation(std::move(annotation_)) {}
 };
 
-using PrettyNodeCache = UnorderedMapWithMemoryTracking<std::pair<const ActionsDAG::Node *, int>, String, boost::hash<std::pair<const ActionsDAG::Node *, int>>>;
+/// The node and the precedence of its parent, which decides the parentheses: `a + b` in `f(a + b)` and in `(a + b) * c`.
+using PrettyNodeCacheKey = std::pair<const ActionsDAG::Node *, int>;
+using PrettyNodeCache = UnorderedMapWithMemoryTracking<PrettyNodeCacheKey, String, boost::hash<PrettyNodeCacheKey>>;
 using PrettyColumnNameMap = UnorderedMapWithMemoryTracking<String, PrettyColumnName>;
 using PrettyRuntimeFilterNameMap = UnorderedMapWithMemoryTracking<String, RuntimeFilterInfo>;
 using PrettySetNameMap = UnorderedMapWithMemoryTracking<FutureSet::Hash, String, PreparedSets::Hashing>;
@@ -86,6 +88,8 @@ struct ExplainFormatSettings
 
 namespace QueryPlanFormat
 {
+    /// Maximum length of one pretty sub-expression. Has the same meaning as `query_plan_max_step_description_length`,
+    /// which is not passed here yet.
     constexpr size_t MAX_PRETTY_EXPRESSION_LENGTH = 1000;
 
     String trimColumnIdentifier(std::string_view name);
