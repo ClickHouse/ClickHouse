@@ -326,30 +326,47 @@ void StorageSimpleReplicatedMergeTree::checkCanContinueWaiting(const ContextPtr 
             process_list_element->checkTimeLimit(OverflowMode::THROW);
 }
 
-StorageSimpleReplicatedMergeTree::ReplicasToWait StorageSimpleReplicatedMergeTree::getReplicasToWait(const zkutil::ZooKeeperPtr & zookeeper) const
+StorageSimpleReplicatedMergeTree::ReplicasToWait StorageSimpleReplicatedMergeTree::getReplicasToWait(
+    const zkutil::ZooKeeperPtr & zookeeper, const ContextPtr & query_context) const
 {
     const String replicas_path = zkutil::joinZooKeeperPath(zookeeper_path, "replicas");
-    const Strings replicas = zookeeper->getChildren(replicas_path);
 
-    Strings paths;
-    paths.reserve(replicas.size());
-    for (const auto & replica : replicas)
-        paths.push_back(zkutil::joinZooKeeperPath(replicas_path, replica));
-
-    auto responses = zookeeper->exists(paths);
-
-    ReplicasToWait result;
-    result.reserve(replicas.size());
-    for (size_t i = 0; i < replicas.size(); ++i)
+    while (true)
     {
-        /// A replica that is removed just now is not waited for.
-        if (responses[i].error == Coordination::Error::ZNONODE)
+        checkCanContinueWaiting(query_context);
+
+        /// The names of the replicas and the `czxid` of their nodes are read by different requests. A replica can be dropped
+        /// and created again with the same name in between, and then its `czxid` would be of a replica that was created
+        /// after the names were read. The creation and the removal of a replica change `cversion` of the `replicas` node:
+        /// if it is the same before and after the nodes of the replicas are read, these are the nodes of the replicas
+        /// that existed when the names were read. Otherwise the replicas are read again.
+        Coordination::Stat replicas_stat;
+        const Strings replicas = zookeeper->getChildren(replicas_path, &replicas_stat);
+
+        Strings paths;
+        paths.reserve(replicas.size());
+        for (const auto & replica : replicas)
+            paths.push_back(zkutil::joinZooKeeperPath(replicas_path, replica));
+
+        auto responses = zookeeper->exists(paths);
+
+        Coordination::Stat replicas_stat_after;
+        if (!zookeeper->exists(replicas_path, &replicas_stat_after) || replicas_stat_after.cversion != replicas_stat.cversion)
             continue;
-        if (responses[i].error != Coordination::Error::ZOK)
-            throw zkutil::KeeperException::fromPath(responses[i].error, paths[i]);
-        result.emplace_back(replicas[i], responses[i].stat.czxid);
+
+        ReplicasToWait result;
+        result.reserve(replicas.size());
+        for (size_t i = 0; i < replicas.size(); ++i)
+        {
+            /// A replica that is removed just now is not waited for.
+            if (responses[i].error == Coordination::Error::ZNONODE)
+                continue;
+            if (responses[i].error != Coordination::Error::ZOK)
+                throw zkutil::KeeperException::fromPath(responses[i].error, paths[i]);
+            result.emplace_back(replicas[i], responses[i].stat.czxid);
+        }
+        return result;
     }
-    return result;
 }
 
 NameSet StorageSimpleReplicatedMergeTree::getRemainingReplicasToWait(const zkutil::ZooKeeperPtr & zookeeper, const ReplicasToWait & replicas_to_wait) const

@@ -1259,7 +1259,7 @@ void StorageSimpleReplicatedMergeTree::waitForDropMarkersOnReplicas(
     /// The query waits for the replicas that exist when the markers are added: a replica that is created later
     /// does not have the removed parts anyway, and waiting for it could make the query fail.
     /// It is also true for a replica that is dropped and created again with the same name, see `getReplicasToWait`.
-    const ReplicasToWait replicas_to_wait = getReplicasToWait(zookeeper);
+    const ReplicasToWait replicas_to_wait = getReplicasToWait(zookeeper, query_context);
 
     while (true)
     {

@@ -634,7 +634,7 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
     /// The query waits for the replicas that exist when the wait starts, like `ReplicatedMergeTree` does:
     /// a replica that is created later can take a long time to obtain all parts, and it is not what the query asked for.
     /// It is also true for a replica that is dropped and created again with the same name, see `getReplicasToWait`.
-    const ReplicasToWait replicas_to_wait = getReplicasToWait(zookeeper);
+    const ReplicasToWait replicas_to_wait = getReplicasToWait(zookeeper, query_context);
 
     Stopwatch watch;
     while (true)

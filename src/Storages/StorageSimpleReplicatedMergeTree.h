@@ -591,8 +591,9 @@ private:
     /// The replicas that a synchronous query waits for, each with the `czxid` of its node in Keeper. The name of a replica
     /// is not enough: a replica can be dropped and created again with the same name while the query waits, and the new replica
     /// is not what the query waits for, the same as a replica that is created later with a new name.
+    /// The names and the `czxid` are of the same moment: a replica that is created again while they are read is not mixed in.
     using ReplicasToWait = std::vector<std::pair<String, int64_t>>;
-    ReplicasToWait getReplicasToWait(const zkutil::ZooKeeperPtr & zookeeper) const;
+    ReplicasToWait getReplicasToWait(const zkutil::ZooKeeperPtr & zookeeper, const ContextPtr & query_context) const;
     /// The replicas from `replicas_to_wait` that still exist and are not created again. It must be called after reading
     /// the state of the replicas: if a replica is the same after the read, the state that was read belongs to it.
     NameSet getRemainingReplicasToWait(const zkutil::ZooKeeperPtr & zookeeper, const ReplicasToWait & replicas_to_wait) const;

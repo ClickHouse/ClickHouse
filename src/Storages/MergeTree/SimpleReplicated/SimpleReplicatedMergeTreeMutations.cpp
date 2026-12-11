@@ -585,7 +585,7 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
     /// It is also true for a replica that is dropped and created again with the same name, see `getReplicasToWait`.
     ReplicasToWait replicas_to_wait;
     if (mutations_sync >= 2)
-        replicas_to_wait = getReplicasToWait(getZooKeeper());
+        replicas_to_wait = getReplicasToWait(getZooKeeper(), query_context);
 
     /// Load the current list of mutations: an earlier mutation that has failed on this replica
     /// could have been killed on another replica, and then its failure must not be reported.
@@ -1611,7 +1611,7 @@ void StorageSimpleReplicatedMergeTree::waitForMetadataVersionOnReplicas(Int32 ve
     /// The query waits for the replicas that exist when the wait starts, as the waits for mutations and merges do:
     /// a replica that is created later applies the metadata from Keeper when it is initialized, it is not what the query asked for.
     /// It is also true for a replica that is dropped and created again with the same name, see `getReplicasToWait`.
-    const ReplicasToWait replicas_to_wait = getReplicasToWait(zookeeper);
+    const ReplicasToWait replicas_to_wait = getReplicasToWait(zookeeper, query_context);
 
     while (true)
     {
