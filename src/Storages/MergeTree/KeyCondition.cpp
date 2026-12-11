@@ -1473,7 +1473,8 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 /// Ideally, we should not compare names, but DAG subtrees instead.
                 name = ASTLiteral(node.column->getField()).getColumnName();
                 if (node.result_type->getTypeId() != TypeIndex::Set)
-                    name = getConstantASTName(name, node.result_type);
+                /// A `Nullable` constant keeps the name of its nested type: the matching code reconciles the `Nullable`.
+                    name = getConstantASTName(name, removeNullable(node.result_type));
             }
             else
                 name = node.result_name;
