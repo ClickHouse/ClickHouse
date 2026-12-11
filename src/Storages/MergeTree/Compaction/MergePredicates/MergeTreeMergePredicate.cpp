@@ -126,8 +126,31 @@ MergeTreeMergePredicate::canMergeParts(const PartProperties & left, const PartPr
                 right.name));
     }
 
-    if (auto result = checkBlockColumnsOfPartsForMerge(left, right); !result)
-        return result;
+    /// Parts that store different sets of the `_block_number` and `_block_offset` columns cannot be merged.
+    /// Only merges and mutations store these columns, so a part that stores neither of them
+    /// can be merged with the parts that store both.
+    {
+        auto stores_neither = [](const PartProperties & part) { return !part.has_block_number_column && !part.has_block_offset_column; };
+
+        bool left_has_block_number = left.has_block_number_column || stores_neither(left);
+        bool left_has_block_offset = left.has_block_offset_column || stores_neither(left);
+        bool right_has_block_number = right.has_block_number_column || stores_neither(right);
+        bool right_has_block_offset = right.has_block_offset_column || stores_neither(right);
+
+        if (left_has_block_number != right_has_block_number || left_has_block_offset != right_has_block_offset)
+        {
+            return std::unexpected(
+                PreformattedMessage::create(
+                    "Parts store different sets of block columns: `_block_number` is {} and `_block_offset` is {} in '{}', "
+                    "`_block_number` is {} and `_block_offset` is {} in '{}'",
+                    left.has_block_number_column ? "present" : "absent",
+                    left.has_block_offset_column ? "present" : "absent",
+                    left.name,
+                    right.has_block_number_column ? "present" : "absent",
+                    right.has_block_offset_column ? "present" : "absent",
+                    right.name));
+        }
+    }
 
     {
         uint64_t left_mutation_version = storage.getCurrentMutationVersion(left.info.getDataVersion(), merge_mutate_lock);
