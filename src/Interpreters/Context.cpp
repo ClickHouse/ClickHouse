@@ -1,4 +1,5 @@
 #include <base/pathToString.h>
+#include <base/scope_guard.h>
 #include <algorithm>
 #include <atomic>
 #include <future>
@@ -2593,7 +2594,17 @@ void Context::setUser(const UUID & user_id_, const std::vector<UUID> & external_
 
     auto default_roles = user->granted_roles.findGranted(user->default_roles);
     auto enabled_roles = access_control.getEnabledRolesInfo(default_roles, {});
-    auto enabled_profiles = access_control.getEnabledSettingsInfo(user_id_, user->settings, enabled_roles->enabled_roles, enabled_roles->settings_from_enabled_roles);
+    /// The cache can replace this shared snapshot during a profile update. Its last reference may then
+    /// be released here; neither creating nor destroying the snapshot belongs to this query's setup.
+    auto enabled_profiles = [&]
+    {
+        ServerOwnedMemoryScope memory_scope;
+        return access_control.getEnabledSettingsInfo(user_id_, user->settings, enabled_roles->enabled_roles, enabled_roles->settings_from_enabled_roles);
+    }();
+    SCOPE_EXIT({
+        ServerOwnedMemoryScope memory_scope;
+        enabled_profiles.reset();
+    });
     const auto & database = user->default_database;
     if (!database.empty())
         DatabaseCatalog::instance().assertDatabaseExists(database);
