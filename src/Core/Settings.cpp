@@ -7389,6 +7389,8 @@ Allows an aggregate projection keyed by the day of a `DateTime` expression to se
 
 A key is the day of `t` when it is `toStartOfDay(t)`, `toDate(t)`, `toDate32(t)` or a `CAST` of `t` to `Date` or `Date32`. Functions such as `CAST(t AS Date)`, `toDate(t)`, `toStartOfDay(t)`, `toStartOfWeek(t)`, `toStartOfMonth(t)`, `toYYYYMM(t)` and `toYear(t)` have one value over a calendar day, so in the keys and in the filter of a query they are computed from such a key of the projection. Without this setting the projection is used only if the query contains the expression of the key itself.
 
+A comparison of `t` with a constant that is a boundary between days is computed from the key as well: `t >= '2024-03-01 00:00:00'`, `t < '2024-04-01 00:00:00'`, `t <= '2024-03-31 23:59:59'`. It also covers filters such as `toYear(t) = 2024`, which the setting `optimize_time_filter_with_preimage` rewrites to such comparisons.
+
 The function and the key must take the day in the same time zone, and the function is not computed from a key that disagrees with it on the zero `DateTime` value. For example, in a time zone east of UTC `toDate(t)` is not computed from the key `toStartOfDay(t)`, because `toStartOfDay` of the first hours of 1970-01-01 UTC is the start of the next day there. `DateTime64` expressions are not supported.
 
 Possible values:

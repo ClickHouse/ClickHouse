@@ -12,10 +12,15 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <string_view>
+
+#include <fmt/format.h>
 
 namespace DB
 {
@@ -151,6 +156,91 @@ struct DayKey
     FunctionOfDayCall call;
 };
 
+/// A comparison of a moment with a constant, such as `t >= '2024-03-01 00:00:00'`.
+struct ComparisonWithMoment
+{
+    const ActionsDAG::Node * node = nullptr;
+    const ActionsDAG::Node * moment = nullptr;
+    /// The moment where the comparison is expected to change its value.
+    UInt32 threshold = 0;
+    /// The comparison is expected to be true starting from the threshold, as `t >= c` is, and not before it, as `t < c` is.
+    bool from_threshold = false;
+};
+
+/// The moment that a constant is expected to stand for in a comparison with a `DateTime` of the time zone.
+std::optional<Int64> tryGetMomentOfConstant(const ActionsDAG::Node & constant, const DateLUTImpl & time_zone)
+{
+    Field value;
+    constant.column->get(0, value);
+    if (value.isNull())
+        return {};
+
+    const WhichDataType which(constant.result_type);
+    if (which.isDateTime())
+        return static_cast<Int64>(value.safeGet<UInt64>());
+
+    if (which.isDate())
+        return static_cast<Int64>(time_zone.fromDayNum(DayNum(static_cast<UInt16>(value.safeGet<UInt64>()))));
+
+    if (which.isString())
+    {
+        ReadBufferFromString in(value.safeGet<String>());
+        time_t moment = 0;
+        if (tryReadDateTimeText(moment, in, time_zone, nullptr, nullptr, /*saturate_on_overflow=*/ false) && in.eof())
+            return static_cast<Int64>(moment);
+    }
+
+    return {};
+}
+
+std::optional<ComparisonWithMoment> tryGetComparisonWithMoment(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2)
+        return {};
+
+    /// Whether the left argument is on the greater side, and whether the sides can be equal.
+    bool left_is_greater = false;
+    bool or_equals = false;
+    const auto name = node.function_base->getName();
+    if (name == "greaterOrEquals")
+    {
+        left_is_greater = true;
+        or_equals = true;
+    }
+    else if (name == "greater")
+        left_is_greater = true;
+    else if (name == "lessOrEquals")
+        or_equals = true;
+    else if (name != "less")
+        return {};
+
+    const auto * moment = node.children[0];
+    const auto * constant = node.children[1];
+    bool moment_is_greater = left_is_greater;
+    if (moment->column)
+    {
+        /// The constant is on the left: `c < t` is `t > c`.
+        std::swap(moment, constant);
+        moment_is_greater = !left_is_greater;
+    }
+
+    if (moment->column || !constant->column || !isDateTime(moment->result_type))
+        return {};
+
+    const auto & time_zone = assert_cast<const DataTypeDateTime &>(*moment->result_type).getTimeZone();
+    const auto moment_of_constant = tryGetMomentOfConstant(*constant, time_zone);
+    if (!moment_of_constant)
+        return {};
+
+    /// A `DateTime` is a whole number of seconds: `t > c` is `t >= c + 1`, and `t <= c` is `t < c + 1`.
+    const Int64 threshold = *moment_of_constant + (moment_is_greater != or_equals ? 1 : 0);
+    if (threshold <= 0 || threshold > std::numeric_limits<UInt32>::max())
+        return {};
+
+    return ComparisonWithMoment{
+        .node = &node, .moment = moment, .threshold = static_cast<UInt32>(threshold), .from_threshold = moment_is_greater};
+}
+
 /// Adds to `dag` the node that computes the function from the key that `key_input` reads.
 /// Returns nullptr if the function of the key has another type than the function of the moment.
 const ActionsDAG::Node * addFunctionOfKey(
@@ -210,22 +300,44 @@ const ActionsDAG::Node * addFunctionOfKey(
     return res;
 }
 
-/// The value of the function for the zero moment.
-ColumnWithTypeAndName evaluateOnZeroMoment(const FunctionOfDayCall & call)
+/// The value of a function of a moment and of constants for the given moment.
+ColumnWithTypeAndName evaluateOnMoment(const ActionsDAG::Node & function, const ActionsDAG::Node & moment, UInt32 value)
 {
-    const auto & moment = *call.moment;
-
     ActionsDAG::IntermediateExecutionResult values;
-    values.emplace(&moment, ColumnWithTypeAndName(moment.result_type->createColumnConstWithDefaultValue(1), moment.result_type, moment.result_name));
+    values.emplace(
+        &moment,
+        ColumnWithTypeAndName(moment.result_type->createColumnConst(1, Field(static_cast<UInt64>(value))), moment.result_type, moment.result_name));
 
     /// A constant argument can be a function of a column, such as `toTypeName(x)`: its value is known, and the column is not.
-    for (size_t i = 1; i < call.node->children.size(); ++i)
-    {
-        const auto & argument = *call.node->children[i];
-        values.emplace(&argument, ColumnWithTypeAndName(argument.column->cloneResized(1), argument.result_type, argument.result_name));
-    }
+    for (const auto * argument : function.children)
+        if (argument != &moment)
+            values.emplace(argument, ColumnWithTypeAndName(argument->column->cloneResized(1), argument->result_type, argument->result_name));
 
-    return ActionsDAG::evaluatePartialResult(values, {call.node}, /*input_rows_count=*/ 1, {.throw_on_error = true}).front();
+    return ActionsDAG::evaluatePartialResult(values, {&function}, /*input_rows_count=*/ 1, {.throw_on_error = true}).front();
+}
+
+/// The value of a function of a key for the key of the given moment.
+ColumnWithTypeAndName evaluateOnKeyOfMoment(
+    const ActionsDAG::Node & function_of_key, const ActionsDAG::Node & key_input, const DayKey & day_key, UInt32 value)
+{
+    auto key = evaluateOnMoment(*day_key.call.node, *day_key.call.moment, value);
+    if (!key.column)
+        return {nullptr, function_of_key.result_type, function_of_key.result_name};
+
+    ActionsDAG::IntermediateExecutionResult values;
+    values.emplace(&key_input, std::move(key));
+    return ActionsDAG::evaluatePartialResult(values, {&function_of_key}, /*input_rows_count=*/ 1, {.throw_on_error = true}).front();
+}
+
+bool haveSameValue(const ColumnWithTypeAndName & lhs, const ColumnWithTypeAndName & rhs)
+{
+    /// A value is not known if a type in the expressions is not the type its function was resolved for.
+    if (!lhs.column || !rhs.column)
+        return false;
+
+    const auto lhs_column = lhs.column->convertToFullColumnIfConst();
+    const auto rhs_column = rhs.column->convertToFullColumnIfConst();
+    return lhs_column->compareAt(0, 0, *rhs_column, /*nan_direction_hint=*/ 1) == 0;
 }
 
 /// Whether the function of the zero moment has the same value when it is computed from the key.
@@ -237,20 +349,56 @@ ColumnWithTypeAndName evaluateOnZeroMoment(const FunctionOfDayCall & call)
 bool agreeOnZeroMoment(
     const FunctionOfDayCall & call, const DayKey & day_key, const ActionsDAG::Node & key_input, const ActionsDAG::Node & function_of_key)
 {
-    const auto function_of_moment = evaluateOnZeroMoment(call);
+    return haveSameValue(
+        evaluateOnMoment(*call.node, *call.moment, 0), evaluateOnKeyOfMoment(function_of_key, key_input, day_key, 0));
+}
 
-    ActionsDAG::IntermediateExecutionResult values;
-    values.emplace(&key_input, evaluateOnZeroMoment(day_key.call));
-    const auto function_of_key_value
-        = ActionsDAG::evaluatePartialResult(values, {&function_of_key}, /*input_rows_count=*/ 1, {.throw_on_error = true}).front();
+/// Adds to `dag` the comparison of the key with the key of the threshold: `t >= c` as `key(t) >= key(c)`, `t < c` as
+/// `key(t) < key(c)`. Returns nullptr if it cannot be built.
+const ActionsDAG::Node * addComparisonOfKey(
+    ActionsDAG & dag,
+    const ComparisonWithMoment & comparison,
+    const DayKey & day_key,
+    const ActionsDAG::Node & key_input,
+    const ContextPtr & context)
+{
+    const auto & key_call = *day_key.call.node;
+    auto key_of_threshold = evaluateOnMoment(key_call, *day_key.call.moment, comparison.threshold);
+    if (!key_of_threshold.column)
+        return nullptr;
 
-    /// A value is not known if a type in the expressions is not the type its function was resolved for.
-    if (!function_of_moment.column || !function_of_key_value.column)
+    const auto & key_of_threshold_node = dag.addColumn(
+        ColumnConst::create(key_of_threshold.column->convertToFullColumnIfConst(), 1),
+        key_of_threshold.type,
+        fmt::format("{}({})", key_call.function_base->getName(), comparison.threshold));
+
+    auto function = FunctionFactory::instance().get(comparison.from_threshold ? "greaterOrEquals" : "less", context);
+    const auto & res = dag.addFunction(function, {&key_input, &key_of_threshold_node}, comparison.node->result_name);
+
+    const auto & expected_type = *comparison.node->result_type;
+    if (!res.result_type->equals(expected_type) || res.result_type->getName() != expected_type.getName())
+        return nullptr;
+
+    return &res;
+}
+
+/// Whether the comparison of the moment and the comparison of the key have the same value for every moment.
+///
+/// A day key does not decrease when the moment grows. So if the comparison of the moment changes its value on the
+/// threshold, and the comparison of the key has the same values on the threshold and on the moment before it, then
+/// the threshold is the first moment of its key, and both comparisons tell the moments before the threshold from the
+/// other ones. It is so when the threshold is the start of a day in the time zone of the key. It is not so for the
+/// first midnight of 1970 in the time zone: the moments before it have the same key.
+bool agreeAroundThreshold(
+    const ComparisonWithMoment & comparison, const DayKey & day_key, const ActionsDAG::Node & key_input, const ActionsDAG::Node & comparison_of_key)
+{
+    const auto before = evaluateOnMoment(*comparison.node, *comparison.moment, comparison.threshold - 1);
+    const auto after = evaluateOnMoment(*comparison.node, *comparison.moment, comparison.threshold);
+    if (!before.column || !after.column || haveSameValue(before, after))
         return false;
 
-    const auto lhs = function_of_moment.column->convertToFullColumnIfConst();
-    const auto rhs = function_of_key_value.column->convertToFullColumnIfConst();
-    return lhs->compareAt(0, 0, *rhs, /*nan_direction_hint=*/ 1) == 0;
+    return haveSameValue(before, evaluateOnKeyOfMoment(comparison_of_key, key_input, day_key, comparison.threshold - 1))
+        && haveSameValue(after, evaluateOnKeyOfMoment(comparison_of_key, key_input, day_key, comparison.threshold));
 }
 
 }
@@ -282,7 +430,8 @@ FunctionsOfDayFromKeys computeFunctionsOfDayFromKeys(
     for (const auto & node : query_dag.getNodes())
     {
         const auto call = tryGetFunctionOfDayCall(node);
-        if (!call)
+        const auto comparison = call ? std::nullopt : tryGetComparisonWithMoment(node);
+        if (!call && !comparison)
             continue;
 
         /// The function itself is a key of the projection.
@@ -290,14 +439,19 @@ FunctionsOfDayFromKeys computeFunctionsOfDayFromKeys(
             match != matches.end() && !match->second.monotonicity && key_nodes.contains(match->second.node))
             continue;
 
-        auto moment_match = matches.find(call->moment);
+        const auto * moment = call ? call->moment : comparison->moment;
+        auto moment_match = matches.find(moment);
         if (moment_match == matches.end() || !moment_match->second.node || moment_match->second.monotonicity)
             continue;
 
         for (const auto & day_key : day_keys)
         {
-            /// The key has to be the day of the same moment in the same time zone.
-            if (skipAliases(day_key.call.moment) != moment_match->second.node || day_key.call.time_zone != call->time_zone)
+            /// The key has to be the day of the same moment. A function takes the day in a time zone, and the key has to
+            /// take it in the same one. A comparison does not have a time zone: only its threshold matters.
+            if (skipAliases(day_key.call.moment) != moment_match->second.node)
+                continue;
+
+            if (call && day_key.call.time_zone != call->time_zone)
                 continue;
 
             auto & key_input = key_inputs[day_key.key];
@@ -307,9 +461,19 @@ FunctionsOfDayFromKeys computeFunctionsOfDayFromKeys(
                 res.inputs.emplace(key_input, day_key.key);
             }
 
-            const auto * function_of_key = addFunctionOfKey(res.dag, *call, *key_input, context);
-            if (!function_of_key || !agreeOnZeroMoment(*call, day_key, *key_input, *function_of_key))
-                continue;
+            const ActionsDAG::Node * function_of_key = nullptr;
+            if (call)
+            {
+                function_of_key = addFunctionOfKey(res.dag, *call, *key_input, context);
+                if (!function_of_key || !agreeOnZeroMoment(*call, day_key, *key_input, *function_of_key))
+                    continue;
+            }
+            else
+            {
+                function_of_key = addComparisonOfKey(res.dag, *comparison, day_key, *key_input, context);
+                if (!function_of_key || !agreeAroundThreshold(*comparison, day_key, *key_input, *function_of_key))
+                    continue;
+            }
 
             res.substitutions.emplace(&node, function_of_key);
             break;

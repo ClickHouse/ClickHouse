@@ -20,6 +20,12 @@ namespace DB
 /// saturate it in different ways. All these moments give the same values, so the functions are also compared on the zero
 /// moment, and a function that disagrees with the key there is not computed from it. For example, in a time zone east of UTC
 /// `toStartOfDay` of the zero moment is the start of 1970-01-02, and `toDate` cannot be computed from it.
+///
+/// A comparison of `t` with a constant is one more function of a day when the constant is a boundary between days:
+/// `t >= '2024-03-01 00:00:00'` is `toDate(t) >= '2024-03-01'`. Such comparisons are what a query has in the filter for
+/// a range of days, and what the setting `optimize_time_filter_with_preimage` turns `toYear(t) = 2024` into. The key
+/// does not decrease when `t` grows, so the comparison is computed from the key if it changes its value exactly where
+/// the key changes its value, which is checked on the two moments around the constant.
 struct FunctionsOfDayFromKeys
 {
     /// Holds the nodes that compute the functions from the keys.

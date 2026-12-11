@@ -40,6 +40,23 @@ SELECT 'A filter', count(), sum(x) FROM tab WHERE CAST(t AS DATE) >= '2024-03-01
 SELECT 'A filter and a key', groupArray((k, c, s)) FROM (SELECT toStartOfMonth(t) AS k, count() AS c, sum(x) AS s FROM tab WHERE toDate(t) != '2024-03-31' GROUP BY k ORDER BY k) SETTINGS force_optimize_projection_name = 'p';
 SELECT 'DISTINCT', groupArray(k) FROM (SELECT DISTINCT CAST(t AS DATE) AS k FROM tab ORDER BY k) SETTINGS force_optimize_projection_name = 'p';
 
+-- A comparison of `t` with a boundary between days is computed from the key. `optimize_time_filter_with_preimage` rewrites
+-- a comparison of `toYear(t)`, `toYYYYMM(t)` or `toStartOfMonth(t)` with a number or a date to such comparisons of `t`.
+SELECT 'A range of days', count(), sum(x) FROM tab WHERE t >= '2024-03-01 00:00:00' AND t < '2024-04-01 00:00:00' SETTINGS force_optimize_projection_name = 'p';
+SELECT 'BETWEEN', count(), sum(x) FROM tab WHERE t BETWEEN '2024-03-01 00:00:00' AND '2024-03-31 23:59:59' SETTINGS force_optimize_projection_name = 'p';
+SELECT 'Constants on the left', count(), sum(x) FROM tab WHERE '2024-03-01 00:00:00' <= t AND '2024-12-30 23:59:59' >= t SETTINGS force_optimize_projection_name = 'p';
+SELECT 'Constants of other types', count(), sum(x) FROM tab WHERE t >= toDateTime('2024-03-01 00:00:00', 'UTC') AND t < toDateTime('2024-12-31 09:00:00', 'Asia/Tokyo') AND t < toDate('2024-12-30') SETTINGS force_optimize_projection_name = 'p';
+SELECT 'toYear(t) = 2024', count(), sum(x) FROM tab WHERE toYear(t) = 2024 SETTINGS force_optimize_projection_name = 'p';
+SELECT 'toYYYYMM(t) != 202403', groupArray((k, c, s)) FROM (SELECT toYear(t) AS k, count() AS c, sum(x) AS s FROM tab WHERE toYYYYMM(t) != 202403 GROUP BY k ORDER BY k) SETTINGS force_optimize_projection_name = 'p';
+SELECT 'toStartOfMonth(t) >= toDate(...)', count(), sum(x) FROM tab WHERE toStartOfMonth(t) >= toDate('2024-03-01') AND toStartOfMonth(t) <= toDate('2024-12-01') SETTINGS force_optimize_projection_name = 'p';
+SELECT 'A range of days and a key', groupArray((k, c, s)) FROM (SELECT CAST(t AS DATE) AS k, count() AS c, sum(x) AS s FROM tab WHERE t >= '1970-01-02 00:00:00' AND t <= '2024-03-30 23:59:59' GROUP BY k ORDER BY k) SETTINGS force_optimize_projection_name = 'p';
+
+-- The constant is not a boundary between days.
+SELECT count() FROM tab WHERE t >= '2024-03-01 12:00:00' SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
+SELECT count() FROM tab WHERE t > '2024-03-01 00:00:00' SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
+SELECT count() FROM tab WHERE t <= '2024-03-01 00:00:00' SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
+SELECT count() FROM tab WHERE t >= '2024-03-01 00:00:00' SETTINGS force_optimize_projection_name = 'p', optimize_use_projection_day_keys = 0; -- { serverError INCORRECT_DATA }
+
 -- Another time zone, a unit smaller than a day, and a function that takes the day in the time zone of the server.
 SELECT toDate(t, 'Asia/Tokyo') AS k, count() FROM tab GROUP BY k SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
 SELECT toStartOfHour(t) AS k, count() FROM tab GROUP BY k SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
@@ -73,6 +90,9 @@ SELECT 'toStartOfDay(t, \'Europe/Amsterdam\')', groupArray((k, c, s)) FROM (SELE
 SELECT 'toStartOfMonth(t)', groupArray((k, c, s)) FROM (SELECT toStartOfMonth(t) AS k, count() AS c, sum(x) AS s FROM tab GROUP BY k ORDER BY k) SETTINGS force_optimize_projection_name = 'p';
 SELECT 'toYear(t)', groupArray((k, c, s)) FROM (SELECT toYear(t) AS k, count() AS c, sum(x) AS s FROM tab GROUP BY k ORDER BY k) SETTINGS force_optimize_projection_name = 'p';
 SELECT 'toWeek(t, 3)', groupArray((k, c, s)) FROM (SELECT toWeek(t, 3) AS k, count() AS c, sum(x) AS s FROM tab GROUP BY k ORDER BY k) SETTINGS force_optimize_projection_name = 'p';
+SELECT 'A range of days', count(), sum(x) FROM tab WHERE t >= '2024-03-01 00:00:00' AND t <= '2024-03-31 23:59:59' SETTINGS force_optimize_projection_name = 'p';
+SELECT 'toYear(t) = 2024', count(), sum(x) FROM tab WHERE toYear(t) = 2024 SETTINGS force_optimize_projection_name = 'p';
+SELECT 'From the first midnight', count(), sum(x) FROM tab WHERE t >= '1970-01-02 00:00:00' SETTINGS force_optimize_projection_name = 'p';
 
 DROP TABLE tab;
 
@@ -86,6 +106,10 @@ SELECT 'toYear(t)', groupArray((k, c, s)) FROM (SELECT toYear(t) AS k, count() A
 SELECT toDate(t) AS k, count() FROM tab GROUP BY k SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
 SELECT CAST(t AS DATE) AS k, count() FROM tab GROUP BY k SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
 SELECT 'toDate(t) without the projection', groupArray((k, c, s)) FROM (SELECT toDate(t) AS k, count() AS c, sum(x) AS s FROM tab GROUP BY k ORDER BY k);
+SELECT 'A range of days', count(), sum(x) FROM tab WHERE t >= '2024-03-01 00:00:00' AND t <= '2024-03-31 23:59:59' SETTINGS force_optimize_projection_name = 'p';
+-- The moments before the first midnight have its key.
+SELECT count() FROM tab WHERE t >= '1970-01-02 00:00:00' SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
+SELECT 'From the first midnight without the projection', count(), sum(x) FROM tab WHERE t >= '1970-01-02 00:00:00';
 
 DROP TABLE tab;
 
@@ -119,6 +143,11 @@ SELECT 'toStartOfWeek(t, 1, \'Asia/Tokyo\')', groupArray((k, c, s)) FROM (SELECT
 SELECT 'toYYYYMM(t, \'Asia/Tokyo\')', groupArray((k, c, s)) FROM (SELECT toYYYYMM(t, 'Asia/Tokyo') AS k, count() AS c, sum(x) AS s FROM tab GROUP BY k ORDER BY k) SETTINGS force_optimize_projection_name = 'p1';
 SELECT 'toDate(t, \'America/New_York\')', groupArray((k, c, s)) FROM (SELECT toDate(t, 'America/New_York') AS k, count() AS c, sum(x) AS s FROM tab GROUP BY k ORDER BY k) SETTINGS force_optimize_projection_name = 'p2';
 SELECT 'toStartOfMonth(t, \'America/New_York\')', groupArray((k, c, s)) FROM (SELECT toStartOfMonth(t, 'America/New_York') AS k, count() AS c, sum(x) AS s FROM tab GROUP BY k ORDER BY k) SETTINGS force_optimize_projection_name = 'p2';
+-- A boundary between days of the time zone of the key, written in the time zone of the type.
+SELECT 'From a midnight in Asia/Tokyo', count(), sum(x) FROM tab WHERE t >= '2024-02-29 15:00:00' SETTINGS force_optimize_projection_name = 'p1';
+SELECT 'Before a midnight in America/New_York', count(), sum(x) FROM tab WHERE t < '2024-03-01 05:00:00' SETTINGS force_optimize_projection_name = 'p2';
+SELECT count() FROM tab WHERE t >= '2024-03-01 00:00:00' SETTINGS force_optimize_projection_name = 'p1'; -- { serverError INCORRECT_DATA }
+SELECT count() FROM tab WHERE t >= '2024-03-01 00:00:00' SETTINGS force_optimize_projection_name = 'p2'; -- { serverError INCORRECT_DATA }
 SELECT toDate(t) AS k, count() FROM tab GROUP BY k SETTINGS force_optimize_projection_name = 'p1'; -- { serverError INCORRECT_DATA }
 SELECT toDate(t) AS k, count() FROM tab GROUP BY k SETTINGS force_optimize_projection_name = 'p2'; -- { serverError INCORRECT_DATA }
 
