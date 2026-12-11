@@ -65,12 +65,19 @@ def free_ports(count):
     return ports
 
 
+def clean_environment(**variables):
+    """The environment without the settings of ClickHouse (e.g. `CLICKHOUSE_USER` of the client): the trace runs in the
+    build, and its result must not depend on them."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("CLICKHOUSE_")}
+    env.update(variables)
+    return env
+
+
 def trace_local(binary, workdir):
     """`clickhouse local` running a trivial query."""
     home = os.path.join(workdir, "local")
     os.makedirs(home)
-    env = dict(os.environ, HOME=home)
-    return trace(binary, ["local", "--query", "SELECT 1"], env=env, cwd=home)
+    return trace(binary, ["local", "--query", "SELECT 1"], env=clean_environment(HOME=home), cwd=home)
 
 
 def trace_server(binary, workdir, config_source):
@@ -113,6 +120,11 @@ def trace_server(binary, workdir, config_source):
 </clickhouse>
 """)
 
+    # Without it, the client would read the configuration of the user (`~/.clickhouse-client`) or of the system.
+    client_config = os.path.join(root, "client.xml")
+    with open(client_config, "w") as f:
+        f.write("<clickhouse></clickhouse>\n")
+
     def query(text, timeout=10):
         request = urllib.request.Request(f"http://127.0.0.1:{http}/", data=text.encode())
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -137,14 +149,16 @@ def trace_server(binary, workdir, config_source):
                 for text in TRAINING_TABLE + TRAINING_QUERIES:
                     query(text, timeout=600)
                 for text in TRAINING_QUERIES:
-                    subprocess.run([binary, "client", "--host", "127.0.0.1", "--port", str(tcp), "--query", text],
-                                   check=True, stdout=subprocess.DEVNULL, timeout=600)
+                    subprocess.run([binary, "client", "--config-file", client_config, "--host", "127.0.0.1",
+                                    "--port", str(tcp), "--query", text],
+                                   check=True, stdout=subprocess.DEVNULL, timeout=600,
+                                   env=clean_environment(HOME=root), cwd=root)
             except Exception as e:
                 errors.append(repr(e))
         os.kill(pid, signal.SIGTERM)
 
     # The watchdog would fork the server, and the child would inherit the breakpoints without a tracer.
-    env = dict(os.environ, CLICKHOUSE_WATCHDOG_ENABLE="0")
+    env = clean_environment(CLICKHOUSE_WATCHDOG_ENABLE="0")
     order = trace(binary, ["server", "--config-file", os.path.join(config_dir, "config.xml")],
                   env=env, cwd=root, on_started=drive)
     if not ready:

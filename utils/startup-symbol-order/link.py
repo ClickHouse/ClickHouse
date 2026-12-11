@@ -9,32 +9,62 @@ the content of the file. The order file is a byproduct of the link for the build
 """
 
 import os
+import shutil
+import signal
 import subprocess
 import sys
 
 order_file = sys.argv[1]
 command = sys.argv[2:]
-output = command[command.index("-o") + 1]
-traced = f"{order_file}.new"
+output_index = command.index("-o") + 1
+output = command[output_index]
 generate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "generate.py")
 
-# The first link can use any order, e.g. the one of the previous build: the trace does not depend on it.
-if not os.path.exists(order_file):
-    open(order_file, "w").close()
+# The first link writes another file: the binary that it makes is not ordered, and the build system must never take it
+# for the output of the link, also when the launcher is killed.
+unordered = f"{output}.unordered"
+traced = f"{order_file}.new"
 
-result = subprocess.run(command)
-if result.returncode != 0:
-    sys.exit(result.returncode)
+# The second link takes the native objects of ThinLTO from the cache of the first one: a private cache if the build has
+# none.
+private_cache = None
+if any(arg.startswith("-flto") for arg in command) and not any("--thinlto-cache-dir" in arg for arg in command):
+    private_cache = f"{order_file}.thinlto-cache"
+    command = command + [f"-Wl,--thinlto-cache-dir={private_cache}"]
+first_command = list(command)
+first_command[output_index] = unordered
 
-try:
-    subprocess.run([sys.executable, generate, output, traced], check=True)
-    os.replace(traced, order_file)
-    result = subprocess.run(command)
+# lld writes the time trace of `--time-trace` next to the output. The first link does the work of ThinLTO, so its trace
+# is the one that the build profile has to see.
+TIME_TRACE_SUFFIXES = (".time-trace", ".time-trace.json")
+
+
+def run(args):
+    result = subprocess.run(args)
     if result.returncode != 0:
         sys.exit(result.returncode)
-except BaseException:
-    # The binary of the first link is not ordered: it must not stay as the output of a failed link.
-    for path in (output, traced):
+
+
+def terminate(signum, frame):
+    sys.exit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, terminate)
+
+try:
+    # The first link can use any order, e.g. the one of the previous build: the trace does not depend on it.
+    if not os.path.exists(order_file):
+        open(order_file, "w").close()
+    run(first_command)
+    run([sys.executable, generate, unordered, traced])
+    os.replace(traced, order_file)
+    run(command)
+    for suffix in TIME_TRACE_SUFFIXES:
+        if os.path.exists(unordered + suffix):
+            os.replace(unordered + suffix, output + suffix)
+finally:
+    for path in (unordered, traced, *(unordered + suffix for suffix in TIME_TRACE_SUFFIXES)):
         if os.path.exists(path):
             os.remove(path)
-    raise
+    if private_cache:
+        shutil.rmtree(private_cache, ignore_errors=True)

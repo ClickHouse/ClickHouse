@@ -688,7 +688,7 @@ class JobConfigs:
         Job.ParamSet(
             parameter=BuildTypes.AMD_RELEASE_PERFORMANCE_REFERENCE,
             provides=[ArtifactNames.CH_AMD_RELEASE_PERFORMANCE_REFERENCE],
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.AMD_LARGE,
             timeout=3 * 3600,
         ),
         Job.ParamSet(
