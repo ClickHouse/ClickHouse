@@ -145,6 +145,9 @@ public:
         , anchored_start(program.anchored_start)
         , required_substring(program_required_substring)
     {
+        block_ops = program.prologue.size() + program.top.size();
+        for (const auto & loop : program.loops)
+            block_ops += loop.body.size();
     }
 
     ~CompiledRegexpBitstreamHolder() override
@@ -165,6 +168,7 @@ public:
     VectorWithMemoryTracking<uint64_t> initial_carries;
     bool matches_empty = false;
     bool anchored_start = false;
+    size_t block_ops = 0;
     std::string required_substring;
 };
 
@@ -1386,6 +1390,7 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
         result.initial_carries = &holder->initial_carries;
         result.matches_empty = holder->matches_empty;
         result.anchored_start = holder->anchored_start;
+        result.block_ops = holder->block_ops;
         result.required_substring = holder->required_substring;
         result.keep_alive = std::move(holder);
         return result;

@@ -129,10 +129,15 @@ struct MatchImpl
         }
     }
 
-    /// Whether the first rows that have `substring` hold under 5% of their bytes: RE2 on just those rows then beats bit streams.
+    /// Whether the first rows that have the required substring hold under 5% of their bytes, or more for a matcher of more than
+    /// 50 ops a block: RE2 on just those rows then beats bit streams.
     static bool isRareInRows(
-        std::string_view substring, ColumnString::CharsView haystack_data, ColumnString::OffsetsView haystack_offsets, size_t input_rows_count)
+        const RegexpBitstreamMatcher & matcher, ColumnString::CharsView haystack_data, ColumnString::OffsetsView haystack_offsets,
+        size_t input_rows_count)
     {
+        constexpr size_t typical_block_ops = 50;
+        const std::string_view substring = matcher.required_substring;
+        const size_t block_ops = std::max(matcher.block_ops, typical_block_ops);
         /// A shorter substring is in too many rows to be worth it.
         if (substring.size() < 3)
             return false;
@@ -150,7 +155,7 @@ struct MatchImpl
                 ++row;
             bytes_with_substring += haystack_offsets[row] - (row ? haystack_offsets[row - 1] : 0);
             /// A frequent substring is known to be so after a few rows.
-            if (bytes_with_substring * 20 >= sample_bytes)
+            if (bytes_with_substring * 20 * typical_block_ops >= sample_bytes * block_ops)
                 return false;
             pos = begin + haystack_offsets[row];
             ++row;
@@ -280,7 +285,7 @@ struct MatchImpl
                 if (regexp_jit_bitstream)
                     bitstream_matcher = getRegexpBitstreamMatcher(needle, case_insensitive, /* dot_all */ true, regexp_jit_min_count);
                 if (bitstream_matcher
-                    && (isRareInRows(bitstream_matcher.required_substring, haystack_data, haystack_offsets, input_rows_count)
+                    && (isRareInRows(bitstream_matcher, haystack_data, haystack_offsets, input_rows_count)
                         || (!bitstream_matcher.anchored_start
                             && matchesEarlyInRows(bitstream_matcher, haystack_data, haystack_offsets, input_rows_count))))
                     bitstream_matcher = {};
