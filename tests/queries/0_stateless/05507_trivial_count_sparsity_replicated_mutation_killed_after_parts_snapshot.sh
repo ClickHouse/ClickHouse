@@ -79,5 +79,5 @@ cat "$OUTPUT"
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS text_log"
 $CLICKHOUSE_CLIENT --query "
     SELECT count() > 0 FROM system.text_log
-    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR AND logger_name LIKE '%$TABLE%'
+    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND logger_name LIKE '%$TABLE%'
         AND message = 'No defaultness stats for column x: part $PART has a pending metadata mutation of this column'"
