@@ -52,8 +52,11 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE DICTIONARY ${db}.d_valid (k UInt64, v String) PRIMARY KEY k
     SOURCE(CLICKHOUSE(USER '${valid}' PASSWORD 'p' DB '${db}' TABLE 'src')) LAYOUT(DIRECT());
 
+    -- Plan-based parallel replicas run the source query on the replicas, which authenticate the definer again
+    -- and refuse an expired one.
     CREATE DICTIONARY ${db}.d_definer (k UInt64, v String) PRIMARY KEY k
     SOURCE(CLICKHOUSE(DB '${db}' TABLE 'src')) LAYOUT(DIRECT())
+    SETTINGS(parallel_replicas_plan_based = 0)
     DEFINER = ${expiring} SQL SECURITY DEFINER;
 "
 
