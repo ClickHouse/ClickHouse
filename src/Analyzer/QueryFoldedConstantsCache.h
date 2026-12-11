@@ -28,13 +28,13 @@ public:
     /// analysis of the single-node plan when the two match, which they do only if they filter on the same values.
     /// So a call that is non-deterministic but constant within a query (`now`, `now64`, `randConstant`, ...) is folded
     /// by every analysis to what the first one folded it to: `value`, unless another analysis got here before.
-    /// `call` is the key the analyzer deduplicates such calls by within one analysis (see `functions_cache`).
-    ColumnConstPtr shareValue(const std::pair<IQueryTreeNode::Hash, bool> & call, ColumnConstPtr value)
+    /// `expression_key` is the key the analyzer deduplicates such calls by within one analysis (see `functions_cache`).
+    ColumnConstPtr shareValue(const std::pair<IQueryTreeNode::Hash, bool> & expression_key, ColumnConstPtr value)
     {
         if (!value->getDataColumn().valuesHaveFixedSize())
             return value;
         std::lock_guard lock(mutex);
-        return values.try_emplace(call, std::move(value)).first->second;
+        return values.try_emplace(expression_key, std::move(value)).first->second;
     }
 
     /// Which expression a non-deterministic constant of the query was folded from, by its value, for the statistics
@@ -81,9 +81,11 @@ public:
     UInt64 tryGetSource(const IColumn & value) const
     {
         const auto * constant = typeid_cast<const ColumnConst *>(&value);
+        if (!constant || !constant->getDataColumn().valuesHaveFixedSize())
+            return 0;
         std::lock_guard lock(mutex);
         /// Most queries fold nothing non-deterministic.
-        if (sources.empty() || !constant || !constant->getDataColumn().valuesHaveFixedSize())
+        if (sources.empty())
             return 0;
         auto it = sources.find(hashValue(*constant));
         return it == sources.end() ? 0 : it->second;
