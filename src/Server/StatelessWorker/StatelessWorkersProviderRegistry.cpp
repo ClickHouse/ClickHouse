@@ -5,6 +5,8 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <fmt/ranges.h>
 
+#include <map>
+
 namespace DB
 {
 
@@ -31,6 +33,59 @@ namespace
     {
         return StatelessWorkersProviderFactory::instance().getWorkerSources(config, prefix);
     }
+
+    /// A block without a worker source is not a cluster: neither its name nor its alias selects it.
+    bool hasWorkerSource(const Poco::Util::AbstractConfiguration & config, const String & canonical_cluster_name)
+    {
+        return !getWorkerSources(config, StatelessWorkersProviderRegistry::clusterConfigPrefix(canonical_cluster_name)).empty();
+    }
+
+    String describeCluster(const String & canonical_cluster_name)
+    {
+        return canonical_cluster_name.empty() ? "the default cluster" : fmt::format("cluster '{}'", canonical_cluster_name);
+    }
+
+    /// A value that cannot be read (e.g. a circular `${...}` reference) counts as no alias.
+    String tryReadAlias(const Poco::Util::AbstractConfiguration & config, const String & alias_key, const String & cluster_key, LoggerPtr log)
+    {
+        try
+        {
+            return config.getString(alias_key, "");
+        }
+        catch (const Poco::Exception & e)
+        {
+            if (log)
+                LOG_ERROR(log, "Stateless worker alias of {} cannot be read ({}); ignoring it", describeCluster(cluster_key), e.displayText());
+            return "";
+        }
+    }
+
+    /// Maps each alias to its cluster's registry key (empty for the default cluster). An alias that
+    /// several clusters share goes to the first of them, which is logged when `log` is given. The
+    /// alias of a block without a worker source is skipped.
+    std::map<String, String> buildClusterAliases(const Poco::Util::AbstractConfiguration & config, LoggerPtr log)
+    {
+        Strings cluster_names;
+        config.keys("stateless_worker_client.clusters", cluster_names);
+
+        std::map<String, String> aliases;
+        auto add = [&](const String & alias, const String & cluster_key)
+        {
+            if (alias.empty() || !hasWorkerSource(config, cluster_key))
+                return;
+
+            auto [it, inserted] = aliases.emplace(alias, cluster_key);
+            if (!inserted && log)
+                LOG_WARNING(log, "Stateless worker alias '{}' is configured for {} and {}; it selects {}",
+                    alias, describeCluster(it->second), describeCluster(cluster_key), describeCluster(it->second));
+        };
+
+        add(tryReadAlias(config, "stateless_worker_client.alias", "", log), "");
+        for (const auto & name : cluster_names)
+            add(tryReadAlias(config, "stateless_worker_client.clusters." + name + ".alias", name, log), name);
+
+        return aliases;
+    }
 }
 
 String StatelessWorkersProviderRegistry::clusterConfigPrefix(const String & canonical_cluster_name)
@@ -46,12 +101,30 @@ String StatelessWorkersProviderRegistry::canonicalizeClusterName(
     /// The default cluster is the flat `stateless_worker_client` block. It is selected by an empty
     /// value, or by the optional name it is given via `default_cluster_name`.
     const String default_cluster_name = config.getString("stateless_worker_client.default_cluster_name", "");
-    /// A named default must not also exist under `clusters`, or that entry would be unreachable.
-    if (!default_cluster_name.empty() && config.has("stateless_worker_client.clusters." + default_cluster_name))
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
-            "Stateless worker `default_cluster_name` '{}' also names a cluster under `clusters`; cluster names must be unique",
-            default_cluster_name);
-    if (worker_cluster.empty() || (!default_cluster_name.empty() && worker_cluster == default_cluster_name))
+
+    /// The first match wins: the default cluster by its name, then a cluster under `clusters`, then an
+    /// alias. A block without a worker source is skipped. An alias gives a registry key, not a name to
+    /// resolve again.
+    bool selects_default = worker_cluster.empty();
+    String resolved_cluster = worker_cluster;
+    if (!worker_cluster.empty())
+    {
+        if (worker_cluster == default_cluster_name && hasWorkerSource(config, ""))
+        {
+            selects_default = true;
+        }
+        else if (!hasWorkerSource(config, worker_cluster))
+        {
+            const auto aliases = buildClusterAliases(config, nullptr);
+            if (auto it = aliases.find(worker_cluster); it != aliases.end())
+            {
+                resolved_cluster = it->second;
+                selects_default = resolved_cluster.empty();
+            }
+        }
+    }
+
+    if (selects_default)
     {
         /// A default exists only when the flat block names a worker source; otherwise a query must
         /// name its cluster.
@@ -60,6 +133,12 @@ String StatelessWorkersProviderRegistry::canonicalizeClusterName(
         {
             Poco::Util::AbstractConfiguration::Keys names;
             config.keys("stateless_worker_client.clusters", names);
+            for (auto & name : names)
+            {
+                const String alias = getClusterAlias(config, name);
+                if (!alias.empty())
+                    name = fmt::format("{} (alias {})", name, alias);
+            }
             throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG,
                 "No default stateless worker cluster is configured; set `distributed_plan_worker_cluster` to one of: {}",
                 fmt::join(names, ", "));
@@ -72,20 +151,20 @@ String StatelessWorkersProviderRegistry::canonicalizeClusterName(
     }
 
     /// A named cluster must exist under `clusters` and name a worker source of its own.
-    const String prefix = "stateless_worker_client.clusters." + worker_cluster;
+    const String prefix = "stateless_worker_client.clusters." + resolved_cluster;
     if (!config.has(prefix))
         throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG,
-            "Stateless worker cluster '{}' is not configured", worker_cluster);
+            "Stateless worker cluster '{}' is not configured", resolved_cluster);
     const Strings sources = getWorkerSources(config, prefix);
     if (sources.empty())
         throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG,
             "Stateless worker cluster '{}' configures no worker source",
-            worker_cluster);
+            resolved_cluster);
     if (sources.size() > 1)
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
             "Stateless worker cluster '{}' configures multiple worker sources ({}); set exactly one",
-            worker_cluster, fmt::join(sources, ", "));
-    return worker_cluster;
+            resolved_cluster, fmt::join(sources, ", "));
+    return resolved_cluster;
 }
 
 StatelessWorkersProviderPtr StatelessWorkersProviderRegistry::getProvider(const String & cluster_name)
@@ -161,6 +240,30 @@ String StatelessWorkersProviderRegistry::getClusterDisplayName(const Poco::Util:
     return config.getString("stateless_worker_client.default_cluster_name", "");
 }
 
+String StatelessWorkersProviderRegistry::getClusterLogName(const Poco::Util::AbstractConfiguration & config, const String & cluster_name)
+{
+    const String alias = getClusterAlias(config, cluster_name);
+    return alias.empty() ? getClusterDisplayName(config, cluster_name) : alias;
+}
+
+String StatelessWorkersProviderRegistry::getClusterAlias(const Poco::Util::AbstractConfiguration & config, const String & cluster_name)
+{
+    for (const auto & [alias, key] : buildClusterAliases(config, nullptr))
+    {
+        if (key != cluster_name)
+            continue;
+
+        /// A name is resolved before an alias, so an alias equal to a name selects the cluster of that name.
+        const bool is_name_of_default = alias == config.getString("stateless_worker_client.default_cluster_name", "") && hasWorkerSource(config, "");
+        if (is_name_of_default || hasWorkerSource(config, alias))
+            return "";
+
+        return alias;
+    }
+
+    return "";
+}
+
 StatelessWorkersProviderPtr StatelessWorkersProviderRegistry::buildProvider(
     const Poco::Util::AbstractConfiguration & config, const String & cluster_name)
 {
@@ -188,7 +291,7 @@ String StatelessWorkersProviderRegistry::computeConfigSignatureForCluster(const 
             return {};
     }
 
-    /// A cluster that no longer names exactly one worker source cannot be rebuilt as it was.
+    /// Only a cluster with exactly one worker source can be rebuilt unchanged.
     const Strings sources = getWorkerSources(config, config_prefix);
     if (sources.size() != 1)
         return {};
@@ -197,6 +300,26 @@ String StatelessWorkersProviderRegistry::computeConfigSignatureForCluster(const 
 
 void StatelessWorkersProviderRegistry::reloadConfig(const Poco::Util::AbstractConfiguration & config)
 {
+    /// A name or alias that several clusters carry selects the first of them. Queries still run, so
+    /// the only notice of such a configuration is this log, written once per configuration.
+    if (config.getBool("stateless_worker_client.enabled", false))
+    {
+        try
+        {
+            const String default_cluster_name = config.getString("stateless_worker_client.default_cluster_name", "");
+            if (!default_cluster_name.empty() && config.has("stateless_worker_client.clusters." + default_cluster_name))
+                LOG_WARNING(log,
+                    "Stateless worker `default_cluster_name` '{}' also names a cluster under `clusters`; the name selects the default cluster",
+                    default_cluster_name);
+
+            buildClusterAliases(config, log);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Cannot check the stateless worker cluster names and aliases");
+        }
+    }
+
     std::vector<StatelessWorkersProviderPtr> retired;
     {
         std::lock_guard lock(mutex);

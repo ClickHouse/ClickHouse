@@ -116,6 +116,7 @@ QueryExecutionCounters::Snapshot QueryExecutionCounters::getSnapshot() const
     snapshot.number_of_joins = used_joins.size();
     snapshot.join_algorithms = used_join_algorithms;
     snapshot.spilled_to_disk = spilled_to_disk;
+    snapshot.stateless_worker_cluster = stateless_worker_cluster;
 
     snapshot.join_kinds.reserve(used_joins.size());
     snapshot.join_strictness.reserve(used_joins.size());
@@ -126,6 +127,12 @@ QueryExecutionCounters::Snapshot QueryExecutionCounters::getSnapshot() const
     }
 
     return snapshot;
+}
+
+void QueryExecutionCounters::setStatelessWorkerCluster(String cluster)
+{
+    std::lock_guard lock(mutex);
+    stateless_worker_cluster = std::move(cluster);
 }
 
 std::shared_ptr<QueryExecutionCounters> QueryExecutionCounters::getForCurrentQuery()

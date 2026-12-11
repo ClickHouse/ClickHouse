@@ -173,7 +173,10 @@ StatelessWorkersProviderPtr StaticStatelessWorkersProvider::makeActiveWorkersPro
         const auto & replica = shard_addresses[0][replica_index];
         active_addresses.push_back({replica.host_name, replica.stateless_worker_port, replica.streaming_exchange_port});
     }
-    return std::make_shared<StaticStatelessWorkersProvider>(std::move(active_addresses));
+    auto snapshot = std::make_shared<StaticStatelessWorkersProvider>(std::move(active_addresses));
+    /// Named before another thread can see it, as the setter must not run concurrently with readers.
+    snapshot->setClusterName(getClusterName());
+    return snapshot;
 }
 
 StatelessWorkerAllocationPtr StaticStatelessWorkersProvider::allocate(
