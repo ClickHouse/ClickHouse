@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Functions/IFunction.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/AI/IAIProvider.h>
 #include <Functions/AI/AIQuotaTracker.h>
@@ -55,7 +56,14 @@ using AIParamValues = std::map<String, Field, std::less<>>; // STYLE_CHECK_ALLOW
 class FunctionBaseAI : public IFunction
 {
 public:
-    explicit FunctionBaseAI(ContextPtr context_) : context(context_) { throwIfNotAllowed(context); }
+    FunctionBaseAI(ContextPtr context_, AccessType access_type_) : context(context_), access_check(context_), access_type(access_type_) {}
+
+    /// The privilege first: a user without it gets `ACCESS_DENIED` also where `throwIfNotAllowed` would throw.
+    void checkAccessOnBuild() const override
+    {
+        access_check.check(access_type);
+        throwIfNotAllowed(context);
+    }
 
     [[nodiscard]] bool isStateful() const override { return true; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
@@ -258,6 +266,9 @@ protected:
 private:
     /// Full parameter spec for this function: `commonParams` followed by `functionParams`.
     [[nodiscard]] AIParamSpecs allParams() const;
+
+    FunctionAccessCheck access_check;
+    AccessType access_type;
 };
 
 }

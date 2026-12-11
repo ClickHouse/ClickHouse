@@ -102,8 +102,7 @@ AIProviderPtr createAIProvider(
     else if (provider_name == "cohere")
         provider = std::make_unique<CohereProvider>(endpoint, api_key);
     else
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Unknown AI provider '{}'. Supported: 'openai', 'anthropic', 'cohere'", provider_name);
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown AI provider. Supported: 'openai', 'anthropic', 'cohere'");
 
     /// Rejects forbidden headers and CR/LF in values (the key comes from a named collection).
     auto headers = provider->getHeaders();
