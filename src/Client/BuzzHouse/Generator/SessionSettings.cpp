@@ -629,15 +629,6 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"prefer_global_in_and_join", trueOrFalseSetting},
        {"prefer_localhost_replica", trueOrFalseSetting},
        {"prefer_optimize_projection", trueOrFalseSetting},
-       {"query_condition_cache_time_condition_grid_factor",
-        CHSetting(
-            [](RandomGenerator & rg, FuzzConfig &)
-            {
-                static const DB::Strings choices = {"0", "0.5", "1", "2", "10"};
-                return rg.pickRandomly(choices);
-            },
-            {"0", "0.5", "1", "10"},
-            false)},
        {"query_plan_aggregation_bucket_top_k", trueOrFalseSetting},
        {"query_plan_aggregation_in_order", trueOrFalseSetting},
        {"query_plan_convert_any_join_to_semi_or_anti_join", trueOrFalseSetting},
@@ -783,7 +774,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"use_partition_pruning", trueOrFalseSetting},
        {"use_primary_key", trueOrFalseSetting},
        {"use_query_condition_cache", trueOrFalseSetting},
-       {"use_query_condition_cache_for_time_conditions", trueOrFalseSetting},
+       {"use_query_condition_cache_for_changing_bounds", trueOrFalseSetting},
        {"use_query_condition_cache_for_top_k", trueOrFalseSetting},
        {"use_reader_executor", trueOrFalseSetting},
        {"use_skip_indexes", trueOrFalseSetting},
@@ -1968,6 +1959,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          },
          {},
          false)},
+    {"output_format_vortex_parallel_encoding", trueOrFalseSetting},
     {"output_format_vortex_string_as_string", trueOrFalseSettingNoOracle},
     {"output_format_write_statistics", trueOrFalseSettingNoOracle},
     {"page_cache_inject_eviction", trueOrFalseSettingNoOracle},
