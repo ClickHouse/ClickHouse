@@ -253,6 +253,8 @@ namespace ServerSetting
     extern const ServerSettingsNonZeroUInt64 ai_function_max_thread_pool_size;
     extern const ServerSettingsUInt64 ai_function_max_thread_pool_free_size;
     extern const ServerSettingsUInt64 ai_function_thread_pool_queue_size;
+    extern const ServerSettingsUInt64 ai_call_result_cache_size;
+    extern const ServerSettingsUInt64 ai_call_result_cache_ttl;
     extern const ServerSettingsUInt64 page_cache_history_window_ms;
     extern const ServerSettingsString page_cache_policy;
     extern const ServerSettingsDouble page_cache_size_ratio;
@@ -414,11 +416,11 @@ void LocalServer::initialize(Poco::Util::Application & self)
     /// The names of the merge directories are derived from the name of the main config file, see
     /// `ConfigProcessor::getConfigMergeFiles`, so without a config file there is nothing to derive
     /// them from and a `config.d` in the current directory would be silently ignored. Process a
-    /// config embedded in the binary in place of the missing file, taking the current directory as
+    /// config embedded in the binary when discovery finds no file, taking the current directory as
     /// the base config path: then `./config.d` and `./conf.d` are merged into it, and running
     /// `clickhouse-local` in a directory with a `config.d` does not additionally require creating
     /// an otherwise empty `config.xml` next to it.
-    if (!fs::exists(pathFromString(config_path)))
+    if (!getClientConfiguration().has("config-file") && !fs::exists(pathFromString(config_path)))
     {
         config_path = "config.xml";
         ConfigProcessor::registerEmbeddedConfig(config_path, "<clickhouse/>");
@@ -1311,6 +1313,7 @@ void LocalServer::setupUsers()
     access_control.setEnableUserNameAccessType(config.getBool("access_control_improvements.enable_user_name_access_type", true));
     access_control.setThrowOnInvalidReplicatedAccessEntities(config.getBool("access_control_improvements.throw_on_invalid_replicated_access_entities", true));
     access_control.setForbidSQLAccessEntitiesTargetingUsersConfig(config.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
+    access_control.setDictionariesWithoutCredentialsUseSQLSecurity(config.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
 
     /// Keep in sync with `AccessControl::setupFromMainConfig` and `attachSystemTables`: `system.user_query_log`
     /// is attached (and thus safe to grant SELECT on implicitly) only when this is enabled.
@@ -1978,6 +1981,14 @@ void LocalServer::processConfig()
 
     /// Initialize a dummy query condition cache.
     global_context->setQueryConditionCache(DEFAULT_QUERY_CONDITION_CACHE_POLICY, 0, 0);
+
+    size_t ai_call_result_cache_size = server_settings[ServerSetting::ai_call_result_cache_size];
+    if (ai_call_result_cache_size > max_cache_size)
+    {
+        ai_call_result_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered AI call result cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(ai_call_result_cache_size));
+    }
+    global_context->setAICallResultCache(ai_call_result_cache_size, server_settings[ServerSetting::ai_call_result_cache_ttl]);
 
     /// Initialize a dummy encryption header cache (0 size disables it; still needed so
     /// system.server_settings can report its size).

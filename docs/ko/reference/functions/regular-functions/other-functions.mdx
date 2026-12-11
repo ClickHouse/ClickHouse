@@ -2663,6 +2663,7 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 이 함수가 분산 테이블에서 실행되면 각 세그먼트에 해당하는 값을 가진 일반 컬럼을 생성합니다.
 
 해당 테이블을 읽을 때와 마찬가지로 `system.macros`에 대한 `SELECT` 권한이 필요합니다.
+`system.macros`에 행 정책(row policy)이 없거나, 조건이 상수 `1`(`true`)인 행 정책만 있어야 합니다. 그렇지 않으면 `ACCESS_DENIED` 오류가 반환됩니다.
 
 <Note>
   이 함수는 비결정적입니다. 동일한 인수에 대해서도 다른 결과를 반환할 수 있습니다.
@@ -2737,6 +2738,7 @@ SELECT getMaxTableNameLengthForDatabase('default');
 MergeTree 설정의 현재 값을 반환합니다.
 
 해당 테이블을 직접 읽을 때와 마찬가지로 `system.merge_tree_settings`에 대한 `SELECT` 권한이 필요합니다.
+`system.merge_tree_settings`에 행 정책(row policy)이 없거나, 조건이 상수 `1`(`true`)인 행 정책만 있어야 합니다. 그렇지 않으면 `ACCESS_DENIED` 오류가 반환됩니다.
 
 <Note>
   이 함수는 비결정적입니다. 동일한 인수에 대해서도 다른 결과를 반환할 수 있습니다.
@@ -2853,6 +2855,7 @@ SELECT getServerPort('tcp_port');
 서버 설정 이름이 주어지면 현재 설정된 값을 반환합니다.
 
 해당 테이블을 직접 읽을 때와 마찬가지로 `system.server_settings`에 대한 `SELECT` 권한이 필요합니다.
+또한 `system.server_settings`에 행 정책(row policy)이 없거나, 조건이 상수 `1`(`true`)인 행 정책만 있어야 합니다. 그렇지 않으면 `ACCESS_DENIED` 오류가 반환됩니다.
 
 <Note>
   이 함수는 비결정적입니다. 동일한 인수에 대해서도 다른 결과를 반환할 수 있습니다.
@@ -3774,6 +3777,73 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 │                          0 │ AggregateFunction(sum, UInt8) │
 │                          1 │ AggregateFunction(sum, UInt8) │
 └────────────────────────────┴───────────────────────────────┘
+```
+
+## intersectAggregations {#intersectAggregations}
+
+도입 버전: v26.12.0
+
+동일한 집계 함수의 여러 상태(state)를 입력으로 받아, 모든 상태에 공통으로 존재하는 값만 집계했을 때 해당 함수가 가지게 될 상태를 반환합니다.
+즉, 집계된 값 집합들의 교집합에 해당하는 상태를 반환합니다.
+
+이 함수는 [`bitmapAnd`](/ko/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+및 [`uniqThetaIntersect`](/ko/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)를
+상태의 교집합을 지원하는 모든 집계 함수로 일반화한 것입니다.
+
+* [`uniqExact`](/ko/reference/functions/aggregate-functions/uniqExact), [`groupUniqArray`](/ko/reference/functions/aggregate-functions/groupUniqArray)(`max_size` 매개변수를 사용하지 않는 경우), [`groupBitmap`](/ko/reference/functions/aggregate-functions/groupBitmap)은 값의 정확한 집합을 유지하므로 결과도 정확합니다.
+* [`uniq`](/ko/reference/functions/aggregate-functions/uniq)는 값의 해시에 대한 결정적 표본(sample)을 유지하며, 값이 아닌 해시끼리 교집합을 구합니다. 결과는 두 상태 중 더 성긴 샘플링을 기준으로 계산되므로, 교집합을 직접 집계한 상태보다 정밀도가 낮을 수 있습니다. 또한 32비트 해시가 같은 서로 다른 값도 공통 값으로 간주되므로, 공통 값이 전혀 없는 집합 사이에서도 약간의 중복이 보고될 수 있습니다. 예를 들어 각각 6만 개의 값으로 이루어진 서로소 집합 두 개에서는 약 1개의 잘못된 일치 항목이, 각각 100만 개의 값으로 이루어진 서로소 집합 두 개에서는 수백 개의 잘못된 일치 항목이 발생합니다. 교집합이 입력에 비해 작으면 추정값을 신뢰할 수 없으므로, 이때는 `uniqExact` 또는 `uniqTheta`를 사용하십시오.
+* [`uniqTheta`](/ko/reference/functions/aggregate-functions/uniqthetasketch)는 Theta sketch의 교집합을 적용합니다.
+
+상태는 `-If`나 `-Array`처럼 중첩된 함수의 상태를 유지하는 조합자(Combinator)를 사용하거나
+`Nullable` 인수를 사용하여 생성할 수 있습니다. [`uniqCombined`](/ko/reference/functions/aggregate-functions/uniqCombined)
+및 [`uniqHLL12`](/ko/reference/functions/aggregate-functions/uniqHLL12)의 상태는 교집합을 구할 수 없습니다.
+HyperLogLog 스케치(sketch)는 자신이 어떤 값을 포함하고 있는지 알 수 없기 때문입니다.
+
+**구문**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**인수**
+
+* `state1[, state2, ...]` — 동일한 집계 함수의 상태 또는 상태 표현이 동일한 함수들의 상태입니다(예: 같은 타입에 대한 `uniqState`와 `uniqIfState`). [`AggregateFunction`](/ko/reference/data-types/aggregatefunction)
+
+**반환 값**
+
+첫 번째 인수와 동일한 타입으로 교집합의 상태를 반환합니다. [`AggregateFunction`](/ko/reference/data-types/aggregatefunction)
+
+**예시**
+
+**정확한 교집합**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**값 집합의 교집합**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
 ```
 
 ## isConstant {#isConstant}
@@ -5098,6 +5168,73 @@ SELECT pg_table_is_visible(0)
 ┌─pg_table_is_visible(0)─┐
 │                      1 │
 └────────────────────────┘
+```
+
+## planToASCII {#planToASCII}
+
+도입 버전: v26.12.0
+
+[`log_query_plans`](/ko/reference/settings/session-settings/log-query#log_query_plans) 설정이 활성화되어 있을 때 [`system.query_log`](/ko/reference/system-tables/query_log)의 `query_plan` 컬럼에 기록되는 쿼리 실행 계획(query plan)을 `EXPLAIN ANALYZE`가 출력하는 텍스트 트리 형태로 렌더링합니다.
+
+렌더링은 최선의 노력(best effort) 방식으로 수행되며, 계획에 포함된 단계, 각 단계의 세부 정보, 인덱스(indexes), 프로젝션, 단계별 통계를 표시합니다. 프로젝션은 `EXPLAIN ANALYZE projections = 1`과 마찬가지로 항상 표시됩니다. `EXPLAIN ANALYZE`가 트리 위에 출력하는 쿼리 요약은 표시되지 않습니다. 계획 수립 시간, 읽은 행(rows) 수와 바이트 수, 최대 메모리 사용량은 계획에 포함되지 않고 `system.query_log`의 다른 컬럼에 저장되기 때문입니다.
+
+`QueryStart` 행의 계획처럼 비어 있는 계획은 빈 문자열로 렌더링됩니다. 로그에 기록되지 못한 계획은 `Error: ` 뒤에 사유가 붙은 형태로 렌더링되며, 이 서버가 읽을 수 없는 버전의 계획도 마찬가지로 처리됩니다. 따라서 이러한 행이 일부 포함되어 있더라도 여러 행을 대상으로 하는 쿼리 전체가 실패하지 않습니다.
+
+**구문**
+
+```sql
+planToASCII(query_plan)
+```
+
+**인수**
+
+* `query_plan` — `system.query_log`의 `query_plan` 컬럼에 저장된 형태의 JSON 쿼리 실행 계획(query plan)입니다. [`JSON`](/ko/reference/data-types/newjson) 또는 [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+텍스트 트리 형태의 쿼리 실행 계획입니다. [`String`](/ko/reference/data-types/string)
+
+**예시**
+
+**계획이 로그에 기록된 가장 최근 쿼리의 계획 렌더링**
+
+```sql title=Query
+SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+
+SELECT planToASCII(query_plan)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_plan::String != '{}'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT TSVRaw
+```
+
+```response title=Response
+Output: count()
+
+Expression ((Project names + Projection))
+│  I/O: rows 1 → 1 · 8 B → 8 B
+│    time 1.15 us (0.27%) · parallelism 0.95/1
+└──Aggregating
+   │  Keys:
+   │  Aggregates: count()
+   │  Skip merging: 0
+   │  Memory: bytes 4.10 KB
+   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
+   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
+   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
+   └──Expression (Before GROUP BY)
+      │  I/O: rows 334 → 334
+      │    time 1.09 us (0.26%) · parallelism 0.95/1
+      └──Filter ((WHERE + Change column names to column identifiers))
+         │  Filter column: number MOD 3 = 0
+         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
+         │    time 13.05 us (3.07%) · parallelism 0.99/1
+         └──ReadFromSystemNumbers
+               Output: number
+               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
+                 time 17.52 us (4.12%) · parallelism 0.99/1
 ```
 
 ## queryID {#queryID}
