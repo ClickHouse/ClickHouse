@@ -64,9 +64,11 @@ function check_expression()
     wait
 } | sort
 
-# Each JIT query compiled: 8 regular expressions, and at least one function per expression.
+# Each JIT query compiled: each of the 8 regular expression queries its pattern, and at least one function per expression.
+# A query can compile its pattern more than once: a test running in parallel can clear the compiled-expression cache
+# between two blocks (`SYSTEM CLEAR COMPILED EXPRESSION CACHE`), so the queries are counted, not the compilations.
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
-    SELECT sum(ProfileEvents['CompileRegexpFunction']), sum(ProfileEvents['CompileFunction']) >= 8
+    SELECT countIf(ProfileEvents['CompileRegexpFunction'] > 0), sum(ProfileEvents['CompileFunction']) >= 8
     FROM system.query_log
     WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '$salt' AND type = 'QueryFinish'"
