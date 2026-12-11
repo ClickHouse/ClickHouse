@@ -847,6 +847,7 @@ LineReader::LineReader(Options && options)
             hint_selection = -1;
             hint_count = 0;
             hints_visible = false;
+            hint_state_text = context;
             hint_completions.clear();
             hint_completions_context.clear();
             hint_completions_context_size = 0;
@@ -1353,7 +1354,13 @@ bool LineReader::hintPopupActive()
     /// the input. Hints are shown only at the end of the buffer (including the last line of a
     /// multi-line query), so elsewhere this returns false and Up/Down keep moving between lines
     /// and through history.
-    return hints_visible && isCursorAtEndOfInput();
+    ///
+    /// The hints must also be the hints of the text as it is now. They are computed when the line
+    /// is drawn, which does not happen between the keys of one burst (a paste, a slow connection,
+    /// a script): after `SELECT toTypeNam` with its single hint, the text `e(1), ` and Right that
+    /// arrive together would otherwise make Right accept a hint that is not there, that is, ask
+    /// for the completions of an empty word, which are all the words there are.
+    return hints_visible && isCursorAtEndOfInput() && line_editor.getText() == hint_state_text;
 }
 
 bool LineReader::hintChosen()
