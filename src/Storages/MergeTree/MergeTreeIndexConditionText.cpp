@@ -524,11 +524,24 @@ bool MergeTreeIndexConditionText::canAnswerFunctionNode(const ActionsDAG::Node &
     return tokenizerArgumentMatchesIndex(function_name, function_node.getArgumentAt(2));
 }
 
+bool MergeTreeIndexConditionText::answersRewrittenFunctions() const
+{
+    if (has_postprocessor)
+        return false;
+
+    if (!has_preprocessor)
+        return true;
+
+    /// Only `lower` and `upper` of the index column: they give the same result when applied again, so the index stores the
+    /// tokens of the preprocessed column itself. A postprocessor would also have to be matched, so it is not supported.
+    /// Not for a `Nullable` column: the direct read does not keep its NULLs, see https://github.com/ClickHouse/ClickHouse/issues/106922,
+    /// and a function on the preprocessed column, which is not read directly now, must not start to be.
+    return preprocessor->isASCIILowerOrUpper() && header.columns() == 1 && !isNullableOrLowCardinalityNullable(header.getByPosition(0).type);
+}
+
 bool MergeTreeIndexConditionText::isPreprocessedIndexColumn(const RPNBuilderTreeNode & node, const Field & value) const
 {
-    /// Only `lower` and `upper` of the index column: they give the same result when applied again, so the index stores the
-    /// tokens of `node` itself. A postprocessor would also have to be matched, so it is not supported.
-    if (!has_preprocessor || !preprocessor->isASCIILowerOrUpper() || has_postprocessor || !node.isFunction())
+    if (!has_preprocessor || !answersRewrittenFunctions() || !node.isFunction())
         return false;
 
     const auto function_node = node.toFunctionNode();

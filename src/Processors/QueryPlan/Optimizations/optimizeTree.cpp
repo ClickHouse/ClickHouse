@@ -347,7 +347,8 @@ void optimizeTreeSecondPass(
         processAndOptimizeTextIndexFunctions(
             stack,
             nodes,
-            optimization_settings.direct_read_from_text_index && !optimization_settings.enable_parallel_replicas,
+            optimization_settings.direct_read_from_text_index,
+            /*defer_direct_read_to_replicas=*/ optimization_settings.enable_parallel_replicas,
             optimization_settings.find_single_node_read,
             extra_settings);
 
@@ -536,7 +537,12 @@ void optimizeTreeSecondPass(
             [&](auto &)
             {
                 processAndOptimizeTextIndexFunctions(
-                    stack, nodes, /*direct_read_from_text_index=*/ true, optimization_settings.find_single_node_read, extra_settings);
+                    stack,
+                    nodes,
+                    /*direct_read_from_text_index=*/ true,
+                    /*defer_direct_read_to_replicas=*/ false,
+                    optimization_settings.find_single_node_read,
+                    extra_settings);
             });
     }
 

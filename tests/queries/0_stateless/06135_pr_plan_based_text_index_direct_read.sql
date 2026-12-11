@@ -34,6 +34,30 @@ SELECT count(), sum(k) FROM t_text_lower PREWHERE hasToken(s, 'disk') WHERE hasT
 SELECT count(), sum(k) FROM t_text_lower WHERE hasToken(lower(s), 'ERROR');
 SELECT count(), sum(k) FROM t_text_lower WHERE hasToken(lower(s), 'error');
 
+-- A replica does not find the functions rewritten for an index with another preprocessor, so the read stays local and keeps
+-- the direct read, as `force_data_skipping_indices` requires.
+DROP TABLE IF EXISTS t_text_reverse;
+CREATE TABLE t_text_reverse (k UInt64, s String, INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = reverse(s)))
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
+INSERT INTO t_text_reverse SELECT number, if(number % 3 = 0, 'Disk ERROR on node', 'all good') FROM numbers(100000);
+SELECT count(), sum(k) FROM t_text_reverse WHERE hasToken(s, 'ERROR') SETTINGS force_data_skipping_indices = 'idx';
+-- Another index of the table does not matter, only the one the read uses.
+ALTER TABLE t_text_reverse ADD COLUMN s2 String DEFAULT s, ADD INDEX idx2 s2 TYPE text(tokenizer = 'splitByNonAlpha');
+ALTER TABLE t_text_reverse MATERIALIZE COLUMN s2 SETTINGS mutations_sync = 2;
+ALTER TABLE t_text_reverse MATERIALIZE INDEX idx2 SETTINGS mutations_sync = 2;
+SELECT count() > 0 FROM (EXPLAIN SELECT count() FROM t_text_reverse WHERE hasToken(s2, 'ERROR')) WHERE explain LIKE '%ReadFromParallelReplicas%';
+SELECT count(), sum(k) FROM t_text_reverse WHERE hasToken(s2, 'ERROR') SETTINGS force_data_skipping_indices = 'idx2';
+DROP TABLE t_text_reverse;
+
+-- The function on the preprocessed `Nullable` column is not read directly: the direct read does not keep the NULLs.
+DROP TABLE IF EXISTS t_text_nullable;
+CREATE TABLE t_text_nullable (k UInt8, s Nullable(String), INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(s)))
+ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_text_nullable VALUES (1, NULL), (2, 'ERROR'), (3, 'ok');
+SELECT groupArray(k) FROM t_text_nullable WHERE NOT hasToken(lower(s), 'error');
+SELECT groupArray(k) FROM t_text_nullable WHERE NOT hasToken(lower(s), 'error') SETTINGS enable_parallel_replicas = 0;
+DROP TABLE t_text_nullable;
+
 SELECT 'without parallel replicas';
 SELECT count(), sum(k) FROM t_text WHERE hasToken(s, 'error') SETTINGS enable_parallel_replicas = 0;
 SELECT count(), sum(k) FROM t_text_lower WHERE hasToken(s, 'ERROR') SETTINGS enable_parallel_replicas = 0;
