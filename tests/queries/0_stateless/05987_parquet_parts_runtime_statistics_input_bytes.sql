@@ -52,7 +52,7 @@ SELECT
     log_comment,
     ProfileEvents['RuntimeDataflowStatisticsInputBytes'] BETWEEN expected_bytes / 1.1 AND expected_bytes * 1.1 AS input_bytes_match_disk
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND log_comment IN ('05987_two_columns', '05987_one_column', '05987_three_row_groups')
     AND type = 'QueryFinish'
 ORDER BY log_comment;
