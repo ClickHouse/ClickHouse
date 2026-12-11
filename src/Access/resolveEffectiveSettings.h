@@ -17,6 +17,8 @@
 namespace DB
 {
 class AccessControl;
+class SettingsConstraints;
+struct Settings;
 
 /// Collects `role_id` and, transitively, every role granted to it into `roles_info`.
 /// `get_role_function` returns nullptr for a role that cannot be read; such ids land in `skip_ids`
@@ -92,4 +94,13 @@ void checkFeatureTierForPendingAccessEntities(
 /// setting of a disabled tier. A move rewrites no entity, so both users belong to the same snapshot.
 void checkFeatureTierForVisibleUserChange(
     const AccessControl & access_control, const UUID & before_user_id, const UUID & after_user_id);
+
+/// Refuses removing `ids` if that changes, for a new session of `user_id`, a setting that session is constrained on.
+/// `baseline_constraints` and `baseline_settings` are what a new session starts from (the global context).
+void checkSettingsConstraintsOfUserForRemovedAccessEntities(
+    const AccessControl & access_control,
+    const UUID & user_id,
+    const std::vector<UUID> & ids,
+    const SettingsConstraints & baseline_constraints,
+    const Settings & baseline_settings);
 }

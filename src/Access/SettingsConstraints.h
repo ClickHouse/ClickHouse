@@ -127,6 +127,13 @@ public:
     /// constraints bind (CONST, or a min/max/disallowed bound), so that it cannot weaken them.
     void checkRemovedSettings(const SettingsProfileElements & old_elements, const SettingsProfileElements & new_elements) const;
 
+    /// Refuses a change after which a setting these constraints bind is bound differently or gets a different value.
+    void checkConstrainedSettingsKept(
+        const SettingsChanges & values,
+        const SettingsConstraints & new_constraints,
+        const SettingsChanges & new_values,
+        const Settings & baseline_settings) const;
+
     /// Checks whether resetting the specified settings to their defaults violates these constraints.
     /// `after_reset` holds the values the resets land on, which `compatibility` may have derived.
     void checkResetToDefault(const Settings & current_settings, const Settings & after_reset, const std::vector<String> & names, SettingSource source) const;

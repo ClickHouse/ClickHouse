@@ -11,6 +11,8 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/SettingSource.h>
+#include <Common/SettingsChanges.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
 
 #include <algorithm>
@@ -243,6 +245,44 @@ void SettingsConstraints::checkRemovedSettings(const SettingsProfileElements & o
     {
         auto it = constraints.find(name);
         if (!kept_names.contains(name) && it != constraints.end() && it->second != Constraint{})
+            throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION, "Setting {} should not be changed", name);
+    }
+}
+
+void SettingsConstraints::checkConstrainedSettingsKept(
+    const SettingsChanges & values,
+    const SettingsConstraints & new_constraints,
+    const SettingsChanges & new_values,
+    const Settings & baseline_settings) const
+{
+    /// Changes are applied in order, so the last value of a setting is the one in effect.
+    auto last_values = [](const SettingsChanges & changes)
+    {
+        UnorderedMapWithMemoryTracking<String, Field> res;
+        for (const auto & change : changes)
+            res[resolveSettingName(change.name)] = change.value;
+        return res;
+    };
+    auto old_values = last_values(values);
+    auto kept_values = last_values(new_values);
+
+    auto effective = [&](const auto & by_name, const String & name) -> std::optional<Field>
+    {
+        if (auto it = by_name.find(name); it != by_name.end())
+            return it->second;
+        Field value;
+        if (baseline_settings.tryGet(name, value))
+            return value;
+        return std::nullopt;
+    };
+
+    for (const auto & [name, constraint] : constraints)
+    {
+        if (constraint == Constraint{})
+            continue;
+        auto it = new_constraints.constraints.find(name);
+        if (it == new_constraints.constraints.end() || it->second != constraint
+            || effective(old_values, name) != effective(kept_values, name))
             throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION, "Setting {} should not be changed", name);
     }
 }

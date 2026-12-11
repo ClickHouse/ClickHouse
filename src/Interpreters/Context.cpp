@@ -119,6 +119,7 @@
 #include <Access/SettingsProfile.h>
 #include <Access/SettingsProfilesInfo.h>
 #include <Access/SettingsConstraintsAndProfileIDs.h>
+#include <Access/resolveEffectiveSettings.h>
 #include <Access/ExternalAuthenticators.h>
 #include <Access/GSSAcceptor.h>
 #include <Backups/BackupsWorker.h>
@@ -4368,6 +4369,18 @@ void Context::checkSettingsConstraintsForOverwrite(
         if (auto old_entity = id ? storage->tryRead(*id) : nullptr)
             checkRemovedSettings(old_entity, new_entity);
     }
+}
+
+void Context::checkSettingsConstraintsForRemoval(const std::vector<UUID> & ids) const
+{
+    auto current_user_id = getUserID();
+    /// A config-defined admin may drop constraints freely; no user means an internal operation.
+    if (!current_user_id || isUserDefinedInConfig(*current_user_id))
+        return;
+    auto global_context = getGlobalContext();
+    auto new_session_constraints = global_context->getSettingsConstraintsAndCurrentProfiles();
+    checkSettingsConstraintsOfUserForRemovedAccessEntities(
+        getAccessControl(), *current_user_id, ids, new_session_constraints->constraints, global_context->getSettingsRef());
 }
 
 void Context::checkRemovedSettings(const std::shared_ptr<const IAccessEntity> & old_entity, const std::shared_ptr<const IAccessEntity> & new_entity) const
