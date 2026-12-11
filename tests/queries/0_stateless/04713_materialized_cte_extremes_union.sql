@@ -1,6 +1,6 @@
 SET enable_materialized_cte = 1;
 
--- This test covers combining the extremes of the arms. As a join, `INTERSECT` and `EXCEPT` compute the extremes on their result instead.
+-- This test covers combining the extremes of the arms. `INTERSECT ALL` and `EXCEPT ALL` that run as a join compute the extremes on their result instead.
 SET rewrite_intersect_except_all_to_join = 0;
 
 -- `extremes` is pinned per statement: a runner-injected `extremes = 0` removes the extremes

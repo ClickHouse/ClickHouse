@@ -393,6 +393,16 @@ void optimizeTreeSecondPass(
         }
     }
 
+    /// After index analysis, which the estimates of the arms use, and before the joins are optimized.
+    bool set_operations_were_converted = false;
+    traverseQueryPlan(stack, root, NoOp{}, [&](auto & frame_node)
+    {
+        set_operations_were_converted |= tryConvertSetOperationToJoin(frame_node, nodes, optimization_settings);
+    });
+    /// The first pass removed the unused columns while the set-operation step needed all of them.
+    if (set_operations_were_converted && optimization_settings.remove_unused_columns)
+        removeUnusedColumns(root, RemoveUnusedColumnsMode::Global);
+
     /// Compute aggregation hash-table preallocation keys here, BEFORE join runtime filters are added
     /// in the traversal below. A join runtime filter injects a per-execution-random constant into the
     /// probe-side Filter (see `joinRuntimeFilter.cpp`); hashing a plan that contains it would make an

@@ -478,6 +478,9 @@ void markJoinInputsSortedByKey(QueryPlan::Node & node);
 /// Skip the deduplication of the `DISTINCT` after `EXCEPT DISTINCT` executed as RIGHT ANTI. Needs the physical join.
 void skipDeduplicationAfterSetOperationJoin(QueryPlan::Node & node);
 
+/// Execute `INTERSECT ALL` or `EXCEPT ALL` as a logical join where it is expected to be faster. Returns whether it did.
+bool tryConvertSetOperationToJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+
 /// Convert an OUTER join whose null-extended rows cannot survive above it, when the proof comes from
 /// arbitrarily higher in the plan (a filter, or the conditions of an enclosing INNER/SEMI join).
 /// This pass is complementary to `tryConvertOuterJoinToInnerJoin`, which only sees the filter directly

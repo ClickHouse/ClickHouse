@@ -50,3 +50,13 @@ a	String
 1000	167	999	167
 -- A swapped EXCEPT ALL keeps only the right blocks with a row it outputs.
 10000	2
+-- A filter above the operation is pushed into the arms, and the operation still runs as a join.
+1
+-- The join computes the extremes on its result.
+6
+6
+6
+6
+
+6
+6

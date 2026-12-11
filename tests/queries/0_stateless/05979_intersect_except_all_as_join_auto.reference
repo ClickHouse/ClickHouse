@@ -1,0 +1,16 @@
+-- Without statistics, 2 threads are enough.
+set operation
+join
+-- With 4 threads, the join requires 400K distinct rows in the right arm.
+set operation
+join
+set operation
+-- Statistics of the left arm alone do not count.
+join
+-- With 2 threads, the join requires 600K distinct rows.
+join
+-- With 6 threads, join has no lower bounds on distinct rows.
+join
+-- `true` and `false` override the decision.
+join
+set operation

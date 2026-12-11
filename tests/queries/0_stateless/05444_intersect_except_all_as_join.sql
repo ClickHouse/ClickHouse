@@ -122,6 +122,14 @@ SELECT count(), uniqExact(x) FROM (SELECT x FROM t_long_left EXCEPT ALL SELECT x
 SETTINGS query_plan_join_swap_table = 'true', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0,
     use_columns_cache = 0, max_memory_usage = 25000000;
 
+SELECT '-- A filter above the operation is pushed into the arms, and the operation still runs as a join.';
+SELECT countIf(explain LIKE '%Type: inner | Strictness: any%')
+FROM (EXPLAIN actions = 1 SELECT * FROM (SELECT * FROM t_left INTERSECT ALL SELECT * FROM t_right) WHERE a > 200)
+SETTINGS query_plan_join_swap_table = 'false';
+
+SELECT '-- The join computes the extremes on its result.';
+SELECT number % 7 AS x FROM numbers(30) EXCEPT ALL SELECT number % 6 FROM numbers(30) SETTINGS extremes = 1;
+
 DROP TABLE t_left;
 DROP TABLE t_right;
 DROP TABLE t_long_left;
