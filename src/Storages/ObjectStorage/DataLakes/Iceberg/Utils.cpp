@@ -1067,7 +1067,6 @@ void checkEntries(
     }
 }
 
-/// Field ids are assigned by position only when no field of the partition spec has one.
 void checkPartitionFieldIds(const Poco::JSON::Array::Ptr & fields, std::string_view field_path, const String & metadata_file_path)
 {
     const auto field_ids = getPartitionSpecFieldIds(fields);
