@@ -11,6 +11,7 @@
 #include <Storages/ColumnSize.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/IStorageWriteSession.h>
+#include <Storages/MinMaxCountStatistics.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Storages/TableLockHolder.h>
@@ -44,6 +45,7 @@ class ASTInsertQuery;
 struct Settings;
 
 class AlterCommands;
+class SettingsChanges;
 class MutationCommands;
 struct PartitionCommand;
 using PartitionCommands = std::vector<PartitionCommand>;
@@ -199,6 +201,10 @@ public:
     /// Returns true if the storage replicates SELECT, INSERT and ALTER commands among replicas.
     virtual bool supportsReplication() const { return false; }
 
+    /// Returns true if the storage supports `ALTER ... MODIFY/RESET SETTING ... ON LOCAL GROUP`
+    /// (per-replica-group settings overrides in Shared Catalog).
+    virtual bool supportsLocalGroupSettings() const { return false; }
+
     /// Returns true if the storage supports parallel insert.
     /// If false, each INSERT query will call write() only once.
     /// Different INSERT queries may write in parallel regardless of this value.
@@ -250,6 +256,9 @@ public:
     /// Returns true if the storage supports columns with dynamic structure (like JSON or Dynamic types).
     virtual bool supportsColumnsWithDynamicStructure() const { return false; }
 
+    /// Returns true if a column with the `Quantized` codec is allowed: the storage stores its codes, or no data of its own.
+    virtual bool supportsQuantizedCodec() const { return false; }
+
     /// Returns true if a storage snapshot captured now can be read later and is guaranteed to return
     /// exactly the data that existed at capture time, even if the table is concurrently written or merged.
     /// Used for atomic `CREATE MATERIALIZED VIEW ... POPULATE`, which pins such a snapshot and populates
@@ -293,6 +302,10 @@ public:
     /// Same as getColumnSizes() but may return nullopt in some specific engines like Merge/Alias,
     /// and covers only the data visible to the user of `query_context`.
     virtual std::optional<ColumnSizeByName> tryGetColumnSizes(const ContextPtr & /*query_context*/) const { return getColumnSizes(); }
+
+    /// The physical columns that `read` with `query_context` cannot read, e.g. of a type the read path chosen by the
+    /// settings of the query does not support. A query that needs no column reads another column to count its rows.
+    virtual NameSet getUnreadableColumns(const ContextPtr & /*query_context*/) const { return {}; }
 
     /// Optional size information of each secondary index.
     /// Valid only for MergeTree family.
@@ -669,6 +682,14 @@ public:
         AlterLockHolder & alter_lock_holder,
         DDLGuardPtr & ddl_guard);
 
+    /// Computes the runtime-only settings overrides of this replica's group after `commands` from `current`,
+    /// and checks them like a settings ALTER, see `supportsLocalGroupSettings`.
+    virtual SettingsChanges prepareLocalGroupSettings(const SettingsChanges & current, const AlterCommands & commands, ContextPtr context) const;
+
+    /// Replaces the runtime-only settings overrides of this replica's group. With `apply = false` only stores
+    /// them, so that a following settings change applies them. Executes under alter lock.
+    virtual void setLocalGroupSettings(SettingsChanges overrides, AlterLockHolder & alter_lock_holder, bool apply);
+
     /// Updates metadata that can be changed by other processes
     /// Return true if external metadata exists and was updated.
     virtual void updateExternalDynamicMetadataIfExists(ContextPtr /* context */) { }
@@ -768,14 +789,22 @@ public:
     /** Hand over rows that are still buffered in memory, before any database is shut down.
       *
       * A `Buffer` table writes into another table, which may live in another database or be another
-      * `Buffer`. Databases shut down one at a time in name order, so by the time a `Buffer` prepares
-      * for shutdown its destination can already be gone, and one pass moves rows at most one link
+      * `Buffer`. Tables are prepared for shutdown one at a time, so by the time a `Buffer` prepares
+      * its destination can already be prepared, and one pass moves rows at most one link
       * down a chain. `DatabaseCatalog` therefore calls this for every table first, repeating while
       * rows keep moving; the return value is the number of buffers this call actually flushed.
       */
     virtual size_t flushBufferedRowsBeforeShutdown() { return 0; }
 
     virtual void flushAndPrepareForShutdown() {}
+
+    /// Whether the table writes into other tables in the background. `DatabaseCatalog` stops such tables before flushing
+    /// buffers on shutdown, so the answer must not resolve other tables.
+    virtual bool hasBackgroundWrites() const { return false; }
+
+    /// Stops and joins that background work, keeping the table writable. Only server shutdown calls it: a failed
+    /// `DROP DATABASE` prepares its tables for shutdown and leaves them attached.
+    virtual void stopBackgroundWrites() {}
 
     /// Asks table to stop executing some action identified by action_type
     /// If table does not support such type of lock, and empty lock is returned
@@ -911,6 +940,11 @@ public:
     };
     virtual std::optional<ColumnDefaultnessStats>
     getColumnDefaultnessStats(const String & /*column_name*/, const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr) const { return {}; }
+
+    /// Exact `min`, `max` (both `Null` if there are no non-NULL values) and number of non-NULL values of each column,
+    /// together with the number of rows, taken from the table metadata without reading the data.
+    virtual std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & /*columns*/, const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr) const { return {}; }
 
     /// If it is possible to quickly determine exact number of bytes for the table on storage:
     /// - memory (approximated, resident)

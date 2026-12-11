@@ -176,7 +176,7 @@ std::string scrubSecrets(std::string_view text, const Strings & secrets)
 
 Strings collectRequestCredentials(const std::string & uri, const Strings & request_secrets)
 {
-    Strings secrets = presignedURLCredentials(uri);
+    Strings secrets = urlCredentials(uri);
     secrets.insert(secrets.end(), request_secrets.begin(), request_secrets.end());
     std::ranges::sort(secrets);
     secrets.erase(std::ranges::unique(secrets).begin(), secrets.end());

@@ -9,6 +9,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -87,7 +88,13 @@ ColumnPtr executeNumComparison(const NumComparisonTable & table, const IColumn &
         throw Exception(
             ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of second argument of function {}", right.getName(), function_name);
 
-    return compare(table[left_argument.type_position][right_argument.type_position], left_argument, right_argument, left.size());
+    const NumComparisonKernels & kernels = table[left_argument.type_position][right_argument.type_position];
+    /// A pair of a 512-bit integer with another type has no loops: the caller converts such arguments in advance.
+    if (!kernels.vector_vector)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "No comparison of the columns {} and {} in function {}", left.getName(), right.getName(), function_name);
+
+    return compare(kernels, left_argument, right_argument, left.size());
 }
 
 ColumnPtr executeNumComparisonOfSameType(const NumComparisonSameTypeTable & table, const IColumn & left, const IColumn & right)
@@ -117,7 +124,7 @@ struct CompiledComparisonType
 template <typename T>
 DataTypePtr createNumberType()
 {
-    return std::make_shared<DataTypeNumber<T>>();
+    return make_intrusive<DataTypeNumber<T>>();
 }
 
 template <typename... Ts>

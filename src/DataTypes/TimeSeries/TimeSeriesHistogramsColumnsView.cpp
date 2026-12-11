@@ -5,6 +5,8 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -53,7 +55,7 @@ namespace
 
         explicit TupleSource(Tuple & tuple_) : tuple(tuple_)
         {
-            const size_t expected_size = Registry::getAll().size() + 1;
+            const size_t expected_size = Registry::getPayloadElements().size() + 1;
             if (tuple.tupleSize() != expected_size)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "A tuple of histogram samples must have {} elements, got {}: {}",
                     expected_size, tuple.tupleSize(), tuple.getName());
@@ -61,7 +63,7 @@ namespace
 
         [[nodiscard]] auto & timestamps() const { return tuple.getColumn(Registry::getTimestampPosition()); }
         [[nodiscard]] auto & element(Element element) const { return tuple.getColumn(Registry::getTuplePosition(element)); }
-        static const ColumnArray::Offsets * outerOffsets() { return nullptr; }
+        static std::optional<ColumnArray::OffsetsView> outerOffsets() { return {}; }
     };
 
     template <typename Tuple>
@@ -77,7 +79,7 @@ namespace
 
         [[nodiscard]] const IColumn & timestamps() const { return tuple.timestamps(); }
         [[nodiscard]] const IColumn & element(Element element) const { return tuple.element(element); }
-        [[nodiscard]] const ColumnArray::Offsets * outerOffsets() const { return &array.getOffsets(); }
+        [[nodiscard]] std::optional<ColumnArray::OffsetsView> outerOffsets() const { return array.getOffsets(); }
 
     private:
         static const ColumnTuple & getTuple(const ColumnArray & array)
@@ -98,7 +100,7 @@ namespace
 
         [[nodiscard]] IColumn & timestamps() const { return *timestamps_column; }
         [[nodiscard]] IColumn & element(Element element) const { return *payload[static_cast<size_t>(element)]; }
-        static const ColumnArray::Offsets * outerOffsets() { return nullptr; }
+        static std::optional<ColumnArray::OffsetsView> outerOffsets() { return {}; }
     };
 
     /// The columns of a mutable view, for its read-only counterpart; `timestamps` and `outerOffsets` only for a view with timestamps.
@@ -109,7 +111,7 @@ namespace
 
         [[nodiscard]] IColumn & timestamps() const { return view.timestamps; }
         [[nodiscard]] IColumn & element(Element element) const { return view.getPayloadColumn(element); }
-        [[nodiscard]] const ColumnArray::Offsets * outerOffsets() const { return view.outer_offsets; }
+        [[nodiscard]] std::optional<ColumnArray::OffsetsView> outerOffsets() const { return view.outer_offsets; }
     };
 
     template <typename View>
@@ -173,7 +175,7 @@ typename TimeSeriesHistogramPayloadColumnsViewImpl<is_const>::Columns
 TimeSeriesHistogramPayloadColumnsViewImpl<is_const>::createPayloadColumns() requires (!is_const)
 {
     Columns result;
-    for (const auto element : Registry::getAll())
+    for (const auto element : Registry::getPayloadElements())
         result[static_cast<size_t>(element)] = Registry::getDataType(element)->createColumn();
     return result;
 }
@@ -207,7 +209,7 @@ TimeSeriesHistogramPayloadColumnsViewImpl<is_const>::getPayloadColumnsInStoredOr
 {
     /// The stored order of the payload is the canonical order of the registry: `getTuplePosition` follows the enum.
     PayloadColumns result;
-    for (const auto element : Registry::getAll())
+    for (const auto element : Registry::getPayloadElements())
         result[static_cast<size_t>(element)] = &getPayloadColumn(element);
     return result;
 }
@@ -235,7 +237,7 @@ template <bool is_const>
 void TimeSeriesHistogramPayloadColumnsViewImpl<is_const>::insertPayloadFrom(
     const TimeSeriesHistogramPayloadColumnsViewImpl<true> & source, size_t row) const requires (!is_const)
 {
-    for (const auto element : Registry::getAll())
+    for (const auto element : Registry::getPayloadElements())
         getPayloadColumn(element).insertFrom(source.getPayloadColumn(element), row);
 }
 
@@ -282,7 +284,7 @@ TimeSeriesHistogramsColumnsViewImpl<is_const>::getColumnsInStoredOrder() const
     StoredColumns result;
     result[Registry::getTimestampPosition()] = &timestamps;
     const auto payload = Base::getPayloadColumnsInStoredOrder();
-    for (const auto element : Registry::getAll())
+    for (const auto element : Registry::getPayloadElements())
         result[Registry::getTuplePosition(element)] = payload[static_cast<size_t>(element)];
     return result;
 }
