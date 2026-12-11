@@ -2252,7 +2252,7 @@ private:
             if (call_responder)
                 call_responder->cancel();
             else if (responder)
-                responder->cancel();
+                responder->cancel(); /// NOLINT(bugprone-use-after-move): null once moved into `call_responder`
             if (new_call_ptr)
             {
                 /// No job holds it: scheduling failed or was not reached.
