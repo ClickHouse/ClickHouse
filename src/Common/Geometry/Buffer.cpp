@@ -336,6 +336,19 @@ Float64 parseFloatPrefix(std::string_view text)
     return is_negative ? -value : value;
 }
 
+/// The value of a numeric parameter, which is limited in length. A number is read in one pass without a look at the query
+/// (`fast_float::from_chars` cannot be interrupted), so a value of any length would keep the query running for as long
+/// as it takes to read it. No meaningful number needs so many characters.
+std::string_view numericParameterValue(std::string_view key, std::string_view value)
+{
+    constexpr size_t max_numeric_value_length = 1000;
+    if (value.size() > max_numeric_value_length)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Too long value of buffer parameter '{}': {} characters, the maximum is {}",
+            excerptForMessage(key), value.size(), max_numeric_value_length);
+    return value;
+}
+
 enum class ParameterSet : UInt8
 {
     Buffer,
@@ -397,12 +410,12 @@ void parseParameters(std::string_view text, ParameterSet set, BufferParameters &
         }
         else if (key == "mitre_limit" || key == "miter_limit")
         {
-            parameters.mitre_limit = parseFloatPrefix(value);
+            parameters.mitre_limit = parseFloatPrefix(numericParameterValue(key, value));
             if (std::isnan(parameters.mitre_limit))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The mitre limit of a buffer cannot be NaN");
         }
         else if (key == "quad_segs")
-            parameters.quad_segs = parseIntegerPrefix(value);
+            parameters.quad_segs = parseIntegerPrefix(numericParameterValue(key, value));
         else if (key == "side" && set == ParameterSet::Buffer)
         {
             if (value == "both")
