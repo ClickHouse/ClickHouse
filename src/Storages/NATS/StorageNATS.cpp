@@ -1060,6 +1060,8 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
 
     /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
     auto parsing_context = makeParsingContext(new_context, *metadata_snapshot);
+    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
+    const auto parsing_format_settings = makeParsingFormatSettings(new_context, *metadata_snapshot);
 
     // Create a stream for each consumer and join them in a union stream
     std::vector<std::shared_ptr<NATSSource>> sources;
@@ -1077,6 +1079,7 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
             block_size,
             (*nats_settings)[NATSSetting::nats_handle_error_mode],
             cycle_epoch);
+        source->setParsingFormatSettings(parsing_format_settings);
         sources.emplace_back(source);
         pipes.emplace_back(source);
 

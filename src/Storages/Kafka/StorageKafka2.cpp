@@ -1585,8 +1585,7 @@ std::optional<size_t> StorageKafka2::streamFromConsumer(KeeperHandlingConsumer &
     /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `modified_context`.
     const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
     auto parsing_context = makeParsingContext(modified_context, *metadata_snapshot);
-    const auto format_settings
-        = StorageKafkaUtils::getBackgroundConsumerFormatSettings(*metadata_snapshot, modified_context, takesDefinerKeyFromNamedCollection());
+    const auto format_settings = makeParsingFormatSettings(modified_context, *metadata_snapshot);
     auto maybe_blocks_and_guard = pollConsumer(consumer, watch, parsing_context, /*poll_max_block_size=*/0, format_settings);
 
     if (isConsumeCancelRequested(cycle_epoch))

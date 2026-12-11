@@ -10,6 +10,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Core/Settings.h>
+#include <Formats/FormatFactory.h>
 #include <Common/Exception.h>
 #include <Common/NamedCollections/NamedCollections.h>
 
@@ -147,15 +148,33 @@ ContextMutablePtr makeParsingContext(const ContextMutablePtr & context, const St
     /// the result, exactly as a view body runs under its definer.
     auto parsing_context = metadata.getSQLSecurityOverriddenContext(context);
 
-    /// The data must be parsed the same way with any definer. The format settings are already pinned to the
-    /// table and the server where the format is built, independently of this context. The only parsing inputs
-    /// left on the context are the parser limits, so pin those to `context` too; everything else stays the
-    /// definer's.
+    /// The data must be parsed the same way with any definer. The caller pins the format settings to the table
+    /// and the server with `makeParsingFormatSettings` and hands them to the format explicitly, so they are not
+    /// taken from this context. The only parsing inputs left on the context are the parser limits, so pin those
+    /// to `context` too; everything else stays the definer's.
     const auto & engine_settings = context->getSettingsRef();
     for (std::string_view name : {"max_parser_depth", "max_parser_backtracks"})
         parsing_context->setSetting(name, engine_settings.get(name));
 
     return parsing_context;
+}
+
+std::optional<FormatSettings> makeParsingFormatSettings(
+    const ContextPtr & context, const StorageInMemoryMetadata & metadata, bool takes_definer_key_from_named_collection)
+{
+    /// Only a `DEFINER` table parses under a context other than the engine one (see `makeParsingContext`), so only it
+    /// needs the format settings pinned away from that context. A table parsed without a definer already parses with
+    /// the engine context, from which the format takes its settings by default: `nullopt` keeps that.
+    if (metadata.sql_security_type != SQLSecurityType::DEFINER || takes_definer_key_from_named_collection)
+        return std::nullopt;
+
+    auto format_settings = getFormatSettings(context);
+
+    /// A schema query of `format_schema_source = 'query'` runs as the definer, like the rest of the parsing.
+    if (format_settings.schema.format_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
+        format_settings.schema.definer_context = metadata.getSQLSecurityOverriddenContext(context);
+
+    return format_settings;
 }
 
 }

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, zookeeper
+# Tags: no-fasttest, zookeeper, no-replicated-database
 # Tag no-fasttest: the `S3Queue`, `NATS` and `RabbitMQ` engines are not built in the fast test.
+# Tag no-replicated-database: a named collection is server-local, so the other replicas of a `Replicated` database
+# lack it and the distributed `CREATE` of a table using it times out.
 
 # A streaming table can't have a definer if it takes the source or the format from a named collection, so that
 # `ALTER NAMED COLLECTION` can't change what is parsed as the definer. The `Kafka` engine is checked in

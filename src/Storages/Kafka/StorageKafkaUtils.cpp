@@ -1209,20 +1209,6 @@ SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const 
     return result;
 }
 
-std::optional<FormatSettings> getBackgroundConsumerFormatSettings(
-    const StorageInMemoryMetadata & metadata, const ContextPtr & consumer_context, bool takes_definer_key_from_named_collection)
-{
-    if (metadata.sql_security_type != SQLSecurityType::DEFINER || takes_definer_key_from_named_collection)
-        return std::nullopt;
-
-    auto format_settings = getFormatSettings(consumer_context);
-    if (format_settings.schema.format_schema_source != FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
-        return std::nullopt;
-
-    format_settings.schema.definer_context = metadata.getSQLSecurityOverriddenContext(consumer_context);
-    return format_settings;
-}
-
 bool checkDependencies(const StorageID & table_id, const ContextPtr & context)
 {
     return !DatabaseCatalog::instance().getReadyDependentViews(table_id, context).empty();

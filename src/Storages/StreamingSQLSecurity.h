@@ -4,6 +4,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 
+#include <optional>
 #include <string_view>
 
 namespace DB
@@ -16,6 +17,7 @@ class ASTCreateQuery;
 class ASTStorage;
 class NamedCollection;
 struct StorageInMemoryMetadata;
+struct FormatSettings;
 
 /// Streaming engines (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`) consume data in the background,
 /// with no user. Parsing can evaluate expressions (for example, in the `Values` format), so its rights come from the
@@ -65,6 +67,16 @@ void checkAlter(const AlterCommands & commands, const String & engine_name);
 /// rights of the definer, while the format, polling, and engine settings still come from `context`. Otherwise, returns
 /// `context` unchanged. Throws if the definer does not exist.
 ContextMutablePtr makeParsingContext(const ContextMutablePtr & context, const StorageInMemoryMetadata & metadata);
+
+/// The `FormatSettings` for parsing the data consumed in the background, built from `context` (the engine context: the
+/// table and the server), so the same data is parsed the same way with any definer rather than under the definer's
+/// settings profile. With `SQL SECURITY DEFINER` the schema query of `format_schema_source = 'query'` still runs as the
+/// definer. Returns `nullopt` when the data is parsed without a definer (not `DEFINER`, or the table takes a key from a
+/// named collection): then the format takes its settings from the parsing context, which is `context` unchanged.
+/// A caller hands the result to the format explicitly so that, unlike `makeParsingContext`, the definer's context is never
+/// consulted for the format settings.
+std::optional<FormatSettings> makeParsingFormatSettings(
+    const ContextPtr & context, const StorageInMemoryMetadata & metadata, bool takes_definer_key_from_named_collection);
 
 /// Returns the "SQL security" section of the documentation of an engine, with `engine` as its arguments in the syntax.
 String documentation(std::string_view engine);

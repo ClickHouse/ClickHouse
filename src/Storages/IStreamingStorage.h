@@ -11,6 +11,7 @@ namespace DB
 {
 
 class ASTSQLSecurity;
+struct FormatSettings;
 
 namespace ActionLocks
 {
@@ -44,6 +45,11 @@ public:
 
     /// `StreamingSQLSecurity::makeParsingContext`, without the definer if the table takes a key from a named collection.
     ContextMutablePtr makeParsingContext(const ContextMutablePtr & context, const StorageInMemoryMetadata & metadata) const;
+
+    /// `StreamingSQLSecurity::makeParsingFormatSettings`: the format settings pinned to the engine `context` for parsing
+    /// the data consumed in the background, so the same data is parsed the same way with any definer. The engine's source
+    /// hands the result to the format explicitly, together with the parsing context from `makeParsingContext`.
+    std::optional<FormatSettings> makeParsingFormatSettings(const ContextPtr & context, const StorageInMemoryMetadata & metadata) const;
 
     /// STOP/PAUSE: block future cycles
     ActionLock getActionLock(StorageActionBlockType action_type) override

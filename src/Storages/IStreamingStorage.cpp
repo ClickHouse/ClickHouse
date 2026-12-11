@@ -1,5 +1,6 @@
 #include <Storages/IStreamingStorage.h>
 
+#include <Formats/FormatSettings.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -65,6 +66,11 @@ ContextMutablePtr IStreamingStorage::makeParsingContext(const ContextMutablePtr 
         return context;
     }
     return StreamingSQLSecurity::makeParsingContext(context, metadata);
+}
+
+std::optional<FormatSettings> IStreamingStorage::makeParsingFormatSettings(const ContextPtr & context, const StorageInMemoryMetadata & metadata) const
+{
+    return StreamingSQLSecurity::makeParsingFormatSettings(context, metadata, takesDefinerKeyFromNamedCollection());
 }
 
 }

@@ -932,6 +932,8 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
 
     /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `pulsar_context`.
     auto parsing_context = makeParsingContext(pulsar_context, *metadata_snapshot);
+    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
+    const auto parsing_format_settings = makeParsingFormatSettings(pulsar_context, *metadata_snapshot);
 
     // Create a stream for each consumer and join them in a union stream
     std::vector<std::shared_ptr<PulsarSource>> sources;
@@ -957,6 +959,7 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
             cycle_epoch,
             /* direct_reader */ false,
             views_changed);
+        source->setParsingFormatSettings(parsing_format_settings);
         sources.emplace_back(source);
         pipes.emplace_back(source);
     }

@@ -1103,6 +1103,8 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
 
     /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
     auto parsing_context = makeParsingContext(new_context, *metadata_snapshot);
+    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
+    const auto parsing_format_settings = makeParsingFormatSettings(new_context, *metadata_snapshot);
 
     for (size_t i = 0; i < num_created_consumers; ++i)
     {
@@ -1111,6 +1113,7 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
             max_execution_time_ms, (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode],
             reject_unhandled_messages, /* ack_in_suffix */false, log, cycle_epoch,
             /* wait_on_worker */wait_on_worker);
+        source->setParsingFormatSettings(parsing_format_settings);
 
         sources.emplace_back(source);
         pipes.emplace_back(source);

@@ -965,6 +965,10 @@ bool StorageFileLog::streamToViews()
 
     /// Parse the data with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
     auto parsing_context = StreamingSQLSecurity::makeParsingContext(new_context, *metadata_snapshot);
+    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
+    /// `FileLog` reads local files and never takes a definer key from a named collection.
+    const auto parsing_format_settings = StreamingSQLSecurity::makeParsingFormatSettings(
+        new_context, *metadata_snapshot, /*takes_definer_key_from_named_collection=*/ false);
 
     read_more_after_skipped_records = false;
     /// Each stream responsible for closing it's files and store meta
@@ -974,7 +978,7 @@ bool StorageFileLog::streamToViews()
     pipes.reserve(max_streams_number);
     for (size_t stream_number = 0; stream_number < max_streams_number; ++stream_number)
     {
-        pipes.emplace_back(std::make_shared<FileLogSource>(
+        auto source = std::make_shared<FileLogSource>(
             *this,
             storage_snapshot,
             parsing_context,
@@ -984,7 +988,9 @@ bool StorageFileLog::streamToViews()
             stream_number,
             max_streams_number,
             (*filelog_settings)[FileLogSetting::handle_error_mode],
-            /* skip_broken_records */ true));
+            /* skip_broken_records */ true);
+        source->setParsingFormatSettings(parsing_format_settings);
+        pipes.emplace_back(std::move(source));
     }
 
     auto input= Pipe::unitePipes(std::move(pipes));

@@ -816,8 +816,7 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
     auto kafka_context = Context::createCopy(getContext());
     kafka_context->makeQueryContext();
     kafka_context->applySettingsChanges(settings_adjustments);
-    const auto format_settings
-        = StorageKafkaUtils::getBackgroundConsumerFormatSettings(*metadata_snapshot, kafka_context, takesDefinerKeyFromNamedCollection());
+    const auto format_settings = makeParsingFormatSettings(kafka_context, *metadata_snapshot);
 
     // Create a stream for each consumer and join them in a union stream
     // Only insert into dependent views and expect that input blocks contain virtual columns
