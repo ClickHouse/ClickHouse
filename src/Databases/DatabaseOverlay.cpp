@@ -28,6 +28,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_database_overlay;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -40,6 +41,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 DatabaseOverlay::DatabaseOverlay(const String & name_, ContextPtr context_)
@@ -831,6 +833,12 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
+        /// A database that is loaded from stored metadata was accepted when it was created, and it must load without the setting.
+        if (isFreshDefinition(args.mode) && !args.context->getSettingsRef()[Setting::enable_database_overlay])
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "`Overlay` is an experimental database engine. Enable the setting `enable_database_overlay` to use it");
+
         Strings sources;
         for (auto & arg : args.engine_args)
         {
@@ -850,7 +858,16 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
 
     factory.registerDatabase("Overlay", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true}, Documentation{
         .description = R"DOCS_MD(
+<ExperimentalBadge/>
+
 The `Overlay` database engine exposes the union of the tables of several existing databases.
+
+<Note>
+This database engine is experimental. To use it, set `enable_database_overlay` to 1 in your configuration files or by using the `SET` command:
+```sql
+SET enable_database_overlay=1
+```
+</Note>
 
 ## Creating a database {#creating-a-database}
 
@@ -877,6 +894,7 @@ A name is resolved in the first source database where the user can see a table w
         .examples = {{
             "Combining the tables of two databases",
             R"(
+SET enable_database_overlay = 1;
 CREATE DATABASE db1;
 CREATE DATABASE db2;
 CREATE TABLE db1.a (x UInt8) ENGINE = Memory;

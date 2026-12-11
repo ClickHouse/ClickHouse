@@ -6,7 +6,18 @@ title: 'Overlay'
 doc_type: 'reference'
 ---
 
+import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+<ExperimentalBadge/>
+
 The `Overlay` database engine exposes the union of the tables of several existing databases.
+
+<Note>
+This database engine is experimental. To use it, set `enable_database_overlay` to 1 in your configuration files or by using the `SET` command:
+```sql
+SET enable_database_overlay=1
+```
+</Note>
 
 ## Creating a database {#creating-a-database}
 
@@ -32,6 +43,7 @@ A name is resolved in the first source database where the user can see a table w
 ## Example {#example}
 
 ```sql
+SET enable_database_overlay = 1;
 CREATE DATABASE db1;
 CREATE DATABASE db2;
 CREATE TABLE db1.a (x UInt8) ENGINE = Memory;
