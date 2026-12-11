@@ -300,6 +300,6 @@ TEST(Common, SensitiveDataMaskerTryWipeThrow)
 
     EXPECT_FALSE(masker_with_throw.tryWipeSensitiveDataThrow("no hit"));
     EXPECT_EQ(masker_with_throw.tryWipeSensitiveDataThrow("aaa").value(), "--a--");
-    EXPECT_THROW(static_cast<void>(masker_with_throw.tryWipeSensitiveDataThrow("a secret")), DB::Exception);
-    EXPECT_THROW(static_cast<void>(masker_with_throw.tryWipeSensitiveDataThrow("secret")), DB::Exception);
+    /// A matching `throw_on_match` rule is not checked here: it throws a `LOGICAL_ERROR` exception,
+    /// which aborts the process in debug and sanitizer builds.
 }
