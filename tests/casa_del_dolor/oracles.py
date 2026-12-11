@@ -224,9 +224,10 @@ class ElOraculoDeTablas:
 
     # Errors caused by the data, not the server, e.g. a mutation stuck on `MODIFY COLUMN` to a non-Nullable type
     # over NULLs retries forever. `CANNOT_PARSE_*`, `CANNOT_CONVERT_TYPE`, out of range, `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`,
-    # and `NO_COMMON_TYPE`, which a comparison of a number with a non-constant `String` throws only when it runs
+    # `CANNOT_READ_ARRAY_FROM_TEXT` (`MODIFY COLUMN` from `String` to `Array`), and `NO_COMMON_TYPE`,
+    # which a comparison of a number with a non-constant `String` throws only when it runs
     DATA_CONVERSION_ERRORS = (
-        "(6, 25, 26, 27, 38, 41, 70, 72, 321, 349, 376, 386, 407, 441, 467, 675, 676)"
+        "(6, 25, 26, 27, 38, 41, 70, 72, 130, 321, 349, 376, 386, 407, 441, 467, 675, 676)"
     )
     # The same errors in a replicated mutation, which records them in its queue entry too. The code is only in the text.
     # `FAULT_INJECTED` (710) comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` (241) with
@@ -249,7 +250,7 @@ class ElOraculoDeTablas:
         "broken data part(s)",
         "shared catalog replica(s) needing recovery",
         "shared catalog drop/detach error(s)",
-        "readonly replica(s)",
+        "replica(s) readonly for over 3 minutes",
         "part(s) with excessive errors",
         "replica(s) with REPLICA_ALREADY_EXISTS errors",
         "replication queue exception(s)",
@@ -266,9 +267,13 @@ class ElOraculoDeTablas:
         "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'POTENTIALLY', '_BROKEN', '_DATA', '_PART', '%') ORDER BY event_time DESC LIMIT 3;",
         "",
         "",
-        "SELECT database, table, last_exception FROM system.replicas WHERE readonly_start_time IS NOT NULL LIMIT 3;",
+        # A table stuck shutting down is readonly without any error recorded
+        "SELECT database, table, readonly_duration, multiIf(is_session_expired, 'Keeper session expired', "
+        "zookeeper_exception != '', zookeeper_exception, last_queue_update_exception != '', last_queue_update_exception, "
+        "'no error recorded, the table may be stuck shutting down') FROM system.replicas "
+        "WHERE readonly_start_time < now() - toIntervalSecond(180) LIMIT 3;",
         f"SELECT database, table, part_name, exception FROM system.part_log WHERE {UNEXPECTED_PART_ERROR} AND event_time > (now() - toIntervalSecond(60)) ORDER BY event_time DESC LIMIT 3;",
-        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') ORDER BY event_time DESC LIMIT 3;",
+        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') AND message NOT ILIKE '%/digest%already exists and contains unexpected value%' ORDER BY event_time DESC LIMIT 3;",
         f"SELECT database, table, last_exception FROM system.replication_queue WHERE {UNEXPECTED_QUEUE_ERROR} LIMIT 3;",
         "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'LOGICAL', '_ERROR', '%') ORDER BY event_time DESC LIMIT 3;",
         "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CORRUPTED', '_DATA', '%') ORDER BY event_time DESC LIMIT 3;",
@@ -297,7 +302,9 @@ class ElOraculoDeTablas:
                     (SELECT t.1 x, t.2 y FROM (
                      SELECT arrayJoin(arrayZip(
                        [countIf(msg ILIKE concat('%','POTENTIALLY','_BROKEN','_DATA','_PART','%')),
-                        countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%')),
+                        -- `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected
+                        countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%')
+                                AND msg NOT ILIKE '%/digest%already exists and contains unexpected value%'),
                         countIf(msg ILIKE concat('%','LOGICAL','_ERROR','%')),
                         countIf(msg ILIKE concat('%','CORRUPTED','_DATA','%')),
                         countIf(msg ILIKE concat('%','CHECKSUM','_DOESNT','_MATCH','%')),
@@ -315,7 +322,8 @@ class ElOraculoDeTablas:
                     -- Aggregated like every other check: unaggregated it emits one row per replica and shifts all later checks
                     (SELECT greatest(sum(value), 0)::UInt64 x, 5 y FROM clusterAllReplicas(default, system.metrics) WHERE "name" = 'SharedCatalogDropDetachLocalTablesErrors')
                      UNION ALL
-                    (SELECT count() x, 6 y FROM clusterAllReplicas(default, system.replicas) WHERE readonly_start_time IS NOT NULL)
+                    -- Replicas are readonly during a Keeper outage and retry reconnecting at least every 10 seconds
+                    (SELECT count() x, 6 y FROM clusterAllReplicas(default, system.replicas) WHERE readonly_start_time < now() - toIntervalSecond(180))
                      UNION ALL
                     (SELECT count() x, 7 y FROM (SELECT part_name FROM clusterAllReplicas(default, system.part_log)
                      WHERE {self.UNEXPECTED_PART_ERROR} AND event_time > (now() - toIntervalSecond(60))

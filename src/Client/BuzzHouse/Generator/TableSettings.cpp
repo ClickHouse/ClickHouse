@@ -24,6 +24,12 @@ static const auto highRangeSetting
 static const auto highRangeNonZeroSetting
     = CHSetting(highRangeNonZero, {"1", "2", "4", "8", "32", "64", "1024", "2048", "4096", "16384"}, false);
 
+/// For test-only sleeps: `sleep_before_loading_outdated_parts_ms` can't be interrupted, so hours-long values outlast a shutdown.
+static const auto shortSleepMsSetting = CHSetting(
+    [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 5000)); },
+    {"0", "1", "100", "1000", "5000"},
+    false);
+
 static const auto indexGranularityBytesSetting = CHSetting(
     [](RandomGenerator & rg, FuzzConfig &)
     {
@@ -93,6 +99,8 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          false)},
     {"background_task_preferred_step_execution_time_ms", highRangeSetting},
     {"cache_populated_by_fetch", trueOrFalseSetting},
+    {"cache_temporarily_for_merges", trueOrFalseSetting},
+    {"check_part_use_direct_io", trueOrFalseSetting},
     {"check_sample_column_is_correct", trueOrFalseSetting},
     {"cleanup_delay_period", highRangeSetting},
     {"cleanup_delay_period_random_add", highRangeSetting},
@@ -106,6 +114,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"compatibility_allow_sampling_expression_not_in_primary_key", trueOrFalseSetting},
     {"compress_marks", trueOrFalseSetting},
     {"compress_per_column_in_compact_parts", trueOrFalseSetting},
+    {"compress_per_substream_in_compact_parts", trueOrFalseSetting},
     {"compress_primary_key", trueOrFalseSetting},
     {"compute_exact_num_defaults_for_sparse_columns", trueOrFalseSetting},
     {"concurrent_part_removal_threshold",
@@ -114,6 +123,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"concurrent_part_removal_threshold_for_remote_disk",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 100)); }, {}, false)},
+    {"count_affected_rows_in_mutations", trueOrFalseSetting},
     {"dead_blobs_to_delay_insert", highRangeSetting},
     {"dead_blobs_to_throw_insert", highRangeSetting},
     {"deduplicate_merge_projection_mode",
@@ -126,6 +136,9 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          {"'ignore'", "'throw'", "'drop'", "'rebuild'"},
          false)},
     {"deduplication_hashes_cache_update_wait_ms", highRangeSetting},
+    {"delay_merges_after_startup_seconds",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 10)); }, {}, false)},
     {"detach_not_byte_identical_parts", trueOrFalseSetting},
     {"detach_old_local_parts_when_cloning_replica", trueOrFalseSetting},
     {"disable_detach_partition_for_zero_copy_replication", trueOrFalseSetting},
@@ -357,6 +370,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 100)); },
          {"0", "1", "2", "8", "10", "100"},
          false)},
+    {"merge_memory_estimate_per_source_part_column", bytesRangeSetting},
     {"merge_selecting_sleep_ms", highRangeSetting},
     {"merge_selecting_sleep_slowdown_factor",
      CHSetting(
@@ -572,6 +586,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          },
          {},
          false)},
+    {"persist_ttl_merge_times", trueOrFalseSetting},
     {"prefer_fetch_merged_part_size_threshold", bytesRangeSetting},
     {"prefer_fetch_merged_part_time_threshold", highRangeSetting},
     {"prewarm_mark_cache", trueOrFalseSetting},
@@ -635,6 +650,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          },
          {"'basic'", "'with_types'", "'with_missing_columns'"},
          false)},
+    {"serialize_statistics_bounds_with_column_type", trueOrFalseSetting},
     {"share_nested_offsets", trueOrFalseSetting},
     {"shared_merge_tree_activate_coordinated_merges_tasks", trueOrFalseSetting},
     {"shared_merge_tree_blobs_list_inline_file_max_bytes", bytesRangeSetting},
@@ -652,6 +668,9 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"shared_merge_tree_interserver_http_timeout_ms", highRangeSetting},
     {"shared_merge_tree_leader_update_period_random_add_seconds", highRangeSetting},
     {"shared_merge_tree_leader_update_period_seconds", highRangeSetting},
+    {"shared_merge_tree_max_noop_updates_from_leader",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 100)); }, {}, false)},
     {"shared_merge_tree_max_outdated_parts_to_process_at_once", highRangeSetting},
     {"shared_merge_tree_max_parts_update_backoff_ms", highRangeSetting},
     {"shared_merge_tree_max_parts_update_leaders_in_total", highRangeSetting},
@@ -675,6 +694,9 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"shared_merge_tree_merge_coordinator_min_period_ms", highRangeSetting},
     {"shared_merge_tree_merge_worker_fast_timeout_ms", highRangeSetting},
     {"shared_merge_tree_merge_worker_regular_timeout_ms", highRangeSetting},
+    {"shared_merge_tree_metadata_cache_hint_receive_timeout_ms",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 5000)); }, {}, false)},
     {"shared_merge_tree_outdated_parts_group_size", rowsRangeSetting},
     {"shared_merge_tree_partitions_hint_ratio_to_reload_merge_pred_for_mutations", probRangeSetting},
     {"shared_merge_tree_parts_load_batch_size",
@@ -682,6 +704,9 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 128)); },
          {"0", "1", "2", "8", "10", "100"},
          false)},
+    {"shared_merge_tree_parts_update_leader_tables_budget_factor",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<double>(0.2, 0.2, 0.0, 4.0)); }, {}, false)},
     {"shared_merge_tree_postpone_next_merge_for_locally_merged_parts_ms", highRangeSetting},
     {"shared_merge_tree_postpone_next_merge_for_locally_merged_parts_rows_threshold", rowsRangeSetting},
     {"shared_merge_tree_range_for_merge_window_size", highRangeNonZeroSetting},
@@ -707,8 +732,8 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          {"0", "1", "2", "8", "10", "100"},
          false)},
     {"skip_empty_columns_on_insert", trueOrFalseSetting},
-    {"sleep_before_commit_local_part_in_replicated_table_ms", highRangeSetting},
-    {"sleep_before_loading_outdated_parts_ms", highRangeSetting},
+    {"sleep_before_commit_local_part_in_replicated_table_ms", shortSleepMsSetting},
+    {"sleep_before_loading_outdated_parts_ms", shortSleepMsSetting},
     {"string_serialization_version",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
@@ -871,6 +896,20 @@ static std::unordered_map<String, CHSetting> rangeHashedLayoutSettings = {
     {"CONVERT_NULL_RANGE_BOUND_TO_OPEN", trueOrFalseSettingNoOracle},
     {"RANGE_LOOKUP_STRATEGY", CHSetting([](RandomGenerator & rg, FuzzConfig &) { return rg.nextBool() ? "'min'" : "'max'"; }, {}, false)}};
 
+/// The index polygon layouts. Each level of depth splits a cell into 16: depth 10 with `MIN_INTERSECTIONS 0` takes over 25 GB
+/// for 200 polygons, and ignores `max_memory_usage`
+static std::unordered_map<String, CHSetting> polygonIndexLayoutSettings
+    = {{"MAX_DEPTH", CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 6)); }, {}, false)},
+       {"MIN_INTERSECTIONS",
+        CHSetting(
+            [](RandomGenerator & rg, FuzzConfig &)
+            {
+                static const DB::Strings values = {"0", "1", "2", "5", "10"};
+                return rg.pickRandomly(values);
+            },
+            {},
+            false)}};
+
 /// Also used by SSD cache layouts, whose storage settings are generated together in `generateNextCreateDictionary`
 static std::unordered_map<String, CHSetting> cachedLayoutSettings = {
     {"ALLOW_READ_EXPIRED_KEYS", trueOrFalseSettingNoOracle},
@@ -908,7 +947,6 @@ static const auto icebergSecondsSetting = CHSetting(
 static std::unordered_map<String, CHSetting> icebergTableOnlySettings
     = {{"allow_experimental_cleanup_old_data_files_compaction", trueOrFalseSetting},
        {"allow_experimental_iceberg_compaction", trueOrFalseSetting},
-       {"iceberg_compaction_commit_batch_size", rowsRangeSetting},
        {"iceberg_compaction_data_cleanup", icebergSecondsSetting},
        {"iceberg_compaction_delay_bias", icebergSecondsSetting},
        {"iceberg_compaction_lock_lease_seconds", icebergSecondsSetting},
@@ -1239,6 +1277,9 @@ static std::unordered_map<String, CHSetting> timeSeriesTableSettings = {
          false)},
     {"metric_families_deduplication_cache_expiration_seconds", timeSeriesSecondsSetting},
     {"metric_families_deduplication_cache_size_bytes", bytesRangeSetting},
+    {"native_histogram_bucket_limit",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 200)); }, {}, false)},
     {"recent_samples_bucket_step_seconds", timeSeriesSecondsSetting},
     {"recent_samples_index_granularity", highRangeNonZeroSetting},
     {"recent_samples_index_granularity_bytes", indexGranularityBytesSetting},
@@ -1911,6 +1952,7 @@ void loadFuzzerTableSettings(const FuzzConfig & fc, const bool has_cloud_feature
         hashedLayoutSettings.erase(entry);
         hashedArrayLayoutSettings.erase(entry);
         rangeHashedLayoutSettings.erase(entry);
+        polygonIndexLayoutSettings.erase(entry);
         cachedLayoutSettings.erase(entry);
         dataLakeSettings.erase(entry);
         icebergTableOnlySettings.erase(entry);
@@ -2134,10 +2176,10 @@ void loadFuzzerTableSettings(const FuzzConfig & fc, const bool has_cloud_feature
          {REGEXP_TREE, {}},
          {SPARSE_HASHED, hashedLayoutSettings},
          {SSD_CACHE, cachedLayoutSettings},
-         {POLYGON, {}},
+         {POLYGON, polygonIndexLayoutSettings},
          {POLYGON_SIMPLE, {}},
-         {POLYGON_INDEX_EACH, {}},
-         {POLYGON_INDEX_CELL, {}}});
+         {POLYGON_INDEX_EACH, polygonIndexLayoutSettings},
+         {POLYGON_INDEX_CELL, polygonIndexLayoutSettings}});
 
     for (const auto & entry : fc.hot_table_settings)
     {

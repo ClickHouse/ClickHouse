@@ -203,6 +203,10 @@ message SpecialVal {
         VAL_NON_LEAP_DAY = 73;
         VAL_BEYOND_INT256 = 74;
         VAL_FLOAT64_MAX_SCIENTIFIC = 75;
+        MIN_INT512 = 76;
+        MAX_INT512 = 77;
+        MAX_UINT512 = 78;
+        VAL_BEYOND_INT512 = 79;
     }
     required SpecialValEnum val = 1;
     optional bool paren = 2;
@@ -222,6 +226,8 @@ enum Integers {
     Int128 = 11;
     Int256 = 12;
     Int = 13;
+    UInt512 = 14;
+    Int512 = 15;
 }
 
 enum FloatingPoints {
@@ -257,11 +263,13 @@ message DateTimeTp {
 }
 
 /// When `mid_upper` and `mid_lower` are set, the value is 256-bit: upper:mid_upper:mid_lower:lower
+/// With 4 `high` limbs it is 512-bit, they go above `upper` with the least significant first
 message HugeIntLiteral {
     required int64 upper = 1;
     required uint64 lower = 2;
     optional uint64 mid_upper = 3;
     optional uint64 mid_lower = 4;
+    repeated uint64 high = 5;
 }
 
 message UHugeIntLiteral {
@@ -269,6 +277,7 @@ message UHugeIntLiteral {
     required uint64 lower = 2;
     optional uint64 mid_upper = 3;
     optional uint64 mid_lower = 4;
+    repeated uint64 high = 5;
 }
 
 message IntLiteral {
@@ -1306,6 +1315,7 @@ message DecimalN {
         D64 = 2;
         D128 = 3;
         D256 = 4;
+        D512 = 5;
     }
     required DecimalPrecision precision = 1;
     required uint32 scale = 2;
@@ -1783,6 +1793,8 @@ message CreateTable {
     required TableEngine engine = 9;
     optional CreateTableSelect as_select_stmt = 10;
     optional string comment = 11;
+    /// ATTACH with a full definition instead of CREATE
+    optional bool is_attach = 12;
 }
 
 enum SQLObject {
@@ -2417,10 +2429,11 @@ message Alter {
 message Attach {
     required SQLObject sobject = 1;
     required SQLObjectName object = 2;
-    optional string uuid = 3;
+    reserved 3;
     optional Cluster cluster = 4;
     optional bool as_replicated = 5;
     optional SettingValues setting_values = 6;
+    optional bool if_not_exists = 7;
 }
 
 message Detach {
@@ -2430,6 +2443,7 @@ message Detach {
     optional bool permanently = 4;
     optional bool sync = 5;
     optional SettingValues setting_values = 6;
+    optional bool if_exists = 7;
 }
 
 message LightweightSyncReplica {
@@ -2623,6 +2637,16 @@ message SystemCommand {
         ResetFileLog reset_filelog = 127;
         bool drop_ai_call_result_cache = 128;
     }
+    /// The optional `FOR <storage>` clause of `DROP SCHEMA CACHE`
+    enum SchemaCacheStorage {
+        SC_AZURE = 1;
+        SC_FILE = 2;
+        SC_GCS = 3;
+        SC_HDFS = 4;
+        SC_S3 = 5;
+        SC_URL = 6;
+    }
+    optional SchemaCacheStorage schema_cache_storage = 129;
 }
 
 message FlushObjectStorageQueue {
