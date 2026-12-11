@@ -632,6 +632,9 @@
     M(StringValueFilterValuesChecked, "Number of string values checked during a scan against a filter extracted from a substring search condition in PREWHERE.", ValueType::Number) \
     M(StringValueFilterValuesReplaced, "Number of non-matching string values replaced with empty strings during a scan by a filter extracted from a substring search condition in PREWHERE.", ValueType::Number) \
     M(StringValueFilterBytesSkipped, "Number of bytes of non-matching string values that were not copied into a column during a scan due to a filter extracted from a substring search condition in PREWHERE.", ValueType::Bytes) \
+    M(StringDeduplicationValuesRead, "Number of string values that went through the match finder which looks for repeated values while a String column is read from a MergeTree part (see the setting `deduplicate_strings_on_read`).", ValueType::Number) \
+    M(StringDeduplicationValuesDeduplicated, "Number of string values that repeated an earlier value of the block and were not copied into the column while it was read from a MergeTree part.", ValueType::Number) \
+    M(StringDeduplicationBytesDeduplicated, "Number of bytes of repeated string values that were not copied into a column while it was read from a MergeTree part.", ValueType::Bytes) \
     M(LoadedDataParts, "Number of data parts loaded by MergeTree tables during initialization.", ValueType::Number) \
     M(LoadedDataPartsMicroseconds, "Microseconds spent by MergeTree tables for loading data parts during initialization.", ValueType::Microseconds) \
     M(FilteringMarksWithPrimaryKeyProcessedMarks, "Total marks processed during PK analysis.", ValueType::Number) \

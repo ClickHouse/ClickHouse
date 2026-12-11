@@ -39,6 +39,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
 #include <Interpreters/ExpressionActions.h>
+#include <DataTypes/Serializations/StringDeduplicator.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
@@ -428,6 +429,8 @@ namespace Setting
     extern const SettingsBool apply_row_policy_after_final;
     extern const SettingsBool apply_prewhere_after_final;
     extern const SettingsBool apply_string_filters_during_scan;
+    extern const SettingsBool deduplicate_strings_on_read;
+    extern const SettingsFloat deduplicate_strings_on_read_min_compression_ratio;
     extern const SettingsBool defer_partition_pruning_after_final;
     extern const SettingsBool distributed_index_analysis_only_on_coordinator;
 }
@@ -6574,6 +6577,15 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             query_info.prewhere_info->prewhere_actions,
             query_info.prewhere_info->prewhere_column_name,
             query_info.row_level_filter ? &query_info.row_level_filter->actions : nullptr);
+    }
+
+    /// Read the `String` columns that compress well with their repeated values stored once, as `ColumnReplicated`.
+    /// The algorithms that merge the rows of a `FINAL` query insert the rows of the source columns one by one
+    /// into ordinary columns, so they need ordinary source columns.
+    if (context->getSettingsRef()[Setting::deduplicate_strings_on_read] && !isQueryWithFinal())
+    {
+        reader_settings.string_deduplication = std::make_shared<StringDeduplicationController>(
+            context->getSettingsRef()[Setting::deduplicate_strings_on_read_min_compression_ratio]);
     }
 
     /// Initializing parallel replicas coordinator with empty ranges to read in case of

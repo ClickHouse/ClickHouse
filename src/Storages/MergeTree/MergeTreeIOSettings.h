@@ -18,6 +18,7 @@ struct MergeTreeSettings;
 using MergeTreeSettingsPtr = std::shared_ptr<const MergeTreeSettings>;
 struct Settings;
 class IMergeTreeDataPart;
+class StringDeduplicationController;
 using MergeTreeDataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 
 class MMappedFileCache;
@@ -145,6 +146,9 @@ struct MergeTreeReaderSettings
     /// String values that do not match are replaced with empty strings during deserialization.
     /// Set only for reading with PREWHERE that is guaranteed to filter the rows (see `StringValueFilter`).
     StringValueFiltersPtr string_value_filters;
+    /// If set, `String` columns of parts where they compress well are read as `ColumnReplicated`
+    /// with repeated values stored once (see `StringDeduplicator`). Shared by all readers of the query.
+    std::shared_ptr<StringDeduplicationController> string_deduplication;
 
     static MergeTreeReaderSettings createFromContext(const ContextPtr & context);
     /// Note storage_settings used only in private, do not remove

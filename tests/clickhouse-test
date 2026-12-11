@@ -2084,6 +2084,9 @@ class SettingsRandomizer:
         "optimize_move_to_prewhere_if_final": lambda: random.randint(0, 1),
         # Default-false optimize_* settings: enable with 0.5 probability
         "apply_string_filters_during_scan": lambda: random.random() < 0.5,
+        "deduplicate_strings_on_read": lambda: random.random() < 0.5,
+        # Test tables are small and their parts are mostly compact, so make every String column eligible in half of the runs.
+        "deduplicate_strings_on_read_min_compression_ratio": lambda: random.choice([0, 4]),
         "optimize_rewrite_array_exists_to_has": lambda: random.random() < 0.5,
         "optimize_skip_unused_shards": lambda: random.random() < 0.5,
         "optimize_trivial_approximate_count_query": lambda: random.random() < 0.5,

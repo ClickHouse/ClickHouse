@@ -59,6 +59,7 @@ struct NameAndTypePair;
 struct MergeTreeSettings;
 
 class StringValueFilter;
+class StringDeduplicator;
 
 /** Returns the separator byte that the HiveText output format uses at the given nesting level,
   * following Apache Hive's LazySimpleSerDe separator list: index 0 is the fields delimiter,
@@ -456,6 +457,13 @@ public:
         /// which is guaranteed to filter out the rows with non-matching values, so the replacement
         /// cannot change the query result. Used only by `SerializationString`.
         std::shared_ptr<const StringValueFilter> string_value_filter;
+
+        /// If set, and the column to read into is a `ColumnReplicated` over `ColumnString`, repeated
+        /// string values are found while they are deserialized and are not copied into the column:
+        /// a repeated value is represented by the index of its earlier copy (see `StringDeduplicator`).
+        /// The object is owned by the caller and keeps its state between the calls for one column.
+        /// Used only by `SerializationString`.
+        StringDeduplicator * string_deduplicator = nullptr;
     };
 
     /// Call before serializeBinaryBulkWithMultipleStreams chain to write something before first mark.

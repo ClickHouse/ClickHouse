@@ -500,6 +500,29 @@ void ColumnIndex::insertIndexesRange(size_t start, size_t length)
     checkSizeOfType();
 }
 
+void ColumnIndex::insertIndexes(const UInt32 * new_indexes, size_t length, size_t max_index)
+{
+    if (length == 0)
+        return;
+
+    while (max_index > getMaxIndexForCurrentType())
+        expandType();
+
+    auto insert = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    {
+        auto & indexes_data = getIndexesData<CurIndexType>();
+        const size_t old_size = indexes_data.size();
+        indexes_data.resize(old_size + length);
+        CurIndexType * out = indexes_data.data() + old_size;
+        for (size_t i = 0; i < length; ++i)
+            out[i] = static_cast<CurIndexType>(new_indexes[i]);
+    };
+
+    callForType(std::move(insert), size_of_type);
+
+    checkSizeOfType();
+}
+
 void ColumnIndex::resizeAssumeReserve(size_t n)
 {
     auto resize = [&]<typename CurIndexType>(CurIndexType /*type_value*/)

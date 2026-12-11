@@ -327,7 +327,7 @@ size_t MergeTreeReaderWide::readSegmentFromDisk(
         /// uniquely owned here, so we read into it directly without cloning.
         auto & column = takeColumnForAppending(res_columns, shared_columns, pos);
         if (!column)
-            column = column_to_read.type->createColumn(*serializations[pos]);
+            column = createColumnForReading(pos);
 
         size_t column_size_before_reading = column->size();
         if (sizes_before_reading)
@@ -1708,6 +1708,8 @@ void MergeTreeReaderWide::readData(
 
     deserialize_settings.continuous_reading = continue_reading;
     deserialize_settings.string_value_filter = getStringValueFilter(name_and_type);
+    if (column.isReplicated())
+        deserialize_settings.string_deduplicator = getStringDeduplicator(name_and_type);
     auto & deserialize_state = deserialize_binary_bulk_state_map[name_and_type.name];
 
     serialization->deserializeBinaryBulkWithMultipleStreams(

@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/ColumnsCache.h>
+#include <DataTypes/Serializations/StringDeduplicator.h>
 
 namespace DB
 {
@@ -178,6 +179,16 @@ protected:
     /// Takes the column as it is named in the part (an element of `columns_to_read`).
     /// See `MergeTreeReaderSettings::string_value_filters`.
     [[nodiscard]] StringValueFilterPtr getStringValueFilter(const NameAndTypePair & column_in_part) const;
+
+    /// Returns the deduplicator of the values of the column, or nullptr if the column is read as usual.
+    /// Takes the column as it is named in the part (an element of `columns_to_read`).
+    /// See `MergeTreeReaderSettings::string_deduplication`.
+    [[nodiscard]] StringDeduplicator * getStringDeduplicator(const NameAndTypePair & column_in_part) const;
+
+    /// Creates an empty column to read the column at the position into. It is a `ColumnReplicated` when the
+    /// values of the column are deduplicated while they are read, and what the serialization makes otherwise.
+    /// The choice is made for every block anew: the deduplication is given up when it does not find enough.
+    [[nodiscard]] MutableColumnPtr createColumnForReading(size_t pos) const;
 
     void checkNumberOfColumns(size_t num_columns_to_read) const;
 
@@ -387,6 +398,13 @@ private:
     /// String value filters from `settings.string_value_filters` for the columns that pass all
     /// the applicability checks, keyed by the column name in the part. Filled in the constructor.
     std::unordered_map<String, StringValueFilterPtr> string_value_filters_by_part_column_name;
+
+    /// Deduplicators of string values (see `MergeTreeReaderSettings::string_deduplication`) for the columns
+    /// that pass all the applicability checks, keyed by the column name in the part. Filled in the constructor.
+    UnorderedMapWithMemoryTracking<String, std::unique_ptr<StringDeduplicator>> string_deduplicators_by_part_column_name;
+
+    /// Whether the data of the values of a `String` column is compressed in the part at least `min_ratio` times.
+    [[nodiscard]] bool isStringColumnCompressedEnough(const NameAndTypePair & column_in_part, double min_ratio) const;
 
     /// Fields of virtual columns that were filled in previous stages.
     VirtualFields virtual_fields;

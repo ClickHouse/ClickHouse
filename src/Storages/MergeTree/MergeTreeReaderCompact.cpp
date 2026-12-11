@@ -353,6 +353,8 @@ void MergeTreeReaderCompact::readData(
             {
                 const auto & serialization = serializations[column_idx];
                 deserialize_settings.string_value_filter = getStringValueFilter(name_and_type);
+                if (column.isReplicated())
+                    deserialize_settings.string_deduplicator = getStringDeduplicator(name_and_type);
                 auto & states = !has_substream_marks && !columns_for_offsets[column_idx]
                     ? deserialize_binary_bulk_state_map_for_subcolumns : deserialize_binary_bulk_state_map;
                 serialization->deserializeBinaryBulkWithMultipleStreams(column, rows_to_read, deserialize_settings, states[name], substreams_cache);
@@ -585,7 +587,7 @@ void MergeTreeReaderCompact::createColumnsForReading(MutableColumns & res_column
     for (size_t i = 0; i < columns_to_read.size(); ++i)
     {
         if (column_positions[i] && res_columns[i] == nullptr)
-            res_columns[i] = columns_to_read[i].type->createColumn(*serializations[i]);
+            res_columns[i] = createColumnForReading(i);
     }
 }
 
@@ -846,7 +848,7 @@ size_t MergeTreeReaderCompact::readGranulesWithColumnsCache(
 
             auto & column = takeColumnForAppending(res_columns, shared_columns, pos);
             if (!column)
-                column = columns_to_read[pos].type->createColumn(*serializations[pos]);
+                column = createColumnForReading(pos);
             sizes_before_reading[pos] = column->size();
             columns_mask[pos] = true;
             any_from_disk = true;
