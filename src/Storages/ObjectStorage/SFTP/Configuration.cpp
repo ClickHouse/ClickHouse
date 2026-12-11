@@ -515,8 +515,9 @@ ObjectStoragePtr StorageSFTPConfiguration::createObjectStorage(
     /// the settings of the session that has created it. Its connections are shared by the queries that read it,
     /// so the choice of one of them would become the choice of all. So a table always verifies the host key.
     ///
-    /// If a table is read on a cluster, the other servers get the call of the table function, and they do not know that
-    /// it comes from a table. So the query that is sent to them enables the setting (see `getSettingsToForceOnClusterNodes`).
+    /// If a table is read on a cluster, the other servers read their own table of the same name, which verifies
+    /// the host key the same way. If the read were ever sent to them as a call of the table function instead,
+    /// that query would enable the setting (see `getSettingsToForceOnClusterNodes`).
     parameters.strict_host_key_checking_is_forced = belongs_to_table;
     parameters.strict_host_key_checking = belongs_to_table || settings[Setting::sftp_strict_host_key_checking];
 
