@@ -190,15 +190,15 @@ size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
     /// given to the kernel: response bytes do not extend the timeout, and the held bytes that a TLS
     /// socket sends in a wait or in a `sendNow` that returns 0 do.
     const Poco::Timespan::TimeDiff send_timeout = session.getSendTimeout().totalMicroseconds();
-    Stopwatch without_progress;
+    Stopwatch time_since_last_progress;
     Poco::UInt64 bytes_sent = socket.bytesSentNow();
-    const auto note_progress = [&]
+    const auto restart_timer_on_progress = [&]
     {
         const Poco::UInt64 now = socket.bytesSentNow();
         if (now == bytes_sent)
             return;
         bytes_sent = now;
-        without_progress.restart();
+        time_since_last_progress.restart();
     };
 
     /// The server closed the connection without a response: the next send reports how it ended.
@@ -209,7 +209,7 @@ size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
         Poco::Timespan wait_left(-1);
         if (send_timeout > 0)
         {
-            const auto elapsed = static_cast<Poco::Timespan::TimeDiff>(without_progress.elapsedMicroseconds());
+            const auto elapsed = static_cast<Poco::Timespan::TimeDiff>(time_since_last_progress.elapsedMicroseconds());
             if (elapsed >= send_timeout)
                 throw Poco::TimeoutException("Timeout while sending the HTTP request body");
             wait_left = Poco::Timespan(send_timeout - elapsed);
@@ -217,7 +217,7 @@ size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
 
         const bool watch_response = !peer_closed && !response_header_complete;
         const int ready = socket.waitForSendOrReceive(wait_left, select_write | (watch_response ? select_read : 0));
-        note_progress();
+        restart_timer_on_progress();
         /// Without progress in the wait, the check above throws.
         if (ready == 0)
             continue;
@@ -241,7 +241,7 @@ size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
             continue;
 
         const int sent = session.sendNow(data, static_cast<std::streamsize>(size));
-        note_progress();
+        restart_timer_on_progress();
         if (sent < 0)
         {
             /// An error that arrived before the reset is the result, not the send error. A success cannot
