@@ -36,14 +36,10 @@ StorageID::StorageID(const ASTTableIdentifier & table_identifier_node)
     table_name = database_table.table;
     uuid = database_table.uuid;
 
-    const auto & parts = table_identifier_node.name_parts;
-    if (parts.size() == 2)
-    {
-        database_name_quote = parts[0].quote;
-        table_name_quote = parts[1].quote;
-    }
-    else if (parts.size() == 1)
-        table_name_quote = parts[0].quote;
+    /// Also for a table path of more than two parts: it is exact if any of its parts is double-quoted.
+    const auto table_id = table_identifier_node.getTableId();
+    database_name_quote = table_id.database_name_quote;
+    table_name_quote = table_id.table_name_quote;
 
     assertNotEmpty();
 }
