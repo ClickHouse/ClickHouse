@@ -47,6 +47,8 @@ query_disk()
         -q "SELECT name FROM system.disks WHERE name = 'multiple_locations'" 2>&1
 }
 
+rm -rf "${CLICKHOUSE_TMP:?}/${CLICKHOUSE_DATABASE}_one"
+
 # No locations.
 write_config ""
 ERROR=$(query_disk)
@@ -58,6 +60,8 @@ write_config "$(location false)"
 ERROR=$(query_disk)
 echo "$ERROR" | grep -oF "INVALID_CONFIG_PARAMETER" | head -n 1
 echo "$ERROR" | grep -oF "has no local location" | head -n 1
+# The definition is refused before its location is built: building a local location creates its directory.
+[ -e "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_one" ] && echo "built" || echo "not built"
 
 # The same configuration with a local location works.
 write_config "$(location true)"

@@ -47,17 +47,13 @@ void ClusterConfiguration::applyNewSettings(const Poco::Util::AbstractConfigurat
     config.keys(config_prefix + ".locations", updated_locations);
 
     LOG_INFO(log, "Applying new settings");
-    /// On a copy: a location that the disk does not have throws, and the disk keeps its flags.
-    auto new_locations = locations;
     for (const auto & location : updated_locations)
     {
-        auto & info = new_locations.at(location);
+        auto & info = locations.at(location);
         info.local = config.getBool(config_prefix + ".locations." + location + ".local");
         info.enabled = config.getBool(config_prefix + ".locations." + location + ".enabled");
         LOG_INFO(log, "Location '{}' - Local: {}, Enabled: {}", location, info.local, info.enabled);
     }
-
-    locations = std::move(new_locations);
 }
 
 std::unordered_map<Location, LocationInfo> ClusterConfiguration::getConfiguration() const
