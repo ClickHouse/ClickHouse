@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <numeric>
 #include <thread>
 #include <tuple>
 
@@ -21,6 +20,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/ThreadStatus.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 #include <base/scope_guard.h>
 
 using namespace DB;
@@ -87,12 +87,12 @@ TEST(DistinctTransformAbandon, AbandonsOnMostlyUniqueInput)
         for (size_t i = 0; i < 5; ++i)
         {
             std::vector<UInt64> values(100);
-            std::iota(values.begin(), values.end(), i * 100);
+            iota(values.data(), values.size(), static_cast<UInt64>(i * 100));
             chunks.push_back(makeChunk(values));
         }
 
         std::vector<UInt64> duplicates(100);
-        std::iota(duplicates.begin(), duplicates.end(), 0);
+        iota(duplicates.data(), duplicates.size(), UInt64{0});
         chunks.push_back(makeChunk(duplicates));
         return chunks;
     };
@@ -114,7 +114,7 @@ TEST(DistinctTransformAbandon, KeepsDeduplicatingDuplicateHeavyInput)
         for (size_t i = 0; i < 8; ++i)
         {
             std::vector<UInt64> values(100);
-            std::iota(values.begin(), values.end(), 0);
+            iota(values.data(), values.size(), UInt64{0});
             chunks.push_back(makeChunk(values));
         }
         return chunks;
@@ -345,7 +345,7 @@ TEST(DistinctTransformMemory, PassThroughBeforePackingDuplicateKeys)
             DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{},
                 /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false, threshold);
             std::vector<UInt64> keys(2049);
-            std::iota(keys.begin(), keys.end(), 0);
+            iota(keys.data(), keys.size(), UInt64{0});
             auto first = makeChunk(keys);
             if (packed)
                 first.addColumn(ColumnUInt8::create(keys.size(), UInt8{1}));

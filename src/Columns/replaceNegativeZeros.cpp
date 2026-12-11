@@ -34,7 +34,7 @@ bool isNegativeZero(T x)
 }
 
 template <typename T>
-bool containsNegativeZero(const PaddedPODArray<T> & data)
+bool containsNegativeZero(PaddedSpan<const T> data)
 {
     /// Branchless inside a block, so that the loop is vectorized, with an early exit between the blocks.
     static constexpr size_t block_size = 256;
@@ -52,7 +52,7 @@ bool containsNegativeZero(const PaddedPODArray<T> & data)
 }
 
 template <typename T>
-ColumnPtr replaceInVector(const PaddedPODArray<T> & data)
+ColumnPtr replaceInVector(PaddedSpan<const T> data)
 {
     auto res = ColumnVector<T>::create(data.size());
     auto & res_data = res->getData();

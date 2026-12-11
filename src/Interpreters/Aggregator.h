@@ -116,7 +116,7 @@ public:
     using AggregateFunctionContainer = PaddedPODArray<AggregateDataPtr>;
     using AggregateColumns = std::vector<ColumnRawPtrs>;
     using AggregateColumnsData = std::vector<AggregateFunctionContainer *>;
-    using AggregateColumnsConstData = std::vector<const AggregateFunctionContainer *>;
+    using AggregateColumnsConstData = std::vector<PaddedSpan<const AggregateDataPtr>>;
     using AggregateFunctionsPlainPtrs = std::vector<const IAggregateFunction *>;
 
     /// Result of aggregation: columns with metadata, without Block overhead.
