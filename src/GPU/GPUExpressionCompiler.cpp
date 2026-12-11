@@ -16,6 +16,9 @@
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Native.h>
+#include <Functions/FunctionFactory.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/JIT/CHJIT.h>
 #include <Interpreters/JIT/CompileDAG.h>
 
@@ -143,6 +146,59 @@ bool deviceHasIntrinsic(llvm::StringRef name)
             return true;
     }
     return false;
+}
+
+/// Makes the comparisons of a `Float32` or `Float64` value with a `Decimal` constant compile: `FunctionComparison` makes
+/// them by converting both sides to `Float64`, so they are the comparisons with the constant converted to `Float64` the same
+/// way, which the JIT compiles, and their results are the same. The JIT does not compile a `Decimal`.
+void compareFloatsWithFloatConstants(ActionsDAG & expression)
+{
+    static const std::unordered_set<std::string_view> comparisons
+        = {"equals", "notEquals", "less", "greater", "lessOrEquals", "greaterOrEquals"};
+    const auto is_float = [](const DataTypePtr & type)
+    {
+        const WhichDataType which(type);
+        return which.isFloat32() || which.isFloat64();
+    };
+
+    std::vector<const ActionsDAG::Node *> nodes;
+    for (const auto & node : expression.getNodes())
+        nodes.push_back(&node);
+
+    const auto float64 = std::make_shared<DataTypeFloat64>();
+    for (const ActionsDAG::Node * node : nodes)
+    {
+        if (node->type != ActionsDAG::ActionType::FUNCTION || node->children.size() != 2
+            || !comparisons.contains(node->function_base->getName()))
+            continue;
+
+        for (size_t constant_side = 0; constant_side < 2; ++constant_side)
+        {
+            const ActionsDAG::Node & constant = *withoutAliases(node->children[constant_side]);
+            const ActionsDAG::Node * value = node->children[1 - constant_side];
+            if (constant.type != ActionsDAG::ActionType::COLUMN || !constant.column || !isDecimal(constant.result_type)
+                || !is_float(value->result_type))
+                continue;
+
+            const ColumnPtr converted = castColumn({constant.column, constant.result_type, constant.result_name}, float64);
+            const auto & float_constant = expression.addColumn(
+                float64->createColumnConst(1, (*converted)[0]), float64, "toFloat64(" + constant.result_name + ")");
+
+            ActionsDAG::NodeRawConstPtrs children = node->children;
+            children[constant_side] = &float_constant;
+            ColumnsWithTypeAndName arguments;
+            for (const auto * child : children)
+                arguments.emplace_back(child->column, child->result_type, child->result_name);
+            /// The comparison of two numbers depends on no setting of the query.
+            const auto function = FunctionFactory::instance()
+                .get(node->function_base->getName(), Context::getGlobalContextInstance())
+                ->build(arguments);
+            const auto & replacement = expression.addFunction(function, std::move(children), node->result_name);
+            /// The expression is a copy of its own, and the nodes that take the comparison take the replacement this way.
+            const_cast<ActionsDAG::Node &>(*node) = replacement;
+            break;
+        }
+    }
 }
 
 struct DeviceDAG
@@ -322,6 +378,7 @@ std::optional<CompiledGPUExpression> compile(const ActionsDAG & dag, const Strin
     }
 
     ActionsDAG expression = ActionsDAG::cloneSubDAG({output_node}, true);
+    compareFloatsWithFloatConstants(expression);
     const ActionsDAG::Node * root = withoutAliases(expression.getOutputs().front());
 
     auto compiled_dag = deviceDAGOf(*root, refusal);
