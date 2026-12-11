@@ -1520,7 +1520,7 @@ PartitionFieldValue derivePartitionField(
         }
         result.value = Null();
         result.type = makeNullable(
-            transform_name == "identity" || transform_name == "truncate" ? source_column.type : DataTypePtr(std::make_shared<DataTypeInt32>()));
+            transform_name == "identity" || transform_name == "truncate" ? source_column.type : make_intrusive<DataTypeInt32>());
         return result;
     }
     const ColumnBounds & bounds = bounds_it->second;
@@ -1666,7 +1666,7 @@ PartitionFieldValue derivePartitionField(
             file.registration_path, source_column.name, transform_name, lo, lo_transformed, hi, hi_transformed);
 
     result.value = Field(lo_transformed);
-    result.type = transform_name == "truncate" ? source_column.type : DataTypePtr(std::make_shared<DataTypeInt32>());
+    result.type = transform_name == "truncate" ? source_column.type : make_intrusive<DataTypeInt32>();
     return result;
 }
 
@@ -1731,8 +1731,8 @@ std::unordered_set<String> listLiveDataFiles(
 Pipe resultToPipe(const AddFilesResult & result)
 {
     Block header{
-        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "metric_name"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeInt64>(), "metric_value"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "metric_name"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeInt64>(), "metric_value"),
     };
 
     MutableColumns columns = header.cloneEmptyColumns();
