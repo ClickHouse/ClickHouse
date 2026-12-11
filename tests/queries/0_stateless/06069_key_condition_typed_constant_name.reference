@@ -27,3 +27,5 @@ pk Float32 NaN payload	1
 pk Float32 same NaN uses key	1
 pk Array(Float64) NaN payload	1
 pk Tuple(Map(String, Float32)) NaN payload	1
+pk LowCardinality(Nullable(Float64)) constant	1
+pk LowCardinality(Nullable(Float64)) NaN	0

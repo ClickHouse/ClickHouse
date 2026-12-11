@@ -193,11 +193,12 @@ static bool mayContainNaN(const IColumn & column, size_t row, const IDataType & 
     if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(&column))
         return !column_nullable->isNullAt(row)
             && mayContainNaN(column_nullable->getNestedColumn(), row, *assert_cast<const DataTypeNullable &>(type).getNestedType());
+    /// The dictionary of `LowCardinality(Nullable(T))` is a `Nullable(T)` column.
     if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
         return mayContainNaN(
             *column_low_cardinality->getDictionary().getNestedColumn(),
             column_low_cardinality->getIndexAt(row),
-            *removeNullable(assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType()));
+            *assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType());
     if (const auto * column_map = typeid_cast<const ColumnMap *>(&column))
         return mayContainNaN(column_map->getNestedColumn(), row, *assert_cast<const DataTypeMap &>(type).getNestedType());
     if (const auto * column_array = typeid_cast<const ColumnArray *>(&column))

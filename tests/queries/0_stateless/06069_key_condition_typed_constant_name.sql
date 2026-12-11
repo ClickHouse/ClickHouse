@@ -136,3 +136,10 @@ SELECT 'pk Tuple(Map(String, Float32)) NaN payload', count() FROM t_nan
 WHERE cityHash64(x, tuple(map('a', reinterpretAsFloat32(toUInt32(2143289346))))) = cityHash64(toUInt64(1), tuple(map('a', reinterpretAsFloat32(toUInt32(2143289346)))))
 SETTINGS enable_named_columns_in_function_tuple = 0;
 DROP TABLE t_nan;
+
+-- A `LowCardinality(Nullable(Float64))` constant: its dictionary is a `Nullable(Float64)` column.
+CREATE TABLE t_nan (f Float64) ENGINE = MergeTree ORDER BY f SETTINGS index_granularity = 1;
+INSERT INTO t_nan SELECT number FROM numbers(1000);
+SELECT 'pk LowCardinality(Nullable(Float64)) constant', count() FROM t_nan WHERE f = toLowCardinality(toNullable(1.0));
+SELECT 'pk LowCardinality(Nullable(Float64)) NaN', count() FROM t_nan WHERE f = toLowCardinality(toNullable(nan));
+DROP TABLE t_nan;
