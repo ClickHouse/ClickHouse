@@ -1,0 +1,14 @@
+-- The query that is executed
+1000	UInt64
+1000	UInt64
+1000	UInt64
+1000	Nullable(UInt64)
+1000	UInt64
+-- The condition of `staticIf` throws
+-- The exception is thrown before the analysis comes to `staticIf`
+-- ... in a subquery and in a lambda
+-- ... with the subquery in another expression
+-- Without a subquery, an argument with `staticIf` that throws is still allowed to be unreachable
+x	UInt8
+y	UInt16
+42	42

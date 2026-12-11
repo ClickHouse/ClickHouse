@@ -1,0 +1,15 @@
+-- The query that is executed
+1000	UInt64
+1000	UInt64
+0	UInt8	text	String
+1000	UInt64
+0	UInt8
+1000
+-- The structure of a table created from a query
+-- The structure of a view, of the table function, of a materialized view
+-- In an argument of `if` that is unreachable: the exception is not ignored
+-- A condition that is deterministic is not restricted
+x	UInt64
+y	UInt16
+z	UInt8
+1000	1000	1
