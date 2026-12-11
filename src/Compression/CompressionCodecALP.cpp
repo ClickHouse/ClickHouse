@@ -6,8 +6,8 @@
 #include <DataTypes/IDataType.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/IAST.h>
-#include <base/unaligned.h>
 #include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
 #include <Common/CacheLine.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
@@ -415,18 +415,16 @@ private:
         alignas(ALP_BUFFER_ALIGNMENT) Int64 encoded_floats[ALP_BLOCK_MAX_FLOAT_COUNT];
         UInt32 encoded_float_count;
 
-        alignas(ALP_BUFFER_ALIGNMENT) UInt64 bitpacked[ALP_BLOCK_MAX_FLOAT_COUNT];
-        UInt32 bitpacked_bytes;
-
         UInt8 bits;
         Int64 frame_of_reference;
+        UInt32 bitpacked_bytes;
 
         EncodingException exceptions[ALP_BLOCK_MAX_FLOAT_COUNT];
         UInt32 exceptions_count;
     };
 
     VectorWithMemoryTracking<EncodingParams> param_candidates;
-    /// `BlockState` contains tens of KiB of buffers (`encoded_floats`, `bitpacked`, `exceptions`) that
+    /// `BlockState` contains tens of KiB of buffers (`encoded_floats`, `exceptions`) that
     /// are overwritten by `encodeBlockToState` before being read. Default-initialization here would
     /// zero them on every chunk on the compression hot path; skip it deliberately.
     BlockState block; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
@@ -477,8 +475,9 @@ private:
         unalignedStoreLittleEndian<Int64>(dest, block.frame_of_reference);
         dest += sizeof(Int64);
 
-        /// Write Encoded Values
-        memcpy(dest, block.bitpacked, block.bitpacked_bytes);
+        /// Write Encoded Values, bit-packed straight into the output
+        Compression::FFOR::bitPack<ALP_BLOCK_MAX_FLOAT_COUNT>(
+            reinterpret_cast<const UInt64 *>(block.encoded_floats), reinterpret_cast<UInt64 *>(dest), block.bits, block.frame_of_reference);
         dest += block.bitpacked_bytes;
 
         /// Write Exceptions
@@ -532,17 +531,7 @@ private:
         std::fill(
             block.encoded_floats + block.encoded_float_count, block.encoded_floats + ALP_BLOCK_MAX_FLOAT_COUNT, block.frame_of_reference);
 
-        bitPackEncodedFloats();
-
         return source;
-    }
-
-    void bitPackEncodedFloats()
-    {
-        const UInt64 * __restrict in = reinterpret_cast<const UInt64 *>(block.encoded_floats);
-        UInt64 * __restrict out = block.bitpacked;
-
-        Compression::FFOR::bitPack<ALP_BLOCK_MAX_FLOAT_COUNT>(in, out, block.bits, block.frame_of_reference);
     }
 
     EncodingParams selectBlockParams(const char * source, const UInt32 float_count)
@@ -948,12 +937,7 @@ private:
     struct BlockState
     {
         alignas(ALP_BUFFER_ALIGNMENT) UInt16 encoded_left[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        alignas(ALP_BUFFER_ALIGNMENT) UInt16 bitpacked_left[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        UInt16 bitpacked_left_bytes{};
-
         alignas(ALP_BUFFER_ALIGNMENT) Unsigned encoded_right[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        alignas(ALP_BUFFER_ALIGNMENT) Unsigned bitpacked_right[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        UInt16 bitpacked_right_bytes{};
 
         VectorWithMemoryTracking<EncodingException> exceptions;
     };
@@ -983,13 +967,14 @@ private:
     {
         encodeBlockToState(source, float_count);
 
-        const UInt8 dict_size = static_cast<UInt8>(dict_params.values.size());
         const UInt16 exception_count = static_cast<UInt16>(block.exceptions.size());
+        const UInt8 dict_bits = ALPUtils<T>::calcRdDictBits(static_cast<UInt8>(dict_params.values.size()));
+        const UInt8 right_bits = ALPUtils<T>::calcRdRightBits(dict_params.left_bits);
+        const UInt16 bitpacked_left_bytes = Compression::FFOR::calculateBitpackedBytes(dict_bits);
+        const UInt16 bitpacked_right_bytes = Compression::FFOR::calculateBitpackedBytes(right_bits);
 
         /// Check if encoding yields size reduction
-        const size_t total_encoded_size = ALP_RD_BLOCK_HEADER_SIZE
-            + Compression::FFOR::calculateBitpackedBytes(ALPUtils<T>::calcRdDictBits(dict_size)) /// Left part bit-packed indices
-            + Compression::FFOR::calculateBitpackedBytes(ALPUtils<T>::calcRdRightBits(dict_params.left_bits)) /// Right part
+        const size_t total_encoded_size = ALP_RD_BLOCK_HEADER_SIZE + bitpacked_left_bytes + bitpacked_right_bytes
             + exception_count * (sizeof(UInt16) + sizeof(T)); /// Exceptions
         const size_t total_unencoded_size = ALP_RD_UNENCODED_BLOCK_HEADER_SIZE + float_count * sizeof(T);
         if (total_encoded_size >= total_unencoded_size) /// No compression gain
@@ -1005,13 +990,13 @@ private:
         unalignedStoreLittleEndian<UInt16>(dest, exception_count);
         dest += sizeof(UInt16);
 
-        /// Write Left Part Bit-Packed Indices
-        memcpy(dest, block.bitpacked_left, block.bitpacked_left_bytes);
-        dest += block.bitpacked_left_bytes;
+        /// Write Left Part Bit-Packed Indices, bit-packed straight into the output
+        Compression::FFOR::bitPack(block.encoded_left, reinterpret_cast<UInt16 *>(dest), dict_bits, 0);
+        dest += bitpacked_left_bytes;
 
         /// Write Right Part Bit-Packed Values
-        memcpy(dest, block.bitpacked_right, block.bitpacked_right_bytes);
-        dest += block.bitpacked_right_bytes;
+        Compression::FFOR::bitPack(block.encoded_right, reinterpret_cast<Unsigned *>(dest), right_bits, 0);
+        dest += bitpacked_right_bytes;
 
         /// Write Exceptions
         for (UInt16 i = 0; i < exception_count; ++i)
@@ -1051,13 +1036,6 @@ private:
         /// Fill remaining positions with zeros (if any), FFOR always encodes 1024 values even if block is partial
         std::fill(block.encoded_left + float_count, block.encoded_left + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
         std::fill(block.encoded_right + float_count, block.encoded_right + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
-
-        auto dict_bits = ALPUtils<T>::calcRdDictBits(static_cast<UInt8>(dict_params.values.size()));
-        block.bitpacked_left_bytes = Compression::FFOR::calculateBitpackedBytes(dict_bits);
-        Compression::FFOR::bitPack(block.encoded_left, block.bitpacked_left, dict_bits, 0);
-
-        block.bitpacked_right_bytes = Compression::FFOR::calculateBitpackedBytes(right_bits);
-        Compression::FFOR::bitPack(block.encoded_right, block.bitpacked_right, right_bits, 0);
     }
 
     void estimateDictParams(const char * source, const UInt32 float_count)

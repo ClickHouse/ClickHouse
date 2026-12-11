@@ -15,7 +15,7 @@
  * Important:
  *   * Original FastLanes implementation processes 1024 values only. Avoid using values other than 1024 at all costs as code likely won't auto-vectorise!
  *   * Input and output arrays must be aligned to 64-byte boundary for optimal access performance.
- *     The bit-packed input of bitUnpack may have any alignment as it points into a compressed stream.
+ *     The bit-packed side (output of bitPack, input of bitUnpack) may have any alignment as it points into a compressed stream.
  *   * This implementation is generic to number of values, but changing this affects compatibility with FastLanes reference implementation.
 */
 
@@ -82,7 +82,7 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void bitPackStep(const T * __restric
         {
             /// Flush accumulator to output
             constexpr UInt16 out_offset = iterations * (((step - 1) * bits) / width);
-            out[out_offset + index] = agg;
+            unalignedStore<T>(out + out_offset + index, agg);
 
             if constexpr (step >= width) /// End of iteration chunk
                 return;
@@ -118,7 +118,7 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void bitPackStep(const T * __restric
     {
         /// Direct copy for full-width values
         constexpr UInt16 offset = iterations * step;
-        out[offset + index] = in[offset + index] - base;
+        unalignedStore<T>(out + offset + index, in[offset + index] - base);
     }
 }
 
@@ -296,7 +296,7 @@ constexpr UInt16 DEFAULT_VALUES = 1024;
 
 /**
  * Packs UInt16 input values.
- * \note Input and output arrays must be 'values' elements long and aligned to 64-byte boundary for optimal access performance.
+ * \note Input: 'values' elements, 64-byte aligned for optimal performance. Output: calculateBitpackedBytes(bits) bytes, any alignment.
  */
 template <UInt16 values = DEFAULT_VALUES>
 void bitPack(const UInt16 * __restrict in, UInt16 * __restrict out, const UInt8 bits, const UInt16 base)
@@ -322,7 +322,7 @@ void bitUnpack(const UInt16 * __restrict in, UInt16 * __restrict out, const UInt
 
 /**
  * Packs UInt32 input values.
- * \note Input and output arrays must be 'values' elements long and aligned to 64-byte boundary for optimal access performance.
+ * \note Input: 'values' elements, 64-byte aligned for optimal performance. Output: calculateBitpackedBytes(bits) bytes, any alignment.
  */
 template <UInt16 values = DEFAULT_VALUES>
 void bitPack(const UInt32 * __restrict in, UInt32 * __restrict out, const UInt8 bits, const UInt32 base)
@@ -348,7 +348,7 @@ void bitUnpack(const UInt32 * __restrict in, UInt32 * __restrict out, const UInt
 
 /**
  * Packs UInt64 input values.
- * \note Input and output arrays must be 'values' elements long and aligned to 64-byte boundary for optimal access performance.
+ * \note Input: 'values' elements, 64-byte aligned for optimal performance. Output: calculateBitpackedBytes(bits) bytes, any alignment.
  */
 template <UInt16 values = DEFAULT_VALUES>
 void bitPack(const UInt64 * __restrict in, UInt64 * __restrict out, const UInt8 bits, const UInt64 base)
