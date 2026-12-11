@@ -651,7 +651,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_msan)' --workflow "MasterCI" --ci --timestamp
 
   build_amd_release:
-    runs-on: [self-hosted, arm-large]
+    runs-on: [self-hosted, amd-large]
     needs:
     - config_workflow
     - dockers_build_amd

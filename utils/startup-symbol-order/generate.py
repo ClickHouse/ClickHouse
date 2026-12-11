@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generates `programs/startup_symbol_order.txt`: the functions that ClickHouse executes at startup, in the
-order of their first execution, for `--symbol-ordering-file` of lld. See README.md.
+"""Writes the functions that ClickHouse executes at startup and in a few common queries, in the order of their first
+execution, for `--symbol-ordering-file` of lld. The link of the binary runs it (`link.py`). See README.md.
 
-Usage: generate.py <clickhouse binary with a symbol table> [output file] [directory with config.xml and users.xml]
+Usage: generate.py <clickhouse binary with a symbol table> <output file> [directory with config.xml and users.xml]
 
 The configuration defaults to `programs/server` of this repository; it must be of the same version as the binary.
 """
@@ -26,9 +26,6 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 # so it cannot place them.
 LINKER_THUNK = re.compile(r"__AArch64\w*Thunk_")
 
-# The list is also converted to a profile in the text format of LLVM (see make_profile.cmake), where a name
-# cannot contain a comma or a space, or start with a digit or with one of the characters `#`, `:`, `$`.
-VALID_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.$]*")
 
 # Common query shapes that the server trace runs after the startup: their functions follow the startup functions
 # in the list, so the first queries after a cold start read less of the executable.
@@ -158,10 +155,10 @@ def trace_server(binary, workdir, config_source):
 
 
 def main():
-    if len(sys.argv) not in (2, 3, 4):
+    if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
     binary = os.path.abspath(sys.argv[1])
-    output = sys.argv[2] if len(sys.argv) >= 3 else os.path.join(REPO, "programs", "startup_symbol_order.txt")
+    output = sys.argv[2]
     config_source = sys.argv[3] if len(sys.argv) == 4 else os.path.join(REPO, "programs", "server")
 
     with tempfile.TemporaryDirectory() as workdir:
@@ -170,9 +167,6 @@ def main():
 
     # `clickhouse local` first: its functions are a prefix of what the server runs, mostly.
     order = dict.fromkeys(local + server)
-    for name in order:
-        if not VALID_NAME.fullmatch(name):
-            raise ValueError(f"the function name {name!r} cannot be written to the list")
     with open(output, "w") as f:
         f.write("".join(name + "\n" for name in order))
     print(f"{len(dict.fromkeys(local))} functions for `clickhouse local`, {len(dict.fromkeys(server))} for the server, "
