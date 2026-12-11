@@ -216,7 +216,7 @@ public:
 
         // Column 0 contains array of keys of known type
         const ColumnArray & array_column0 = assert_cast<const ColumnArray &>(*columns[0]);
-        const IColumn::Offsets & offsets0 = array_column0.getOffsets();
+        IColumn::OffsetsView offsets0 = array_column0.getOffsets();
         const IColumn & key_column = array_column0.getData();
         const size_t keys_vec_offset = offsets0[static_cast<ssize_t>(row_num) - 1];
         const size_t keys_vec_size = (offsets0[row_num] - keys_vec_offset);
@@ -227,7 +227,7 @@ public:
         {
             const auto & array_column = assert_cast<const ColumnArray &>(*columns[col + 1]);
             const IColumn & value_column = array_column.getData();
-            const IColumn::Offsets & offsets = array_column.getOffsets();
+            IColumn::OffsetsView offsets = array_column.getOffsets();
             const size_t values_vec_offset = offsets[static_cast<ssize_t>(row_num) - 1];
             const size_t values_vec_size = (offsets[row_num] - values_vec_offset);
 
@@ -309,7 +309,7 @@ public:
             {
                 serialize = [&](size_t col_idx, const Array & values)
                 {
-                    values_serializations[col_idx]->serializeBinary(values[col_idx], buf, {});
+                    values_serializations[col_idx]->serializeBinary(values[col_idx], buf, getDefaultFormatSettings());
                 };
                 break;
             }
@@ -337,7 +337,7 @@ public:
                         }
                     }
 
-                    promoted_values_serializations[col_idx]->serializeBinary(value, buf, {});
+                    promoted_values_serializations[col_idx]->serializeBinary(value, buf, getDefaultFormatSettings());
                 };
                 break;
             }
@@ -351,7 +351,7 @@ public:
 
         for (const auto & elem : merged_maps)
         {
-            keys_serialization->serializeBinary(elem.first, buf, {});
+            keys_serialization->serializeBinary(elem.first, buf, getDefaultFormatSettings());
             for (size_t col = 0; col < values_types.size(); ++col)
                 serialize(col, elem.second);
         }
@@ -884,7 +884,8 @@ SELECT
     sumMappedArrays(statusMap.status, statusMap.requests),
     sumMappedArrays(statusMapTuple)
 FROM sum_map
-GROUP BY timeslot;
+GROUP BY timeslot
+ORDER BY timeslot;
         )",
         R"(
 ┌────────────timeslot─┬─sumMappedArrays(statusMap.status, statusMap.requests)─┬─sumMappedArrays(statusMapTuple)─┐
@@ -1074,7 +1075,8 @@ SELECT
     toTypeName(sumMap(statusMap.status, statusMap.requests)),
     toTypeName(sumMapWithOverflow(statusMap.status, statusMap.requests))
 FROM sum_map
-GROUP BY timeslot;
+GROUP BY timeslot
+ORDER BY timeslot;
         )",
         R"(
 ┌────────────timeslot─┬─toTypeName(sumMap(statusMap.status, statusMap.requests))─┬─toTypeName(sumMapWithOverflow(statusMap.status, statusMap.requests))─┐
@@ -1091,7 +1093,8 @@ SELECT
     toTypeName(sumMap(statusMapTuple)),
     toTypeName(sumMapWithOverflow(statusMapTuple))
 FROM sum_map
-GROUP BY timeslot;
+GROUP BY timeslot
+ORDER BY timeslot;
         )",
         R"(
 ┌────────────timeslot─┬─toTypeName(sumMap(statusMapTuple))─┬─toTypeName(sumMapWithOverflow(statusMapTuple))─┐

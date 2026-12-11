@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS normal
     `value` UInt32,
 )
 ENGINE = MergeTree
-ORDER BY tuple() settings index_granularity=1;
+ORDER BY tuple() settings index_granularity=1, add_minmax_index_for_numeric_columns = 0;
 
 SYSTEM STOP MERGES normal;
 
@@ -55,7 +55,7 @@ CREATE TABLE agg
     `value` UInt32,
 )
 ENGINE = MergeTree
-ORDER BY tuple() settings index_granularity=1;
+ORDER BY tuple() settings index_granularity=1, add_minmax_index_for_numeric_columns = 0;
 
 SYSTEM STOP MERGES agg;
 
@@ -82,7 +82,7 @@ SELECT sum(value) AS v FROM agg where key > 90 AND key < 110 SETTINGS log_commen
 DROP TABLE agg;
 
 DROP TABLE IF EXISTS x;
-CREATE TABLE x (i int) engine MergeTree ORDER BY i SETTINGS index_granularity = 3;
+CREATE TABLE x (i int) engine MergeTree ORDER BY i SETTINGS index_granularity = 3, add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO x SELECT * FROM numbers(10);
 
@@ -107,7 +107,7 @@ SELECT count() FROM x WHERE (i >= 3 AND i <= 6) OR i = 7 SETTINGS log_comment = 
 -- marks. Marks, not rows: on S3 storage a selected granule sometimes holds one row more.
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['SelectedMarks'] AS selected_marks FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND type = 'QueryFinish' AND is_initial_query
     AND log_comment IN ('03560_normal_projection_and_parts', '03560_normal_only_projections', '03560_agg_projection_and_parts',
                         '03560_agg_only_projections', '03560_minmax_projection', '03560_exact_count_projection')

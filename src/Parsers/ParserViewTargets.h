@@ -2,6 +2,7 @@
 
 #include <Parsers/IParserBase.h>
 #include <Parsers/ASTViewTargets.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -16,7 +17,7 @@ namespace DB
 class ParserViewTargets : public IParserBase
 {
 public:
-    explicit ParserViewTargets(std::vector<ViewTarget::Kind> accept_kinds_)
+    explicit ParserViewTargets(VectorWithMemoryTracking<ViewTarget::Kind> accept_kinds_)
         : accept_kinds(std::move(accept_kinds_))
     {
     }
@@ -26,7 +27,7 @@ protected:
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     [[nodiscard]] bool canAccept(ViewTarget::Kind kind) const;
 
-    std::vector<ViewTarget::Kind> accept_kinds;
+    VectorWithMemoryTracking<ViewTarget::Kind> accept_kinds;
 };
 
 }

@@ -1483,7 +1483,13 @@ def get_all_server_pids(args):
        Tie-breaker only: if it leaves nothing, keep the matches.
     """
     binary = getattr(args, "binary", "clickhouse")
-    matches = [p for p in pgrep() if _is_server_cmdline(p[3], binary)]
+    # With `filesystem_isolation` and `CAP_SYS_ADMIN`, the supervisor outside of the isolation and the init of its PID
+    # namespace keep the argv of the server.
+    matches = [
+        p
+        for p in pgrep()
+        if _is_server_cmdline(p[3], binary) and _process_comm(p[0]) not in ("clickhouse-isol", "clickhouse-init")
+    ]
     match_pids = {p[0] for p in matches}
     parents = {p[1] for p in matches}
     survivors = [p for p in matches if p[0] not in parents]
@@ -1883,6 +1889,7 @@ class SettingsRandomizer:
         # change a written or inferred type are not randomized.
         "input_format_parquet_filter_push_down": lambda: random.random() > 0.1,
         "input_format_parquet_bloom_filter_push_down": lambda: random.random() > 0.1,
+        "input_format_parquet_skip_prewhere_for_matching_row_groups": lambda: random.random() > 0.1,
         "input_format_parquet_page_filter_push_down": lambda: random.random() > 0.1,
         "input_format_parquet_use_offset_index": lambda: random.random() > 0.1,
         "input_format_parquet_verify_checksums": lambda: random.random() > 0.2,
@@ -2129,6 +2136,7 @@ class SettingsRandomizer:
         "query_plan_max_limit_for_top_k_optimization": lambda: random.choice([0, 1, 10, 100, 1000, 100000]),
         "query_plan_read_in_order_through_join": lambda: random.randint(0, 1),
         "read_in_order_use_virtual_row": lambda: random.randint(0, 1),
+        "force_primary_key_reverse_order": lambda: random.randint(0, 1),
         "short_circuit_function_evaluation_for_nulls_threshold": lambda: random.random() * 1.1,
         "automatic_parallel_replicas_mode": lambda: 2 if random.random() < 0.25 else 0,
         "temporary_files_buffer_size": lambda: random.randint(800 * 1024, 1200 * 1024),
@@ -2167,6 +2175,7 @@ class SettingsRandomizer:
         "materialize_statistics_on_insert": lambda: random.random() > 0.05,
         "query_plan_merge_filters": lambda: random.random() > 0.05,
         "query_plan_remove_unused_columns": lambda: random.random() > 0.05,
+        "query_plan_remove_unused_joins": lambda: random.random() > 0.05,
         "query_plan_convert_outer_join_to_inner_join": lambda: random.random() > 0.05,
         "query_plan_convert_any_join_to_semi_or_anti_join": lambda: random.random() > 0.05,
         "query_plan_merge_filter_into_join_condition": lambda: random.random() > 0.05,
@@ -2175,6 +2184,7 @@ class SettingsRandomizer:
         "query_plan_optimize_join_order_limit": lambda: 0 if random.random() < 0.05 else random.choice([1, 5, 10, 20, 64]),
         "query_plan_direct_read_from_text_index": lambda: random.random() > 0.05,
         "query_plan_text_index_add_hint": lambda: random.random() > 0.05,
+        "query_plan_push_limit_by_into_sort": lambda: random.random() > 0.05,
         "optimize_truncate_order_by_after_group_by_keys": lambda: random.random() > 0.05,
         "enable_automatic_decision_for_merging_across_partitions_for_final": lambda: random.random() > 0.05,
         "parallel_non_joined_rows_processing": lambda: random.random() > 0.05,
@@ -2393,8 +2403,12 @@ class MergeTreeSettingsRandomizer:
         "object_serialization_version": lambda: random.choice(["v2", "v3"]),
         "object_shared_data_serialization_version": lambda: random.choice(
             ["map", "map_with_buckets", "advanced", "advanced_chunked"]),
-        "object_shared_data_serialization_version_for_zero_level_parts": lambda: random.choice(
+        "object_shared_data_serialization_version_for_small_parts": lambda: random.choice(
             ["map", "map_with_buckets", "advanced", "advanced_chunked"]),
+        "min_bytes_for_object_shared_data_main_serialization_version": threshold_generator(
+            0.3, 0.3, 0, 100 * 1024 * 1024
+        ),
+        "use_object_shared_data_serialization_version_for_small_parts_on_insert": lambda: random.randint(0, 1),
         "object_shared_data_buckets_for_compact_part": lambda: random.randint(1, 32),
         "object_shared_data_buckets_for_wide_part": lambda: random.randint(1, 32),
         "dynamic_serialization_version": lambda: random.choice(["v2", "v3"]),
@@ -2413,6 +2427,7 @@ class MergeTreeSettingsRandomizer:
         "text_index_dictionary_block_frontcoding_compression": lambda: random.randint(0, 1),
         "text_index_posting_list_block_size": lambda: random.choice([16, 64, 256, 1024, 65536, 1048576]),
         "text_index_posting_list_codec": lambda: random.choice(["none", "bitpacking", "pfor"]),
+        "merge_text_indexes_and_projections_on_delete_only_merges": lambda: random.randint(0, 1),
         "map_serialization_version": lambda: random.choice(["basic", "with_buckets"]),
         "map_serialization_version_for_zero_level_parts": lambda: random.choice(["basic", "with_buckets"]),
         "max_buckets_in_map": lambda: random.randint(1, 100),
@@ -2967,6 +2982,17 @@ class TestCase:
     def has_show_create_table_in_test(self):
         return not subprocess.call(["grep", "-iq", "show create", self.case_file])
 
+    def enables_automatic_parallel_replicas_in_test(self):
+        # `automatic_parallel_replicas_mode = 1`, `--automatic_parallel_replicas_mode 2`, `'automatic_parallel_replicas_mode', 1`, ...
+        return not subprocess.call(
+            [
+                "grep",
+                "-iqE",
+                "automatic_parallel_replicas_mode['\"]?[[:space:]=,]*['\"]?[12]",
+                self.case_file,
+            ]
+        )
+
     def has_transactions_in_test(self):
         return not subprocess.call(
             ["grep", "-iqE", "implicit_transaction|begin transaction", self.case_file]
@@ -2985,6 +3011,41 @@ class TestCase:
                 self.case_file,
             ]
         )
+
+    # The settings the server refuses to combine with use_query_cache when they are not
+    # 'throw' (QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE), because a non-throw mode
+    # can truncate the result. Keep in sync with executeQuery.cpp.
+    OVERFLOW_MODE_SETTINGS = (
+        "read_overflow_mode",
+        "read_overflow_mode_leaf",
+        "group_by_overflow_mode",
+        "sort_overflow_mode",
+        "result_overflow_mode",
+        "timeout_overflow_mode",
+        "set_overflow_mode",
+        "join_overflow_mode",
+        "transfer_overflow_mode",
+        "distinct_overflow_mode",
+    )
+
+    def has_non_throw_overflow_mode_in_test(self):
+        # Matches a SQL assignment and a command line flag, which may separate the value with a
+        # space. Any value but a literal 'throw' or DEFAULT counts, e.g. a shell variable.
+        names = "|".join(self.OVERFLOW_MODE_SETTINGS)
+        pattern = re.compile(
+            r"(?:\b(?:%s)\s*=|--(?:%s)\s)\s*(?!\\?['\"]?(?:throw|default)\b)\S" % (names, names),
+            re.IGNORECASE,
+        )
+        # A comment starts at `--` or `#` only when it is not part of a `--setting` flag.
+        comment = re.compile(r"(?<![-\w])--(?![-\w])|(?<!\w)#")
+        with open(self.case_file, "r", errors="replace") as handle:
+            for line in handle:
+                found = comment.search(line)
+                if found:
+                    line = line[: found.start()]
+                if pattern.search(line):
+                    return True
+        return False
 
     def add_effective_settings(self, client_options):
         new_options = ""
@@ -3016,6 +3077,20 @@ class TestCase:
 
         current_value = os.environ.get("CLICKHOUSE_CLIENT_OPT", "")
         os.environ["CLICKHOUSE_CLIENT_OPT"] = f"{current_value} --allow_repeated_settings".strip()
+
+        # Must precede the `feature_tag_overrides` block below, which returns early.
+        if "use_query_cache=1" in os.environ["CLICKHOUSE_CLIENT_OPT"] and (
+            self.has_non_throw_overflow_mode_in_test()
+        ):
+            os.environ["CLICKHOUSE_CLIENT_OPT"] += " --use_query_cache=0"
+            client_options += " --use_query_cache=0"
+            # In cloud mode the same option is also carried over HTTP, where a
+            # repeated parameter likewise takes its last value.
+            url_params = os.environ.get("CLICKHOUSE_URL_PARAMS", "")
+            if "use_query_cache=1" in url_params:
+                os.environ["CLICKHOUSE_URL_PARAMS"] = (
+                    url_params + "&use_query_cache=0" if url_params else "use_query_cache=0"
+                )
 
         # Last, so that it beats an externally supplied --client-option that enabled the
         # feature: with --allow_repeated_settings the last occurrence takes effect. A SET
@@ -3476,6 +3551,13 @@ class TestCase:
                 base_settings["force_read_through_distributed_cache"] = 0
                 base_settings["force_write_through_distributed_cache"] = 0
             self.apply_random_settings_limits(base_settings)
+            # `force_primary_key_reverse_order` changes the table definition (and the
+            # physical order of data) like a MergeTree setting does, so it is randomized
+            # only when MergeTree settings are. It also rewrites the stored `CREATE`
+            # query text (including hidden inner tables, e.g. of `TimeSeries`), so it is
+            # not randomized for tests that observe that text.
+            if not allow_random_mt_settings or self.test_observes_create_query_text():
+                base_settings.pop("force_primary_key_reverse_order", None)
 
         base_mt_settings = {}
         if allow_random_mt_settings:
@@ -3483,6 +3565,18 @@ class TestCase:
                 args, self.tags
             )
             self.apply_random_settings_limits(base_mt_settings)
+
+        # The automatic parallel replicas plan is adopted only with one storage snapshot per table for
+        # the whole query: with `enable_shared_storage_snapshot_in_query` = 0 it is not even built
+        # (`buildQueryPlanForAutomaticParallelReplicas`), and the test would silently cover nothing.
+        # Keep it at its default wherever the automatic mode is on: the AutoPR job's profile, a
+        # randomized mode 2, or a test that sets the mode itself.
+        if "enable_shared_storage_snapshot_in_query" in base_mt_settings and (
+            args.autopr
+            or base_settings.get("automatic_parallel_replicas_mode", 0) != 0
+            or self.enables_automatic_parallel_replicas_in_test()
+        ):
+            del base_mt_settings["enable_shared_storage_snapshot_in_query"]
 
         # User-specified fixed dicts
         fixed_settings = dict(args.fixed_settings or {})
@@ -3837,6 +3931,7 @@ class TestCase:
             r"FROM\s*file\(",
             r"FROM\s*fileCluster\(",
             r"FROM\s*mysql\(",
+            r"TABLE\s+OVERRIDE\s+mysql\(",
             r"FROM\s*s3\(",
             r" file\(",
             # cloud tests connect to remote nodes
@@ -5768,6 +5863,8 @@ def run_tests_array(
                 not in (
                     FailureReason.SERVER_DIED,
                     FailureReason.LIVENESS_CHECK_FAILED,
+                    # Every diagnosis rerun would wait out the whole `--timeout`, far beyond the step budget.
+                    FailureReason.TIMEOUT,
                 )
             ):
                 save_random_settings_artifact(
@@ -6388,7 +6485,7 @@ def check_server_started(args):
 
     sys.stdout.flush()
     retry_count = args.server_check_retries
-    query = "SELECT version(), (SELECT value FROM system.build_options WHERE name = 'GIT_HASH'), (SELECT value FROM system.build_options WHERE name = 'GIT_BRANCH')"
+    query = "SELECT version(), (SELECT value FROM system.build_options WHERE name = 'GIT_HASH')"
     while retry_count > 0:
         try:
             res = (
@@ -7709,6 +7806,13 @@ ORDER BY (test_name, callee_offset)
             blacklist_tolerate_only.extend(blacklist)
         else:
             blacklist_check.extend(blacklist)
+
+    # The bundled musl shifts the clocks (`MUSL_CLOCK_REALTIME_OFFSET`, used by the `clock offset` CI job). Some
+    # tests fail only after a certain date, so their failures are tolerated, but they are not required to fail.
+    if os.getenv("MUSL_CLOCK_REALTIME_OFFSET", "0") not in ("", "0"):
+        blacklist_tolerate_only.extend(
+            try_get_skip_list(base_dir, "../clock_offset_blacklist.txt")
+        )
 
     if args.no_async_insert is True:
         skip_list_async_inserts = try_get_skip_list(

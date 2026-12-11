@@ -120,8 +120,9 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
         const auto * function_node = node->as<FunctionNode>();
         if (constant_node)
         {
-            if (!canRemoveConstantFromGroupByKey(*constant_node))
-                return false;
+            /// Not recursive: a chain of folded constants can be deep.
+            if (const auto & constant_source_expression = constant_node->getSourceExpression())
+                nodes.push(constant_source_expression.get());
         }
         else if (function_node)
         {
@@ -141,8 +142,6 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
             for (const auto & child : function_node->getArguments())
                 nodes.push(child.get());
         }
-        // else
-        //     return false;
     }
 
     return true;

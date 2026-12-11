@@ -4,6 +4,7 @@
 #include <Coordination/tests/gtest_coordination_common.h>
 
 #include <Coordination/KeeperLogStore.h>
+#include <Disks/DiskEncrypted.h>
 #include <base/defines.h>
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTracker.h>
@@ -32,6 +33,7 @@ namespace FailPoints
     extern const char keeper_changelog_read_plan_resolved[];
     extern const char keeper_changelog_removed_from_disk_set[];
     extern const char keeper_changelog_preallocate_no_space[];
+    extern const char keeper_changelog_write_thread_before_append[];
 }
 
 namespace ErrorCodes
@@ -455,6 +457,55 @@ TEST_P(CoordinationTestWithCompression, ChangelogReadWrite)
     EXPECT_EQ(10, entries_from_range->size());
 }
 
+#if USE_SSL
+/// Without `force_sync`, a flush on `DiskEncrypted` must still pass the encrypted records to the file.
+TEST_P(CoordinationTestWithCompression, ChangelogTestEncryptedDisk)
+{
+    ChangelogDirTest test("./logs");
+    auto disk_settings = std::make_unique<DB::DiskEncryptedSettings>();
+    disk_settings->wrapped_disk = std::make_shared<DB::DiskLocal>("LogDisk", "./logs");
+    disk_settings->current_algorithm = DB::FileEncryption::Algorithm::AES_128_CTR;
+    disk_settings->current_key = DB::SecretString(16, 'k');
+    disk_settings->current_key_fingerprint = DB::FileEncryption::calculateKeyFingerprint(disk_settings->current_key);
+    disk_settings->all_keys[disk_settings->current_key_fingerprint] = disk_settings->current_key;
+    this->keeper_context->setLogDisk(std::make_shared<DB::DiskEncrypted>("EncryptedLogDisk", std::move(disk_settings)));
+
+    DB::LogFileSettings settings{
+        .force_sync = false, .compress_logs = this->enable_compression, .latest_logs_cache_entry_count_threshold = 1};
+
+    /// Appends 10 entries and reads the second of them, which is not in the cache anymore if the log is uncompressed.
+    const auto append_and_read = [](DB::KeeperLogStore & changelog, size_t first_term)
+    {
+        const auto first_index = changelog.next_slot();
+        for (size_t i = 0; i < 10; ++i)
+        {
+            auto entry = getLogEntry("hello world", first_term + i);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+        changelog.end_of_append_batch(0, 0);
+        EXPECT_EQ(changelog.entry_at(first_index + 1)->get_term(), first_term + 1);
+    };
+
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        append_and_read(changelog, 100);
+
+        /// The writer is still open, so the reader gets only what a killed process would leave in the file.
+        DB::KeeperLogStore changelog_reader(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog_reader.init(0, 0);
+        EXPECT_EQ(changelog_reader.size(), 10);
+    }
+
+    /// The positions of the entries appended after a restart must count what the file already had.
+    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.init(0, 0);
+    append_and_read(changelog, 200);
+}
+#endif
+
 TEST_P(CoordinationTestWithCompression, ChangelogWriteAt)
 {
 
@@ -648,6 +699,67 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompaction)
     EXPECT_EQ(changelog_reader.start_index(), 7);
     EXPECT_EQ(changelog_reader.next_slot(), 8);
     EXPECT_EQ(changelog_reader.last_entry()->get_term(), 60);
+}
+
+TEST_P(CoordinationTestWithCompression, ChangelogTestCompactPastLastEntryWaitsForQueuedAppends)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    const DB::LogFileSettings settings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5};
+
+    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.init(0, 0);
+
+    for (size_t i = 1; i <= 2; ++i)
+    {
+        auto entry = getLogEntry("hello world", i);
+        changelog.append(entry);
+    }
+    changelog.end_of_append_batch(0, 0);
+    waitDurableLogs(changelog);
+
+    /// The write thread stops before writing entry 3, so 3, 4 and their flush stay queued.
+    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_write_thread_before_append);
+    for (size_t i = 3; i <= 4; ++i)
+    {
+        auto entry = getLogEntry("hello world", i);
+        changelog.append(entry);
+    }
+    changelog.end_of_append_batch(0, 0);
+    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_write_thread_before_append);
+
+    /// A follower installing a snapshot at 7 compacts past its last entry and removes the active file.
+    auto compacted = std::async(std::launch::async, [&] { changelog.compact(7); });
+    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_write_thread_before_append));
+
+    EXPECT_EQ(compacted.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+
+    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_write_thread_before_append);
+    compacted.get();
+
+    for (size_t i = 8; i <= 9; ++i)
+    {
+        auto entry = getLogEntry("hello world", i);
+        changelog.append(entry);
+    }
+    changelog.end_of_append_batch(0, 0);
+    waitDurableLogs(changelog);
+
+    EXPECT_EQ(changelog.start_index(), 8);
+    EXPECT_EQ(changelog.next_slot(), 10);
+
+    assertFileDeleted("./logs/changelog_1_5.bin" + this->extension);
+    EXPECT_TRUE(fs::exists("./logs/changelog_8_12.bin" + this->extension));
+
+    DB::KeeperLogStore changelog_reader(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog_reader.init(7, /*logs_to_keep=*/10);
+
+    EXPECT_EQ(changelog_reader.start_index(), 8);
+    EXPECT_EQ(changelog_reader.next_slot(), 10);
+    EXPECT_EQ(changelog_reader.size(), 2);
+    EXPECT_EQ(changelog_reader.entry_at(8)->get_term(), 8);
+    EXPECT_EQ(changelog_reader.entry_at(9)->get_term(), 9);
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperations)
@@ -2823,6 +2935,143 @@ TYPED_TEST(CoordinationChangelogTest, ValidRunsMaintenanceInvariants)
     DB::Changelog changelog_read(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
     changelog_read.readChangelogAndInitWriter(0, 0);
     changelog_read.checkValidRunsConsistencyForTests();
+}
+
+// Tests: compressed changelog files with a bounded latest logs cache.
+
+namespace
+{
+
+void appendAndWaitDurable(DB::KeeperLogStore & store, uint64_t from, uint64_t to)
+{
+    for (uint64_t i = from; i <= to; ++i)
+    {
+        auto entry = getLogEntry("value_" + std::to_string(i), i);
+        store.append(entry);
+    }
+    store.end_of_append_batch(0, 0);
+    waitDurableLogs(store);
+}
+
+}
+
+// Entries of compressed files cannot be read back from disk, so the latest logs cache thresholds are ignored
+// for compressed logs and every entry stays readable after a restart and later flushes.
+TYPED_TEST(CoordinationChangelogTest, CompressedEntriesStayCachedAcrossRestart)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    const DB::LogFileSettings settings{
+        .force_sync = false,
+        .compress_logs = this->enable_compression,
+        .rotate_interval = 10,
+        .latest_logs_cache_size_threshold = 1,
+        .latest_logs_cache_entry_count_threshold = 5,
+    };
+    const DB::ReadAheadSettings readahead_settings{.enabled = true, .serve_wait_timeout_ms = 5000, .commit_window_bytes = 64 * 1024 * 1024};
+
+    const auto check_readable = [](DB::KeeperLogStore & store, uint64_t last)
+    {
+        auto entries = store.log_entries(1, last + 1);
+        ASSERT_NE(entries, nullptr);
+        ASSERT_EQ(entries->size(), last);
+        for (uint64_t i = 1; i <= last; ++i)
+        {
+            EXPECT_EQ((*entries)[i - 1]->get_term(), i);
+            for (const auto & entry : {store.entry_at(i), store.entry_at_ext(i, /*for_commit=*/true)})
+            {
+                ASSERT_NE(entry, nullptr);
+                EXPECT_EQ(entry->get_term(), i);
+            }
+        }
+
+        auto peer_entries = store.log_entries_ext(1, last + 1, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/1);
+        ASSERT_NE(peer_entries, nullptr);
+        EXPECT_EQ(peer_entries->size(), last);
+    };
+
+    {
+        DB::KeeperLogStore writer(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
+        writer.init(0, 0);
+        appendAndWaitDurable(writer, 1, 35);
+    }
+
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
+        changelog.init(0, 0);
+        check_readable(changelog, 35);
+
+        appendAndWaitDurable(changelog, 36, 45);
+        changelog.flush();
+        check_readable(changelog, 45);
+
+        DB::KeeperLogInfo log_info;
+        changelog.getKeeperLogInfo(log_info);
+        if (this->enable_compression)
+            EXPECT_EQ(log_info.latest_logs_cache_entries, 45u);
+        else
+            EXPECT_LE(log_info.latest_logs_cache_entries, 5u);
+    }
+
+    // Existing compressed files stay after compress_logs is turned off.
+    DB::LogFileSettings uncompressed_settings = settings;
+    uncompressed_settings.compress_logs = false;
+    DB::KeeperLogStore changelog(uncompressed_settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
+    changelog.init(0, 0);
+    check_readable(changelog, 45);
+}
+
+// Turning compress_logs on for a node with uncompressed logs must keep them readable with read-ahead.
+TYPED_TEST(CoordinationChangelogTest, UncompressedThenCompressedEntriesStayReadable)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "Mixes compressed and uncompressed files itself";
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    {
+        DB::KeeperLogStore writer(
+            DB::LogFileSettings{.force_sync = false, .compress_logs = false, .rotate_interval = 3},
+            DB::FlushSettings(),
+            DB::ReadAheadSettings{},
+            this->keeper_context);
+        writer.init(0, 0);
+        appendAndWaitDurable(writer, 1, 3);
+    }
+
+    const DB::LogFileSettings compressed_settings{
+        .force_sync = false, .compress_logs = true, .rotate_interval = 3, .latest_logs_cache_entry_count_threshold = 2};
+
+    {
+        DB::KeeperLogStore writer(compressed_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        writer.init(0, 0);
+        DB::KeeperLogInfo log_info;
+        writer.getKeeperLogInfo(log_info);
+        EXPECT_EQ(log_info.latest_logs_cache_entries, 3u);
+        appendAndWaitDurable(writer, 4, 6);
+    }
+
+    EXPECT_TRUE(fs::exists("./logs/changelog_1_3.bin"));
+    EXPECT_TRUE(fs::exists("./logs/changelog_4_6.bin.zstd"));
+
+    DB::KeeperLogStore changelog(
+        compressed_settings,
+        DB::FlushSettings(),
+        DB::ReadAheadSettings{.enabled = true, .serve_wait_timeout_ms = 5000, .commit_window_bytes = 64 * 1024},
+        this->keeper_context);
+    changelog.init(0, 0);
+
+    auto entry = changelog.entry_at_ext(2, /*for_commit=*/true);
+    ASSERT_NE(entry, nullptr);
+    EXPECT_EQ(entry->get_term(), 2u);
+
+    auto peer_entries = changelog.log_entries_ext(2, 7, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/2);
+    ASSERT_NE(peer_entries, nullptr);
+    ASSERT_EQ(peer_entries->size(), 5u);
+    for (uint64_t i = 0; i < 5; ++i)
+        EXPECT_EQ((*peer_entries)[i]->get_term(), i + 2);
 }
 
 // Tests: per-peer read-ahead
