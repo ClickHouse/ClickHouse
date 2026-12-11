@@ -41,6 +41,16 @@ static Poco::Timespan ms(UInt64 milliseconds)
     return Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(milliseconds) * 1000);
 }
 
+/// Zero means no timeout, as for the socket timeouts. A zero `Poco::Timespan` passed to `connect` would instead
+/// be a deadline that has already passed, so connect without a timeout then.
+static void connectWithTimeout(Poco::Net::StreamSocket & socket, const Poco::Net::SocketAddress & address, UInt64 timeout_ms)
+{
+    if (timeout_ms)
+        socket.connect(address, ms(timeout_ms));
+    else
+        socket.connect(address);
+}
+
 Poco::Net::SocketAddress resolveAddress(const String & host, UInt16 port)
 {
     Poco::Net::IPAddress ip;
@@ -124,7 +134,7 @@ FiberSocket FiberSocket::connect(const Poco::Net::SocketAddress & address, UInt6
 {
     FiberSocket result;
     result.socket = Poco::Net::StreamSocket(new Silk::FiberStreamSocketImpl);
-    result.socket.connect(address, ms(timeout_ms));
+    connectWithTimeout(result.socket, address, timeout_ms);
     result.socket.setNoDelay(true);
     return result;
 }
@@ -142,7 +152,7 @@ FiberSocket FiberSocket::connectTLS(
     /// The relaxed certificate verification skips a local peer. Tell it from the address already resolved,
     /// or it resolves the name again with a blocking DNS lookup inside the fiber.
     impl->setPeerIsLocalHost(address.host().isLoopback());
-    result.socket.connect(address, ms(timeout_ms));
+    connectWithTimeout(result.socket, address, timeout_ms);
     result.socket.setNoDelay(true);
     result.is_plaintext = false;
     return result;
