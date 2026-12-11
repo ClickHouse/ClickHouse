@@ -118,6 +118,21 @@ ActionsDAG addMissingDefaults(
 
         for (const auto & column : missing_columns)
         {
+            /// Other defaults or materialized columns may already be computed from the empty value of this member.
+            /// Replacing the output would leave them inconsistent with the stored arrays, so keep the old behavior.
+            const ActionsDAG::Node * current = nullptr;
+            for (const auto * output : actions.getOutputs())
+                if (output->result_name == column.name)
+                    current = output;
+
+            bool has_dependents = false;
+            for (const auto & node : actions.getNodes())
+                for (const auto * child : node.children)
+                    has_dependents |= child == current;
+
+            if (!current || has_dependents)
+                continue;
+
             const auto & nested_type = assert_cast<const DataTypeArray &>(*column.type).getNestedType();
             auto nested_column = nested_type->createColumnConstWithDefaultValue(0);
             const auto & constant = actions.addColumn(std::move(nested_column), nested_type, column.name);
