@@ -9,10 +9,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 <Note>
   与 REST Catalog 的集成仅适用于 Iceberg 表。
   此集成同时支持 AWS S3 和其他云存储提供商。
@@ -27,7 +23,7 @@ REST Catalog 是 Iceberg 目录的标准化 API 规范，受到多种平台支�
 * **自托管** REST Catalog 实现
 
 <Note>
-  由于该功能目前处于 Beta 阶段，你需要使用以下命令启用它：
+  从 26.12 版本起，该目录默认启用。在更早的版本中，或当 `compatibility` 设置的版本早于 26.12 时，你需要使用以下命令启用它：
   `SET allow_database_iceberg = 1;`
 
   在 25.8 之前的版本中，该功能仍处于实验性阶段，请改用 `SET allow_experimental_database_iceberg = 1;`。下文的 SQL 使用的是这一设置名，因为本指南的 Docker 配置将 ClickHouse 版本固定为 25.5.6。

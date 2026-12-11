@@ -271,8 +271,7 @@ AnalyzeStepsStats::AnalyzeStepsStats(
 
     collectIOStats(processors);
     collectSpillStats(processors);
-    const auto elapsed_per_step_group = collectTimingStats(step_profiler, processors);
-    computeDistribution(elapsed_per_step_group);
+    collectTimingStats(step_profiler);
     computeJoinBranchCosts();
 
     /// Work intervals are collected only when asked for: the `time` setting of `EXPLAIN ANALYZE`, or
@@ -383,54 +382,19 @@ void AnalyzeStepsStats::collectSpillStats(const Processors & processors)
         spilled_bytes_by_step[step_id] += scope->getSpilledBytes();
 }
 
-AnalyzeStepsStats::ElapsedTimesPerStepGroup AnalyzeStepsStats::collectTimingStats(const StepProfiler & step_profiler, const Processors & processors)
+void AnalyzeStepsStats::collectTimingStats(const StepProfiler & step_profiler)
 {
-    ElapsedTimesPerStepGroup elapsed_per_step_group;
-
-    for (const auto & proc : processors)
+    for (const auto & [step_group_key, time] : step_profiler.getProcessorsElapsedTimes())
     {
-        const UInt64 step_id = proc->getQueryPlanStepIndex();
-
-        if (step_id == PlanStepIndex::NONE)
-            continue;
-
-        const size_t group = proc->getQueryPlanStepGroup();
-        const UInt64 group_elapsed = proc->getElapsedNs();
-        if (group_elapsed == 0)
-            continue;
-
-        const auto step_group_key = std::make_pair(step_id, group);
         auto & group_stats = stats_by_step_group[step_group_key];
-        group_stats.sum_elapsed_ns += group_elapsed;
-        ++group_stats.total_num_processors;
-        elapsed_per_step_group[step_group_key].insert(group_elapsed);
+        group_stats.sum_elapsed_ns = time.sum_ns;
+        group_stats.min_elapsed_ns = time.min_ns;
+        group_stats.median_elapsed_ns = getMedianElapsedTime(time);
+        group_stats.max_elapsed_ns = time.max_ns;
+        group_stats.total_num_processors = time.num_processors;
 
-        if (group_stats.wall_clock_time_ns == 0)
-            if (const auto * clock = step_profiler.findClockForStep(step_id, group))
-                group_stats.wall_clock_time_ns = clock->getStepWallTime();
-    }
-
-    return elapsed_per_step_group;
-}
-
-void AnalyzeStepsStats::computeDistribution(const ElapsedTimesPerStepGroup & elapsed_per_step_group)
-{
-    /// Compute the per-processor elapsed time distribution for each (step, group).
-    /// The multiset is already sorted, so min/max are its bounds and the median is the middle element.
-    for (const auto & [step_group_key, elapsed] : elapsed_per_step_group)
-    {
-        if (elapsed.empty())
-            continue;
-
-        auto & group_stats = stats_by_step_group[step_group_key];
-        group_stats.min_elapsed_ns = *elapsed.begin();
-        group_stats.max_elapsed_ns = *elapsed.rbegin();
-
-        const size_t count = elapsed.size();
-        const auto middle = std::next(elapsed.begin(), count / 2);
-        group_stats.median_elapsed_ns = (count % 2 == 1)
-            ? *middle
-            : (*std::prev(middle) + *middle) / 2;
+        if (const auto * clock = step_profiler.findClockForStep(step_group_key.first, step_group_key.second))
+            group_stats.wall_clock_time_ns = clock->getStepWallTime();
     }
 }
 

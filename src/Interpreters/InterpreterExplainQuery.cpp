@@ -76,6 +76,8 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
+#include <Common/maskURIPassword.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
@@ -192,16 +194,10 @@ namespace
                 return view && view->isParameterizedView();
             };
 
-            auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(func->name, query_context);
+            auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(func->name, func->isCompoundName(), query_context);
             StoragePtr storage;
             if (!table_name.empty())
                 storage = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, query_context);
-            /// A view whose own name has a dot: `` `v.x`(...) ``.
-            if (!is_parameterized_view(storage) && !func->isCompoundName() && table_name != func->name)
-            {
-                table_name = func->name;
-                storage = DatabaseCatalog::instance().tryGetTable({query_context->getCurrentDatabase(), table_name}, query_context);
-            }
             if (!is_parameterized_view(storage))
                 return;
 
@@ -539,11 +535,11 @@ Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind
     if (kind == ASTExplainQuery::ExplainKind::QueryEstimates)
     {
         auto cols = NamesAndTypes{
-            {"database", std::make_shared<DataTypeString>()},
-            {"table", std::make_shared<DataTypeString>()},
-            {"parts", std::make_shared<DataTypeUInt64>()},
-            {"rows", std::make_shared<DataTypeUInt64>()},
-            {"marks", std::make_shared<DataTypeUInt64>()},
+            {"database", make_intrusive<DataTypeString>()},
+            {"table", make_intrusive<DataTypeString>()},
+            {"parts", make_intrusive<DataTypeUInt64>()},
+            {"rows", make_intrusive<DataTypeUInt64>()},
+            {"marks", make_intrusive<DataTypeUInt64>()},
         };
         return Block({
             {cols[0].type->createColumn(), cols[0].type, cols[0].name},
@@ -557,7 +553,7 @@ Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind
     Block res;
     ColumnWithTypeAndName col;
     col.name = "explain";
-    col.type = std::make_shared<DataTypeString>();
+    col.type = make_intrusive<DataTypeString>();
     col.column = col.type->createColumn();
     res.insert(col);
     return res;
@@ -1117,7 +1113,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
     if (ast.getKind() != ASTExplainQuery::Analyze)
     {
-        explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
+        /// `EXPLAIN WHATIF` turns the setting off only for its baseline plan: the optimizer weighs a projection as the query runs
+        if (ast.getKind() != ASTExplainQuery::WhatIf)
+            explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
         explain_query_context->setSetting("use_query_condition_cache", false);
     }
 
@@ -1247,6 +1245,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
                 auto format_settings = getFormatSettings(query_context);
                 format_settings.json.quote_64bit_integers = false;
+                /// Unescaped, so that the masking of the output recognizes the URLs in it.
+                format_settings.json.escape_forward_slashes = false;
 
                 JSONBuilder::FormatSettings json_format_settings{.settings = format_settings, .camel_case_keys = camel_case_keys};
                 JSONBuilder::FormatContext format_context{.out = buf};
@@ -1615,10 +1615,26 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     buf.finalize();
     if (insert_buf)
     {
+        /// The visitors above hide declared secrets. Credentials anywhere else, like in a URL
+        /// that a plan step prints, and the text that `query_masking_rules` match are hidden
+        /// like in an exception message: the configured rules first, then the built-in masking.
+        std::optional<String> masked;
+        if (!canDisplaySecrets(query_context))
+        {
+            if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(buf.str()))
+            {
+                masked = buf.str();
+                masker->wipeSensitiveData(*masked);
+                maskCredentialsInText(*masked);
+            }
+            else
+                masked = maskCredentialsInText(std::string_view(buf.str()));
+        }
+        const String & text = masked ? *masked : buf.str();
         if (single_record)
-            res_columns[0]->insertData(buf.str().data(), buf.str().size());
+            res_columns[0]->insertData(text.data(), text.size());
         else
-            fillColumn(*res_columns[0], buf.str());
+            fillColumn(*res_columns[0], text);
     }
 
     return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(sample_block.cloneWithColumns(std::move(res_columns)))));

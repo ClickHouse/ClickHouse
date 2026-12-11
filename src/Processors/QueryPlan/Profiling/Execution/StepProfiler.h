@@ -1,10 +1,12 @@
 #pragma once
 
 #include <Processors/QueryPlan/Profiling/Analysis/PlanAnalysisSnapshot.h>
+#include <Processors/QueryPlan/Profiling/Execution/ProcessorsElapsedTime.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Profiling/Execution/WorkInterval.h>
 #include <Common/IReleasableMemory.h>
+#include <Processors/IProcessor_fwd.h>
 
 #include <Common/Stopwatch.h>
 #include <base/types.h>
@@ -38,6 +40,8 @@ struct WorkIntervalsSlot
     WorkIntervals intervals;
     WorkIntervalsSlot * next = nullptr;
 };
+
+using ProcessorsElapsedTimes = UnorderedMapWithMemoryTracking<PlanStepGroup, ProcessorsElapsedTime, boost::hash<PlanStepGroup>>;
 
 /// Everything the statistics of a query are produced from: the clocks the processors stamp while
 /// it runs, and the analyzer each step handed out for shaping what they measured.
@@ -89,6 +93,9 @@ public:
     /// Called by the memory tracker of the query, see the constructor.
     void releaseMemory() noexcept override { dropWorkIntervals(); }
 
+    void addProcessors(const Processors & processors);
+    [[nodiscard]] ProcessorsElapsedTimes getProcessorsElapsedTimes() const;
+
 private:
     const bool collect_work_intervals;
 
@@ -110,6 +117,9 @@ private:
 
     std::atomic<UInt64> execution_start_ns = 0;
     std::atomic<UInt64> execution_time_ns = 0;
+
+    mutable std::mutex mutex;
+    ProcessorsElapsedTimes processors_elapsed_times TSA_GUARDED_BY(mutex);
 };
 
 using StepProfilerPtr = std::shared_ptr<StepProfiler>;

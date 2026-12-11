@@ -3,8 +3,13 @@
 #include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ThreadStatus.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Processors/IProcessor.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <Processors/QueryPlan/PlanStepIndex.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -230,6 +235,36 @@ void StepProfiler::dropWorkIntervals() noexcept
         }
         /// Freed here, outside of the lock of the slot.
     }
+}
+
+void StepProfiler::addProcessors(const Processors & processors)
+{
+    std::lock_guard lock(mutex);
+
+    for (const auto & processor : processors)
+    {
+        const UInt64 step_id = processor->getQueryPlanStepIndex();
+        const UInt64 elapsed_ns = processor->getElapsedNs();
+        if (step_id == PlanStepIndex::NONE || elapsed_ns == 0)
+            continue;
+
+        auto & time = processors_elapsed_times[{step_id, processor->getQueryPlanStepGroup()}];
+        if (time.sampled_times_ns.size() < ProcessorsElapsedTime::max_sampled_times)
+            time.sampled_times_ns.push_back(elapsed_ns);
+        else if (const UInt64 index = intHash64(time.num_processors) % (time.num_processors + 1); index < ProcessorsElapsedTime::max_sampled_times)
+            time.sampled_times_ns[index] = elapsed_ns;
+
+        time.min_ns = time.num_processors == 0 ? elapsed_ns : std::min(time.min_ns, elapsed_ns);
+        time.max_ns = std::max(time.max_ns, elapsed_ns);
+        time.sum_ns += elapsed_ns;
+        ++time.num_processors;
+    }
+}
+
+ProcessorsElapsedTimes StepProfiler::getProcessorsElapsedTimes() const
+{
+    std::lock_guard lock(mutex);
+    return processors_elapsed_times;
 }
 
 }

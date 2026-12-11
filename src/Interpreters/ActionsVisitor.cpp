@@ -144,7 +144,7 @@ std::pair<ColumnPtr, DataTypePtr> buildCollectionColumnAndTypeFromASTFunction(
         }
 
         auto tuple_column = ColumnTuple::create(std::move(element_columns));
-        return {std::move(tuple_column), std::make_shared<DataTypeTuple>(std::move(element_types))};
+        return {std::move(tuple_column), make_intrusive<DataTypeTuple>(std::move(element_types))};
     }
 
     if (func->name == "array")
@@ -164,7 +164,7 @@ std::pair<ColumnPtr, DataTypePtr> buildCollectionColumnAndTypeFromASTFunction(
 
         DataTypePtr nested_type;
         if (element_types.empty())
-            nested_type = std::make_shared<DataTypeNothing>();
+            nested_type = make_intrusive<DataTypeNothing>();
         else
             nested_type = getLeastSupertype(element_types);
 
@@ -180,7 +180,7 @@ std::pair<ColumnPtr, DataTypePtr> buildCollectionColumnAndTypeFromASTFunction(
         auto offsets = ColumnArray::ColumnOffsets::create();
         offsets->insertValue(element_columns.size());
         auto array_column = ColumnArray::create(std::move(data), std::move(offsets));
-        return {std::move(array_column), std::make_shared<DataTypeArray>(std::move(nested_type))};
+        return {std::move(array_column), make_intrusive<DataTypeArray>(std::move(nested_type))};
     }
 
     /// For non tuple/array functions, we fall back to the generic path
@@ -1538,7 +1538,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                     throw Exception(ErrorCodes::TYPE_MISMATCH, "First argument of lambda must be a tuple");
 
                 has_lambda_arguments = true;
-                argument_types.emplace_back(std::make_shared<DataTypeFunction>(DataTypes(lambda_args_tuple->arguments->children.size())));
+                argument_types.emplace_back(make_intrusive<DataTypeFunction>(DataTypes(lambda_args_tuple->arguments->children.size())));
                 /// Select the name in the next cycle.
                 argument_names.emplace_back();
             }
@@ -1567,7 +1567,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
             }
             else if (checkFunctionIsInOrGlobalInOperator(node) && arg == 1 && prepared_set)
             {
-                auto type = std::make_shared<DataTypeSet>();
+                auto type = make_intrusive<DataTypeSet>();
                 std::string name;
 
                 /// If the argument is a set given by an enumeration of values (so, the set was already built), give it a unique name,
@@ -1594,7 +1594,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                 auto column_string = ColumnString::create();
                 column_string->insert(table_id.getDatabaseName() + "." + table_id.getTableName());
                 ColumnConstPtr column = ColumnConst::create(std::move(column_string), 1);
-                auto type = std::make_shared<DataTypeString>();
+                auto type = make_intrusive<DataTypeString>();
                 auto name = data.getUniqueName("__" + node.name);
                 data.addColumn(std::move(column), type, name);
                 argument_types.push_back(std::move(type));
@@ -1711,7 +1711,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                             std::move(lambda_dag), actions_settings, captured, lambda_arguments, result_type, result_name, false);
                     data.addFunction(function_capture, captured, lambda_name);
 
-                    argument_types[i] = std::make_shared<DataTypeFunction>(lambda_type->getArgumentTypes(), result_type);
+                    argument_types[i] = make_intrusive<DataTypeFunction>(lambda_type->getArgumentTypes(), result_type);
                     argument_names[i] = lambda_name;
                 }
             }
