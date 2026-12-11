@@ -3,10 +3,12 @@
 #include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
 
+#include <functional>
 #include <limits>
 #include <optional>
 #include <ranges>
 #include <stack>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <DataTypes/DataTypeFactory.h>
@@ -427,6 +429,31 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
 
 static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
 {
+    if (dag.hasNonDeterministicOrStatefulFunctions())
+    {
+        if (dag.hasStatefulFunctions())
+            return {};
+
+        /// Keep functions that observe the input block or advance a generator across its rows together with the filter.
+        static constexpr std::string_view BLOCK_DEPENDENT_FUNCTIONS[] =
+        {
+            "blockSize", "blockSerializedSize", "dumpColumnStructure",
+            "lowCardinalityKeys", "lowCardinalityIndices",
+            "arrayShuffle", "arrayPartialShuffle", "arrayRandomSample",
+            "nowInBlock", "nowInBlock64", "getQueryProfileEvent",
+        };
+        const std::function<bool(const IFunctionBase &)> depends_on_block = [](const IFunctionBase & function)
+        {
+            return !function.isDeterministicInScopeOfQuery() && std::ranges::contains(BLOCK_DEPENDENT_FUNCTIONS, function.getName());
+        };
+        if (std::ranges::any_of(dag.getNodes(), [&](const ActionsDAG::Node & node)
+        {
+            return (node.type == ActionsDAG::ActionType::FUNCTION && depends_on_block(*node.function_base))
+                || ActionsDAG::hasUnsafeHiddenLambdaBody(node, depends_on_block);
+        }))
+            return {};
+    }
+
     VectorWithMemoryTracking<ActionsAndName> res;
 
     while (auto condition = trySplitSingleAndFilter(dag, filter_name, reorder))
@@ -474,7 +501,7 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     /// Splitting AND filter condition to steps under the setting, which is enabled with merge_filters optimization.
     /// This is needed to support short-circuit properly.
     /// The atoms are reordered only with short-circuit evaluation, like the arguments of `and`.
-    if (settings.enable_multiple_filters_transforms_for_and_chain && !actions_dag.hasNonDeterministicOrStatefulFunctions())
+    if (settings.enable_multiple_filters_transforms_for_and_chain)
     {
         const auto & actions_settings = settings.getActionsSettings();
         bool reorder = actions_settings.short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::DISABLE
@@ -556,7 +583,7 @@ void FilterStep::describeActions(FormatSettings & settings) const
     auto cloned_dag = actions_dag.clone();
 
     VectorWithMemoryTracking<ActionsAndName> and_atoms;
-    if (!settings.pretty && !actions_dag.hasNonDeterministicOrStatefulFunctions())
+    if (!settings.pretty)
         and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, reorderAndChainForDescription());
 
     for (auto & and_atom : and_atoms)
@@ -597,9 +624,7 @@ void FilterStep::describeActions(JSONBuilder::JSONMap & map) const
 {
     auto cloned_dag = actions_dag.clone();
 
-    VectorWithMemoryTracking<ActionsAndName> and_atoms;
-    if (!actions_dag.hasNonDeterministicOrStatefulFunctions())
-        and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, reorderAndChainForDescription());
+    auto and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, reorderAndChainForDescription());
 
     for (auto & and_atom : and_atoms)
     {

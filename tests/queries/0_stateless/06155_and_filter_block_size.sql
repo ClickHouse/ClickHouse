@@ -12,4 +12,16 @@ SETTINGS query_plan_filter_push_down = 0,
          query_plan_merge_filters = 1,
          short_circuit_function_evaluation = 'disable';
 
+SELECT count() > 0
+FROM
+(
+    EXPLAIN actions = 1, pretty = 0, compact = 1
+    SELECT k FROM and_filter_block_size
+    WHERE k = 0 AND arrayPartialSort(2, arrayMap(x -> x + k, range(8)))[1] < 10
+)
+WHERE explain LIKE '%AND column:%'
+SETTINGS query_plan_filter_push_down = 0,
+         query_plan_merge_filters = 1,
+         short_circuit_function_evaluation = 'disable';
+
 DROP TABLE and_filter_block_size;
