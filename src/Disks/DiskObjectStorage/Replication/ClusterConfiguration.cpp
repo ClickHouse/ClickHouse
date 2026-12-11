@@ -20,12 +20,23 @@ namespace ErrorCodes
     extern const int INVALID_CONFIG_PARAMETER;
 }
 
-ClusterConfiguration::ClusterConfiguration(const std::string & disk_name_, std::unordered_map<Location, LocationInfo> locations_)
-    : disk_name(disk_name_)
-    , log(getLogger(fmt::format("{}::ClusterConfiguration", disk_name_)))
+ClusterConfiguration::ClusterConfiguration(const std::string & disk_name, std::unordered_map<Location, LocationInfo> locations_)
+    : log(getLogger(fmt::format("{}::ClusterConfiguration", disk_name)))
     , locations(std::move(locations_))
 {
     LOG_DEBUG(log, "Cluster Configuration: {}", locations | std::views::keys | std::ranges::to<std::vector<std::string>>());
+}
+
+void ClusterConfiguration::checkHasLocalLocation(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, const std::string & disk_name)
+{
+    if (!config.has(config_prefix + ".locations"))
+        return;
+
+    Locations definition_locations;
+    config.keys(config_prefix + ".locations", definition_locations);
+    if (std::ranges::none_of(definition_locations, [&](const Location & location) { return config.getBool(config_prefix + ".locations." + location + ".local"); }))
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+            "Disk `{}` has no local location: its section `locations` must contain a location with `local` set to true", disk_name);
 }
 
 void ClusterConfiguration::applyNewSettings(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix)
@@ -36,6 +47,7 @@ void ClusterConfiguration::applyNewSettings(const Poco::Util::AbstractConfigurat
     config.keys(config_prefix + ".locations", updated_locations);
 
     LOG_INFO(log, "Applying new settings");
+    /// On a copy: a location that the disk does not have throws, and the disk keeps its flags.
     auto new_locations = locations;
     for (const auto & location : updated_locations)
     {
@@ -44,10 +56,6 @@ void ClusterConfiguration::applyNewSettings(const Poco::Util::AbstractConfigurat
         info.enabled = config.getBool(config_prefix + ".locations." + location + ".enabled");
         LOG_INFO(log, "Location '{}' - Local: {}, Enabled: {}", location, info.local, info.enabled);
     }
-
-    if (std::ranges::none_of(new_locations, [](const auto & entry) { return entry.second.local; }))
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
-            "Disk `{}` has no local location: its section `locations` must contain a location with `local` set to true", disk_name);
 
     locations = std::move(new_locations);
 }

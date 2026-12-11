@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -77,22 +79,25 @@ def write_disk_configuration(
     encrypted_keys=DEFAULT_ENCRYPTED_KEYS,
     s3_extra="",
     location_local="1",
+    locations=None,
 ):
+    config = CONFIG_TEMPLATE.format(
+        extra=extra,
+        default_disk=default_disk,
+        location_extra=location_extra,
+        encrypted_keys=encrypted_keys,
+        s3_extra=s3_extra,
+        location_local=location_local,
+    )
+    if locations is not None:
+        config = re.sub(
+            r"<locations>.*</locations>", locations, config, flags=re.DOTALL
+        )
     node.exec_in_container(
         [
             "bash",
             "-c",
-            "cat > {} << 'EOF'\n{}EOF".format(
-                CONFIG_PATH,
-                CONFIG_TEMPLATE.format(
-                    extra=extra,
-                    default_disk=default_disk,
-                    location_extra=location_extra,
-                    encrypted_keys=encrypted_keys,
-                    s3_extra=s3_extra,
-                    location_local=location_local,
-                ),
-            ),
+            "cat > {} << 'EOF'\n{}EOF".format(CONFIG_PATH, config),
         ]
     )
 
@@ -219,6 +224,16 @@ def test_reload_without_local_location_is_rejected(start_cluster):
     assert "has no local location" in error
     node.query("INSERT INTO no_local_location VALUES (2)")
     assert node.query("SELECT sum(x) FROM no_local_location") == "3\n"
+
+    # An empty section `locations` is rejected the same way.
+    write_disk_configuration(
+        node,
+        "<keep_free_space_bytes>1024</keep_free_space_bytes>",
+        locations="<locations></locations>",
+    )
+    error = node.query_and_get_error("SYSTEM RELOAD CONFIG")
+    assert "INVALID_CONFIG_PARAMETER" in error
+    assert "has no local location" in error
 
     write_disk_configuration(
         node, "<keep_free_space_bytes>1024</keep_free_space_bytes>"

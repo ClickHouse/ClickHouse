@@ -18,11 +18,6 @@
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int INVALID_CONFIG_PARAMETER;
-}
-
 void registerObjectStorages();
 void registerMetadataStorages();
 void registerDiskObjectStorage(DiskFactory & factory, bool global_skip_access_check);
@@ -56,9 +51,7 @@ void registerDiskObjectStorage(DiskFactory & factory, bool global_skip_access_ch
             config.keys(config_prefix + ".locations", locations);
             LOG_DEBUG(getLogger("registerDiskObjectStorage"), "Configuring DiskObjectStorage with multiple locations: [{}]", fmt::join(locations, ", "));
 
-            if (std::ranges::none_of(locations, [&](const Location & location) { return config.getBool(config_prefix + ".locations." + location + ".local"); }))
-                throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
-                    "Disk `{}` has no local location: its section `locations` must contain a location with `local` set to true", name);
+            ClusterConfiguration::checkHasLocalLocation(config, config_prefix, name);
 
             for (const auto & location : locations)
             {

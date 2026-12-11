@@ -24,7 +24,10 @@ struct LocationInfo
 class ClusterConfiguration
 {
 public:
-    explicit ClusterConfiguration(const std::string & disk_name_, std::unordered_map<Location, LocationInfo> locations_);
+    explicit ClusterConfiguration(const std::string & disk_name, std::unordered_map<Location, LocationInfo> locations_);
+
+    /// Throws if the definition has a section `locations` and none of its locations is local.
+    static void checkHasLocalLocation(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, const std::string & disk_name);
 
     void applyNewSettings(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix);
 
@@ -40,7 +43,6 @@ public:
     Location getLocalLocation() const;
 
 private:
-    const std::string disk_name;
     const LoggerPtr log;
 
     mutable SharedMutex mutex;
