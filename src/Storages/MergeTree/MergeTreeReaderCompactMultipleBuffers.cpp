@@ -2,10 +2,10 @@
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <limits>
-#include <numeric>
 #include <ranges>
 #include <unordered_set>
 
@@ -318,7 +318,7 @@ bool MergeTreeReaderCompactMultipleBuffers::shouldUseSharedStream()
 void MergeTreeReaderCompactMultipleBuffers::fillReadOrder()
 {
     read_order.resize(columns_to_read.size());
-    std::iota(read_order.begin(), read_order.end(), 0);
+    iota(read_order.data(), read_order.size(), size_t{0});
 
     /// Stable, since the columns with the same position share the caches of a granule.
     std::ranges::stable_sort(read_order, {}, [&](size_t pos)
