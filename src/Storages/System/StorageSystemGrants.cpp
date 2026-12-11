@@ -20,6 +20,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <boost/range/algorithm_ext/push_back.hpp>
 #include <IO/WriteBufferFromString.h>
 #include <algorithm>
@@ -28,13 +29,6 @@ namespace DB
 {
 namespace
 {
-
-const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node)
-{
-    while (node->type == ActionsDAG::ActionType::ALIAS)
-        node = node->children.at(0);
-    return node;
-}
 
 bool isGranteeName(const ActionsDAG::Node * node)
 {
