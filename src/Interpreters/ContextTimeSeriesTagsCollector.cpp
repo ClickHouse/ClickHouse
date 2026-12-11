@@ -24,6 +24,7 @@
 #include <IO/Operators.h>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 #include <boost/container_hash/hash.hpp>
 #include <city.h>
@@ -73,7 +74,7 @@ namespace
     {
         ColumnPtr column;                   /// The full column, it keeps `data` and `null_map` alive.
         const IColumn * data = nullptr;     /// The column containing values of identifiers (not Nullable).
-        const NullMap * null_map = nullptr; /// The null map if the original column was Nullable.
+        std::optional<NullMapView> null_map; /// The null map if the original column was Nullable.
     };
 
     UnwrappedIDColumn unwrapIDColumn(const ColumnPtr & id_column)
@@ -81,10 +82,10 @@ namespace
         UnwrappedIDColumn res;
         res.column = id_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
         res.data = res.column.get();
-        res.null_map = nullptr;
+        res.null_map.reset();
         if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(res.data))
         {
-            res.null_map = &nullable_column->getNullMapData();
+            res.null_map = nullable_column->getNullMapData();
             res.data = &nullable_column->getNestedColumn();
         }
         return res;
@@ -101,7 +102,7 @@ namespace
     {
         using IDType = decltype(toIDComponent(Type{}));
         const Type * data;
-        IDType get(size_t i) const { return toIDComponent(data[i]); }
+        [[nodiscard]] IDType get(size_t i) const { return toIDComponent(data[i]); }
     };
 
     /// Gets identifiers stored in a `FixedString(16)` column, which holds them as raw bytes
@@ -110,7 +111,7 @@ namespace
     {
         using IDType = UInt128;
         const UInt8 * data;
-        IDType get(size_t i) const { return unalignedLoad<UInt128>(data + sizeof(UInt128) * i); }
+        [[nodiscard]] IDType get(size_t i) const { return unalignedLoad<UInt128>(data + sizeof(UInt128) * i); }
     };
 
     /// Gets identifiers stored in a two-element tuple column by combining two component getters.
@@ -120,7 +121,7 @@ namespace
         using IDType = std::pair<typename FirstGetter::IDType, typename SecondGetter::IDType>;
         FirstGetter first;
         SecondGetter second;
-        IDType get(size_t i) const { return {first.get(i), second.get(i)}; }
+        [[nodiscard]] IDType get(size_t i) const { return {first.get(i), second.get(i)}; }
     };
 
     /// Gets identifier components stored in a LowCardinality column: the per-row dictionary index
@@ -132,7 +133,7 @@ namespace
         using IDType = typename DictionaryGetter::IDType;
         const IndexType * indexes;
         DictionaryGetter dictionary;
-        IDType get(size_t i) const { return dictionary.get(indexes[i]); }
+        [[nodiscard]] IDType get(size_t i) const { return dictionary.get(indexes[i]); }
     };
 
     /// Calls `func` with the raw data of a LowCardinality index column.
@@ -1165,7 +1166,7 @@ const ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsColle
 void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
 {
     auto unwrapped = unwrapIDColumn(id_column);
-    const NullMap * null_map = unwrapped.null_map;
+    std::optional<NullMapView> null_map = unwrapped.null_map;
     size_t num_rows = unwrapped.data->size();
     chassert(num_rows == tags_vector.size());
 

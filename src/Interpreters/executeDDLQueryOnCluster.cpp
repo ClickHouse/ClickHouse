@@ -14,6 +14,7 @@
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTQueryWithOutput.h>
@@ -204,6 +205,9 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     AddDefaultDatabaseVisitor visitor(context, current_database, !use_local_default_database);
     visitor.visitDDL(query_ptr);
 
+    /// The hosts have only these rights on named collections, see `DDLWorker::processTask`.
+    access_to_check.append_range(getNamedCollectionsOfQuery(query_ptr).getRights());
+
     /// Check access rights, assume that all servers have the same users config
     context->checkAccess(access_to_check);
 
@@ -213,7 +217,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     /// packet is stripped separately (in `setSettingsIfRequired`), but a worker parses `entry.query` before
     /// applying that packet, so an initiator-only setting written in the statement itself would otherwise
     /// reach an older worker as `UNKNOWN_SETTING` or be re-applied on a newer worker.
-    ClusterProxy::stripInitiatorOnlySettingsFromQuery(query_ptr);
+    ClusterProxy::stripInitiatorOnlySettingsFromDDLQuery(query_ptr);
     entry.query = query_ptr->formatWithSecretsOneLine();
     entry.initiator = ddl_worker.getCommonHostID();
     entry.setSettingsIfRequired(context);

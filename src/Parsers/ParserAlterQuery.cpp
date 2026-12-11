@@ -14,6 +14,7 @@
 #include <Parsers/ParserStringAndSubstitution.h>
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -47,6 +48,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserKeyword s_modify_setting(Keyword::MODIFY_SETTING);
     ParserKeyword s_add_enum_values(Keyword::ADD_ENUM_VALUES);
     ParserKeyword s_reset_setting(Keyword::RESET_SETTING);
+    ParserKeyword s_on_local_group(Keyword::ON_LOCAL_GROUP);
     ParserKeyword s_modify_query(Keyword::MODIFY_QUERY);
     ParserKeyword s_modify_sql_security(Keyword::MODIFY_SQL_SECURITY);
     ParserKeyword s_modify_definer(Keyword::MODIFY_DEFINER);
@@ -135,7 +137,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserToken parser_opening_round_bracket(TokenType::OpeningRoundBracket);
     ParserToken parser_closing_round_bracket(TokenType::ClosingRoundBracket);
 
-    ParserCompoundIdentifier parser_name;
+    ParserCompoundIdentifier parser_name(/* table_name_with_optional_uuid = */ false, /* allow_query_parameter = */ true);
     ParserStringLiteral parser_string_literal;
     ParserStringAndSubstitution parser_string_and_substituion;
     ParserCompoundColumnDeclaration parser_col_decl(/* require_type = */ true, /* allow_null_modifiers = */ true);
@@ -1039,12 +1041,16 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 if (!parser_settings.parse(pos, command_settings_changes, expected))
                     return false;
                 command->type = ASTAlterCommand::MODIFY_SETTING;
+                if (s_on_local_group.ignore(pos, expected))
+                    command->on_local_group = true;
             }
             else if (s_reset_setting.ignore(pos, expected))
             {
                 if (!parser_reset_setting.parse(pos, command_settings_resets, expected))
                     return false;
                 command->type = ASTAlterCommand::RESET_SETTING;
+                if (s_on_local_group.ignore(pos, expected))
+                    command->on_local_group = true;
             }
             else if (s_modify_query.ignore(pos, expected))
             {
@@ -1285,9 +1291,9 @@ bool ParserAlterQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserAlterQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserAlterQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["ALTER"] =
     {
@@ -1310,6 +1316,7 @@ Most `ALTER TABLE` queries modify table settings or data:
 | [SETTING](/reference/statements/alter/setting)                       |
 | [APPLY DELETED MASK](/reference/statements/alter/apply-deleted-mask) |
 | [APPLY PATCHES](/reference/statements/alter/apply-patches)           |
+| [EXECUTE](/reference/statements/alter/execute)                       |
 
 <Note>
 Most `ALTER TABLE` queries are supported only for [\*MergeTree](/reference/engines/table-engines/mergetree-family/index), [Merge](/reference/engines/table-engines/special/merge) and [Distributed](/reference/engines/table-engines/special/distributed) tables.
@@ -1336,6 +1343,7 @@ These `ALTER` statements modify entities related to role-based access control:
 |---------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|
 | [ALTER TABLE ... MODIFY COMMENT](/reference/statements/alter/comment)  | Adds, modifies, or removes comments to the table, regardless if it was set before or not. |
 | [ALTER DATABASE ... MODIFY COMMENT](/reference/statements/alter/database-comment) | Adds, modifies, or removes comments to the database, regardless if it was set before or not. |
+| [ALTER DATABASE ... MODIFY SETTING](/reference/statements/alter/database-setting) | Changes settings of a database engine. |
 | [ALTER NAMED COLLECTION](/reference/statements/alter/named-collection) | Modifies [Named Collections](/concepts/features/configuration/server-config/named-collections).                   |
 | [ALTER HANDLER](/reference/statements/create/handler#alter-handler) | Modifies a SQL-defined HTTP handler created by [CREATE HANDLER](/reference/statements/create/handler). |
 
@@ -1373,7 +1381,7 @@ Mutations are totally ordered by their creation order and are applied to each pa
 
 A mutation query returns immediately after the mutation entry is added (in case of replicated tables to ZooKeeper, for non-replicated tables - to the filesystem). The mutation itself executes asynchronously using the system profile settings. To track the progress of mutations you can use the [`system.mutations`](/reference/system-tables/mutations) table. A mutation that was successfully submitted will continue to execute even if ClickHouse servers are restarted. There is no way to roll back the mutation once it is submitted, but if the mutation is stuck for some reason it can be cancelled with the [`KILL MUTATION`](/reference/statements/kill#kill-mutation) query.
 
-Entries for finished mutations are not deleted right away (the number of preserved entries is determined by the `finished_mutations_to_keep` storage engine parameter). Older mutation entries are deleted.
+Entries for finished mutations are not deleted right away (the number of preserved entries is determined by the `finished_mutations_to_keep` storage engine parameter; if it is set to zero, no finished mutation entries are kept). Older mutation entries are deleted.
 
 ## Execution cost and completion {#execution-cost-and-completion}
 
@@ -1560,6 +1568,8 @@ Example:
 ALTER TABLE visits CLEAR COLUMN browser IN PARTITION tuple()
 ```
 
+For tables of the `MergeTree` family, `CLEAR COLUMN` also accepts the virtual columns [`_block_number` and `_block_offset`](/reference/engines/table-engines/mergetree-family/mergetree#virtual-columns). Either name clears both of them, so that a part returns its minimum block number as `_block_number` and `_part_offset` as `_block_offset`.
+
 ## COMMENT COLUMN {#comment-column}
 
 ```sql
@@ -1606,6 +1616,13 @@ This query changes the `name` column properties:
 - Enum Values for Enum/Enum8/Enum16 types
 
 For examples of columns compression CODECS modifying, see [Column Compression Codecs](/reference/statements/create/table/codec).
+
+With the experimental setting `enable_subcolumn_codecs`, `name` can also be a subcolumn, such as `payload.ts`. Then only `CODEC` can be modified or removed, see [Codecs for subcolumns](/reference/statements/create/table#subcolumn-codecs):
+
+```sql
+ALTER TABLE visits MODIFY COLUMN payload.ts CODEC(DoubleDelta, ZSTD);
+ALTER TABLE visits MODIFY COLUMN payload.ts REMOVE CODEC;
+```
 
 For examples of columns TTL modifying, see [Column TTL](/reference/engines/table-engines/mergetree-family/mergetree#mergetree-column-ttl).
 
@@ -1845,6 +1862,8 @@ MATERIALIZE COLUMN name [IN PARTITION partition_id]
     documentation["ALTER TABLE ... PARTITION"] =
     {
         .description = R"DOCS_MD(
+import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
 The following operations with [partitions](/reference/engines/table-engines/mergetree-family/custom-partitioning-key) are available:
 
 - [DETACH PARTITION\|PART](#detach-partitionpart) — Moves a partition or part to the `detached` directory and forget it.
@@ -1861,6 +1880,7 @@ The following operations with [partitions](/reference/engines/table-engines/merg
 - [UNFREEZE PARTITION](#unfreeze-partition) — Removes a backup of a partition.
 - [FETCH PARTITION\|PART](#fetch-partitionpart) — Downloads a part or partition from another server.
 - [MOVE PARTITION\|PART](#move-partitionpart) — Move partition/data part to another disk or volume.
+- [MOVE PART TO SHARD](#move-part-to-shard) - Moves a data part to the table of another shard.
 - [UPDATE IN PARTITION](#update-in-partition) — Update data inside the partition by condition.
 - [DELETE IN PARTITION](#delete-in-partition) — Delete data inside the partition by condition.
 - [REWRITE PARTS](#rewrite-parts) — Rewrite parts in the table (or specific partition) completely.
@@ -1886,6 +1906,8 @@ Read about setting the partition expression in a section [How to set the partiti
 
 After the query is executed, you can do whatever you want with the data in the `detached` directory — delete it from the file system, or just leave it.
 
+For non-replicated `MergeTree` tables the original parts also stay on disk as inactive parts for `old_parts_lifetime` seconds. Use `SETTINGS drop_partition_removes_parts_immediately = 1` to remove them at once.
+
 This query is replicated – it moves the data to the `detached` directory on all replicas. Note that you can execute this query only on a leader replica. To find out if a replica is a leader, perform the `SELECT` query to the [system.replicas](/reference/system-tables/replicas) table. Alternatively, it is easier to make a `DETACH` query on all replicas - all the replicas throw an exception, except the leader replicas (as multiple leaders are allowed).
 
 ## DROP PARTITION\|PART {#drop-partitionpart}
@@ -1894,7 +1916,7 @@ This query is replicated – it moves the data to the `detached` directory on al
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ```
 
-Deletes the specified partition from the table. This query tags the partition as inactive and deletes data completely, approximately in 10 minutes.
+Deletes the specified partition from the table. For non-replicated `MergeTree` tables the removed parts stay on disk as inactive parts for `old_parts_lifetime` seconds. Use `SETTINGS drop_partition_removes_parts_immediately = 1` to remove them at once.
 
 Read about setting the partition expression in a section [How to set the partition expression](#how-to-set-partition-expression).
 
@@ -1971,10 +1993,34 @@ Note that:
 For the query to run successfully, the following conditions must be met:
 
 - Both tables must have the same structure.
-- Both tables must have the same partition key, the same order by key and the same primary key.
+- Both tables must have the same order by key and the same primary key.
+- Both tables must have the same partition key, or the partition key of `table1` must be more granular, see [Tables with Different Partition Keys](#attach-partition-from-different-partition-keys).
 - Both tables must have the same storage policy.
 - If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
 - The destination table must include all indices and projections from the source table. If the `enforce_index_structure_match_on_partition_manipulation` setting is enabled in destination table, the indices and projections must be identical. Otherwise, the destination table can have a superset of the source table's indices and projections.
+
+### Tables with Different Partition Keys {#attach-partition-from-different-partition-keys}
+
+The partition key of `table1` can be different from the partition key of `table2` if it is more granular: all rows of a partition of `table1` belong to one partition of `table2`. For example, a partition of a table with `PARTITION BY toDate(time)` can be attached to a table with `PARTITION BY toYYYYMM(time)`, or to a table without a partition key. The data is not rewritten, as with the same partition key.
+
+In this case `partition_expr` is a partition of `table1`, and the partition of `table2` is determined by the data:
+
+```sql
+CREATE TABLE daily (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toDate(time) ORDER BY time;
+CREATE TABLE monthly (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(time) ORDER BY time;
+
+INSERT INTO daily VALUES ('2026-11-29 12:00:00', 1), ('2026-11-30 12:00:00', 2);
+
+-- The data is attached to the partition `202611` of the table `monthly`.
+ALTER TABLE monthly ATTACH PARTITION '2026-11-30' FROM daily;
+```
+
+ClickHouse does not read the data to find the partition of `table2`. It uses the minimum and maximum values of the columns of the partition key, which are stored in every data part. The query is executed if every expression of the partition key of `table2` is one of the following:
+
+- An expression of columns that have a single value in the partition of `table1`. It can have any functions. For example, `PARTITION BY date` in `table1` and `PARTITION BY toYYYYMM(date)` in `table2`, or `PARTITION BY (region, date)` in `table1` and `PARTITION BY cityHash64(region) % 16` in `table2`.
+- A column inside functions that are monotonic in the range of its values in the partition of `table1`, and that have the same value at both ends of the range. Examples of such functions are `toYYYYMM`, `toStartOfMonth`, `toDate` and `intDiv`. For example, `PARTITION BY toDate(time)` in `table1` and `PARTITION BY toYYYYMM(time)` in `table2`.
+
+Otherwise the query throws an exception, even if all rows of the partition belong to one partition of `table2`. In particular, the partition key of `table2` can use only the columns that the partition key of `table1` uses. These columns must be of an integer type, `Decimal`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, `Enum`, `String`, `FixedString`, `UUID`, `IPv4` or `IPv6`, possibly inside `LowCardinality`. Columns of floating-point and `Nullable` types are not supported.
 
 ## REPLACE PARTITION {#replace-partition}
 
@@ -1988,6 +2034,7 @@ Note that:
 
 - Data won't be deleted from `table1`.
 - `table1` may be a temporary table.
+- For non-replicated `MergeTree` tables the replaced parts of `table2` stay on disk as inactive parts for `old_parts_lifetime` seconds. Use `SETTINGS drop_partition_removes_parts_immediately = 1` to remove them at once.
 
 For the query to run successfully, the following conditions must be met:
 
@@ -2008,7 +2055,8 @@ This query moves the data partition from the `table_source` to `table_dest` with
 For the query to run successfully, the following conditions must be met:
 
 - Both tables must have the same structure.
-- Both tables must have the same partition key, the same order by key and the same primary key.
+- Both tables must have the same order by key and the same primary key.
+- Both tables must have the same partition key, or the partition key of `table_source` must be more granular. The conditions are the same as for [ATTACH PARTITION FROM](#attach-partition-from-different-partition-keys). For example, a partition of a table with `PARTITION BY toDate(time)` can be moved to a table with `PARTITION BY toYYYYMM(time)`.
 - Both tables must have the same storage policy.
 - Both tables must be the same engine family (replicated or non-replicated).
 - If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
@@ -2144,6 +2192,54 @@ ALTER TABLE hits MOVE PART '20190301_14343_16206_438' TO VOLUME 'slow'
 ALTER TABLE hits MOVE PARTITION '2019-09-01' TO DISK 'fast_ssd'
 ```
 
+## MOVE PART TO SHARD {#move-part-to-shard}
+
+Introduced in: v21.7.0
+
+<ExperimentalBadge/>
+
+Moves a data part of a [`ReplicatedMergeTree`](/reference/engines/table-engines/mergetree-family/replication) table to the table of another shard, given by the path of that table in ZooKeeper.
+
+```sql
+ALTER TABLE table_name MOVE PART 'part_name' TO SHARD 'zookeeper_path'
+```
+
+<Note>
+This is an experimental feature, and it does not take sharding expressions into account. Enable it with the MergeTree setting [`part_moves_between_shards_enable`](/reference/settings/merge-tree-settings/part-moves#part_moves_between_shards_enable) of the source table.
+</Note>
+
+- The part needs a UUID: the source table must have the MergeTree setting [`assign_part_uuids`](/reference/settings/merge-tree-settings/other#assign_part_uuids) enabled when the part is created.
+- The destination table must have the same structure.
+- The query only schedules the move. Its progress is shown in [`system.part_moves_between_shards`](/reference/system-tables/part_moves_between_shards), and it can be cancelled with `KILL PART_MOVE_TO_SHARD`.
+- Only a part can be moved this way; `MOVE PARTITION` has no `TO SHARD` form.
+- The query requires the `ALTER MOVE PARTITION` privilege on the table and the global `MOVE PARTITION BETWEEN SHARDS` privilege.
+
+Example (both tables are on one server here; usually the destination table is on another shard):
+
+```sql title="Query"
+CREATE DATABASE shard1;
+CREATE DATABASE shard2;
+
+CREATE TABLE shard1.events (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/01/events', 'r1') ORDER BY id
+SETTINGS part_moves_between_shards_enable = 1, assign_part_uuids = 1;
+
+CREATE TABLE shard2.events (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/02/events', 'r1') ORDER BY id;
+
+INSERT INTO shard1.events VALUES (1), (2), (3);
+
+ALTER TABLE shard1.events MOVE PART 'all_0_0_0' TO SHARD '/clickhouse/tables/02/events';
+
+SELECT part_name, to_shard, state FROM system.part_moves_between_shards WHERE table = 'events';
+```
+
+```text title="Response"
+┌─part_name─┬─to_shard─────────────────────┬─state───────┐
+│ all_0_0_0 │ /clickhouse/tables/02/events │ SYNC_SOURCE │
+└───────────┴──────────────────────────────┴─────────────┘
+```
+
+When the move is done, `state` is `DONE` and the rows are in `shard2.events`.
+
 ## UPDATE IN PARTITION {#update-in-partition}
 
 Manipulates data in the specifies partition matching the specified filtering expression. Implemented as a [mutation](/reference/statements/alter/index#mutations).
@@ -2192,6 +2288,8 @@ ALTER TABLE mt DELETE IN PARTITION ID '2' WHERE p = 2;
 
 This will rewrite the parts from scratch, using all new settings. This makes sense because table-level settings like `use_const_adaptive_granularity` are applied only for newly written parts by default.
 
+The serialization kind of each column (`Sparse` or `Default`) is chosen again from the counts of default values stored in the part, as merges do. If the same mutation also changes the data or materializes an index, statistics or a projection, for example an `UPDATE`, a `MATERIALIZE INDEX` or a pending lightweight update, the part keeps its serialization kinds. A part without such counts, for example one written with `ratio_of_defaults_for_sparse_serialization = 1`, gets them from the first rewrite. A second rewrite then chooses its serialization kinds.
+
 ### Example {#example-rewrite-parts}
 
 ```sql
@@ -2235,6 +2333,7 @@ ALTER TABLE table2 [ON CLUSTER cluster] ATTACH PARTITION partition_expr FROM tab
 ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM table1
 ALTER TABLE table_source [ON CLUSTER cluster] MOVE PARTITION partition_expr TO TABLE table_dest
 ALTER TABLE table_name [ON CLUSTER cluster] MOVE PARTITION|PART partition_expr TO DISK|VOLUME 'disk_name'
+ALTER TABLE table_name MOVE PART 'part_name' TO SHARD 'zookeeper_path'
 ALTER TABLE table_name [ON CLUSTER cluster] CLEAR COLUMN column_name IN PARTITION partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] CLEAR INDEX index_name IN PARTITION partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] FREEZE [PARTITION partition_expr] [WITH NAME 'backup_name']
@@ -2521,6 +2620,8 @@ ALTER TABLE [db.]table_name [ON CLUSTER cluster] REMOVE TTL
     documentation["ALTER TABLE ... MODIFY SETTING"] =
     {
         .description = R"DOCS_MD(
+import { CloudOnlyBadge } from "/snippets/components/CloudOnlyBadge/CloudOnlyBadge.jsx";
+
 There is a set of queries to change table settings. You can modify settings or reset them to default values. A single query can change several settings at once.
 If a setting with the specified name does not exist, then the query raises an exception.
 
@@ -2571,6 +2672,35 @@ CREATE TABLE example_table (id UInt32, data String) ENGINE=MergeTree() ORDER BY 
 ALTER TABLE example_table RESET SETTING max_part_loading_threads;
 ```
 
+## ON LOCAL GROUP {#on-local-group}
+
+<CloudOnlyBadge/>
+
+Changes table settings only for the service you run the query on, when several services share data in a [warehouse](/products/cloud/features/infrastructure/warehouses). Other services keep using the table's own settings.
+
+**Syntax**
+
+```sql
+MODIFY SETTING setting_name=value [, ...] ON LOCAL GROUP
+RESET SETTING setting_name [, ...] ON LOCAL GROUP
+```
+
+The service's value takes priority over the table's own value, even after a regular `MODIFY SETTING`. `RESET SETTING ... ON LOCAL GROUP` brings back the table's own value. The values apply to all replicas of the service, including new ones, and stay after restarts. They are removed when the last replica of the service is removed. `SHOW CREATE TABLE` does not show them, use the `local_group_settings` column of `system.tables` instead.
+
+This works for `SharedMergeTree` tables and refreshable materialized views. For materialized views, only refresh settings can be changed. Settings that affect how data is stored, such as `storage_policy`, `disk` and `enable_block_number_column`, cannot be changed this way. A regular `ALTER` fails if its result would not work with the settings of some service.
+
+The values belong to the table. A refresh of a materialized view keeps the values of its target table, but `CREATE OR REPLACE TABLE` creates a new table without them.
+
+It requires the `ALTER SETTINGS` privilege for a table and the `ALTER VIEW MODIFY REFRESH` privilege for a materialized view. Reading `local_group_settings` requires `SHOW COLUMNS`.
+
+**Example**
+
+```sql
+ALTER TABLE example_table MODIFY SETTING parts_to_throw_insert = 1000 ON LOCAL GROUP;
+
+ALTER TABLE example_table RESET SETTING parts_to_throw_insert ON LOCAL GROUP;
+```
+
 **See Also**
 
 - [MergeTree settings](/reference/settings/merge-tree-settings)
@@ -2578,6 +2708,8 @@ ALTER TABLE example_table RESET SETTING max_part_loading_threads;
         .syntax = R"(
 ALTER TABLE [db].name [ON CLUSTER cluster] MODIFY SETTING setting_name = value [, ...]
 ALTER TABLE [db].name [ON CLUSTER cluster] RESET SETTING setting_name [, ...]
+ALTER TABLE [db].name MODIFY SETTING setting_name = value [, ...] ON LOCAL GROUP
+ALTER TABLE [db].name RESET SETTING setting_name [, ...] ON LOCAL GROUP
 )",
         .parent = "ALTER",
         .related = {"ALTER", "CREATE TABLE", "SET"},
@@ -2595,6 +2727,8 @@ ALTER TABLE [db].name [ON CLUSTER cluster] DROP CONSTRAINT [IF EXISTS] constrain
 ```
 
 As with table creation, a constraint can be declared either as `CHECK` (enforced on `INSERT`) or as `ASSUME` (trusted by the optimizer without being checked). See [constraints](/reference/statements/create/table#constraints) for the difference between the two.
+
+A `CHECK` constraint expression must not contain subqueries or table names, except a direct subquery or a `Set` table on the right-hand side of an `IN` operator. In particular, `x IN other_table` is not allowed for any other table engine, and so is any other bare identifier on that side, even when a column of the table has the same name (`x IN arr`); use `has(arr, x)` to test membership in an array column. `ADD CONSTRAINT` and `MODIFY CONSTRAINT` reject other subqueries (including those hidden inside SQL user-defined functions) and table names with a `BAD_ARGUMENTS` exception. See [constraints](/reference/statements/create/table#constraints) for details.
 
 `MODIFY CONSTRAINT` replaces the declaration of an existing constraint, keeping its position in the table definition. It can also change the constraint kind (for example, from `CHECK` to `ASSUME`). It is equivalent to dropping the constraint and adding it again with the new declaration. If the constraint does not exist, the query throws an error, unless `IF EXISTS` is specified.
 
@@ -2624,11 +2758,11 @@ The following operations are available:
 
 ## ADD INDEX {#add-index}
 
-`ALTER TABLE [db.]table_name [ON CLUSTER cluster] ADD INDEX [IF NOT EXISTS] name expression TYPE type [GRANULARITY value] [FIRST|AFTER name]` - Adds index description to tables metadata.
+`ALTER TABLE [db.]table_name [ON CLUSTER cluster] ADD INDEX [IF NOT EXISTS] name expression TYPE type [GRANULARITY value] [FIRST|AFTER name]` - Adds index description to tables metadata. [`CREATE INDEX`](/reference/statements/create/skipping-index) adds an index with a standalone statement.
 
 ## DROP INDEX {#drop-index}
 
-`ALTER TABLE [db.]table_name [ON CLUSTER cluster] DROP INDEX [IF EXISTS] name` - Removes index description from tables metadata and deletes index files from disk. Implemented as a [mutation](/reference/statements/alter/index#mutations).
+`ALTER TABLE [db.]table_name [ON CLUSTER cluster] DROP INDEX [IF EXISTS] name` - Removes index description from tables metadata and deletes index files from disk. Implemented as a [mutation](/reference/statements/alter/index#mutations). [`DROP INDEX ... ON`](/reference/statements/drop#drop-index) is the standalone form.
 
 ## MATERIALIZE INDEX {#materialize-index}
 
@@ -2661,7 +2795,7 @@ ALTER TABLE [db.]table_name [ON CLUSTER cluster] MATERIALIZE INDEX [IF EXISTS] n
 ALTER TABLE [db.]table_name [ON CLUSTER cluster] CLEAR INDEX [IF EXISTS] name [IN PARTITION partition_name]
 )",
         .parent = "ALTER",
-        .related = {"ALTER", "CREATE TABLE", "HYPOTHETICAL INDEX", "ALTER TABLE ... PROJECTION"},
+        .related = {"ALTER", "CREATE TABLE", "CREATE INDEX", "HYPOTHETICAL INDEX", "ALTER TABLE ... PROJECTION"},
     };
 
     documentation["ALTER TABLE ... PROJECTION"] =
@@ -3128,8 +3262,6 @@ ALTER TABLE [db.]name [ON CLUSTER cluster] CLEAR PROJECTION [IF EXISTS] name [IN
     documentation["ALTER TABLE ... STATISTICS"] =
     {
         .description = R"DOCS_MD(
-import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
-
 <CloudNotSupportedBadge/>
 
 The following operations are available:
@@ -3257,6 +3389,63 @@ ALTER TABLE [db].name [ON CLUSTER cluster] MODIFY COMMENT 'Comment'
 )",
         .parent = "ALTER",
         .related = {"ALTER", "ALTER DATABASE ... MODIFY COMMENT", "CREATE TABLE", "SHOW"},
+    };
+
+    documentation["ALTER DATABASE ... MODIFY SETTING"] =
+    {
+        .description = R"DOCS_MD(
+Changes settings of a database engine. The settings that can be changed depend on the engine; not every engine or setting supports modification after database creation.
+
+This statement changes database engine settings, not session settings or defaults for tables in the database.
+
+## Syntax {#syntax}
+
+```sql
+ALTER DATABASE database_name [ON CLUSTER cluster]
+MODIFY SETTING setting_name = value [, ...]
+```
+
+Use `ON CLUSTER` to execute the statement on all hosts in the specified cluster.
+The statement requires the `ALTER DATABASE SETTINGS` privilege.
+
+## Supported settings {#supported-settings}
+
+Refer to the documentation for the database engine for its settings and restrictions. For example:
+
+- [`Atomic`](/reference/engines/database-engines/atomic) and [`Ordinary`](/reference/engines/database-engines/ordinary) support changing `max_tables`.
+- [`MaterializedPostgreSQL`](/reference/engines/database-engines/materialized-postgresql) supports changing selected replication settings, such as `materialized_postgresql_max_block_size`.
+- [`DataLakeCatalog`](/reference/engines/database-engines/datalake) supports changing selected catalog settings; the available settings depend on the catalog type.
+
+An unsupported engine or setting causes an exception.
+
+## Example {#example}
+
+Change the maximum number of tables in an `Atomic` database:
+
+```sql
+CREATE DATABASE example_database ENGINE = Atomic;
+
+ALTER DATABASE example_database MODIFY SETTING max_tables = 100;
+
+SHOW CREATE DATABASE example_database;
+```
+
+Set `max_tables` to `0` to remove this database-level limit:
+
+```sql
+ALTER DATABASE example_database MODIFY SETTING max_tables = 0;
+```
+
+## Related content {#related-content}
+
+- [Database engines](/reference/engines/database-engines)
+- [`ALTER TABLE ... MODIFY SETTING`](/reference/statements/alter/setting)
+)DOCS_MD",
+        .syntax = R"(
+ALTER DATABASE database_name [ON CLUSTER cluster] MODIFY SETTING setting_name = value [, ...]
+)",
+        .parent = "ALTER",
+        .related = {"ALTER", "ALTER DATABASE ... MODIFY COMMENT", "ALTER TABLE ... MODIFY SETTING", "CREATE DATABASE", "SHOW"},
     };
 
     documentation["ALTER DATABASE ... MODIFY COMMENT"] =
@@ -3567,11 +3756,16 @@ ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR DEPENDS ON other_rmv;
 
 -- Drop the dependency by omitting `DEPENDS ON`.
 ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR;
+
+-- Do not refresh the view on any replica.
+ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR SETTINGS allow_refresh = 0;
 ```
+
+A later `MODIFY REFRESH` without `SETTINGS allow_refresh = 0` resets the setting to its default, so every replica refreshes the view again.
 
 Limitations:
 
-- `ALTER TABLE ... MODIFY SETTING` is not supported on materialized views; refresh settings can only be changed via `MODIFY REFRESH`.
+- `ALTER TABLE ... MODIFY SETTING` is not supported on materialized views, except [`MODIFY SETTING ... ON LOCAL GROUP`](/reference/statements/alter/setting#on-local-group) in ClickHouse Cloud. Otherwise refresh settings can only be changed via `MODIFY REFRESH`.
 - Adding or removing `APPEND` is not supported.
 - The `all_replicas` refresh setting cannot be changed after the view is created.
 
@@ -3676,6 +3870,77 @@ ALTER TABLE [db.]table [ON CLUSTER cluster] APPLY PATCHES [IN PARTITION partitio
 )",
         .parent = "ALTER",
         .related = {"ALTER", "UPDATE", "ALTER TABLE ... UPDATE"},
+    };
+
+    documentation["ALTER TABLE ... EXECUTE"] =
+    {
+        .description = R"DOCS_MD(
+import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+Introduced in: v26.3.0
+
+<ExperimentalBadge/>
+
+Runs a command implemented by the table engine, such as a maintenance procedure of a data lake table. Only [Iceberg](/reference/engines/table-engines/integrations/iceberg) tables implement commands; for other tables the statement throws an exception.
+
+## Syntax {#syntax}
+
+```sql
+ALTER TABLE [db.]table EXECUTE command_name([argument [, ...]])
+```
+
+The arguments are values or `name = value` pairs, as the command defines them. The statement returns the result of the command. An `ALTER TABLE` statement can contain only one `EXECUTE` command and cannot combine it with partition commands such as `DROP PARTITION`.
+
+The statement requires the `ALTER EXECUTE` privilege (alias `ALTER TABLE EXECUTE`), which is a part of `ALTER TABLE`.
+
+## Iceberg commands {#iceberg-commands}
+
+| Command | Introduced in | Description |
+|---|---|---|
+| [`expire_snapshots`](/reference/functions/table-functions/iceberg#iceberg-expire-snapshots) | v26.3.0 | Removes the snapshots that the retention policy does not keep, and deletes the files that only they reference. |
+| [`remove_orphan_files`](/reference/functions/table-functions/iceberg#iceberg-remove-orphan-files) | v26.4.0 | Deletes the files under the table location that no snapshot references and that are older than a given time (by default, 3 days). |
+
+<Note>
+Both commands are experimental. Each requires the setting [`allow_insert_into_iceberg`](/reference/settings/session-settings/allow#allow_insert_into_iceberg) and its own setting: [`allow_expire_snapshots`](/reference/settings/session-settings/allow#allow_expire_snapshots) or [`allow_iceberg_remove_orphan_files`](/reference/settings/session-settings/allow#allow_iceberg_remove_orphan_files).
+</Note>
+
+## Example {#example}
+
+```sql title="Query"
+SET allow_insert_into_iceberg = 1, allow_expire_snapshots = 1;
+
+CREATE TABLE iceberg_table (id Int64) ENGINE = IcebergLocal('iceberg_table/');
+INSERT INTO iceberg_table VALUES (1);
+INSERT INTO iceberg_table VALUES (2);
+
+ALTER TABLE iceberg_table EXECUTE expire_snapshots(retention_period = '1ms', retain_last = 1, dry_run = 1);
+```
+
+```text title="Response"
+┌─metric_name─────────────────────────┬─metric_value─┐
+│ deleted_data_files_count            │            0 │
+│ deleted_position_delete_files_count │            0 │
+│ deleted_equality_delete_files_count │            0 │
+│ deleted_manifest_files_count        │            0 │
+│ deleted_manifest_lists_count        │            1 │
+│ deleted_statistics_files_count      │            0 │
+│ dry_run                             │            1 │
+│ failed_deletions_count              │            0 │
+└─────────────────────────────────────┴──────────────┘
+```
+
+With `dry_run = 1`, the command only reports what it would delete.
+
+## Related content {#related-content}
+
+- [Writes into Iceberg tables](/reference/functions/table-functions/iceberg#writes-into-iceberg-table)
+- [Iceberg table engine](/reference/engines/table-engines/integrations/iceberg)
+)DOCS_MD",
+        .syntax = R"(
+ALTER TABLE [db.]table EXECUTE command_name([argument [, ...]])
+)",
+        .parent = "ALTER",
+        .related = {"ALTER"},
     };
 
     return documentation;

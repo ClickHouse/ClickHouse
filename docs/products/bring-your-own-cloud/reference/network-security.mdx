@@ -7,15 +7,13 @@ description: 'Deploy ClickHouse on your own cloud infrastructure'
 doc_type: 'reference'
 ---
 
-import { Image } from "/snippets/components/Image.jsx";
-
 ## Connections between ClickHouse Control Plane and Your BYOC VPC {#connection-between-clickhouse-and-byoc}
 
 The ClickHouse Cloud control plane maintains several types of connections to operate and support your BYOC deployment:
 
 | Purpose                                      | Connection type                                 | Notes                                                                                                                                                                                           |
 | -------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Daily operations — Kubernetes API server** | Public endpoint by default, gated differently per cloud; optionally private via Tailscale or the cloud provider’s own private path, or on GCP the IAM-authorized DNS-based endpoint | Management services talk to the Kubernetes (EKS/GKE/AKS) API server over its public endpoint. What restricts that access differs per cloud — an IP allow list on AWS, cloud IAM on GCP and Azure; see [Kubernetes API server exposure](#kubernetes-api-server-exposure). After initial deployment, you can optionally switch this to private access — over Tailscale on any cloud, or over the cloud provider’s own private path: AWS VPC Lattice or Azure Private Link. On GCP, disabling the public IP endpoint moves management services to the IAM-authorized DNS-based endpoint, which stays outside your VPC network. |
+| **Daily operations — Kubernetes API server** | Public endpoint by default, gated differently per cloud (on GCP, the IAM-authorized DNS-based endpoint by default); optionally private via the cloud provider’s own private path | Management services talk to the Kubernetes (EKS/GKE/AKS) API server over its public endpoint (on GCP, over the DNS-based endpoint by default). What restricts that access differs per cloud — an IP allow list on AWS, cloud IAM on GCP and Azure; see [Kubernetes API server exposure](#kubernetes-api-server-exposure). After initial deployment, you can optionally switch this to private access over the cloud provider’s own private path: AWS VPC Lattice or Azure Private Link (Tailscale for private EKS access is deprecated). On GCP, management services and deployment tooling use the DNS-based endpoint by default, authorized by IAM (`container.clusters.connect`) rather than an IP allow list, and the public IP endpoint stays enabled, restricted by master authorized networks to ClickHouse management egress ranges; neither endpoint is inside your VPC network. Switching to private mode disables the public IP endpoint and moves only monitoring and engineer troubleshooting to Tailscale. |
 | **Daily operations — cloud provider APIs**   | ClickHouse VPC → cloud provider                 | Management services call your cloud provider's APIs (e.g., EKS and EC2 on AWS, GKE on GCP, AKS on Azure) from ClickHouse Cloud’s own environment. This doesn't involve your VPC/VNet or Tailscale.                                                          |
 | **Troubleshooting — ClickHouse service**     | Tailscale                                       | ClickHouse engineers access the ClickHouse service (e.g., system tables) for diagnostics via Tailscale.                                                                                         |
 | **Troubleshooting — Kubernetes API server**  | Tailscale                                       | ClickHouse engineers access the Kubernetes API server for cluster diagnostics via Tailscale.                                                                                                           |
@@ -40,7 +38,24 @@ Cloud provider APIs are also called from the other direction, by controllers run
 
 If your organization restricts IAM role assumption or cloud API calls by network origin (for example, AWS SCPs or role trust conditions using `aws:SourceIp` or `aws:SourceVpc`), those conditions will block ClickHouse's automation: the calls legitimately originate from ClickHouse Cloud's network, not yours. Exempt the ClickHouse-created roles from such conditions, or contact ClickHouse for the current egress IP ranges if you must allowlist by origin.
 
-On GCP, a VPC Service Controls perimeter that restricts `container.googleapis.com` blocks these calls in the same way, and it also restricts the GKE DNS-based control-plane endpoint. Add an ingress rule that admits ClickHouse's management identities; your ClickHouse team can provide them for your deployment.
+On GCP, a VPC Service Controls perimeter blocks these calls in the same way, including calls to the GKE DNS-based control-plane endpoint, which is governed by `container.googleapis.com`. If your perimeter restricts the services below, add ingress rules that admit these ClickHouse identities:
+
+| Identity | Used for | Services |
+| --- | --- | --- |
+| `clickhouse-management@<project>.iam.gserviceaccount.com` | Provisioning and managing your infrastructure, and onboarding pre-flight checks | `container`, `compute`, `storage`, `iam`, `cloudresourcemanager`, `serviceusage`; `cloudkms` if TDE is enabled |
+| `<region>-gke-crossplane@dataplane-production.iam.gserviceaccount.com` | Impersonating `clickhouse-management` | `iamcredentials` |
+| `<region>-gke-mgmt@dataplane-production.iam.gserviceaccount.com` | Impersonating `<infra>-dp-mgmt`; also connecting to your cluster directly while that transition completes | `iamcredentials`, `container` |
+| `<infra>-dp-mgmt@<project>.iam.gserviceaccount.com` | Creating and managing ClickHouse services in your cluster and their buckets and service accounts, status checks and load balancer and Private Service Connect status | `container`, `compute`, `storage`, `iam`; `cloudkms` if TDE or named collections are enabled |
+| `<region>-byoc-argocd@dataplane-production.iam.gserviceaccount.com` | Deploying ClickHouse components | `container` |
+
+Services are `<name>.googleapis.com`. `<project>` is your project ID and `<infra>` your infrastructure's name, for example `infra-ab-123`. `<region>` depends on your infrastructure's region: `asia-ne1` for asia-northeast1; for asia-southeast1, europe-west4, us-central1 and us-east1 it is the region name.
+
+If an organization policy restricts which principals can be granted roles in your project, such as `constraints/iam.managed.allowedPolicyMembers` or domain-restricted sharing, allow these `dataplane-production` service accounts:
+
+- All five `<region>-gke-crossplane` accounts (`asia-ne1`, `asia-southeast1`, `europe-west4`, `us-central1` and `us-east1`). The onboarding module grants all of them impersonation of `clickhouse-management`, whatever your infrastructure's region.
+- `<region>-gke-mgmt` and `<region>-byoc-argocd` for your infrastructure's region, which are granted roles during provisioning.
+
+Onboarding, provisioning or upgrades fail if your policy rejects one of these grants.
 
 The following section describes how the **Tailscale** private network is used for troubleshooting and optional management access.
 
@@ -62,7 +77,15 @@ Tailscale is used **only for management and troubleshooting operations**. It is 
 
 ### How Tailscale Works in BYOC {#how-tailscale-works}
 
-<Image img="/images/cloud/reference/byoc-tailscale-1.webp" size="lg" alt="BYOC Tailscale" border />
+<div className="ch-image-lg">
+
+<Frame>
+
+![BYOC Tailscale](/images/cloud/reference/byoc-tailscale-1.webp)
+
+</Frame>
+
+</div>
 
 For each service or endpoint that needs to be accessed via Tailscale, ClickHouse BYOC deploys:
 
@@ -118,7 +141,7 @@ By default, ClickHouse management services reach your BYOC Kubernetes cluster ov
 **Optional Private Endpoint Configuration**:
 
 - You can move management access off the Kubernetes API server's public endpoint
-- In this case, management services access the API server via Tailscale (similar to human troubleshooting access) or the cloud provider's own private path — VPC Lattice on AWS or Private Link on Azure. On GCP they use the IAM-authorized DNS-based endpoint instead, which stays outside your VPC network (see [Kubernetes API Private Connection](/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection))
+- In this case, management services access the API server via the cloud provider's own private path — VPC Lattice on AWS or Private Link on Azure. Tailscale-based private access to the EKS API server is deprecated in favor of VPC Lattice. On GCP they use the IAM-authorized DNS-based endpoint instead, which stays outside your VPC network (see [Kubernetes API Private Connection](/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection))
 - By default, the public endpoint is kept as a backup mechanism for emergency investigation and support needs; once private access is verified, it can be disabled entirely in coordination with ClickHouse
 
 ### Network Traffic Flow {#tailscale-traffic-flow}
@@ -197,8 +220,8 @@ Additional protocol ports can be enabled per deployment — certificate-authenti
 
 How ClickHouse management services reach the Kubernetes API server, and what restricts that access, differs by cloud:
 
-- **AWS (EKS)**: the public endpoint is restricted to ClickHouse's egress CIDR ranges through the cluster's public access CIDR list. It can be switched to private-only access via Tailscale or VPC Lattice — see [Kubernetes API Private Connection](/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection).
-- **GCP (GKE)**: nodes are always private. By default, management services use the control plane's public IP endpoint, which is reachable from any source address and authorized by cloud IAM rather than by an IP allow list. The DNS-based endpoint (`*.gke.goog`) is always enabled as well, authorized by the `container.clusters.connect` IAM permission on the impersonated service account. Neither endpoint is inside your VPC network, but both are access paths into your cluster's control plane, so review them as inbound access. After initial setup, the cluster can be switched to private mode, which disables the public IP endpoint: management services then use the DNS-based endpoint, while deployment tooling, monitoring, and engineer troubleshooting reach the control plane's internal IP endpoint over Tailscale — see [GCP private control-plane endpoint](/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection-gcp).
+- **AWS (EKS)**: the public endpoint is restricted to ClickHouse's egress CIDR ranges through the cluster's public access CIDR list. It can be switched to private-only access via VPC Lattice (Tailscale for private EKS access is deprecated) — see [Kubernetes API Private Connection](/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection).
+- **GCP (GKE)**: nodes are always private. ClickHouse management services and deployment tooling reach the control plane over its DNS-based endpoint (`*.gke.goog`), which is always enabled and authorized by the `container.clusters.connect` IAM permission held by each ClickHouse identity in your project rather than by a source-IP allow list. The public IP endpoint also stays enabled, restricted by master authorized networks to ClickHouse management egress ranges plus any ranges you ask ClickHouse to add. Neither endpoint is inside your VPC network, but both are access paths into your cluster's control plane, so review them as inbound access. After initial setup, the cluster can be switched to private mode, which disables the public IP endpoint: monitoring and engineer troubleshooting then reach the control plane's internal IP endpoint over Tailscale — see [GCP private control-plane endpoint](/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection-gcp).
 - **Azure (AKS)**: the API server is reached over its public FQDN and authorized by Microsoft Entra ID together with Azure RBAC. API-server authorized IP ranges are not applied by default; contact ClickHouse if your policy requires them. The cluster can instead be created as a private cluster reached over Azure Private Link, with its public FQDN disabled — see [Kubernetes API Private Connection](/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection).
 
 <Note>

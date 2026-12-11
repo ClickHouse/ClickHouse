@@ -34,16 +34,26 @@ public:
     static constexpr auto name = "arrayFold";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayFold>(); }
 
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool isHigherOrderFunction() const override { return true; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isHigherOrderFunction() const override { return true; }
+
+    /// Documentation-only — folds the parallel arrays into a single
+    /// accumulator value. The lambda's first argument is the accumulator
+    /// (whose type is taken from the trailing `acc_initial` argument),
+    /// followed by one element per parallel array; the lambda must return
+    /// the accumulator type, which is also the result type.
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(Function((A : Any, Any, ...), A), Array, ..., A) -> A";
+    }
 
     /// Avoid the default adaptors since they modify the inputs and that makes knowing the lambda argument types
     /// (getLambdaArgumentTypes) more complex, as it requires knowing what the adaptors will do
     /// It's much simpler to avoid the adapters
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
 
     void getLambdaArgumentTypes(DataTypes & arguments) const override
     {
@@ -65,10 +75,10 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "First argument of function {} must be a lambda function with {} arguments, found {} instead.",
                             getName(), accumulator_and_array_types.size(), arguments[0]->getName());
 
-        arguments[0] = std::make_shared<DataTypeFunction>(accumulator_and_array_types);
+        arguments[0] = make_intrusive<DataTypeFunction>(accumulator_and_array_types);
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.size() < 3)
             throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Function {} requires as arguments a lambda function, at least one array and an accumulator", getName());
@@ -87,7 +97,7 @@ public:
         return accumulator_type;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         /// Resolved from the executing thread rather than captured: this instance can be stored in table
         /// metadata and then run by any later query.
@@ -188,23 +198,8 @@ public:
         ///   row2: ['elem4']
         ///   --> Selector will contain [0, 0, 1, 0].
         IColumn::Selector selector(num_elements_in_array_col);
-        size_t max_array_size = 0; /// cardinality of the array with the most elements in the first array argument
-        size_t cur_element_in_cur_array = 0;
-        for (ssize_t i = 0; i < num_elements_in_array_col; ++i)
-        {
-            /// This loop is O(total array elements) and also runs uninterruptibly inside executeImpl().
-            if ((i & 0xFFFFF) == 0)
-                checkQueryTimeLimit(process_list_element);
-
-            selector[i] = cur_element_in_cur_array;
-            ++cur_element_in_cur_array;
-            max_array_size = std::max(cur_element_in_cur_array, max_array_size);
-            while (first_row_with_non_empty_array < num_rows && cur_element_in_cur_array >= offsets[first_row_with_non_empty_array] - offsets[first_row_with_non_empty_array - 1])
-            {
-                ++first_row_with_non_empty_array;
-                cur_element_in_cur_array = 0;
-            }
-        }
+        /// cardinality of the array with the most elements in the first array argument
+        const size_t max_array_size = fillSelector(selector, offsets, num_rows, first_row_with_non_empty_array, process_list_element);
 
         /// max_array_size cannot exceed the total number of array elements; if it does, the selector
         /// computation above is corrupt - bail out before scatter() allocates that many slices.
@@ -332,7 +327,50 @@ private:
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", name);
     }
 
-    String getName() const override
+    /// Fills the selector (it is described at the place of the call) for the arrays with these offsets,
+    /// and returns the cardinality of the array with the most elements.
+    ///
+    /// It is a function of its own, and it checks the time limit between chunks of elements instead of inside the loop
+    /// over the elements, so that what the loop updates for every element stays in registers. Inside `executeImpl`,
+    /// with a call in the loop, the x86-64 build runs out of registers and updates the maximum in memory
+    /// for every element, which costs about three CPU cycles per array element.
+    static NO_INLINE size_t fillSelector(
+        IColumn::Selector & selector,
+        ColumnArray::OffsetsView offsets,
+        ssize_t num_rows,
+        ssize_t first_row_with_non_empty_array,
+        const QueryStatusPtr & process_list_element)
+    {
+        const ssize_t num_elements = selector.size();
+        UInt64 * selector_data = selector.data();
+
+        size_t max_array_size = 0;
+        size_t cur_element_in_cur_array = 0;
+
+        /// This loop is O(total array elements) and also runs uninterruptibly inside `executeImpl`.
+        static constexpr ssize_t elements_between_time_limit_checks = 0x100000;
+        for (ssize_t chunk_begin = 0; chunk_begin < num_elements; chunk_begin += elements_between_time_limit_checks)
+        {
+            checkQueryTimeLimit(process_list_element);
+
+            const ssize_t chunk_end = std::min(chunk_begin + elements_between_time_limit_checks, num_elements);
+            for (ssize_t i = chunk_begin; i < chunk_end; ++i)
+            {
+                selector_data[i] = cur_element_in_cur_array;
+                ++cur_element_in_cur_array;
+                max_array_size = std::max(cur_element_in_cur_array, max_array_size);
+                while (first_row_with_non_empty_array < num_rows && cur_element_in_cur_array >= offsets[first_row_with_non_empty_array] - offsets[first_row_with_non_empty_array - 1])
+                {
+                    ++first_row_with_non_empty_array;
+                    cur_element_in_cur_array = 0;
+                }
+            }
+        }
+
+        return max_array_size;
+    }
+
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
