@@ -42,6 +42,18 @@ SELECT *, toTypeName(c1) FROM values(_CAST(1, 'UInt8'), _CAST(true, 'Bool'), _CA
 SELECT *, toTypeName(c1), toTypeName(c2) FROM values(_CAST((1, 'a'), 'Tuple(UInt64, String)'), _CAST((2, NULL), 'Tuple(UInt8, Nullable(String))'), _CAST((3, 'c'), 'Tuple(a UInt32, b String)'));
 SELECT * FROM values('a UInt64, b String', _CAST((1, 'a'), 'Tuple(UInt64, String)'), _CAST(('2', 3), 'Tuple(String, UInt64)'));
 
+SELECT '-- A cast to the type that the literal already has by name is still a cast: UInt64 of a literal that fits Int64 becomes Int64 next to a signed number, UInt64 of a cast does not';
+SELECT [c1, -1] AS a, toTypeName(a) FROM values(4294967296::UInt64, 18446744073709551615::UInt64);
+SELECT [c1, -1] AS a, toTypeName(a) FROM values(_CAST(4294967296, 'UInt64'), _CAST(18446744073709551615, 'UInt64'));
+SELECT [c1[1], -1] AS a, toTypeName(a) FROM values([4294967296]::Array(UInt64), [18446744073709551615]::Array(UInt64));
+SELECT [c1, -1] AS a, toTypeName(a), c2 FROM values((4294967296, 'a'), (18446744073709551615, 'b'));
+SELECT [c1, -1] AS a, toTypeName(a), c2 FROM values((4294967296::UInt64, 'a'), (18446744073709551615::UInt64, 'b'));
+SELECT [c1, -1] AS a, toTypeName(a), c2 FROM values(_CAST((4294967296, 'a'), 'Tuple(UInt64, String)'), _CAST((18446744073709551615, 'b'), 'Tuple(UInt64, String)'));
+SELECT [id, -1] AS a, toTypeName(a), val FROM (VALUES (4294967296, 'a'), (18446744073709551615, 'b')) AS t (id, val);
+SELECT c1 + 1 AS a, toTypeName(a), if(c1 > 0, c1, -1) AS b, toTypeName(b) FROM values(4294967296::UInt64, 18446744073709551615::UInt64);
+SELECT [c1, -1] FROM values(4294967296::UInt64, 18446744073709551615::UInt64) SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
+SELECT [c1, -1] FROM values((4294967296, 'a'), (18446744073709551615, 'b')) SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
+
 SELECT '-- The errors are the same';
 SELECT * FROM values('a Int64', _CAST('abc', 'Int64')); -- { serverError CANNOT_PARSE_TEXT }
 SELECT * FROM values('a Int64', _CAST(1, 'NoSuchType')); -- { serverError UNKNOWN_TYPE }

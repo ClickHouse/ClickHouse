@@ -89,18 +89,17 @@ private:
 
         auto constant = buildConstantNodeFromLiteral(value_literal->value, context);
         const auto & value_type = constant->getResultType();
-        ConstantValue value(constant->getColumn(), value_type);
-
-        /// A cast to the type that the value already has does nothing. The types are compared by name,
-        /// because `IDataType::equals` does not tell `Bool` from `UInt8`, while the cast does.
         auto value_type_name = value_type->getName();
-        if (value_type_name == type_name)
-            return value;
 
         ColumnsWithTypeAndName cast_arguments{
-            {value.getColumn(), value_type, ""},
+            {constant->getColumn(), value_type, ""},
             {string_type->createColumnConst(1, type_name), string_type, ""}};
 
+        /// The cast is executed even if the literal already has a type of this name, because the type of the result
+        /// is the one that the function makes of the name, and it is not always the type of the literal: the type
+        /// of the literal `4294967296` is `UInt64` with a note that the value fits `Int64`, which the common type
+        /// of this type and of a signed one depends on (see `getLeastSupertype`), and the type of the cast is plain `UInt64`.
+        ///
         /// Rows of a table mostly have the same types, so the function built for the previous row fits.
         if (!cast_function || type_name != cast_type_name || value_type_name != cast_value_type_name)
         {

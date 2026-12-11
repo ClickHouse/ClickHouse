@@ -67,6 +67,23 @@ false	0	Bool	UInt8
 3	c	UInt64	Nullable(String)
 1	a
 2	3
+-- A cast to the type that the literal already has by name is still a cast: UInt64 of a literal that fits Int64 becomes Int64 next to a signed number, UInt64 of a cast does not
+[4294967296,-1]	Array(Variant(Int8, UInt64))
+[18446744073709551615,-1]	Array(Variant(Int8, UInt64))
+[4294967296,-1]	Array(Variant(Int8, UInt64))
+[18446744073709551615,-1]	Array(Variant(Int8, UInt64))
+[4294967296,-1]	Array(Variant(Int8, UInt64))
+[18446744073709551615,-1]	Array(Variant(Int8, UInt64))
+[4294967296,-1]	Array(Variant(Int8, UInt64))	a
+[18446744073709551615,-1]	Array(Variant(Int8, UInt64))	b
+[4294967296,-1]	Array(Variant(Int8, UInt64))	a
+[18446744073709551615,-1]	Array(Variant(Int8, UInt64))	b
+[4294967296,-1]	Array(Variant(Int8, UInt64))	a
+[18446744073709551615,-1]	Array(Variant(Int8, UInt64))	b
+[4294967296,-1]	Array(Variant(Int8, UInt64))	a
+[18446744073709551615,-1]	Array(Variant(Int8, UInt64))	b
+4294967297	UInt64	4294967296	Variant(Int8, UInt64)
+0	UInt64	18446744073709551615	Variant(Int8, UInt64)
 -- The errors are the same
 -- The standard clause
 1	a	UInt16	Nullable(String)
