@@ -4641,6 +4641,15 @@ std::pair<ASTPtr, BlockIO> executeQuery(
 namespace
 {
 
+/// The content type of some formats depends on the settings: for example, `JSONEachRow` is a JSON document
+/// with `output_format_json_array_of_rows`, and `Chart` is either text or an image.
+String getContentTypeOfOutputFormat(
+    const String & format_name, const ContextPtr & context, const std::optional<FormatSettings> & output_format_settings)
+{
+    return FormatFactory::instance().getContentType(
+        format_name, output_format_settings ? *output_format_settings : getFormatSettings(context));
+}
+
 /// Framing formats (see IFramingFormat.h) multiplex data, totals, extremes, progress, logs,
 /// and profile events packets in a single output stream. They are currently implemented
 /// for the HTTP protocol only and are ignored for other interfaces.
@@ -4662,13 +4671,14 @@ namespace
 /// `checkIfOutputFormatMayProduceRawBytes`.
 bool outputFormatProducesText(
     const String & format_name,
-    const std::optional<FormatSettings> & output_format_settings,
     const FormatSettings & format_settings,
     const Block & header)
 {
     if (FormatFactory::instance().checkIfOutputFormatMayProduceRawBytes(format_name, format_settings, header))
         return false;
-    const String content_type = FormatFactory::instance().getContentType(format_name, output_format_settings);
+    /// The content type of the settings of the query, the same as in the headers of the response:
+    /// the `Chart` format is text with `chart_output = 'unicode'`, and it is an image without the settings.
+    const String content_type = FormatFactory::instance().getContentType(format_name, format_settings);
     return content_type.starts_with("text/") || content_type.contains("charset=");
 }
 
@@ -4700,7 +4710,7 @@ FramingFormatPtr createFramingFormatIfApplicable(
     /// (for example a mistyped `default_format` on an `INSERT`, which formats no output).
     if (!carries_no_payload)
     {
-        binary_payload = !outputFormatProducesText(format_name, output_format_settings, format_settings, header);
+        binary_payload = !outputFormatProducesText(format_name, format_settings, header);
     }
 
     auto framing = createFramingFormat(
@@ -5123,7 +5133,7 @@ void executeQuery(
                     /// Force an update of the headers before we start writing
                     result_details.content_type = framing
                         ? framing->getContentType()
-                        : FormatFactory::instance().getContentType(format_name, output_format_settings);
+                        : getContentTypeOfOutputFormat(format_name, context, output_format_settings);
                     result_details.framed = framing != nullptr;
                     result_details.format = format_name;
 
@@ -5358,9 +5368,18 @@ void executeQuery(
             output_format_for_progress->set(output_format);
             pipeline.setProgressCallback(context->getProgressCallback());
 
-            result_details.content_type = output_format->getFraming()
-                ? output_format->getFraming()->getContentType()
-                : FormatFactory::instance().getContentType(format_name, output_format_settings);
+            String format_content_type = getContentTypeOfOutputFormat(format_name, context, output_format_settings);
+            if (output_format->getFraming())
+            {
+                /// The response has the content type of the framing format,
+                /// and the content type of the payload is told separately.
+                result_details.content_type = output_format->getFraming()->getContentType();
+                result_details.format_content_type = std::move(format_content_type);
+            }
+            else
+            {
+                result_details.content_type = std::move(format_content_type);
+            }
             result_details.framed = output_format->getFraming() != nullptr;
             result_details.format = format_name;
 
