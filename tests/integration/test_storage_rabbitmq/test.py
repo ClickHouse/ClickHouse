@@ -1929,12 +1929,21 @@ def test_rabbitmq_headers_virtual_column(rabbitmq_cluster, db, unique):
                      rabbitmq_flush_interval_ms = 1000,
                      rabbitmq_max_block_size = 100,
                      rabbitmq_format = 'JSONEachRow';
+        CREATE TABLE {db}.rabbitmq_headers_nested (key UInt64, _headers Nested(name String, value String))
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{unique}_headers_nested',
+                     rabbitmq_flush_interval_ms = 1000,
+                     rabbitmq_max_block_size = 100,
+                     rabbitmq_format = 'JSONEachRow';
         CREATE TABLE {db}.destination (key UInt64, headers Map(String, String), column String)
             ENGINE = MergeTree ORDER BY key;
         CREATE MATERIALIZED VIEW {db}.view TO {db}.destination AS
             SELECT key, _headers AS headers FROM {db}.rabbitmq_headers;
         CREATE MATERIALIZED VIEW {db}.view_column TO {db}.destination AS
             SELECT key, _headers AS column FROM {db}.rabbitmq_headers_column;
+        CREATE MATERIALIZED VIEW {db}.view_nested TO {db}.destination AS
+            SELECT key, toString(_headers) AS column FROM {db}.rabbitmq_headers_nested;
     """
     )
 
@@ -1995,9 +2004,16 @@ def test_rabbitmq_headers_virtual_column(rabbitmq_cluster, db, unique):
         body=json.dumps({"key": 3, "_headers": "from-body"}),
     )
 
+    channel.basic_publish(
+        exchange=f"{unique}_headers_nested",
+        routing_key="",
+        properties=pika.BasicProperties(headers={"h": "v"}),
+        body=json.dumps({"key": 4, "_headers.name": ["n"], "_headers.value": ["v"]}),
+    )
+
     connection.close()
 
-    check_expected_result_polling(4, f"SELECT count() FROM {db}.destination")
+    check_expected_result_polling(5, f"SELECT count() FROM {db}.destination")
 
     result = instance.query(f"SELECT key, mapSort(headers), column FROM {db}.destination ORDER BY key")
     expected = (
@@ -2007,14 +2023,17 @@ def test_rabbitmq_headers_virtual_column(rabbitmq_cluster, db, unique):
         "'void':''}\t\n"
         "2\t{'B':'255','b':'-1','d':'-0.25','f':'1.5','i':'4294967295','s':'-2','u':'65535'}\t\n"
         "3\t{}\tfrom-body\n"
+        "4\t{}\t[(\\'n\\',\\'v\\')]\n"
     )
 
     instance.query(
         f"""
         DROP TABLE {db}.view;
         DROP TABLE {db}.view_column;
+        DROP TABLE {db}.view_nested;
         DROP TABLE {db}.rabbitmq_headers;
         DROP TABLE {db}.rabbitmq_headers_column;
+        DROP TABLE {db}.rabbitmq_headers_nested;
         DROP TABLE {db}.destination;
     """
     )

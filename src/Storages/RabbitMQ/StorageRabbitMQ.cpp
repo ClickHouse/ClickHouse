@@ -331,9 +331,9 @@ VirtualColumnsDescription StorageRabbitMQ::createVirtuals(StreamingHandleErrorMo
         desc.addEphemeral("_error", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     }
 
-    /// A column of the table with this name is read from the message instead: the same name twice would make every insert into
-    /// the dependent views fail.
-    if (!columns.has("_headers"))
+    /// A column of the table with this name (also a `Nested` one) is read from the message instead: the same name twice would
+    /// make every insert into the dependent views fail.
+    if (!columns.hasColumnOrNested(GetColumnsOptions::All, "_headers"))
         desc.addEphemeral("_headers", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     return desc;
@@ -1478,7 +1478,12 @@ SELECT key, value FROM daily ORDER BY key;
 - `_redelivered` - `redelivered` flag of the message. Data type: `UInt8`.
 - `_message_id` - messageID of the received message; non-empty if was set, when message was published. Data type: `String`.
 - `_timestamp` - timestamp of the received message; non-empty if was set, when message was published. Data type: `UInt64`.
-- `_headers` - headers of the received message, empty if it has none. A string is as it is, a number or a timestamp is in decimal, a boolean is `true` or `false`, a nested table or array is JSON. If the table has a column `_headers`, that column is used instead. Data type: `Map(String, String)`. Available since version 26.12.
+- `_headers` - headers of the received message, empty if it has none. If the table has its own column `_headers` (also a `Nested` one), that column is used instead. Data type: `Map(String, String)`. Available since version 26.12. The values are text:
+  - a string or a byte array as it is;
+  - a number or a timestamp in decimal;
+  - a boolean as `true` or `false`;
+  - a void value as an empty string;
+  - a nested table or an array as JSON.
 
 Additional virtual columns when `rabbitmq_handle_error_mode='stream'`:
 
