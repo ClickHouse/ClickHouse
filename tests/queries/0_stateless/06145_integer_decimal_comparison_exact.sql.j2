@@ -1,0 +1,81 @@
+-- A comparison of an integer with a `Decimal`, `DateTime64` or `Time64` is exact for every pair of values,
+-- whatever `decimal_check_overflow`: https://github.com/ClickHouse/ClickHouse/issues/136138
+
+SELECT '-- the issue';
+SELECT toDateTime64(1, 6) < toUInt64(18446744073709551615), toUInt64(18446744073709551615) > toDateTime64(1, 6) SETTINGS decimal_check_overflow = 0;
+SELECT toDateTime64(1, 6) < bitNot(toUInt256(0)), bitNot(toUInt256(0)) > toDateTime64(1, 6) SETTINGS decimal_check_overflow = 0;
+SELECT toDateTime64('2020-01-01 00:00:00', 3, 'UTC') < bitShiftLeft(toUInt64(1), 63);
+SELECT toDecimal32(1, 2) < 3000000000, toTime64(1, 3) < toUInt64(18446744073709551615);
+SELECT toDecimal64(-1, 0) = bitNot(toUInt256(0)) SETTINGS decimal_check_overflow = 0;
+-- A `DateTime64(0)` can hold every `Int64`.
+SELECT
+    reinterpret(toInt64(9223372036854775807), 'DateTime64(0)') = toUInt64(9223372036854775807),
+    reinterpret(toInt64(9223372036854775807), 'DateTime64(0)') < toUInt64(9223372036854775808);
+
+{% macro compare_all(i, d) -%}
+({{ i }} < {{ d }}, {{ i }} <= {{ d }}, {{ i }} = {{ d }}, {{ i }} != {{ d }}, {{ i }} > {{ d }}, {{ i }} >= {{ d }},
+    {{ d }} < {{ i }}, {{ d }} <= {{ i }}, {{ d }} = {{ i }}, {{ d }} != {{ i }}, {{ d }} > {{ i }}, {{ d }} >= {{ i }})
+{%- endmacro %}
+
+{% set pairs = [
+    ["toUInt64(18446744073709551615)", "toDateTime64(1, 6, 'UTC')"],
+    ["toUInt64(9223372036854775808)", "toDateTime64('2020-01-01 00:00:00', 3, 'UTC')"],
+    ["toUInt64(9223372036854775807)", "reinterpret(toInt64(9223372036854775807), 'DateTime64(0)')"],
+    ["bitNot(toUInt256(0))", "toDateTime64(1, 6, 'UTC')"],
+    ["bitShiftLeft(toUInt256(1), 255)", "toTime64(-1.5, 3)"],
+    ["toUInt64(18446744073709551615)", "toTime64(1.5, 3)"],
+    ["toUInt32(3000000000)", "toDecimal32('1.5', 2)"],
+    ["toUInt32(999999999)", "toDecimal32('999999999', 0)"],
+    ["toInt64(9223372036854775807)", "toDecimal32('-1.5', 2)"],
+    ["toInt64(-9223372036854775808)", "toDecimal32('1.5', 2)"],
+    ["toInt64(9223372036854775807)", "toDateTime64(1, 6, 'UTC')"],
+    ["toInt64(-9223372036854775808)", "toDateTime64(-1.5, 1, 'UTC')"],
+    ["toUInt64(18446744073709551615)", "toDecimal64('1.5', 4)"],
+    ["bitShiftLeft(toUInt64(1), 63)", "toDecimal64('-999999999999999999', 0)"],
+    ["bitNot(toUInt128(0))", "toDecimal128('0.5', 30)"],
+    ["bitShiftLeft(toInt128(1), 127)", "toDecimal32('1.5', 2)"],
+    ["toInt128('1000000000000000000000000000000')", "toDecimal128('1', 30)"],
+    ["bitNot(toUInt128(0))", "toDecimal64('-1.5', 4)"],
+    ["bitShiftLeft(toInt256(1), 255)", "toDecimal64('1.5', 4)"],
+    ["bitNot(toUInt256(0))", "toDecimal256('-0.5', 70)"],
+    ["bitShiftLeft(toUInt256(1), 255)", "toDecimal256('1', 0)"],
+    ["bitNot(bitShiftLeft(toInt256(1), 255))", "toDecimal512('1.5', 150)"],
+    ["bitNot(toUInt256(0))", "toDecimal512('-1.5', 150)"],
+    ["toInt8(-1)", "toDecimal32('-1.5', 2)"],
+    ["toUInt8(1)", "toDecimal64('1.5', 4)"],
+    ["toInt64(1)", "toDateTime64(1, 6, 'UTC')"],
+    ["toInt64(-2)", "toDateTime64(-1.5, 1, 'UTC')"],
+    ["toInt64(-1)", "toDateTime64(-1.5, 1, 'UTC')"],
+    ["toUInt64(0)", "toTime64(0, 3)"],
+] %}
+
+-- Every comparison of every pair, in each constness shape (`identity` keeps a constant), must give the same result as with
+-- the integer converted to `Int512`, which is compared by another, exact, code path.
+SELECT '-- setting, shapes, pairs, mismatches, less, equal';
+{% for setting in [0, 1] -%}
+{% for w1, w2 in [["materialize", "materialize"], ["identity", "materialize"], ["materialize", "identity"], ["identity", "identity"]] -%}
+SELECT '{{ setting }} {{ w1 }} {{ w2 }}', count(), sum(mismatch), sum(less), sum(equal) FROM
+(
+{%- for i, d in pairs %}
+    SELECT
+        {{ compare_all(w1 ~ '(' ~ i ~ ')', w2 ~ '(' ~ d ~ ')') }} != {{ compare_all('toInt512(' ~ i ~ ')', w2 ~ '(' ~ d ~ ')') }} AS mismatch,
+        {{ w1 }}({{ i }}) < {{ w2 }}({{ d }}) AS less,
+        {{ w1 }}({{ i }}) = {{ w2 }}({{ d }}) AS equal
+{%- if not loop.last %}
+    UNION ALL
+{%- endif %}
+{%- endfor %}
+)
+SETTINGS decimal_check_overflow = {{ setting }};
+{% endfor -%}
+{% endfor %}
+
+SELECT '-- the primary key and the filter agree';
+DROP TABLE IF EXISTS t_datetime64;
+CREATE TABLE t_datetime64 (d DateTime64(6, 'UTC'), x UInt64) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 1;
+INSERT INTO t_datetime64 SELECT toDateTime64(number, 6, 'UTC'), number FROM numbers(10);
+SELECT count(), sum(x) FROM t_datetime64 WHERE d < toUInt64(18446744073709551615);
+SELECT count(), sum(x) FROM t_datetime64 WHERE d < toUInt64(18446744073709551615) SETTINGS decimal_check_overflow = 0;
+SELECT count(), sum(x) FROM t_datetime64 WHERE d < bitNot(toUInt256(0));
+SELECT count(), sum(x) FROM t_datetime64 WHERE d < bitNot(toUInt256(0)) SETTINGS decimal_check_overflow = 0;
+DROP TABLE t_datetime64;

@@ -45,6 +45,7 @@ struct Argument
     TypeIndex type = TypeIndex::Nothing;
     size_t size_of_value = 0;
     bool is_decimal = false;
+    bool is_unsigned = false;
     UInt32 scale = 0;
 };
 
@@ -57,6 +58,7 @@ bool getArgument(const IDataType & data_type, Argument & argument)
         case TypeIndex::TYPE: \
             argument.type = TypeIndex::TYPE; \
             argument.size_of_value = sizeof(TYPE); \
+            argument.is_unsigned = is_unsigned_v<TYPE>; \
             return true;
         FOR_INTEGER_TYPES(DISPATCH)
 #undef DISPATCH
@@ -81,10 +83,12 @@ bool getArgument(const IDataType & data_type, Argument & argument)
         case TypeIndex::Date:
             argument.type = TypeIndex::UInt16;
             argument.size_of_value = sizeof(UInt16);
+            argument.is_unsigned = true;
             return true;
         case TypeIndex::DateTime:
             argument.type = TypeIndex::UInt32;
             argument.size_of_value = sizeof(UInt32);
+            argument.is_unsigned = true;
             return true;
         case TypeIndex::Date32:
         case TypeIndex::Time:
@@ -98,11 +102,12 @@ bool getArgument(const IDataType & data_type, Argument & argument)
 
 /// Brings an argument of a comparison to the common integer type `To`.
 /// Returns the values, or nullptr for a constant, which is stored to `value`.
+/// Sets `fits` to false if a value does not fit into `To`; then the result is not usable.
 template <typename To>
-using PrepareArgument = const To * (*)(const IColumn & column, PaddedPODArray<To> & tmp, To & value);
+using PrepareArgument = const To * (*)(const IColumn & column, PaddedPODArray<To> & tmp, To & value, bool & fits);
 
-template <typename To, bool check_overflow, typename From>
-const To * prepareArgument(const IColumn & column, PaddedPODArray<To> & tmp, To & value)
+template <typename To, typename From>
+const To * prepareArgument(const IColumn & column, PaddedPODArray<To> & tmp, To & value, bool & fits)
 {
     using ColumnType = ColumnVectorOrDecimal<From>;
 
@@ -112,7 +117,8 @@ const To * prepareArgument(const IColumn & column, PaddedPODArray<To> & tmp, To 
         if (!data_column || data_column->empty())
             throwWrongColumn();
 
-        value = convertOneForCompare<To, check_overflow>(data_column->getData()[0]);
+        if (!tryConvertForCompare(data_column->getData()[0], value))
+            fits = false;
         return nullptr;
     }
 
@@ -129,9 +135,11 @@ const To * prepareArgument(const IColumn & column, PaddedPODArray<To> & tmp, To 
         || (is_decimal<From> && std::is_same_v<NativeType<From>, To>)
         || (is_integer<From> && !is_big_int_v<From> && sizeof(From) == sizeof(To));
 
-    constexpr bool needs_check = check_overflow && (sizeof(From) > sizeof(To) || is_unsigned_v<From>);
+    /// The common integer type is never narrower than a decimal, so only an integer can have a value that does not fit.
+    constexpr bool can_overflow
+        = is_integer<From> && (sizeof(From) > sizeof(To) || (is_unsigned_v<From> && sizeof(From) >= sizeof(To)));
 
-    if constexpr (same_layout && !needs_check)
+    if constexpr (same_layout && !can_overflow)
     {
         return reinterpret_cast<const To *>(data.data());
     }
@@ -142,28 +150,42 @@ const To * prepareArgument(const IColumn & column, PaddedPODArray<To> & tmp, To 
         tmp.resize(size);
         To * to = tmp.data();
 
-        for (size_t i = 0; i < size; ++i)
-            to[i] = convertOneForCompare<To, check_overflow>(from[i]);
+        if constexpr (can_overflow)
+        {
+            for (size_t i = 0; i < size; ++i)
+            {
+                if (!tryConvertForCompare(from[i], to[i]))
+                {
+                    fits = false;
+                    return nullptr;
+                }
+            }
+        }
+        else
+        {
+            for (size_t i = 0; i < size; ++i)
+                to[i] = convertOneForCompare<To, false>(from[i]);
+        }
 
         return to;
     }
 }
 
-template <typename To, bool check_overflow>
+template <typename To>
 PrepareArgument<To> getPrepareArgument(TypeIndex from)
 {
     switch (from)
     {
 #define DISPATCH(TYPE) \
         case TypeIndex::TYPE: \
-            return &prepareArgument<To, check_overflow, TYPE>;
+            return &prepareArgument<To, TYPE>;
         FOR_INTEGER_TYPES(DISPATCH)
 #undef DISPATCH
 #define DISPATCH(TYPE) \
         case TypeIndex::TYPE: \
             /** The common integer type is never narrower than a decimal. */ \
             if constexpr (sizeof(TYPE) <= sizeof(To)) \
-                return &prepareArgument<To, check_overflow, TYPE>; \
+                return &prepareArgument<To, TYPE>; \
             else \
                 return nullptr;
         FOR_DECIMAL_TYPES(DISPATCH)
@@ -173,6 +195,7 @@ PrepareArgument<To> getPrepareArgument(TypeIndex from)
     }
 }
 
+/// Returns nullptr if a value of an argument does not fit into `T`.
 template <typename T>
 ColumnPtr compareAs(
     DecimalComparisonKernels::Compare<T> compare,
@@ -180,7 +203,7 @@ ColumnPtr compareAs(
     const Argument & left_argument,
     const IColumn & right,
     const Argument & right_argument,
-    bool check_overflow)
+    bool exact)
 {
     const size_t size = left.size();
 
@@ -188,10 +211,8 @@ ColumnPtr compareAs(
     if (size == 0 && !(isColumnConst(left) && isColumnConst(right)))
         return ColumnUInt8::create();
 
-    const auto prepare_left
-        = check_overflow ? getPrepareArgument<T, true>(left_argument.type) : getPrepareArgument<T, false>(left_argument.type);
-    const auto prepare_right
-        = check_overflow ? getPrepareArgument<T, true>(right_argument.type) : getPrepareArgument<T, false>(right_argument.type);
+    const auto prepare_left = getPrepareArgument<T>(left_argument.type);
+    const auto prepare_right = getPrepareArgument<T>(right_argument.type);
     if (!prepare_left || !prepare_right)
         throwWrongColumn();
 
@@ -199,15 +220,48 @@ ColumnPtr compareAs(
     T y{};
     PaddedPODArray<T> tmp_left;
     PaddedPODArray<T> tmp_right;
-    const T * a = prepare_left(left, tmp_left, x);
-    const T * b = prepare_right(right, tmp_right, y);
+    bool fits = true;
+    const T * a = prepare_left(left, tmp_left, x, fits);
+    if (!fits)
+        return nullptr;
+    const T * b = prepare_right(right, tmp_right, y, fits);
+    if (!fits)
+        return nullptr;
 
     /// The argument with the smaller scale is multiplied; an integer has the scale of zero.
     const bool scale_left = left_argument.scale < right_argument.scale;
     const UInt32 scale_delta = scale_left ? right_argument.scale - left_argument.scale : left_argument.scale - right_argument.scale;
     const T multiplier = static_cast<T>(DecimalUtils::scaleMultiplier<T>(scale_delta));
 
-    return compare(a, x, b, y, multiplier, scale_left, check_overflow, size);
+    return compare(a, x, b, y, multiplier, scale_left, exact, size);
+}
+
+ColumnPtr compareInType(
+    size_t size_of_common_type,
+    const DecimalComparisonKernels & kernels,
+    const ColumnWithTypeAndName & left,
+    const Argument & left_argument,
+    const ColumnWithTypeAndName & right,
+    const Argument & right_argument,
+    bool exact)
+{
+    switch (size_of_common_type)
+    {
+        case 1:
+        case 2:
+        case 4:
+            return compareAs<Int32>(kernels.compare_int32, *left.column, left_argument, *right.column, right_argument, exact);
+        case 8:
+            return compareAs<Int64>(kernels.compare_int64, *left.column, left_argument, *right.column, right_argument, exact);
+        case 16:
+            return compareAs<Int128>(kernels.compare_int128, *left.column, left_argument, *right.column, right_argument, exact);
+        case 32:
+            return compareAs<Int256>(kernels.compare_int256, *left.column, left_argument, *right.column, right_argument, exact);
+        case 64:
+            return compareAs<Int512>(kernels.compare_int512, *left.column, left_argument, *right.column, right_argument, exact);
+        default:
+            throwWrongColumn();
+    }
 }
 
 #undef FOR_INTEGER_TYPES
@@ -224,29 +278,25 @@ ColumnPtr compareDecimalColumns(
         || (!left_argument.is_decimal && !right_argument.is_decimal))
         return nullptr;
 
-    /// The same type as `DecCompareInt` gives. Note that it is not symmetric: the integer on the right side
-    /// is brought to the type of the decimal even if it is wider.
+    const bool exact = check_overflow || left_argument.is_decimal != right_argument.is_decimal;
+
+    /// First the type that `DecCompareInt` gives: the integer on the right side is brought to the type of the decimal even if it is wider.
+    /// If a value of the integer does not fit, the comparison is repeated in a type that holds every value of both arguments.
     const size_t size_of_common_type = (!right_argument.is_decimal || left_argument.size_of_value > right_argument.size_of_value)
         ? left_argument.size_of_value
         : right_argument.size_of_value;
 
-    switch (size_of_common_type)
-    {
-        case 1:
-        case 2:
-        case 4:
-            return compareAs<Int32>(kernels.compare_int32, *left.column, left_argument, *right.column, right_argument, check_overflow);
-        case 8:
-            return compareAs<Int64>(kernels.compare_int64, *left.column, left_argument, *right.column, right_argument, check_overflow);
-        case 16:
-            return compareAs<Int128>(kernels.compare_int128, *left.column, left_argument, *right.column, right_argument, check_overflow);
-        case 32:
-            return compareAs<Int256>(kernels.compare_int256, *left.column, left_argument, *right.column, right_argument, check_overflow);
-        case 64:
-            return compareAs<Int512>(kernels.compare_int512, *left.column, left_argument, *right.column, right_argument, check_overflow);
-        default:
-            throwWrongColumn();
-    }
+    if (auto res = compareInType(size_of_common_type, kernels, left, left_argument, right, right_argument, exact))
+        return res;
+
+    const Argument & integer = left_argument.is_decimal ? right_argument : left_argument;
+    const Argument & decimal = left_argument.is_decimal ? left_argument : right_argument;
+    const size_t size_of_wide_type
+        = std::max(decimal.size_of_value, integer.is_unsigned ? 2 * integer.size_of_value : integer.size_of_value);
+
+    auto res = compareInType(size_of_wide_type, kernels, left, left_argument, right, right_argument, exact);
+    chassert(res);
+    return res;
 }
 
 }

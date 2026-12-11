@@ -913,10 +913,12 @@ SELECT toDecimal32(4.2, 8) AS x, 6 * x
 └────────────┴──────────────────────────────────┘
 ```
 
-With `decimal_check_overflow` enabled (the default), a comparison of values with different scales is exact, even when a value does not fit into the type at the common scale:
+Since version 26.12, a comparison of a decimal with an integer is exact for every pair of values, with any value of `decimal_check_overflow`.
+
+With `decimal_check_overflow` enabled (the default), a comparison of two decimals with different scales is exact too, even when a value does not fit into the type at the common scale:
 
 ```sql
-SELECT toDecimal32(1, 8) < 100
+SELECT toDecimal32(1, 8) < toDecimal32(300, 0)
 ```
 
 ```text
