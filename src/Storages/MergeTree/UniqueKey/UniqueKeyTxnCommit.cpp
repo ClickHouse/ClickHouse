@@ -589,7 +589,7 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
 {
     const auto & sources = request.source_parts;
     const auto & snapshot_bitmaps = request.snapshot_bitmaps;
-    const auto & offsets = request.merged_part_offsets;
+    const MergedPartOffsets * offsets = request.merged_part_offsets;
     const IMergeTreeDataPart & merged_part = *request.merged_part;
 
     chassert(sources.size() == snapshot_bitmaps.size());
@@ -597,7 +597,7 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
     if (merged_part.rows_count == 0)
         return nullptr;
 
-    if (!offsets.isFinalized())
+    if (offsets && !offsets->isFinalized())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "UNIQUE KEY merge into {}: the row mapping is not finalized at the commit", merged_part.name);
 
@@ -608,10 +608,10 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
     {
         const DeleteBitmap & prev_snapshot = *snapshot_bitmaps[i];
         const UInt64 live_at_snapshot = sources[i]->rows_count - prev_snapshot.cardinality();
-        if (offsets.isMappingEnabled() && offsets.getPartRowsCount(i) != live_at_snapshot)
+        if (offsets && offsets->getPartRowsCount(i) != live_at_snapshot)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "UNIQUE KEY merge into {}: mapped {} row(s) of source part {}, which had {} live at the snapshot",
-                merged_part.name, offsets.getPartRowsCount(i), sources[i]->name, live_at_snapshot);
+                merged_part.name, offsets->getPartRowsCount(i), sources[i]->name, live_at_snapshot);
 
         DeleteBitmap newly_dead;
         newly_dead.merge(*delete_bitmap_store.readLatestBitmap(sources[i]->info));
@@ -620,13 +620,13 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
         for (const UInt64 source_offset : newly_dead.toVector())
         {
             const UInt64 input_offset = source_offset - prev_snapshot.rangeCardinality(0, source_offset);
-            late_kills->add(offsets.isMappingEnabled() ? offsets[i, input_offset] : source_start + input_offset);
+            late_kills->add(offsets ? (*offsets)[i, input_offset] : source_start + input_offset);
         }
 
         source_start += live_at_snapshot;
     }
 
-    if (!offsets.isMappingEnabled() && source_start != merged_part.rows_count)
+    if (!offsets && source_start != merged_part.rows_count)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "UNIQUE KEY merge into {}: {} row(s) of the sources were live at the snapshot, but the merged part has {}",
             merged_part.name, source_start, merged_part.rows_count);
