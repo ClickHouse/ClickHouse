@@ -872,8 +872,8 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                     ErrorCodes::NO_COMMON_TYPE);
 
             if (have_uuid2)
-                return std::make_shared<DataTypeUUID2>();
-            return std::make_shared<DataTypeUUID>();
+                return make_intrusive<DataTypeUUID2>();
+            return make_intrusive<DataTypeUUID>();
         }
     }
 

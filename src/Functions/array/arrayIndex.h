@@ -793,7 +793,7 @@ private:
         if ((isUUID(inner_type_decayed) && isUUID2(arg_decayed)) || (isUUID2(inner_type_decayed) && isUUID(arg_decayed)))
         {
             DataTypePtr target_type = arguments[1].type->isNullable() || arguments[1].type->isLowCardinalityNullable()
-                ? std::make_shared<DataTypeNullable>(inner_type_decayed)
+                ? make_intrusive<DataTypeNullable>(inner_type_decayed)
                 : inner_type_decayed;
             arguments[1].column = castColumn(arguments[1], target_type);
             arguments[1].type = std::move(target_type);
@@ -816,7 +816,7 @@ private:
 
         if (!inner_target_type->equals(*inner_type))
         {
-            DataTypePtr array_target_type = std::make_shared<DataTypeArray>(inner_target_type);
+            DataTypePtr array_target_type = make_intrusive<DataTypeArray>(inner_target_type);
             arguments[0].column = castColumn(arguments[0], array_target_type);
             arguments[0].type = std::move(array_target_type);
             /// The cast between the layouts does not preserve the order, so the array may no longer be sorted.

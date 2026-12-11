@@ -392,7 +392,7 @@ class GroupArraySortedColumn final : public IAggregateFunctionDataHelper<GroupAr
 public:
     GroupArraySortedColumn(const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elements_)
         : IAggregateFunctionDataHelper<GroupArraySortedColumnData, GroupArraySortedColumn>(
-            {data_type_}, parameters_, std::make_shared<DataTypeArray>(data_type_))
+            {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
         , max_elements(max_elements_)
         , data_type(data_type_)
         , serialization(data_type_->getDefaultSerialization())

@@ -327,7 +327,7 @@ public:
                     }
                     auto new_column = ColumnConst::create(ColumnTuple::create(std::move(new_element_columns)), 1);
                     arguments[1] = std::make_shared<ConstantNode>(
-                        std::move(new_column), std::make_shared<DataTypeTuple>(std::move(new_element_types)));
+                        std::move(new_column), make_intrusive<DataTypeTuple>(std::move(new_element_types)));
                 }
                 rerunFunctionResolve(function_node, getContext());
             }

@@ -2544,7 +2544,7 @@ ColumnPtr FunctionArrayElement<mode>::executeMap(
         if ((isUUID(key_type_decayed) && isUUID2(arg_type_decayed)) || (isUUID2(key_type_decayed) && isUUID(arg_type_decayed)))
         {
             DataTypePtr target_type = key_argument.type->isNullable() || key_argument.type->isLowCardinalityNullable()
-                ? std::make_shared<DataTypeNullable>(key_type_decayed)
+                ? make_intrusive<DataTypeNullable>(key_type_decayed)
                 : key_type_decayed;
             key_argument.column = castColumn(key_argument, target_type);
             key_argument.type = std::move(target_type);

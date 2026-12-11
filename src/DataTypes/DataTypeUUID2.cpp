@@ -28,7 +28,7 @@ MutableColumnPtr DataTypeUUID2::createColumn() const
 
 void registerDataTypeUUID2(DataTypeFactory & factory)
 {
-    factory.registerSimpleDataType("UUID2", [] { return DataTypePtr(std::make_shared<DataTypeUUID2>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("UUID2", [] { return DataTypePtr(make_intrusive<DataTypeUUID2>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = R"DOCS_MD(
 `UUID2` is a variant of the [UUID](/reference/data-types/uuid) data type with correct sorting.

@@ -703,7 +703,7 @@ Field convertObjectFieldUUIDLayouts(
     const DataTypeObject & to_type,
     const FormatSettings & format_settings)
 {
-    static const DataTypePtr dynamic_type = std::make_shared<DataTypeDynamic>();
+    static const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
     const auto & from_typed_paths = from_type.getTypedPaths();
     const auto & to_typed_paths = to_type.getTypedPaths();
 
@@ -2256,7 +2256,7 @@ DataTypePtr getTypeOfDynamicValueField(const DataTypePtr & type)
         return type;
     return rewriteTypeTree(
         type,
-        [](const DataTypePtr & t) -> DataTypePtr { return WhichDataType(*t).isUUID2() ? std::make_shared<DataTypeUUID>() : t; },
+        [](const DataTypePtr & t) -> DataTypePtr { return WhichDataType(*t).isUUID2() ? make_intrusive<DataTypeUUID>() : t; },
         CustomizationPolicy::Keep);
 }
 
