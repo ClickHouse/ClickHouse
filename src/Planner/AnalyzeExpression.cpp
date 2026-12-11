@@ -17,14 +17,12 @@
 #include <Analyzer/UnionNode.h>
 #include <base/find_symbols.h>
 #include <Columns/IColumn.h>
-#include <Columns/ColumnConst.h>
 #include <Common/checkStackSize.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
-#include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/PreparedSets.h>
@@ -42,7 +40,6 @@
 #include <Planner/Utils.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/StorageDummy.h>
 
 #include <algorithm>
@@ -613,59 +610,17 @@ static void sortNodesByAvailableColumnsOrder(
         });
 }
 
-/// Apply the `add_aliases=false` post-processing branch in place: rebuild constant
-/// and function `result_name`s in AST style (so KeyCondition can match subexpression
-/// names against WHERE clause names), override top-level output names from
+/// Apply the `add_aliases=false` post-processing branch in place: override top-level output names from
 /// `ast_column_names`, and append source columns to outputs (matching the old
-/// `ExpressionAnalyzer::getActions(false, false)` behavior).
+/// `ExpressionAnalyzer::getActions(false, false)` behavior). The intermediate nodes keep the names
+/// of `PlannerActionsVisitor`, e.g. `plus(x, 1_UInt8)`: index analysis names the key nodes itself,
+/// see `getKeyNodeNameForIndexAnalysis`.
 static void applyASTNamingAndAppendSourceColumns(
-    ActionsDAG & actions, const std::vector<String> & ast_column_names, const NamesAndTypesList & available_columns, const ContextPtr & context)
+    ActionsDAG & actions, const std::vector<String> & ast_column_names, const NamesAndTypesList & available_columns)
 {
     auto & outputs = actions.getOutputs();
 
-    /// Rename constant and function nodes to match AST naming conventions.
-    /// PlannerActionsVisitor names constants with type suffixes (e.g. "1_UInt8")
-    /// while the old ExpressionAnalyzer used AST-based names (e.g. "1").
-    /// KeyCondition matches key subexpression names against WHERE clause names
-    /// derived from ASTs, so intermediate nodes must use AST-compatible naming.
-    /// Process in topological order (getNodes() returns leaves first) so that
-    /// function node names are rebuilt from already-renamed children.
-    for (const auto & node : actions.getNodes())
-    {
-        /// A lambda - a capture function or a constant-folded one (a `ColumnFunction`, which holds only its
-        /// captured values, not its body) - is named `lambda(tuple(args), body)`, the way `KeyCondition`
-        /// names the same lambda in the query, so a key subexpression with a lambda
-        /// (`xxHash64(arrayMap(x -> x + 1, arr))`) still matches the predicate.
-        if ((node.type == ActionsDAG::ActionType::COLUMN || node.type == ActionsDAG::ActionType::FUNCTION)
-            && node.result_type && WhichDataType(node.result_type).isFunction())
-        {
-            const_cast<ActionsDAG::Node &>(node).result_name = RPNBuilderTreeNode(&node, context).getColumnName();
-        }
-        else if (node.type == ActionsDAG::ActionType::COLUMN
-            && node.column && isColumnConst(*node.column)
-            && (!node.result_type || node.result_type->getTypeId() != TypeIndex::Set))
-        {
-            const auto & constant = assert_cast<const ColumnConst &>(*node.column);
-            const_cast<ActionsDAG::Node &>(node).result_name = getConstantNameForIndexAnalysis(constant, node.result_type, /*remove_nullable_and_low_cardinality=*/ false);
-        }
-        else if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base)
-        {
-            WriteBufferFromOwnString buf;
-            buf << node.function_base->getName() << '(';
-            for (size_t i = 0; i < node.children.size(); ++i)
-            {
-                if (i > 0)
-                    buf << ", ";
-                buf << node.children[i]->result_name;
-            }
-            buf << ')';
-            const_cast<ActionsDAG::Node &>(node).result_name = buf.str();
-        }
-    }
-
-    /// Rename outputs to match AST column names (overrides the above for
-    /// top-level expressions where AST formatting may differ from the
-    /// recursive function-name rebuild).
+    /// Rename outputs to match AST column names.
     ///
     /// An output can be an input node itself (e.g. a SQL UDF `x -> x` applied to a column) or
     /// a node shared by several outputs. Renaming such a node in place would change the
@@ -827,7 +782,7 @@ ActionsDAG analyzeExpressionToActionsDAG(
     }
     else
     {
-        applyASTNamingAndAppendSourceColumns(actions, ast_column_names, available_columns, context);
+        applyASTNamingAndAppendSourceColumns(actions, ast_column_names, available_columns);
     }
 
     return std::move(actions);
@@ -906,7 +861,7 @@ AnalyzedExpressionWithSampleBlock analyzeExpressionToActionsAndSampleBlock(
     /// Apply AST-style intermediate renaming and append source columns to outputs
     /// so the resulting `ExpressionActions` matches the legacy
     /// `ExpressionAnalyzer::getActions(false, false)` shape.
-    applyASTNamingAndAppendSourceColumns(actions, names_no_aliases, available_columns, context);
+    applyASTNamingAndAppendSourceColumns(actions, names_no_aliases, available_columns);
 
     AnalyzedExpressionWithSampleBlock result;
     result.expression = std::make_shared<ExpressionActions>(std::move(actions), ExpressionActionsSettings(context, compile_expressions));
