@@ -34,7 +34,7 @@ MarkRanges IndexReadRangesRefiner::refine(const MergeTreeReadTaskInfo & info, Ma
 
     /// Built once per part; concurrent callers wait on a shared future inside the pool.
     /// The same cached result is later reused by MergeTreeReaderIndex for granule- and row-level filtering.
-    /// Evaluated over the cut ranges alone when each task evaluates its own: the task evaluates the marks left again.
+    /// Evaluated over the cut ranges alone when each task evaluates its own; the task then reads the marks left as they are.
     auto index_read_result = per_task
         ? index_build_context->index_reader_pool->buildSkipIndexReadResult(
               info.data_part_info,

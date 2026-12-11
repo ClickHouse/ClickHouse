@@ -179,6 +179,9 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
 
     if (evaluate_skip_indexes_per_task)
     {
+        if (skip_indexes_applied_by_refiner)
+            return nullptr;
+
         const auto & alter_conversions = task.getInfo().alter_conversions;
         return index_reader_pool->buildSkipIndexReadResult(
             task.getInfo().data_part_info,

@@ -756,6 +756,8 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
     if (index_build_context->index_reader_pool->hasRuntimeFilters())
         return nullptr;
 
+    /// The refiner drops every mark the indexes skip, so a task evaluating them over its ranges would drop nothing more.
+    index_build_context->skip_indexes_applied_by_refiner = index_build_context->evaluate_skip_indexes_per_task;
     return std::make_shared<IndexReadRangesRefiner>(index_build_context, metadata_snapshot);
 }
 
@@ -7003,17 +7005,15 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             std::move(projection_index_read_desc.read_ranges),
             std::move(index_read_result_pool),
             std::move(part_remaining_marks));
-        index_build_context->needs_analyzed_ranges
-            = result.index_analysis_was_already_done_on_initiator && index_build_context->index_reader_pool->hasSkipIndexReader();
 
-        /// A granule of a skip index this coarse or coarser spans more marks than a task usually reads.
+        /// A task reads a few dozen marks at least, so an index granule this small is rarely read by two tasks.
         static constexpr size_t max_granularity_to_evaluate_per_task = 4;
-        const bool fine_grained_skip_indexes = indexes
-            && std::ranges::all_of(
-                indexes->skip_indexes.useful_indices,
-                [](const auto & idx) { return idx.index->index.granularity <= max_granularity_to_evaluate_per_task; });
-        index_build_context->evaluate_skip_indexes_per_task = is_parallel_reading_from_replicas && !projection_index_reader_ptr
-            && index_build_context->index_reader_pool->hasSkipIndexReader() && fine_grained_skip_indexes;
+        index_build_context->evaluate_skip_indexes_per_task = is_parallel_reading_from_replicas
+            && index_build_context->index_reader_pool->hasOnlyFineGrainedSkipIndexes(max_granularity_to_evaluate_per_task);
+
+        /// A task that evaluates the indexes over its own ranges needs no ranges of the whole part.
+        index_build_context->needs_analyzed_ranges = result.index_analysis_was_already_done_on_initiator
+            && index_build_context->index_reader_pool->hasSkipIndexReader() && !index_build_context->evaluate_skip_indexes_per_task;
     }
 
     const size_t parts_to_read = result.parts_with_ranges.size();

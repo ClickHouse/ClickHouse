@@ -1,0 +1,59 @@
+-- Under parallel replicas each read task evaluates fine-grained skip indexes over its own ranges at data read time,
+-- so every mark is evaluated once over all replicas, instead of every replica evaluating whole parts.
+
+SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, use_query_condition_cache = 0, use_query_cache = 0;
+-- With `read_overflow_mode = 'throw'`, a limit on rows to read disables applying skip indexes at data read time.
+SET max_rows_to_read = 0;
+
+DROP TABLE IF EXISTS t_skip_per_task;
+
+CREATE TABLE t_skip_per_task
+(
+    id UInt64,
+    msg String,
+    INDEX msg_idx msg TYPE tokenbf_v1(512, 3, 0) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_skip_per_task;
+-- Three parts of 200 marks; the token is in a few marks of each.
+INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle', 'info plain') FROM numbers(0, 12800);
+INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle', 'info plain') FROM numbers(12800, 12800);
+INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle', 'info plain') FROM numbers(25600, 12800);
+
+SET enable_parallel_replicas = 0;
+SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle');
+
+SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
+-- Small segments without the local plan: every replica reads pieces of every part.
+SET parallel_replicas_local_plan = 0, parallel_replicas_mark_segment_size = 16;
+
+SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
+SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_tasks';
+SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
+SETTINGS use_indexes_refiner_in_read_pools = 1, log_comment = '06138_refiner';
+
+SET enable_parallel_replicas = 0;
+SYSTEM FLUSH LOGS query_log;
+
+-- Every mark is evaluated once, by the task or the refiner cut that reads it. The replicas log their own queries.
+SELECT
+    i.log_comment,
+    sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks'])
+        = (SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 't_skip_per_task' AND active)
+FROM system.query_log AS q
+INNER JOIN
+(
+    SELECT query_id, log_comment
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
+        AND log_comment IN ('06138_tasks', '06138_refiner')
+) AS i ON q.initial_query_id = i.query_id
+WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
+GROUP BY i.log_comment
+ORDER BY i.log_comment;
+
+DROP TABLE t_skip_per_task;

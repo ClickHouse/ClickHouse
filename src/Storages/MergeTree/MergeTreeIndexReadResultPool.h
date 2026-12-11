@@ -83,6 +83,11 @@ public:
     /// so its result must not be built before the build side has published the filters.
     bool hasRuntimeFilters() const;
 
+    /// Whether `read` evaluates nothing but skip indexes whose granules span at most `max_granularity` marks: no top-K
+    /// pruning, which also drops marks while the part is read, and no JOIN runtime filters. Such a result over some
+    /// ranges is cheap to build again for other ranges of the part.
+    bool hasOnlyFineGrainedSkipIndexes(size_t max_granularity) const;
+
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
     /// while reading (see `TopKThresholdTracker`): the threshold column is the primary key column at
     /// `primary_key_column_position`.
@@ -374,6 +379,12 @@ public:
 
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }
+
+    /// Whether the results hold only fine-grained skip indexes (see `MergeTreeSkipIndexReader::hasOnlyFineGrainedSkipIndexes`).
+    bool hasOnlyFineGrainedSkipIndexes(size_t max_granularity) const
+    {
+        return skip_index_reader && !projection_index_reader && skip_index_reader->hasOnlyFineGrainedSkipIndexes(max_granularity);
+    }
 
     /// Whether index read results depend on JOIN runtime filters (see MergeTreeSkipIndexReader::hasRuntimeFilters).
     bool hasRuntimeFilters() const { return skip_index_reader && skip_index_reader->hasRuntimeFilters(); }
