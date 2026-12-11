@@ -1490,6 +1490,16 @@ static QueryTreeNodePtr buildPortableNullSafeEquals(
     const ContextPtr & context,
     bool inside_container = false);
 static bool isCheapInOperand(const QueryTreeNodePtr & argument);
+static bool containsEmptyTuple(const DataTypePtr & type)
+{
+    const auto bare_type = removeNullable(removeLowCardinality(type));
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(bare_type.get());
+    if (!tuple_type)
+        return false;
+
+    const auto & elements = tuple_type->getElements();
+    return elements.empty() || std::ranges::any_of(elements, containsEmptyTuple);
+}
 
 /// Builds the row-wise comparison for a one-element IN set: the compare-nulls functions
 /// (`nullIn`, `notNullIn`) compare nulls explicitly, while the others map to
@@ -1515,6 +1525,14 @@ static QueryTreeNodePtr buildScalarInComparison(
                 return result;
             }
             return buildBoundNullSafeInComparison(left_argument, right_argument, is_not_in, context);
+        }
+
+        if (containsEmptyTuple(left_argument->getResultType()) || containsEmptyTuple(right_argument->getResultType()))
+        {
+            auto result = buildPortableNullSafeEquals(left_argument, right_argument, context);
+            if (is_not_in)
+                result = buildResolvedFunction("not", {std::move(result)}, context);
+            return result;
         }
 
         return buildResolvedFunction(is_not_in ? "notEquals" : "equals", {left_argument, right_argument}, context);
