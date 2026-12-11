@@ -6,6 +6,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MutationCommands.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Parsers/ASTAlterQuery.h>
@@ -480,6 +481,28 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
             .perform_alter_conversions = perform_alter_conversions,
             .columns_overwritten_by_chain = perform_alter_conversions ? NameSet{} : columns_overwritten_by_chain,
             .mutation_version = actions.mutation_version,
+        };
+
+        steps.push_back(std::make_shared<PrewhereExprStep>(std::move(step)));
+    }
+
+    if (steps.empty())
+        return steps;
+
+    /// subcolumns come from the columns the chain returns, the part has their old values
+    auto subcolumns_dag = createSubcolumnsExtractionActions(steps.back()->actions->getSampleBlock().cloneWithoutColumns(), read_columns.getNames(), context);
+    if (!subcolumns_dag.getOutputs().empty())
+    {
+        PrewhereExprStep step
+        {
+            .type = PrewhereExprStep::Expression,
+            .actions = std::make_shared<ExpressionActions>(std::move(subcolumns_dag), settings),
+            .filter_column_name = {},
+            .remove_filter_column = false,
+            .need_filter = false,
+            .perform_alter_conversions = true,
+            .columns_overwritten_by_chain = {},
+            .mutation_version = std::nullopt,
         };
 
         steps.push_back(std::make_shared<PrewhereExprStep>(std::move(step)));
