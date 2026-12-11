@@ -13,6 +13,8 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
+#include <Interpreters/PreparedSets.h>
+#include <Interpreters/misc.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -23,6 +25,7 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
+#include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
@@ -46,6 +49,43 @@ namespace Setting
 
 namespace QueryPlanOptimizations
 {
+
+/// The columns whose statistics the estimates of `predicate` and of its parts can read.
+static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, const ActionsDAG::Node & predicate, const ContextPtr & context)
+{
+    using RPNElement = ConditionSelectivityEstimator::RPNElement;
+
+    /// `finalize` reads the statistics of the columns of the atoms, and `IN` those of its left-hand column only if its set
+    /// is built. The set is not read here.
+    const ConditionSelectivityEstimator estimator(context);
+    NameSet columns;
+    auto extract_atom = [&](const RPNBuilderTreeNode & node, RPNElement & out)
+    {
+        if (auto func = node.toFunctionNodeOrNull(); func && func->getArgumentsSize() == 2
+            && functionIsInOperator(func->getFunctionName()) && ConditionSelectivityEstimator::atom_map.contains(func->getFunctionName()))
+        {
+            const auto rhs = func->getArgumentAt(1);
+            const auto future_set = rhs.isConstant() ? rhs.tryGetPreparedSet() : nullptr;
+            const auto lhs_name = func->getArgumentAt(0).getColumnName();
+            if (future_set && future_set->get() && (!metadata || metadata->getColumns().tryGet(lhs_name)))
+                columns.insert(lhs_name);
+            return false;
+        }
+        return estimator.extractAtomFromTree(metadata, node, out);
+    };
+
+    const auto rpn = RPNBuilder<RPNElement>(RPNBuilderTreeNode(&predicate, context), extract_atom).extractRPN();
+    for (const auto & element : rpn)
+    {
+        for (const auto & [column, _] : element.column_ranges)
+            columns.insert(column);
+        for (const auto & [column, _] : element.column_not_ranges)
+            columns.insert(column);
+        columns.insert(element.null_check_columns.begin(), element.null_check_columns.end());
+        columns.insert(element.not_null_check_columns.begin(), element.not_null_check_columns.end());
+    }
+    return columns;
+}
 
 static void removeFromOutput(ActionsDAG & dag, const std::string name)
 {
@@ -386,7 +426,7 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     if (has_multiple_conditions && read_from_merge_tree_step && settings[Setting::use_statistics]
         && settings[Setting::allow_reorder_prewhere_conditions] && read_from_merge_tree_step->getStorageMetadata()->hasStatistics())
     {
-        const auto columns = ConditionSelectivityEstimator::getColumnsUsedByEstimate(storage_snapshot->metadata, filter_root_node, context);
+        const auto columns = getColumnsUsedByEstimate(storage_snapshot->metadata, filter_root_node, context);
         /// Only a read column or the parent of a read NULL map: an expression named like a column is not that column.
         const NameSet read_columns(queried_columns.begin(), queried_columns.end());
         for (const auto & column : columns)

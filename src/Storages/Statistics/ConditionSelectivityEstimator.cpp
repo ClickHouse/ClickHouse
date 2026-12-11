@@ -127,41 +127,6 @@ static bool isCompatibleStatistics(const StorageMetadataPtr & metadata, const Co
     return column->type->equals(*stats->getDataType());
 }
 
-NameSet ConditionSelectivityEstimator::getColumnsUsedByEstimate(
-    const StorageMetadataPtr & metadata, const ActionsDAG::Node & predicate, ContextPtr query_context)
-{
-    /// `finalize` reads the statistics of the columns of the atoms, and `IN` those of its left-hand column only if its set
-    /// is built. The set is not read here.
-    const ConditionSelectivityEstimator estimator(query_context);
-    NameSet columns;
-    auto extract_atom = [&](const RPNBuilderTreeNode & node, RPNElement & out)
-    {
-        if (auto func = node.toFunctionNodeOrNull(); func && func->getArgumentsSize() == 2
-            && functionIsInOperator(func->getFunctionName()) && atom_map.contains(func->getFunctionName()))
-        {
-            const auto rhs = func->getArgumentAt(1);
-            const auto future_set = rhs.isConstant() ? rhs.tryGetPreparedSet() : nullptr;
-            const auto lhs_name = func->getArgumentAt(0).getColumnName();
-            if (future_set && future_set->get() && (!metadata || metadata->getColumns().tryGet(lhs_name)))
-                columns.insert(lhs_name);
-            return false;
-        }
-        return estimator.extractAtomFromTree(metadata, node, out);
-    };
-
-    const std::vector<RPNElement> rpn = RPNBuilder<RPNElement>(RPNBuilderTreeNode(&predicate, query_context), extract_atom).extractRPN();
-    for (const auto & element : rpn)
-    {
-        for (const auto & [column, _] : element.column_ranges)
-            columns.insert(column);
-        for (const auto & [column, _] : element.column_not_ranges)
-            columns.insert(column);
-        columns.insert(element.null_check_columns.begin(), element.null_check_columns.end());
-        columns.insert(element.not_null_check_columns.begin(), element.not_null_check_columns.end());
-    }
-    return columns;
-}
-
 /// NDV is clamped by the caller to the estimated row count; the value range and NULL fraction
 /// describe the selected parts regardless of the filter. `described_rows` are the rows the statistics
 /// have to count to cover the relation, deleted rows included.
