@@ -723,6 +723,12 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
     return {Chunk(), 0, 0, true, {}};
 }
 
+void MergeTreeSelectProcessor::finishColumnsCacheWrites()
+{
+    if (task)
+        task->finishColumnsCacheWrites();
+}
+
 /// Cancels all internal operations for this select processor, including cancelling any ongoing index reads.
 void MergeTreeSelectProcessor::cancel() noexcept
 {

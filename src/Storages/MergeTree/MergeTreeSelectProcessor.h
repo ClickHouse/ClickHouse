@@ -165,6 +165,12 @@ public:
     /// Not thread-safe: must not be called concurrently on the same MergeTreeSelectProcessor instance.
     ChunkAndProgress read();
 
+    /// The consumer needs no more rows (e.g. a `LIMIT` is reached) while a task is read: the granules that the readers
+    /// copied for the columns cache are written, as at the end of a task. Otherwise the read that stops at the same
+    /// place every time, like a `LIMIT` over the first block, pays for the copy every time and never finds an entry.
+    /// Like `read`, not to be called while `read` runs.
+    void finishColumnsCacheWrites();
+
     void cancel() noexcept;
 
     const MergeTreeReaderSettings & getSettings() const { return reader_settings; }
