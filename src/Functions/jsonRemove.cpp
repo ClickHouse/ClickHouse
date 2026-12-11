@@ -1162,7 +1162,7 @@ public:
         validateFunctionArgumentsWithVariadics(*this, arguments, mandatory_args, path_arg);
         if (isObject(arguments[0].type))
             return arguments[0].type;
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
