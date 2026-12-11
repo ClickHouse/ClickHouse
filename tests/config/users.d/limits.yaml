@@ -51,3 +51,7 @@ profiles:
     external_storage_max_read_bytes: 10G
     max_streams_for_merge_tree_reading: 1000
     lock_acquire_timeout: 60
+    # Series of `generateSerialID` are never removed, and the tests name theirs after the test database, so every run
+    # adds new ones. A job that runs the same tests many times on one server (e.g. a targeted or flaky check) would
+    # otherwise reach the default limit of 1000.
+    max_autoincrement_series: 100000
