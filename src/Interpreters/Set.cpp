@@ -385,9 +385,6 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
 
     typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
 
-    if (rows != 0)
-        has_input_rows.store(true);
-
     /// For all rows
     for (size_t i = 0; i < rows; ++i)
     {
@@ -395,6 +392,8 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
         {
             if ((*null_map)[i])
             {
+                if (i == 0)
+                    has_input_rows.store(true);
                 if constexpr (build_filter)
                 {
                     (*out_filter)[i] = false;
@@ -404,6 +403,9 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
         }
 
         auto emplace_result = state.emplaceKey(method.data, i, variants.string_pool);
+
+        if (i == 0)
+            has_input_rows.store(true);
 
         /// Publish the null marker only after its key was accepted. A later row
         /// can throw while the already inserted keys remain visible.

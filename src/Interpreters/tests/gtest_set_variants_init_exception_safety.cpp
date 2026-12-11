@@ -191,4 +191,50 @@ TEST(Set, NullMarkerFollowsSuccessfulKeyInsertion)
     auto empty_membership = empty_set.execute({ColumnWithTypeAndName(std::move(null_probe), type, "x")}, false);
     ASSERT_EQ(empty_membership->size(), 1);
     EXPECT_FALSE(empty_membership->getBool(0));
+
+    auto string_type = DataTypeFactory::instance().get("Nullable(String)");
+    Set first_key_set(SizeLimits{}, /*max_elements_to_fill_=*/ 0, /*transform_null_in_=*/ true);
+    first_key_set.setHeader({ColumnWithTypeAndName(string_type->createColumn(), string_type, "x")});
+
+    auto first_key = string_type->createColumn();
+    first_key->insert(Field(String(1024, 'x')));
+    Columns first_key_columns{std::move(first_key)};
+    SetKeyColumns first_key_holder;
+    first_key_holder.key_columns.reserve(1);
+    first_key_holder.materialized_columns.reserve(1);
+
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    total_memory_tracker.resetCounters();
+    thread_tracker.resetCounters();
+    total_memory_tracker.setHardLimit(1);
+    thread_tracker.setHardLimit(1);
+
+    bool first_key_insert_failed = false;
+    try
+    {
+        first_key_set.insertFromColumns(first_key_columns, first_key_holder);
+    }
+    catch (const DB::Exception & e)
+    {
+        first_key_insert_failed = e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED;
+    }
+
+    total_memory_tracker.setHardLimit(saved_total_hard_limit);
+    thread_tracker.setHardLimit(saved_thread_hard_limit);
+    CurrentThread::get().untracked_memory_limit = saved_untracked_limit;
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_alloc_to_throw);
+
+    ASSERT_TRUE(first_key_insert_failed);
+    EXPECT_TRUE(first_key_set.sourceIsEmpty());
+    EXPECT_EQ(first_key_set.getTotalRowCount(), 0u);
+    first_key_set.finishInsert();
+
+    auto first_key_null_probe = string_type->createColumn();
+    first_key_null_probe->insert(Field{});
+    auto first_key_membership = first_key_set.execute(
+        {ColumnWithTypeAndName(std::move(first_key_null_probe), string_type, "x")}, false);
+    ASSERT_EQ(first_key_membership->size(), 1);
+    EXPECT_FALSE(first_key_membership->getBool(0));
 }
