@@ -464,22 +464,43 @@ size_t KneserNey::totalNgramsCount() const
     return res;
 }
 
-std::vector<std::string> KneserNey::predictNext(std::span<const std::string> context, size_t n_words_to_predict) const
+std::vector<KneserNey::Prediction> KneserNey::predictNext(
+    std::span<const std::string> context, size_t n_words_to_predict, const std::function<bool(const std::string &)> & filter) const
 {
     using WordScorePair = std::pair<long double, const std::string *>;
 
-    auto compare = [](const WordScorePair & a, const WordScorePair & b) { return a.first > b.first; };
+    /// The word that is the smaller of two with equal scores is the better one, to have a
+    /// result that does not depend on the order of the iteration.
+    auto compare = [](const WordScorePair & a, const WordScorePair & b)
+    {
+        if (a.first != b.first)
+            return a.first > b.first;
+        return *a.second < *b.second;
+    };
 
     std::priority_queue<WordScorePair, std::vector<WordScorePair>, decltype(compare)> top_words(compare);
 
+    if (n_words_to_predict == 0)
+        return {};
+
+    /// Only the words that pass the filter count towards the limit of the words to rank: the
+    /// filter is cheap, and it is what makes a rare word reachable when the beginning of it is
+    /// typed.
     size_t count = 0;
     for (const auto & word_with_count : words_sorted_by_freq)
     {
+        if (filter && !filter(word_with_count.word))
+            continue;
+
         if (count >= n_most_frequent_to_rank)
             break;
         count++;
 
         long double word_score = score(word_with_count.word, context);
+        /// A context that the model has no statistics for at any order.
+        if (!std::isfinite(word_score))
+            continue;
+
         top_words.push({word_score, &word_with_count.word});
 
         if (top_words.size() > n_words_to_predict)
@@ -488,11 +509,11 @@ std::vector<std::string> KneserNey::predictNext(std::span<const std::string> con
         }
     }
 
-    std::vector<std::string> most_probable_words;
-    most_probable_words.reserve(n_words_to_predict);
+    std::vector<Prediction> most_probable_words;
+    most_probable_words.reserve(top_words.size());
     while (!top_words.empty())
     {
-        most_probable_words.push_back(*top_words.top().second);
+        most_probable_words.push_back(Prediction{.word = *top_words.top().second, .score = top_words.top().first});
         top_words.pop();
     }
 

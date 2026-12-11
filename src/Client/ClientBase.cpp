@@ -3992,6 +3992,25 @@ void ClientBase::processParsedSingleQuery(
         ai_query_context->finishQuery(progress_indication.elapsedSeconds(), cancelled);
 #endif
 
+    /// The predictive autocomplete model learns the queries of the session one by one as they
+    /// finish, the way the next session will find them in `system.user_query_log`: only what ran
+    /// as a query (not the commands of the client), every query of a multi-statement input
+    /// separately, and not the queries that the AI agent ran.
+    bool learn_query = autocomplete && !have_error && !cancelled;
+#if USE_CLIENT_AI
+    learn_query = learn_query && !ai_running_query;
+#endif
+    if (learn_query)
+    {
+        /// Without the data of an `INSERT` that follows the query text: it is not a part of the
+        /// logged query either, and it is not SQL - in a format like `CSV` the lexer would take
+        /// the values themselves for words to predict.
+        std::string_view query_text = query_;
+        if (const auto * insert = parsed_query->as<ASTInsertQuery>();
+            insert && insert->data && insert->data >= query_.data() && insert->data <= query_.data() + query_.size())
+            query_text = query_.substr(0, insert->data - query_.data());
+        autocomplete->addQuery(String(query_text));
+    }
 }
 
 
@@ -8286,23 +8305,38 @@ void ClientBase::runInteractive()
         actual_history_file_path = pathToGenericString(history_file);
     }
 
-    /// Optionally set up the predictive autocomplete model (opt-in via --autocomplete_model). It is
-    /// constructed here only when enabled, so the disabled paths pay no cost. It feeds
-    /// the completion machinery, so `--disable_suggestion` turns it off too; it does not need color:
-    /// without highlighting the predictions still enrich Tab completion, only the ghost-text hints
-    /// (gated by `enable_hints` below) are unavailable.
-    const bool load_autocomplete = getClientConfiguration().getBool("autocomplete_model", false)
-        && !getClientConfiguration().getBool("disable_suggestion", false);
-    if (load_autocomplete)
+    /// Optionally set up the predictive autocomplete model (opt-in via `--autocomplete_model`). It
+    /// is constructed only when enabled, so the disabled paths pay no cost. It feeds the completion
+    /// machinery, so `--disable_suggestion` turns it off too; it does not need color: without
+    /// highlighting the predictions still enrich Tab completion, only the ghost-text hints (gated
+    /// by `enable_hints` below) are unavailable.
+    autocomplete.reset();
+    if (getClientConfiguration().getBool("autocomplete_model", false)
+        && !getClientConfiguration().getBool("disable_suggestion", false))
     {
         autocomplete = std::make_unique<Autocomplete>();
         /// Seed the model from the user's own records of the query log (`system.user_query_log`).
-        /// For clickhouse-local and embedded clients this reads the local context: usually there is
-        /// no query log there and the seeding quietly yields an empty model that then learns from
-        /// this session, but a clickhouse-local with a persisted path and a configured query log
-        /// genuinely seeds from it.
-        if (client_context->getApplicationType() == Context::ApplicationType::CLIENT)
+        if (isEmbeeddedClient())
+        {
+            /// Like the suggestions above: the session of the embedded client was authenticated
+            /// externally, and a `LocalConnection` created from a bare context would read the
+            /// history of the `default` user instead of the history of this one. So the history is
+            /// read through the main connection, synchronously - it is idle at this point - and
+            /// with the same resynchronization discipline, because `load` reports failures rather
+            /// than propagating them.
+            if (connection_needs_resynchronization)
+                resynchronizeConnectionAfterError();
+            connection_needs_resynchronization = true;
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            if (autocomplete->lastExchangeEndedInSync())
+                connection_needs_resynchronization = false;
+        }
+        else if (client_context->getApplicationType() == Context::ApplicationType::CLIENT)
             autocomplete->load<Connection>(client_context, connection_parameters);
+        /// `clickhouse-local` reads its own context: usually there is no query log there and the
+        /// seeding quietly yields an empty model that then learns from this session, but a
+        /// `clickhouse-local` with a persisted path and a configured query log genuinely seeds
+        /// from it.
         else if (client_context->getApplicationType() == Context::ApplicationType::LOCAL
             || client_context->getApplicationType() == Context::ApplicationType::SERVER)
             autocomplete->load<LocalConnection>(client_context, connection_parameters);
@@ -8324,7 +8358,7 @@ void ClientBase::runInteractive()
     auto options = LineReader::Options
     {
         .suggest = *suggest,
-        .autocomplete = load_autocomplete ? autocomplete.get() : nullptr,
+        .autocomplete = autocomplete.get(),
         .history_file_path = actual_history_file_path,
         .history_max_entries = history_max_entries,
         .multiline = getClientConfiguration().has("multiline"),
@@ -8564,9 +8598,16 @@ void ClientBase::runInteractive()
 
         if (autocomplete && autocomplete->getLastError() == ErrorCodes::USER_SESSION_LIMIT_EXCEEDED)
         {
-            // Likewise for the predictive autocomplete model: if its separate connection failed to
-            // open a new session, seed it from the query history through the main session.
-            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo());
+            /// Likewise for the predictive autocomplete model: if its separate connection failed to
+            /// open a new session, seed it from the query history through the main session. It is
+            /// the same kind of exchange on the shared connection as the one of the suggestions
+            /// above, so it follows the same resynchronization discipline.
+            if (connection_needs_resynchronization)
+                resynchronizeConnectionAfterError();
+            connection_needs_resynchronization = true;
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            if (autocomplete->lastExchangeEndedInSync())
+                connection_needs_resynchronization = false;
         }
 
 #if USE_CLIENT_AI
@@ -8591,10 +8632,6 @@ void ClientBase::runInteractive()
 #else
             last_input = input;
 #endif
-            /// Seed the predictive autocomplete model with queries that executed without error, so
-            /// its next-token predictions reflect what the user actually runs this session.
-            if (autocomplete && !server_exception && !client_exception)
-                autocomplete->addQuery(input);
         }
         catch (const Exception & e)
         {

@@ -858,9 +858,10 @@ LineReader::LineReader(Options && options)
     ///
     /// The model predicts the *next* token, so it must see the context *before* the word being
     /// typed: `prefix` is the text up to the cursor and `prefix_length` the length of that word, so
-    /// dropping the last `prefix_length` characters yields the context to predict from (e.g. prefix
-    /// `SELECT co`, length 2 -> predict from `SELECT `). The returned words are unique and ordered
-    /// most likely first; `Suggest` relies on that order for its ranking.
+    /// the text without its last `prefix_length` characters is the context to predict from, and
+    /// these characters are the beginning of the token to predict (e.g. prefix `SELECT co`,
+    /// length 2 -> predict the tokens that begin with `co` after `SELECT `). The returned words are
+    /// unique and ordered most likely first; `Suggest` relies on that order for its ranking.
     ///
     /// The callback is kept by `suggest`, which outlives this reader, so it captures the model and
     /// not the reader.
@@ -870,7 +871,7 @@ LineReader::LineReader(Options && options)
             [model = autocomplete](const String & prefix, size_t prefix_length) -> Suggest::Words
             {
                 const size_t context_length = prefix.size() - std::min(prefix_length, prefix.size());
-                return model->predictNextTokens(prefix.substr(0, context_length));
+                return model->predictNextTokens(prefix.substr(0, context_length), std::string_view(prefix).substr(context_length));
             });
     }
 

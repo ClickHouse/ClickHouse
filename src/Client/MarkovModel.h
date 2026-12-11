@@ -172,7 +172,17 @@ public:
     void printCounts() const;
     long double score(std::string word, std::span<const std::string> context) const;
     size_t totalNgramsCount() const;
-    std::vector<std::string> predictNext(std::span<const std::string> context, size_t n_words_to_predict) const;
+
+    struct Prediction
+    {
+        std::string word;
+        long double score;
+    };
+
+    /// The `n_words_to_predict` most probable next words after `context` among the words accepted
+    /// by `filter` (all words if it is empty), most probable first, with their scores.
+    std::vector<Prediction> predictNext(
+        std::span<const std::string> context, size_t n_words_to_predict, const std::function<bool(const std::string &)> & filter) const;
     std::string predictNext(std::span<const std::string> context) const;
     std::pair<std::string, long double> predictNextWithProb(std::span<const std::string> context) const;
 

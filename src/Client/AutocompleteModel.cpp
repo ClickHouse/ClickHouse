@@ -7,6 +7,7 @@
 #include <base/defines.h>
 
 #include <Client/AutocompleteModel.h>
+#include <Common/StringUtils.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/CommonParsers.h>
 
@@ -70,54 +71,40 @@ bool AutocompleteModel::isBadRec(const std::string & rec) const
     return std::none_of(rec.begin(), rec.end(), [](unsigned char c) { return std::isalnum(c) != 0 || c >= 0x80; });
 }
 
-void AutocompleteModel::deleteDuplicatesKeepOrder(std::vector<std::string> & recs) const
+std::vector<AutocompleteModel::Prediction>
+AutocompleteModel::predictNextWords(DB::Lexer & lexer, std::string_view required_prefix, size_t limit) const
 {
-    std::unordered_set<std::string> seen;
-    auto it = recs.begin();
-
-    while (it != recs.end())
-    {
-        if (seen.contains(*it))
-        {
-            it = recs.erase(it);
-        }
-        else
-        {
-            seen.insert(*it);
-            ++it;
-        }
-    }
-}
-
-std::vector<std::string> AutocompleteModel::predictNextWords(DB::Lexer & lexer)
-{
-    /// Do not gate on whether any history was seeded: `clickhouse-local` and embedded clients have
-    /// no persistent `system.query_log`, and a fresh session whose history load failed still learns
-    /// from queries entered this session. `KneserNey::empty` guards the empty-model case below, so
-    /// with no data we simply return no completions.
-    auto tokens = preprocessTokens(lexer);
-
-    if (tokens.empty() || markov.empty())
-    {
+    /// Do not gate on whether any history was seeded: `clickhouse-local` usually has no query log,
+    /// and a fresh session whose history load failed still learns from queries entered this
+    /// session. `KneserNey::empty` guards the empty-model case below, so with no data we simply
+    /// return no completions.
+    std::vector<std::string> tokens;
+    if (!preprocessTokens(lexer, tokens) || markov.empty())
         return {};
-    }
 
     /// `addQuery` left-pads every training query with BOS markers, so the query-start n-grams the
     /// model learns are BOS-prefixed. Pad the prediction context the same way, otherwise the first
     /// `markov_order - 1` real tokens of a query (the common positions right after `SELECT`,
     /// `INSERT`, ...) could never match the full-order query-start statistics and would always back
     /// off to shorter contexts.
-    for (size_t i = 1; i != markov_order; ++i)
+    tokens.insert(tokens.begin(), markov_order - 1, bos);
+
+    /// The candidates are filtered before they are ranked, not after: the few best words of the
+    /// whole vocabulary are mostly punctuation, and rarely begin with what is typed.
+    const bool case_insensitive
+        = std::none_of(required_prefix.begin(), required_prefix.end(), [](char c) { return isUpperAlphaASCII(c); });
+    auto is_candidate = [&](const std::string & word)
     {
-        tokens.insert(tokens.begin(), bos);
-    }
+        if (isBadRec(word) || word.size() < required_prefix.size())
+            return false;
+        const std::string_view beginning = std::string_view(word).substr(0, required_prefix.size());
+        return case_insensitive ? equalsCaseInsensitive(beginning, required_prefix) : beginning == required_prefix;
+    };
 
-    auto recs = markov.predictNext(tokens, recs_number);
-
-    std::erase_if(recs, [this](const std::string & rec) { return isBadRec(rec); });
-    deleteDuplicatesKeepOrder(recs);
-
-    return recs;
+    std::vector<Prediction> predictions;
+    for (auto & prediction : markov.predictNext(tokens, limit, is_candidate))
+        predictions.push_back(Prediction{.word = std::move(prediction.word), .probability = static_cast<double>(prediction.score)});
+    return predictions;
 }
 
 void AutocompleteModel::addQuery(DB::Lexer & lexer)
@@ -127,17 +114,11 @@ void AutocompleteModel::addQuery(DB::Lexer & lexer)
         return;
     }
 
-    auto tokens = preprocessTokens(lexer);
-
-    if (tokens.empty())
-    {
+    std::vector<std::string> tokens;
+    if (!preprocessTokens(lexer, tokens) || tokens.empty())
         return;
-    }
 
-    for (size_t i = 1; i != markov_order; ++i)
-    {
-        tokens.insert(tokens.begin(), bos);
-    }
+    tokens.insert(tokens.begin(), markov_order - 1, bos);
 
     markov.addFullQuery(tokens);
 
@@ -302,7 +283,7 @@ std::vector<std::string> AutocompleteModel::tokensToStrings(const std::vector<DB
 }
 
 
-std::vector<std::string> AutocompleteModel::preprocessTokens(DB::Lexer & lexer) const
+bool AutocompleteModel::preprocessTokens(DB::Lexer & lexer, std::vector<std::string> & tokens) const
 {
     std::vector<DB::Token> tokens_from_lexer{};
 
@@ -314,7 +295,7 @@ std::vector<std::string> AutocompleteModel::preprocessTokens(DB::Lexer & lexer) 
             break;
 
         if (token.isError())
-            return {};
+            return false;
 
         if (!token.isSignificant())
             continue;
@@ -324,7 +305,8 @@ std::vector<std::string> AutocompleteModel::preprocessTokens(DB::Lexer & lexer) 
 
     squashOperatorTokens(tokens_from_lexer);
 
-    return tokensToStrings(tokens_from_lexer);
+    tokens = tokensToStrings(tokens_from_lexer);
+    return true;
 }
 
 

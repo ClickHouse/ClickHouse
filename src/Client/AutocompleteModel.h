@@ -26,9 +26,6 @@ private:
 
     KneserNey markov = KneserNey(markov_order);
 
-    /// How many next-token candidates to return, in probability order.
-    size_t recs_number = 4;
-
     /// Left-padding marker so a query's first real tokens still have a full-order context.
     static const std::string bos;
 
@@ -46,7 +43,6 @@ private:
 
     void squashTokens(std::vector<DB::Token> & tokens, size_t start_index, size_t end_index, const std::string & operator_literal) const;
     void squashOperatorTokens(std::vector<DB::Token> & tokens) const;
-    void deleteDuplicatesKeepOrder(std::vector<std::string> & recs) const;
 
     std::vector<std::string> tokensToStrings(const std::vector<DB::Token> & tokens) const;
 
@@ -55,11 +51,21 @@ private:
     bool isBadRec(const std::string & rec) const;
 
 public:
-    /// Lex `lexer` into the normalized token-string stream the Markov model consumes.
-    std::vector<std::string> preprocessTokens(DB::Lexer & lexer) const;
+    struct Prediction
+    {
+        std::string word;
+        /// The estimate of the model for the probability of the word in this context.
+        double probability;
+    };
 
-    /// Predict up to `recs_number` next tokens for the (partial) query in `lexer`, most likely first.
-    std::vector<std::string> predictNextWords(DB::Lexer & lexer);
+    /// Lex `lexer` into the normalized token-string stream the Markov model consumes.
+    /// Returns false if the text cannot be lexed (e.g. it ends inside a string literal).
+    bool preprocessTokens(DB::Lexer & lexer, std::vector<std::string> & tokens) const;
+
+    /// Predict up to `limit` next tokens for the (partial) query in `lexer`, most likely first.
+    /// Only the tokens that begin with `required_prefix` are considered - without regard to the
+    /// case if it has no upper case letters, the way the completion matches the word being typed.
+    std::vector<Prediction> predictNextWords(DB::Lexer & lexer, std::string_view required_prefix, size_t limit) const;
 
     /// Feed a completed query into the model so subsequent predictions reflect it.
     void addQuery(DB::Lexer & lexer);
