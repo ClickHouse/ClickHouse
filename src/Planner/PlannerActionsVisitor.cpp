@@ -1144,7 +1144,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
             PreparedSets::toString(set_key, set_element_types));
 
     auto name = DB::PlannerContext::createSetKey(in_first_argument->getResultType(), in_second_argument, use_null_as_unknown);
-    auto type = std::make_shared<DataTypeSet>();
+    auto type = make_intrusive<DataTypeSet>();
     ColumnConstPtr column = ColumnConst::create(ColumnSet::create(1, std::move(set)), 0);
 
     actions_stack[0].addConstantIfNecessary(name, column, type, name, in_second_is_deterministic);

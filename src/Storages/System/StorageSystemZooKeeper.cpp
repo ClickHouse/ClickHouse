@@ -297,8 +297,8 @@ StorageSystemZooKeeper::StorageSystemZooKeeper(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemZooKeeper::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -335,21 +335,21 @@ ColumnsDescription StorageSystemZooKeeper::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"name",           std::make_shared<DataTypeString>(), "The name of the node."},
-        {"value",          std::make_shared<DataTypeString>(), "Node value."},
-        {"zookeeperName",  std::make_shared<DataTypeString>(), "The name of default or one of auxiliary ZooKeeper cluster."},
-        {"czxid",          std::make_shared<DataTypeInt64>(), "ID of the transaction that created the node."},
-        {"mzxid",          std::make_shared<DataTypeInt64>(), "ID of the transaction that last changed the node."},
-        {"ctime",          std::make_shared<DataTypeDateTime>(), "Time of node creation."},
-        {"mtime",          std::make_shared<DataTypeDateTime>(), "Time of the last modification of the node."},
-        {"version",        std::make_shared<DataTypeInt32>(), "Node version: the number of times the node was changed."},
-        {"cversion",       std::make_shared<DataTypeInt32>(), "Number of added or removed descendants."},
-        {"aversion",       std::make_shared<DataTypeInt32>(), "Number of changes to the ACL."},
-        {"ephemeralOwner", std::make_shared<DataTypeInt64>(), "For ephemeral nodes, the ID of the session that owns this node."},
-        {"dataLength",     std::make_shared<DataTypeInt32>(), "Size of the value."},
-        {"numChildren",    std::make_shared<DataTypeInt32>(), "Number of descendants."},
-        {"pzxid",          std::make_shared<DataTypeInt64>(), "ID of the transaction that last deleted or added descendants."},
-        {"path",           std::make_shared<DataTypeString>(), "The path to the node."},
+        {"name",           make_intrusive<DataTypeString>(), "The name of the node."},
+        {"value",          make_intrusive<DataTypeString>(), "Node value."},
+        {"zookeeperName",  make_intrusive<DataTypeString>(), "The name of default or one of auxiliary ZooKeeper cluster."},
+        {"czxid",          make_intrusive<DataTypeInt64>(), "ID of the transaction that created the node."},
+        {"mzxid",          make_intrusive<DataTypeInt64>(), "ID of the transaction that last changed the node."},
+        {"ctime",          make_intrusive<DataTypeDateTime>(), "Time of node creation."},
+        {"mtime",          make_intrusive<DataTypeDateTime>(), "Time of the last modification of the node."},
+        {"version",        make_intrusive<DataTypeInt32>(), "Node version: the number of times the node was changed."},
+        {"cversion",       make_intrusive<DataTypeInt32>(), "Number of added or removed descendants."},
+        {"aversion",       make_intrusive<DataTypeInt32>(), "Number of changes to the ACL."},
+        {"ephemeralOwner", make_intrusive<DataTypeInt64>(), "For ephemeral nodes, the ID of the session that owns this node."},
+        {"dataLength",     make_intrusive<DataTypeInt32>(), "Size of the value."},
+        {"numChildren",    make_intrusive<DataTypeInt32>(), "Number of descendants."},
+        {"pzxid",          make_intrusive<DataTypeInt64>(), "ID of the transaction that last deleted or added descendants."},
+        {"path",           make_intrusive<DataTypeString>(), "The path to the node."},
     };
 
     /// Mark read-only columns as MATERIALIZED with a constant expression to block INSERT

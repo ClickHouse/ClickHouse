@@ -14,6 +14,8 @@
 #include <Columns/ColumnNullable.h>
 #include <Common/Logger_fwd.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -212,7 +214,7 @@ private:
     mutable std::unique_ptr<DiskSet> disk_set;
 
     /// Computes the disk keys of key columns. It is selected when the set spills.
-    using ComputeDiskSetKeys = ColumnPtr (*)(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
+    using ComputeDiskSetKeys = ColumnPtr (*)(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
     mutable ComputeDiskSetKeys compute_disk_set_keys = nullptr;
 
     /// Set by the first lookup that finds that the set has to spill while it is used, and never reset. Only
@@ -286,7 +288,7 @@ private:
         const ColumnRawPtrs & key_columns,
         size_t rows,
         SetVariants & variants,
-        ConstNullMapPtr null_map,
+        std::optional<NullMapView> null_map,
         ColumnUInt8::Container * out_filter,
         ColumnUInt64::Container * out_new_rows,
         size_t max_keys);
@@ -297,7 +299,7 @@ private:
         const ColumnRawPtrs & key_columns,
         size_t rows,
         SetVariants & variants,
-        ConstNullMapPtr null_map,
+        std::optional<NullMapView> null_map,
         ColumnUInt8::Container * out_filter,
         ColumnUInt64::Container * out_new_rows,
         size_t max_keys);
@@ -309,7 +311,7 @@ private:
         ColumnUInt8::Container & vec_res,
         bool negative,
         size_t rows,
-        ConstNullMapPtr null_map) const;
+        std::optional<NullMapView> null_map) const;
 
     template <typename Method, bool has_null_map>
     void executeImplCase(
@@ -318,7 +320,7 @@ private:
         ColumnUInt8::Container & vec_res,
         bool negative,
         size_t rows,
-        ConstNullMapPtr null_map) const;
+        std::optional<NullMapView> null_map) const;
 
     /// Returns whether the keys of the set, its table and arena, take at least the smallest run of its
     /// builder (see `DiskSetBuilder::getMinBytesInRun`). Spilling fewer keys would release less
@@ -377,7 +379,7 @@ private:
     std::unique_ptr<DiskSetBuilder> createDiskSetBuilderWithKeys(
         const Method & method, const SizeLimits & builder_limits, bool requested) const;
 
-    void executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, ConstNullMapPtr null_map) const;
+    void executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const;
 };
 
 using SetPtr = std::shared_ptr<Set>;

@@ -206,7 +206,7 @@ StorageBuffer::StorageBuffer(
 VirtualColumnsDescription StorageBuffer::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     return desc;
 }
 
@@ -1033,13 +1033,15 @@ void StorageBuffer::startup()
 
 size_t StorageBuffer::flushBufferedRowsBeforeShutdown()
 {
-    /// Sequential and without the threshold check: this runs once per shutdown, before any database
+    /// Sequential and without the threshold check: this runs at shutdown, before any database
     /// is gone, and every buffer that holds anything has to move now. The destination may be another
     /// `Buffer` that is drained by a later pass of the caller's loop.
     size_t buffers_flushed = 0;
     for (auto & buffer : buffers)
     {
-        if (flushBuffer(buffer, /*check_thresholds=*/ false, /*locked=*/ false))
+        /// An empty buffer does not count, otherwise the caller would never see a pass that moves nothing.
+        auto lock = buffer.lockForReading();
+        if (buffer.data.rows() && flushBuffer(buffer, /*check_thresholds=*/ false, /*locked=*/ true))
             ++buffers_flushed;
     }
     return buffers_flushed;
