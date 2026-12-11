@@ -3,6 +3,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -103,7 +104,8 @@ public:
             return;
         /// `equals` compares only the C++ type, so `Bool` would match `UInt8`. A raw `Bool` value such as 2
         /// is converted differently by `in()`, so never rewrite when either side is `Bool`.
-        if (isBool(unwrapped_element_type) || isBool(unwrapped_second_arg_type))
+        auto is_bool = [](const DataTypePtr & type) { return isBool(type) || isSimpleAggregateFunctionOfBool(*type); };
+        if (is_bool(unwrapped_element_type) || is_bool(unwrapped_second_arg_type))
             return;
         const bool both_native_integers = isNativeInteger(unwrapped_element_type) && isNativeInteger(unwrapped_second_arg_type);
         if (!both_native_integers && !unwrapped_element_type->equals(*unwrapped_second_arg_type))

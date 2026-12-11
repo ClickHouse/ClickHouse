@@ -3,3 +3,7 @@ SELECT has([2], materialize(reinterpret(unhex('02'), 'Bool'))) SETTINGS optimize
 SELECT notHas([2], materialize(reinterpret(unhex('02'), 'Bool'))) SETTINGS optimize_rewrite_has_to_in = 0;
 SELECT notHas([2], materialize(reinterpret(unhex('02'), 'Bool'))) SETTINGS optimize_rewrite_has_to_in = 1;
 SELECT has([true, false], materialize(true)) SETTINGS optimize_rewrite_has_to_in = 1;
+SELECT has([toUInt16(2)], materialize(reinterpret(unhex('02'), 'SimpleAggregateFunction(any, Bool)'))) SETTINGS optimize_rewrite_has_to_in = 0;
+SELECT has([toUInt16(2)], materialize(reinterpret(unhex('02'), 'SimpleAggregateFunction(any, Bool)'))) SETTINGS optimize_rewrite_has_to_in = 1;
+SELECT notHas([toUInt16(2)], materialize(reinterpret(unhex('02'), 'SimpleAggregateFunction(any, Bool)'))) SETTINGS optimize_rewrite_has_to_in = 0;
+SELECT notHas([toUInt16(2)], materialize(reinterpret(unhex('02'), 'SimpleAggregateFunction(any, Bool)'))) SETTINGS optimize_rewrite_has_to_in = 1;
