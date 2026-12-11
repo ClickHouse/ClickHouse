@@ -1119,16 +1119,10 @@ static String getTemporaryFilesPath(const String & unique_temp_file_path, Contex
     return unique_temp_file_path;
 }
 
-namespace
-{
-
-std::mutex temporary_files_object_storage_mutex;
-ObjectStoragePtr temporary_files_object_storage TSA_GUARDED_BY(temporary_files_object_storage_mutex);
-
-}
-
 /// All queries share one object storage, so one removal request can hold the files of several queries. It is made
 /// with the global context: the settings of one query must not change the storage of the other queries.
+/// The global context also owns it. A global variable must not: it would be destroyed at exit, after the AWS SDK
+/// is shut down, and the storage can be S3.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context)
 {
     const auto & config = context->getConfigRef();
@@ -1137,18 +1131,14 @@ std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const Stri
     if (!config.has(config_prefix))
         return {nullptr, object_storage_path};
 
-    std::lock_guard lock(temporary_files_object_storage_mutex);
-    if (!temporary_files_object_storage)
-        temporary_files_object_storage = ObjectStorageFactory::instance().create(
-            "distributed_query_temp_files", config, config_prefix, context->getGlobalContext(),
+    auto global_context = context->getGlobalContext();
+    auto object_storage = global_context->getOrCreateDistributedQueryTemporaryFilesStorage([&]
+    {
+        return ObjectStorageFactory::instance().create(
+            "distributed_query_temp_files", config, config_prefix, global_context,
             /*run_access_check=*/true, /*run_local_paths_check=*/false, RemoteHostFilterCheck::None, /*attach=*/false);
-    return {temporary_files_object_storage, object_storage_path};
-}
-
-void resetObjectStorageForTemporaryFiles()
-{
-    std::lock_guard lock(temporary_files_object_storage_mutex);
-    temporary_files_object_storage.reset();
+    });
+    return {object_storage, object_storage_path};
 }
 
 /// `initial_query_id` is shared by every fragment of a plan, and is empty when the client itself sent a secondary query.
