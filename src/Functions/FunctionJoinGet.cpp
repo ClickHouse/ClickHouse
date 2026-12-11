@@ -69,15 +69,17 @@ private:
 class FunctionJoinGet final : public IFunctionBase
 {
 public:
+    /// `storage_id_` is the name the query found `storage_join_` by.
     FunctionJoinGet(const char * name_,
                     ContextPtr context_,
                     TableLockHolder table_lock_,
-                    StorageJoinPtr storage_join_, String attr_name_,
+                    StorageJoinPtr storage_join_, StorageID storage_id_, String attr_name_,
                     DataTypes argument_types_, DataTypePtr return_type_)
         : function_name(name_)
         , context(context_)
         , table_lock(std::move(table_lock_))
         , storage_join(storage_join_)
+        , storage_id(std::move(storage_id_))
         , attr_name(std::move(attr_name_))
         , argument_types(std::move(argument_types_))
         , return_type(std::move(return_type_))
@@ -104,6 +106,7 @@ private:
     ContextPtr context;
     TableLockHolder table_lock;
     StorageJoinPtr storage_join;
+    const StorageID storage_id;
     const String attr_name;
     DataTypes argument_types;
     DataTypePtr return_type;
@@ -165,7 +168,6 @@ ExecutableFunctionPtr FunctionJoinGet::prepare(const ColumnsWithTypeAndName &) c
 
     Names column_names = storage_join->getKeyNames();
     column_names.push_back(attr_name);
-    const auto storage_id = storage_join->getStorageID();
     auto metadata_snapshot = storage_join->getInMemoryMetadataPtr(context, false);
     context->checkAccess(
         AccessType::SELECT,
@@ -181,7 +183,8 @@ ExecutableFunctionPtr FunctionJoinGet::prepare(const ColumnsWithTypeAndName &) c
     return std::make_unique<ExecutableFunctionJoinGet>(function_name, context, table_lock, storage_join, result_columns);
 }
 
-std::pair<std::shared_ptr<StorageJoin>, String>
+/// Also returns the name the table was found by, with the UUID of the table that was found: a concurrent rename does not change it.
+std::tuple<std::shared_ptr<StorageJoin>, StorageID, String>
 getJoin(const ColumnsWithTypeAndName & arguments, ContextPtr context)
 {
     String join_name;
@@ -200,6 +203,8 @@ getJoin(const ColumnsWithTypeAndName & arguments, ContextPtr context)
     /// Otherwise the errors below would reveal the existence and the engine of a table the user cannot see.
     context->checkAccess(AccessType::SHOW_TABLES, storage_id);
     auto table = DatabaseCatalog::instance().getTable(storage_id, std::const_pointer_cast<Context>(context));
+    StorageID found_storage_id = storage_id;
+    found_storage_id.uuid = table->getStorageID().uuid;
     auto storage_join = castStorage<StorageJoin>(table, DeferredTable::Load);
     if (!storage_join)
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Table {} should have engine StorageJoin", join_name);
@@ -215,7 +220,7 @@ getJoin(const ColumnsWithTypeAndName & arguments, ContextPtr context)
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "Illegal type {} of second argument of function joinGet, expected a const string.",
                         arguments[1].type->getName());
-    return std::make_pair(storage_join, attr_name);
+    return {storage_join, std::move(found_storage_id), attr_name};
 }
 
 FunctionBasePtr JoinGetOverloadResolver::buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &) const
@@ -225,7 +230,7 @@ FunctionBasePtr JoinGetOverloadResolver::buildImpl(const ColumnsWithTypeAndName 
             ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
             "Number of arguments for function '{}' doesn't match: passed {}, should be greater or equal to 3",
             getName() , arguments.size());
-    auto [storage_join, attr_name] = getJoin(arguments, getContext());
+    auto [storage_join, storage_id, attr_name] = getJoin(arguments, getContext());
     DataTypes data_types(arguments.size() - 2);
     DataTypes argument_types(arguments.size());
     for (size_t i = 0; i < arguments.size(); ++i)
@@ -240,7 +245,8 @@ FunctionBasePtr JoinGetOverloadResolver::buildImpl(const ColumnsWithTypeAndName 
     auto table_lock = storage_join->lockForShare(getContext()->getInitialQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     const char * effective_name = effective_or_null ? "joinGetOrNull" : "joinGet";
-    return std::make_unique<FunctionJoinGet>(effective_name, getContext(), table_lock, storage_join, attr_name, argument_types, return_type);
+    return std::make_unique<FunctionJoinGet>(
+        effective_name, getContext(), table_lock, storage_join, std::move(storage_id), attr_name, argument_types, return_type);
 }
 
 }
