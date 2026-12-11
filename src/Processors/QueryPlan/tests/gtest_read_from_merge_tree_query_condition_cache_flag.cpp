@@ -7,10 +7,14 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/VarInt.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/SetSerialization.h>
 #include <Parsers/ASTFunction.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
@@ -21,9 +25,11 @@
 #include <Processors/Transforms/DeduplicationTokenTransforms.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
+#include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageSnapshot.h>
 #include <Common/ThreadStatus.h>
@@ -40,6 +46,7 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 
 namespace DB::ErrorCodes
 {
+extern const int INCORRECT_DATA;
 extern const int LOGICAL_ERROR;
 }
 
@@ -247,6 +254,56 @@ std::unique_ptr<ReadFromMergeTree> deserializeRead(const String & bytes, const T
     return std::unique_ptr<ReadFromMergeTree>(static_cast<ReadFromMergeTree *>(step.release()));
 }
 
+/// Hands the worker one fixed bucket blob, whatever the key.
+struct FixedParameterLookup : IParameterLookup
+{
+    explicit FixedParameterLookup(String blob_) : blob(std::move(blob_)) {}
+    Field getParameter(const String &) const override { return Field(blob); }
+    String blob;
+};
+
+/// The bucket payload of a task with one lane that is not a `FINAL` merge lane, in the layout
+/// `serializeDistributedReadBuckets` writes.
+String makeBucketBlob(const RangesInDataPartsDescription & marks)
+{
+    WriteBufferFromOwnString buf;
+    writeVarUInt(1, buf);
+    marks.serialize(buf, DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION);
+    writeBinary(false, buf);
+    return buf.str();
+}
+
+RangesInDataPartDescription makePartDescription(const String & part_name, const MarkRanges & ranges)
+{
+    RangesInDataPartDescription description;
+    description.info = MergeTreePartInfo::fromPartName(part_name, MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING);
+    description.ranges = ranges;
+    return description;
+}
+
+/// Builds the pipeline of a distributed worker read that receives `blob`, and returns the error code it
+/// fails with, or 0 if it does not fail.
+int workerErrorCode(const TableFixture & fixture, String blob)
+{
+    auto read = fixture.makeRead();
+    read->setDistributedRead(1);
+    read->setDistributedReadParamName("bucket");
+
+    BuildQueryPipelineSettings settings(fixture.context);
+    settings.parameter_lookup = std::make_shared<FixedParameterLookup>(std::move(blob));
+
+    QueryPipelineBuilder pipeline;
+    try
+    {
+        read->initializePipeline(pipeline, settings);
+    }
+    catch (const Exception & e)
+    {
+        return e.code();
+    }
+    return 0;
+}
+
 constexpr UInt64 too_old_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG - 1;
 
 }
@@ -333,4 +390,30 @@ TEST(ReadFromMergeTreeQueryConditionCacheFlag, DeserializationOnEmptyTableIsEmpt
         auto step = deserializeStep(bytes, empty_fixture, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
         EXPECT_NE(typeid_cast<ReadNothingStep *>(step.get()), nullptr) << "cache_disabled = " << cache_disabled;
     }
+}
+
+/// A bucket of a read without `FINAL` that names one part twice would move the part out of the worker's
+/// parts by name twice and leave a null part in the read list, so the worker must reject it up front.
+TEST(ReadFromMergeTreeDistributedBucket, RejectsRepeatedPartWithoutFinal)
+{
+    TableFixture fixture;
+    const String part_name = fixture.storage->getDataPartsVectorForInternalUsage().front()->info.getPartNameV1();
+
+    RangesInDataPartsDescription marks;
+    marks.push_back(makePartDescription(part_name, MarkRanges{{0, 1}}));
+    marks.push_back(makePartDescription(part_name, MarkRanges{{0, 1}}));
+
+    EXPECT_EQ(workerErrorCode(fixture, makeBucketBlob(marks)), ErrorCodes::INCORRECT_DATA);
+}
+
+/// The check rejects a part named twice only: a part named once is not rejected for it.
+TEST(ReadFromMergeTreeDistributedBucket, AcceptsPartNamedOnceWithoutFinal)
+{
+    TableFixture fixture;
+    const String part_name = fixture.storage->getDataPartsVectorForInternalUsage().front()->info.getPartNameV1();
+
+    RangesInDataPartsDescription marks;
+    marks.push_back(makePartDescription(part_name, MarkRanges{{0, 1}}));
+
+    EXPECT_NE(workerErrorCode(fixture, makeBucketBlob(marks)), ErrorCodes::INCORRECT_DATA);
 }
