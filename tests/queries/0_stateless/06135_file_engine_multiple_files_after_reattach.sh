@@ -119,3 +119,16 @@ $CLICKHOUSE_CLIENT --engine_file_allow_create_multiple_files=1 --rename_files_af
 for f in "${FULL_DIR}"/q.* "${FULL_DIR}"/r.* "${FULL_DIR}"/processed_[qr].*; do
     [ -e "$f" ] && basename "$f"
 done | LC_ALL=C sort
+
+echo "-- FROM INFILE reads only the file it names"
+mkdir -p "${FULL_DIR}"
+echo 1 > "${FULL_DIR}/in.tsv"
+echo 2 > "${FULL_DIR}/in.1.tsv"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE t_infile (x UInt64) ENGINE = Memory"
+$CLICKHOUSE_CLIENT --engine_file_allow_create_multiple_files=1 -q "INSERT INTO t_infile FROM INFILE '${FULL_DIR}/in.tsv' FORMAT TSV"
+$CLICKHOUSE_CLIENT -q "SELECT 'clickhouse-client', count(), sum(x) FROM t_infile; DROP TABLE t_infile;"
+echo "clickhouse-local RETURNING"
+$CLICKHOUSE_LOCAL --engine_file_allow_create_multiple_files=1 -q "
+    CREATE TABLE t (x UInt64) ENGINE = Memory;
+    INSERT INTO t RETURNING (SELECT count(), sum(x)) FROM INFILE '${FULL_DIR}/in.tsv' FORMAT TSV;
+" < /dev/null

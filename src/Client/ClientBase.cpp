@@ -3243,12 +3243,15 @@ void ClientBase::sendData(Block & sample, const ColumnsDescription & columns_des
         {
             auto metadata = storage->getInMemoryMetadataPtr(client_context, false);
             QueryPlan plan;
+            /// `FROM INFILE` reads only the files it names, not the numbered files of `engine_file_allow_create_multiple_files`.
+            auto read_context = Context::createCopy(client_context);
+            read_context->setSetting("engine_file_allow_create_multiple_files", false);
             storage->read(
                 plan,
                 sample.getNames(),
                 storage->getStorageSnapshot(metadata, client_context),
                 query_info,
-                client_context,
+                read_context,
                 {},
                 client_context->getSettingsRef()[Setting::max_block_size],
                 getNumberOfCPUCoresToUse());

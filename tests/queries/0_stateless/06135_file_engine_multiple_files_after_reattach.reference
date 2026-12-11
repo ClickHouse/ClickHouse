@@ -33,3 +33,7 @@ NOT_IMPLEMENTED
 processed_q.json
 r.1.json
 r.json
+-- FROM INFILE reads only the file it names
+clickhouse-client	1	1
+clickhouse-local RETURNING
+1	1
