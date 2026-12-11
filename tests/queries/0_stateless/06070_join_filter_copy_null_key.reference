@@ -1,22 +1,7 @@
-join kinds
 1
 2
-2
-1
-1
-2
-key kinds
 1
 1
 1
 1
-conditions
-2
-rows with a NULL key that stay
-1
-1
-plan
-1
-2	0
-issue 138816
-20	263
+0
