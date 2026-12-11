@@ -623,7 +623,9 @@ bool LineReader::isAIChatLine(std::string_view text)
 
 String LineReader::readLine(const String & first_prompt, const String & second_prompt)
 {
-    String line;
+    /// The accumulated lines live in `pending_line`, so `readOneLine` can see them.
+    String & line = pending_line;
+    line.clear();
     bool need_next_line = false;
     /// AI-chat input (the `?` mode or an inline `? ...` line) is natural language rather than
     /// SQL. In particular, it has no SQL delimiter, so pressing Enter in `--multiline` mode must
@@ -712,7 +714,7 @@ String LineReader::readLine(const String & first_prompt, const String & second_p
         prev_line = line;
     }
 
-    return line;
+    return std::move(pending_line);
 }
 
 LineReader::LineReader(Options && options)
@@ -723,6 +725,7 @@ LineReader::LineReader(Options && options)
     , in_fd(options.in_fd)
     , line_editor(options.input_stream, options.in_fd, options.out_fd, options.err_fd)
     , highlighter(std::move(options.highlighter))
+    , query_needs_continuation(std::move(options.query_needs_continuation))
     , suggest(options.suggest)
     , word_break_characters(options.word_break_characters.data())
     , enable_slash_commands(options.enable_slash_commands)
@@ -1063,6 +1066,67 @@ LineReader::LineReader(Options && options)
         /// requires the highlighter, preserving the previous behavior.
         if (!last_is_delimiter && ((highlighter && multiline) || hasInputData()))
             return line_editor.invoke(LineEditor::Action::NewLine, code);
+
+        /// In single-line mode, if the current input is an incomplete query (the
+        /// parser reached the end of input still expecting more tokens), insert a
+        /// newline and keep editing within the same prompt instead of committing
+        /// an incomplete query. This mirrors pressing Alt+Enter: the whole query
+        /// stays under one prompt, so arrow keys navigate across all of its lines.
+        /// A trailing delimiter (e.g. `;`) still forces submission, which is how
+        /// the user submits a query that is intentionally incomplete to see the
+        /// syntax error.
+        ///
+        /// The delimiter is judged by the probe on the edit buffer itself rather
+        /// than by `last_is_delimiter`: that flag is set by the highlighter, which
+        /// runs only when the line is redrawn, so for quickly arriving input (a paste,
+        /// or an `expect` script) it may describe an earlier prefix of the buffer.
+        /// Nor is the delimiter matched on the raw text here: whether a trailing `;`
+        /// terminates the statement depends on its dialect, e.g. in
+        /// `SET dialect = 'logsql'; error and #keep ;` it is inside a LogsQL comment,
+        /// and only the probe knows that dialect.
+        if (!multiline && query_needs_continuation)
+        {
+            const std::string text = line_editor.getText();
+
+            /// Do not preempt the explicit trailing line-extender (e.g. `\`):
+            /// let `readLine` commit and strip it as before. `readLine` checks the
+            /// extender on the right-trimmed line, so mirror that here.
+            std::string_view trimmed = text;
+            if (size_t last = trimmed.find_last_not_of(" \t\v\f\r\n"); last != std::string_view::npos)
+                trimmed = trimmed.substr(0, last + 1);
+            else
+                trimmed = {};
+
+            bool ends_with_extender = false;
+            for (const char * extender : extenders)
+            {
+                if (trimmed.ends_with(extender))
+                {
+                    ends_with_extender = true;
+                    break;
+                }
+            }
+
+            /// After an explicit line-extender, the earlier lines of the query are held by
+            /// `readLine` in `pending_line`, and this buffer only continues them. Probe the
+            /// whole query, exactly as `readLine` is going to assemble it: the buffer alone
+            /// would be judged without its beginning, and possibly as the wrong dialect, e.g.
+            /// `print` after `SET dialect = 'kusto'; \` is an unfinished Kusto statement.
+            /// An empty buffer is left alone: it ends the query, as before.
+            if (!ends_with_extender && !trimmed.empty())
+            {
+                std::string query;
+                if (!pending_line.empty())
+                {
+                    query = pending_line;
+                    query += '\n';
+                }
+                query += text;
+                if (query_needs_continuation(query))
+                    return line_editor.invoke(LineEditor::Action::NewLine, code);
+            }
+        }
+
         last_is_delimiter = false;
         return line_editor.invoke(LineEditor::Action::CommitLine, code);
     };

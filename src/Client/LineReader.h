@@ -103,6 +103,12 @@ public:
         Patterns delimiters;
         std::span<char> word_break_characters;
         Highlighter highlighter;
+        /// Called on <ENTER> in single-line mode with the current edit buffer.
+        /// If it returns true, the query is considered incomplete and a newline
+        /// is inserted into the same buffer instead of committing the query.
+        /// Optional: when unset (e.g. for keeper-client and disks, which do not
+        /// process SQL queries), no continuation is performed.
+        std::function<bool(const String &)> query_needs_continuation = nullptr;
         std::istream & input_stream = std::cin;
         int in_fd = STDIN_FILENO;
         int out_fd = STDOUT_FILENO;
@@ -156,6 +162,12 @@ private:
     const String history_file_path;
 
     String input;
+
+    /// The lines of the query that `readLine` has already accumulated while it is reading
+    /// the next one: the lines before an explicit extender (`\`), without the extender.
+    /// The current line continues this text, so whoever judges the query being typed
+    /// (see `query_needs_continuation`) has to look at both.
+    String pending_line;
 
     bool multiline;
 
@@ -262,6 +274,7 @@ private:
 
     LineEditor::Editor line_editor;
     Highlighter highlighter;
+    std::function<bool(const String &)> query_needs_continuation;
 
     /// If highlight is on, the highlighter reports whether the last token is a delimiter.
     /// This is used to determine the behavior of <ENTER> key when multiline is enabled.
