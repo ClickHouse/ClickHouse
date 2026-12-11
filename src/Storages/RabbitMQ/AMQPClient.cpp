@@ -295,7 +295,7 @@ Address Address::parse(std::string_view uri)
         const auto colon = login.find(':');
         address.user = String(login.substr(0, colon));
         if (colon != std::string_view::npos)
-            address.password = SecretString(String(login.substr(colon + 1)));
+            address.password = SecretString(login.substr(colon + 1));
         uri.remove_prefix(at + 1);
     }
     else
