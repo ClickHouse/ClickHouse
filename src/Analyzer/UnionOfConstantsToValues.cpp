@@ -207,7 +207,7 @@ std::optional<ColumnWithTypeAndName> convertToCommonType(ValuesOfColumn && colum
         return ColumnWithTypeAndName(std::move(values_of_types.front().values), common_type, "");
 
     const auto common_type_name = common_type->getName();
-    const auto string_type = std::make_shared<DataTypeString>();
+    const DataTypePtr string_type = make_intrusive<DataTypeString>();
 
     VectorWithMemoryTracking<ColumnPtr> converted;
     converted.reserve(values_of_types.size());
@@ -429,7 +429,7 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
         types.reserve(columns_size);
         for (const auto & column : columns)
             types.push_back(column.type);
-        auto tuple_type = std::make_shared<DataTypeTuple>(std::move(types));
+        const DataTypePtr tuple_type = make_intrusive<DataTypeTuple>(std::move(types));
 
         Columns values(columns_size);
         for (size_t row = 0; row < rows; ++row)

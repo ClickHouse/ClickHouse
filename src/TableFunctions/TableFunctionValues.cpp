@@ -115,7 +115,7 @@ private:
     }
 
     ContextPtr context;
-    const DataTypePtr string_type = std::make_shared<DataTypeString>();
+    const DataTypePtr string_type = make_intrusive<DataTypeString>();
 
     FunctionBasePtr cast_function;
     String cast_type_name;
