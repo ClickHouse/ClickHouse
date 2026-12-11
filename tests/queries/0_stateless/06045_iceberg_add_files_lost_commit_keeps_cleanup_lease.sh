@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-parallel
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
+# - no-parallel: the fail point is global, and the `add_files` or insert of another test could hit it.
 
 # An `add_files` whose write of the metadata file was not confirmed may still be committed by the request later. Until
 # its marker expires, `remove_orphan_files` must stay excluded: it would delete the registered files, and the manifests
