@@ -715,7 +715,9 @@ std::optional<std::pair<SettingsProfileElements, SettingsProfileElements>> resol
     after.apply(removed);
 
     auto old_elements = before.resolveElementsForUser(user_id);
-    auto new_elements = after.resolveElementsForUser(user_id);
+    /// A removed current user comes back under a new id, which no `TO` clause names.
+    bool user_removed = std::ranges::find(ids, user_id) != ids.end();
+    auto new_elements = after.resolveElementsForUser(user_removed ? UUIDHelpers::Nil : user_id);
     return std::make_pair(std::move(old_elements), std::move(new_elements));
 }
 

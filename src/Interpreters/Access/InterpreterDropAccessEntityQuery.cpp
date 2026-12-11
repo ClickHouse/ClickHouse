@@ -48,15 +48,7 @@ BlockIO InterpreterDropAccessEntityQuery::execute()
     if (query.type == AccessEntityType::ROLE || query.type == AccessEntityType::SETTINGS_PROFILE)
     {
         /// Before `ON CLUSTER`: the hosts run the query without the user.
-        const IAccessStorage * storage = &access_control;
-        MultipleAccessStorage::ConstStoragePtr storage_ptr;
-        if (!query.storage_name.empty())
-        {
-            storage_ptr = access_control.findStorageByName(query.storage_name);
-            storage = storage_ptr.get();
-        }
-        if (storage)
-            getContext()->checkSettingsConstraintsForRemoval(storage->find(query.type, query.names->toStrings()));
+        getContext()->checkSettingsConstraintsForRemoval(query.type, query.names->toStrings(), query.storage_name);
     }
 
     if (!query.cluster.empty())

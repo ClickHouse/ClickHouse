@@ -71,6 +71,10 @@ BlockIO InterpreterCreateSettingsProfileQuery::execute()
     if (settings_from_query && !query.attach)
         getContext()->checkSettingsConstraints(*settings_from_query, SettingSource::PROFILE);
 
+    /// Replacing drops the same-name profile, so it is checked as that drop.
+    if (query.or_replace)
+        getContext()->checkSettingsConstraintsForRemoval(AccessEntityType::SETTINGS_PROFILE, query.names, query.storage_name);
+
     if (!query.cluster.empty())
     {
         query.replaceCurrentUserTag(getContext()->getUserName());

@@ -97,6 +97,7 @@ class AccessFlags;
 struct AccessRightsElement;
 class AccessRightsElements;
 enum class RowPolicyFilterType : uint8_t;
+enum class AccessEntityType : uint8_t;
 struct RolesOrUsersSet;
 class EmbeddedDictionaries;
 class ExternalDictionariesLoader;
@@ -1434,8 +1435,9 @@ public:
     void checkSettingsConstraintsForOverwrite(const std::vector<UUID> & ids, const AccessEntityUpdate & update) const;
     void checkSettingsConstraintsForOverwrite(
         const std::vector<std::shared_ptr<const IAccessEntity>> & new_entities, const String & storage_name) const;
-    /// Dropping roles or settings profiles must not change a setting the current user is constrained on for its new sessions.
-    void checkSettingsConstraintsForRemoval(const std::vector<UUID> & ids) const;
+    /// Dropping roles or settings profiles, or replacing them or the current user (a replacement drops),
+    /// must not change a setting the current user is constrained on for its new sessions.
+    void checkSettingsConstraintsForRemoval(AccessEntityType type, const Strings & names, const String & storage_name) const;
     void checkSettingsConstraints(const SettingChange & change, SettingSource source);
     void checkSettingsConstraints(const SettingsChanges & changes, SettingSource source);
     void checkSettingsConstraints(SettingsChanges & changes, SettingSource source);

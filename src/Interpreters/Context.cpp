@@ -4371,13 +4371,23 @@ void Context::checkSettingsConstraintsForOverwrite(
     }
 }
 
-void Context::checkSettingsConstraintsForRemoval(const std::vector<UUID> & ids) const
+void Context::checkSettingsConstraintsForRemoval(AccessEntityType type, const Strings & names, const String & storage_name) const
 {
     auto current_user_id = getUserID();
     /// A config-defined admin may drop constraints freely; no user means an internal operation.
     if (!current_user_id || isUserDefinedInConfig(*current_user_id))
         return;
     const auto & access_control = getAccessControl();
+    const IAccessStorage * storage = &access_control;
+    MultipleAccessStorage::ConstStoragePtr storage_ptr;
+    if (!storage_name.empty())
+    {
+        storage_ptr = access_control.findStorageByName(storage_name);
+        storage = storage_ptr.get();
+    }
+    if (!storage)
+        return;
+    auto ids = storage->find(type, names);
     auto elements = resolveElementsOfUserForRemovedAccessEntities(access_control, *current_user_id, ids);
     if (!elements)
         return;
