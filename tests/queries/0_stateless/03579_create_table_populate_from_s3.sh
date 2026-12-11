@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel-replicas
+# Tags: no-fasttest, no-parallel-replicas, no-replicated-database
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
 # Tag no-fasttest: Depends on Minio
+# Tag no-replicated-database: a query replayed by a `Replicated` database has no user, so it cannot use `s3Cluster` over the interserver secret
 
 set -eu
 

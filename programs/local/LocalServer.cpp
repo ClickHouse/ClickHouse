@@ -423,11 +423,11 @@ void LocalServer::initialize(Poco::Util::Application & self)
     /// The names of the merge directories are derived from the name of the main config file, see
     /// `ConfigProcessor::getConfigMergeFiles`, so without a config file there is nothing to derive
     /// them from and a `config.d` in the current directory would be silently ignored. Process a
-    /// config embedded in the binary in place of the missing file, taking the current directory as
+    /// config embedded in the binary when discovery finds no file, taking the current directory as
     /// the base config path: then `./config.d` and `./conf.d` are merged into it, and running
     /// `clickhouse-local` in a directory with a `config.d` does not additionally require creating
     /// an otherwise empty `config.xml` next to it.
-    if (!fs::exists(pathFromString(config_path)))
+    if (!getClientConfiguration().has("config-file") && !fs::exists(pathFromString(config_path)))
     {
         config_path = "config.xml";
         ConfigProcessor::registerEmbeddedConfig(config_path, "<clickhouse/>");
