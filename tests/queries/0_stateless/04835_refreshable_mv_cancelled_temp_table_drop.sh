@@ -7,10 +7,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # The setting is pinned in the view's SELECT (not the session) because that is what reaches the
 # refresh context, where the drop of the temporary table runs.
+# The refresh must still be running when `SYSTEM CANCEL VIEW` arrives. Under load a single client call
+# can take about 10 seconds, so the refresh would take 500 seconds if it were not cancelled.
 $CLICKHOUSE_CLIENT -q "
     create materialized view v refresh every 1 year settings refresh_retries = 0 (x UInt64)
         engine MergeTree order by x empty as
-        select number + sleepEachRow(0.05) as x from numbers(200)
+        select number + sleepEachRow(0.05) as x from numbers(10000)
         settings max_block_size = 1, max_threads = 1,
                  database_atomic_wait_for_drop_and_detach_synchronously = 1;
     system refresh view v;"
