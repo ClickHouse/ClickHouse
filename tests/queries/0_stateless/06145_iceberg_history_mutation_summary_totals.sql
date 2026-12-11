@@ -11,7 +11,8 @@ DROP TABLE IF EXISTS t_mutation_totals;
 CREATE TABLE t_mutation_totals (id Int, value String) ENGINE = IcebergLocal({CLICKHOUSE_DATABASE:String} || '/t_mutation_totals/', 'Parquet');
 
 INSERT INTO t_mutation_totals VALUES (1, 'a'), (2, 'b'), (3, 'c');
-ALTER TABLE t_mutation_totals UPDATE value = 'updated' WHERE id = 2;
+-- With a `Replicated` database every replica executes the mutations. They match no rows when they run again.
+ALTER TABLE t_mutation_totals UPDATE value = 'updated' WHERE value = 'b';
 ALTER TABLE t_mutation_totals DELETE WHERE id = 1;
 OPTIMIZE TABLE t_mutation_totals MANIFEST SETTINGS iceberg_manifest_min_count_to_compact = 1;
 
