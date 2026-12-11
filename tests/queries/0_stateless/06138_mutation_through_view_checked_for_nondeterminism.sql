@@ -21,7 +21,8 @@ INSERT INTO rep VALUES (1, 10);
 ALTER TABLE mv_rep UPDATE v = v + 1 WHERE rand() >= 0 SETTINGS alter_update_mode = 'heavy', allow_nondeterministic_mutations = 0; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE rep_alias UPDATE v = v + 1 WHERE rand() >= 0 SETTINGS alter_update_mode = 'heavy', allow_nondeterministic_mutations = 0; -- { serverError BAD_ARGUMENTS }
 
-ALTER TABLE mv_rep UPDATE v = v + 1 WHERE rand() >= 0 SETTINGS alter_update_mode = 'heavy', allow_nondeterministic_mutations = 1, mutations_sync = 2;
+-- Idempotent: each replica of a Replicated database queues its own copy of a mutation addressed to a materialized view.
+ALTER TABLE mv_rep UPDATE v = 11 WHERE rand() >= 0 SETTINGS alter_update_mode = 'heavy', allow_nondeterministic_mutations = 1, mutations_sync = 2;
 ALTER TABLE rep_alias UPDATE v = v + 1 WHERE rand() >= 0 SETTINGS alter_update_mode = 'heavy', allow_nondeterministic_mutations = 1, mutations_sync = 2;
 SELECT id, v FROM mv_rep;
 SELECT id, v FROM rep_alias;
