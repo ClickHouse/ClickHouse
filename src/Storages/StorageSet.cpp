@@ -362,7 +362,11 @@ void StorageSetOrJoinBase::restore()
 void StorageSetOrJoinBase::restoreFromFile(const String & file_path)
 {
     ContextPtr ctx = nullptr;
-    auto backup_buf = disk->readFile(file_path, getReadSettings());
+    auto read_settings = getReadSettings();
+    /// A cancellation exception only fails the table load, so a killed query may stop the read.
+    if (auto query_context = CurrentThread::tryGetQueryContext(); query_context && query_context->getProcessListElementSafe())
+        read_settings.remote_fs_settings.interruptible_reads = true;
+    auto backup_buf = disk->readFile(file_path, read_settings);
     CompressedReadBuffer compressed_backup_buf(*backup_buf);
     NativeReader backup_stream(compressed_backup_buf, 0);
 
