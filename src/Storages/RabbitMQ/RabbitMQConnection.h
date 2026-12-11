@@ -26,6 +26,7 @@ struct RabbitMQConfiguration
     String vhost;
 
     bool secure{};
+    AMQP::TLSSettings tls;
     /// `rabbitmq_address`: if set, it is used instead of the fields above.
     SecretString connection_string;
 
