@@ -575,7 +575,7 @@ ColumnIndex::UsedRows ColumnIndex::getUsedRows(size_t start, size_t end, size_t 
             for (size_t i = 0; i < num_rows; ++i)
             {
                 const UInt64 row = data[start + i];
-                typename HashMap<UInt64, UInt32>::LookupResult it;
+                typename HashMap<UInt64, UInt32>::LookupResult it = nullptr;
                 bool inserted = false;
                 position_by_row.emplace(row, it, inserted);
                 if (inserted)
