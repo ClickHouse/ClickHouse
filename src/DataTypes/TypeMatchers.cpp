@@ -262,6 +262,14 @@ public:
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
+class TypeMatcherDecimal512 : public ITypeMatcher
+{
+public:
+    [[nodiscard]] std::string toString() const override { return "Decimal512"; }
+    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDecimal512(); }
+    [[nodiscard]] size_t getIndex() const override { return 0; }
+};
+
 class TypeMatcherUUID : public ITypeMatcher
 {
 public:
@@ -1150,6 +1158,7 @@ void registerTypeMatchers()
     registerTypeMatcherWithNoArguments<TypeMatcherDecimal64>(factory);
     registerTypeMatcherWithNoArguments<TypeMatcherDecimal128>(factory);
     registerTypeMatcherWithNoArguments<TypeMatcherDecimal256>(factory);
+    registerTypeMatcherWithNoArguments<TypeMatcherDecimal512>(factory);
     registerTypeMatcherWithNoArguments<TypeMatcherValueRepresentedByNumber>(factory);
     registerTypeMatcherWithNoArguments<TypeMatcherUUID>(factory);
     registerTypeMatcherWithNoArguments<TypeMatcherIPv4>(factory);

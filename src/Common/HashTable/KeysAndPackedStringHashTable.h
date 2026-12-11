@@ -7,8 +7,11 @@
 #include <Common/HashTable/StringHashTable.h>
 #include <Common/HashTable/TwoLevelHashTable.h>
 
+#include <base/arithmeticOverflow.h>
+
 #include <boost/noncopyable.hpp>
 
+#include <limits>
 #include <tuple>
 #include <type_traits>
 
@@ -327,6 +330,58 @@ public:
         m1.forEachValue(func);
     }
 
+    /// A resumable traversal of a map in `forEachValue` order. The table must stay alive and unchanged from
+    /// the cursor's construction, which takes the `begin` iterator of every sub-table, to its last `visit`.
+    class ConstValueCursor
+    {
+    public:
+        /// Calls `func(const Key &, const TMapped &)` for the following elements until it returns false.
+        /// Returns whether the traversal reached the end, also when `func` stopped at the last element.
+        template <typename Func>
+        bool visit(Func && func)
+        {
+            /// Visits of exhausted sub-tables return true at once, so each call resumes where `func` stopped.
+            if (visitCells<0>(table.m0, it0, func))
+                visitCells<1>(table.m1, it1, func);
+            return it0 == table.m0.end() && it1 == table.m1.end();
+        }
+
+    private:
+        friend class KeysAndPackedStringHashTable;
+
+        explicit ConstValueCursor(const KeysAndPackedStringHashTable & table_)
+            : table(table_)
+            , it0(table.m0.begin())
+            , it1(table.m1.begin())
+        {
+        }
+
+        /// Calls `func` for the cells of the sub-table of `key_class` from `it` on and moves `it` past each
+        /// of them. Returns false as soon as `func` returns false, and true when `it` reaches the end.
+        template <size_t key_class, typename Submap, typename Func>
+        static bool visitCells(const Submap & submap, typename Submap::const_iterator & it, Func & func)
+        {
+            while (it != submap.end())
+            {
+                const bool keep_going = func(iteratedKey<key_class>(*it), it->getMapped());
+                ++it;
+                if (!keep_going)
+                    return false;
+            }
+            return true;
+        }
+
+        const KeysAndPackedStringHashTable & table;
+        typename T0::const_iterator it0;
+        typename T1::const_iterator it1;
+    };
+
+    [[nodiscard]] ConstValueCursor valueCursor() const
+    requires(!is_set)
+    {
+        return ConstValueCursor(*this);
+    }
+
     /// Calls `func(const Key &, TMapped &, size_t hash)` for every element of a map, and `func(const Key &,
     /// size_t hash)` for every element of a set, with the hash of the key in its sub-table (see `hash`). The
     /// cells do not save it, so it is computed again from the key.
@@ -445,6 +500,16 @@ public:
     [[nodiscard]] size_t sizeWithEmptyString() const { return m0.size(); }
     [[nodiscard]] bool empty() const { return m0.empty() && m1.empty(); }
     [[nodiscard]] size_t getBufferSizeInBytes() const { return m0.getBufferSizeInBytes() + m1.getBufferSizeInBytes(); }
+
+    /// Bounds the peak additional memory of inserting `additional_keys` new keys. Whether their strings are empty
+    /// is unknown, so each sub-table is assumed to receive all of them. Saturates at the maximum of `size_t`.
+    [[nodiscard]] size_t estimateGrowthMemory(size_t additional_keys) const noexcept
+    {
+        size_t total = 0;
+        if (common::addOverflow(m0.estimateGrowthMemory(additional_keys), m1.estimateGrowthMemory(additional_keys), total))
+            return std::numeric_limits<size_t>::max();
+        return total;
+    }
 
     /// Grows the sub-tables to hold `size_hint` keys, `size_hint_with_empty_string` of them with an empty
     /// string.

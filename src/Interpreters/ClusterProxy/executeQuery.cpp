@@ -3,7 +3,6 @@
 #include <memory>
 #include <optional>
 #include <Analyzer/QueryNode.h>
-#include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <base/scope_guard.h>
@@ -686,7 +685,7 @@ void executeQuery(
     {
         Scalars scalars = context->hasQueryContext() ? context->getQueryContext()->getScalars() : Scalars{};
         scalars.emplace(
-            "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shards), std::make_shared<DataTypeUInt32>(), "_shard_count"}});
+            "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
         auto external_tables = context->getExternalTables();
 
         auto plan = std::make_unique<QueryPlan>();
@@ -737,8 +736,8 @@ static constexpr auto SHARD_NUM_CLUSTER_COLUMN = "_cluster_for_parallel_replicas
 Block makeShardNumScalar(UInt32 shard_num, const String & shard_scope_identity)
 {
     return Block{
-        {DataTypeUInt32().createColumnConst(1, shard_num), std::make_shared<DataTypeUInt32>(), "_shard_num"},
-        {DataTypeString().createColumnConst(1, shard_scope_identity), std::make_shared<DataTypeString>(), SHARD_NUM_CLUSTER_COLUMN}};
+        {DataTypeUInt32().createColumnConst(1, shard_num), make_intrusive<DataTypeUInt32>(), "_shard_num"},
+        {DataTypeString().createColumnConst(1, shard_scope_identity), make_intrusive<DataTypeString>(), SHARD_NUM_CLUSTER_COLUMN}};
 }
 
 /// The `_shard_num` scalar shipped by the initiator of a distributed query, or `nullopt` when this query is
@@ -1769,15 +1768,10 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
     }
 
     String formatted_query;
-    StorageID source_table = StorageID::createEmpty();
     {
         InterpreterSelectQueryAnalyzer analyzer(query_ast.select, new_context, {});
         auto query_tree = analyzer.getQueryTree()->clone();
         removeGroupingFunctionSpecializations(query_tree, /*keep_ordinary=*/ true);
-        if (const auto * query_node = query_tree->as<QueryNode>())
-            if (const auto * table_node = query_node->getJoinTreeNode()->as<TableNode>())
-                source_table = table_node->getStorageID();
-
         auto select_ast = query_tree->toAST();
 
         auto new_query_ast = query_ast.clone();
@@ -1852,11 +1846,11 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
             Scalars{},
             Tables{},
             QueryProcessingStage::Complete,
-            RemoteQueryExecutor::Extension{.parallel_reading_coordinator = *coordinator, .replica_info = replica_info});
+            /// A replica without the source or the target table fails analyzing the `INSERT`, before it is given ranges to
+            /// read: it is excluded, and the other replicas insert its share.
+            RemoteQueryExecutor::Extension{
+                .parallel_reading_coordinator = *coordinator, .replica_info = replica_info, .skip_replica_that_cannot_read_table = true});
         remote_query_executor->setLogger(logger);
-        remote_query_executor->addShardTable(query_ast.table_id);
-        remote_query_executor->addShardTable(source_table);
-        // TODO: check if source table is present on remote, similar to reading with PR
 
         QueryPipeline remote_pipeline(std::make_shared<RemoteSource>(
             remote_query_executor, false, settings[Setting::async_socket_for_remote], settings[Setting::async_query_sending_for_remote]));

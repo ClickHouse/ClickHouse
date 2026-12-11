@@ -164,6 +164,17 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also introduces version 1 of the `Window` step, which carries the `IntervalKind` of INTERVAL window frame
 /// offsets. A change to the bytes of a step does not need this version by itself, but release 26.11 shipped at
 /// version 21 with only version 0 of `Window`, so its version 1 needs a value that 26.11 does not have.
+/// Version 22 also adds the `max_bytes_before_external_limit_by` and `max_bytes_ratio_before_external_limit_by` plan
+/// settings and version 1 of the `LimitBy` step, which carries the input order of a `LIMIT BY` that can spill. A peer
+/// below it receives neither and keeps its `LIMIT BY` in memory, which keeps the input order.
+/// Version 22 also adds version 1 of the `Join` step, which carries the set operation of a join that runs
+/// `INTERSECT DISTINCT` or `EXCEPT DISTINCT`, and version 3 of the `Distinct` step, which carries its flags
+/// for such a join. A peer below it receives the older versions of both steps, and no set operation join.
+/// Version 22 also adds version 2 of the `Join` step, which carries the side of every input of the join, because the
+/// inputs of both sides can share a name. A peer below it receives no join whose two inputs share a name.
+/// Version 22 also adds the `max_external_merge_fan_in` plan setting to the steps that merge temporary files: `Sorting`,
+/// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
+/// files at once, as before.
 ///
 /// Rules for this version:
 /// - Bump it at most once per release: the first change in a release that needs it bumps it, later changes
@@ -276,6 +287,14 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDI
 /// rejected: the peer aggregates without the heap and returns partial states for all its groups,
 /// which the initiator's merge, sort and limit handle correctly - the safe direction.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K = 20;
+/// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,
+/// and the older peer merges all its temporary files at once. Zero, the unlimited fan-in, is not written either,
+/// because it is the default of the reader.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_MERGE_FAN_IN = 22;
+/// First global query-plan version that writes version 1 of `LimitBy`, adding the
+/// `max_bytes_before_external_limit_by` and `max_bytes_ratio_before_external_limit_by` plan settings
+/// and the input-order flag. Gates writing the settings in `LimitByStep::serializeSettings`.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_LIMIT_BY = 22;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY = 21;
 /// First query-plan serialization version that carries the `hash_join_layout` plan setting. Gates writing it in
 /// `JoinSettings::updatePlanSettings`.
@@ -291,7 +310,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_STORE_S
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_FRAME_INTERVAL = 22;
 /// First query-plan serialization version that carries the set operation of `Join` and the `skip_deduplication` and
 /// `deduplicates_except_join` flags of `Distinct`. Below it, the join of a set operation is not sent.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN = 21;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN = 22;
+/// First query-plan serialization version that writes version 2 of `Join`, which carries the side of every input of its
+/// actions DAG. Below it, a join whose two inputs share a column name is not sent.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.
@@ -429,9 +451,13 @@ static constexpr auto DBMS_MIN_PROTOCOL_VERSION_WITH_PROFILE_EVENTS_IN_SECONDARY
 /// from the columns, and an older receiver rejects a column-less block that declares rows.
 static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498;
 
+/// Forward the `Host` header of the HTTP request and the server name of the TLS SNI extension
+/// of the connection that the initial query came through, in `ClientInfo`.
+static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO = 54499;
+
 /// The `Exception` packet can name the missing table or database. It is announced by a flag in the byte that was `has_nested`,
 /// because the exceptions of the handshake are read before the revision of the server is known.
-static constexpr auto DBMS_MIN_REVISION_WITH_MISSING_TABLE_IN_EXCEPTION = 54499;
+static constexpr auto DBMS_MIN_REVISION_WITH_MISSING_TABLE_IN_EXCEPTION = 54500;
 static constexpr auto DBMS_EXCEPTION_FLAG_MISSING_TABLE = 2;
 
 
@@ -442,5 +468,5 @@ static constexpr auto DBMS_EXCEPTION_FLAG_MISSING_TABLE = 2;
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54499;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54500;
 }
