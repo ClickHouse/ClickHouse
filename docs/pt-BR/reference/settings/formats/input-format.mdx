@@ -294,6 +294,34 @@ Valores possíveis:
 * 0 — Desabilitado.
 * 1 — Habilitado.
 
+## input_format_excel_header {#input_format_excel_header}
+
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "Nova configuração para os formatos de entrada `XLSX` e `XLS`: define se a primeira linha é um cabeçalho."}]}]} />
+
+Define se a primeira linha do intervalo na entrada `XLSX` e `XLS` é um cabeçalho com os nomes das colunas. Valores possíveis: `1`, `0` ou `auto` — a primeira linha é considerada um cabeçalho se todas as suas células não vazias forem strings.
+
+## input_format_excel_range {#input_format_excel_range}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "Nova configuração para os formatos de entrada `XLSX` e `XLS`: o intervalo de células a ser lido."}]}]} />
+
+O intervalo de células a ser lido da entrada `XLSX` e `XLS`, como `B2:D10`. O intervalo pode ser aberto: `B2:D` (da linha 2 até o fim dos dados), `A:C` (colunas inteiras), `3:10` (linhas inteiras) ou apenas a célula superior esquerda, como `B2`. Se estiver vazio, será lido o intervalo usado da planilha. Um intervalo que especifica a última coluna inclui todas as suas colunas, mesmo que as últimas estejam vazias.
+
+## input_format_excel_sheet {#input_format_excel_sheet}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "Nova configuração para os formatos de entrada `XLSX` e `XLS`: a planilha a ser lida."}]}]} />
+
+A planilha a ser lida da entrada `XLSX` e `XLS`: seu nome ou, caso nenhuma planilha tenha esse nome, seu índice baseado em 1. Se o valor estiver vazio, é lida a primeira planilha visível.
+
+## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para os formatos de entrada `XLSX` e `XLS`: ignorar linhas vazias."}]}]} />
+
+Ignora linhas vazias dentro dos dados em entradas `XLSX` e `XLS`. Se desabilitada, as linhas vazias são lidas como linhas com todos os valores vazios (`NULL` ou valores default). Linhas vazias antes e depois dos dados são ignoradas, a menos que o intervalo seja definido por `input_format_excel_range`; nesse caso, as linhas vazias entre a primeira e a última linha desse intervalo também são lidas.
+
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -856,7 +884,7 @@ Valores possíveis:
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "1"},{"label": "Nova configuração para usar colunas geo em um arquivo Parquet"}]}]} />
 
-Ao ler arquivos Parquet, decodifica colunas de geometria como tipos geográficos do ClickHouse (`Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon` ou `Geometry`). Aplica-se às colunas descritas pelo metadado `geo` do GeoParquet e às colunas anotadas com o tipo lógico `GEOMETRY` ou `GEOGRAPHY` do Parquet. Se desabilitada, essas colunas são lidas como `String` contendo os bytes brutos em WKB (ou WKT), a menos que um tipo geográfico seja solicitado explicitamente.
+Ao ler arquivos Parquet, decodifica colunas de geometria como tipos geográficos do ClickHouse (`Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon` ou `Geometry`). Aplica-se às colunas descritas pelo metadado `geo` do GeoParquet e às colunas anotadas com o tipo lógico `GEOMETRY` ou `GEOGRAPHY` do Parquet. Se desabilitada, essas colunas são lidas como `String` contendo os bytes brutos em WKB (ou WKT), a menos que um tipo geográfico seja solicitado explicitamente. Com a configuração desabilitada, colunas com codificação nativa (GeoArrow) do GeoParquet 1.1 passam a ser lidas como os tipos aninhados subjacentes `Array` e `Tuple`.
 
 ## input_format_parquet_allow_missing_columns {#input_format_parquet_allow_missing_columns}
 
@@ -1067,6 +1095,23 @@ formatos escapados/de texto completo não são afetados: neles, um número `Date
 
 Caminho do arquivo usado para registrar erros ao ler formatos de texto (CSV, TSV).
 
+## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração para ignorar as ocorrências repetidas de um campo em uma linha de dados de entrada em vez de lançar uma exceção."}]}]} />
+
+Habilita ou desabilita a omissão de ocorrências repetidas de um campo em uma mesma linha de dados de entrada.
+
+Quando essa configuração está habilitada, apenas o primeiro valor de um campo que aparece mais de uma vez na mesma linha é mantido. As demais ocorrências são ignoradas, em vez de provocar a exceção `Duplicate field found`. Nesse caso, a inferência de esquema determina o tipo desse campo a partir do primeiro valor.
+
+Formatos suportados:
+
+* `JSONEachRow` e os formatos que leem objetos JSON da mesma maneira (`JSONStringsEachRow`, `JSONObjectEachRow`, as linhas de `JSON`), incluindo os campos aninhados lidos com `input_format_import_nested_json`
+* `BSONEachRow`
+* `TSKV`
+* `Form`
+
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1219,6 +1264,30 @@ Para o formato Values: se o campo não puder ser analisado pelo parser de stream
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 Para o formato Values: se o campo não puder ser analisado pelo parser de streaming, execute o parser SQL e tente interpretá-lo como uma expressão SQL.
+
+## input_format_vortex_filter_push_down {#input_format_vortex_filter_push_down}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "Nova configuração para enviar as partes traduzíveis das condições WHERE sobre colunas de nível superior dos tipos inteiro, ponto flutuante, string\/binary, `Bool`, `Date`, `Date32` e `DateTime64` para dentro da varredura do formato Vortex, o que pode reduzir o número de linhas decodificadas; uma condição apenas parcialmente traduzível é ampliada para outra que mantenha, no mínimo, todas as linhas correspondentes, e o ClickHouse reaplica o filtro completo após a varredura."}]}]} />
+
+Ao ler arquivos Vortex, envia as partes traduzíveis das condições WHERE sobre colunas de nível superior dos tipos inteiro, ponto flutuante, string/binary, `Bool`, `Date`, `Date32` e `DateTime64` para dentro da varredura, de modo que uma consulta seletiva leia e decodifique menos dados. Apenas a parte traduzida da condição é aplicada dentro da varredura: uma condição apenas parcialmente traduzível é ampliada para outra que mantenha, no mínimo, todas as linhas correspondentes; por isso, linhas que não correspondem ainda podem ser lidas e decodificadas. O ClickHouse reaplica o filtro completo após a varredura.
+
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Nova configuração para o número máximo de linhas em um bloco retornado pelo leitor Vortex."}]}]} />
+
+O número máximo de linhas em um bloco retornado pelo leitor Vortex. O leitor converte cada divisão do arquivo em blocos com, no máximo, esse número de linhas. Se uma coluna lida pela consulta for do tipo `IPv6`, `Int128`, `UInt128`, `Int256` ou `UInt256`, inclusive dentro de outro tipo, cada divisão corresponde a um único bloco, pois o leitor determina, com base em todos os valores de um bloco, se as strings são os bytes brutos desses tipos ou texto.
+
+## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nova configuração para retornar as linhas de um arquivo Vortex na ordem em que aparecem no arquivo; por padrão, o arquivo é decodificado em paralelo e a ordem das linhas não é garantida."}]}]} />
+
+Retorna as linhas de um arquivo Vortex na ordem em que aparecem no arquivo. Por padrão, as divisões de linhas de um arquivo são decodificadas em paralelo (consulte `max_parsing_threads`) e retornadas assim que ficam prontas, portanto a ordem das linhas não é garantida; com esta configuração, uma divisão lenta segura as seguintes. Não é recomendado, pois a ordem das linhas geralmente não é garantida, e outras partes do pipeline de consulta podem alterá-la.
 
 ## input_format_with_names_use_header {#input_format_with_names_use_header}
 

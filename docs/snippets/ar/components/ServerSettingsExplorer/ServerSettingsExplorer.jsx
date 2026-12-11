@@ -22,6 +22,16 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
       children: []
     },
     {
+      label: "ai_function_*",
+      count: 3,
+      settings: [
+        { name: "ai_function_max_thread_pool_free_size", path: "/ai-function#ai_function_max_thread_pool_free_size", default: "0" },
+        { name: "ai_function_max_thread_pool_size", path: "/ai-function#ai_function_max_thread_pool_size", default: "1000" },
+        { name: "ai_function_thread_pool_queue_size", path: "/ai-function#ai_function_thread_pool_queue_size", default: "10000" }
+      ],
+      children: []
+    },
+    {
       label: "allow_*",
       count: 6,
       settings: [
@@ -42,6 +52,19 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "allow_experimental_executable_udf_drivers", path: "/allow-experimental#allow_experimental_executable_udf_drivers", default: "0" },
         { name: "allow_experimental_webassembly_udf", path: "/allow-experimental#allow_experimental_webassembly_udf", default: "0" },
         { name: "allow_experimental_webterminal", path: "/allow-experimental#allow_experimental_webterminal", default: "1" }
+      ],
+      children: []
+    },
+    {
+      label: "amber_connections_*",
+      count: 6,
+      settings: [
+        { name: "amber_connections_hard_limit", path: "/amber-connections#amber_connections_hard_limit", default: "200000" },
+        { name: "amber_connections_rcvbuf", path: "/amber-connections#amber_connections_rcvbuf", default: "204800" },
+        { name: "amber_connections_sndbuf", path: "/amber-connections#amber_connections_sndbuf", default: "0" },
+        { name: "amber_connections_soft_limit", path: "/amber-connections#amber_connections_soft_limit", default: "5000" },
+        { name: "amber_connections_store_limit", path: "/amber-connections#amber_connections_store_limit", default: "10000" },
+        { name: "amber_connections_warn_limit", path: "/amber-connections#amber_connections_warn_limit", default: "8000" }
       ],
       children: []
     },
@@ -235,9 +258,10 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "dictionaries_*",
-      count: 3,
+      count: 4,
       settings: [
         { name: "dictionaries_config", path: "/dictionaries#dictionaries_config" },
+        { name: "dictionaries_external_source_queries_select_only", path: "/dictionaries#dictionaries_external_source_queries_select_only", default: "1" },
         { name: "dictionaries_lazy_load", path: "/dictionaries#dictionaries_lazy_load", default: "1" },
         { name: "dictionaries_lib_path", path: "/dictionaries#dictionaries_lib_path", default: "/var/lib/clickhouse/dictionaries_lib/" }
       ],
@@ -282,13 +306,47 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "distributed_cache_*",
-      count: 6,
+      count: 24,
       settings: [
         { name: "distributed_cache_apply_throttling_settings_from_client", path: "/distributed-cache#distributed_cache_apply_throttling_settings_from_client", default: "1" },
         { name: "distributed_cache_keep_up_free_connections_ratio", path: "/distributed-cache#distributed_cache_keep_up_free_connections_ratio", default: "0.1" },
+        { name: "distributed_cache_max_request_processing_time_ms", path: "/distributed-cache#distributed_cache_max_request_processing_time_ms", default: "60000" },
+        { name: "distributed_cache_slow_down_min_stuck_requests", path: "/distributed-cache#distributed_cache_slow_down_min_stuck_requests", default: "10" },
+        { name: "distributed_cache_slow_down_stuck_requests_ratio", path: "/distributed-cache#distributed_cache_slow_down_stuck_requests_ratio", default: "0.2" },
+        { name: "distributed_cache_slow_down_window_ms", path: "/distributed-cache#distributed_cache_slow_down_window_ms", default: "10000" },
+        { name: "distributed_cache_stuck_request_no_progress_timeout_ms", path: "/distributed-cache#distributed_cache_stuck_request_no_progress_timeout_ms", default: "10000" },
+        { name: "distributed_cache_stuck_request_scan_interval_ms", path: "/distributed-cache#distributed_cache_stuck_request_scan_interval_ms", default: "5000" },
+        {
+          name: "distributed_cache_temporary_data_background_retry_delay_milliseconds",
+          path: "/distributed-cache#distributed_cache_temporary_data_background_retry_delay_milliseconds",
+          default: "30000"
+        },
+        { name: "distributed_cache_temporary_data_cleanup_period_milliseconds", path: "/distributed-cache#distributed_cache_temporary_data_cleanup_period_milliseconds", default: "1000" },
+        {
+          name: "distributed_cache_temporary_data_confirmation_retry_delay_milliseconds",
+          path: "/distributed-cache#distributed_cache_temporary_data_confirmation_retry_delay_milliseconds",
+          default: "500"
+        },
+        {
+          name: "distributed_cache_temporary_data_control_hello_timeout_milliseconds",
+          path: "/distributed-cache#distributed_cache_temporary_data_control_hello_timeout_milliseconds",
+          default: "2000"
+        },
+        { name: "distributed_cache_temporary_data_max_bytes_per_server", path: "/distributed-cache#distributed_cache_temporary_data_max_bytes_per_server", default: "1099511627776" },
+        { name: "distributed_cache_temporary_data_max_connections_bypassing_pool", path: "/distributed-cache#distributed_cache_temporary_data_max_connections_bypassing_pool", default: "5000" },
+        { name: "distributed_cache_temporary_data_max_control_batch_ids", path: "/distributed-cache#distributed_cache_temporary_data_max_control_batch_ids", default: "1024" },
+        { name: "distributed_cache_temporary_data_max_files_per_server", path: "/distributed-cache#distributed_cache_temporary_data_max_files_per_server", default: "100000" },
+        { name: "distributed_cache_temporary_data_pool_behaviour_on_limit", path: "/distributed-cache#distributed_cache_temporary_data_pool_behaviour_on_limit", default: "allocate_bypassing_pool" },
+        { name: "distributed_cache_temporary_data_renewal_period_seconds", path: "/distributed-cache#distributed_cache_temporary_data_renewal_period_seconds", default: "900" },
+        { name: "distributed_cache_temporary_data_ttl_seconds", path: "/distributed-cache#distributed_cache_temporary_data_ttl_seconds", default: "3600" },
         { name: "distributed_cache_warmer_max_bytes_in_queue", path: "/distributed-cache#distributed_cache_warmer_max_bytes_in_queue", default: "107374182400" },
         { name: "distributed_cache_warmer_max_file_segment_size", path: "/distributed-cache#distributed_cache_warmer_max_file_segment_size", default: "33554432" },
         { name: "distributed_cache_warmer_max_segments_in_queue", path: "/distributed-cache#distributed_cache_warmer_max_segments_in_queue", default: "100000" },
+        {
+          name: "distributed_cache_warmer_skip_parts_produced_in_current_availability_zone",
+          path: "/distributed-cache#distributed_cache_warmer_skip_parts_produced_in_current_availability_zone",
+          default: "1"
+        },
         { name: "distributed_cache_write_pool_size", path: "/distributed-cache#distributed_cache_write_pool_size", default: "100" }
       ],
       children: []
@@ -331,10 +389,11 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 6,
+      count: 7,
       settings: [
         { name: "enable_azure_sdk_logging", path: "/enable#enable_azure_sdk_logging", default: "0" },
         { name: "enable_gpu", path: "/enable#enable_gpu", default: "0" },
+        { name: "enable_iceberg_rest_catalog", path: "/enable#enable_iceberg_rest_catalog", default: "0" },
         { name: "enable_read_through_distributed_cache", path: "/enable#enable_read_through_distributed_cache", default: "0" },
         { name: "enable_silk_runtime", path: "/enable#enable_silk_runtime", default: "0" },
         { name: "enable_webterminal", path: "/enable#enable_webterminal", default: "1" },
@@ -372,8 +431,10 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "gpu_*",
-      count: 2,
+      count: 4,
       settings: [
+        { name: "gpu_expression_kernel_cache_elements_size", path: "/gpu#gpu_expression_kernel_cache_elements_size", default: "10000" },
+        { name: "gpu_expression_kernel_cache_size", path: "/gpu#gpu_expression_kernel_cache_size", default: "268435456" },
         { name: "gpu_memory_pool_release_threshold", path: "/gpu#gpu_memory_pool_release_threshold", default: "18446744073709551615" },
         { name: "gpu_pinned_memory_pool_release_threshold", path: "/gpu#gpu_pinned_memory_pool_release_threshold", default: "1073741824" }
       ],
@@ -599,7 +660,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "max_*",
-      count: 27,
+      count: 28,
       settings: [
         { name: "max_active_parts_loading_thread_pool_size", path: "/max#max_active_parts_loading_thread_pool_size", default: "64" },
         { name: "max_authentication_methods_per_user", path: "/max#max_authentication_methods_per_user", default: "100" },
@@ -624,6 +685,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "max_parts_cleaning_thread_pool_size", path: "/max#max_parts_cleaning_thread_pool_size", default: "128" },
         { name: "max_per_cpu_untracked_memory", path: "/max#max_per_cpu_untracked_memory", default: "8388608" },
         { name: "max_session_timeout", path: "/max#max_session_timeout" },
+        { name: "max_shared_merge_tree_cache_hints_thread_pool_size", path: "/max#max_shared_merge_tree_cache_hints_thread_pool_size", default: "128" },
         { name: "max_temporary_data_on_disk_size", path: "/max#max_temporary_data_on_disk_size", default: "0" },
         { name: "max_unexpected_parts_loading_thread_pool_size", path: "/max#max_unexpected_parts_loading_thread_pool_size", default: "8" },
         { name: "max_waiting_queries", path: "/max#max_waiting_queries", default: "0" },
@@ -1108,9 +1170,10 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "snapshot_cleaner_*",
-      count: 2,
+      count: 3,
       settings: [
-        { name: "snapshot_cleaner_period", path: "/snapshot-cleaner#snapshot_cleaner_period", default: "120" },
+        { name: "snapshot_cleaner_max_replicas", path: "/snapshot-cleaner#snapshot_cleaner_max_replicas", default: "3" },
+        { name: "snapshot_cleaner_period", path: "/snapshot-cleaner#snapshot_cleaner_period", default: "3600" },
         { name: "snapshot_cleaner_pool_size", path: "/snapshot-cleaner#snapshot_cleaner_pool_size", default: "128" }
       ],
       children: []
@@ -1155,6 +1218,15 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "storage_connections_soft_limit", path: "/storage-connections#storage_connections_soft_limit", default: "100" },
         { name: "storage_connections_store_limit", path: "/storage-connections#storage_connections_store_limit", default: "1000" },
         { name: "storage_connections_warn_limit", path: "/storage-connections#storage_connections_warn_limit", default: "500" }
+      ],
+      children: []
+    },
+    {
+      label: "streaming_exchange_*",
+      count: 2,
+      settings: [
+        { name: "streaming_exchange_rcvbuf", path: "/streaming-exchange#streaming_exchange_rcvbuf", default: "0" },
+        { name: "streaming_exchange_sndbuf", path: "/streaming-exchange#streaming_exchange_sndbuf", default: "0" }
       ],
       children: []
     },
@@ -1270,6 +1342,15 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
       children: []
     },
     {
+      label: "totp_*",
+      count: 2,
+      settings: [
+        { name: "totp_track_used_codes_in_keeper", path: "/totp#totp_track_used_codes_in_keeper", default: "0" },
+        { name: "totp_used_codes_keeper_path", path: "/totp#totp_used_codes_keeper_path", default: "/clickhouse/access/one_time_passwords" }
+      ],
+      children: []
+    },
+    {
       label: "uncompressed_cache_*",
       count: 3,
       settings: [
@@ -1281,14 +1362,17 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "unique_key_*",
-      count: 6,
+      count: 9,
       settings: [
         { name: "unique_key_bitmap_cache_policy", path: "/unique-key#unique_key_bitmap_cache_policy", default: "SLRU" },
         { name: "unique_key_bitmap_cache_size_bytes", path: "/unique-key#unique_key_bitmap_cache_size_bytes", default: "1073741824" },
         { name: "unique_key_bitmap_cache_size_ratio", path: "/unique-key#unique_key_bitmap_cache_size_ratio", default: "0.5" },
         { name: "unique_key_index_cache_policy", path: "/unique-key#unique_key_index_cache_policy", default: "SLRU" },
         { name: "unique_key_index_cache_size_bytes", path: "/unique-key#unique_key_index_cache_size_bytes", default: "1073741824" },
-        { name: "unique_key_index_cache_size_ratio", path: "/unique-key#unique_key_index_cache_size_ratio", default: "0.5" }
+        { name: "unique_key_index_cache_size_ratio", path: "/unique-key#unique_key_index_cache_size_ratio", default: "0.5" },
+        { name: "unique_key_sst_reader_cache_policy", path: "/unique-key#unique_key_sst_reader_cache_policy", default: "SLRU" },
+        { name: "unique_key_sst_reader_cache_size_bytes", path: "/unique-key#unique_key_sst_reader_cache_size_bytes", default: "1073741824" },
+        { name: "unique_key_sst_reader_cache_size_ratio", path: "/unique-key#unique_key_sst_reader_cache_size_ratio", default: "0.5" }
       ],
       children: []
     },
@@ -1352,6 +1436,15 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
       children: []
     },
     {
+      label: "workloads_respect_*",
+      count: 2,
+      settings: [
+        { name: "workloads_respect_server_cpu_limit", path: "/workloads-respect#workloads_respect_server_cpu_limit", default: "0" },
+        { name: "workloads_respect_server_memory_limit", path: "/workloads-respect#workloads_respect_server_memory_limit", default: "0" }
+      ],
+      children: []
+    },
+    {
       label: "zookeeper_*",
       count: 2,
       settings: [
@@ -1362,7 +1455,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "أخرى",
-      count: 128,
+      count: 132,
       settings: [
         { name: "abort_on_logical_error", path: "/other#abort_on_logical_error", default: "0" },
         { name: "ai_function_allow_sql_named_collections", path: "/other#ai_function_allow_sql_named_collections", default: "1" },
@@ -1396,6 +1489,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enforce_keeper_component_tracking", path: "/other#enforce_keeper_component_tracking", default: "0" },
         { name: "error_log", path: "/other#error_log" },
         { name: "filesystem_caches_path", path: "/other#filesystem_caches_path", default: '""' },
+        { name: "filesystem_isolation", path: "/other#filesystem_isolation", default: "disabled" },
         { name: "google_protos_path", path: "/other#google_protos_path", default: "/usr/share/clickhouse/protos/" },
         { name: "handshake_timeout_milliseconds", path: "/other#handshake_timeout_milliseconds", default: "30000" },
         { name: "hdfs.libhdfs3_conf", path: "/other#hdfs.libhdfs3_conf", default: '""' },
@@ -1403,6 +1497,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "iceberg_background_schedule_pool_size", path: "/other#iceberg_background_schedule_pool_size", default: "10" },
         { name: "iceberg_manifest_decode_thread_pool_queue_size", path: "/other#iceberg_manifest_decode_thread_pool_queue_size", default: "10000" },
         { name: "ignore_empty_sql_security_in_create_view_query", path: "/other#ignore_empty_sql_security_in_create_view_query", default: "1" },
+        { name: "implicit_default_workload", path: "/other#implicit_default_workload", default: "0" },
         { name: "include_from", path: "/other#include_from", default: '""' },
         { name: "insert_deduplication_version", path: "/other#insert_deduplication_version", default: "new_unified_hash" },
         { name: "io_thread_pool_queue_size", path: "/other#io_thread_pool_queue_size", default: "10000" },
@@ -1475,6 +1570,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "prometheus", path: "/other#prometheus" },
         { name: "prometheus.keeper_metrics_only", path: "/other#prometheus.keeper_metrics_only", default: "0" },
         { name: "proxy", path: "/other#proxy" },
+        { name: "quick_startup", path: "/other#quick_startup", default: "0" },
         { name: "remap_executable", path: "/other#remap_executable", default: "0" },
         { name: "replica_group_name", path: "/other#replica_group_name", default: '""' },
         { name: "replicated_merge_tree", path: "/other#replicated_merge_tree" },
@@ -1483,6 +1579,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "send_crash_reports", path: "/other#send_crash_reports" },
         { name: "series_keeper_path", path: "/other#series_keeper_path", default: "/clickhouse/series" },
         { name: "ssh_server", path: "/other#ssh_server" },
+        { name: "stream_kafka_locks_refresh_polls", path: "/other#stream_kafka_locks_refresh_polls", default: "15" },
         { name: "table_engines_require_grant", path: "/other#table_engines_require_grant", default: "false" },
         { name: "tcp_ssh_port", path: "/other#tcp_ssh_port" },
         { name: "tcp_with_proxy_allow_interserver_mode", path: "/other#tcp_with_proxy_allow_interserver_mode", default: "1" },
