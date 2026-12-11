@@ -209,26 +209,23 @@ void checkStoragesSupportTransactions(const PlannerContextPtr & planner_context)
 void checkParallelReplicasInsideTransaction(const PlannerContextPtr & planner_context)
 {
     const auto & query_context = planner_context->getQueryContext();
-    if (!query_context->getCurrentTransaction())
+    if (!query_context->getCurrentTransaction() || !query_context->canUseParallelReplicasOnInitiatorIgnoringTransaction())
         return;
 
-    const auto parallel_replicas = query_context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas].value;
-    if (parallel_replicas == 0)
-        return;
-
-    for (const auto & [table_expression, _] : planner_context->getTableExpressionNodeToData())
+    const auto & table_expressions = planner_context->getTableExpressionNodeToData();
+    const bool reads_merge_tree = std::ranges::any_of(table_expressions, [](const auto & table_expression_and_data)
     {
-        const auto * table_node = table_expression->as<TableNode>();
-        if (!table_node || !table_node->getStorage()->isMergeTree())
-            continue;
-
-        if (parallel_replicas >= 2)
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "Parallel replicas are not supported inside a transaction: other replicas cannot read its snapshot");
-
-        LOG_DEBUG(getLogger("Planner"), "Parallel replicas are not used inside a transaction. Query will be executed without using them.");
+        const auto * table_node = table_expression_and_data.first->template as<TableNode>();
+        return table_node && table_node->getStorage()->isMergeTree();
+    });
+    if (!reads_merge_tree)
         return;
-    }
+
+    if (query_context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas] >= 2)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Parallel replicas are not supported inside a transaction: other replicas cannot read its snapshot");
+
+    LOG_DEBUG(getLogger("Planner"), "Parallel replicas are not used inside a transaction. Query will be executed without using them.");
 }
 
 /// Extend lifetime of query context, storages, and table locks

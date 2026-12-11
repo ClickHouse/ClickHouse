@@ -10723,7 +10723,7 @@ bool Context::isParallelReplicasEnabled() const
              && getAutomaticParallelReplicasMode(settings_ref) != 0);
 }
 
-bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas) const
+bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas, bool ignore_transaction) const
 {
     const auto & settings_ref = getSettingsRef();
 
@@ -10734,7 +10734,7 @@ bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel
         && (settings_ref[Setting::max_parallel_replicas] > 1
             || !settings_ref[Setting::parallel_replicas_prefer_local_replica])
         && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0)
-        && !merge_tree_transaction;
+        && (ignore_transaction || !merge_tree_transaction);
 }
 
 bool Context::mayUseTaskBasedParallelReplicas() const
@@ -10762,10 +10762,22 @@ bool Context::canReplaceClusterEngineWithClusterVariant() const
         && !isDistributed();
 }
 
+bool Context::canUseParallelReplicasOnInitiatorImpl(bool ignore_transaction) const
+{
+    const bool collaborate_with_initiator = getClientInfo().collaborate_with_initiator;
+    return canUseTaskBasedParallelReplicasImpl(/*ignore_automatic_parallel_replicas=*/collaborate_with_initiator, ignore_transaction)
+        && !collaborate_with_initiator
+        && (!is_sql_security_overridden_body || getSettingsRef()[Setting::parallel_replicas_plan_based]);
+}
+
 bool Context::canUseParallelReplicasOnInitiator() const
 {
-    return canUseTaskBasedParallelReplicas() && !getClientInfo().collaborate_with_initiator
-        && (!is_sql_security_overridden_body || getSettingsRef()[Setting::parallel_replicas_plan_based]);
+    return canUseParallelReplicasOnInitiatorImpl(/*ignore_transaction=*/false);
+}
+
+bool Context::canUseParallelReplicasOnInitiatorIgnoringTransaction() const
+{
+    return canUseParallelReplicasOnInitiatorImpl(/*ignore_transaction=*/true);
 }
 
 bool Context::canUseParallelReplicasOnFollower() const
