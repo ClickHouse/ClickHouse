@@ -512,7 +512,8 @@ UseProjectionsResult optimizeUseAggregateProjections(
 UseProjectionsResult optimizeUseAggregateProjectionsThroughJoin(
     QueryPlan::Node & node,
     QueryPlan::Nodes & nodes,
-    const QueryPlanOptimizationSettings & optimization_settings);
+    const QueryPlanOptimizationSettings & optimization_settings,
+    const Optimization::ExtraSettings & extra_settings);
 
 UseProjectionsResult optimizeUseNormalProjections(
     Stack & stack,

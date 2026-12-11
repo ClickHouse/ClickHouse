@@ -114,6 +114,15 @@ of the projection keys. So the projection is used when:
   `SEMI`, `ANTI` and `ANY` variants. `FULL`, `CROSS`, `ASOF` and `ANY INNER`
   joins do not qualify.
 
+If some parts of the table do not have the projection (it was added with
+`ALTER TABLE ... ADD PROJECTION` and is not materialized in the older parts),
+these parts are read from the table and aggregated under the join. An expression
+key of the projection that the query groups by, like `toDate(ts)`, is then
+computed for the rows that the join removes as well, so the projection is used
+only if the expression is known to never throw an exception. Materialize the
+projection with `ALTER TABLE ... MATERIALIZE PROJECTION` to have it used in
+every case.
+
 The setting `optimize_use_aggregate_projections_through_join` controls this
 optimization. It is not applied to queries with parallel replicas.
 

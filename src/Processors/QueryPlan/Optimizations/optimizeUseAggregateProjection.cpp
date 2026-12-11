@@ -56,6 +56,7 @@
 #include <Storages/ProjectionsDescription.h>
 
 #include <algorithm>
+#include <functional>
 #include <unordered_map>
 
 namespace DB
@@ -835,6 +836,66 @@ static bool canMinMaxCountProjectionMatchAggregates(const AggregateDescriptions 
     return true;
 }
 
+/// Leaves the projection that the setting `preferred_optimize_projection_name` names, if it is among `agg_projections`.
+static void filterPreferredAggregateProjections(
+    UnorderedMapWithMemoryTracking<String, String> & reject_reasons,
+    VectorWithMemoryTracking<const ProjectionDescription *> & agg_projections,
+    const ContextPtr & context)
+{
+    const auto all_agg_projections = agg_projections;
+    filterProjectionCandidates(agg_projections, context->getSettingsRef()[Setting::preferred_optimize_projection_name].value);
+    rejectProjections(reject_reasons, all_agg_projections, agg_projections, "the setting preferred_optimize_projection_name names another projection");
+}
+
+/// Whether the filter of the query implies the `WHERE` of the projection, if it has one. Records the reject reason if not.
+static bool isProjectionWhereImpliedByQuery(
+    UnorderedMapWithMemoryTracking<String, String> & reject_reasons,
+    const QueryDAG & dag,
+    const ProjectionDescription & projection,
+    const ContextPtr & context)
+{
+    if (!projection.where_clause_ast
+        || doesQueryFilterImplyProjectionWhere(dag.filter_node, projection.where_clause_ast, projection.query_ast, context))
+        return true;
+
+    reject_reasons.try_emplace(projection.name, "the query WHERE does not imply the projection WHERE");
+    return false;
+}
+
+/// Matches an explicit aggregate projection, whose `WHERE` the query implies, against the query: `keys` and the
+/// arguments of `aggregates` are names in `query_index`, the nodes of `dag`. Adds it to `candidates.real`, or records
+/// the reject reason.
+static void addRealAggregateProjectionCandidate(
+    AggregateProjectionCandidates & candidates,
+    QueryDAG & dag,
+    const DAGIndex & query_index,
+    const Names & keys,
+    const AggregateDescriptions & aggregates,
+    const ProjectionDescription & projection,
+    AggregateProjectionInfo info,
+    size_t max_set_size_for_match,
+    const char * cannot_compute_reason)
+{
+    /// When the projection has a WHERE, strip the implied conjuncts from the query
+    /// filter so that analyzeAggregateProjection does not require the filter column
+    /// to be computable from projection keys (it is already satisfied by the projection).
+    const auto * original_filter = dag.filter_node;
+    if (projection.where_clause_ast && dag.filter_node && dag.dag)
+        dag.filter_node = buildResidualFilterNode(original_filter, projection.where_clause_ast, *dag.dag);
+
+    if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+    {
+        AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
+        candidate.projection = &projection;
+        candidate.has_filter = (dag.filter_node != nullptr);
+        candidates.real.emplace_back(std::move(candidate));
+    }
+    else
+        candidates.reject_reasons.try_emplace(projection.name, cannot_compute_reason);
+
+    dag.filter_node = original_filter;
+}
+
 /// Matches the explicit aggregate projections against the query: `keys` and the arguments of `aggregates` are
 /// names in `query_index`, the nodes of `dag`. Fills `candidates.real` and the reject reasons.
 static void addRealAggregateProjectionCandidates(
@@ -853,43 +914,38 @@ static void addRealAggregateProjectionCandidates(
     ContextPtr context = reading.getContext();
 
     /// Prefer the user specified projection if any.
-    const auto all_agg_projections = agg_projections;
-    filterProjectionCandidates(agg_projections, context->getSettingsRef()[Setting::preferred_optimize_projection_name].value);
-    rejectProjections(candidates.reject_reasons, all_agg_projections, agg_projections, "the setting preferred_optimize_projection_name names another projection");
+    filterPreferredAggregateProjections(candidates.reject_reasons, agg_projections, context);
 
     candidates.real.reserve(agg_projections.size());
     for (const auto * projection : agg_projections)
     {
         /// Skip projections whose WHERE condition is not implied by the query's filter.
-        if (projection->where_clause_ast)
-        {
-            if (!doesQueryFilterImplyProjectionWhere(dag.filter_node, projection->where_clause_ast, projection->query_ast, context))
-            {
-                candidates.reject_reasons.try_emplace(projection->name, "the query WHERE does not imply the projection WHERE");
-                continue;
-            }
-        }
+        if (!isProjectionWhereImpliedByQuery(candidates.reject_reasons, dag, *projection, context))
+            continue;
 
-        /// When the projection has a WHERE, strip the implied conjuncts from the query
-        /// filter so that analyzeAggregateProjection does not require the filter column
-        /// to be computable from projection keys (it is already satisfied by the projection).
-        const auto * original_filter = dag.filter_node;
-        if (projection->where_clause_ast && dag.filter_node && dag.dag)
-            dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
-
-        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
-        {
-            AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
-            candidate.projection = projection;
-            candidate.has_filter = (dag.filter_node != nullptr);
-            candidates.real.emplace_back(std::move(candidate));
-        }
-        else
-            candidates.reject_reasons.try_emplace(projection->name, cannot_compute_reason);
-
-        dag.filter_node = original_filter;
+        addRealAggregateProjectionCandidate(
+            candidates, dag, query_index, keys, aggregates, *projection,
+            getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns),
+            max_set_size_for_match, cannot_compute_reason);
     }
+}
+
+/// The nodes of the DAG of the query that have the value of a key of the projection as the projection stores it.
+static AggregationThroughJoin::StoredKeys
+findStoredProjectionKeys(const AggregateProjectionInfo & info, const ActionsDAG & query_dag, size_t max_set_size_for_match)
+{
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> proj_key_nodes;
+    for (const auto * key : info.keys)
+        proj_key_nodes.insert(skipAliases(key));
+
+    const auto matches = matchTrees(info.before_aggregation->getOutputs(), query_dag, false /* check_monotonicity */, max_set_size_for_match);
+
+    AggregationThroughJoin::StoredKeys stored_keys;
+    for (const auto & [node, match] : matches)
+        if (match.node && !match.monotonicity && proj_key_nodes.contains(match.node))
+            stored_keys.insert(node);
+
+    return stored_keys;
 }
 
 static AggregateProjectionCandidates getAggregateProjectionCandidates(
@@ -1294,6 +1350,9 @@ static Block makeBlockFromStatistics(
     return block;
 }
 
+/// Returns why a candidate, analyzed for the parts it would read, cannot be used, if it cannot.
+using RejectAnalyzedCandidate = std::function<std::optional<String>(const AggregateProjectionCandidate &)>;
+
 /// Analyzes which parts and marks every candidate would read, and returns the one that reads the fewest marks,
 /// if it reads fewer than the table (or if `relax_projection_checks`). `hypothetical` is the projection of
 /// `EXPLAIN WHATIF`, if the read has one.
@@ -1304,7 +1363,8 @@ static AggregateProjectionCandidate * chooseBestRealCandidate(
     HypotheticalProjection * hypothetical,
     bool relax_projection_checks,
     UseProjectionsResult & result,
-    const LoggerPtr & logger)
+    const LoggerPtr & logger,
+    const RejectAnalyzedCandidate & reject_analyzed_candidate = {})
 {
     const auto & query_info = reading.getQueryInfo();
     const auto metadata = reading.getStorageMetadata();
@@ -1390,6 +1450,16 @@ static AggregateProjectionCandidate * chooseBestRealCandidate(
             result.projection_reject_reasons.try_emplace(candidate.projection->name, stat.description);
             LOG_DEBUG(logger, message);
             continue;
+        }
+
+        if (reject_analyzed_candidate)
+        {
+            if (auto reason = reject_analyzed_candidate(candidate))
+            {
+                stat.description = *reason;
+                result.projection_reject_reasons.try_emplace(candidate.projection->name, std::move(*reason));
+                continue;
+            }
         }
 
         if (best_candidate == nullptr || best_candidate->sum_marks > candidate.sum_marks)
@@ -2001,9 +2071,10 @@ UseProjectionsResult optimizeUseAggregateProjections(
 static bool tryUseAggregateProjectionThroughJoin(
     QueryPlan::Node & node,
     AggregatingStep & aggregating,
-    AggregationThroughJoin::Path path,
+    const AggregationThroughJoin::Path & path,
     QueryPlan::Nodes & nodes,
     const QueryPlanOptimizationSettings & optimization_settings,
+    const Optimization::ExtraSettings & extra_settings,
     UseProjectionsResult & result)
 {
     auto * reading = typeid_cast<ReadFromMergeTree *>(path.reading->step.get());
@@ -2037,22 +2108,45 @@ static bool tryUseAggregateProjectionThroughJoin(
     if (reading->isParallelReadingEnabled())
         return reject_all("the table is under a join and is read by parallel replicas");
 
-    AggregationThroughJoin through_join(aggregating, std::move(path));
-    if (auto analyzed = through_join.analyze(); !analyzed)
-        return reject_all(fmt::format("the table is under a join, and {}", analyzed.error()));
-
+    const auto metadata = reading->getStorageMetadata();
+    const Block key_virtual_columns = reading->getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
+    ContextPtr context = reading->getContext();
     const auto & aggregates = aggregating.getParams().aggregates;
-    const auto & group_keys = through_join.getGroupKeys();
-    auto & query = through_join.getQuery();
-    const auto query_index = through_join.getIndex();
 
+    /// Prefer the user specified projection if any.
+    filterPreferredAggregateProjections(result.projection_reject_reasons, agg_projections, context);
+
+    /// What is read below the joins depends on what the projection stores, so every projection has its own analysis:
+    /// the one of the candidate at the same position.
     AggregateProjectionCandidates candidates;
-    candidates.has_filter = query.filter_node;
-    candidates.optimize_constant_columns_after_filter = query.optimize_constant_columns_after_filter;
-    addRealAggregateProjectionCandidates(
-        candidates, query, query_index, group_keys, aggregates, agg_projections, *reading,
-        optimization_settings.max_set_size_for_projection_match,
-        "the projection cannot compute what the join and the aggregation above it read of the table");
+    VectorWithMemoryTracking<std::unique_ptr<AggregationThroughJoin>> analyses;
+    for (const auto * projection : agg_projections)
+    {
+        auto analysis = std::make_unique<AggregationThroughJoin>(aggregating, path);
+        if (auto traced = analysis->trace(); !traced)
+            return reject_all(fmt::format("the table is under a join, and {}", traced.error()));
+
+        auto & query = analysis->getQuery();
+        if (!isProjectionWhereImpliedByQuery(result.projection_reject_reasons, query, *projection, context))
+            continue;
+
+        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
+        const auto stored_keys = findStoredProjectionKeys(info, *query.dag, optimization_settings.max_set_size_for_projection_match);
+        if (auto found = analysis->findGroupKeys(stored_keys); !found)
+        {
+            result.projection_reject_reasons.try_emplace(projection->name, fmt::format("the table is under a join, and {}", found.error()));
+            continue;
+        }
+
+        const size_t num_candidates = candidates.real.size();
+        addRealAggregateProjectionCandidate(
+            candidates, query, analysis->getIndex(), analysis->getGroupKeys(), aggregates, *projection, std::move(info),
+            optimization_settings.max_set_size_for_projection_match,
+            "the projection cannot compute what the join and the aggregation above it read of the table");
+
+        if (candidates.real.size() != num_candidates)
+            analyses.push_back(std::move(analysis));
+    }
 
     for (auto & [name, reason] : candidates.reject_reasons)
         result.projection_reject_reasons.try_emplace(name, std::move(reason));
@@ -2060,7 +2154,6 @@ static bool tryUseAggregateProjectionThroughJoin(
     if (candidates.real.empty())
         return false;
 
-    ContextPtr context = reading->getContext();
     auto logger = getLogger("optimizeUseAggregateProjections");
     const bool relax_projection_checks
         = context->getSettingsRef()[Setting::force_optimize_projection] || context->getSettingsRef()[Setting::prefer_optimize_projection];
@@ -2073,10 +2166,38 @@ static bool tryUseAggregateProjectionThroughJoin(
     if (parent_reading_select_result->parts_with_ranges.empty() && !relax_projection_checks)
         return reject_all("the read selects no parts");
 
+    auto analysis_of = [&](const AggregateProjectionCandidate & candidate) -> AggregationThroughJoin &
+    {
+        return *analyses[&candidate - candidates.real.data()];
+    };
+
+    auto has_parent_parts_of = [&](const AggregateProjectionCandidate & candidate)
+    {
+        return std::ranges::any_of(
+            parent_reading_select_result->parts_with_ranges,
+            [&](const auto & part) { return candidate.parent_parts.contains(part.data_part.get()); });
+    };
+
+    /// The rows of the parts that do not have the projection are aggregated by the group keys under the joins (see
+    /// below). The group keys and the arguments of the aggregate functions are computed there for every row of these
+    /// parts, while the steps above the joins compute them only for the rows that the joins return.
+    auto reject_analyzed_candidate = [&](const AggregateProjectionCandidate & candidate) -> std::optional<String>
+    {
+        if (has_parent_parts_of(candidate) && analysis_of(candidate).mayThrowBeforeAggregationByGroupKeys())
+            return "the table is under a join, some of its parts do not have the projection, and an expression that would be "
+                   "computed for their rows under the join may throw for the rows that the join removes";
+        return {};
+    };
+
     auto * best_candidate = chooseBestRealCandidate(
-        candidates.real, *reading, *parent_reading_select_result, /*hypothetical=*/nullptr, relax_projection_checks, result, logger);
+        candidates.real, *reading, *parent_reading_select_result, /*hypothetical=*/nullptr, relax_projection_checks, result, logger,
+        reject_analyzed_candidate);
     if (!best_candidate)
         return false;
+
+    auto & through_join = analysis_of(*best_candidate);
+    const auto & group_keys = through_join.getGroupKeys();
+    const auto & query = through_join.getQuery();
 
     const String projection_name = best_candidate->projection->name;
     auto reject_best = [&](const String & reason)
@@ -2092,19 +2213,20 @@ static bool tryUseAggregateProjectionThroughJoin(
     projection_reading->setStepDescription(projection_name, optimization_settings.max_step_description_length);
 
     QueryPlanStepPtr projection_expression;
-    if (candidates.has_filter && best_candidate->has_filter)
+    const bool has_projection_filter = query.filter_node && best_candidate->has_filter;
+    if (has_projection_filter)
     {
         /// Copy the name: the FilterStep constructor may fold and prune the node it belongs to
         const String filter_column_name = best_candidate->dag.getOutputs().front()->result_name;
         auto filter_step = std::make_unique<FilterStep>(
             projection_reading->getOutputHeader(), std::move(best_candidate->dag), filter_column_name, true);
-        filter_step->setOptimizeConstantColumnsAfterFilter(candidates.optimize_constant_columns_after_filter);
+        filter_step->setOptimizeConstantColumnsAfterFilter(query.optimize_constant_columns_after_filter);
         projection_expression = std::move(filter_step);
     }
     else
         projection_expression = std::make_unique<ExpressionStep>(projection_reading->getOutputHeader(), std::move(best_candidate->dag));
 
-    const auto & projection_header = projection_expression->getOutputHeader();
+    const SharedHeader projection_header = projection_expression->getOutputHeader();
     if (projection_header->columns() != group_keys.size() + aggregates.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Projection {} returns [{}] for the group keys [{}] and {} aggregate functions",
@@ -2119,9 +2241,7 @@ static bool tryUseAggregateProjectionThroughJoin(
     ///         the read of the table, with what was above it
     ///     Expression
     ///       ReadFromMergeTree (the projection)
-    const bool has_parent_parts = std::ranges::any_of(
-        parent_reading_select_result->parts_with_ranges,
-        [&](const auto & part) { return best_candidate->parent_parts.contains(part.data_part.get()); });
+    const bool has_parent_parts = has_parent_parts_of(*best_candidate);
 
     QueryPlanStepPtr before_table_aggregating;
     QueryPlanStepPtr table_aggregating;
@@ -2171,7 +2291,7 @@ static bool tryUseAggregateProjectionThroughJoin(
                 context));
     }
 
-    const auto & converted_header = converting ? converting->getOutputHeader() : projection_header;
+    const SharedHeader converted_header = converting ? converting->getOutputHeader() : projection_header;
 
     QueryPlanStepPtr union_step;
     if (has_parent_parts)
@@ -2207,6 +2327,19 @@ static bool tryUseAggregateProjectionThroughJoin(
 
     auto * replacement = add_node(std::move(projection_reading), nullptr);
     replacement = add_node(std::move(projection_expression), replacement);
+
+    /// The filter has the expressions of the source as well, which the source may compute above its filters: only
+    /// for the rows that they return. Compute them after the filter here too, as for a filter that an expression
+    /// was merged into. Not an optimization here, so it does not depend on the setting `query_plan_split_filter`.
+    if (has_projection_filter)
+    {
+        trySplitFilter(replacement, nodes, extra_settings);
+        if (!blocksHaveEqualStructure(*replacement->step->getOutputHeader(), *projection_header))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The filter of projection {} returns [{}] after it was split, and [{}] before",
+                projection_name, replacement->step->getOutputHeader()->dumpStructure(), projection_header->dumpStructure());
+    }
+
     if (converting)
         replacement = add_node(std::move(converting), replacement);
 
@@ -2228,7 +2361,8 @@ static bool tryUseAggregateProjectionThroughJoin(
 UseProjectionsResult optimizeUseAggregateProjectionsThroughJoin(
     QueryPlan::Node & node,
     QueryPlan::Nodes & nodes,
-    const QueryPlanOptimizationSettings & optimization_settings)
+    const QueryPlanOptimizationSettings & optimization_settings,
+    const Optimization::ExtraSettings & extra_settings)
 {
     UseProjectionsResult result;
 
@@ -2236,8 +2370,8 @@ UseProjectionsResult optimizeUseAggregateProjectionsThroughJoin(
     if (!aggregating || !aggregating->canUseProjection() || aggregating->getParams().only_merge)
         return result;
 
-    for (auto & path : AggregationThroughJoin::findPaths(node))
-        if (tryUseAggregateProjectionThroughJoin(node, *aggregating, std::move(path), nodes, optimization_settings, result))
+    for (const auto & path : AggregationThroughJoin::findPaths(node))
+        if (tryUseAggregateProjectionThroughJoin(node, *aggregating, path, nodes, optimization_settings, extra_settings, result))
             break;
 
     return result;

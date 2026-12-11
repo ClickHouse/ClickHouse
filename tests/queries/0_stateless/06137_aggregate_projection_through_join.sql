@@ -4,7 +4,7 @@
 -- `force_optimize_projection` makes a query fail with PROJECTION_NOT_USED if it does not read a projection.
 
 SET enable_analyzer = 1, enable_parallel_replicas = 0, optimize_use_projections = 1, optimize_use_aggregate_projections_through_join = 1,
-    query_plan_use_new_logical_join_step = 1, join_use_nulls = 0, max_rows_to_group_by = 0, short_circuit_function_evaluation = 'enable';
+    query_plan_use_new_logical_join_step = 1, join_use_nulls = 0, max_rows_to_group_by = 0;
 
 DROP TABLE IF EXISTS fact;
 DROP TABLE IF EXISTS fact_mixed;
@@ -44,10 +44,10 @@ SELECT toDate(f.ts) AS day, d.name, sum(f.value), count() FROM fact AS f INNER J
 WHERE d.weight < 3 GROUP BY day, d.name ORDER BY day, d.name LIMIT 5
 SETTINGS force_optimize_projection = 1;
 
-SELECT '-- an expression under a function with short-circuit evaluation stays above the join: here it would divide by zero';
-SELECT if(d.weight > 100, intDiv(100, f.dim_id), 0) AS k, sum(f.value), count() FROM fact AS f INNER JOIN dim AS d ON f.dim_id = d.id
-GROUP BY k ORDER BY k
-SETTINGS force_optimize_projection = 1;
+SELECT '-- an expression of a subquery above its filter is computed after the filter on the projection as well: before it, it would divide by zero';
+SELECT f.k, sum(f.value), count() FROM (SELECT intDiv(100, toDate(ts) - toDate('2026-01-01')) AS k, dim_id, value FROM fact WHERE toDate(ts) > '2026-01-01') AS f
+INNER JOIN dim AS d ON f.dim_id = d.id GROUP BY f.k ORDER BY f.k LIMIT 3
+SETTINGS force_optimize_projection = 1, enable_join_runtime_filters = 0, optimize_move_to_prewhere = 0;
 
 SELECT '-- filters of the table, of the other table, and of both';
 SELECT d.name, sum(f.value), count() FROM fact AS f INNER JOIN dim AS d ON f.dim_id = d.id
@@ -64,12 +64,14 @@ SETTINGS force_optimize_projection = 1;
 SELECT d.name, sum(f.value), count() FROM dim AS d RIGHT JOIN fact AS f ON f.dim_id = d.id GROUP BY d.name ORDER BY d.name
 SETTINGS force_optimize_projection = 1;
 
-SELECT '-- SEMI, ANTI and ANY LEFT JOIN';
+SELECT '-- SEMI and ANY LEFT JOIN';
 SELECT f.dim_id, sum(f.value), count() FROM fact AS f SEMI LEFT JOIN dim AS d ON f.dim_id = d.id GROUP BY f.dim_id ORDER BY f.dim_id
 SETTINGS force_optimize_projection = 1;
-SELECT f.dim_id, sum(f.value), count() FROM fact AS f ANTI LEFT JOIN dim AS d ON f.dim_id = d.id GROUP BY f.dim_id ORDER BY f.dim_id
-SETTINGS force_optimize_projection = 1;
 SELECT sum(f.value), count() FROM fact AS f ANY LEFT JOIN dim AS d ON f.dim_id = d.id
+SETTINGS force_optimize_projection = 1;
+
+SELECT '-- ANTI JOIN; an expression that the projection does not store stays above the join: under it, it would divide by zero for the rows that the join removes';
+SELECT intDiv(100, f.dim_id) AS k, sum(f.value), count() FROM fact AS f ANTI LEFT JOIN dim AS d ON f.dim_id = d.id GROUP BY k ORDER BY k
 SETTINGS force_optimize_projection = 1;
 
 SELECT '-- two joins, a subquery on the other side, USING';
@@ -104,17 +106,21 @@ SELECT '-- some parts do not have the projection';
 CREATE TABLE fact_mixed (ts DateTime('UTC'), dim_id UInt32, user_id UInt64, value UInt64) ENGINE = MergeTree ORDER BY (ts, user_id);
 SYSTEM STOP MERGES fact_mixed;
 INSERT INTO fact_mixed SELECT toDateTime('2026-01-01 00:00:00', 'UTC') + number * 600, number % 10, number, number FROM numbers(5000);
-ALTER TABLE fact_mixed ADD PROJECTION by_dim (SELECT dim_id, toDate(ts), sum(value), count(), max(value) GROUP BY dim_id, toDate(ts));
+ALTER TABLE fact_mixed ADD PROJECTION by_dim (SELECT dim_id, toDate(ts), dim_id * 2, sum(value), count(), max(value) GROUP BY dim_id, toDate(ts), dim_id * 2);
 INSERT INTO fact_mixed SELECT toDateTime('2026-01-01 00:00:00', 'UTC') + number * 600, number % 10, number, number FROM numbers(5000, 5000);
 
 -- Only the part without the projection is read from the table: 5000 rows of 10000.
 SELECT d.name, sum(f.value), count(), max(f.value) FROM fact_mixed AS f INNER JOIN dim AS d ON f.dim_id = d.id GROUP BY d.name ORDER BY d.name
 SETTINGS force_optimize_projection = 1, max_rows_to_read = 6000;
-SELECT toDate(f.ts) AS day, d.name, sum(f.value), count() FROM fact_mixed AS f LEFT JOIN dim AS d ON f.dim_id = d.id
-WHERE f.dim_id != 5 GROUP BY day, d.name ORDER BY day, d.name LIMIT 5 OFFSET 100
-SETTINGS force_optimize_projection = 1;
 SELECT sum(f.value), count(), max(f.value) FROM fact_mixed AS f INNER JOIN dim AS d ON f.dim_id = d.id WHERE d.name = 'absent'
 SETTINGS force_optimize_projection = 1;
+-- A stored expression is a key under the join for the rows of the part without the projection as well, if it cannot throw.
+SELECT f.dim_id * 2 AS twice, d.name, sum(f.value), count() FROM fact_mixed AS f LEFT JOIN dim AS d ON f.dim_id = d.id
+GROUP BY twice, d.name ORDER BY twice, d.name LIMIT 5 OFFSET 3
+SETTINGS force_optimize_projection = 1;
+-- `toDate` is not known to never throw, and for these rows it would be computed under the join: for the rows that the join removes too.
+SELECT toDate(f.ts) AS day, d.name, sum(f.value) FROM fact_mixed AS f LEFT JOIN dim AS d ON f.dim_id = d.id GROUP BY day, d.name ORDER BY day, d.name
+SETTINGS force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
 
 DROP TABLE fact;
 DROP TABLE fact_mixed;

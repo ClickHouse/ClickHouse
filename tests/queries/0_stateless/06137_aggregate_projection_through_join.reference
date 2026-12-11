@@ -12,8 +12,10 @@ second	4996000	1000	9991
 2026-01-01	name2	1080	15
 2026-01-01	second	1065	15
 2026-01-02	name0	3010	14
--- an expression under a function with short-circuit evaluation stays above the join: here it would divide by zero
-0	44984000	9000
+-- an expression of a subquery above its filter is computed after the filter on the projection as well: before it, it would divide by zero
+1	20715017	2389
+2	13482116	2203
+3	4479724	1037
 -- filters of the table, of the other table, and of both
 name0	3999849	553
 name1	4004866	554
@@ -30,7 +32,7 @@ name0	14994000	3000
 name1	14997000	3000
 name2	9997000	2000
 second	4996000	1000
--- SEMI, ANTI and ANY LEFT JOIN
+-- SEMI and ANY LEFT JOIN
 0	4995000	1000
 1	4996000	1000
 2	4997000	1000
@@ -39,9 +41,10 @@ second	4996000	1000
 5	5000000	1000
 6	5001000	1000
 7	5002000	1000
-8	5003000	1000
-9	5004000	1000
 49995000	10000
+-- ANTI JOIN; an expression that the projection does not store stays above the join: under it, it would divide by zero for the rows that the join removes
+11	5004000	1000
+12	5003000	1000
 -- two joins, a subquery on the other side, USING
 name0	14994000	3000
 name1	19993000	4000
@@ -67,9 +70,9 @@ name0	14994000	3000	9996
 name1	14997000	3000	9997
 name2	9997000	2000	9995
 second	4996000	1000	9991
-2026-01-21		82698	28
-2026-01-21	name0	129859	44
-2026-01-21	name1	126879	43
-2026-01-21	name2	44280	15
-2026-01-21	second	44265	15
 0	0	0
+4	name2	4997000	1000
+6	name0	4998000	1000
+8	name1	4999000	1000
+10	name2	5000000	1000
+12	name0	5001000	1000

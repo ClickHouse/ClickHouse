@@ -6,6 +6,7 @@
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <expected>
@@ -59,9 +60,13 @@ bool canPassGroupedRowsThroughJoin(JoinKind kind, JoinStrictness strictness, Joi
 ///   computed before the joins.
 ///
 /// The group keys are found by the analysis: the columns of the table that the steps above it read, and the
-/// expressions computed above the joins from the columns of the table alone, which are moved below the joins. So
-/// `GROUP BY toDate(fact.time)` asks for the key `toDate(time)`, not for `time`. An expression that is an argument of
-/// a function with short-circuit evaluation is not moved: below the joins it would be evaluated for every row.
+/// expressions that the steps above the joins compute from the columns of the table alone and that the replacement
+/// stores (`StoredKeys`), which are read below the joins in place of being computed above them. So for a projection
+/// by `toDate(time)`, `GROUP BY toDate(fact.time)` asks for the key `toDate(time)`, not for `time`.
+///
+/// Nothing else is moved below the joins, where it would be computed for the rows that the joins remove as well, and
+/// could throw for them: `intDiv(10, fact.k)` for the rows with `k = 0` that an `ANTI JOIN` removes. A stored
+/// expression was computed for every row when the projection was written, and reading it computes nothing.
 class AggregationThroughJoin
 {
 public:
@@ -90,14 +95,25 @@ public:
     AggregationThroughJoin(const AggregationThroughJoin &) = delete;
     AggregationThroughJoin & operator=(const AggregationThroughJoin &) = delete;
 
-    /// Finds the group keys. Returns why the table cannot be replaced, if it cannot. Does not change the plan.
-    std::expected<void, String> analyze();
+    /// Follows the columns of the table through the steps up to the aggregation. Returns why the table cannot be
+    /// replaced, if it cannot. Does not change the plan.
+    std::expected<void, String> trace();
 
-    /// What follows is for an analyzed path.
+    /// What follows is for a traced path.
 
-    /// The expressions and filters of the source merged into one DAG over the columns of the table, extended with the
-    /// group keys and the arguments of the aggregate functions.
+    /// The expressions and filters of the source merged into one DAG over the columns of the table (the table DAG),
+    /// extended with what the steps above compute from the columns of the table alone: after `findGroupKeys`, with
+    /// the group keys and the arguments of the aggregate functions.
     [[nodiscard]] QueryDAG & getQuery() { return query; }
+
+    /// The nodes of the table DAG whose values the replacement stores, so that it returns them without computing.
+    using StoredKeys = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
+
+    /// Finds the group keys for a replacement that stores `stored_keys`. To be called once. Returns why the table
+    /// cannot be replaced, if it cannot. Does not change the plan.
+    std::expected<void, String> findGroupKeys(const StoredKeys & stored_keys);
+
+    /// What follows is for a path with the group keys.
 
     /// The group keys, which the replacement returns under these names, in this order, followed by the states of the
     /// aggregate functions under the names of the aggregates.
@@ -114,6 +130,10 @@ public:
     /// The DAG over the header of the source that computes the group keys and the arguments of the aggregate
     /// functions, for an aggregation by the group keys of the rows that are not replaced.
     [[nodiscard]] ActionsDAG getActionsBeforeAggregationByGroupKeys() const;
+
+    /// Whether a function of that DAG may throw. It is computed below the joins, for the rows that the joins remove
+    /// as well, while the steps above the joins compute the same for the rows that remain.
+    [[nodiscard]] bool mayThrowBeforeAggregationByGroupKeys() const;
 
     /// Rewrites the steps up to the aggregation for a replacement of the source with this header: the group keys,
     /// then the states. The plan is not changed: the rewritten steps are kept until `apply`. Returns why the steps
@@ -153,11 +173,11 @@ private:
 
         /// The positions of the output header that the step above needs.
         VectorWithMemoryTracking<bool> needed;
-        /// The nodes of `dag` that are replaced by a group key computed below the joins: the index of the key.
+        /// The nodes of `dag` that are replaced by a group key read below the joins: the index of the key.
         UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> moved_nodes;
     };
 
-    /// A group key that is not a column of the source: an expression of a step above a join.
+    /// A group key that is not a column of the source: an expression of a step above a join that the replacement stores.
     struct MovedKey
     {
         String name;
@@ -180,7 +200,7 @@ private:
     std::expected<void, String> traceStep(size_t index, const NamedTableNodes & input_table_nodes);
     Traced traceNode(StepInfo & info, const ActionsDAG::Node * node, const NamedTableNodes & input_table_nodes);
     /// The positions of the input header that the step needs, given the ones needed of it.
-    std::expected<VectorWithMemoryTracking<bool>, String> findNeededInputs(size_t index);
+    std::expected<VectorWithMemoryTracking<bool>, String> findNeededInputs(size_t index, const StoredKeys & stored_keys);
     size_t addMovedKey(const ActionsDAG::Node * table_node, size_t reader);
 
     Rebuilt rebuildExpression(size_t index, const Rebuilt & child);

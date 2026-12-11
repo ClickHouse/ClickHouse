@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/aggregationThroughJoin.h>
 
+#include <Columns/ColumnConst.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/JoinExpressionActions.h>
@@ -130,13 +131,6 @@ bool isConstant(const ActionsDAG::Node & node)
     return skipAliases(&node)->type == ActionsDAG::ActionType::COLUMN;
 }
 
-/// Whether the function may leave its arguments not evaluated for some rows.
-bool isShortCircuit(const ActionsDAG::Node & node)
-{
-    IFunctionBase::ShortCircuitSettings settings;
-    return node.function_base && node.function_base->isShortCircuit(settings, node.children.size());
-}
-
 VectorWithMemoryTracking<size_t> positionsOfFalse(const VectorWithMemoryTracking<bool> & flags)
 {
     VectorWithMemoryTracking<size_t> positions;
@@ -165,7 +159,7 @@ AggregationThroughJoin::AggregationThroughJoin(const AggregatingStep & aggregati
 {
 }
 
-std::expected<void, String> AggregationThroughJoin::analyze()
+std::expected<void, String> AggregationThroughJoin::trace()
 {
     if (!query.build(*path.source))
         return std::unexpected("the steps between the join and the read cannot be rewritten onto a projection");
@@ -218,10 +212,19 @@ std::expected<void, String> AggregationThroughJoin::analyze()
         }
     }
 
+    return {};
+}
+
+std::expected<void, String> AggregationThroughJoin::findGroupKeys(const StoredKeys & stored_keys)
+{
+    chassert(group_keys.empty() && moved_keys.empty() && source_needed.empty());
+
+    const auto & source_header = *path.source->step->getOutputHeader();
+
     /// Top-down: what every step needs of the step below it.
     for (size_t index = 0; index < path.steps.size(); ++index)
     {
-        auto needed_inputs = findNeededInputs(index);
+        auto needed_inputs = findNeededInputs(index, stored_keys);
         if (!needed_inputs)
             return std::unexpected(needed_inputs.error());
 
@@ -465,7 +468,8 @@ size_t AggregationThroughJoin::addMovedKey(const ActionsDAG::Node * table_node, 
     return moved_keys.size() - 1;
 }
 
-std::expected<VectorWithMemoryTracking<bool>, String> AggregationThroughJoin::findNeededInputs(size_t index)
+std::expected<VectorWithMemoryTracking<bool>, String>
+AggregationThroughJoin::findNeededInputs(size_t index, const StoredKeys & stored_keys)
 {
     auto & info = infos[index];
     const auto & node = *path.steps[index].node;
@@ -484,12 +488,7 @@ std::expected<VectorWithMemoryTracking<bool>, String> AggregationThroughJoin::fi
     const auto & input_header = *node.children.front()->step->getOutputHeader();
     VectorWithMemoryTracking<bool> needed(input_header.columns(), false);
 
-    /// The nodes that are evaluated for every row, and the ones that are arguments of a function with short-circuit
-    /// evaluation, like `if` and `and`, which may be evaluated for a part of the rows only: for the rows where they do
-    /// not throw, or are not expensive. Only an expression of the former is moved below the joins, where it is evaluated
-    /// for every row of the table. The latter stay where they are, and the columns they read are needed.
     ActionsDAG::NodeRawConstPtrs stack;
-    ActionsDAG::NodeRawConstPtrs lazy_stack;
     for (size_t position = 0; position < info.needed.size(); ++position)
         if (info.needed[position])
             stack.push_back(info.header_nodes[position]);
@@ -497,46 +496,41 @@ std::expected<VectorWithMemoryTracking<bool>, String> AggregationThroughJoin::fi
         stack.push_back(info.filter_node);
 
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
-    for (const bool is_lazy : {false, true})
+    while (!stack.empty())
     {
-        auto & current_stack = is_lazy ? lazy_stack : stack;
-        while (!current_stack.empty())
-        {
-            const auto * current = current_stack.back();
-            current_stack.pop_back();
-            if (!visited.insert(current).second)
-                continue;
+        const auto * current = stack.back();
+        stack.pop_back();
+        if (!visited.insert(current).second)
+            continue;
 
-            switch (current->type)
+        switch (current->type)
+        {
+            case ActionsDAG::ActionType::INPUT:
             {
-                case ActionsDAG::ActionType::INPUT:
-                {
-                    needed[input_header.getPositionByName(current->result_name)] = true;
-                    break;
-                }
-                case ActionsDAG::ActionType::COLUMN:
-                    break;
-                case ActionsDAG::ActionType::ALIAS:
-                {
-                    current_stack.push_back(current->children.front());
-                    break;
-                }
-                case ActionsDAG::ActionType::FUNCTION:
-                {
-                    /// An expression over the columns of the table alone is computed below the joins, as a group key:
-                    /// the table may have a projection by the expression, and not by its arguments.
-                    const auto & traced = info.traced.at(current);
-                    if (!is_lazy && traced.reads_table && !isLambda(*current) && !isConstant(*traced.node))
-                        info.moved_nodes.emplace(current, addMovedKey(traced.node, index));
-                    else if (!is_lazy && isShortCircuit(*current))
-                        lazy_stack.insert(lazy_stack.end(), current->children.begin(), current->children.end());
-                    else
-                        current_stack.insert(current_stack.end(), current->children.begin(), current->children.end());
-                    break;
-                }
-                default:
-                    return std::unexpected("an expression above the join has an action that cannot be rewritten");
+                needed[input_header.getPositionByName(current->result_name)] = true;
+                break;
             }
+            case ActionsDAG::ActionType::COLUMN:
+                break;
+            case ActionsDAG::ActionType::ALIAS:
+            {
+                stack.push_back(current->children.front());
+                break;
+            }
+            case ActionsDAG::ActionType::FUNCTION:
+            {
+                /// An expression over the columns of the table alone that the replacement stores is read below the
+                /// joins, as a group key: the replacement may store the expression, and not its arguments. Anything
+                /// else stays where it is, computed for the rows that the joins return, and asks for its arguments.
+                const auto & traced = info.traced.at(current);
+                if (traced.reads_table && stored_keys.contains(traced.node) && !isLambda(*current) && !isConstant(*traced.node))
+                    info.moved_nodes.emplace(current, addMovedKey(traced.node, index));
+                else
+                    stack.insert(stack.end(), current->children.begin(), current->children.end());
+                break;
+            }
+            default:
+                return std::unexpected("an expression above the join has an action that cannot be rewritten");
         }
     }
 
@@ -592,6 +586,42 @@ ActionsDAG AggregationThroughJoin::getActionsBeforeAggregationByGroupKeys() cons
             dag.addInput(column.name, column.type);
 
     return dag;
+}
+
+bool AggregationThroughJoin::mayThrowBeforeAggregationByGroupKeys() const
+{
+    /// The columns of the source are computed by the source, as they were.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    for (const auto & [_, node] : source_table_nodes)
+        visited.insert(node);
+
+    auto stack = group_key_nodes;
+    for (const auto & [_, node] : argument_nodes)
+        stack.push_back(node);
+
+    while (!stack.empty())
+    {
+        const auto * current = stack.back();
+        stack.pop_back();
+        if (!visited.insert(current).second)
+            continue;
+
+        if (current->type == ActionsDAG::ActionType::FUNCTION)
+        {
+            DataTypesWithConstInfo arguments;
+            arguments.reserve(current->children.size());
+            for (const auto * child : current->children)
+                arguments.push_back({child->result_type, child->column && isColumnConst(*child->column)});
+
+            /// `IFunctionBase::canThrow` is conservative: a function that does not say whether it can throw is assumed to.
+            if (!current->function_base || current->function_base->canThrow(arguments))
+                return true;
+        }
+
+        stack.insert(stack.end(), current->children.begin(), current->children.end());
+    }
+
+    return false;
 }
 
 std::expected<void, String> AggregationThroughJoin::prepare(const SharedHeader & replacement_header)

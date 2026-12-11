@@ -403,7 +403,7 @@ void optimizeTreeSecondPass(
     {
         traverseQueryPlan(stack, root, [&](auto & frame_node)
         {
-            auto result = optimizeUseAggregateProjectionsThroughJoin(frame_node, nodes, optimization_settings);
+            auto result = optimizeUseAggregateProjectionsThroughJoin(frame_node, nodes, optimization_settings, extra_settings);
             projection_reject_reasons.merge(result.projection_reject_reasons);
             if (result.applied_projection)
                 applied_projection_names.insert(*result.applied_projection);
