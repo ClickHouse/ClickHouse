@@ -55,3 +55,4 @@ ordered the code.
 
 The threads of the server interleave, so the order differs slightly between two runs, and so does the layout of the
 code between two builds of the same source.
+The nightly check of reproducible builds (`ci/jobs/reproducible_build.py`) builds without the tracing for this reason.
