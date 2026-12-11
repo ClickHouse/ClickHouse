@@ -79,6 +79,18 @@ SELECT h = hostName(), k, count() FROM (SELECT hostName() AS h, k FROM t_keys_in
 SELECT explain LIKE '%Keys: %, k' AS two_keys FROM (EXPLAIN SELECT h, k, count() FROM (SELECT hostName() AS h, k FROM t_keys_in_subquery) GROUP BY h, k) WHERE explain LIKE '%Keys:%';
 SELECT explain LIKE '%Keys: %, k' AS two_keys FROM (EXPLAIN SELECT h, k, count() FROM (SELECT concat(toString(k), hostName()) AS h, k FROM t_keys_in_subquery) GROUP BY h, k) WHERE explain LIKE '%Keys:%';
 
+SELECT '-- in a distributed query a constant of a server is a function, and every server that runs the subquery calculates its own value';
+SELECT h, k, count() FROM (SELECT shardNum() AS h, dummy AS k FROM remote('127.0.0.{1,2}', system.one) LIMIT 10) GROUP BY h, k ORDER BY h, k;
+SELECT h, k, count() FROM (SELECT shardNum() AS h, dummy AS k FROM remote('127.0.0.{1,2}', system.one)) GROUP BY h, k ORDER BY h, k;
+SELECT h, k, count() FROM (SELECT shardNum() * 10 + dummy AS h, dummy AS k FROM remote('127.0.0.{1,2}', system.one) LIMIT 10) GROUP BY h, k ORDER BY h, k;
+SELECT explain LIKE '%Keys: %, %' AS two_keys FROM (EXPLAIN SELECT h, k, count() FROM (SELECT shardNum() AS h, dummy AS k FROM remote('127.0.0.{1,2}', system.one) LIMIT 10) GROUP BY h, k) WHERE explain LIKE '%Keys:%';
+
+SELECT '-- a subquery with its own settings can calculate another value from the same arguments';
+SELECT k, x, count() FROM (SELECT dummy AS k, toString(toDateTime(dummy)) AS x FROM remote('127.0.0.2', system.one) SETTINGS session_timezone = 'Asia/Tokyo') WHERE x = '1970-01-01 09:00:00' GROUP BY k, x ORDER BY k SETTINGS session_timezone = 'UTC';
+SELECT k, x, count() FROM (SELECT dummy AS k, toString(toDateTime(dummy)) AS x FROM remote('127.0.0.2', system.one) LIMIT 10 SETTINGS session_timezone = 'Asia/Tokyo') WHERE x = '1970-01-01 09:00:00' GROUP BY k, x ORDER BY k SETTINGS session_timezone = 'UTC';
+SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN SELECT k, x, count() FROM (SELECT k, toString(toDateTime(k)) AS x FROM t_keys_in_subquery SETTINGS session_timezone = 'Asia/Tokyo') GROUP BY k, x SETTINGS session_timezone = 'UTC') WHERE explain LIKE '%Keys:%';
+SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN SELECT k, x, count() FROM (SELECT k, toString(toDateTime(k)) AS x FROM t_keys_in_subquery) GROUP BY k, x SETTINGS session_timezone = 'UTC') WHERE explain LIKE '%Keys:%';
+
 SELECT '-- totals keep the defaults of the keys';
 SELECT k, x, count() FROM (SELECT *, k + 1 AS x FROM t_keys_in_subquery WHERE k < 2) GROUP BY k, x WITH TOTALS ORDER BY k;
 SELECT k, x, sum(c) FROM (SELECT k, k + 1 AS x, count() AS c FROM t_keys_in_subquery WHERE k < 2 GROUP BY k WITH TOTALS) GROUP BY k, x ORDER BY k;

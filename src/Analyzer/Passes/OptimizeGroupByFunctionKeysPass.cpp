@@ -50,8 +50,12 @@ bool isDeterministicFunctionOfColumns(const QueryTreeNodePtr & expression)
             {
                 const auto & function_node = node->as<const FunctionNode &>();
                 /// Aggregate and window functions have no ordinary function. `arrayJoin` multiplies the rows.
+                /// A function like `shardNum` or `tcpPort` is a constant of a server, not of the query: in a distributed
+                /// query it is not replaced by a constant, and every server that runs the subquery calculates its own value.
+                /// A function that is deterministic only in the scope of a query depends on where and when it is calculated.
                 const auto function = function_node.getFunction();
-                if (!function || !function->isDeterministicInScopeOfQuery() || function->isStateful()
+                if (!function || !function->isDeterministic() || !function->isDeterministicInScopeOfQuery()
+                    || function->isStateful() || function->isServerConstant()
                     || function_node.getFunctionName() == "arrayJoin")
                     return false;
 
@@ -186,6 +190,11 @@ void replaceKeysCalculatedInSubquery(QueryNode & query)
     /// and so do the rows that `WITH FILL` adds: the expression does not describe such rows.
     if (subquery->isGroupByWithTotals() || subquery->isGroupByWithRollup() || subquery->isGroupByWithCube()
         || subquery->isGroupByWithGroupingSets() || hasFill(*subquery) || hasFill(query))
+        return;
+
+    /// With its own settings, the subquery can calculate another value from the same arguments than the query does:
+    /// the time zone of the session, the format of dates and numbers, the handling of overflows and of NULL.
+    if (subquery->hasSettingsChanges())
         return;
 
     const auto & projection_columns = subquery->getProjectionColumns();

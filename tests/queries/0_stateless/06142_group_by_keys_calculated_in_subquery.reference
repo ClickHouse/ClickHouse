@@ -100,6 +100,19 @@ Keys: toFloat64(k), toFloat64(k) + 1
 1	1	100
 1
 1
+-- in a distributed query a constant of a server is a function, and every server that runs the subquery calculates its own value
+1	0	1
+2	0	1
+1	0	1
+2	0	1
+10	0	1
+20	0	1
+1
+-- a subquery with its own settings can calculate another value from the same arguments
+0	1970-01-01 09:00:00	1
+0	1970-01-01 09:00:00	1
+Keys: k, toString(toDateTime(k))
+Keys: k
 -- totals keep the defaults of the keys
 0	1	100
 1	2	100
