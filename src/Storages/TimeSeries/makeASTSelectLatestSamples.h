@@ -15,7 +15,7 @@ namespace DB
 ///
 /// The series are grouped by their tags, so a series matched by several selectors, or stored under several identifiers
 /// with the same tags, is returned once. The query returns the columns:
-///   `tags`           - Array(Tuple(String, String)), the tags of the series;
+///   `tags`           - Map(String, String), the tags of the series;
 ///   `last_value`     - Nullable(Float64), the value of the latest sample;
 ///   `last_timestamp` - Nullable(DateTime64(3)), the timestamp of the latest sample.
 /// A series whose latest sample is a stale marker is not returned. Rows are sorted by the metric name, then by the tags.

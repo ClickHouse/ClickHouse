@@ -93,7 +93,7 @@ void SerializationFixedString::deserializeBinary(IColumn & column, ReadBuffer & 
 
 void SerializationFixedString::serializeBinaryBulk(const IColumn & column, WriteBuffer & ostr, size_t offset, size_t limit) const
 {
-    const ColumnFixedString::Chars & data = typeid_cast<const ColumnFixedString &>(column).getChars();
+    ColumnFixedString::CharsView data = typeid_cast<const ColumnFixedString &>(column).getChars();
 
     size_t size = data.size() / n;
 

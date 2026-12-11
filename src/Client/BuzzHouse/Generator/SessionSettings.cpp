@@ -323,9 +323,9 @@ String generateNextCodecStringForType(RandomGenerator & rg, const SQLType * tp, 
             pool.emplace_back("PCO");
             if (static_cast<const FloatType *>(leaf)->size >= 32)
             {
-                /// Gorilla, FPC, ALP support Float32 and Float64 but not BFloat16.
+                /// Gorilla, FPC, ALP, Wallaby support Float32 and Float64 but not BFloat16.
                 /// SZ3 is lossy and Float32/Float64-only (rejected on Map keys and untyped codec settings).
-                pool.insert(pool.end(), {"Gorilla", "FPC", "ALP"});
+                pool.insert(pool.end(), {"Gorilla", "FPC", "ALP", "Wallaby"});
                 if (lossy)
                     pool.emplace_back("SZ3");
             }
@@ -476,7 +476,6 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"distributed_plan_join_runtime_filters", trueOrFalseSetting},
        {"distributed_plan_partial_aggregation_before_shuffle", trueOrFalseSetting},
        {"enable_adaptive_aggregator", trueOrFalseSetting},
-       {"enable_adaptive_memory_spill_scheduler", trueOrFalseSetting},
        {"enable_add_distinct_to_in_subqueries", trueOrFalseSetting},
        {"enable_automatic_decision_for_merging_across_partitions_for_final", trueOrFalseSetting},
        {"enable_cascades_optimizer", trueOrFalseSetting},
@@ -501,6 +500,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"enable_parallel_single_level_merge_by_index", trueOrFalseSetting},
        {"enable_producing_buckets_out_of_order_in_aggregation", trueOrFalseSetting},
        {"enable_robin_hood_hash_for_joins", trueOrFalseSetting},
+       {"enable_robin_hood_hash_under_memory_pressure", trueOrFalseSetting},
        {"enable_software_prefetch_in_join", trueOrFalseSetting},
        {"external_storage_push_down_limit", trueOrFalseSetting},
        {"group_by_top_k_optimization_shared_boundary", trueOrFalseSetting},
@@ -710,7 +710,9 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"query_plan_optimize_prewhere", trueOrFalseSetting},
        {"query_plan_propagate_predicate_across_join", trueOrFalseSetting},
        {"query_plan_push_down_limit", trueOrFalseSetting},
+       {"query_plan_push_down_limit_below_limit_by", trueOrFalseSetting},
        {"query_plan_push_down_volume_reducing_functions", trueOrFalseSetting},
+       {"query_plan_remove_unused_subcolumns", trueOrFalseSetting},
        {"query_plan_push_limit_by_into_sort", trueOrFalseSetting},
        {"query_plan_remove_redundant_distinct", trueOrFalseSetting},
        {"query_plan_remove_redundant_sorting", trueOrFalseSetting},
@@ -1095,9 +1097,6 @@ std::unordered_map<String, CHSetting> serverSettings = {
          false)},
     {"distributed_push_down_limit", trueOrFalseSetting},
     {"do_not_merge_across_partitions_select_final", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_from_env", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_from_zk", trueOrFalseSettingNoOracle},
-    {"dynamic_disk_allow_include", trueOrFalseSettingNoOracle},
     {"empty_result_for_aggregation_by_constant_keys_on_empty_set", trueOrFalseSettingNoOracle},
     {"enable_blob_storage_log", trueOrFalseSettingNoOracle},
     {"enable_blob_storage_log_for_read_operations", trueOrFalseSettingNoOracle},
@@ -1131,6 +1130,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"enable_unaligned_array_join", trueOrFalseSetting},
     {"enable_url_encoding", trueOrFalseSettingNoOracle},
     {"enable_vertical_final", trueOrFalseSettingNoOracle},
+    {"enable_wallaby_codec", trueOrFalseSettingNoOracle},
     {"enable_writes_to_columns_cache", trueOrFalseSetting},
     {"enable_writes_to_query_cache", trueOrFalseSetting},
     {"enable_writes_to_query_cache_on_disk", trueOrFalseSetting},
@@ -1959,6 +1959,16 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          },
          {},
          false)},
+    {"output_format_vortex_compression",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"'default'", "'compact'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
+    {"output_format_vortex_parallel_encoding", trueOrFalseSetting},
     {"output_format_vortex_string_as_string", trueOrFalseSettingNoOracle},
     {"output_format_write_statistics", trueOrFalseSettingNoOracle},
     {"page_cache_inject_eviction", trueOrFalseSettingNoOracle},

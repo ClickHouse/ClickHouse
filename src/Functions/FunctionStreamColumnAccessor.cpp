@@ -1,0 +1,129 @@
+#include <Functions/FunctionStreamColumnAccessor.h>
+#include <Functions/FunctionFactory.h>
+
+#include <Common/Exception.h>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int ILLEGAL_STREAM;
+}
+
+FunctionStreamColumnAccessor::FunctionStreamColumnAccessor(StreamColumn column_, DataTypePtr return_type_)
+    : column(column_)
+    , return_type(std::move(return_type_))
+{
+}
+
+String FunctionStreamColumnAccessor::getName() const
+{
+    return getStreamColumnAccessorName(column);
+}
+
+StreamColumn FunctionStreamColumnAccessor::getStreamColumn() const
+{
+    return column;
+}
+
+size_t FunctionStreamColumnAccessor::getNumberOfArguments() const
+{
+    return 0;
+}
+
+bool FunctionStreamColumnAccessor::isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const
+{
+    return false;
+}
+
+bool FunctionStreamColumnAccessor::isSuitableForConstantFolding() const
+{
+    return false;
+}
+
+bool FunctionStreamColumnAccessor::isDeterministic() const
+{
+    return false;
+}
+
+bool FunctionStreamColumnAccessor::isDeterministicInScopeOfQuery() const
+{
+    return false;
+}
+
+DataTypePtr FunctionStreamColumnAccessor::getReturnTypeImpl(const DataTypes & /*arguments*/) const
+{
+    if (!return_type)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "Function {} reads the column {} of a stream and can be used only in a query of the analyzer over a stream",
+            getName(),
+            getStreamColumnName(column));
+
+    return return_type;
+}
+
+ColumnPtr FunctionStreamColumnAccessor::executeImpl(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const
+{
+    throw Exception(ErrorCodes::ILLEGAL_STREAM,
+        "Function {} reads the column {} of a stream and cannot be calculated",
+        getName(),
+        getStreamColumnName(column));
+}
+
+REGISTER_FUNCTION(StreamColumnAccessor)
+{
+    FunctionDocumentation::Description description = R"(
+Returns the time attribute of the current row of a stream: its event time.
+
+For a row of a table read with `STREAM ... WATERMARK FOR column AS expression` it is the value of that column.
+The value is not a column of a table, so the function cannot be used in `PREWHERE`.
+    )";
+    FunctionDocumentation::Syntax syntax = "timeAttribute()";
+    FunctionDocumentation::Arguments arguments = {};
+    FunctionDocumentation::ReturnedValue returned_value = {
+        "Returns the time attribute of the current row, of the type of the `WATERMARK FOR` column.",
+        {"Date", "Date32", "DateTime", "DateTime64"}};
+    FunctionDocumentation::Examples examples = {
+    {
+        "The time of each row of a stream",
+        R"(
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2);
+
+SELECT x, timeAttribute()
+FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+ORDER BY x;
+        )",
+        R"(
+┌─x─┬─────timeAttribute()─┐
+│ 1 │ 2025-01-01 00:00:10 │
+│ 2 │ 2025-01-01 00:00:20 │
+└───┴─────────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
+
+    factory.registerFunction(
+        getStreamColumnAccessorName(StreamColumn::TimeAttribute),
+        [](ContextPtr) -> FunctionPtr { return std::make_shared<FunctionStreamColumnAccessor>(StreamColumn::TimeAttribute, nullptr); },
+        documentation);
+    factory.registerAlias("rowTime", getStreamColumnAccessorName(StreamColumn::TimeAttribute));
+}
+
+}

@@ -2,6 +2,7 @@
 
 #include <base/defines.h>
 #include <Columns/IColumn_fwd.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <DataTypes/Serializations/SerializationSubstream.h>
 #include <Core/MergeTreeSerializationEnums.h>
 #include <Core/Types.h>
@@ -39,7 +40,6 @@ class ProtobufReader;
 class ProtobufWriter;
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class ISerialization;
 using SerializationPtr = std::shared_ptr<const ISerialization>;
@@ -170,6 +170,9 @@ public:
     static KindStack stringToKindStack(const String & str);
     /// Check if provided kind stack contains specific kind.
     static bool hasKind(const KindStack & kind_stack, Kind kind);
+    /// Throws INCORRECT_DATA if the stack does not start with Default, is not in the canonical order
+    /// (repeats are not in this order), or has a kind that is not in `allowed_kinds`.
+    static void checkKindStack(const KindStack & kind_stack, KindSet allowed_kinds);
 
     /** Binary serialization for range of values in column - for writing to disk/network, etc.
       *

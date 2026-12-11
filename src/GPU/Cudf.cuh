@@ -60,6 +60,9 @@ __host__ DeviceFixedColumn deviceViewOf(const cudf::column_view & column, GPUEle
 /// cuDF sums unsigned integers into signed ones.
 __host__ DeviceFixedColumn deviceViewByBits(const cudf::column_view & column, GPUElementType type);
 
+/// Waits for the stream.
+__host__ cudf::size_type leftOutBy(DeviceBitmask kept, cuda::stream_ref stream);
+
 __host__ std::unique_ptr<cudf::table> keptRows(
     const cudf::table_view & table, DeviceBitmask kept, cudf::size_type left_out, rmm::device_buffer & all_true, cuda::stream_ref stream);
 

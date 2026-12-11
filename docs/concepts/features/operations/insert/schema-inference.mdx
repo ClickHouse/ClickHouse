@@ -138,7 +138,7 @@ Let's create table `hobbies1` with the next structure:
 CREATE TABLE hobbies1
 (
     `id` UInt64,
-    `age` LowCardinality(UInt8),
+    `age` UInt8,
     `name` String,
     `hobbies` Array(String)
 )
@@ -161,7 +161,7 @@ Let's create table `hobbies2` with the next structure:
 CREATE TABLE hobbies2
 (
   `id` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -185,7 +185,7 @@ Let's create table `hobbies3` with the next structure:
 CREATE TABLE hobbies3
 (
   `identifier` UInt64,
-  `age` LowCardinality(UInt8),
+  `age` UInt8,
   `hobbies` Array(String)
 )
   ENGINE = MergeTree
@@ -198,8 +198,8 @@ And insert data from the file `hobbies.jsonl`:
 INSERT INTO hobbies3 SELECT id, age, hobbies FROM file(hobbies.jsonl)
 ```
 
-In this case, column `id` is used in the `SELECT` query, but the table doesn't have this column (it has a column with the name `identifier`),
-so ClickHouse cannot use the structure from the insertion table, and schema inference will be used.
+In this case, column `id` is used in the `SELECT` query, but the table doesn't have this column (it has a column with the name `identifier`).
+The columns of the `SELECT` query are matched with the columns of the table by position, so ClickHouse will still use the structure from the insertion table: column `id` of the file is read with the type of column `identifier`.
 
 **Example 4:**
 

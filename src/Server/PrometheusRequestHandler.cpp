@@ -1,7 +1,9 @@
 #include <Server/PrometheusRequestHandler.h>
 
+#include <IO/CompressionMethod.h>
 #include <IO/HTTPCommon.h>
 #include <IO/ReadBuffer.h>
+#include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 #include <Server/HTTP/exceptionCodeToHTTPStatus.h>
 #include <Server/HTTP/sendExceptionToHTTPClient.h>
@@ -54,7 +56,9 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_http_compression;
     extern const SettingsUInt64 http_response_buffer_size;
+    extern const SettingsInt64 http_zlib_compression_level;
     extern const SettingsString log_comment;
 }
 
@@ -71,7 +75,9 @@ namespace ErrorCodes
     extern const int INCOMPATIBLE_SCHEMA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int NOT_IMPLEMENTED;
+    extern const int PROMETHEUS_REMOTE_WRITE_TIMEOUT;
     extern const int SNAPPY_UNCOMPRESS_FAILED;
+    extern const int TIMEOUT_EXCEEDED;
     extern const int UNSUPPORTED_MEDIA_TYPE;
     extern const int ZSTD_DECODER_FAILED;
 }
@@ -85,7 +91,7 @@ void writePrometheusError(WriteBuffer & out, std::string_view error_type, std::s
     writeString(R"({"status":"error","errorType":")", out);
     writeString(error_type, out);
     writeString(R"(","error":)", out);
-    writeJSONString(message, out, FormatSettings{});
+    writeJSONString(message, out, getDefaultFormatSettings());
     writeChar('}', out);
 }
 
@@ -113,7 +119,14 @@ protected:
     const PrometheusRequestHandlerConfig & config() { return parent().config; }
     PrometheusMetricsWriter & metrics_writer() { return *parent().metrics_writer; }
     LoggerPtr log() { return parent().log; }
-    WriteBuffer & getOutputStream(HTTPServerResponse & response) { return parent().getOutputStream(response); }
+
+    /// Returns the buffer for the response body: the compressing one if the query API enabled compression.
+    WriteBuffer & getOutputStream(HTTPServerResponse & response)
+    {
+        if (parent().compressed_write_buffer)
+            return *parent().compressed_write_buffer;
+        return parent().getOutputStream(response);
+    }
 
 private:
     PrometheusRequestHandler & parent_ref;
@@ -398,7 +411,17 @@ public:
             }
         }
 
-        protocol.write(write_request.timeseries(), write_request.metadata());
+        try
+        {
+            protocol.write(write_request.timeseries(), write_request.metadata());
+        }
+        catch (const Exception & e)
+        {
+            /// A sender drops a batch answered with 408, so a timed-out write gets a 503, which it retries.
+            if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
+                throw Exception(ErrorCodes::PROMETHEUS_REMOTE_WRITE_TIMEOUT, "{}", e.message());
+            throw;
+        }
 
         response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_NO_CONTENT, Poco::Net::HTTPResponse::HTTP_REASON_NO_CONTENT);
         response.setChunkedTransferEncoding(false);
@@ -595,6 +618,8 @@ public:
             /// percent-encoded label name in ".../label/<name>/values" is read correctly.
             const String uri_path = Poco::URI(uri).getPath();
 
+            setResponseCompression(request, response);
+
             if (uri_path.ends_with("/format_query"))
             {
                 /// The format_query endpoint only parses and reformats the given PromQL expression,
@@ -605,9 +630,11 @@ public:
 
             PrometheusHTTPProtocolAPI protocol{table, context};
 
+            /// Sends the whole body before QueryFinish is logged: the compressor first, then the HTTP buffer.
             auto query_finish_callback = [&]()
             {
                 getOutputStream(response).finalize();
+                parent().getOutputStream(response).finalize();
             };
 
             if (uri_path.ends_with("/query_range"))
@@ -715,12 +742,22 @@ public:
             /// Once the response header has been sent we can no longer produce
             /// a well-formed Prometheus error response. So we let the outer handler
             /// abort the chunked stream via cancelWithException() instead.
-            if (response.sent())
+            auto & http_out = parent().getOutputStream(response);
+            if (response.sent() || http_out.count() != http_out.offset())
                 throw;
+
+            /// If the compressor already passed part of the body on, drop it and send the error uncompressed.
+            auto & compressed = parent().compressed_write_buffer;
+            if (compressed && compressed->count() != compressed->offset())
+            {
+                parent().dropped_compressed_write_buffer = std::move(compressed);
+                http_out.setCompressionMethodHeader(CompressionMethod::None);
+            }
 
             /// Drop any partial success body still sitting in the output buffer
             /// before writing the error response.
-            getOutputStream(response).rejectBufferedDataSave();
+            auto & out = getOutputStream(response);
+            out.rejectBufferedDataSave();
 
             if (parent().thread_trace_context)
                 parent().thread_trace_context->root_span.addAttribute(e);
@@ -737,13 +774,38 @@ public:
             WriteBufferFromString error_buf(error_str);
             writePrometheusError(error_buf, server_side_error ? "internal" : "bad_data", e.message());
             error_buf.finalize();
-            writeString(error_str, getOutputStream(response));
+            writeString(error_str, out);
 
             LOG_ERROR(log(), "Error executing query: {}", e.displayText());
         }
     }
 
 private:
+    /// Compresses the response with a method from the Accept-Encoding header, like the HTTP interface does.
+    void setResponseCompression(const HTTPServerRequest & request, HTTPServerResponse & response)
+    {
+        /// Every variant depends on Accept-Encoding, so shared caches must key on it even for an uncompressed one.
+        addVaryField(response, "Accept-Encoding");
+
+        const auto & settings = context->getSettingsRef();
+        CompressionMethod method = chooseHTTPCompressionMethod(request.get("Accept-Encoding", ""));
+        if (method == CompressionMethod::None || !settings[Setting::enable_http_compression])
+            return;
+
+        auto & out = parent().getOutputStream(response);
+        parent().compressed_write_buffer = wrapWriteBufferWithCompressionMethod(
+            &out,
+            method,
+            getContentEncodingCompressionLevel(method, settings[Setting::http_zlib_compression_level]),
+            /* zstd_window_log = */ 0,
+            SnappyMode::Framed,
+            DBMS_DEFAULT_BUFFER_SIZE,
+            /* existing_memory = */ nullptr,
+            /* alignment = */ 0,
+            /* compress_empty = */ false);
+        out.setCompressionMethodHeader(method);
+    }
+
     /// These parameters change which series a client gets, so they are rejected and never ignored.
     static inline const NameSet unsupported_param_names{"extra_label", "extra_filters", "extra_filters[]"};
 
@@ -785,7 +847,7 @@ private:
         promql_tree.parse(query);
 
         writeString(R"({"status":"success","data":)", out);
-        writeJSONString(promql_tree.toString(), out, FormatSettings{});
+        writeJSONString(promql_tree.toString(), out, getDefaultFormatSettings());
         writeChar('}', out);
     }
 
@@ -998,6 +1060,8 @@ void PrometheusRequestHandler::handleRequest(HTTPServerRequest & request, HTTPSe
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault while finalizing the Prometheus response");
         });
+        if (compressed_write_buffer)
+            compressed_write_buffer->finalize();
         getOutputStream(response).finalize();
     }
     catch (...)
@@ -1027,10 +1091,14 @@ void PrometheusRequestHandler::handleRequest(HTTPServerRequest & request, HTTPSe
             message = json.str();
         }
 
-        getOutputStream(response).cancelWithException(request, status.code, message, nullptr);
+        getOutputStream(response).cancelWithException(request, status.code, message, compressed_write_buffer.get());
 
         tryCallOnException();
     }
+
+    /// Only now, because cancelling it before the response is finished would flush it into the response.
+    if (dropped_compressed_write_buffer)
+        dropped_compressed_write_buffer->cancel();
 }
 
 void PrometheusRequestHandler::parseClientTraceContext(const HTTPServerRequest & request)

@@ -10,6 +10,7 @@ iceberg_manifest_decode_thread_pool_queue_size
 max_iceberg_manifest_decode_thread_pool_free_size
 max_iceberg_manifest_decode_thread_pool_size
 storage_metadata_write_full_object_key
+validate_tcp_client_information
 -- Obsolete general settings
 1
 -- Obsolete merge tree settings

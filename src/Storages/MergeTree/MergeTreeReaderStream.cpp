@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Compression/CachedCompressedReadBuffer.h>
@@ -7,12 +8,20 @@
 #include <base/range.h>
 #include <Common/SipHash.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <algorithm>
 #include <utility>
 #include <filesystem>
 #include <IO/ByteRangeSet.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 
 namespace fs = std::filesystem;
+
+namespace ProfileEvents
+{
+    extern const Event RuntimeDataflowStatisticsCountedRanges;
+    extern const Event RuntimeDataflowStatisticsInputNanoseconds;
+}
 
 namespace DB
 {
@@ -117,7 +126,7 @@ void MergeTreeReaderStream::init()
     else if (uncompressed_cache)
     {
         auto buffer = std::make_unique<CachedCompressedReadBuffer>(
-            std::string(fs::path(data_part_storage->getFullPath()) / (path_prefix + data_file_extension)),
+            pathToGenericString(fs::path(data_part_storage->getFullPath()) / (path_prefix + data_file_extension)),
             [this, estimated_sum_mark_range_bytes, read_settings, right_offset]()
                 -> std::unique_ptr<ReadBufferFromFileBase>
             {
@@ -203,7 +212,11 @@ void MergeTreeReaderStream::announceReadRequestMap()
 
 void MergeTreeReaderStream::seekToMarkAndColumn(size_t row_index, size_t column_position)
 {
-    init();
+    if (!initialized)
+    {
+        deferred_seek.emplace(row_index, column_position);
+        return;
+    }
 
     /// All marks of an empty file point to its beginning, so don't load them.
     if (file_size == 0)
@@ -236,6 +249,7 @@ void MergeTreeReaderStream::seekToMarkAndColumn(size_t row_index, size_t column_
 void MergeTreeReaderStream::seekToMark(const MarkInCompressedFile & mark)
 {
     init();
+    deferred_seek.reset();
 
     if (compressed_data_buffer)
     {
@@ -253,19 +267,36 @@ void MergeTreeReaderStream::seekToMark(const MarkInCompressedFile & mark)
 namespace
 {
 
-/// Index of the first mark after `from` that points to a different position, or `marks_count` if
-/// there is none. Marks are non-decreasing positions in the file, so equal marks form contiguous
-/// runs and binary search is valid.
+/// Equal mark positions form contiguous runs. Bound the run locally before binary search,
+/// avoiding distant compressed mark blocks when only a few neighboring marks are equal.
+template <typename GetPosition>
+size_t findNextDifferentPosition(size_t from, size_t marks_count, GetPosition get_position)
+{
+    const auto position = get_position(from);
+    auto same_position = [&](size_t index) { return get_position(index) == position; };
+    size_t begin = from + 1;
+    size_t end = marks_count;
+    size_t step = 1;
+    while (step < end - begin)
+    {
+        size_t probe = begin + step - 1;
+        if (!same_position(probe))
+        {
+            end = probe;
+            break;
+        }
+        begin = probe + 1;
+        step += std::min(step, end - begin);
+    }
+
+    auto indices = collections::range(begin, end);
+    auto it = std::partition_point(indices.begin(), indices.end(), same_position);
+    return begin + std::distance(indices.begin(), it);
+}
+
 size_t findNextDifferentMark(const MergeTreeMarksGetter & marks, size_t from, size_t marks_count)
 {
-    auto indices = collections::range(from, marks_count);
-    auto less_mark = [&](size_t lhs, size_t rhs)
-    {
-        return marks.getMark(lhs, 0).asTuple() < marks.getMark(rhs, 0).asTuple();
-    };
-
-    auto it = std::upper_bound(indices.begin(), indices.end(), from, std::move(less_mark));
-    return it == indices.end() ? marks_count : *it;
+    return findNextDifferentPosition(from, marks_count, [&](size_t index) { return marks.getMark(index, 0); });
 }
 
 }
@@ -337,6 +368,12 @@ void MergeTreeReaderStream::adjustRightMark(size_t right_mark)
 ReadBuffer * MergeTreeReaderStream::getDataBuffer()
 {
     init();
+    if (deferred_seek)
+    {
+        auto [row_index, column_position] = *deferred_seek;
+        deferred_seek.reset();
+        seekToMarkAndColumn(row_index, column_position);
+    }
     return data_buffer;
 }
 
@@ -344,65 +381,157 @@ ReadRangesRegistry::ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatistics
     : block(std::move(block_))
     , duplicated(duplicated_)
 {
+    block->addReadRangesRegistry(this);
 }
 
-ReadRangesRegistry::ReadRanges & ReadRangesRegistry::getReadRanges(const String & path)
+ReadRangesRegistry::~ReadRangesRegistry()
 {
-    std::lock_guard lock(mutex);
-    /// References to the elements of an unordered map stay valid when it grows.
-    return read_ranges_by_path[path];
+    ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
+    /// Freed here rather than with the members, which are destroyed after the timer. Before leaving the statistics, so
+    /// that a sweep meanwhile can free the ranges too rather than see a charge it can't free.
+    countAndFree();
+    block->removeReadRangesRegistry(this);
 }
 
-size_t ReadRangesRegistry::ReadRanges::add(CompressedBlockRanges & ranges)
+void ReadRangesRegistry::countAndFree()
 {
-    std::lock_guard lock(mutex);
     size_t bytes = 0;
-    for (const auto & [begin, end] : ranges)
+    for (auto & shard : shards)
     {
-        chassert(begin <= end);
-        /// The first counted range that overlaps or touches the range.
-        auto it = united_ranges.upper_bound(begin);
-        if (it != united_ranges.begin() && std::prev(it)->second >= begin)
-            --it;
-        if (it == united_ranges.end() || it->first > end)
+        /// Merged and freed after the lock.
+        Ranges ranges;
+        size_t merged = 0;
         {
-            bytes += end - begin;
-            united_ranges.emplace_hint(it, begin, end);
-            continue;
+            std::lock_guard lock(shard.mutex);
+            ranges.swap(shard.ranges);
+            merged = std::exchange(shard.merged, 0);
         }
-
-        /// Merge the range and the counted ranges it overlaps or touches into the first of them, which is extended in place,
-        /// as reading goes on from where the previous block ended.
-        const auto first = it;
-        size_t covered = 0;
-        size_t merged_end = end;
-        for (; it != united_ranges.end() && it->first <= end; ++it)
-        {
-            if (it->second > begin && it->first < end)
-                covered += std::min(end, it->second) - std::max(begin, it->first);
-            merged_end = std::max(merged_end, it->second);
-        }
-        bytes += end - begin - covered;
-        first->second = merged_end;
-        united_ranges.erase(std::next(first), it);
-        if (begin < first->first)
-        {
-            auto node = united_ranges.extract(first);
-            node.key() = begin;
-            united_ranges.insert(std::move(node));
-        }
+        const size_t capacity = ranges.capacity();
+        merge(ranges, merged);
+        for (const auto & range : ranges)
+            bytes += range.end - range.begin;
+        /// Given back shard by shard, so that a sweep makes room for the readers as it goes.
+        Ranges().swap(ranges);
+        block->read_ranges.fetch_sub(capacity, std::memory_order_relaxed);
     }
-    ranges.clear();
-    return bytes;
+    (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
 }
 
-void ReadRangesRegistry::registerRanges(ReadRanges & file_ranges, CompressedBlockRanges & ranges)
+UInt64 ReadRangesRegistry::getFileKey(UInt64 part, std::string_view file_name)
 {
-    if (ranges.empty())
+    SipHash hash;
+    hash.update(part);
+    hash.update(file_name);
+    return hash.get64();
+}
+
+void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
+{
+    for (auto * file : files)
+    {
+        auto & file_ranges = file->ranges;
+        size_t range_index = 0;
+        while (range_index < file_ranges.size())
+        {
+            const size_t segment = file_ranges[range_index].first >> segment_bits;
+            const size_t segment_end = (segment + 1) << segment_bits;
+            auto & shard = shards[(file->file + segment) % shards.size()];
+            /// The ranges grow only within the limit, or within twice the limit while a sweep frees them. Past it, they
+            /// are counted and freed before going on.
+            size_t over_limit_growth = 0;
+            {
+                std::lock_guard lock(shard.mutex);
+                auto & ranges = shard.ranges;
+                while (range_index < file_ranges.size())
+                {
+                    auto & range = file_ranges[range_index];
+                    if ((range.first >> segment_bits) != segment)
+                        break;
+                    const UInt64 begin = range.first;
+                    const UInt64 end = std::min<UInt64>(range.second, segment_end);
+                    chassert(begin <= end);
+                    /// The rest of a range past the segment goes to the shard of the next one.
+                    const bool split = end < range.second;
+                    /// A file is mostly read on from where its last range ended, or, reading backwards, from where it
+                    /// began. That range is extended in place while it is among the appended ones, which are in no
+                    /// order. Whatever is there now is checked to be a range the new one touches, so a position a
+                    /// merge or a free made stale, or one in another shard, does no harm.
+                    bool extended = false;
+                    if (shard.merged <= file->last_range && file->last_range < ranges.size())
+                    {
+                        auto & last = ranges[file->last_range];
+                        if (last.file == file->file && begin <= last.end && last.begin <= end)
+                        {
+                            last.begin = std::min<UInt64>(last.begin, begin);
+                            last.end = std::max<UInt64>(last.end, end);
+                            extended = true;
+                        }
+                    }
+                    if (!extended)
+                    {
+                        if (ranges.size() == ranges.capacity())
+                        {
+                            /// A full vector doubles its capacity, at least to one range.
+                            const size_t growth = std::max<size_t>(ranges.capacity(), 1);
+                            if (block->readRangesOverLimit(growth))
+                            {
+                                over_limit_growth = growth;
+                                break;
+                            }
+                        }
+                        const size_t capacity_before = ranges.capacity();
+                        file->last_range = ranges.size();
+                        ranges.emplace_back(file->file, begin, end);
+                        /// Charged by the memory the ranges hold, which merging does not give back.
+                        if (ranges.capacity() != capacity_before)
+                            charge(ranges.capacity() - capacity_before);
+                    }
+                    if (split)
+                    {
+                        range.first = end;
+                        break;
+                    }
+                    ++range_index;
+                }
+                /// Merged in bulk, once the appended ranges are twice as many as the merged ones, so that each merge is
+                /// paid for by the ranges appended since the last one. Not as many: after a merge every stream appends
+                /// the continuation of its range once, and these alone must not bring the next merge.
+                if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
+                    merge(ranges, shard.merged);
+            }
+            if (over_limit_growth)
+                block->countAndFreeReadRanges(over_limit_growth);
+        }
+        file_ranges.clear();
+    }
+}
+
+void ReadRangesRegistry::merge(Ranges & ranges, size_t & merged) noexcept
+{
+    if (merged == ranges.size())
         return;
 
-    const size_t bytes = file_ranges.add(ranges);
-    (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
+    const auto appended = ranges.begin() + merged;
+    std::sort(appended, ranges.end());
+    /// Without the memory for a buffer, it merges without one.
+    std::inplace_merge(ranges.begin(), appended, ranges.end());
+
+    size_t last = 0;
+    for (size_t i = 1; i < ranges.size(); ++i)
+    {
+        if (ranges[i].file == ranges[last].file && ranges[i].begin <= ranges[last].end)
+            ranges[last].end = std::max(ranges[last].end, ranges[i].end);
+        else
+            ranges[++last] = ranges[i];
+    }
+    ranges.resize(last + 1);
+    merged = ranges.size();
+}
+
+void ReadRangesRegistry::charge(size_t num_ranges)
+{
+    ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRanges, num_ranges);
+    block->read_ranges.fetch_add(num_ranges, std::memory_order_relaxed);
 }
 
 void MergeTreeReaderStream::setRangesReadSink(CompressedBlockRanges * ranges_read_)
@@ -503,15 +632,10 @@ size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)
     /// it has some data from mark 6 and we have to read
     /// compressed block  [84995; 126531 in a whole.
 
-    auto indices = collections::range(right_mark, marks_count);
-    auto next_different_compressed_offset = [&](auto lhs, auto rhs)
-    {
-        return marks_getter->getMark(lhs, 0).offset_in_compressed_file < marks_getter->getMark(rhs, 0).offset_in_compressed_file;
-    };
-
-    auto it = std::upper_bound(indices.begin(), indices.end(), right_mark, std::move(next_different_compressed_offset));
-    if (it != indices.end())
-        return marks_getter->getMark(*it, 0).offset_in_compressed_file;
+    size_t next_different_mark = findNextDifferentPosition(right_mark, marks_count,
+        [&](size_t index) { return marks_getter->getMark(index, 0).offset_in_compressed_file; });
+    if (next_different_mark != marks_count)
+        return marks_getter->getMark(next_different_mark, 0).offset_in_compressed_file;
 
     return file_size;
 }

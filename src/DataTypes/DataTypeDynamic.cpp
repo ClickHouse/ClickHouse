@@ -71,7 +71,7 @@ SerializationPtr DataTypeDynamic::doGetSerialization(const SerializationInfoSett
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeDynamic>();
+        return make_intrusive<DataTypeDynamic>();
 
     if (arguments->children.size() > 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -101,7 +101,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     if (!literal || literal->value.getType() != Field::Types::UInt64 || literal->value.safeGet<UInt64>() > ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT)
         throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "'max_types' argument for Dynamic type should be a positive integer between 0 and {}", ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT);
 
-    return std::make_shared<DataTypeDynamic>(literal->value.safeGet<UInt64>());
+    return make_intrusive<DataTypeDynamic>(literal->value.safeGet<UInt64>());
 }
 
 void registerDataTypeDynamic(DataTypeFactory & factory)
@@ -904,7 +904,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
         return nullptr;
     }
 
-    const auto & dynamic_serialization = assert_cast<const SerializationDynamic &>(*removeNamedSerialization(data.serialization));
+    const auto & dynamic_serialization = removeNamedSerializationAndCast<SerializationDynamic>(data.serialization);
     auto subcolumn_serialization = dynamic_serialization.createSerializationForType(subcolumn_type);
     auto res = std::make_unique<SubcolumnInfo>();
     res->data = SubstreamData(subcolumn_serialization);
@@ -977,7 +977,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Dynamic type doesn't have subcolumn '{}'", subcolumn_name);
             return nullptr;
         }
-        res->data.type = std::make_shared<DataTypeUInt8>();
+        res->data.type = make_intrusive<DataTypeUInt8>();
     }
 
     /// The variant the subcolumn resolved to, which is what a read of it traverses.

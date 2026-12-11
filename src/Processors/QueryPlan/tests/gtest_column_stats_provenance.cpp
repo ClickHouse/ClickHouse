@@ -48,7 +48,7 @@ ColumnStatsProvenance provenance(ColumnStatsOrigin origin, UInt16 transformation
 
 SharedHeader makeHeader(const String & column_name = "k")
 {
-    const auto type = std::make_shared<DataTypeUInt64>();
+    const auto type = DB::make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, column_name)}));
 }
 
@@ -76,7 +76,7 @@ RelationStats inputRelationStats(bool rows_exact = true)
 ActionsDAG makeFilterDAG(const SharedHeader & header)
 {
     ActionsDAG dag(header->getColumnsWithTypeAndName());
-    const auto filter_type = std::make_shared<DataTypeUInt8>();
+    const auto filter_type = DB::make_intrusive<DataTypeUInt8>();
     const auto & predicate
         = dag.addColumn(filter_type->createColumnConstWithDefaultValue(1), filter_type, "__filter");
     dag.addOrReplaceInOutputs(predicate);
@@ -171,6 +171,7 @@ std::unique_ptr<AggregatingStep> makeAggregationStepWithGroupLimit(
         /*adaptive_aggregator_freeze_threshold_=*/0,
         /*adaptive_aggregator_freeze_threshold_bytes_=*/0,
         /*adaptive_aggregator_disable_thaw_=*/false,
+        /*adaptive_aggregator_combine_arg_min_max_=*/false,
         /*use_aggregation_memory_tracker_=*/true);
 
     return makeAggregatingStep(header, std::move(params));
@@ -428,7 +429,7 @@ TEST(ColumnStatsProvenance, ExpressionLineageRecordsValueChangingFunctionsAndCle
     auto to_nullable = FunctionFactory::instance().get("toNullable", getContext().context);
     const auto & preserved = dag.addFunction(materialize, {&input}, "preserved");
     const auto & nullable = dag.addFunction(to_nullable, {&input}, "nullable");
-    const auto & casted = dag.addCast(input, std::make_shared<DataTypeUInt32>(), "casted", getContext().context);
+    const auto & casted = dag.addCast(input, DB::make_intrusive<DataTypeUInt32>(), "casted", getContext().context);
     const auto & collapsed = dag.addFunction(round, {&input}, "collapsed");
     const auto & chained = dag.addFunction(materialize, {&collapsed}, "chained");
     dag.addOrReplaceInOutputs(preserved);
@@ -531,8 +532,8 @@ namespace
 /// A header with the column `passthrough` and the array column `arr`.
 SharedHeader makeArrayJoinHeader(const String & passthrough)
 {
-    const auto element_type = std::make_shared<DataTypeUInt64>();
-    const auto array_type = std::make_shared<DataTypeArray>(element_type);
+    const auto element_type = DB::make_intrusive<DataTypeUInt64>();
+    const auto array_type = DB::make_intrusive<DataTypeArray>(element_type);
     return std::make_shared<const Block>(Block(
         {ColumnWithTypeAndName(element_type->createColumn(), element_type, passthrough),
          ColumnWithTypeAndName(array_type->createColumn(), array_type, "arr")}));
