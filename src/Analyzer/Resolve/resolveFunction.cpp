@@ -3073,6 +3073,19 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// Try to substitute user defined SQL expression
             lambda_expression_untyped = tryGetLambdaFromUserDefinedSQLFunctions(user_defined_function, scope.context);
             is_sql_user_defined_function = lambda_expression_untyped != nullptr;
+
+            /// The body of a SQL UDF is inlined here, and the resolved tree keeps no trace of the call.
+            /// A query tree analyzed while a cacheable plan is built (e.g. a row-policy filter such as
+            /// `arrayExists(f, [id])`) must not be cached then: a later check of the raw AST cannot tell
+            /// a function passed by name from a column once `DROP FUNCTION f` has run, so a hit could
+            /// keep enforcing the old body. The collector of storage identities is set only while a
+            /// cacheable logical plan is being built. A SQL UDF in the query itself makes the query
+            /// uncacheable anyway (see `isFunctionUnsafeForPlanCache`).
+            if (is_sql_user_defined_function)
+            {
+                if (auto identities = scope.context->getPlanCacheStorageIdentities())
+                    identities->markIneligible();
+            }
         }
 
         /** If function is resolved as lambda.
