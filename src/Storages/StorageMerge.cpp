@@ -495,7 +495,9 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
             if (!local_context->getAccess()->isGranted(AccessType::SHOW_TABLES, next_id.database_name, next_id.table_name))
                 local_context->checkAccess(AccessType::INSERT, next_id.database_name, next_id.table_name);
 
-            auto next = DatabaseCatalog::instance().tryGetTable(next_id, local_context);
+            /// `Alias` and `Merge` tables are loaded eagerly even with `lazy_load_tables`, but a stand-in is resolved
+            /// anyway, so that the chain is never cut short by one.
+            auto next = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(next_id, local_context));
             if (!next || !next->insertsThroughNestedQuery())
                 break;
 
