@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <Core/Field.h>
 #include <cmath>
+#include <Common/NaNUtils.h>
 #include <Common/RadixSort.h>
 #include <IO/WriteBuffer.h>
 #include <IO/ReadBuffer.h>
@@ -298,6 +299,7 @@ public:
         sampled.reserve_exact(std::min(sampled_len, buf.available() / serialized_stats_size));
 
         UInt64 sum_of_g = 0;
+        UInt64 nan_g = 0;
         for (size_t i = 0; i < sampled_len; ++i)
         {
             Stats stats;
@@ -308,10 +310,24 @@ public:
             if (stats.g < 0 || stats.delta < 0 || static_cast<UInt64>(stats.delta) > 2 * count
                 || common::addOverflow(sum_of_g, static_cast<UInt64>(stats.g), sum_of_g) || sum_of_g > count)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid ranks of a sample in quantileGK deserialization");
+            /// States of older versions can hold NaN samples, which break the order `merge` and `query` rely on.
+            if (isNaN(stats.value))
+            {
+                nan_g += stats.g;
+                continue;
+            }
             if (sampled.size() == sampled.capacity())
                 sampled.reserve_exact(std::min(sampled_len, std::max<size_t>(2 * sampled.capacity(), 1)));
             sampled.push_back(stats);
         }
+        /// Older versions could write a state with NaN whose other samples are unsorted and whose `g` sum to less than the count.
+        /// `delta` is kept within the bound checked above for the corrected count, so that the state reads back.
+        count = sum_of_g - nan_g;
+        for (auto & stats : sampled)
+            stats.delta = std::min(stats.delta, static_cast<Int64>(2 * count));
+        auto by_value = [](const Stats & lhs, const Stats & rhs) { return lhs.value < rhs.value; };
+        if (!std::is_sorted(sampled.begin(), sampled.end(), by_value))
+            ::stableSort(sampled.begin(), sampled.end(), by_value);
         /// A valid state holds the capacity it serialized, whatever the payload arrived in.
         chassert(sampled.capacity() <= sampled_len);
     }
@@ -345,6 +361,12 @@ private:
         bool use_radix_sort = head_sampled.size() >= 256 && (is_arithmetic_v<T> && !is_big_int_v<T>);
         if (use_radix_sort)
             RadixSort<RadixSortNumTraits<T>>::executeLSD(head_sampled.data(), head_sampled.size());
+        else if constexpr (std::is_floating_point_v<T>)
+        {
+            /// `-0` and `0` are equal under `<` but are written differently: order them as the radix sort does.
+            ::sort(head_sampled.begin(), head_sampled.end(),
+                [](T l, T r) { return l < r || (l == r && std::signbit(l) && !std::signbit(r)); });
+        }
         else
             ::sort(head_sampled.begin(), head_sampled.end());
 
@@ -455,7 +477,12 @@ public:
 
     explicit QuantileGK(size_t accuracy) : data(1.0 / static_cast<double>(accuracy)) { }
 
-    void add(const Value & x) { data.insert(x); }
+    void add(const Value & x)
+    {
+        /// We must skip NaNs as they are not compatible with comparison sorting.
+        if (!isNaN(x))
+            data.insert(x);
+    }
 
     template <typename Weight>
     void add(const Value &, const Weight &)
