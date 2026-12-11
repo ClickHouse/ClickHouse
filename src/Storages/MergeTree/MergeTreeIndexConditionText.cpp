@@ -13,16 +13,10 @@
 #include <Common/isValidUTF8.h>
 #include <Common/likePatternToRegexp.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeDate.h>
-#include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypeVariant.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/TypeTree.h>
 #include <Formats/FormatFactory.h>
@@ -1238,10 +1232,10 @@ bool MergeTreeIndexConditionText::equalValuesContainTokens(const IDataType & pat
     /// Besides strings and composite values: the types JSON infers for a path without a type hint, and the ones `Native` input adds.
     DataTypes types;
     if (isDynamic(path_type))
-        types = {std::make_shared<DataTypeInt64>(), std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeFloat64>(),
-            DataTypeFactory::instance().get("Bool"), std::make_shared<DataTypeDate>(), std::make_shared<DataTypeDateTime>(),
-            std::make_shared<DataTypeDateTime64>(9), std::make_shared<DataTypeUUID>(), std::make_shared<DataTypeIPv4>(),
-            std::make_shared<DataTypeIPv6>()};
+    {
+        for (const char * name : {"Int64", "UInt64", "Float64", "Bool", "Date", "DateTime", "DateTime64(9)", "UUID", "IPv4", "IPv6"})
+            types.push_back(DataTypeFactory::instance().get(name));
+    }
     else if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&path_type))
         types = variant_type->getVariants();
     else
