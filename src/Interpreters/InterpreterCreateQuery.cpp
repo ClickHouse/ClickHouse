@@ -4595,18 +4595,55 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
                         "Run the CREATE query on each host instead");
 }
 
+namespace
+{
+
+/// The tables that a query names, as written: the database of a name without one is empty.
+void collectTableIdentifiers(const IAST & ast, std::vector<StorageID> & tables)
+{
+    if (const auto * identifier = ast.as<ASTTableIdentifier>())
+    {
+        tables.push_back(identifier->getTableId());
+    }
+    for (const auto & child : ast.children)
+    {
+        collectTableIdentifiers(*child, tables);
+    }
+}
+
+}
+
 BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
 {
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+    params.additional_access_check
+        = [captured_query_ptr = query_ptr, context = getContext()](const String & cluster_default_database, bool throw_if_unresolved)
     {
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
             return;
 
         const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
+
+        /// The hosts analyze and execute the query of `CREATE ... AS SELECT` or of a view without the user, and resolve an
+        /// `Alias` in it with their own catalog, where it may have another target. So it is refused, as the other queries
+        /// through an `Alias` with `ON CLUSTER` are (see `StorageAlias::checkTargetChainAccessIfAlias`).
+        if (captured_create.select)
+        {
+            std::vector<StorageID> tables;
+            collectTableIdentifiers(*captured_create.select, tables);
+            for (auto & table_id : tables)
+            {
+                if (table_id.database_name.empty())
+                {
+                    table_id.database_name = cluster_default_database.empty() ? context->getCurrentDatabase() : cluster_default_database;
+                }
+                StorageAlias::checkTargetChainAccessIfAlias(table_id, context, AccessType::SELECT, /* workers_run_without_user = */ true);
+            }
+        }
+
         if (!captured_create.columns_list || !captured_create.columns_list->indices)
             return;
 
