@@ -1,6 +1,7 @@
 #include <IO/WriteBufferFromHTTP.h>
 
 #include <Common/logger_useful.h>
+#include <Common/maskURIPassword.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
 #include <Interpreters/Context.h>
 
@@ -29,24 +30,24 @@ WriteBufferFromHTTPRequestSender::WriteBufferFromHTTPRequestSender(
     : http_session{makeHTTPSession(connection_group, uri, timeouts, proxy_configuration)}
     , request{method, uri.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1}
 {
-    if (uri.getPort())
-        request.setHost(uri.getHost(), uri.getPort());
-    else
-        request.setHost(uri.getHost());
+    request.setHost(uri);
     request.setChunkedTransferEncoding(true);
 
     if (!content_encoding.empty())
         request.set("Content-Encoding", content_encoding);
 
     for (const auto & header : additional_headers)
-        request.add(header.name, header.value);
+        request.add(header.name, String(header.value));
 
     if (!content_type.empty() && !request.has("Content-Type"))
     {
         request.set("Content-Type", content_type);
     }
 
-    LOG_TRACE((getLogger("WriteBufferToHTTP")), "Sending request to {}", uri.toString());
+    /// Mask credentials before logging: a URL sink would otherwise log them on every INSERT.
+    std::string uri_for_logging = uri.toString();
+    maskURICredentials(uri_for_logging);
+    LOG_TRACE((getLogger("WriteBufferToHTTP")), "Sending request to {}", uri_for_logging);
 
     ProfileEvents::increment(ProfileEvents::WriteBufferFromHTTPRequestsSent);
     body_info = http_session->sendRequestHeaders(request);

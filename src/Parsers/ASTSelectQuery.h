@@ -2,6 +2,7 @@
 
 #include <Parsers/IAST.h>
 #include <Core/Names.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -109,6 +110,10 @@ public:
     bool limit_with_ties = false;
     bool limit_by_all = false;
     bool limit_after_all = false;
+    /// `SHUFFLE` is used in place of `ORDER BY`: the result rows are returned in a uniformly random order.
+    bool shuffle = false;
+    /// Not formatted or hashed: keeps `Context::isViewInnerQuery` of a query tree node converted to AST and built again.
+    bool is_view_inner_query = false;
 
     ASTPtr & refSelect()    { return getExpression(Expression::SELECT); }
     ASTPtr & refTables()    { return getExpression(Expression::TABLES); }
@@ -196,7 +201,7 @@ public:
     }
 
 private:
-    std::unordered_map<Expression, size_t> positions;
+    UnorderedMapWithMemoryTracking<Expression, size_t> positions;
 
     /// This variable is optional as we want to set it on the first call to hasQueryParameters
     /// and return the same variable on future calls to hasQueryParameters

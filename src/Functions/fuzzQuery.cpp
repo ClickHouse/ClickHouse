@@ -5,6 +5,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <IO/WriteBufferFromString.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/IAST.h>
@@ -50,23 +51,27 @@ public:
         implicit_select = settings[Setting::implicit_select];
     }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 1; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool isDeterministic() const override { return false; }
-    bool isDeterministicInScopeOfQuery() const override { return false; }
-    bool useDefaultImplementationForConstants() const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    /// A dry run computes the type only: it must not parse the query or touch the process-global fuzzer.
+    [[nodiscard]] ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
     {
-        FunctionArgumentDescriptors args{
-            {"query", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"}
-        };
-        validateFunctionArguments(*this, arguments, args);
-        return std::make_shared<DataTypeString>();
+        auto col_res = ColumnString::create();
+        col_res->insertManyDefaults(input_rows_count);
+        return col_res;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(String) -> String";
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnPtr col_query = arguments[0].column;
 
@@ -84,17 +89,23 @@ public:
         {
             auto col_res = ColumnString::create();
 
-            const ColumnString::Chars & data = assert_cast<const ColumnString &>(col_query_const->getDataColumn()).getChars();
+            ColumnString::CharsView data = assert_cast<const ColumnString &>(col_query_const->getDataColumn()).getChars();
             const char * begin = reinterpret_cast<const char *>(data.data());
             const char * end = begin + data.size();
             ParserQuery parser(end, false, implicit_select);
             ASTPtr ast = parseQuery(parser, begin, end, "fuzzQuery", max_query_size, max_parser_depth, max_parser_backtracks);
 
+            /// Checked on every row, after taking the lock: each row waits for the process-global fuzzer
+            /// mutex, and under contention that wait is unrelated to the size of the row, so a check
+            /// throttled by bytes could leave thousands of such waits between two checks.
+            const std::function<void()> check_cancellation = makeCancellationCheck(name);
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 ASTPtr fuzzed_ast = ast->clone();
                 {
                     auto [fuzzer, lock] = getGlobalASTFuzzer();
+                    if (check_cancellation)
+                        check_cancellation();
                     fuzzer->fuzzMain(fuzzed_ast);
                 }
 
@@ -111,11 +122,13 @@ public:
 
 private:
     void fuzzVector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString & col_res,
         size_t input_rows_count) const
     {
+        /// Checked on every row, see the constant case above.
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
         size_t prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -128,6 +141,8 @@ private:
             ASTPtr fuzzed_ast;
             {
                 auto [fuzzer, lock] = getGlobalASTFuzzer();
+                if (check_cancellation)
+                    check_cancellation();
                 fuzzer->fuzzMain(ast);
             }
 

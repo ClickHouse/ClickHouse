@@ -91,6 +91,8 @@ bool tryGetLiteralBool(const IAST * ast, bool & value)
         case Field::Types::Int128:
         case Field::Types::UInt256:
         case Field::Types::Int256:
+        case Field::Types::UInt512:
+        case Field::Types::Int512:
             value = applyVisitor(FieldVisitorConvertToNumber<bool>(), literal->value);
             return true;
         default:

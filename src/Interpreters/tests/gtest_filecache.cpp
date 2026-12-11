@@ -29,7 +29,6 @@
 #include <Interpreters/FileCache/FileSegment.h>
 #include <Interpreters/FileCache/EvictionCandidates.h>
 #include <Interpreters/FileCache/SLRUFileCachePriority.h>
-#include <Interpreters/FileCache/QueryLimit.h>
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/FileCache/OvercommitFileCachePriority.h>
 #endif
@@ -45,6 +44,8 @@
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/QueryScope.h>
+#include <Interpreters/FileCache/FileCacheEfficiency.h>
+#include <Interpreters/FileCache/FileSegmentEfficiency.h>
 #include <Common/SipHash.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/scope_guard_safe.h>
@@ -57,6 +58,8 @@
 #include <Disks/IO/ThreadPoolRemoteFSReader.h>
 #include <Disks/IO/createReadBufferFromFileBase.h>
 #include <IO/BoundedReadBuffer.h>
+#include <IO/ChainedBuffers.h>
+#include <IO/DiskCacheProvider.h>
 #include <Interpreters/FileCache/WriteBufferToFileSegment.h>
 
 #include <Disks/SingleDiskVolume.h>
@@ -66,12 +69,14 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/Logger.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 
 namespace CurrentMetrics
 {
     extern const Metric FilesystemCachePriorityQueueElements;
     extern const Metric FilesystemCacheInvalidatedElements;
+    extern const Metric FilesystemCacheDelayedCleanupElements;
 }
 
 namespace ProfileEvents
@@ -79,7 +84,11 @@ namespace ProfileEvents
     extern const Event FilesystemCacheDowngradedFileSegments;
     extern const Event FilesystemCachePromotedFileSegments;
     extern const Event FilesystemCacheEvictedFileSegments;
+    extern const Event FilesystemCacheEvictedNoHitBytes;
     extern const Event FilesystemCacheReserveAheadRetries;
+    extern const Event FilesystemCacheEvictionReusedIterator;
+    extern const Event FilesystemCacheSkippedBusyPriorityLock;
+    extern const Event ExternalProcessingFilesFallbackFromCache;
 }
 
 using namespace std::chrono_literals;
@@ -116,9 +125,12 @@ namespace DB::FileCacheSetting
     extern const FileCacheSettingsUInt64 reserve_granularity;
     extern const FileCacheSettingsFileCachePolicy cache_policy;
     extern const FileCacheSettingsDouble slru_size_ratio;
+    extern const FileCacheSettingsDouble check_cache_probability;
     extern const FileCacheSettingsUInt64 background_download_threads;
     extern const FileCacheSettingsDouble keep_free_space_elements_ratio;
     extern const FileCacheSettingsNonZeroUInt64 load_metadata_threads;
+    extern const FileCacheSettingsNonZeroUInt64 background_cleanup_threads;
+    extern const FileCacheSettingsNonZeroUInt64 background_cleanup_elements_per_thread;
     extern const FileCacheSettingsBool load_metadata_asynchronously;
     extern const FileCacheSettingsBool allow_dynamic_cache_resize;
     extern const FileCacheSettingsUInt64 idle_client_ttl_sec;
@@ -127,6 +139,7 @@ namespace DB::FileCacheSetting
     extern const FileCacheSettingsBool expose_prometheus_eviction_metrics_per_user;
     extern const FileCacheSettingsBool enable_bypass_cache_with_threshold;
     extern const FileCacheSettingsUInt64 bypass_cache_threshold;
+    extern const FileCacheSettingsUInt64 efficiency_window_sec;
 }
 
 void printRanges(const auto & segments)
@@ -1016,7 +1029,7 @@ static Block generateBlock(size_t size = 0)
     Block block;
     ColumnWithTypeAndName column;
     column.name = "x";
-    column.type = std::make_shared<DataTypeUInt64>();
+    column.type = make_intrusive<DataTypeUInt64>();
 
     {
         MutableColumnPtr mut_col = column.type->createColumn();
@@ -1797,6 +1810,51 @@ TEST_F(FileCacheTest, CachedReadBufferReadDuringExceptionUnwinding)
     EXPECT_EQ(read_big_at_result, data);
 }
 
+/// `readBigAt` stops at the end of the file: a read running past it returns the bytes up to the end,
+/// a read starting at or after it returns nothing.
+TEST_F(FileCacheTest, CachedReadBufferReadBigAtPastEndOfFile)
+{
+    for (bool bypass : {false, true})
+    {
+        SCOPED_TRACE(fmt::format("read_if_exists_otherwise_bypass = {}", bypass));
+        TestQueryScope query_scope;
+
+        ReadSettings read_settings;
+        read_settings.enable_filesystem_cache = true;
+        read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+        read_settings.filesystem_cache_settings.read_if_exists_otherwise_bypass = bypass;
+
+        const std::string data = makeSourceData(10);
+        std::string file_path = fs::current_path() / fmt::format("test_read_big_at_past_end_of_file_{}", bypass);
+        writeSourceFile(file_path, data);
+
+        auto read_buffer_creator = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
+        {
+            return std::make_unique<FakeRemoteReadBuffer>(createReadBufferFromFileBase(file_path, read_settings, std::nullopt, std::nullopt));
+        };
+
+        DB::FileCacheSettings settings;
+        setupCacheSettings(settings, /* max_file_segment_size */ 5);
+        auto cache = std::make_shared<DB::FileCache>(fmt::format("read_big_at_past_end_of_file_{}", bypass), settings);
+        cache->initialize();
+
+        auto key = DB::FileCacheKey::fromPath(file_path);
+        const auto & user = FileCache::getCommonOrigin();
+
+        auto cached_buffer = std::make_shared<CachedOnDiskReadBufferFromFile>(
+            file_path, key, cache, user, read_buffer_creator,
+            read_settings.filesystem_cache_settings, DBMS_DEFAULT_BUFFER_SIZE, DBMS_DEFAULT_BUFFER_SIZE,
+            "test", data.size(), false, false, std::nullopt, nullptr);
+
+        std::vector<char> to(20, 0);
+        ASSERT_EQ(cached_buffer->readBigAt(to.data(), to.size(), 3, {}), data.size() - 3);
+        EXPECT_EQ(std::string(to.data(), data.size() - 3), data.substr(3));
+
+        EXPECT_EQ(cached_buffer->readBigAt(to.data(), to.size(), data.size(), {}), 0);
+        EXPECT_EQ(cached_buffer->readBigAt(to.data(), to.size(), data.size() + 5, {}), 0);
+    }
+}
+
 TEST_F(FileCacheTest, TemporaryDataReadBufferSize)
 {
     ServerUUID::setRandomForUnitTests();
@@ -1847,6 +1905,180 @@ TEST_F(FileCacheTest, TemporaryDataReadBufferSize)
 
         ASSERT_EQ(stat.compressed_size, 64);
     }
+}
+
+/// With a fallback volume, a temporary file is written to the cache while the cache has space for it,
+/// and the rest of the file is written to the volume. The file is read as one from both places.
+TEST_F(FileCacheTest, TemporaryDataFallbackToVolume)
+{
+    ServerUUID::setRandomForUnitTests();
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::max_size] = 10_KiB;
+    settings[FileCacheSetting::max_file_segment_size] = 1_KiB;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+
+    DB::FileCache file_cache("fallback", settings);
+    file_cache.initialize();
+
+    DiskPtr disk;
+    SCOPE_EXIT_SAFE(destroyDisk(disk));
+    disk = createDisk("temporary_data_fallback_to_volume_test_dir");
+    VolumePtr volume = std::make_shared<SingleDiskVolume>("volume", disk);
+
+    /// Small buffers and no compression: a file takes many writes, so the cache fills up in the middle of it.
+    TemporaryDataOnDiskSettings tmp_data_settings;
+    tmp_data_settings.buffer_size = 1_KiB;
+    tmp_data_settings.compression_codec = "NONE";
+    auto tmp_data_scope = std::make_shared<TemporaryDataOnDiskScope>(tmp_data_settings, &file_cache, volume);
+
+    auto files_on_volume = [&]
+    {
+        size_t count = 0;
+        for (auto it = disk->iterateDirectory(""); it->isValid(); it->next())
+            ++count;
+        return count;
+    };
+
+    auto generate_data = [&](size_t size)
+    {
+        String data(size, '\0');
+        for (auto & c : data)
+            c = static_cast<char>('a' + rng() % 26);
+        return data;
+    };
+
+    auto read_all = [](ReadBuffer & in)
+    {
+        String data;
+        readStringUntilEOF(data, in);
+        return data;
+    };
+
+    auto fallbacks = [] { return ProfileEvents::global_counters[ProfileEvents::ExternalProcessingFilesFallbackFromCache]; };
+    const auto fallbacks_before = fallbacks();
+
+    /// A file that fits in the cache does not touch the volume.
+    {
+        TemporaryDataBuffer file(tmp_data_scope);
+        const String data = generate_data(4_KiB);
+        file.write(data.data(), data.size());
+
+        ASSERT_EQ(read_all(*file.read()), data);
+        ASSERT_TRUE(file.describeFilePath().starts_with("fscache://")) << file.describeFilePath();
+        ASSERT_EQ(file.describeFilePath().find(" + "), String::npos) << file.describeFilePath();
+        ASSERT_FALSE(file.getDisk());
+        ASSERT_EQ(files_on_volume(), 0);
+        ASSERT_EQ(fallbacks(), fallbacks_before);
+    }
+    ASSERT_EQ(file_cache.getUsedCacheSize(), 0);
+
+    /// A file that does not fit in the cache has its head in the cache and its tail on the volume.
+    {
+        TemporaryDataBuffer file(tmp_data_scope);
+
+        /// Three ranges of the file: in the cache, across the end of the data in the cache, and on the volume.
+        const String data1 = generate_data(6_KiB);
+        const String data2 = generate_data(8_KiB);
+        const String data3 = generate_data(8_KiB);
+
+        file.write(data1.data(), data1.size());
+        const size_t position2 = file.startNewBlock();
+        ASSERT_EQ(files_on_volume(), 0);
+        ASSERT_FALSE(file.getDisk());
+
+        file.write(data2.data(), data2.size());
+        const size_t position3 = file.startNewBlock();
+        ASSERT_EQ(files_on_volume(), 1);
+        ASSERT_EQ(file.getDisk().get(), disk.get());
+        ASSERT_EQ(fallbacks(), fallbacks_before + 1);
+
+        file.write(data3.data(), data3.size());
+        const auto stat = file.finishWriting();
+        ASSERT_EQ(stat.uncompressed_size, data1.size() + data2.size() + data3.size());
+
+        ASSERT_TRUE(file.describeFilePath().starts_with("fscache://")) << file.describeFilePath();
+        ASSERT_NE(file.describeFilePath().find(" + disk("), String::npos) << file.describeFilePath();
+        ASSERT_EQ(files_on_volume(), 1);
+        ASSERT_EQ(fallbacks(), fallbacks_before + 1);
+
+        /// The head stays in the cache: it takes most of the cache, and the rest of the file is not there.
+        const size_t head_size = file_cache.getUsedCacheSize();
+        ASSERT_GT(head_size, position2);
+        ASSERT_LE(head_size, 10_KiB);
+        ASSERT_LT(head_size, position3);
+
+        auto read_range = [&](size_t position, size_t until_position, size_t size)
+        {
+            String data(size, '\0');
+            auto in = file.readFromPosition(position, until_position);
+            in->readStrict(data.data(), size);
+            return data;
+        };
+
+        ASSERT_EQ(read_range(position3, 0, data3.size()), data3);
+        ASSERT_EQ(read_range(position2, position3, data2.size()), data2);
+        ASSERT_EQ(read_range(0, position2, data1.size()), data1);
+
+        ASSERT_EQ(read_all(*file.read()), data1 + data2 + data3);
+
+        /// The compressed frames, read at random positions in any order: the seeks go from one of the
+        /// two files to the other and within each of them.
+        const String raw = read_all(*file.readRaw(1_KiB));
+        ASSERT_EQ(raw.size(), stat.compressed_size);
+
+        auto raw_in = file.readRaw(1_KiB);
+        for (size_t i = 0; i < 1000; ++i)
+        {
+            const size_t position = rng() % raw.size();
+            const size_t size = std::min<size_t>(1 + rng() % 3_KiB, raw.size() - position);
+            if (rng() % 2)
+                raw_in->setReadUntilPosition(position + size);
+            else
+                raw_in->setReadUntilEnd();
+
+            ASSERT_EQ(raw_in->seek(position, SEEK_SET), position);
+            ASSERT_EQ(raw_in->getPosition(), position);
+
+            String part(size, '\0');
+            ASSERT_EQ(raw_in->readBig(part.data(), size), size);
+            ASSERT_EQ(part, raw.substr(position, size)) << "at position " << position << " of size " << size;
+            ASSERT_EQ(raw_in->getPosition(), position + size);
+        }
+    }
+    ASSERT_EQ(file_cache.getUsedCacheSize(), 0);
+    ASSERT_EQ(files_on_volume(), 0);
+
+    /// A file that the cache has no space for at all is written to the volume as a whole.
+    {
+        auto cached_data_holder = file_cache.getOrSet(
+            FileCacheKey::fromPath("cached_data"), 0, 10_KiB, 10_KiB, CreateFileSegmentSettings{}, 0, FileCache::getCommonOrigin());
+        for (auto & segment : *cached_data_holder)
+        {
+            std::string failure_reason;
+            ASSERT_TRUE(segment->getOrSetDownloader() == DB::FileSegment::getCallerId());
+            ASSERT_TRUE(segment->reserve(segment->range().size(), 1000, failure_reason));
+            download(segment);
+        }
+        const size_t cached_data_size = file_cache.getUsedCacheSize();
+        ASSERT_EQ(cached_data_size, 10_KiB);
+
+        TemporaryDataBuffer file(tmp_data_scope);
+        const String data = generate_data(3_KiB);
+        file.write(data.data(), data.size());
+
+        ASSERT_EQ(read_all(*file.read()), data);
+        ASSERT_NE(file.describeFilePath().find(" + disk("), String::npos) << file.describeFilePath();
+        ASSERT_EQ(file.getDisk().get(), disk.get());
+        ASSERT_EQ(files_on_volume(), 1);
+        ASSERT_EQ(fallbacks(), fallbacks_before + 2);
+
+        /// The data that is in use stays in the cache.
+        ASSERT_EQ(file_cache.getUsedCacheSize(), cached_data_size);
+    }
+    ASSERT_EQ(files_on_volume(), 0);
 }
 
 TEST_F(FileCacheTest, SLRUPolicy)
@@ -2543,7 +2775,9 @@ TEST_F(FileCacheTest, SLRUFreeSpaceKeepingProtectedOnly)
                                  /* background_download_queue_size_limit */0,
                                  /* background_download_threads */0,
                                  /* write_cache_per_user_directory */false,
-                                 /* use_real_disk_size */false);
+                                 /* use_real_disk_size */false,
+                                 /* background_cleanup_threads */1,
+                                 /* background_cleanup_elements_per_thread */1);
 
     const auto key = DB::FileCacheKey::fromPath("104307_protected_only_key");
     const auto & origin = FileCache::getCommonOrigin();
@@ -2671,10 +2905,21 @@ TEST_F(FileCacheTest, ContinueEvictionPos)
     size_t max_size = 50;
     size_t max_elements = 3;
 
+    /// In production every file segment in a cache has its `FileCache`. The test uses its own queue and metadata below,
+    /// so this cache only gives the file segments one.
+    FileCacheSettings file_cache_settings;
+    file_cache_settings[FileCacheSetting::max_size] = max_size;
+    file_cache_settings[FileCacheSetting::max_elements] = max_elements;
+    file_cache_settings[FileCacheSetting::path] = caches_dir / "test_eviction_pos_file_cache";
+    file_cache_settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    file_cache_settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    FileCache file_cache("test_eviction_pos", file_cache_settings);
+    file_cache.initialize();
+
     LRUFileCachePriority priority(IFileCachePriority::QueueType::Main, max_size, max_elements);
 
     std::string cache_path = std::filesystem::path(caches_dir) / "test_eviction_pos";
-    CacheMetadata cache_metadata(cache_path, 0, 0, false, false);
+    CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
 
     auto key = DB::FileCacheKey::fromPath("evict_key");
     auto origin = FileCache::getCommonOrigin();
@@ -2702,7 +2947,7 @@ TEST_F(FileCacheTest, ContinueEvictionPos)
 
         auto file_segment = std::make_shared<FileSegment>(
             key, offset, size, FileSegment::State::DOWNLOADED,
-            CreateFileSegmentSettings{}, false, nullptr, key_metadata, it);
+            CreateFileSegmentSettings{}, false, &file_cache, key_metadata, it);
 
         LockedKey(key_metadata).emplace(offset, std::make_shared<FileSegmentMetadata>(std::move(file_segment)));
 
@@ -2791,7 +3036,7 @@ TEST_F(FileCacheTest, MoveEvictionPos)
     LRUFileCachePriority dst(IFileCachePriority::QueueType::Main, /* max_size */100, /* max_elements */10, "dst");
 
     std::string cache_path = std::filesystem::path(caches_dir) / "test_move_eviction_pos";
-    CacheMetadata cache_metadata(cache_path, 0, 0, false, false);
+    CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
 
     auto key = DB::FileCacheKey::fromPath("move_key");
     auto origin = FileCache::getCommonOrigin();
@@ -3519,7 +3764,7 @@ TEST_F(FileCacheTest, SLRUModifySizeLimitsRollbackOnThrow)
 
     const std::string cache_path = caches_dir / "test_slru_modify_rollback";
     fs::create_directories(cache_path);
-    CacheMetadata cache_metadata(cache_path, 0, 0, false, false);
+    CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
 
     const auto key = DB::FileCacheKey::fromPath("slru_modify_rollback_key");
     const auto & origin = FileCache::getCommonOrigin();
@@ -3576,7 +3821,9 @@ TEST_F(FileCacheTest, LRUDecrementSizeToZeroDropsElement)
                                  /* background_download_queue_size_limit */0,
                                  /* background_download_threads */0,
                                  /* write_cache_per_user_directory */false,
-                                 /* use_real_disk_size */false);
+                                 /* use_real_disk_size */false,
+                                 /* background_cleanup_threads */1,
+                                 /* background_cleanup_elements_per_thread */1);
 
     const auto key = DB::FileCacheKey::fromPath("lru_decrement_to_zero_key");
     const auto & origin = FileCache::getCommonOrigin();
@@ -3623,7 +3870,7 @@ TEST_F(FileCacheTest, SplitTotalSpaceCleanupReclaimsSystemQueue)
 
     const std::string cache_path = caches_dir / "test_split_total_cleanup";
     fs::create_directories(cache_path);
-    CacheMetadata cache_metadata(cache_path, 0, 0, false, false);
+    CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
 
     FileCacheOriginInfo system_origin(FileCache::getCommonOrigin().user_id, 0, FileSegmentKeyType::System);
     auto key = DB::FileCacheKey::fromPath("split_total_cleanup_system_key");
@@ -3666,7 +3913,7 @@ TEST_F(FileCacheTest, SplitResizeCollectsSystemCandidates)
 
     const std::string cache_path = caches_dir / "test_split_resize";
     fs::create_directories(cache_path);
-    CacheMetadata cache_metadata(cache_path, 0, 0, false, false);
+    CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
 
     FileCacheOriginInfo system_origin(FileCache::getCommonOrigin().user_id, 0, FileSegmentKeyType::System);
     auto key = DB::FileCacheKey::fromPath("split_resize_system_key");
@@ -3736,7 +3983,7 @@ TEST_F(FileCacheTest, SLRUDowngradeRollbackResetsEvictingOnSkippedFinalization)
 
     const std::string cache_path = caches_dir / "test_slru_downgrade_rollback";
     fs::create_directories(cache_path);
-    CacheMetadata cache_metadata(cache_path, 0, 0, false, false);
+    CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
 
     const auto key = DB::FileCacheKey::fromPath("slru_downgrade_rollback_key");
     const auto & origin = FileCache::getCommonOrigin();
@@ -3807,6 +4054,84 @@ TEST_F(FileCacheTest, SLRUDowngradeRollbackResetsEvictingOnSkippedFinalization)
     }
 }
 
+TEST_F(FileCacheTest, SLRUCollectForProtectedQueueWithoutReservee)
+{
+    /// A caller that cannot pass the reservee names its queue with `reservee_queue_type`.
+    /// With a full protected queue, both `collectEvictionInfo` and `collectCandidatesForEviction`
+    /// must make room in protected by a downgrade, and must not measure probationary, which has room.
+    ServerUUID::setRandomForUnitTests();
+
+    const size_t max_size = 20;
+    const size_t max_elements = 10;
+    const double slru_size_ratio = 0.5; /// protected 10/5, probationary 10/5
+    SLRUFileCachePriority priority(IFileCachePriority::QueueType::Main, max_size, max_elements, slru_size_ratio, "test_slru_protected_without_reservee");
+
+    const std::string cache_path = caches_dir / "test_slru_protected_without_reservee";
+    fs::create_directories(cache_path);
+    CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
+
+    const auto key = DB::FileCacheKey::fromPath("slru_protected_without_reservee_key");
+    const auto & origin = FileCache::getCommonOrigin();
+    auto key_metadata = std::make_shared<KeyMetadata>(key, std::make_shared<const FileCacheOriginInfo>(origin), &cache_metadata);
+
+    CacheStateGuard state_guard;
+
+    auto add_segment = [&](size_t offset, size_t size, IFileCachePriority::QueueEntryType queue_type)
+    {
+        IFileCachePriority::IteratorPtr it;
+        {
+            auto state_lock = state_guard.lock();
+            auto lock = priority.getPriorityGuardForTests().writeLock();
+            it = priority.addForRestore(key_metadata, offset, size, queue_type, lock, &state_lock);
+        }
+        auto path = cache_metadata.getFileSegmentPath(key, offset, FileSegmentKind::Regular, origin);
+        if (std::filesystem::exists(path))
+            std::filesystem::remove(path);
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+        std::string data(size, '0');
+        WriteBufferFromFile wb(path, DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
+        DB::writeString(data, wb);
+        wb.finalize();
+        auto file_segment = std::make_shared<FileSegment>(
+            key, offset, size, FileSegment::State::DOWNLOADED,
+            CreateFileSegmentSettings{}, false, nullptr, key_metadata, it);
+        LockedKey(key_metadata).emplace(offset, std::make_shared<FileSegmentMetadata>(std::move(file_segment)));
+    };
+
+    /// Protected is full (5 + 5 bytes), probationary has room (3 of 10 bytes).
+    add_segment(0, 5, IFileCachePriority::QueueEntryType::SLRU_Protected);
+    add_segment(5, 5, IFileCachePriority::QueueEntryType::SLRU_Protected);
+    add_segment(10, 3, IFileCachePriority::QueueEntryType::SLRU_Probationary);
+    ASSERT_EQ(priority.getProtectedSize(state_guard.lock()), 10);
+    ASSERT_EQ(priority.getProbationarySize(state_guard.lock()), 3);
+
+    EvictionInfoPtr eviction_info = priority.collectEvictionInfo(
+        /* size */ 2, /* elements */ 0, /* reservee */ nullptr,
+        /* is_total_space_cleanup */ false, origin, state_guard.lock(),
+        IFileCachePriority::QueueEntryType::SLRU_Protected);
+    ASSERT_TRUE(eviction_info->requiresEviction());
+
+    FileCacheReserveStat stat;
+    EvictionCandidates evicted(IFileCachePriority::OnEvictCallback{});
+    ASSERT_TRUE(priority.collectCandidatesForEviction(
+        *eviction_info, stat, evicted, /* reservee */ nullptr,
+        IFileCachePriority::EvictionCursor::FromHead, /* max_candidates_size */ 0,
+        /* is_total_space_cleanup */ false, origin, state_guard,
+        IFileCachePriority::QueueEntryType::SLRU_Protected));
+
+    evicted.evict();
+    evicted.afterEvictWrite();
+    {
+        auto lock = state_guard.lock();
+        eviction_info->releaseHoldSpace(lock);
+        evicted.afterEvictState(lock);
+
+        /// The oldest protected entry moved to probationary, so protected has room for the 2 bytes.
+        EXPECT_LE(priority.getProtectedSize(lock) + 2, priority.getProtectedSizeLimit(lock));
+        EXPECT_EQ(priority.getProbationarySize(lock), 8);
+    }
+}
+
 TEST_F(FileCacheTest, SplitSLRUTotalSpaceCleanupSystemOnly)
 {
     /// Regression for the default split-cache config (SLRU inner priorities). When only the
@@ -3825,7 +4150,7 @@ TEST_F(FileCacheTest, SplitSLRUTotalSpaceCleanupSystemOnly)
 
     const std::string cache_path = caches_dir / "test_split_slru_total_cleanup";
     fs::create_directories(cache_path);
-    CacheMetadata cache_metadata(cache_path, 0, 0, false, false);
+    CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
 
     FileCacheOriginInfo system_origin(FileCache::getCommonOrigin().user_id, 0, FileSegmentKeyType::System);
     auto key = DB::FileCacheKey::fromPath("split_slru_total_cleanup_system_key");
@@ -3882,7 +4207,7 @@ TEST_F(FileCacheTest, PriorityQueueElementsMetrics)
 
     const auto cache_path = caches_dir / "test_queue_metrics";
     fs::create_directories(cache_path);
-    CacheMetadata cache_metadata(cache_path, 0, 0, false, false);
+    CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
     const auto key = DB::FileCacheKey::fromPath("metrics_key");
     const auto & origin = FileCache::getCommonOrigin();
     auto key_metadata = std::make_shared<KeyMetadata>(key, std::make_shared<const FileCacheOriginInfo>(origin), &cache_metadata);
@@ -3926,7 +4251,7 @@ TEST_F(FileCacheTest, SLRUDowngradeMetric)
 
     const auto cache_path = caches_dir / "test_slru_downgrade";
     fs::create_directories(cache_path);
-    CacheMetadata cache_metadata(cache_path, 0, 0, false, false);
+    CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
     const auto key = DB::FileCacheKey::fromPath("downgrade_key");
     const auto & origin = FileCache::getCommonOrigin();
     auto key_metadata = std::make_shared<KeyMetadata>(key, std::make_shared<const FileCacheOriginInfo>(origin), &cache_metadata);
@@ -4281,115 +4606,6 @@ TEST_F(FileCacheTest, ReserveAheadFallsBackToExactSize)
     ASSERT_EQ(cache->getUsedCacheSize(), 12u);
 }
 
-TEST_F(FileCacheTest, QueryLimitContextRevivedDuringRelease)
-{
-    /// Regression test: while one holder for a query_id releases its query context,
-    /// another holder for the same query_id must keep it alive, and a later release must not fail
-    /// with "Attempt to release query context that does not exist".
-
-    FileCacheQueryLimit query_limit;
-
-    const std::string query_id = "query_id_revive";
-    FilesystemCacheSettings cache_settings;
-    cache_settings.max_download_size_per_query = 1024;
-
-    FileCacheQueryLimit::QueryContextPtr context1;
-    FileCacheQueryLimit::QueryContextPtr context2;
-    {
-        auto lock = query_limit.lock();
-        /// Take the context for the first time; `query_map` and `context1` reference it.
-        context1 = query_limit.getOrSetQueryContext(query_id, cache_settings, lock);
-        ASSERT_TRUE(context1 != nullptr);
-        /// A second holder revives the same context: `getOrSetQueryContext` returns the existing entry.
-        context2 = query_limit.getOrSetQueryContext(query_id, cache_settings, lock);
-    }
-    ASSERT_EQ(context1.get(), context2.get());
-    ASSERT_EQ(context1.use_count(), 3);
-    const auto * context_raw = context1.get();
-
-    /// `~QueryContextHolder` does not use its `cache` member, so tests pass nullptr; the holders
-    /// and `query_map` hold the only references once the local copies are dropped.
-    auto holder1 = std::make_unique<FileCacheQueryLimit::QueryContextHolder>(
-        query_id, /* cache */ nullptr, &query_limit, context1);
-    auto holder2 = std::make_unique<FileCacheQueryLimit::QueryContextHolder>(
-        query_id, /* cache */ nullptr, &query_limit, context2);
-    context1.reset();
-    context2.reset();
-
-    /// The first holder releases. Another holder is still alive, so the entry must be kept (no erase,
-    /// no throw) and enforcement preserved: the context is still discoverable.
-    ASSERT_NO_THROW(holder1.reset());
-    {
-        DB::ThreadStatus thread_status;
-        auto query_context = DB::Context::createCopy(getContext().context);
-        query_context->makeQueryContext();
-        query_context->setCurrentQueryId(query_id);
-        auto query_scope_holder = DB::QueryScope::create(query_context);
-
-        ASSERT_EQ(query_limit.tryGetQueryContext().get(), context_raw);
-    }
-
-    /// The second holder is now the last one; releasing it removes the entry, once, without throwing.
-    ASSERT_NO_THROW(holder2.reset());
-    {
-        DB::ThreadStatus thread_status;
-        auto query_context = DB::Context::createCopy(getContext().context);
-        query_context->makeQueryContext();
-        query_context->setCurrentQueryId(query_id);
-        auto query_scope_holder = DB::QueryScope::create(query_context);
-
-        ASSERT_EQ(query_limit.tryGetQueryContext().get(), nullptr);
-    }
-}
-
-TEST_F(FileCacheTest, QueryLimitConcurrentReleaseNoLeak)
-{
-    /// Regression for #109508: parallel read streams create several holders for one query_id.
-    /// `~QueryContextHolder` drops its own reference under `query_limit->lock()` before checking
-    /// `use_count`, so two holders releasing concurrently cannot both skip the erase and orphan
-    /// `query_map[query_id]`. This test releases sequentially and only pins the single-erase,
-    /// no-throw outcome; the concurrent case is not reproduced here.
-
-    FileCacheQueryLimit query_limit;
-
-    const std::string query_id = "query_id_concurrent_release";
-    FilesystemCacheSettings cache_settings;
-    cache_settings.max_download_size_per_query = 1024;
-
-    /// Two holders take the same context; query_map + both holders reference it (use_count == 3).
-    FileCacheQueryLimit::QueryContextPtr context1;
-    FileCacheQueryLimit::QueryContextPtr context2;
-    {
-        auto lock = query_limit.lock();
-        context1 = query_limit.getOrSetQueryContext(query_id, cache_settings, lock);
-        context2 = query_limit.getOrSetQueryContext(query_id, cache_settings, lock);
-    }
-    ASSERT_EQ(context1.get(), context2.get());
-    ASSERT_EQ(context1.use_count(), 3);
-
-    {
-        /// `~QueryContextHolder` does not use its `cache` member, so tests pass nullptr.
-        FileCacheQueryLimit::QueryContextHolder holder1(query_id, /* cache */ nullptr, &query_limit, context1);
-        FileCacheQueryLimit::QueryContextHolder holder2(query_id, /* cache */ nullptr, &query_limit, context2);
-        context1.reset();
-        context2.reset();
-        /// At scope end holder2 releases first (another holder still alive, entry kept), then holder1
-        /// releases and erases the entry once. Neither throws.
-    }
-
-    /// The entry must be gone: a leaked entry (both releases skipping the erase, as described in
-    /// the comment at the top of this test) would still be found by `tryGetQueryContext`.
-    {
-        DB::ThreadStatus thread_status;
-        auto query_context = DB::Context::createCopy(getContext().context);
-        query_context->makeQueryContext();
-        query_context->setCurrentQueryId(query_id);
-        auto query_scope_holder = DB::QueryScope::create(query_context);
-
-        ASSERT_EQ(query_limit.tryGetQueryContext().get(), nullptr);
-    }
-}
-
 /// Concurrent readBigAt calls on AsynchronousBoundedReadBuffer over a cached buffer, with a
 /// prefetch in flight: the callers must not race on consuming it.
 TEST_F(FileCacheTest, CachedReadBufferConcurrentReadBigAtWithPrefetch)
@@ -4578,4 +4794,1616 @@ TEST_F(FileCacheTest, CachedReadBufferConcurrentReadBigAtUnknownFileSize)
         for (size_t t = 0; t < num_threads; ++t)
             ASSERT_EQ(errors[t], "") << "thread " << t << ", iteration " << iteration;
     }
+}
+
+TEST_F(FileCacheTest, SLRUPromotionSkippedWhilePriorityGuardIsBusy)
+{
+    /// Making room in the protected queue walks it under the priority read lock. The walk is
+    /// best-effort: while a writer holds the guard the hit is not promoted and nothing blocks.
+    /// Before that, the promotion below waited for the lock held by this thread.
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_size] = 100;
+    settings[FileCacheSetting::max_elements] = 20;
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::SLRU;
+    /// Protected: 50 bytes / 10 elements.
+    settings[FileCacheSetting::slru_size_ratio] = 0.5;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    /// The random correctness check takes the priority read lock, which this thread holds below.
+    settings[FileCacheSetting::check_cache_probability] = 0;
+
+    auto cache = std::make_shared<DB::FileCache>("slru_promotion_busy_guard", settings);
+    cache->initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    const size_t file_size = -1;
+    const auto key = DB::FileCacheKey::fromPath("promotion_busy_guard_key");
+
+    auto add_range = [&](size_t offset, size_t size)
+    {
+        auto holder = cache->getOrSet(key, offset, size, file_size, {}, 0, user);
+        download(holder);
+        return holder;
+    };
+    auto hit = [&](size_t offset, size_t size)
+    {
+        auto holder = cache->getOrSet(key, offset, size, file_size, {}, 0, user);
+        increasePriority(holder);
+        return holder;
+    };
+    const auto skipped_event = ProfileEvents::FilesystemCacheSkippedBusyPriorityLock;
+
+    auto first = add_range(0, 10);
+    auto & priority_guard = first->front().getQueueIterator()->getPriorityGuard();
+    /// Released, so that [0, 9] stays releasable for the downgrade at the end.
+    first = nullptr;
+
+    /// Fill protected to its 50-byte limit, so that the next promotion has to walk it.
+    add_range(10, 20);
+    add_range(30, 20);
+    hit(0, 10);
+    hit(10, 20);
+    hit(30, 20);
+    assertProtected(cache->dumpQueue(), { Range(0, 9), Range(10, 29), Range(30, 49) });
+
+    add_range(50, 10);
+    {
+        const auto skipped_before = ProfileEvents::global_counters[skipped_event];
+        auto busy_guard = priority_guard.writeLock();
+        hit(50, 10);
+        ASSERT_EQ(ProfileEvents::global_counters[skipped_event], skipped_before + 1);
+    }
+    assertProtected(cache->dumpQueue(), { Range(0, 9), Range(10, 29), Range(30, 49) });
+    assertProbationary(cache->dumpQueue(), { Range(50, 59) });
+
+    /// With the guard free the same hit downgrades [0, 9] and promotes.
+    hit(50, 10);
+    assertProtected(cache->dumpQueue(), { Range(10, 29), Range(30, 49), Range(50, 59) });
+    assertProbationary(cache->dumpQueue(), { Range(0, 9) });
+}
+
+TEST_F(FileCacheTest, SLRUConcurrentPromotionsResumeProtectedWalk)
+{
+    /// Concurrent promotions share the `Promotion` cursor over the protected queue: the second
+    /// one resumes after the in-use entries the first one skipped instead of rescanning the head.
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_size] = 100;
+    settings[FileCacheSetting::max_elements] = 20;
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::SLRU;
+    /// Protected: 50 bytes / 10 elements.
+    settings[FileCacheSetting::slru_size_ratio] = 0.5;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+
+    auto cache = std::make_shared<DB::FileCache>("slru_promotion_cursor", settings);
+    cache->initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    const size_t file_size = -1;
+    const auto key = DB::FileCacheKey::fromPath("promotion_cursor_key");
+
+    auto add_range = [&](size_t offset, size_t size)
+    {
+        auto holder = cache->getOrSet(key, offset, size, file_size, {}, 0, user);
+        download(holder);
+    };
+    auto hit = [&](size_t offset, size_t size)
+    {
+        auto holder = cache->getOrSet(key, offset, size, file_size, {}, 0, user);
+        increasePriority(holder);
+        return holder;
+    };
+
+    /// Fill protected to its 50-byte limit. The holders keep [0, 19] and [30, 49] in use,
+    /// so every downgrade walk has to skip them.
+    add_range(0, 20);
+    add_range(20, 10);
+    add_range(30, 20);
+    auto held_head = hit(0, 20);
+    hit(20, 10);
+    auto held_third = hit(30, 20);
+    assertProtected(cache->dumpQueue(), { Range(0, 19), Range(20, 29), Range(30, 49) });
+
+    add_range(50, 10);
+    add_range(60, 10);
+    add_range(70, 10);
+    assertProbationary(cache->dumpQueue(), { Range(50, 59), Range(60, 69), Range(70, 79) });
+
+    const auto reused_before = ProfileEvents::global_counters[ProfileEvents::FilesystemCacheEvictionReusedIterator];
+
+    /// The first promoter parks inside the move, so the two promotions below count as concurrent.
+    const std::string pause_point = "file_cache_slru_pause_promotion_before_downgrade";
+    FailPointInjection::enableFailPoint(pause_point);
+    std::thread parked_promoter([&]
+    {
+        DB::ThreadStatus parked_thread_status;
+        hit(50, 10);
+    });
+    SCOPE_EXIT({
+        FailPointInjection::disableFailPoint(pause_point);
+        if (parked_promoter.joinable())
+            parked_promoter.join();
+    });
+    FailPointInjection::waitForPause(pause_point);
+
+    /// Walks from the head: skips [0, 19], downgrades [20, 29] and leaves the cursor on it.
+    hit(60, 10);
+    assertProtected(cache->dumpQueue(), { Range(0, 19), Range(30, 49), Range(60, 69) });
+    ASSERT_EQ(ProfileEvents::global_counters[ProfileEvents::FilesystemCacheEvictionReusedIterator], reused_before);
+
+    /// Resumes from the cursor: skips [30, 49] and downgrades [60, 69] without revisiting [0, 19].
+    hit(70, 10);
+    assertProtected(cache->dumpQueue(), { Range(0, 19), Range(30, 49), Range(70, 79) });
+    ASSERT_EQ(ProfileEvents::global_counters[ProfileEvents::FilesystemCacheEvictionReusedIterator], reused_before + 1);
+
+    /// Alone again, the parked promoter walks from the head and downgrades [70, 79].
+    FailPointInjection::disableFailPoint(pause_point);
+    parked_promoter.join();
+    assertProtected(cache->dumpQueue(), { Range(0, 19), Range(30, 49), Range(50, 59) });
+    ASSERT_EQ(ProfileEvents::global_counters[ProfileEvents::FilesystemCacheEvictionReusedIterator], reused_before + 1);
+}
+
+namespace
+{
+
+/// One efficiency granule, and a file segment of 8 granules: reads in whole granules give exact values.
+constexpr size_t G = FileSegmentEfficiency::GRANULE_SIZE;
+constexpr size_t S = 8 * G;
+/// An efficiency window that the real time of a test never reaches the end of: the tests move to
+/// the next window only with `shiftTimeForTesting`.
+constexpr UInt64 W = 3600;
+
+/// A small LRU cache that holds 8 file segments of `S` bytes.
+FileCacheSettings efficiencyCacheSettings(UInt64 window_sec)
+{
+    FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_size] = 8 * S;
+    settings[FileCacheSetting::max_elements] = 16;
+    settings[FileCacheSetting::max_file_segment_size] = S;
+    settings[FileCacheSetting::boundary_alignment] = S;
+    settings[FileCacheSetting::reserve_granularity] = 2 * G;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    settings[FileCacheSetting::efficiency_window_sec] = window_sec;
+    return settings;
+}
+
+DB::ContextMutablePtr makeEfficiencyQueryContext(const String & query_id)
+{
+    ServerUUID::setRandomForUnitTests();
+    Poco::XML::DOMParser dom_parser;
+    Poco::AutoPtr<Poco::XML::Document> document = dom_parser.parseString(R"(<clickhouse></clickhouse>)");
+    getMutableContext().context->setConfig(new Poco::Util::XMLConfiguration(document));
+    auto query_context = DB::Context::createCopy(getContext().context);
+    query_context->makeQueryContext();
+    query_context->setCurrentQueryId(query_id);
+    return query_context;
+}
+
+/// Counts the reads of a held file segment in the cache counters, as `system.filesystem_cache` does. Without it,
+/// they count at the release of the holder.
+void countReads(const FileSegmentPtr & segment)
+{
+    FileSegment::getInfo(segment);
+}
+
+}
+
+TEST_F(FileCacheTest, EfficiencyWindow)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_window_test"));
+    auto cache = DB::FileCache("efficiency_window", efficiencyCacheSettings(W));
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    auto key = FileCacheKey::fromPath("efficiency_window_key");
+    auto next_window = [&]
+    {
+        cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+        return cache.getEfficiency().getSnapshot();
+    };
+    auto expect = [&](const FileCacheEfficiency::Snapshot & snapshot, UInt64 active, UInt64 passive)
+    {
+        EXPECT_EQ(snapshot.active_bytes, active);
+        EXPECT_EQ(snapshot.passive_bytes, passive);
+        EXPECT_EQ(snapshot.active_bytes + snapshot.passive_bytes + snapshot.idle_bytes, cache.getSegmentSizes().getBytes());
+    };
+
+    auto holder_a = cache.getOrSet(key, 0, S, 8 * S, {}, 0, user);
+    auto a = get(holder_a, 0);
+    download(a);
+    auto holder_b = cache.getOrSet(key, S, S, 8 * S, {}, 0, user);
+    auto b = get(holder_b, 0);
+    download(b);
+    EXPECT_FALSE(FileSegment::getInfo(b).efficiency->last_hit_windows_ago.has_value());
+
+    /// Window 0: A is read in full; B is not read and stays idle.
+    a->markRead(0, S);
+    EXPECT_EQ(FileSegment::getInfo(a).efficiency->active_bytes, S);
+    expect(next_window(), /*active=*/S, /*passive=*/0);
+    EXPECT_EQ(FileSegment::getInfo(a).efficiency->idle_bytes, S);
+    EXPECT_EQ(FileSegment::getInfo(a).efficiency->last_hit_windows_ago, 1);
+
+    /// Window 1: a 16-byte read of A counts its whole granule.
+    a->markRead(G + 10, 16);
+    countReads(a);
+    expect(next_window(), G, 7 * G);
+
+    /// Window 2: no reads.
+    expect(next_window(), 0, 0);
+
+    /// Window 3: removing an unread file segment does not change the window.
+    a->markRead(0, G);
+    countReads(a);
+    holder_b = nullptr;
+    b.reset();
+    cache.removeFileSegment(key, S, user.user_id);
+    expect(next_window(), G, 7 * G);
+
+    /// Window 4: a read file segment leaves the window when it is removed.
+    a->markRead(0, G);
+    holder_a = nullptr;
+    a.reset();
+    cache.removeFileSegment(key, 0, user.user_id);
+    expect(next_window(), 0, 0);
+
+    /// Window 5: reserve-ahead growth and the shrink at completion of a read file segment.
+    {
+        auto holder_c = cache.getOrSet(key, 2 * S, S, 8 * S, {}, 0, user);
+        auto c = get(holder_c, 0);
+        ASSERT_EQ(c->getOrSetDownloader(), FileSegment::getCallerId());
+        auto key_str = key.toString();
+        fs::create_directories(fs::path(cache_base_path) / key_str.substr(0, 3) / key_str);
+        auto write_granule = [&]
+        {
+            std::string data(G, '0');
+            c->write(data.data(), G, c->getCurrentWriteOffset());
+        };
+        std::string failure_reason;
+        FileCacheReserveAhead reserve_ahead;
+        auto reserve_granule = [&]
+        {
+            return c->reserve(G, 1000, failure_reason, /*reserve_stat=*/nullptr, /*reserve_hint=*/std::nullopt, &reserve_ahead);
+        };
+        ASSERT_TRUE(reserve_granule());   /// the first reservation is exact: G
+        write_granule();
+        c->markRead(2 * S, G);            /// active G, passive 0
+        ASSERT_TRUE(reserve_granule());   /// reserves ahead 2 * G (`reserve_granularity`): passive 2 * G
+        write_granule();
+        ASSERT_EQ(c->getReservedSize(), 3 * G);
+    }
+    /// The shrink at completion returns the G bytes that were not written: passive G.
+    expect(next_window(), G, G);
+
+    /// Window 6: a read past the end of a file segment of `G + 100` bytes stops at its end.
+    auto short_key = FileCacheKey::fromPath("efficiency_window_short");
+    auto holder_d = cache.getOrSet(short_key, 0, G + 100, /*file_size=*/G + 100, {}, 0, user);
+    auto d = get(holder_d, 0);
+    ASSERT_EQ(d->range().size(), G + 100);
+    download(d);
+    d->markRead(G + 90, 110);
+    EXPECT_EQ(FileSegment::getInfo(d).efficiency->active_bytes, 100);
+    expect(next_window(), 100, G);
+
+    /// Window 7: eviction (of C, then D) removes the share of a read file segment.
+    d->markRead(0, G + 100);
+    holder_d = nullptr;
+    d.reset();
+    auto filler_key = FileCacheKey::fromPath("efficiency_window_filler");
+    for (size_t i = 0; i < 8; ++i)
+    {
+        auto holder = cache.getOrSet(filler_key, i * S, S, /*file_size=*/8 * S, {}, 0, user);
+        download(get(holder, 0));
+    }
+    expect(next_window(), 0, 0);
+}
+
+TEST_F(FileCacheTest, EfficiencyConcurrentFirstRead)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_concurrent_test"));
+    auto cache = DB::FileCache("efficiency_concurrent", efficiencyCacheSettings(W));
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    auto key = FileCacheKey::fromPath("efficiency_concurrent_key");
+    auto holder = cache.getOrSet(key, 0, S, S, {}, 0, user);
+    auto segment = get(holder, 0);
+    download(segment);
+
+    /// The first reads create the tracker concurrently, while another thread counts the reads.
+    std::atomic<bool> done = false;
+    std::thread counting([&]
+    {
+        while (!done.load())
+            countReads(segment);
+    });
+    std::vector<std::thread> threads;
+    for (size_t i = 0; i < 8; ++i)
+        threads.emplace_back([&, i] { segment->markRead(i * G, G); });
+    for (auto & thread : threads)
+        thread.join();
+    done = true;
+    counting.join();
+    holder = nullptr;
+
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    const auto snapshot = cache.getEfficiency().getSnapshot();
+    EXPECT_EQ(snapshot.active_bytes, S);
+    EXPECT_EQ(snapshot.passive_bytes, 0);
+}
+
+TEST_F(FileCacheTest, EfficiencyReadsCountAtRelease)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_release_test"));
+    auto cache = DB::FileCache("efficiency_release", efficiencyCacheSettings(W));
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    auto key = FileCacheKey::fromPath("efficiency_release_key");
+    auto holder = cache.getOrSet(key, 0, S, S, {}, 0, user);
+    auto segment = get(holder, 0);
+    download(segment);
+
+    /// A read in window 0 counts when its holder releases the file segment, in window 1.
+    segment->markRead(0, G);
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    EXPECT_EQ(cache.getEfficiency().getSnapshot().active_bytes, 0);
+    holder = nullptr;
+
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    const auto snapshot = cache.getEfficiency().getSnapshot();
+    EXPECT_EQ(snapshot.active_bytes, G);
+    EXPECT_EQ(snapshot.passive_bytes, S - G);
+}
+
+TEST_F(FileCacheTest, EfficiencyIdleExcludesTemporaryData)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_temporary_test"));
+    auto cache = DB::FileCache("efficiency_temporary", efficiencyCacheSettings(W));
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    auto holder = cache.getOrSet(FileCacheKey::fromPath("efficiency_temporary_key"), 0, S, /*file_size=*/S, {}, 0, user);
+    download(get(holder, 0));
+
+    auto temporary_key = FileCacheKey::fromPath("efficiency_temporary_data");
+    auto temporary_holder = cache.set(temporary_key, 0, G, CreateFileSegmentSettings(FileSegmentKind::Ephemeral), user);
+    auto & temporary = temporary_holder->front();
+    ASSERT_EQ(temporary.getOrSetDownloader(), FileSegment::getCallerId());
+    std::string failure_reason;
+    ASSERT_TRUE(temporary.reserve(G, 1000, failure_reason));
+    fs::create_directories(cache.getKeyPath(temporary_key, user));
+    std::string data(G, '0');
+    temporary.write(data.data(), data.size(), temporary.getCurrentWriteOffset());
+    EXPECT_EQ(cache.getUsedCacheSize(), S + G);
+
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    EXPECT_EQ(cache.getEfficiency().getSnapshot().idle_bytes, S);
+}
+
+TEST_F(FileCacheTest, EfficiencyDisabled)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_disabled_test"));
+    auto cache = DB::FileCache("efficiency_disabled", efficiencyCacheSettings(0));
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    auto key = FileCacheKey::fromPath("efficiency_disabled_key");
+    auto holder = cache.getOrSet(key, 0, S, S, {}, 0, user);
+    auto segment = get(holder, 0);
+    download(segment);
+    segment->markRead(0, S);
+
+    EXPECT_FALSE(FileSegment::getInfo(segment).efficiency.has_value());
+    const auto snapshot = cache.getEfficiency().getSnapshot();
+    EXPECT_EQ(snapshot.active_bytes + snapshot.passive_bytes + snapshot.idle_bytes, 0);
+}
+
+TEST_F(FileCacheTest, EfficiencyLastGranuleCut)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_granule_test"));
+    /// Alignment 1 makes the shrink exact.
+    auto settings = efficiencyCacheSettings(W);
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::reserve_granularity] = 0;
+    auto cache = DB::FileCache("efficiency_granule", settings);
+    cache.initialize();
+    const auto & user = FileCache::getCommonOrigin();
+
+    /// A file segment that shrinks to 10 bytes before its first read counts 10 bytes.
+    auto shrunk_key = FileCacheKey::fromPath("efficiency_granule_shrunk");
+    {
+        auto holder = cache.getOrSet(shrunk_key, 0, S, /*file_size=*/4 * S, {}, 0, user);
+        auto segment = get(holder, 0);
+        ASSERT_EQ(segment->range().size(), S);
+        ASSERT_EQ(segment->getOrSetDownloader(), FileSegment::getCallerId());
+        std::string failure_reason;
+        ASSERT_TRUE(segment->reserve(10, 1000, failure_reason));
+        auto key_str = shrunk_key.toString();
+        fs::create_directories(fs::path(cache_base_path) / key_str.substr(0, 3) / key_str);
+        std::string data(10, '0');
+        segment->write(data.data(), 10, segment->getCurrentWriteOffset());
+    }
+    auto holder_shrunk = cache.getOrSet(shrunk_key, 0, 10, /*file_size=*/4 * S, {}, 0, user);
+    auto shrunk = get(holder_shrunk, 0);
+    ASSERT_EQ(shrunk->range().size(), 10);
+    ASSERT_EQ(shrunk->state(), State::DOWNLOADED);
+    shrunk->markRead(0, 10);
+    EXPECT_EQ(FileSegment::getInfo(shrunk).efficiency->active_bytes, 10);
+
+    /// The last granule of a file segment of `2 * G + 1001` bytes is cut at its end.
+    auto odd_key = FileCacheKey::fromPath("efficiency_granule_odd");
+    auto holder_odd = cache.getOrSet(odd_key, 0, 2 * G + 1001, /*file_size=*/2 * G + 1001, {}, 0, user);
+    auto odd = get(holder_odd, 0);
+    ASSERT_EQ(odd->range().size(), 2 * G + 1001);
+    download(odd);
+    odd->markRead(0, 2 * G + 1001);
+    EXPECT_EQ(FileSegment::getInfo(odd).efficiency->active_bytes, 2 * G + 1001);
+}
+
+TEST_F(FileCacheTest, EfficiencyStaleClockCountsInCurrentWindow)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_stale_clock_test"));
+    auto cache = DB::FileCache("efficiency_stale_clock", efficiencyCacheSettings(W));
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    auto key = FileCacheKey::fromPath("efficiency_stale_clock_key");
+    auto holder = cache.getOrSet(key, 0, S, S, {}, 0, user);
+    auto segment = get(holder, 0);
+    download(segment);
+
+    /// Another reader rotates to window 1.
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    cache.getEfficiency().getSnapshot();
+
+    /// A release that reads the clock before the rotation counts in the current window: it starts window 1 for
+    /// the file segment, and a later count adds to it.
+    cache.getEfficiency().shiftTimeForTesting(-std::chrono::seconds(W / 2));
+    segment->markRead(0, G);
+    segment->markRead(G, G);
+    holder = nullptr;
+
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W / 2));
+    segment->markRead(2 * G, G);
+    EXPECT_EQ(FileSegment::getInfo(segment).efficiency->active_bytes, 3 * G);
+
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    const auto snapshot = cache.getEfficiency().getSnapshot();
+    EXPECT_EQ(snapshot.active_bytes, 3 * G);
+    EXPECT_EQ(snapshot.passive_bytes, 5 * G);
+}
+
+TEST_F(FileCacheTest, EfficiencyEvictedNoHitBytes)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_no_hit_test"));
+    auto cache = DB::FileCache("efficiency_no_hit", efficiencyCacheSettings(W));
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    auto key = FileCacheKey::fromPath("efficiency_no_hit_key");
+    auto no_hit_bytes = [] { return ProfileEvents::global_counters[ProfileEvents::FilesystemCacheEvictedNoHitBytes]; };
+
+    /// A: filled and entered again by its filler, which `hits_count` counts as a hit; never served from the cache.
+    {
+        auto holder = cache.getOrSet(key, 0, S, 8 * S, {}, 0, user);
+        auto a = get(holder, 0);
+        download(a);
+        a->increasePriority();
+        ASSERT_EQ(a->getHitsCount(), 1);
+    }
+    /// B: served from the cache.
+    {
+        auto holder = cache.getOrSet(key, S, S, 8 * S, {}, 0, user);
+        auto b = get(holder, 0);
+        download(b);
+        b->markRead(S, S);
+    }
+
+    /// Eight new file segments fill the cache: LRU evicts A, then B.
+    const auto before = no_hit_bytes();
+    auto filler_key = FileCacheKey::fromPath("efficiency_no_hit_filler");
+    for (size_t i = 0; i < 8; ++i)
+    {
+        auto holder = cache.getOrSet(filler_key, i * S, S, /*file_size=*/8 * S, {}, 0, user);
+        download(get(holder, 0));
+        if (i == 6)
+            EXPECT_EQ(no_hit_bytes() - before, S);   /// A is evicted.
+    }
+    EXPECT_EQ(no_hit_bytes() - before, S);   /// B was served, so it adds nothing.
+}
+
+TEST_F(FileCacheTest, EfficiencyEvictedNoHitBytesAfterReload)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_no_hit_reload_test"));
+    const auto & user = FileCache::getCommonOrigin();
+    auto key = FileCacheKey::fromPath("efficiency_no_hit_reload_key");
+    auto no_hit_bytes = [] { return ProfileEvents::global_counters[ProfileEvents::FilesystemCacheEvictedNoHitBytes]; };
+
+    /// A file segment served from the cache before a restart.
+    {
+        auto cache = DB::FileCache("efficiency_no_hit_reload", efficiencyCacheSettings(W));
+        cache.initialize();
+        auto holder = cache.getOrSet(key, 0, S, /*file_size=*/S, {}, 0, user);
+        auto segment = get(holder, 0);
+        download(segment);
+        segment->markRead(0, S);
+    }
+
+    /// The cache loads it on startup as not served, so its eviction counts as no-hit.
+    auto cache = DB::FileCache("efficiency_no_hit_reload", efficiencyCacheSettings(W));
+    cache.initialize();
+    ASSERT_EQ(cache.getUsedCacheSize(), S);
+    const auto before = no_hit_bytes();
+    auto filler_key = FileCacheKey::fromPath("efficiency_no_hit_reload_filler");
+    for (size_t i = 0; i < 8; ++i)
+    {
+        auto holder = cache.getOrSet(filler_key, i * S, S, /*file_size=*/8 * S, {}, 0, user);
+        download(get(holder, 0));
+    }
+    EXPECT_EQ(no_hit_bytes() - before, S);
+}
+
+TEST_F(FileCacheTest, EfficiencySegmentWindows)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_segment_windows_test"));
+    auto cache = DB::FileCache("efficiency_segment_windows", efficiencyCacheSettings(W));
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    auto key = FileCacheKey::fromPath("efficiency_segment_windows_key");
+    auto holder = cache.getOrSet(key, 0, S, S, {}, 0, user);
+    auto segment = get(holder, 0);
+    download(segment);
+    auto expect = [&](UInt64 active, UInt64 passive, UInt64 idle, std::optional<UInt64> last_hit_windows_ago, UInt64 last_hit_active,
+        UInt64 last_hit_passive)
+    {
+        const auto info = FileSegment::getInfo(segment).efficiency.value();
+        EXPECT_EQ(info.active_bytes, active);
+        EXPECT_EQ(info.passive_bytes, passive);
+        EXPECT_EQ(info.idle_bytes, idle);
+        EXPECT_EQ(info.last_hit_windows_ago, last_hit_windows_ago);
+        EXPECT_EQ(info.last_hit_active_bytes, last_hit_active);
+        EXPECT_EQ(info.last_hit_passive_bytes, last_hit_passive);
+    };
+
+    /// Window 0: read in full.
+    segment->markRead(0, S);
+    expect(S, 0, 0, std::nullopt, 0, 0);
+
+    /// Window 1: a narrow read; the earlier hit window is window 0.
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    segment->markRead(0, G);
+    expect(G, 7 * G, 0, 1, S, 0);
+
+    /// Window 2: no read; the latest hit window is window 1.
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    expect(0, 0, S, 1, G, 7 * G);
+}
+
+TEST_F(FileCacheTest, EfficiencyCacheWriterCountsOnlyAnotherFill)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_cache_writer_test"));
+    auto cache = std::make_shared<DB::FileCache>("efficiency_cache_writer", efficiencyCacheSettings(W));
+    cache->initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    auto key = FileCacheKey::fromPath("efficiency_cache_writer_key");
+    auto holder = cache->getOrSet(key, 0, S, S, {}, 0, user);
+    auto segment = get(holder, 0);
+    FileSegmentsHolderSharedPtr shared_holder = std::move(holder);
+    auto key_str = key.toString();
+    fs::create_directories(fs::path(cache_base_path) / key_str.substr(0, 3) / key_str);
+
+    auto chain = [](size_t offset, size_t size)
+    {
+        auto buffer = std::make_shared<OwnedChainedBuffer>(size);
+        memset(buffer->data(), '0', size);
+        ChainedBuffers chained;
+        chained.append(ChainedBufferNode{std::move(buffer), 0, size, offset});
+        return chained;
+    };
+    auto fill = [&](DiskCacheWriter & writer, size_t offset, size_t size)
+    {
+        auto role = writer.takeFillRole();
+        ASSERT_TRUE(role);
+        ASSERT_EQ(writer.write(chain(offset, size), role), size);
+    };
+    auto active = [&] { return FileSegment::getInfo(segment).efficiency->active_bytes; };
+
+    const DB::FilesystemCacheSettings settings;
+    DiskCacheWriter a(cache, /*object_file_offset=*/0, settings, shared_holder, ByteRange{0, S});
+    DiskCacheWriter b(cache, /*object_file_offset=*/0, settings, shared_holder, ByteRange{0, S});
+
+    /// A writer that serves its own fill does not reuse the cache.
+    fill(a, 0, 2 * G);
+    EXPECT_EQ(a.read(ByteRange{0, 2 * G}).totalBytes(), 2 * G);
+    EXPECT_EQ(active(), 0);
+
+    /// The bytes of another writer are a cache hit; own ones are still not.
+    fill(b, 2 * G, G);
+    EXPECT_EQ(a.read(ByteRange{0, 3 * G}).totalBytes(), 3 * G);
+    EXPECT_EQ(active(), G);
+    EXPECT_EQ(b.read(ByteRange{0, 3 * G}).totalBytes(), 3 * G);
+    EXPECT_EQ(active(), 3 * G);
+
+    /// After another writer, a new fill of A does not cover the bytes of B.
+    fill(a, 3 * G, G);
+    cache->getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    EXPECT_EQ(a.read(ByteRange{2 * G, 2 * G}).totalBytes(), 2 * G);
+    EXPECT_EQ(active(), G);
+}
+
+TEST_F(FileCacheTest, EfficiencyShrinkWithinWindow)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_shrink_test"));
+    /// Alignment 1 makes the shrink exact.
+    auto settings = efficiencyCacheSettings(W);
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::reserve_granularity] = 0;
+    auto cache = DB::FileCache("efficiency_shrink", settings);
+    cache.initialize();
+    const auto & user = FileCache::getCommonOrigin();
+
+    /// A hit before the shrink starts the window while the segment is still `S` bytes.
+    auto key = FileCacheKey::fromPath("efficiency_shrink_key");
+    const FileSegment * before_shrink = nullptr;
+    {
+        auto holder = cache.getOrSet(key, 0, S, /*file_size=*/4 * S, {}, 0, user);
+        auto segment = get(holder, 0);
+        before_shrink = segment.get();
+        ASSERT_EQ(segment->range().size(), S);
+        ASSERT_EQ(segment->getOrSetDownloader(), FileSegment::getCallerId());
+        std::string failure_reason;
+        ASSERT_TRUE(segment->reserve(2 * G + 100, 1000, failure_reason));
+        auto key_str = key.toString();
+        fs::create_directories(fs::path(cache_base_path) / key_str.substr(0, 3) / key_str);
+        std::string data(2 * G + 100, '0');
+        segment->write(data.data(), data.size(), segment->getCurrentWriteOffset());
+        segment->markRead(0, G);
+    }
+
+    /// The last holder shrank the same segment to its downloaded size. A hit on the new tail in the
+    /// same window counts only the bytes up to the new end.
+    auto holder = cache.getOrSet(key, 0, 2 * G + 100, /*file_size=*/4 * S, {}, 0, user);
+    auto segment = get(holder, 0);
+    ASSERT_EQ(segment.get(), before_shrink);
+    ASSERT_EQ(segment->range().size(), 2 * G + 100);
+    segment->markRead(2 * G, 100);
+    EXPECT_EQ(FileSegment::getInfo(segment).efficiency->active_bytes, G + 100);
+
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    const auto snapshot = cache.getEfficiency().getSnapshot();
+    EXPECT_EQ(snapshot.active_bytes, G + 100);
+    EXPECT_EQ(snapshot.passive_bytes, G);
+}
+
+TEST_F(FileCacheTest, EfficiencyShrinkAfterTailHit)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_shrink_tail_test"));
+    /// Alignment 1 makes the shrink exact.
+    auto settings = efficiencyCacheSettings(W);
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::reserve_granularity] = 0;
+    auto cache = DB::FileCache("efficiency_shrink_tail", settings);
+    cache.initialize();
+    const auto & user = FileCache::getCommonOrigin();
+
+    /// The hit counts a whole granule, which becomes the cut last granule when the segment shrinks to its
+    /// 100 downloaded bytes.
+    auto key = FileCacheKey::fromPath("efficiency_shrink_tail_key");
+    {
+        auto holder = cache.getOrSet(key, 0, S, /*file_size=*/4 * S, {}, 0, user);
+        auto segment = get(holder, 0);
+        ASSERT_EQ(segment->getOrSetDownloader(), FileSegment::getCallerId());
+        std::string failure_reason;
+        ASSERT_TRUE(segment->reserve(G, 1000, failure_reason));
+        auto key_str = key.toString();
+        fs::create_directories(fs::path(cache_base_path) / key_str.substr(0, 3) / key_str);
+        std::string data(100, '0');
+        segment->write(data.data(), data.size(), segment->getCurrentWriteOffset());
+        segment->markRead(0, 100);
+    }
+
+    /// The removal takes back what the hit and the shrink left, so the empty cache has no active bytes.
+    cache.removeAllReleasable(user.user_id);
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    const auto snapshot = cache.getEfficiency().getSnapshot();
+    EXPECT_EQ(snapshot.active_bytes, 0);
+    EXPECT_EQ(snapshot.passive_bytes, 0);
+    EXPECT_EQ(snapshot.idle_bytes, 0);
+}
+
+TEST(FileCacheSegmentSizes, Buckets)
+{
+    const FileCacheSegmentSizes sizes(4_MiB);
+    auto expect = [&](size_t range_size, UInt8 bucket, bool large)
+    {
+        const auto size_class = sizes.getClass(range_size);
+        EXPECT_EQ(size_class.bucket, bucket) << range_size;
+        EXPECT_EQ(size_class.large, large) << range_size;
+    };
+    expect(1, 0, false);
+    expect(512_KiB, 0, false);
+    expect(512_KiB + 1, 1, false);
+    expect(4_MiB, 3, false);
+    expect(4_MiB + 1, 4, true);
+    expect(16_MiB, 5, true);
+    expect(16_MiB + 1, 6, true);
+    expect(32_MiB, 6, true);
+
+    EXPECT_EQ(FileCacheSegmentSizes::getBucketName(0), "524288");
+    EXPECT_EQ(FileCacheSegmentSizes::getBucketName(5), "16777216");
+    EXPECT_EQ(FileCacheSegmentSizes::getBucketName(6), "inf");
+}
+
+namespace
+{
+
+void expectSegmentSizes(FileCache & cache, const std::map<size_t, FileCacheSegmentSizes::Bucket> & expected, UInt64 large_bytes)
+{
+    const auto buckets = cache.getSegmentSizes().getBuckets();
+    for (size_t i = 0; i < buckets.size(); ++i)
+    {
+        const auto it = expected.find(i);
+        const auto bucket = it == expected.end() ? FileCacheSegmentSizes::Bucket{} : it->second;
+        EXPECT_EQ(buckets[i].segments, bucket.segments) << "bucket " << FileCacheSegmentSizes::getBucketName(i);
+        EXPECT_EQ(buckets[i].bytes, bucket.bytes) << "bucket " << FileCacheSegmentSizes::getBucketName(i);
+    }
+    EXPECT_EQ(cache.getSegmentSizes().getLargeBytes(), large_bytes);
+}
+
+}
+
+TEST_F(FileCacheTest, SegmentSizes)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("segment_sizes_test"));
+    /// File segments up to `4 * S` (2 MiB), aligned to `S` (512 KiB, the first bucket bound).
+    auto settings = efficiencyCacheSettings(0);
+    settings[FileCacheSetting::max_size] = 32 * S;
+    settings[FileCacheSetting::max_file_segment_size] = 4 * S;
+    settings[FileCacheSetting::reserve_granularity] = 0;
+    const auto & user = FileCache::getCommonOrigin();
+    const size_t bucket_512k = 0;
+    const size_t bucket_2m = 2;
+
+    {
+        auto cache = DB::FileCache("segment_sizes", settings);
+        cache.initialize();
+
+        /// A file segment counts when its downloader releases it, not at each reservation.
+        auto key = FileCacheKey::fromPath("segment_sizes_key");
+        {
+            auto holder = cache.getOrSet(key, 0, 4 * S, /*file_size=*/4 * S, {}, 0, user);
+            auto segment = get(holder, 0);
+            ASSERT_EQ(segment->range().size(), 4 * S);
+            expectSegmentSizes(cache, {}, 0);
+
+            ASSERT_EQ(segment->getOrSetDownloader(), FileSegment::getCallerId());
+            std::string failure_reason;
+            ASSERT_TRUE(segment->reserve(3 * G, 1000, failure_reason));
+            expectSegmentSizes(cache, {}, 0);
+
+            auto key_str = key.toString();
+            fs::create_directories(fs::path(cache_base_path) / key_str.substr(0, 3) / key_str);
+            std::string data(3 * G, '0');
+            segment->write(data.data(), data.size(), segment->getCurrentWriteOffset());
+        }
+        /// The last holder shrinks it to `S` (the downloaded size rounded up to the alignment),
+        /// so it moves to the 512 KiB bucket and is not large anymore.
+        expectSegmentSizes(cache, {{bucket_512k, {1, 3 * G}}}, 0);
+
+        auto small_key = FileCacheKey::fromPath("segment_sizes_small");
+        auto small_holder = cache.getOrSet(small_key, 0, G + 100, /*file_size=*/G + 100, {}, 0, user);
+        download(get(small_holder, 0));
+        expectSegmentSizes(cache, {{bucket_512k, {2, 4 * G + 100}}}, 0);
+
+        auto big_key = FileCacheKey::fromPath("segment_sizes_big");
+        auto big_holder = cache.getOrSet(big_key, 0, 4 * S, /*file_size=*/4 * S, {}, 0, user);
+        download(get(big_holder, 0));
+        big_holder = nullptr;
+        expectSegmentSizes(cache, {{bucket_512k, {2, 4 * G + 100}}, {bucket_2m, {1, 4 * S}}}, 4 * S);
+        EXPECT_EQ(cache.getUsedCacheSize(), 4 * G + 100 + 4 * S);
+
+        /// Temporary data does not count.
+        {
+            auto temporary_key = FileCacheKey::fromPath("segment_sizes_temporary");
+            auto temporary_holder = cache.set(temporary_key, 0, G, CreateFileSegmentSettings(FileSegmentKind::Ephemeral), user);
+            auto & temporary = temporary_holder->front();
+            ASSERT_EQ(temporary.getOrSetDownloader(), FileSegment::getCallerId());
+            std::string failure_reason;
+            ASSERT_TRUE(temporary.reserve(G, 1000, failure_reason));
+            /// Write the reservation: an empty segment must not keep its queue entry on removal.
+            fs::create_directories(cache.getKeyPath(temporary_key, user));
+            std::string data(G, '0');
+            temporary.write(data.data(), data.size(), temporary.getCurrentWriteOffset());
+            EXPECT_EQ(cache.getUsedCacheSize(), 5 * G + 100 + 4 * S);
+            expectSegmentSizes(cache, {{bucket_512k, {2, 4 * G + 100}}, {bucket_2m, {1, 4 * S}}}, 4 * S);
+        }
+
+        /// Removal subtracts the file segment.
+        small_holder = nullptr;
+        cache.removeFileSegment(small_key, 0, user.user_id);
+        expectSegmentSizes(cache, {{bucket_512k, {1, 3 * G}}, {bucket_2m, {1, 4 * S}}}, 4 * S);
+    }
+
+    /// On startup the file segments count with the sizes of their files.
+    auto cache = DB::FileCache("segment_sizes", settings);
+    cache.initialize();
+    expectSegmentSizes(cache, {{bucket_512k, {1, 3 * G}}, {bucket_2m, {1, 4 * S}}}, 4 * S);
+}
+
+TEST_F(FileCacheTest, SegmentSizesCountAtTheEndOfDownload)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("segment_sizes_end_of_download_test"));
+    auto cache = DB::FileCache("segment_sizes_end_of_download", efficiencyCacheSettings(W));
+    cache.initialize();
+    const auto & user = FileCache::getCommonOrigin();
+
+    /// A downloader that finishes the download before the release, as the legacy reader does, counts its
+    /// reservation at the end of the download: the release of a downloaded file segment takes no lock.
+    auto holder = cache.getOrSet(FileCacheKey::fromPath("segment_sizes_end_of_download_key"), 0, S, /*file_size=*/S, {}, 0, user);
+    auto segment = get(holder, 0);
+    ASSERT_EQ(segment->getOrSetDownloader(), FileSegment::getCallerId());
+    std::string failure_reason;
+    ASSERT_TRUE(segment->reserve(S, 1000, failure_reason));
+    download(cache_base_path, *segment);
+    EXPECT_EQ(cache.getSegmentSizes().getBytes(), 0);
+    segment->resetDownloader();
+    ASSERT_EQ(segment->state(), State::DOWNLOADED);
+    EXPECT_EQ(cache.getSegmentSizes().getBytes(), S);
+
+    holder = nullptr;
+    EXPECT_EQ(cache.getSegmentSizes().getBytes(), S);
+}
+
+TEST_F(FileCacheTest, EfficiencyLargeSegments)
+{
+    DB::ThreadStatus thread_status;
+    auto query_scope_holder = DB::QueryScope::create(makeEfficiencyQueryContext("efficiency_large_test"));
+    /// File segments up to `4 * S`, aligned to `S`: a segment of `4 * S` is large, one of `S` is not.
+    auto settings = efficiencyCacheSettings(W);
+    settings[FileCacheSetting::max_size] = 32 * S;
+    settings[FileCacheSetting::max_file_segment_size] = 4 * S;
+    settings[FileCacheSetting::reserve_granularity] = 0;
+    auto cache = DB::FileCache("efficiency_large", settings);
+    cache.initialize();
+    const auto & user = FileCache::getCommonOrigin();
+
+    auto large_holder = cache.getOrSet(FileCacheKey::fromPath("efficiency_large_key"), 0, 4 * S, /*file_size=*/4 * S, {}, 0, user);
+    auto large = get(large_holder, 0);
+    download(large);
+    large->markRead(0, G);
+    large_holder = nullptr;
+
+    auto short_holder = cache.getOrSet(FileCacheKey::fromPath("efficiency_short_key"), 0, S, /*file_size=*/S, {}, 0, user);
+    auto short_segment = get(short_holder, 0);
+    download(short_segment);
+    short_segment->markRead(0, G);
+    short_holder = nullptr;
+
+    /// A hit on a large file segment, which then shrinks to `S` (the downloaded size rounded up to the
+    /// alignment) and is not large anymore: its bytes leave the large class.
+    auto shrink_key = FileCacheKey::fromPath("efficiency_shrink_to_short_key");
+    {
+        auto holder = cache.getOrSet(shrink_key, 0, 4 * S, /*file_size=*/4 * S, {}, 0, user);
+        auto segment = get(holder, 0);
+        ASSERT_EQ(segment->getOrSetDownloader(), FileSegment::getCallerId());
+        std::string failure_reason;
+        ASSERT_TRUE(segment->reserve(3 * G, 1000, failure_reason));
+        auto key_str = shrink_key.toString();
+        fs::create_directories(fs::path(cache_base_path) / key_str.substr(0, 3) / key_str);
+        std::string data(3 * G, '0');
+        segment->write(data.data(), data.size(), segment->getCurrentWriteOffset());
+        segment->markRead(0, G);
+    }
+    EXPECT_EQ(cache.getSegmentSizes().getLargeBytes(), 4 * S);
+
+    cache.getEfficiency().shiftTimeForTesting(std::chrono::seconds(W));
+    const auto snapshot = cache.getEfficiency().getSnapshot();
+    EXPECT_EQ(snapshot.active_bytes, 3 * G);
+    EXPECT_EQ(snapshot.passive_bytes, (4 * S - G) + (S - G) + 2 * G);
+    EXPECT_EQ(snapshot.idle_bytes, 0);
+    EXPECT_EQ(snapshot.large_active_bytes, G);
+    EXPECT_EQ(snapshot.large_passive_bytes, 4 * S - G);
+    EXPECT_EQ(snapshot.large_idle_bytes, 0);
+}
+
+namespace
+{
+
+/// Without a holder: releasing one on the downloader's thread would complete the segment.
+ChainedBuffers bytesAt(size_t offset, const String & data)
+{
+    auto block = std::make_shared<OwnedChainedBuffer>(data.size());
+    memcpy(block->data(), data.data(), data.size());
+    ChainedBuffers chain;
+    chain.append(ChainedBufferNode{std::move(block), 0, data.size(), offset});
+    return chain;
+}
+
+}
+
+TEST_F(FileCacheTest, TemporarySegmentRemovedAtLastReleaseUnlessUsed)
+{
+    /// A segment created as temporary leaves the cache at its last release, unless a reader or writer
+    /// outside the temporary-cache mode used it.
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+    FileCacheSettings settings;
+    settings[FileCacheSetting::max_size] = 10_KiB;
+    settings[FileCacheSetting::max_file_segment_size] = 1_KiB;
+    settings[FileCacheSetting::boundary_alignment] = 1_KiB;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    auto cache = std::make_shared<FileCache>("temporary_segments", settings);
+    cache->initialize();
+    const auto & user = FileCache::getCommonOrigin();
+
+    CreateFileSegmentSettings temporary;
+    temporary.temporary = true;
+    String data(1_KiB, 'x');
+    /// Fills the whole segment; a temporary-mode writer passes `keep_temporary`.
+    auto fill = [&](const FileCacheKey & key, bool keep_temporary)
+    {
+        auto holder = cache->getOrSet(key, 0, data.size(), data.size(), temporary, 0, user);
+        auto & segment = holder->front();
+        EXPECT_EQ(segment.getOrSetDownloader(), FileSegment::getCallerId());
+        std::string failure_reason;
+        EXPECT_TRUE(segment.reserve(data.size(), 1000, failure_reason));
+        fs::create_directories(cache->getKeyPath(key, user));
+        segment.write(data.data(), data.size(), 0, keep_temporary);
+        return holder;
+    };
+    auto cached = [&](const FileCacheKey & key) { return !cache->tryGetFileSegmentInfos(key, user.user_id).empty(); };
+
+    const auto unused = FileCacheKey::fromPath("temporary_unused");
+    {
+        auto holder = fill(unused, /*keep_temporary=*/true);
+    }
+    EXPECT_FALSE(cached(unused));
+
+    const auto written = FileCacheKey::fromPath("temporary_written_by_normal_writer");
+    {
+        auto holder = fill(written, /*keep_temporary=*/false);
+    }
+    EXPECT_TRUE(cached(written));
+
+    const auto read = FileCacheKey::fromPath("temporary_read_by_normal_reader");
+    {
+        auto holder = fill(read, /*keep_temporary=*/true);
+        holder->front().increasePriority();
+    }
+    EXPECT_TRUE(cached(read));
+
+    /// Another holder delays the removal until its own release.
+    const auto held = FileCacheKey::fromPath("temporary_held_by_other");
+    {
+        auto holder = fill(held, /*keep_temporary=*/true);
+        auto other = cache->getOrSet(held, 0, data.size(), data.size(), CreateFileSegmentSettings{}, 0, user);
+        holder = nullptr;
+        EXPECT_TRUE(cached(held));
+    }
+    EXPECT_FALSE(cached(held));
+}
+
+TEST_F(FileCacheTest, DiskCacheProviderTemporaryModeDropsUnusedSegments)
+{
+    /// In the temporary-cache mode a segment that the reader created leaves the cache at its last release,
+    /// unless a reader or writer outside the mode used it.
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+    FileCacheSettings settings;
+    settings[FileCacheSetting::max_size] = 10_KiB;
+    settings[FileCacheSetting::max_file_segment_size] = 1_KiB;
+    settings[FileCacheSetting::boundary_alignment] = 1_KiB;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    auto cache = std::make_shared<FileCache>("disk_cache_provider_temporary", settings);
+    cache->initialize();
+
+    const String data(1_KiB, 'x');
+    FilesystemCacheSettings temporary_settings;
+    temporary_settings.read_if_exists_otherwise_bypass = true;
+    temporary_settings.cache_temporarily = true;
+    DiskCacheProvider temporary(cache, temporary_settings);
+    DiskCacheProvider regular(cache, FilesystemCacheSettings{});
+
+    /// Fills `[0, size)` of the object through a temporary writer and returns its cells.
+    auto fill = [&](const StoredObject & object, size_t size)
+    {
+        auto cells = temporary.resolve(object, 0, ByteRange{0, data.size()});
+        CacheWriter & writer = *cells.back().writer;
+        auto role = writer.takeFillRole();
+        EXPECT_EQ(writer.write(bytesAt(0, data.substr(0, size)), role), size);
+        return cells;
+    };
+    /// Takes no holder: releasing one can be the last release.
+    auto cached = [&](const StoredObject & object)
+    {
+        return !cache->tryGetFileSegmentInfos(FileCacheKey::fromPath(object.remote_path), FileCache::getCommonOrigin().user_id).empty();
+    };
+
+    const StoredObject unused("temporary_unused", "", data.size());
+    fill(unused, data.size());
+    EXPECT_FALSE(cached(unused));
+
+    const StoredObject read_by_normal_reader("temporary_read_by_normal_reader", "", data.size());
+    {
+        auto cells = fill(read_by_normal_reader, data.size());
+        auto normal_cells = regular.resolve(read_by_normal_reader, 0, ByteRange{0, data.size()});
+        EXPECT_EQ(normal_cells.front().reader->read(ByteRange{0, data.size()}).totalBytes(), data.size());
+    }
+    EXPECT_TRUE(cached(read_by_normal_reader));
+
+    const StoredObject held_by_normal_reader("temporary_held_by_normal_reader", "", data.size());
+    {
+        auto cells = fill(held_by_normal_reader, data.size());
+        auto normal_cells = regular.resolve(held_by_normal_reader, 0, ByteRange{0, data.size()});
+        cells.clear();
+        EXPECT_TRUE(cached(held_by_normal_reader));
+    }
+    EXPECT_FALSE(cached(held_by_normal_reader));
+
+    const StoredObject written_by_normal_writer("temporary_written_by_normal_writer", "", data.size());
+    {
+        auto cells = fill(written_by_normal_writer, data.size() / 2);
+        auto normal_cells = regular.resolve(written_by_normal_writer, 0, ByteRange{0, data.size()});
+        CacheWriter & normal_writer = *normal_cells.back().writer;
+        auto role = normal_writer.takeFillRole();
+        ASSERT_TRUE(role);
+        EXPECT_EQ(normal_writer.write(bytesAt(data.size() / 2, data.substr(data.size() / 2)), role), data.size() / 2);
+    }
+    EXPECT_TRUE(cached(written_by_normal_writer));
+}
+
+TEST_F(FileCacheTest, DiskCacheProviderTemporaryModeEfficiency)
+{
+    /// In the temporary-cache mode a read of a temporary file segment does not count in the cache efficiency: the segment
+    /// leaves the cache at its last release. A read of a file segment that stays in the cache counts, through a reader
+    /// and through a writer.
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+    FileCacheSettings settings;
+    settings[FileCacheSetting::max_size] = 10_KiB;
+    settings[FileCacheSetting::max_file_segment_size] = 1_KiB;
+    settings[FileCacheSetting::boundary_alignment] = 1_KiB;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    auto cache = std::make_shared<FileCache>("disk_cache_provider_temporary_efficiency", settings);
+    cache->initialize();
+
+    const String data(1_KiB, 'x');
+    FilesystemCacheSettings temporary_settings;
+    temporary_settings.read_if_exists_otherwise_bypass = true;
+    temporary_settings.cache_temporarily = true;
+    DiskCacheProvider temporary(cache, temporary_settings);
+    DiskCacheProvider regular(cache, FilesystemCacheSettings{});
+
+    auto active_bytes = [&](const StoredObject & object)
+    {
+        auto infos = cache->tryGetFileSegmentInfos(FileCacheKey::fromPath(object.remote_path), FileCache::getCommonOrigin().user_id);
+        EXPECT_EQ(infos.size(), 1);
+        return infos.at(0).efficiency.value().active_bytes;
+    };
+    auto resolve_writer = [&](DiskCacheProvider & provider, const StoredObject & object)
+    {
+        auto cells = provider.resolve(object, 0, ByteRange{0, data.size()});
+        EXPECT_TRUE(cells.back().writer);
+        return cells;
+    };
+    /// Fills the object through `provider`; the returned cells hold its file segment.
+    auto fill = [&](DiskCacheProvider & provider, const StoredObject & object)
+    {
+        auto cells = resolve_writer(provider, object);
+        CacheWriter & writer = *cells.back().writer;
+        auto role = writer.takeFillRole();
+        EXPECT_TRUE(role);
+        EXPECT_EQ(writer.write(bytesAt(0, data), role), data.size());
+        return cells;
+    };
+    auto read_through_temporary_reader = [&](const StoredObject & object)
+    {
+        auto cells = temporary.resolve(object, 0, ByteRange{0, data.size()});
+        EXPECT_EQ(cells.front().reader->read(ByteRange{0, data.size()}).totalBytes(), data.size());
+    };
+
+    /// A reader on a file segment that a regular writer cached.
+    const StoredObject cached_object("temporary_mode_reads_cached", "", data.size());
+    fill(regular, cached_object);
+    /// Filling the cache is not a read from it.
+    ASSERT_EQ(active_bytes(cached_object), 0);
+    read_through_temporary_reader(cached_object);
+    EXPECT_EQ(active_bytes(cached_object), data.size());
+
+    /// A reader on a temporary file segment, which its writer still holds.
+    const StoredObject temporary_object("temporary_mode_reads_temporary", "", data.size());
+    {
+        auto cells = fill(temporary, temporary_object);
+        read_through_temporary_reader(temporary_object);
+        EXPECT_EQ(active_bytes(temporary_object), 0);
+    }
+
+    /// A temporary writer that serves the bytes another writer commits.
+    for (const bool temporary_fill : {false, true})
+    {
+        const StoredObject object(
+            temporary_fill ? "temporary_mode_serves_temporary_fill" : "temporary_mode_serves_regular_fill", "", data.size());
+        auto filler_cells = resolve_writer(temporary_fill ? temporary : regular, object);
+        auto served_cells = resolve_writer(temporary, object);
+        CacheWriter & filler = *filler_cells.back().writer;
+        auto role = filler.takeFillRole();
+        ASSERT_TRUE(role);
+        EXPECT_EQ(filler.write(bytesAt(0, data), role), data.size());
+        EXPECT_EQ(served_cells.back().writer->read(ByteRange{0, data.size()}).totalBytes(), data.size());
+        EXPECT_EQ(active_bytes(object), temporary_fill ? 0 : data.size()) << "temporary fill: " << temporary_fill;
+    }
+}
+
+namespace
+{
+
+DB::FileCacheSettings getSettingsForLoadTests(size_t max_size)
+{
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_size] = max_size;
+    settings[FileCacheSetting::max_elements] = 100000;
+    settings[FileCacheSetting::max_file_segment_size] = 50;
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::load_metadata_threads] = 4;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    return settings;
+}
+
+fs::path getKeyDirectory(const FileCacheKey & key)
+{
+    const auto key_str = key.toString();
+    return fs::path(cache_base_path) / key_str.substr(0, 3) / key_str;
+}
+
+/// The queue is empty once the metric is back at the value it had before the cache was created.
+void waitForCleanupQueue(Int64 delayed_cleanup_elements_before)
+{
+    Stopwatch watch;
+    while (CurrentMetrics::get(CurrentMetrics::FilesystemCacheDelayedCleanupElements) != delayed_cleanup_elements_before)
+    {
+        ASSERT_LT(watch.elapsedSeconds(), 60) << "The cleanup queue did not become empty";
+        sleepForMilliseconds(10);
+    }
+}
+
+size_t countFilesInKeyDirectories()
+{
+    size_t count = 0;
+    /// Depth 0 is the key prefix directories, depth 1 is the key directories, depth 2 is their files.
+    for (auto it = fs::recursive_directory_iterator(cache_base_path); it != fs::recursive_directory_iterator(); ++it)
+        count += it.depth() == 2 && it->is_regular_file();
+    return count;
+}
+
+/// Loads the cache from `cache_base_path` and returns the final line of the load progress log.
+std::string loadCacheAndGetProgressLine(std::optional<DB::FileCache> & cache, const std::string & name, const DB::FileCacheSettings & settings)
+{
+    /// The progress line is logged at the information level.
+    FileCacheTest::setupLogs("information");
+
+    std::string log_output;
+    testing::internal::CaptureStderr();
+    {
+        /// A capture which is left open makes the next one abort the whole test binary.
+        SCOPE_EXIT({ log_output = testing::internal::GetCapturedStderr(); });
+        cache.emplace(name, settings);
+        cache->initialize();
+    }
+
+    const auto pos = log_output.find("Loaded filesystem cache");
+    if (pos == std::string::npos)
+        return {};
+    return log_output.substr(pos, log_output.find('\n', pos) - pos);
+}
+
+}
+
+TEST_F(FileCacheTest, LoadMetadataLeavesEmptyKeyDirectoriesToCleanupThread)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    const size_t num_loaded_keys = 3;
+    const size_t num_empty_keys = 5;
+    const size_t segment_size = 50;
+    const auto settings = getSettingsForLoadTests(/* max_size */ 100 * segment_size);
+    const auto & user = FileCache::getCommonOrigin();
+
+    std::vector<FileCacheKey> loaded_keys;
+    for (size_t i = 0; i < num_loaded_keys; ++i)
+        loaded_keys.push_back(FileCacheKey::fromPath("loaded_" + std::to_string(i)));
+
+    {
+        auto cache = DB::FileCache("LeavesEmptyKeyDirectories_init", settings);
+        cache.initialize();
+        for (const auto & key : loaded_keys)
+            download(cache.getOrSet(key, 0, segment_size, segment_size, {}, 0, user));
+    }
+
+    std::vector<fs::path> empty_key_directories;
+    for (size_t i = 0; i < num_empty_keys; ++i)
+    {
+        empty_key_directories.push_back(getKeyDirectory(FileCacheKey::fromPath("empty_" + std::to_string(i))));
+        fs::create_directories(empty_key_directories.back());
+    }
+
+    /// Empty key directories which share the key prefix directory with a loaded key: one cleanup task takes them all.
+    for (const char last_character : {'0', '1', '2'})
+    {
+        auto key_string = loaded_keys[0].toString();
+        key_string.back() = key_string.back() == last_character ? 'f' : last_character;
+        empty_key_directories.push_back(getKeyDirectory(FileCacheKey::fromKeyString(key_string)));
+        fs::create_directories(empty_key_directories.back());
+    }
+
+    /// A key which is used again after the load: its empty directory is either skipped by the cleanup
+    /// or removed and created again, and the key keeps its file in both cases.
+    const auto returning_key = FileCacheKey::fromPath("returning");
+    fs::create_directories(getKeyDirectory(returning_key));
+
+    fs::path empty_key_prefix_directory;
+    for (size_t i = 0; empty_key_prefix_directory.empty(); ++i)
+    {
+        auto candidate = fs::path(cache_base_path) / fmt::format("{:03x}", i);
+        if (!fs::exists(candidate))
+            empty_key_prefix_directory = candidate;
+    }
+    fs::create_directories(empty_key_prefix_directory);
+
+    const auto delayed_cleanup_elements_before = CurrentMetrics::get(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
+
+    std::optional<DB::FileCache> cache;
+    const auto progress_line = loadCacheAndGetProgressLine(cache, "LeavesEmptyKeyDirectories", settings);
+
+    ASSERT_TRUE(progress_line.contains(", 1 empty key prefix directories removed")) << progress_line;
+    ASSERT_TRUE(progress_line.contains(", 3 keys with 3 file segments loaded")) << progress_line;
+    ASSERT_TRUE(progress_line.contains(", 0 keys removed because no file segment was loaded for them")) << progress_line;
+    ASSERT_TRUE(progress_line.contains(", 0 file segments removed because they do not fit")) << progress_line;
+    ASSERT_TRUE(progress_line.contains(", 9 empty key directories left for background cleanup")) << progress_line;
+    ASSERT_FALSE(fs::exists(empty_key_prefix_directory));
+
+    download(cache->getOrSet(returning_key, 0, segment_size, segment_size, {}, 0, user));
+
+    ASSERT_NO_FATAL_FAILURE(waitForCleanupQueue(delayed_cleanup_elements_before));
+    /// Joins the cleanup thread, so a removal that it has already taken from the queue is finished.
+    cache.reset();
+
+    for (const auto & directory : empty_key_directories)
+        ASSERT_FALSE(fs::exists(directory)) << directory;
+    for (const auto & key : loaded_keys)
+        ASSERT_FALSE(fs::is_empty(getKeyDirectory(key))) << key.toString();
+    ASSERT_FALSE(fs::is_empty(getKeyDirectory(returning_key)));
+    ASSERT_EQ(countFilesInKeyDirectories(), num_loaded_keys + 1);
+}
+
+TEST_F(FileCacheTest, LoadMetadataRemovesEmptyKeyDirectoriesOverMemoryLimit)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    const size_t num_empty_keys = 5;
+    std::vector<fs::path> empty_key_directories;
+    for (size_t i = 0; i < num_empty_keys; ++i)
+    {
+        empty_key_directories.push_back(getKeyDirectory(FileCacheKey::fromPath("empty_" + std::to_string(i))));
+        fs::create_directories(empty_key_directories.back());
+    }
+
+    setupLogs("debug");
+    std::string log_output;
+    testing::internal::CaptureStderr();
+    {
+        SCOPE_EXIT({ log_output = testing::internal::GetCapturedStderr(); });
+
+        /// The fail point makes queueing of each empty key directory throw `MEMORY_LIMIT_EXCEEDED`.
+        const String fail_point = "file_cache_empty_key_directory_queue_memory_limit";
+        DB::FailPointInjection::enableFailPoint(fail_point);
+        SCOPE_EXIT({ DB::FailPointInjection::disableFailPoint(fail_point); });
+
+        auto cache = DB::FileCache("RemovesEmptyKeyDirectoriesOverMemoryLimit", getSettingsForLoadTests(/* max_size */ 1000));
+        cache.initialize();
+
+        /// The cache is still alive, so the directories were removed by the load and not by the cleanup.
+        for (const auto & directory : empty_key_directories)
+            ASSERT_FALSE(fs::exists(directory)) << directory;
+    }
+
+    ASSERT_TRUE(log_output.contains(", 0 empty key directories left for background cleanup")) << log_output;
+    ASSERT_TRUE(log_output.contains(", 5 empty key directories removed during the load because of the memory limit")) << log_output;
+    for (const auto & directory : empty_key_directories)
+        ASSERT_TRUE(log_output.contains("Removed empty key directory: " + directory.string())) << log_output;
+}
+
+TEST_F(FileCacheTest, LoadMetadataRemovesEmptyDirectoryWhichIsNotNamedByKey)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    const auto key_directory = getKeyDirectory(FileCacheKey::fromPath("empty"));
+    const auto other_directory = key_directory.parent_path() / "tmp";
+    /// The right length, but a key is printed in lower case, so the cleanup would look for another name.
+    const auto upper_case_directory = key_directory.parent_path() / std::string(FileCacheKey::KEY_STRING_SIZE, 'A');
+    fs::create_directories(key_directory);
+    fs::create_directories(other_directory);
+    fs::create_directories(upper_case_directory);
+
+    auto cache = DB::FileCache("RemovesEmptyDirectoryWhichIsNotNamedByKey", getSettingsForLoadTests(/* max_size */ 1000));
+    cache.initialize();
+
+    /// The cache is still alive, so the directories were removed by the load and not by the cleanup.
+    ASSERT_FALSE(fs::exists(other_directory));
+    ASSERT_FALSE(fs::exists(upper_case_directory));
+}
+
+TEST_F(FileCacheTest, FailedLoadDoesNotLeaveEmptyKeyDirectoriesInCleanupQueue)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    const size_t num_empty_keys = 5;
+    const auto settings = getSettingsForLoadTests(/* max_size */ 1000);
+
+    std::vector<fs::path> empty_key_directories;
+    for (size_t i = 0; i < num_empty_keys; ++i)
+    {
+        empty_key_directories.push_back(getKeyDirectory(FileCacheKey::fromPath("empty_" + std::to_string(i))));
+        fs::create_directories(empty_key_directories.back());
+    }
+
+    /// A directory which is not empty and not named by a key fails the load.
+    const auto bad_directory = empty_key_directories[0].parent_path() / "not_a_key";
+    fs::create_directories(bad_directory);
+    std::ofstream(bad_directory / "0").close();
+
+    const auto delayed_cleanup_elements_before = CurrentMetrics::get(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
+    {
+        auto cache = DB::FileCache("FailedLoad", settings);
+        ASSERT_THROW(cache.initialize(), DB::Exception);
+        /// The cache is still alive, so the queue was emptied by the failed load and not by the shutdown.
+        ASSERT_EQ(CurrentMetrics::get(CurrentMetrics::FilesystemCacheDelayedCleanupElements), delayed_cleanup_elements_before);
+    }
+    for (const auto & directory : empty_key_directories)
+        ASSERT_TRUE(fs::exists(directory)) << directory;
+
+    fs::remove_all(bad_directory);
+
+    std::optional<DB::FileCache> cache;
+    const auto progress_line = loadCacheAndGetProgressLine(cache, "FailedLoad_retry", settings);
+    ASSERT_TRUE(progress_line.contains(", 5 empty key directories left for background cleanup")) << progress_line;
+
+    ASSERT_NO_FATAL_FAILURE(waitForCleanupQueue(delayed_cleanup_elements_before));
+    cache.reset();
+    for (const auto & directory : empty_key_directories)
+        ASSERT_FALSE(fs::exists(directory)) << directory;
+}
+
+TEST_F(FileCacheTest, LoadMetadataCountsKeysWithoutFileSegments)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    const size_t num_keys = 4;
+    const size_t num_fitting_keys = 2;
+    const size_t segment_size = 50;
+    const auto & user = FileCache::getCommonOrigin();
+
+    {
+        auto cache = DB::FileCache("CountsKeysWithoutFileSegments_init", getSettingsForLoadTests(/* max_size */ num_keys * segment_size));
+        cache.initialize();
+        for (size_t i = 0; i < num_keys; ++i)
+            download(cache.getOrSet(FileCacheKey::fromPath("key_" + std::to_string(i)), 0, segment_size, segment_size, {}, 0, user));
+    }
+
+    /// A key directory which holds only a file of zero size: the file is removed and no file segment is loaded.
+    const auto key_directory_with_empty_file = getKeyDirectory(FileCacheKey::fromPath("only_empty_file"));
+    fs::create_directories(key_directory_with_empty_file);
+    std::ofstream(key_directory_with_empty_file / "0").close();
+
+    std::optional<DB::FileCache> cache;
+    const auto progress_line = loadCacheAndGetProgressLine(
+        cache, "CountsKeysWithoutFileSegments", getSettingsForLoadTests(/* max_size */ num_fitting_keys * segment_size));
+
+    ASSERT_TRUE(progress_line.contains(", 2 keys with 2 file segments loaded")) << progress_line;
+    ASSERT_TRUE(progress_line.contains(", 3 keys removed because no file segment was loaded for them")) << progress_line;
+    ASSERT_TRUE(progress_line.contains(", 2 file segments removed because they do not fit")) << progress_line;
+    ASSERT_TRUE(progress_line.contains(", 0 empty key directories left for background cleanup")) << progress_line;
+
+    ASSERT_FALSE(fs::exists(key_directory_with_empty_file));
+    ASSERT_EQ(countFilesInKeyDirectories(), num_fitting_keys);
+    ASSERT_EQ(cache->getUsedCacheSize(), num_fitting_keys * segment_size);
+}
+
+TEST_F(FileCacheTest, EmptiedKeyDirectoryWithUntrackedFileIsRemoved)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    const size_t segment_size = 50;
+    const auto & user = FileCache::getCommonOrigin();
+    const auto key_with_untracked_file = FileCacheKey::fromPath("with_untracked_file");
+    const auto plain_key = FileCacheKey::fromPath("plain");
+    const auto untracked_file = getKeyDirectory(key_with_untracked_file) / "untracked";
+
+    const auto delayed_cleanup_elements_before = CurrentMetrics::get(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
+    {
+        auto cache = DB::FileCache("EmptiedKeyDirectoryWithUntrackedFile", getSettingsForLoadTests(/* max_size */ 100 * segment_size));
+        cache.initialize();
+
+        download(cache.getOrSet(key_with_untracked_file, 0, segment_size, segment_size, {}, 0, user));
+        download(cache.getOrSet(plain_key, 0, segment_size, segment_size, {}, 0, user));
+        std::ofstream(untracked_file).close();
+
+        cache.removeFileSegment(key_with_untracked_file, 0, user.user_id);
+        cache.removeFileSegment(plain_key, 0, user.user_id);
+
+        ASSERT_NO_FATAL_FAILURE(waitForCleanupQueue(delayed_cleanup_elements_before));
+    }
+
+    ASSERT_FALSE(fs::exists(getKeyDirectory(plain_key)));
+    ASSERT_FALSE(fs::exists(getKeyDirectory(key_with_untracked_file)));
+    /// A key prefix directory goes with its last key.
+    ASSERT_FALSE(fs::exists(getKeyDirectory(plain_key).parent_path()));
+    ASSERT_FALSE(fs::exists(getKeyDirectory(key_with_untracked_file).parent_path()));
+    ASSERT_EQ(countFilesInKeyDirectories(), 0);
+}
+
+TEST_F(FileCacheTest, ManyEmptiedKeysAreRemovedInBackground)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    /// Helper cleanup threads start only if the keys are queued faster than one thread removes them,
+    /// which these settings make likely but do not guarantee.
+    const size_t num_keys = 3000;
+    const size_t segment_size = 10;
+    const auto & user = FileCache::getCommonOrigin();
+
+    std::vector<FileCacheKey> keys;
+    for (size_t i = 0; i < num_keys; ++i)
+        keys.push_back(FileCacheKey::fromPath("emptied_" + std::to_string(i)));
+
+    const auto delayed_cleanup_elements_before = CurrentMetrics::get(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
+    {
+        auto settings = getSettingsForLoadTests(/* max_size */ num_keys * segment_size);
+        settings[FileCacheSetting::background_cleanup_threads] = 4;
+        settings[FileCacheSetting::background_cleanup_elements_per_thread] = 1;
+        auto cache = DB::FileCache("ManyEmptiedKeys", settings);
+        cache.initialize();
+
+        for (const auto & key : keys)
+            download(cache.getOrSet(key, 0, segment_size, segment_size, {}, 0, user));
+        for (const auto & key : keys)
+            cache.removeFileSegment(key, 0, user.user_id);
+
+        ASSERT_NO_FATAL_FAILURE(waitForCleanupQueue(delayed_cleanup_elements_before));
+    }
+
+    for (const auto & key : keys)
+        ASSERT_FALSE(fs::exists(getKeyDirectory(key))) << key.toString();
+    ASSERT_EQ(countFilesInKeyDirectories(), 0);
+}
+
+TEST_F(FileCacheTest, EmptyKeyDirectoriesFromStartupStartHelperCleanupThreads)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    const size_t num_empty_keys = 100;
+    auto settings = getSettingsForLoadTests(/* max_size */ 1000);
+    settings[FileCacheSetting::background_cleanup_threads] = 4;
+    /// All the directories are queued before the cleanup thread starts, so its first task sees the others waiting.
+    settings[FileCacheSetting::background_cleanup_elements_per_thread] = 1;
+
+    std::vector<fs::path> empty_key_directories;
+    for (size_t i = 0; i < num_empty_keys; ++i)
+    {
+        empty_key_directories.push_back(getKeyDirectory(FileCacheKey::fromPath("empty_" + std::to_string(i))));
+        fs::create_directories(empty_key_directories.back());
+    }
+
+    const auto delayed_cleanup_elements_before = CurrentMetrics::get(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
+
+    /// The start of a helper thread is logged at the debug level by the logger of `CacheMetadata`. All caches
+    /// share it, and it keeps the level and the channel which the root logger had when it was created.
+    setupLogs("debug");
+    auto & metadata_logger = Poco::Logger::get("CacheMetadata");
+    /// Owns the channel: `setChannel` releases the old one, and this logger may be its last owner.
+    Poco::AutoPtr<Poco::Channel> previous_channel(metadata_logger.getChannel(), /* shared */ true);
+    const auto previous_level = metadata_logger.getLevel();
+    SCOPE_EXIT({
+        metadata_logger.setChannel(previous_channel.get());
+        metadata_logger.setLevel(previous_level);
+    });
+    metadata_logger.setChannel(Poco::Logger::root().getChannel());
+    metadata_logger.setLevel("debug");
+
+    std::string log_output;
+    testing::internal::CaptureStderr();
+    {
+        SCOPE_EXIT({ log_output = testing::internal::GetCapturedStderr(); });
+        auto cache = DB::FileCache("StartHelperCleanupThreads", settings);
+        cache.initialize();
+        ASSERT_NO_FATAL_FAILURE(waitForCleanupQueue(delayed_cleanup_elements_before));
+    }
+
+    ASSERT_TRUE(log_output.contains("Started a helper cleanup thread")) << log_output;
+    for (const auto & directory : empty_key_directories)
+        ASSERT_FALSE(fs::exists(directory)) << directory;
+}
+
+TEST_F(FileCacheTest, RemovedKeyDoesNotComeBackFromDuplicateFile)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    const size_t segment_size = 50;
+    const auto settings = getSettingsForLoadTests(/* max_size */ 100 * segment_size);
+    const auto & user = FileCache::getCommonOrigin();
+    const auto key = FileCacheKey::fromPath("with_duplicate_file");
+
+    {
+        auto cache = DB::FileCache("DuplicateFile_init", settings);
+        cache.initialize();
+        download(cache.getOrSet(key, 0, segment_size, segment_size, {}, 0, user));
+    }
+
+    /// Two files for one offset: the load keeps the one without the size in its name and ignores the other.
+    const auto file_with_size = getKeyDirectory(key) / "0_50";
+    const auto file_without_size = getKeyDirectory(key) / "0";
+    ASSERT_NE(fs::exists(file_with_size), fs::exists(file_without_size));
+    if (fs::exists(file_with_size))
+        fs::copy_file(file_with_size, file_without_size);
+    else
+        fs::copy_file(file_without_size, file_with_size);
+
+    {
+        auto cache = DB::FileCache("DuplicateFile_remove", settings);
+        cache.initialize();
+        ASSERT_EQ(cache.getUsedCacheSize(), segment_size);
+
+        cache.removeKeyIfExists(key, user.user_id);
+        ASSERT_EQ(cache.getUsedCacheSize(), 0);
+        ASSERT_FALSE(fs::exists(getKeyDirectory(key)));
+    }
+
+    /// The ignored file must not be loaded as a file segment by the next start.
+    auto cache = DB::FileCache("DuplicateFile_restart", settings);
+    cache.initialize();
+    ASSERT_EQ(cache.getUsedCacheSize(), 0);
+    ASSERT_EQ(countFilesInKeyDirectories(), 0);
 }
