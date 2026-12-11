@@ -25,6 +25,11 @@ RESTORE TABLE src AS empty_readonly FROM Disk('backups', {CLICKHOUSE_DATABASE_1:
 RESTORE TABLE src AS empty_readonly FROM Disk('backups', {CLICKHOUSE_DATABASE_1:String}) SETTINGS create_table = 0, allow_different_table_def = 1 FORMAT Null; -- { serverError TABLE_IS_PERMANENTLY_READ_ONLY }
 SELECT 'empty_readonly', count() FROM empty_readonly;
 
+-- So is a RESTORE from a backup without data.
+CREATE TABLE src_empty (id UInt64, s String) ENGINE = MergeTree ORDER BY id;
+BACKUP TABLE src_empty TO Disk('backups', {CLICKHOUSE_DATABASE_2:String}) FORMAT Null;
+RESTORE TABLE src_empty AS empty_readonly FROM Disk('backups', {CLICKHOUSE_DATABASE_2:String}) SETTINGS create_table = 0, allow_different_table_def = 1 FORMAT Null; -- { serverError TABLE_IS_PERMANENTLY_READ_ONLY }
+
 -- The same RESTORE works once the table is writable.
 ALTER TABLE empty_readonly MODIFY SETTING table_readonly = 0;
 RESTORE TABLE src AS empty_readonly FROM Disk('backups', {CLICKHOUSE_DATABASE_1:String}) SETTINGS allow_different_table_def = 1 FORMAT Null;
