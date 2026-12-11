@@ -70,5 +70,5 @@ SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS max_streams_for_uni
 -- What is done for a subquery and not for a UNION is not done for a chain: uniq is not replaced by count, IN is not replaced by GLOBAL IN
 SELECT uniq(__table1.x) AS `uniq(x)` FROM (SELECT 1 AS x UNION DISTINCT SELECT 2 UNION DISTINCT SELECT 3) AS __table1
 2
--- Not replaced: the query cache is in use, and it refuses the queries that read system tables, which a query with no FROM does
+-- Not replaced: the query cache is in use, and it refuses a query that reads from the system database, which a query with no FROM does
 (SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL SELECT 3 AS `3` FROM system.one AS __table6 SETTINGS use_query_cache = 1

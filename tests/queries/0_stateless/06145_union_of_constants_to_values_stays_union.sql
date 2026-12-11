@@ -61,7 +61,7 @@ EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT uniq(x) FROM (SELECT 1 AS x UNION DISTINCT SELECT 2 UNION DISTINCT SELECT 3);
 SELECT count() FROM remote('127.0.0.{1,2}', system.one) WHERE dummy IN (SELECT 0 UNION ALL SELECT 1 UNION ALL SELECT 2) SETTINGS prefer_global_in_and_join = 1, max_rows_to_transfer = 2;
 
-SELECT '-- Not replaced: the query cache is in use, and it refuses the queries that read system tables, which a query with no FROM does';
+SELECT '-- Not replaced: the query cache is in use, and it refuses a query that reads from the system database, which a query with no FROM does';
 SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) ORDER BY x SETTINGS use_query_cache = 1, query_cache_for_subqueries = 1; -- { serverError QUERY_CACHE_USED_WITH_SYSTEM_TABLE }
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS use_query_cache = 1;
