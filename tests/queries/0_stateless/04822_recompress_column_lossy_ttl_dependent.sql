@@ -6,6 +6,10 @@
 -- unchanged, so rows and parts would keep being expired, moved, or recompressed according to the
 -- values as they were before the recompression.
 
+-- `toDateTime(val)` is a moment about 100 seconds after the epoch, and the TTL expressions add 130 years
+-- to it, so they point to the year 2100: later than any clock the tests run with (the `clock offset` CI job
+-- shifts it up to the year 2080), so nothing expires, and still inside the range of `DateTime`.
+
 SET allow_recompress_column = 1;
 SET enable_sz3_codec = 1;
 SET mutations_sync = 2;
@@ -18,7 +22,7 @@ CREATE TABLE t_recompress_lossy_rows_ttl
     val Float64 CODEC(SZ3('ALGO_INTERP', 'ABS', 0.01))
 )
 ENGINE = MergeTree ORDER BY key
-TTL toDateTime(val) + INTERVAL 100 YEAR
+TTL toDateTime(val) + INTERVAL 130 YEAR
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 INSERT INTO t_recompress_lossy_rows_ttl (key, val) SELECT number, sin(number / 100.) * 50 + 100 FROM numbers(1000);
@@ -57,7 +61,7 @@ CREATE TABLE t_recompress_lossy_recompress_ttl
     val Float64 CODEC(SZ3('ALGO_INTERP', 'ABS', 0.01))
 )
 ENGINE = MergeTree ORDER BY key
-TTL toDateTime(val) + INTERVAL 100 YEAR RECOMPRESS CODEC(ZSTD(1))
+TTL toDateTime(val) + INTERVAL 130 YEAR RECOMPRESS CODEC(ZSTD(1))
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 INSERT INTO t_recompress_lossy_recompress_ttl (key, val) SELECT number, sin(number / 100.) * 50 + 100 FROM numbers(1000);
@@ -73,7 +77,7 @@ CREATE TABLE t_recompress_lossy_column_ttl
 (
     key UInt64,
     val Float64 CODEC(SZ3('ALGO_INTERP', 'ABS', 0.01)),
-    comment String TTL toDateTime(val) + INTERVAL 100 YEAR
+    comment String TTL toDateTime(val) + INTERVAL 130 YEAR
 )
 ENGINE = MergeTree ORDER BY key
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
