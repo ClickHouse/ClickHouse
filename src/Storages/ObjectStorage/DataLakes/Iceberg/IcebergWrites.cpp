@@ -1362,6 +1362,9 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         /// The snapshot that references the files is published, or may be.
         if (!committed && !commit_outcome_unknown)
             removeDataFilesAndManifests();
+        /// The catalog may have published the new snapshot: do not serve the metadata cached before the commit.
+        if (commit_outcome_unknown)
+            persistent_table_components.invalidateMetadataCache();
         throw;
     }
     return true;
