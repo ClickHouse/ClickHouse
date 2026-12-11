@@ -40,6 +40,9 @@ p.a	1
 q.a	1
 v	0
 100000	33333	33334	100000
+patch parts merged after a type change renamed a tuple element
+1
+100000	100000
 patch parts written before and after the codec is added
 1	0	0
 2	1	1

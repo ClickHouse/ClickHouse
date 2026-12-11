@@ -318,12 +318,25 @@ void copyEncryptionCodecs(ColumnsDescription & part_columns, const ColumnsDescri
         if (!table_column->codec && table_column->subcolumn_codecs.empty())
             continue;
 
-        const bool same_type = part_columns.get(name).type->equals(*table_column->type);
+        const DataTypePtr part_type = part_columns.get(name).type;
+        const bool same_type = part_type->equals(*table_column->type);
         ASTPtr codec = table_column->codec ? getEncryptionCodecForPart(table_column->codec, table_column->type, same_type) : nullptr;
         SubcolumnCodecsDescription subcolumn_codecs;
         for (const auto & [subcolumn_name, subcolumn_codec] : table_column->subcolumn_codecs)
-            if (auto part_codec = getEncryptionCodecForPart(subcolumn_codec, table_column->type->getSubcolumnType(subcolumn_name), same_type))
-                subcolumn_codecs.set(subcolumn_name, std::move(part_codec));
+        {
+            auto part_codec = getEncryptionCodecForPart(subcolumn_codec, table_column->type->getSubcolumnType(subcolumn_name), same_type);
+            if (!part_codec)
+                continue;
+
+            /// The part's type may lack the subcolumn, e.g. a tuple element renamed by a type change: encrypt the whole column.
+            if (!part_type->hasSubcolumn(subcolumn_name))
+            {
+                codec = std::move(part_codec);
+                subcolumn_codecs.clear();
+                break;
+            }
+            subcolumn_codecs.set(subcolumn_name, std::move(part_codec));
+        }
 
         if (!codec && subcolumn_codecs.empty())
             continue;

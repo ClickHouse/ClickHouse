@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS t_patch_rename SYNC;
 DROP TABLE IF EXISTS t_patch_type SYNC;
 DROP TABLE IF EXISTS t_patch_v1 SYNC;
 DROP TABLE IF EXISTS t_patch_key SYNC;
+DROP TABLE IF EXISTS t_patch_sub_type SYNC;
 DROP TABLE IF EXISTS t_patch_alter SYNC;
 DROP TABLE IF EXISTS t_proj SYNC;
 DROP TABLE IF EXISTS t_sz3_patch SYNC;
@@ -189,6 +190,36 @@ GROUP BY column ORDER BY column;
 
 SELECT count(), countIf(v = 'UPD'), countIf(v = 'UPD2'), countIf(p.a = q.a) FROM t_patch_key SETTINGS apply_patch_parts = 1;
 
+SELECT 'patch parts merged after a type change renamed a tuple element';
+
+CREATE TABLE t_patch_sub_type
+(
+    id UInt64,
+    p Tuple(x String, y String),
+    CODEC p.x (AES_128_GCM_SIV)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4', enable_adaptive_codec_selection = 0,
+         enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
+         max_bytes_to_merge_at_max_space_in_pool = 1;
+
+INSERT INTO t_patch_sub_type SELECT number, ('SECRET-' || toString(number % 10), 'Y') FROM numbers(100000);
+UPDATE t_patch_sub_type SET p = ('UPD-' || toString(id % 10), 'Y') WHERE id % 2 = 0;
+UPDATE t_patch_sub_type SET p = ('UPD2-' || toString(id % 10), 'Y') WHERE id % 3 = 0;
+
+ALTER TABLE t_patch_sub_type MODIFY COLUMN p.x REMOVE CODEC;
+ALTER TABLE t_patch_sub_type MODIFY COLUMN p Tuple(z String, y String);
+ALTER TABLE t_patch_sub_type MODIFY COLUMN p.z CODEC(AES_128_GCM_SIV);
+
+OPTIMIZE TABLE t_patch_sub_type PARTITION ID 'patch-8058eab93cf6802a67257d2d8fd30347-all' FINAL SETTINGS optimize_throw_if_noop = 1;
+
+-- The merged patch keeps the type of its sources, which has no `p.z`.
+SELECT min(notEmpty(codec_block_counts) AND arrayAll(k -> position(k, 'AES') > 0, mapKeys(codec_block_counts))) AS encrypted
+FROM mergeTreeCodecBlockCounts(currentDatabase(), t_patch_sub_type)
+WHERE startsWith(part_name, 'patch-') AND column = 'p' AND startsWith(substream, 'p%2Ex');
+
+SELECT count(), countIf(p.y = 'Y') FROM t_patch_sub_type SETTINGS apply_patch_parts = 1;
+
 SELECT 'patch parts written before and after the codec is added';
 
 CREATE TABLE t_patch_alter
@@ -340,6 +371,7 @@ DROP TABLE t_patch_rename SYNC;
 DROP TABLE t_patch_type SYNC;
 DROP TABLE t_patch_v1 SYNC;
 DROP TABLE t_patch_key SYNC;
+DROP TABLE t_patch_sub_type SYNC;
 DROP TABLE t_patch_alter SYNC;
 DROP TABLE t_proj SYNC;
 DROP TABLE t_sz3_patch SYNC;
