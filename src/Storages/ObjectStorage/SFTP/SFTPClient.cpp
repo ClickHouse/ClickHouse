@@ -287,6 +287,16 @@ public:
 
     SFTPDirectoryEntries listDirectory(const String & path, const std::function<void()> & check_cancelled)
     {
+        /// A directory may take many requests: for the next part of the listing, and for every entry that the listing
+        /// does not tell enough about. The server answers each of them in time, so the timeout of a request does not
+        /// bound the listing, and whether the query is cancelled is checked before each request.
+        auto begin_cancellable_request = [&]
+        {
+            if (check_cancelled)
+                check_cancelled();
+            beginRequest();
+        };
+
         beginRequest();
         sftp_dir directory = sftp_opendir(sftp, path.c_str());
         if (!directory)
@@ -296,11 +306,8 @@ public:
         SFTPDirectoryEntries entries;
         while (true)
         {
-            /// A large directory takes many requests, and the server answers each of them in time.
-            if (check_cancelled)
-                check_cancelled();
-
-            beginRequest();
+            /// It is done for every entry, also when the entry comes from a part of the listing that is already received.
+            begin_cancellable_request();
             sftp_attributes attributes = sftp_readdir(sftp, directory);
             if (!attributes)
                 break;
@@ -323,7 +330,7 @@ public:
             /// The question is about the entry itself, the same as the listing: if it is a link, it is dealt with below.
             if (entry.type == SFTPFileAttributes::Type::Unknown || (entry.type == SFTPFileAttributes::Type::File && !entry.size))
             {
-                beginRequest();
+                begin_cancellable_request();
                 sftp_attributes own = sftp_lstat(sftp, entry_path.c_str());
                 if (own)
                 {
@@ -354,7 +361,7 @@ public:
             if (is_link)
             {
                 /// The listing describes the link itself. What matters is what it points to.
-                beginRequest();
+                begin_cancellable_request();
                 sftp_attributes target = sftp_stat(sftp, entry_path.c_str());
                 if (target)
                 {
