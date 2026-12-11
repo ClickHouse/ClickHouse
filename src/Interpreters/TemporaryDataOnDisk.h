@@ -68,10 +68,17 @@ struct TemporaryDataOnDiskSettings
 using TemporaryFileProvider = std::function<std::unique_ptr<TemporaryFileHolder>(const TemporaryDataOnDiskSettings &, size_t)>;
 TemporaryFileProvider createTemporaryFileProvider(VolumePtr volume);
 TemporaryFileProvider createTemporaryFileProvider(FileCache * file_cache);
+/// The files are written to the cache while it has space for them. When the cache has no space for the
+/// next portion of a file, that portion and the rest of the file are written to `fallback_volume`.
+TemporaryFileProvider createTemporaryFileProvider(FileCache * file_cache, VolumePtr fallback_volume);
 
 /// The size to reserve for a temporary file of `data_size` bytes that keeps `min_free_disk_space` bytes free.
 /// Throws `NOT_ENOUGH_SPACE` if the sum is not representable (`min_free_disk_space` comes from an unrestricted setting).
 size_t getTemporaryFileReserveSize(size_t data_size, size_t min_free_disk_space);
+
+/// The memory of the buffers that the writer of a temporary file holds at the same time: the file buffer and the input
+/// and output buffers of the compression, each of `buffer_size` bytes. Oversized values and codec overhead can exceed it.
+size_t getTemporaryFileWriteBuffersSize(size_t buffer_size);
 
 #if ENABLE_DISTRIBUTED_CACHE
 struct DistributedCacheTag
@@ -123,6 +130,7 @@ public:
     size_t getSpilledBytes() const { return spilled_bytes.load(std::memory_order_relaxed); }
 protected:
     friend class TemporaryDataBuffer;
+    friend class TemporaryDataRawFile;
 
     void deltaAllocAndCheck(ssize_t compressed_delta, ssize_t uncompressed_delta);
 
@@ -203,8 +211,13 @@ public:
 
     virtual ~TemporaryFileHolder() = default;
 
+protected:
+    /// For a file that holds a part of another temporary file: the metrics count that other file.
+    struct PartOfAnotherFile {};
+    explicit TemporaryFileHolder(PartOfAnotherFile) {}
+
 private:
-    CurrentMetrics::Increment metric_increment;
+    std::optional<CurrentMetrics::Increment> metric_increment;
 };
 
 /// Reads raw data from temporary file
@@ -272,6 +285,27 @@ private:
     TemporaryDataMetrics metrics;
 
     bool reported_spilled_to_disk = false;
+};
+
+/// A temporary file of raw bytes in a scope. `TemporaryDataBuffer` stores compressed blocks, so offsets into the original
+/// data don't address it. It is accounted in the scope by the size declared at creation.
+class TemporaryDataRawFile : boost::noncopyable
+{
+public:
+    /// Throws `TOO_MANY_ROWS_OR_BYTES` or `NOT_ENOUGH_SPACE` if `size` would exceed a limit of the scope or the free disk
+    /// space, keeping `min_free_disk_space` bytes free.
+    TemporaryDataRawFile(TemporaryDataOnDiskScopePtr parent_, size_t size_, size_t min_free_disk_space);
+    ~TemporaryDataRawFile();
+
+    /// Fills the file with exactly the declared size from `in`; it can be read after that. Throws `NOT_ENOUGH_SPACE` if
+    /// the scope stores files in a filesystem cache that can't hold it: the cache reserves space while writing.
+    void writeFrom(ReadBuffer & in);
+    [[nodiscard]] std::unique_ptr<SeekableReadBuffer> read(size_t buffer_size) const;
+
+private:
+    const TemporaryDataOnDiskScopePtr parent;
+    const size_t size;
+    std::unique_ptr<TemporaryFileHolder> file_holder;
 };
 
 /// Checks free space for the appends to existing temporary files, as the creation of a file checks its

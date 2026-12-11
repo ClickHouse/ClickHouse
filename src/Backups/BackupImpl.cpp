@@ -1,4 +1,5 @@
 #include <Backups/BackupImpl.h>
+#include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupFileInfo.h>
 #include <Backups/BackupMetadataHandler.h>
@@ -6,20 +7,31 @@
 #include <Backups/IBackupEntry.h>
 #include <Backups/BackupIO_S3.h>
 #include <Backups/findCharacterNotPreservedByXML.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/TemporaryDataOnDisk.h>
+#include <IO/PackedFilesReader.h>
+#include <IO/PackedFilesIO.h>
+#include <fmt/format.h>
 #include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/FailPoint.h>
 #include <Common/StackTrace.h>
 #include <Common/StringUtils.h>
 #include <Common/Hex.h>
+#include <base/pathToString.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <IO/Archives/IArchiveReader.h>
 #include <IO/Archives/IArchiveWriter.h>
+#include <IO/Archives/PackedArchiveWriter.h>
 #include <IO/Archives/createArchiveReader.h>
 #include <IO/Archives/createArchiveWriter.h>
 #include <IO/ConcatReadBufferFromFile.h>
+#include <IO/ReadBufferFromFileDecorator.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/StdStreamFromReadBuffer.h>
@@ -28,6 +40,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 #include <IO/copyData.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Poco/Util/XMLConfiguration.h>
 #if CLICKHOUSE_CLOUD && USE_SSL
 #include <Backups/BackupEncryptionSidecar.h>
@@ -38,6 +51,8 @@
 
 #include <charconv>
 #include <filesystem>
+#include <optional>
+#include <set>
 
 
 namespace ProfileEvents
@@ -48,10 +63,22 @@ namespace ProfileEvents
     extern const Event BackupReadMetadataMicroseconds;
     extern const Event BackupWriteMetadataMicroseconds;
     extern const Event BackupLockFileReads;
+    extern const Event BackupPackDownloads;
+    extern const Event BackupPackDownloadBytes;
+}
+
+namespace CurrentMetrics
+{
+    extern const Metric TemporaryFilesForBackupPacks;
 }
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
+}
 
 namespace FailPoints
 {
@@ -82,6 +109,8 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int INSECURE_PATH;
     extern const int FAULT_INJECTED;
+    extern const int TOO_MANY_ROWS_OR_BYTES;
+    extern const int NOT_ENOUGH_SPACE;
 }
 
 namespace fs = std::filesystem;
@@ -89,12 +118,21 @@ namespace fs = std::filesystem;
 namespace
 {
     const int INITIAL_BACKUP_VERSION = 1;
-    /// We may use lightweight backup in version 2.
-    const int CURRENT_BACKUP_VERSION = 2;
+    const int LIGHTWEIGHT_SNAPSHOT_VERSION = 2;
+    /// Packed backups are version 3: a member isn't a standalone object, so a pre-v3 server must refuse
+    /// one rather than read a whole pack as a single file.
+    const int PACKED_FORMAT_VERSION = 3;
+    const int CURRENT_BACKUP_VERSION = 3;
     constexpr auto BASE_BACKUP_COPY_S3_CREDENTIALS_FROM_BACKUP = "base_backup_copy_s3_credentials_from_backup";
     constexpr auto METADATA_FILE_NAME = ".backup";
 
     using SizeAndChecksum = IBackup::SizeAndChecksum;
+
+    /// The manifest stores only the number of packs, so a pack object's name derives from its id.
+    String getBackupPackObjectName(size_t pack_id)
+    {
+        return fmt::format("packs_{:04}", pack_id);
+    }
 
     String hexChecksum(UInt128 checksum)
     {
@@ -122,11 +160,27 @@ namespace
         return path;
     }
 
+    /// A backup stores one object per data_file_name -- byte-identical files share one, and a file that is empty
+    /// or comes entirely from the base backup has none. A plain backup (`deduplicate_files` = 0) instead stores one
+    /// object per file, empty files included. This is what `num_entries` / `size_of_entries` count on read; the
+    /// write side counts the same objects in `BackupCoordinationFileInfos::prepare`.
+    bool claimPhysicalEntry(
+        const BackupFileInfo & info, bool deduplicate_files, UnorderedSetWithMemoryTracking<String> & counted_objects)
+    {
+        if (!deduplicate_files)
+            return true;
+        if (info.data_file_name.empty())
+            return false;
+        return counted_objects.emplace(info.data_file_name).second;
+    }
+
     /// Validate that a file name from a backup does not contain path traversal sequences.
     /// This prevents a corrupted or tampered backup from accessing files outside the intended directories during restore.
     void validateFileNameFromBackup(const String & file_name, const String & field_name, const String & backup_name_for_logging)
     {
-        fs::path path(file_name);
+        /// `pathFromString`, not the `fs::path` constructor: the name is UTF-8, which on Windows the
+        /// constructor would decode through the active code page.
+        fs::path path = pathFromString(file_name);
 
         /// Reject absolute or rooted paths.
         if (path.is_absolute() || path.has_root_name() || path.has_root_directory())
@@ -161,7 +215,11 @@ namespace
         /// The name is kept verbatim, and `listFiles` cuts a directory prefix off it by byte offset, so a
         /// name that is not already normalized yields a remainder that is rooted or escapes its directory.
         /// Compare the strings: two `fs::path` objects compare element-wise, so "a//b" equals "a/b".
-        if (normalized.string() != file_name)
+        /// `pathToGenericString`: a path inside a backup is always `/`-separated and UTF-8, while
+        /// `string` renders the preferred separator of the host and, on Windows, the active code page,
+        /// which would make every name with a directory or a non-ASCII character in it compare unequal
+        /// to itself.
+        if (pathToGenericString(normalized) != file_name)
             throw Exception(
                 ErrorCodes::INSECURE_PATH,
                 "Backup {}: <{}> {} is not a normalized path, which is not allowed",
@@ -169,6 +227,25 @@ namespace
                 field_name,
                 quoteString(file_name));
     }
+
+    /// Reads a member from a downloaded pack. The read outlives `readPackedMember` and can outlive the pack's release,
+    /// so the buffer holds a reference to the file.
+    class ReadBufferFromPackDownload final : public ReadBufferFromFileDecorator
+    {
+    public:
+        ReadBufferFromPackDownload(
+            std::shared_ptr<const TemporaryDataRawFile> file_, std::unique_ptr<SeekableReadBuffer> impl_, const String & file_name_)
+            : ReadBufferFromFileDecorator(std::move(impl_), file_name_)
+            , file(std::move(file_))
+        {
+        }
+
+        /// Members are destroyed before the base class: close the reader before `file` can remove the temporary file under it.
+        ~ReadBufferFromPackDownload() override { impl.reset(); }
+
+    private:
+        std::shared_ptr<const TemporaryDataRawFile> file;
+    };
 
     void writeDataFileAndCopiesToArchive(
         IArchiveWriter & archive_writer, const IBackupWriter & writer, const BackupFileInfo & info, const BackupEntryPtr & entry)
@@ -198,7 +275,7 @@ BackupImpl::BackupImpl(
     : params(std::move(params_))
     , backup_info(params.backup_info)
     , backup_name_for_logging(backup_info.toStringForLogging())
-    , use_archive(!archive_params_.archive_name.empty())
+    , layout(!archive_params_.archive_name.empty() ? BackupLayout::Archive : BackupLayout::PerFile)
     , archive_params(archive_params_)
     , open_mode(OpenMode::READ)
     , reader(std::move(reader_))
@@ -218,7 +295,9 @@ BackupImpl::BackupImpl(
     : params(std::move(params_))
     , backup_info(params.backup_info)
     , backup_name_for_logging(backup_info.toStringForLogging())
-    , use_archive(!archive_params_.archive_name.empty())
+    , layout(!archive_params_.archive_name.empty()
+            ? BackupLayout::Archive
+            : (params.backup_use_packed_format ? BackupLayout::Packed : BackupLayout::PerFile))
     , archive_params(archive_params_)
     , open_mode(OpenMode::WRITE)
     , writer(std::move(writer_))
@@ -229,6 +308,18 @@ BackupImpl::BackupImpl(
     , base_backup_info(params.base_backup_info)
     , log(getLogger("BackupImpl"))
 {
+    /// Checked here so that every destination engine rejects it.
+    if (!archive_params_.archive_name.empty() && params.backup_use_packed_format)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "backup_use_packed_format is not supported with an archive destination");
+
+#if CLICKHOUSE_CLOUD
+    /// TODO: account packs when a resumed attempt recounts the written objects, and stop writing them once the
+    /// metadata is published, like `writeFile` does.
+    if (params.resume && params.backup_use_packed_format)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "backup_use_packed_format is not supported with a resumed backup yet");
+#endif
+
     open();
 }
 
@@ -238,7 +329,7 @@ BackupImpl::BackupImpl(
     std::shared_ptr<IBackupReader> reader_)
     : backup_info(backup_info_)
     , backup_name_for_logging(backup_info.toStringForLogging())
-    , use_archive(!archive_params_.archive_name.empty())
+    , layout(!archive_params_.archive_name.empty() ? BackupLayout::Archive : BackupLayout::PerFile)
     , archive_params(archive_params_)
     , open_mode(OpenMode::UNLOCK)
     , reader(reader_)
@@ -288,7 +379,7 @@ void BackupImpl::open()
     {
         ProfileEvents::increment(ProfileEvents::BackupsOpenedForWrite);
         timestamp = std::time(nullptr);
-        lock_file_name = use_archive ? (archive_params.archive_name + ".lock") : ".lock";
+        lock_file_name = isArchive() ? (archive_params.archive_name + ".lock") : ".lock";
         lock_file_before_first_file_checked = false;
         writing_finalized = false;
 
@@ -324,7 +415,7 @@ void BackupImpl::open()
                 /// destination is reachable through `Disk(...)` too, whose writer overwrites `.lock` in rewrite
                 /// mode. So check the lock again before touching the archive, or a backup that has lost its lock
                 /// can truncate the archive of the one that took it.
-                if (!lock_file_verified_on_create || use_archive)
+                if (!lock_file_verified_on_create || isArchive())
                 {
                     fiu_do_on(FailPoints::backup_fail_lock_file_check_after_creation,
                     {
@@ -337,7 +428,7 @@ void BackupImpl::open()
                 FailPointInjection::pauseFailPoint(FailPoints::backup_pause_after_lock_file_creation);
             }
 
-            if (use_archive)
+            if (isArchive())
                 openArchive();
         }
         catch (...)
@@ -349,7 +440,7 @@ void BackupImpl::open()
     }
 
     /// A write opens the archive inside the guard above, where a failure still removes the lock.
-    if (use_archive && open_mode != OpenMode::WRITE)
+    if (isArchive() && open_mode != OpenMode::WRITE)
         openArchive();
 
     if (open_mode == OpenMode::READ || open_mode == OpenMode::UNLOCK)
@@ -368,7 +459,7 @@ void BackupImpl::close()
 
 void BackupImpl::openArchive()
 {
-    if (!use_archive)
+    if (!isArchive())
         return;
 
     const String & archive_name = archive_params.archive_name;
@@ -404,6 +495,28 @@ void BackupImpl::closeArchive(bool finalize)
     archive_writer.reset();
 }
 
+/// The UUIDs of the backups opened so far in a chain of base backups.
+struct BaseBackupChain
+{
+    explicit BaseBackupChain(const UUID & first_uuid) : uuids{first_uuid} {}
+
+    bool contains(const UUID & uuid) const
+    {
+        std::lock_guard lock{mutex};
+        return uuids.contains(uuid);
+    }
+
+    void add(const UUID & uuid)
+    {
+        std::lock_guard lock{mutex};
+        uuids.insert(uuid);
+    }
+
+private:
+    mutable std::mutex mutex;
+    SetWithMemoryTracking<UUID> uuids TSA_GUARDED_BY(mutex);
+};
+
 std::shared_ptr<const IBackup> BackupImpl::getBaseBackup() const
 {
     std::lock_guard lock{mutex};
@@ -429,23 +542,45 @@ std::shared_ptr<const IBackup> BackupImpl::getBaseBackupUnlocked() const
         }
 
         BackupFactory::CreateParams base_params = params.getCreateParamsForBaseBackup(std::move(effective_base_backup_info), archive_params.password);
+        /// A host of `RESTORE ... ON CLUSTER` takes the base backup from the metadata of this backup, as its initiator did.
+        if (open_mode == OpenMode::READ && !base_params.backup_info.id_arg.empty())
+        {
+            auto base_context = Context::createCopy(base_params.context);
+            base_context->addReplayNamedCollectionRights(getNamedCollectionsOfBackupDestination(base_params.backup_info).getRights());
+            base_params.context = std::move(base_context);
+        }
         /// A backup being written only looks up the sizes and checksums of the files of its base, to skip the files the base
         /// already has. For a base of millions of files, the rest of the information about its files takes gigabytes.
         base_params.for_file_lookups_only = (open_mode == OpenMode::WRITE);
-        base_backup = BackupFactory::instance().createBackup(base_params);
+        if (open_mode == OpenMode::READ)
+        {
+            base_params.base_backup_chain = params.base_backup_chain ? params.base_backup_chain : std::make_shared<BaseBackupChain>(*uuid);
+            if (base_backup_uuid && base_params.base_backup_chain->contains(*base_backup_uuid))
+                throw Exception(
+                    ErrorCodes::WRONG_BASE_BACKUP,
+                    "Backup {}: Its chain of base backups returns to {}",
+                    backup_name_for_logging,
+                    base_params.backup_info.toStringForLogging());
+        }
+        auto opened_base_backup = BackupFactory::instance().createBackup(base_params);
 
-        if ((open_mode == OpenMode::READ) && (base_backup_uuid != base_backup->getUUID()))
+        if ((open_mode == OpenMode::READ) && (base_backup_uuid != opened_base_backup->getUUID()))
         {
             throw Exception(
                 ErrorCodes::WRONG_BASE_BACKUP,
                 "Backup {}: The base backup {} has different UUID ({} != {})",
                 backup_name_for_logging,
-                base_backup->getNameForLogging(),
-                toString(base_backup->getUUID()),
+                opened_base_backup->getNameForLogging(),
+                toString(opened_base_backup->getUUID()),
                 (base_backup_uuid ? toString(*base_backup_uuid) : ""));
         }
 
-        base_backup_uuid = base_backup->getUUID();
+        if (open_mode == OpenMode::READ)
+            base_params.base_backup_chain->add(opened_base_backup->getUUID());
+
+        /// Cached only after the checks pass, so a base that fails them is checked again on the next call.
+        base_backup_uuid = opened_base_backup->getUUID();
+        base_backup = std::move(opened_base_backup);
     }
     return base_backup;
 }
@@ -509,14 +644,12 @@ UInt64 BackupImpl::getCompressedSize() const
 
 size_t BackupImpl::getNumReadFiles() const
 {
-    std::lock_guard lock{mutex};
-    return num_read_files;
+    return num_read_files.load(std::memory_order_relaxed);
 }
 
 UInt64 BackupImpl::getNumReadBytes() const
 {
-    std::lock_guard lock{mutex};
-    return num_read_bytes;
+    return num_read_bytes.load(std::memory_order_relaxed);
 }
 
 void BackupImpl::writeBackupMetadata()
@@ -535,7 +668,7 @@ void BackupImpl::writeBackupMetadata()
 #endif
 
     std::unique_ptr<WriteBuffer> out;
-    if (use_archive)
+    if (isArchive())
         out = archive_writer->writeFile(METADATA_FILE_NAME);
     else
         out = writer->writeFile(METADATA_FILE_NAME);
@@ -556,8 +689,36 @@ void BackupImpl::writeBackupMetadata()
         return std::string_view(str.data(), str.size());
     };
 
+    /// Iterate in place instead of copying all file infos (a backup can contain millions).
+    size_t num_all_file_infos = 0;
+    bool base_backup_in_use = false;
+    /// Keyed by data_file_name, not pack_id: a reference inherits its target's name but keeps pack_id == -1,
+    /// so a per-file test on pack_id would answer differently for the two depending on the iteration order.
+    UnorderedSetWithMemoryTracking<String> packed_data_file_names;
+    coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
+    {
+        ++num_all_file_infos;
+        if (info.base_size)
+            base_backup_in_use = true;
+        if (info.pack_id >= 0)
+            packed_data_file_names.emplace(info.data_file_name);
+    });
+
+    if (num_all_file_infos == 0)
+        throw Exception(ErrorCodes::BACKUP_IS_EMPTY, "Backup must not be empty");
+
+    /// Bump the version and emit num_packs only if a pack was actually written; an all-large-file packed
+    /// backup is a one-object-per-file backup and stays readable by older servers.
+    const bool has_packs = isPacked() && (packs.count > 0);
+
+    int version_to_write = INITIAL_BACKUP_VERSION;
+    if (has_packs)
+        version_to_write = PACKED_FORMAT_VERSION;
+    else if (params.is_lightweight_snapshot)
+        version_to_write = LIGHTWEIGHT_SNAPSHOT_VERSION;
+
     *out << "<config>";
-    *out << "<version>" << (params.is_lightweight_snapshot ? CURRENT_BACKUP_VERSION : INITIAL_BACKUP_VERSION) << "</version>";
+    *out << "<version>" << version_to_write << "</version>";
     *out << "<deduplicate_files>" << params.deduplicate_files << "</deduplicate_files>";
     *out << "<timestamp>"
 #if CLICKHOUSE_CLOUD
@@ -574,18 +735,8 @@ void BackupImpl::writeBackupMetadata()
         *out << "<data_file_name_generator>" << SettingFieldBackupDataFileNameGeneratorTypeTraits::toString(params.data_file_name_generator)
              << "</data_file_name_generator>";
 
-    /// Iterate in place instead of copying all file infos (a backup can contain millions).
-    size_t num_all_file_infos = 0;
-    bool base_backup_in_use = false;
-    coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
-    {
-        ++num_all_file_infos;
-        if (info.base_size)
-            base_backup_in_use = true;
-    });
-
-    if (num_all_file_infos == 0)
-        throw Exception(ErrorCodes::BACKUP_IS_EMPTY, "Backup must not be empty");
+    if (has_packs)
+        *out << "<num_packs>" << packs.count << "</num_packs>";
 
     if (base_backup_info)
     {
@@ -658,6 +809,8 @@ void BackupImpl::writeBackupMetadata()
             }
             if (!info.data_file_name.empty() && (info.data_file_name != info.file_name))
                 *out << "<data_file>" << xml << xml_string("data_file", info.data_file_name) << "</data_file>";
+            if (packed_data_file_names.contains(info.data_file_name))
+                *out << "<packed>true</packed>";
             if (info.encrypted_by_disk)
                 *out << "<encrypted_by_disk>true</encrypted_by_disk>";
         }
@@ -709,7 +862,7 @@ void BackupImpl::readBackupMetadata()
     auto timer = DB::CurrentThread::getProfileEvents().timer(ProfileEvents::BackupReadMetadataMicroseconds);
 
     std::unique_ptr<ReadBuffer> in;
-    if (use_archive)
+    if (isArchive())
     {
         if (!archive_reader->fileExists(METADATA_FILE_NAME))
             throw Exception(ErrorCodes::BACKUP_NOT_FOUND, "Archive {} is not a backup", backup_name_for_logging);
@@ -727,6 +880,10 @@ void BackupImpl::readBackupMetadata()
     total_size = 0;
     num_entries = 0;
     size_of_entries = 0;
+    /// UNLOCK and lookup-only bases never read file data, so they skip pack loading and entry counting.
+    const bool reads_data = (open_mode == OpenMode::READ) && !params.for_file_lookups_only;
+    UnorderedSetWithMemoryTracking<String> counted_objects;
+    UnorderedSetWithMemoryTracking<String> declared_packed_files;
 
     bool contents_seen = false;
     /// Absent in manifests written before the setting existed, when every backup was deduplicated.
@@ -757,7 +914,7 @@ void BackupImpl::readBackupMetadata()
 
     BackupMetadataHandler handler;
 
-    handler.on_header = [&](const BackupMetadataHandler::Fields & h)
+    handler.on_header = [&](const BackupMetadataHandler::Fields & h) TSA_NO_THREAD_SAFETY_ANALYSIS
     {
         auto req = [&](const Poco::XML::XMLString & key) -> const String &
         {
@@ -784,6 +941,22 @@ void BackupImpl::readBackupMetadata()
 
         if (h.contains("deduplicate_files"))
             deduplicate_files = to_bool(req("deduplicate_files"), "deduplicate_files");
+
+        if (h.contains("num_packs"))
+        {
+            packs.count = to_uint64(req("num_packs"), "num_packs");
+            if (packs.count > 0)
+            {
+                if (layout == BackupLayout::Archive)
+                    throw Exception(ErrorCodes::BACKUP_DAMAGED,
+                        "Archive backup cannot contain packed objects (num_packs > 0)");
+                /// Keep the version field authoritative: an older server would misread packs_* as ordinary files.
+                if (version < PACKED_FORMAT_VERSION)
+                    throw Exception(ErrorCodes::BACKUP_DAMAGED,
+                        "Backup {}: Metadata declares {} packs but its version {} predates the packed format (version {})",
+                        backup_name_for_logging, packs.count, version, PACKED_FORMAT_VERSION);
+            }
+        }
 
         if (h.contains("base_backup") && !base_backup_info)
         {
@@ -884,13 +1057,26 @@ void BackupImpl::readBackupMetadata()
             info.encrypted_by_disk = get_bool("encrypted_by_disk", false);
         }
 
+        const bool packed = get_bool("packed", false);
+        if (packed)
+        {
+            if (info.data_file_name.empty())
+                throw Exception(
+                    ErrorCodes::BACKUP_DAMAGED,
+                    "Backup {}: File {} is marked as packed but stores no data in this backup",
+                    backup_name_for_logging,
+                    quoteString(info.file_name));
+            if (reads_data)
+                declared_packed_files.emplace(info.data_file_name);
+        }
+
         const auto size_and_checksum = std::pair{info.size, info.checksum};
 
         /// Update counters before `info` is moved below.
         ++num_files;
         total_size += info.size;
-        bool has_entry = !deduplicate_files || (info.size && (info.size != info.base_size) && (info.data_file_name.empty() || info.data_file_name == info.file_name));
-        if (has_entry)
+        /// Pack entries are counted in loadPackIndexes.
+        if (reads_data && !packed && claimPhysicalEntry(info, deduplicate_files, counted_objects))
         {
             ++num_entries;
             size_of_entries += info.size - info.base_size;
@@ -974,6 +1160,49 @@ void BackupImpl::readBackupMetadata()
     deduplicate_sizes_and_checksums();
     sizes_and_checksums.shrink_to_fit();
 
+    if (reads_data)
+    {
+        const auto query_temporary_data = (params.download_packs && reader->isRemote()) ? params.context->getTempDataOnDisk() : nullptr;
+        if (query_temporary_data)
+        {
+            /// The packs are stored as is, so one counter serves for both sizes.
+            pack_downloads.temporary_data = query_temporary_data->childScope(
+                {
+                    .current_metric = CurrentMetrics::TemporaryFilesForBackupPacks,
+                    .bytes_compressed = ProfileEvents::BackupPackDownloadBytes,
+                });
+            pack_downloads.slots = VectorWithMemoryTracking<PackDownload>(packs.count);
+        }
+        else if (packs.count && reader->isRemote())
+            LOG_INFO(
+                log,
+                "Backup {}: {} packs are read with one request per packed file, not downloaded: {}",
+                backup_name_for_logging,
+                packs.count,
+                params.download_packs ? "there is no temporary data" : "downloading is off for this reader");
+        loadPackIndexes();
+        checkPacksMatchManifest(declared_packed_files);
+
+        /// Restore reads a file name at most once, and byte-identical files share one member, so a pack's expected reads
+        /// are counted by file name, not by member. Names never read (files restore skips, like `metadata_version.txt`, or
+        /// outside a partial restore) keep their pack until the backup is closed.
+        if (!pack_downloads.slots.empty())
+        {
+            for (const auto & [_, size_and_checksum] : file_names)
+            {
+                auto info_it = file_infos.find(size_and_checksum);
+                if (info_it == file_infos.end())
+                    continue;
+                auto member_it = packs.member_locations.find(info_it->second.data_file_name);
+                if (member_it == packs.member_locations.end())
+                    continue;
+                auto & pack_download = pack_downloads.slots[member_it->second.pack_id];
+                std::lock_guard pack_lock{pack_download.mutex};
+                ++pack_download.reads_left;
+            }
+        }
+    }
+
     uncompressed_size = size_of_entries + metadata_in.count();
 
 #if CLICKHOUSE_CLOUD && USE_SSL
@@ -987,7 +1216,7 @@ void BackupImpl::readBackupMetadata()
     }
 #endif
     compressed_size = uncompressed_size;
-    if (!use_archive)
+    if (!isArchive())
         setCompressedSize();
 
     LOG_TRACE(log, "Backup {}: Metadata was read", backup_name_for_logging);
@@ -996,7 +1225,7 @@ void BackupImpl::readBackupMetadata()
 void BackupImpl::checkBackupDoesntExist() const
 {
     String file_name_to_check_existence;
-    if (use_archive)
+    if (isArchive())
         file_name_to_check_existence = archive_params.archive_name;
     else
         file_name_to_check_existence = METADATA_FILE_NAME;
@@ -1025,7 +1254,7 @@ void BackupImpl::createLockFile()
     chassert(uuid);
     if (lock_file_contents.empty())
         lock_file_contents = toString(*uuid);
-    const String completed_file = use_archive ? archive_params.archive_name : METADATA_FILE_NAME;
+    const String completed_file = isArchive() ? archive_params.archive_name : METADATA_FILE_NAME;
     FailPointInjection::pauseFailPoint(FailPoints::backup_pause_before_lock_file_creation);
     /// Set once the lock has been created exclusively by the open itself, before its contents are written.
     bool created_exclusively_on_open = false;
@@ -1396,6 +1625,158 @@ std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readFileByObjectKey(const Ba
     return lightweight_snapshot_reader->readFile(info.object_key);
 }
 
+void BackupImpl::loadPackIndexes()
+{
+    for (size_t pack_id = 0; pack_id < packs.count; ++pack_id)
+    {
+        const String pack_object = getBackupPackObjectName(pack_id);
+
+        const UInt64 pack_object_size = reader->getFileSize(pack_object);
+        if (!pack_downloads.slots.empty())
+            pack_downloads.slots[pack_id].size = pack_object_size;
+        /// One entry per pack, sized as the whole object.
+        ++num_entries;
+        size_of_entries += pack_object_size;
+
+        /// No catch-all below: transport and auth errors must keep their type so a retry can succeed, not become BACKUP_DAMAGED.
+        auto in = reader->readFile(pack_object);
+        const auto index = PackedFilesReader::readIndex(*in);
+
+        for (const auto & [member_name, file_offset] : index)
+        {
+            if ((file_offset.offset > pack_object_size) || (file_offset.size > pack_object_size - file_offset.offset))
+                throw Exception(
+                    ErrorCodes::BACKUP_DAMAGED,
+                    "Backup {}: Pack member {} at offset {} with size {} does not fit in its pack object {} of {} bytes",
+                    backup_name_for_logging,
+                    quoteString(member_name),
+                    file_offset.offset,
+                    file_offset.size,
+                    quoteString(pack_object),
+                    pack_object_size);
+
+            if (!packs.member_locations.emplace(member_name, MemberLocation{pack_id, file_offset.offset, file_offset.size}).second)
+                throw Exception(
+                    ErrorCodes::BACKUP_DAMAGED,
+                    "Backup {}: Member {} appears in more than one pack",
+                    backup_name_for_logging,
+                    quoteString(member_name));
+        }
+    }
+}
+
+void BackupImpl::checkPacksMatchManifest(const UnorderedSetWithMemoryTracking<String> & declared_packed_files) const
+{
+    for (const auto & data_file_name : declared_packed_files)
+    {
+        if (!packs.member_locations.contains(data_file_name))
+            throw Exception(
+                ErrorCodes::BACKUP_DAMAGED,
+                "Backup {}: Data file {} is marked as packed in the metadata but no pack contains it",
+                backup_name_for_logging,
+                quoteString(data_file_name));
+    }
+
+    for (const auto & [member_name, _] : packs.member_locations)
+    {
+        if (!declared_packed_files.contains(member_name))
+            throw Exception(
+                ErrorCodes::BACKUP_DAMAGED,
+                "Backup {}: Pack member {} is not marked as packed in the metadata",
+                backup_name_for_logging,
+                quoteString(member_name));
+    }
+
+    if (packs.member_locations.empty())
+        return; /// Nothing packed: skip the walk over file_infos, which can hold millions of entries.
+
+    /// Restore reads the index's byte range verbatim (see readPackedMember), so an index that
+    /// understates a member's length would hand out a short file. `file_infos` is keyed by
+    /// (size, checksum), so a deduplicated data file is checked once, against the entry restore resolves.
+    for (const auto & [size_and_checksum, info] : file_infos)
+    {
+        auto it = packs.member_locations.find(info.data_file_name);
+        if (it == packs.member_locations.end())
+            continue;
+
+        const auto & member = it->second;
+        if (member.size + info.base_size != info.size)
+            throw Exception(
+                ErrorCodes::BACKUP_DAMAGED,
+                "Backup {}: Pack member {} holds {} bytes in the pack index but the metadata declares {} bytes "
+                "for it (entry size {}, base size {})",
+                backup_name_for_logging,
+                quoteString(info.data_file_name),
+                member.size,
+                info.size - info.base_size,
+                info.size,
+                info.base_size);
+    }
+}
+
+std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readPackedMember(const MemberLocation & member, PackDownload * pack_download) const
+{
+    const String pack_object = getBackupPackObjectName(member.pack_id);
+
+    /// On object storage a request costs more than its bytes: the first reader downloads the whole pack under its mutex
+    /// (concurrent readers wait), and every member is read from the temporary file. The file is released after the
+    /// pack's last expected read; a pack that doesn't fit is not tried again, and a read after the release is not downloaded again.
+    std::shared_ptr<const TemporaryDataRawFile> file;
+    if (pack_download)
+    {
+        std::lock_guard pack_lock{pack_download->mutex};
+        if (!pack_download->file && !pack_download->failed && !pack_download->released)
+        {
+            pack_download->file = downloadPack(pack_object, *pack_download);
+            pack_download->failed = !pack_download->file;
+        }
+        file = pack_download->file;
+        if (pack_download->reads_left > 0)
+        {
+            --pack_download->reads_left;
+            if (pack_download->reads_left == 0)
+            {
+                pack_download->file.reset();
+                pack_download->released = true;
+            }
+        }
+    }
+
+    if (!file)
+        return PackedFilesReader::viewMember(reader->readFileForPackedMember(pack_object), pack_object, member.offset, member.size);
+
+    /// The decorator does not forward `viewMember`'s bound; without it a remote temporary file gets an open-ended read.
+    /// The buffer is allocated whole, so it is bounded by the query's read buffer size, not only by the member.
+    auto raw = file->read(std::min<size_t>(member.size, params.read_settings.local_fs_settings.buffer_size));
+    raw->setReadUntilPosition(member.offset + member.size);
+    auto in = std::make_unique<ReadBufferFromPackDownload>(std::move(file), std::move(raw), pack_object);
+    return PackedFilesReader::viewMember(std::move(in), pack_object, member.offset, member.size);
+}
+
+std::unique_ptr<TemporaryDataRawFile> BackupImpl::downloadPack(const String & pack_object, PackDownload & pack_download) const
+{
+    /// A raw file, not a `TemporaryDataBuffer`: that one stores compressed blocks, so `viewMember` can't read a member
+    /// at its offset in the pack.
+    try
+    {
+        const size_t min_free_disk_space = params.context->getSettingsRef()[Setting::min_free_disk_space_for_temporary_data];
+        auto file = std::make_unique<TemporaryDataRawFile>(pack_downloads.temporary_data, pack_download.size, min_free_disk_space);
+        file->writeFrom(*reader->readFile(pack_object));
+        ProfileEvents::increment(ProfileEvents::BackupPackDownloads);
+        return file;
+    }
+    catch (const Exception & e)
+    {
+        /// The download is an optimization: a pack that doesn't fit the temporary data limit or the free space is read
+        /// from the backup instead. A filesystem cache finds out only while writing; unwinding releases the partial file.
+        if (e.code() != ErrorCodes::TOO_MANY_ROWS_OR_BYTES && e.code() != ErrorCodes::NOT_ENOUGH_SPACE)
+            throw;
+        LOG_WARNING(log, "Backup {}: Pack {} is read with one request per packed file, not downloaded: {}",
+            backup_name_for_logging, quoteString(pack_object), e.message());
+        return nullptr;
+    }
+}
+
 std::unique_ptr<ReadBufferFromFileBase>
 BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_and_checksum, bool read_encrypted) const
 
@@ -1411,12 +1792,13 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
     // an empty buffer without consulting `file_infos`.
     if (size_and_checksum.first == 0)
     {
-        std::lock_guard lock{mutex};
-        ++num_read_files;
+        num_read_files.fetch_add(1, std::memory_order_relaxed);
         return std::make_unique<ReadBufferFromOutsideMemoryFile>(file_name, std::string_view{});
     }
 
     BackupFileInfo info;
+    std::optional<MemberLocation> packed_location;
+    PackDownload * pack_download = nullptr;
     {
         std::lock_guard lock{mutex};
         auto it = file_infos.find(size_and_checksum);
@@ -1430,6 +1812,12 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
                 file_name);
         }
         info = it->second;
+        if (auto pit = packs.member_locations.find(info.data_file_name); pit != packs.member_locations.end())
+        {
+            packed_location = pit->second;
+            if (!pack_downloads.slots.empty())
+                pack_download = &pack_downloads.slots[pit->second.pack_id];
+        }
     }
 
     if (info.encrypted_by_disk != read_encrypted)
@@ -1446,8 +1834,10 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
     if (info.size > info.base_size)
     {
         /// Make `read_buffer` if there is data for this backup entry in this backup.
-        if (use_archive)
+        if (isArchive())
             read_buffer = archive_reader->readFile(info.data_file_name, /*throw_on_not_found=*/true);
+        else if (packed_location)
+            read_buffer = readPackedMember(*packed_location, pack_download);
         else
             read_buffer = reader->readFile(info.data_file_name);
     }
@@ -1475,12 +1865,9 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
         base_read_buffer = base->readFile(info.file_name, std::pair{info.base_size, info.base_checksum});
     }
 
-    {
-        /// Update number of read files.
-        std::lock_guard lock{mutex};
-        ++num_read_files;
-        num_read_bytes += info.size;
-    }
+    /// Update number of read files.
+    num_read_files.fetch_add(1, std::memory_order_relaxed);
+    num_read_bytes.fetch_add(info.size, std::memory_order_relaxed);
 
     if (!info.base_size)
     {
@@ -1569,11 +1956,8 @@ size_t BackupImpl::copyObjectKeyEntryToDiskSynced(
     /// fdatasync the contents so a restored part survives power loss (see copyFileToDisk above).
     write_buffer->sync();
 
-    {
-        std::lock_guard lock{mutex};
-        ++num_read_files;
-        num_read_bytes += info.size;
-    }
+    num_read_files.fetch_add(1, std::memory_order_relaxed);
+    num_read_bytes.fetch_add(info.size, std::memory_order_relaxed);
     return info.size;
 }
 
@@ -1608,12 +1992,12 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
                 destination_disk->createFile(destination_path);
             }
         }
-        std::lock_guard lock{mutex};
-        ++num_read_files;
+        num_read_files.fetch_add(1, std::memory_order_relaxed);
         return 0;
     }
 
     BackupFileInfo info;
+    bool is_packed = false;
     {
         std::lock_guard lock{mutex};
         auto it = file_infos.find(size_and_checksum);
@@ -1626,6 +2010,7 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
                 formatSizeAndChecksum(size_and_checksum));
         }
         info = it->second;
+        is_packed = packs.member_locations.contains(info.data_file_name);
     }
 
     if (info.encrypted_by_disk && !destination_disk->getDataSourceDescription().is_encrypted)
@@ -1642,7 +2027,7 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
     /// contents below. The optimized delegate paths (reader->copyFileToDisk / base backup) may use
     /// fs::copy or an object-storage copy and expose no buffer, so skip them and take the buffered
     /// branch, which is already correct for every source (this backup, base backup, archive).
-    if (!sync && info.size && !info.base_size && !use_archive)
+    if (!sync && info.size && !info.base_size && !isArchive() && !is_packed)
     {
         /// Data comes completely from this backup. The reader copies without exposing a write
         /// buffer we could fsync, so this fast path is used only when `sync` isn't requested.
@@ -1663,9 +2048,8 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
     if (file_copied)
     {
         /// The file is already copied, but `num_read_files` is not updated yet.
-        std::lock_guard lock{mutex};
-        ++num_read_files;
-        num_read_bytes += info.size;
+        num_read_files.fetch_add(1, std::memory_order_relaxed);
+        num_read_bytes.fetch_add(info.size, std::memory_order_relaxed);
     }
     else
     {
@@ -1763,13 +2147,13 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
     bool from_immutable_file = entry->isFromImmutableFile();
     String src_file_desc = src_file_path.empty() ? "memory buffer" : ("file " + src_file_path);
 
-    if (info.data_file_name.empty())
+    if (!info.hasDataToWrite())
     {
         LOG_TRACE(log, "Writing backup for file {} from {}: skipped, {}", info.data_file_name, src_file_desc, !info.size ? "empty" : "base backup has it");
         return;
     }
 
-    if (!use_archive)
+    if (!isArchive())
         callOnce(data_file_names_check_once, [this] { checkDataFileNamesDoNotCollideIgnoringCase(); });
 
     if (!coordination->startWritingFile(info.data_file_index))
@@ -1783,7 +2167,7 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
 
     /// NOTE: `mutex` must be unlocked during copying otherwise writing will be in one thread maximum and hence slow.
 
-    if (use_archive)
+    if (isArchive())
     {
         LOG_TRACE(log, "Writing backup for file {} from {}: data file #{}, adding to archive", info.data_file_name, src_file_desc, info.data_file_index);
         writeDataFileAndCopiesToArchive(*archive_writer, *writer, info, entry);
@@ -1813,7 +2197,7 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
 
     /// Make the just-written data file and its copies durable. Archives are synced as a single
     /// file in finalizeWriting instead. Concurrency-safe: each call fsyncs its own file.
-    if (params.fsync_backup_files && !use_archive)
+    if (params.fsync_backup_files && !isArchive())
     {
         writer->syncFileToDisk(info.data_file_name);
         for (const auto & data_file_copy : info.data_file_copies)
@@ -1826,6 +2210,64 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
         size_of_entries += info.size - info.base_size;
         uncompressed_size += info.size - info.base_size;
     }
+}
+
+
+void BackupImpl::writeFilePack(size_t pack_id, const PackMembers & members)
+{
+    chassert(!isArchive());
+
+    if (open_mode == OpenMode::READ)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for reading. Something is wrong internally");
+
+    if (writing_finalized)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup is already finalized");
+
+    if (members.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup pack {} has no members", getBackupPackObjectName(pack_id));
+
+    if (!lock_file_before_first_file_checked.exchange(true))
+        checkLockFile(true);
+
+    /// Each member streams its physical suffix [base_size, size), like own-object writes. Every entry of a data file
+    /// has the same base_size after `prepare`, so whichever one selectPackMembers chose writes the same bytes.
+    VectorWithMemoryTracking<PackedArchiveWriter::Member> member_sizes;
+    member_sizes.reserve(members.size());
+    UInt64 total_logical_size = 0;
+    for (const auto & [info, backup_entry] : members)
+    {
+        total_logical_size += info->size;
+        member_sizes.push_back({info->data_file_name, info->size - info->base_size});
+    }
+
+    const String pack_object = getBackupPackObjectName(pack_id);
+    LOG_TRACE(log, "Writing backup pack {} with {} members", pack_object, members.size());
+    auto out = writer->writeFile(pack_object);
+    PackedArchiveWriter pack_writer(std::move(out), std::move(member_sizes), PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE);
+    const auto read_settings = writer->getReadSettings();
+    for (const auto & [info, backup_entry] : members)
+    {
+        /// Opened one at a time: a pack can hold thousands of small members.
+        auto read_buffer = backup_entry->getReadBuffer(read_settings);
+        if (info->base_size != 0)
+            read_buffer->seek(info->base_size, SEEK_SET);
+        pack_writer.writeMember(info->data_file_name, *read_buffer);
+    }
+    const UInt64 pack_object_size = pack_writer.finalize();
+
+    if (params.fsync_backup_files)
+        writer->syncFileToDisk(pack_object);
+
+    /// A pack is one entry sized as the whole object, front index included; num_files/total_size still track
+    /// logical files. writeBackupMetadata replaces these counters with the ones `assignPacks` computed;
+    /// readBackupMetadata counts the packs in loadPackIndexes.
+    std::lock_guard lock{mutex};
+    num_files += members.size();
+    total_size += total_logical_size;
+    ++num_entries;
+    size_of_entries += pack_object_size;
+    uncompressed_size += pack_object_size;
+    ++packs.count;
 }
 
 
@@ -1850,7 +2292,7 @@ void BackupImpl::finalizeWriting()
         });
         started_writing_metadata = true;
 #if CLICKHOUSE_CLOUD && USE_SSL
-        if (!use_archive)
+        if (!isArchive())
             uncompressed_size += encryption_sidecar->write();
 #endif
 #if CLICKHOUSE_CLOUD
@@ -1862,7 +2304,7 @@ void BackupImpl::finalizeWriting()
 #endif
             writeBackupMetadata();
 #if CLICKHOUSE_CLOUD && USE_SSL
-        if (use_archive)
+        if (isArchive())
             uncompressed_size += encryption_sidecar->write();
 #endif
         closeArchive(/* finalize= */ true);
@@ -1886,7 +2328,7 @@ void BackupImpl::finalizeWriting()
             if (!encryption_sidecar->getKeyInfos().empty())
                 writer->syncFileToDisk(encryption_sidecar->fileName());
 #endif
-            writer->syncFileToDisk(use_archive ? archive_params.archive_name : ".backup");
+            writer->syncFileToDisk(isArchive() ? archive_params.archive_name : ".backup");
         }
 
         /// Every writer syncs its directory entries, including the internal writers of BACKUP ON
@@ -1911,7 +2353,7 @@ void BackupImpl::finalizeWriting()
 
 void BackupImpl::setCompressedSize()
 {
-    if (use_archive)
+    if (isArchive())
     {
         fiu_do_on(FailPoints::backup_fail_reading_archive_size,
         {
@@ -1991,24 +2433,30 @@ bool BackupImpl::tryRemoveAllFiles() noexcept
 
         Strings files_to_remove;
 
-        if (use_archive)
+        if (isArchive())
         {
             files_to_remove.push_back(archive_params.archive_name);
         }
         else
         {
             files_to_remove.push_back(METADATA_FILE_NAME);
+            std::set<size_t> pack_ids;
             coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & file_info)
             {
+                /// A member's data_file_name is a key inside a pack, not an object; remove pack objects once.
+                if (file_info.pack_id >= 0)
+                    pack_ids.insert(static_cast<size_t>(file_info.pack_id));
                 /// Skip entries with no data file — an empty file, or one wholly covered by the base backup.
                 /// Their `data_file_name` is empty, which would otherwise resolve to the backup root.
-                if (!file_info.data_file_name.empty())
+                else if (!file_info.data_file_name.empty())
                     files_to_remove.push_back(file_info.data_file_name);
                 /// Copies are materialized next to the data file, so a failure after copying
                 /// (e.g. in a durability fsync) must not leave them behind.
                 for (const auto & data_file_copy : file_info.data_file_copies)
                     files_to_remove.push_back(data_file_copy);
             });
+            for (size_t pack_id : pack_ids)
+                files_to_remove.push_back(getBackupPackObjectName(pack_id));
         }
 
 #if CLICKHOUSE_CLOUD && USE_SSL
@@ -2041,7 +2489,7 @@ bool BackupImpl::tryRemoveLockFileIfNothingWritten() noexcept
     try
     {
         std::lock_guard lock{mutex};
-        if (!corrupted || use_archive || lock_file_before_first_file_checked || started_writing_metadata)
+        if (!corrupted || isArchive() || lock_file_before_first_file_checked || started_writing_metadata)
             return false;
 
         LOG_INFO(log, "Removing the lock file of backup {}, nothing else was written", backup_name_for_logging);

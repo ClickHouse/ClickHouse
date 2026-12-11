@@ -150,7 +150,7 @@ public:
             throwContainerTypeFunctionNeedsElement("Array");
         if (args.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong number of arguments for type function Array");
-        return Value(DataTypePtr(std::make_shared<DataTypeArray>(args.front().type())));
+        return Value(DataTypePtr(make_intrusive<DataTypeArray>(args.front().type())));
     }
 
     [[nodiscard]] std::string name() const override { return "Array"; }
@@ -162,7 +162,7 @@ public:
     [[nodiscard]] Value apply(const Values & args) const override
     {
         if (args.empty())
-            return Value(DataTypePtr(std::make_shared<DataTypeTuple>(DataTypes{})));
+            return Value(DataTypePtr(make_intrusive<DataTypeTuple>(DataTypes{})));
 
         DataTypes elems;
         Strings names;
@@ -185,9 +185,9 @@ public:
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
                         "Tuple element {} has no name but other elements are named — "
                         "either all elements must be wrapped in NamedField or none", i + 1);
-            return Value(DataTypePtr(std::make_shared<DataTypeTuple>(elems, names)));
+            return Value(DataTypePtr(make_intrusive<DataTypeTuple>(elems, names)));
         }
-        return Value(DataTypePtr(std::make_shared<DataTypeTuple>(elems)));
+        return Value(DataTypePtr(make_intrusive<DataTypeTuple>(elems)));
     }
 
     [[nodiscard]] std::string name() const override { return "Tuple"; }
@@ -217,7 +217,7 @@ public:
     {
         if (args.size() != 2)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Type function Map requires exactly 2 arguments (key, value)");
-        return Value(DataTypePtr(std::make_shared<DataTypeMap>(args[0].type(), args[1].type())));
+        return Value(DataTypePtr(make_intrusive<DataTypeMap>(args[0].type(), args[1].type())));
     }
 
     [[nodiscard]] std::string name() const override { return "Map"; }
@@ -232,7 +232,7 @@ public:
             throwParametricTypeFunctionNeedsValue("FixedString", "size");
         if (args.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong number of arguments for type function FixedString");
-        return Value(DataTypePtr(std::make_shared<DataTypeFixedString>(args.front().field().safeGet<UInt64>())));
+        return Value(DataTypePtr(make_intrusive<DataTypeFixedString>(args.front().field().safeGet<UInt64>())));
     }
 
     [[nodiscard]] std::string name() const override { return "FixedString"; }
@@ -247,8 +247,8 @@ public:
         if (args.size() > 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong number of arguments for type function DateTime");
         if (args.empty())
-            return Value(DataTypePtr(std::make_shared<DataTypeDateTime>()));
-        return Value(DataTypePtr(std::make_shared<DataTypeDateTime>(args.front().field().safeGet<String>())));
+            return Value(DataTypePtr(make_intrusive<DataTypeDateTime>()));
+        return Value(DataTypePtr(make_intrusive<DataTypeDateTime>(args.front().field().safeGet<String>())));
     }
 
     [[nodiscard]] std::string name() const override { return "DateTime"; }
@@ -266,8 +266,8 @@ public:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong number of arguments for type function DateTime64");
         const UInt32 scale = fieldToScale(args[0].field(), name());
         if (args.size() == 1)
-            return Value(DataTypePtr(std::make_shared<DataTypeDateTime64>(scale)));
-        return Value(DataTypePtr(std::make_shared<DataTypeDateTime64>(scale, args[1].field().safeGet<String>())));
+            return Value(DataTypePtr(make_intrusive<DataTypeDateTime64>(scale)));
+        return Value(DataTypePtr(make_intrusive<DataTypeDateTime64>(scale, args[1].field().safeGet<String>())));
     }
 
     [[nodiscard]] std::string name() const override { return "DateTime64"; }
@@ -283,7 +283,7 @@ public:
             throwParametricTypeFunctionNeedsValue("Time64", "scale");
         if (args.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong number of arguments for type function Time64");
-        return Value(DataTypePtr(std::make_shared<DataTypeTime64>(fieldToScale(args.front().field(), name()))));
+        return Value(DataTypePtr(make_intrusive<DataTypeTime64>(fieldToScale(args.front().field(), name()))));
     }
 
     [[nodiscard]] std::string name() const override { return "Time64"; }
@@ -437,7 +437,7 @@ public:
 
         dispatchForSourceType(*type, [&res](auto value)
         {
-            res = std::make_shared<DataTypeNumber<typename NumberTraits::ResultOfSubtraction<decltype(value), decltype(value)>::Type>>();
+            res = make_intrusive<DataTypeNumber<typename NumberTraits::ResultOfSubtraction<decltype(value), decltype(value)>::Type>>();
         });
 
         return Value(res);
@@ -487,7 +487,7 @@ public:
             dispatchNumeric(*args[1].type(), [&](auto right)
             {
                 using Result = typename NumberTraits::ResultOfAdditionMultiplication<decltype(left), decltype(right)>::Type;
-                res = std::make_shared<DataTypeNumber<Result>>();
+                res = make_intrusive<DataTypeNumber<Result>>();
             });
         });
         return Value(res);
@@ -500,8 +500,8 @@ public:
 /// `arrayCumSumNonNegative` over an array of `T`. Mirrors
 /// `ArrayAggregateResultImpl<T, sum>` in `arrayAggregation.cpp`: native unsigned → `UInt64`,
 /// native signed → `Int64`, big integers keep their width, floating (incl. `BFloat16`) → `Float64`,
-/// `Decimal32`/`64`/`128` → `Decimal128` and `Decimal256` → `Decimal256` (each at maximum precision,
-/// preserving the input scale). Anything else raises a clean `ILLEGAL_TYPE_OF_ARGUMENT`.
+/// `Decimal32`/`64`/`128` → `Decimal128`, `Decimal256` → `Decimal256` and `Decimal512` → `Decimal512`
+/// (each at maximum precision, preserving the input scale). Anything else raises a clean `ILLEGAL_TYPE_OF_ARGUMENT`.
 class TypeFunctionArraySumResult : public ITypeFunction
 {
 public:
@@ -515,23 +515,29 @@ public:
 
         DataTypePtr res;
         if (which.isNativeUInt())
-            res = std::make_shared<DataTypeUInt64>();
+            res = make_intrusive<DataTypeUInt64>();
         else if (which.isNativeInt())
-            res = std::make_shared<DataTypeInt64>();
+            res = make_intrusive<DataTypeInt64>();
         else if (which.isUInt128())
-            res = std::make_shared<DataTypeUInt128>();
+            res = make_intrusive<DataTypeUInt128>();
         else if (which.isInt128())
-            res = std::make_shared<DataTypeInt128>();
+            res = make_intrusive<DataTypeInt128>();
         else if (which.isUInt256())
-            res = std::make_shared<DataTypeUInt256>();
+            res = make_intrusive<DataTypeUInt256>();
         else if (which.isInt256())
-            res = std::make_shared<DataTypeInt256>();
+            res = make_intrusive<DataTypeInt256>();
+        else if (which.isUInt512())
+            res = make_intrusive<DataTypeUInt512>();
+        else if (which.isInt512())
+            res = make_intrusive<DataTypeInt512>();
         else if (which.isFloat())
-            res = std::make_shared<DataTypeFloat64>();
+            res = make_intrusive<DataTypeFloat64>();
+        else if (which.isDecimal512())
+            res = make_intrusive<DataTypeDecimal<Decimal512>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), getDecimalScale(*type));
         else if (which.isDecimal256())
-            res = std::make_shared<DataTypeDecimal<Decimal256>>(DecimalUtils::max_precision<Decimal256>, getDecimalScale(*type));
+            res = make_intrusive<DataTypeDecimal<Decimal256>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), getDecimalScale(*type));
         else if (which.isDecimal())
-            res = std::make_shared<DataTypeDecimal<Decimal128>>(DecimalUtils::max_precision<Decimal128>, getDecimalScale(*type));
+            res = make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), getDecimalScale(*type));
         else
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Type function arraySumResult does not support type {}", type->getName());
@@ -545,7 +551,7 @@ public:
 /// `arrayDifferenceResult(T)` — the element type of `arrayDifference` over an array of `T`.
 /// Mirrors `ArrayDifferenceImpl::getReturnType` in `arrayDifference.cpp`: the type widens to hold a
 /// signed difference (`UInt8`/`Int8` → `Int16`, `UInt16`/`Int16`/`Date` → `Int32`,
-/// `UInt32`/`UInt64`/`Int32`/`Int64`/`Date32`/`DateTime` → `Int64`, big integers → `Int128`/`Int256`),
+/// `UInt32`/`UInt64`/`Int32`/`Int64`/`Date32`/`DateTime` → `Int64`, big integers → `Int128`/`Int256`/`Int512`),
 /// native floating types → `Float64`, `Decimal` keeps its type, and `DateTime64` becomes a signed
 /// `Decimal64` of the same precision and scale. Anything else raises `ILLEGAL_TYPE_OF_ARGUMENT`.
 class TypeFunctionArrayDifferenceResult : public ITypeFunction
@@ -561,21 +567,23 @@ public:
 
         DataTypePtr res;
         if (which.isUInt8() || which.isInt8())
-            res = std::make_shared<DataTypeInt16>();
+            res = make_intrusive<DataTypeInt16>();
         else if (which.isUInt16() || which.isInt16() || which.isDate())
-            res = std::make_shared<DataTypeInt32>();
+            res = make_intrusive<DataTypeInt32>();
         else if (which.isUInt32() || which.isUInt64() || which.isInt32() || which.isInt64() || which.isDate32() || which.isDateTime())
-            res = std::make_shared<DataTypeInt64>();
+            res = make_intrusive<DataTypeInt64>();
         else if (which.isUInt128() || which.isInt128())
-            res = std::make_shared<DataTypeInt128>();
+            res = make_intrusive<DataTypeInt128>();
         else if (which.isUInt256() || which.isInt256())
-            res = std::make_shared<DataTypeInt256>();
+            res = make_intrusive<DataTypeInt256>();
+        else if (which.isUInt512() || which.isInt512())
+            res = make_intrusive<DataTypeInt512>();
         else if (which.isFloat32() || which.isFloat64())
-            res = std::make_shared<DataTypeFloat64>();
+            res = make_intrusive<DataTypeFloat64>();
         else if (which.isDecimal())
             res = type;
         else if (which.isDateTime64())
-            res = std::make_shared<DataTypeDecimal<Decimal64>>(getDecimalPrecision(*type), getDecimalScale(*type));
+            res = make_intrusive<DataTypeDecimal<Decimal64>>(getDecimalPrecision(*type), getDecimalScale(*type));
         else
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Type function arrayDifferenceResult does not support type {}", type->getName());
@@ -602,7 +610,7 @@ public:
 
         for (const Value & arg : args)
             if (arg.type()->onlyNull())
-                return Value(makeNullable(std::make_shared<DataTypeNothing>()));
+                return Value(makeNullable(make_intrusive<DataTypeNothing>()));
 
         DataTypes arg_types;
         arg_types.reserve(args.size());
@@ -610,7 +618,7 @@ public:
         {
             DataTypePtr type_no_nullable = removeNullable(args[i].type());
             if (i < 2 && WhichDataType(type_no_nullable).isIPv4())
-                arg_types.emplace_back(std::make_shared<DataTypeUInt32>());
+                arg_types.emplace_back(make_intrusive<DataTypeUInt32>());
             else if (isInteger(type_no_nullable))
                 arg_types.push_back(type_no_nullable);
             else
@@ -618,16 +626,16 @@ public:
                     "Type function rangeResult does not support type {}", args[i].type()->getName());
         }
 
-        return Value(std::make_shared<DataTypeArray>(getLeastSupertype(arg_types)));
+        return Value(make_intrusive<DataTypeArray>(getLeastSupertype(arg_types)));
     }
 
     [[nodiscard]] std::string name() const override { return "rangeResult"; }
 };
 
 /// `Decimal(precision, scale)` — builds a Decimal type from two const values, choosing
-/// `Decimal32`/`64`/`128`/`256` by precision (exactly like `DataTypeFactory` for `Decimal(P, S)`).
+/// `Decimal32`/`64`/`128`/`256`/`512` by precision (exactly like `DataTypeFactory` for `Decimal(P, S)`).
 /// Used by the `toDecimalNN` conversion signatures, where the precision is the fixed maximum for the
-/// width (9 / 18 / 38 / 76) and the scale comes from the const scale argument, e.g.
+/// width (9 / 18 / 38 / 76 / 153) and the scale comes from the const scale argument, e.g.
 /// `toDecimal64(Any, const S UInt8) -> Decimal(18, S)`.
 class TypeFunctionDecimal : public ITypeFunction
 {
@@ -666,12 +674,12 @@ public:
         {
             const String timezone = args[1].field().safeGet<String>();
             if (scale == 0)
-                return Value(DataTypePtr(std::make_shared<DataTypeDateTime>(timezone)));
-            return Value(DataTypePtr(std::make_shared<DataTypeDateTime64>(scale, timezone)));
+                return Value(DataTypePtr(make_intrusive<DataTypeDateTime>(timezone)));
+            return Value(DataTypePtr(make_intrusive<DataTypeDateTime64>(scale, timezone)));
         }
         if (scale == 0)
-            return Value(DataTypePtr(std::make_shared<DataTypeDateTime>()));
-        return Value(DataTypePtr(std::make_shared<DataTypeDateTime64>(scale)));
+            return Value(DataTypePtr(make_intrusive<DataTypeDateTime>()));
+        return Value(DataTypePtr(make_intrusive<DataTypeDateTime64>(scale)));
     }
 
     [[nodiscard]] std::string name() const override { return "dateTimeFromScale"; }
@@ -691,8 +699,8 @@ public:
 
         const UInt32 scale = fieldToScale(args[0].field(), name());
         if (scale == 0)
-            return Value(DataTypePtr(std::make_shared<DataTypeTime>()));
-        return Value(DataTypePtr(std::make_shared<DataTypeTime64>(scale)));
+            return Value(DataTypePtr(make_intrusive<DataTypeTime>()));
+        return Value(DataTypePtr(make_intrusive<DataTypeTime64>(scale)));
     }
 
     [[nodiscard]] std::string name() const override { return "timeFromScale"; }
@@ -745,7 +753,7 @@ public:
         if (type->lowCardinality())
             return Value(type);
         else
-            return Value(DataTypePtr(std::make_shared<DataTypeLowCardinality>(type)));
+            return Value(DataTypePtr(make_intrusive<DataTypeLowCardinality>(type)));
     }
 
     [[nodiscard]] std::string name() const override { return "LowCardinality"; }
@@ -830,7 +838,7 @@ public:
         if (!args.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Type function NULL takes no arguments");
 
-        return Value(DataTypePtr(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>())));
+        return Value(DataTypePtr(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>())));
     }
 
     [[nodiscard]] std::string name() const override { return "NULL"; }
@@ -838,7 +846,7 @@ public:
 
 
 /// Helpers used by the arithmetic-promotion type functions below.
-/// Native number sizes are expressed in *bits* throughout (8, 16, 32, 64, 128, 256).
+/// Native number sizes are expressed in *bits* throughout (8, 16, 32, 64, 128, 256, 512).
 namespace
 {
 
@@ -852,6 +860,7 @@ namespace
         if (w.isUInt64() || w.isInt64() || w.isFloat64()) return 64;
         if (w.isUInt128() || w.isInt128()) return 128;
         if (w.isUInt256() || w.isInt256()) return 256;
+        if (w.isUInt512() || w.isInt512()) return 512;
         if (w.isBFloat16()) return 16;
         return 0;
     }
@@ -879,7 +888,7 @@ namespace
     }
 
     /// Build a native number type from (bits, is_signed, is_floating).
-    /// Sizes are 8, 16, 32, 64, 128, 256 — `Construct<is_signed, is_floating, bits/8>`
+    /// Sizes are 8, 16, 32, 64, 128, 256, 512 — `Construct<is_signed, is_floating, bits/8>`
     /// from `NumberTraits.h` expressed in bits.
     DataTypePtr constructNativeNumber(size_t bits, bool is_signed, bool is_floating)
     {
@@ -887,9 +896,9 @@ namespace
         {
             switch (bits)
             {
-                case 8: case 16: return std::make_shared<DataTypeBFloat16>();
-                case 32:         return std::make_shared<DataTypeFloat32>();
-                case 64:         return std::make_shared<DataTypeFloat64>();
+                case 8: case 16: return make_intrusive<DataTypeBFloat16>();
+                case 32:         return make_intrusive<DataTypeFloat32>();
+                case 64:         return make_intrusive<DataTypeFloat64>();
                 default:
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
                         "Cannot construct a floating-point type of {} bit(s)", bits);
@@ -899,12 +908,13 @@ namespace
         {
             switch (bits)
             {
-                case 8:   return std::make_shared<DataTypeInt8>();
-                case 16:  return std::make_shared<DataTypeInt16>();
-                case 32:  return std::make_shared<DataTypeInt32>();
-                case 64:  return std::make_shared<DataTypeInt64>();
-                case 128: return std::make_shared<DataTypeInt128>();
-                case 256: return std::make_shared<DataTypeInt256>();
+                case 8:   return make_intrusive<DataTypeInt8>();
+                case 16:  return make_intrusive<DataTypeInt16>();
+                case 32:  return make_intrusive<DataTypeInt32>();
+                case 64:  return make_intrusive<DataTypeInt64>();
+                case 128: return make_intrusive<DataTypeInt128>();
+                case 256: return make_intrusive<DataTypeInt256>();
+                case 512: return make_intrusive<DataTypeInt512>();
                 default:
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
                         "Cannot construct a signed integer of {} bit(s)", bits);
@@ -912,12 +922,13 @@ namespace
         }
         switch (bits)
         {
-            case 8:   return std::make_shared<DataTypeUInt8>();
-            case 16:  return std::make_shared<DataTypeUInt16>();
-            case 32:  return std::make_shared<DataTypeUInt32>();
-            case 64:  return std::make_shared<DataTypeUInt64>();
-            case 128: return std::make_shared<DataTypeUInt128>();
-            case 256: return std::make_shared<DataTypeUInt256>();
+            case 8:   return make_intrusive<DataTypeUInt8>();
+            case 16:  return make_intrusive<DataTypeUInt16>();
+            case 32:  return make_intrusive<DataTypeUInt32>();
+            case 64:  return make_intrusive<DataTypeUInt64>();
+            case 128: return make_intrusive<DataTypeUInt128>();
+            case 256: return make_intrusive<DataTypeUInt256>();
+            case 512: return make_intrusive<DataTypeUInt512>();
             default:
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Cannot construct an unsigned integer of {} bit(s)", bits);
@@ -929,7 +940,7 @@ namespace
 
 /// `nativeNumber(bits, signed_flag, floating_flag)` — the runtime analogue of
 /// `NumberTraits::Construct<signed_flag, floating_flag, bits/8>::Type`. `bits` is
-/// 8, 16, 32, 64, 128, or 256 (floating only supports 8, 16, 32, 64 — 8 and 16
+/// 8, 16, 32, 64, 128, 256, or 512 (floating only supports 8, 16, 32, 64 — 8 and 16
 /// collapse to `BFloat16`). `signed_flag` and `floating_flag` are 0/1 integer literals.
 /// Example: `nativeNumber(64, 1, 0)` → `Int64`.
 class TypeFunctionNativeNumber : public ITypeFunction
@@ -951,7 +962,7 @@ public:
 
 
 /// `makeSigned(T)` — signed counterpart of a native number type. UInt8→Int8,
-/// UInt16→Int16, …, UInt256→Int256. Signed integers and floats pass through.
+/// UInt16→Int16, …, UInt512→Int512. Signed integers and floats pass through.
 class TypeFunctionMakeSigned : public ITypeFunction
 {
 public:
@@ -972,7 +983,7 @@ public:
 
 
 /// `makeUnsigned(T)` — unsigned counterpart of a native integer type. Int8→UInt8,
-/// …, Int256→UInt256. Unsigned integers pass through. Floating-point types are
+/// …, Int512→UInt512. Unsigned integers pass through. Floating-point types are
 /// rejected (no unsigned float makes sense).
 class TypeFunctionMakeUnsigned : public ITypeFunction
 {
@@ -1222,8 +1233,8 @@ public:
         }
 
         if (all_named && !flat_names.empty())
-            return Value(DataTypePtr(std::make_shared<DataTypeTuple>(flat_elems, flat_names)));
-        return Value(DataTypePtr(std::make_shared<DataTypeTuple>(flat_elems)));
+            return Value(DataTypePtr(make_intrusive<DataTypeTuple>(flat_elems, flat_names)));
+        return Value(DataTypePtr(make_intrusive<DataTypeTuple>(flat_elems)));
     }
 
     [[nodiscard]] std::string name() const override { return "concatTuples"; }
@@ -1267,7 +1278,7 @@ public:
         for (const auto & arg : args)
         {
             if (isNothing(arg.type()))
-                return Value(DataTypePtr(std::make_shared<DataTypeNothing>()));
+                return Value(DataTypePtr(make_intrusive<DataTypeNothing>()));
             types.emplace_back(arg.type());
         }
         return Value(getMostSubtype(types, /* throw_if_result_is_nothing */ true));
@@ -1324,10 +1335,10 @@ public:
         {
             const auto & names = tuple_type->getElementNames();
             Strings reversed_names(names.rbegin(), names.rend());
-            return Value(DataTypePtr(std::make_shared<DataTypeTuple>(reversed_elems, reversed_names)));
+            return Value(DataTypePtr(make_intrusive<DataTypeTuple>(reversed_elems, reversed_names)));
         }
 
-        return Value(DataTypePtr(std::make_shared<DataTypeTuple>(reversed_elems)));
+        return Value(DataTypePtr(make_intrusive<DataTypeTuple>(reversed_elems)));
     }
 
     [[nodiscard]] std::string name() const override { return "reverseTuple"; }
@@ -1408,7 +1419,7 @@ public:
         if (!IntervalKind::tryParseString(Poco::toLower(name), kind))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "'{}' doesn't look like an interval unit", name);
 
-        return Value(DataTypePtr(std::make_shared<DataTypeInterval>(kind)));
+        return Value(DataTypePtr(make_intrusive<DataTypeInterval>(kind)));
     }
 
     [[nodiscard]] std::string name() const override { return "IntervalType"; }
@@ -1462,7 +1473,7 @@ public:
         AggregateFunctionPtr func
             = AggregateFunctionFactory::instance().get(agg_name, NullsAction::EMPTY, arg_types, params, properties);
 
-        return Value(DataTypePtr(std::make_shared<DataTypeAggregateFunction>(std::move(func), std::move(arg_types), std::move(params))));
+        return Value(DataTypePtr(make_intrusive<DataTypeAggregateFunction>(std::move(func), std::move(arg_types), std::move(params))));
     }
 
     [[nodiscard]] std::string name() const override { return "AggregateFunction"; }

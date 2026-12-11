@@ -48,6 +48,28 @@ ClickHouse Observability 支持对事件 (日志和链路追踪) 进行全文搜
 * 执行搜索时，时间范围始终会被转换为已解析的时间范围，便于
   调试与时间相关的查询。
 * 您还可以在直方图中框选条形，以放大查看特定的时间范围。
+* 搜索页面和仪表盘中的时间均按 **User preferences → 时区** 中设置的时区显示和输入。
+* 如需仅在当前页面使用其他时区，请在时间选择器的 **时区** 中选择。
+* 在时间选择器中开启 **Live tail ranges** 后，实时追踪可从任意预设开始，最长可达 **Last 6 hours**。
+
+### 直方图 {#histogram}
+
+结果上方的直方图展示了事件量随时间的变化。
+
+如需按维度拆分事件量，请使用直方图上方的 **Group by** 控件：
+
+* **字段**：选择一个或多个字符串字段，包括 `Map` 类型列 (例如 `LogAttributes`) 中的键。
+* **SQL**：输入 SQL 表达式，适用于未列出的字段或计算得出的值。
+
+点击 **Apply** 即可更新直方图。如需移除分组，请先点击 **Clear**，再点击 **Apply**。点击 **Reset to default** 可恢复该 source 的默认分组。
+
+### 筛选侧边栏 {#filter-sidebar}
+
+筛选侧边栏会列出各个字段及其值。选择某个值即可按该值进行筛选。
+
+* 默认情况下，侧边栏给出的建议值不受当前搜索或筛选条件的影响，因此您选择的值可能不会返回任何结果。如需让建议值基于当前搜索和筛选条件，请打开 **Filter Settings** (齿轮图标) 并取消勾选 **Show All Values**。
+* `Map` 列 (例如 `LogAttributes` 和 `ResourceAttributes`) 会按列名分组显示。较大的分组带有独立的 **Search keys...** 搜索框。
+* 每个 `Map` 列会单独拉取各自的键，因此某个较大的列不会挤占其他列的显示空间。如需在每列中查看更多键，请在[查询设置](/zh/clickstack/observability/managing/config#query-settings)中调高 **Filter Keys Fetch Limit**。
 
 ### SQL 搜索语法 {#sql-syntax}
 
@@ -60,6 +82,12 @@ ClickHouse Observability 支持对事件 (日志和链路追踪) 进行全文搜
 如需指定搜索结果中显示的列，可以使用 `SELECT`
 输入框。该输入框接受一个 SQL `SELECT` 表达式，用于指定搜索页面中要查询的列。
 目前暂不支持别名 (例如，不能使用 `column as "alias"`) 。
+
+### 复制和导出行 {#copy-export-rows}
+
+将鼠标悬停在结果表中的某一行上时会出现复选框，勾选复选框即可选中该行；按住 `Shift` 单击复选框可选中一个范围。然后打开表上方的选择菜单 (例如 **3 selected**) ，选择 **Download CSV**、**Copy as CSV**、**Copy as JSON** 或 **Clear selection**。
+
+导出内容仅包含选中的行和当前显示的列。选中行后，实时追踪会自动关闭。重新运行搜索、更改时间范围或排序顺序都可能清除当前选择，因此请在执行这些操作之前完成导出。
 
 ## 保存的搜索 {#saved-searches}
 
