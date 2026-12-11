@@ -256,6 +256,18 @@ SELECT count() FROM tab_values_ip WHERE m['nokey'] = '0:0:0:0:0:0:0:0' SETTINGS 
 
 DROP TABLE tab_values_ip;
 
+DROP TABLE IF EXISTS tab_values_fs;
+CREATE TABLE tab_values_fs (m Map(String, FixedString(6)), INDEX idx mapValues(m) TYPE ngrambf_v1(3, 512, 3, 0))
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+INSERT INTO tab_values_fs VALUES (map('abc', 'abcdef'));
+
+-- The NULL key reads NULL and `nokey` reads the zero-filled default, which the pattern accepts.
+SELECT '-- an ARRAY JOIN subscript yields more than the one default row';
+SELECT count() FROM tab_values_fs WHERE m[arrayJoin([NULL, 'nokey'])] LIKE '%\0\0\0%';
+SELECT count() FROM tab_values_fs WHERE m[arrayJoin([NULL, 'nokey'])] LIKE '%\0\0\0%' SETTINGS ignore_data_skipping_indices = 'idx';
+
+DROP TABLE tab_values_fs;
+
 DROP TABLE IF EXISTS tab_token;
 CREATE TABLE tab_token (m Map(String, UInt32), INDEX idx mapKeys(m) TYPE tokenbf_v1(512, 3, 0))
 ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;

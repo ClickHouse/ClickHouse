@@ -97,6 +97,9 @@
 -- and the same through the map subcolumn spelling
 1
 1
+-- an ARRAY JOIN subscript yields more than the one default row
+1
+1
 -- tokenbf_v1 shares the condition class
 1
 1

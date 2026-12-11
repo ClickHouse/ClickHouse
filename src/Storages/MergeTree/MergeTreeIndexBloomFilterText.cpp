@@ -611,6 +611,10 @@ bool mapElementDefaultBreaksIndex(const String & function_name, const ActionsDAG
     /// Readiness is all the evaluation needs; the elements the build stores are for range analysis and may be dropped.
     for (const auto & node : subdag.getNodes())
     {
+        /// It would turn the one default row into several, and only the first is read.
+        if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+            return true;
+
         if (node.type == ActionsDAG::ActionType::FUNCTION)
         {
             if (!node.function_base->isDeterministic() || !node.function_base->isSuitableForConstantFolding())
