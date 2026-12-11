@@ -716,7 +716,7 @@ std::pair<DataTypePtr, SerializationPtr> buildSubObjectTypeAndSerialization(
 
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
 {
-    const auto & object_serialization = dynamic_cast<const SerializationObject &>(*removeNamedSerialization(data.serialization));
+    const auto & object_serialization = removeNamedSerializationAndCast<SerializationObject>(data.serialization);
     const auto & typed_paths_serializations = object_serialization.getTypedPathsSerializations();
     const auto & dynamic_path_serialization = object_serialization.getDynamicPathSerialization();
 
@@ -1330,10 +1330,13 @@ SELECT json['a']['b'], json['c'], json['d'] FROM test;
 └────────────────────────────────────────────┴─────────────────────────┴─────────────────────────┘
 ```
 
-The bracket syntax works for `Nullable(JSON)` as well, and returns the same value and type as the
-equivalent dot syntax, following the same nullability rules as `json.key`: a path that can represent
-`NULL` (`Dynamic`, or a typed path that can be wrapped into `Nullable`) gives `NULL` for a `NULL` row,
-while a non-nullable typed path such as `Array` or `Map` keeps its default value there.
+The bracket syntax `json['key']` returns the value of the [combined sub-column](#reading-json-combined-sub-columns) `json.@key`,
+not of the literal sub-column `json.key`.
+For example, for `{"a" : {"b" : 1}}`, `json['a']` returns `{"b":1}`, while `json.a` returns `NULL`.
+
+The bracket syntax works for `Nullable(JSON)` as well, with the same nullability rules as `json.key`.
+A path that can represent `NULL` (`Dynamic`, or a typed path that can be wrapped into `Nullable`) gives `NULL` for a `NULL` row.
+A non-nullable typed path such as `Array` or `Map` keeps its default value there.
 
 Chained bracket access is flattened into a single JSON path when `optimize_functions_to_subcolumns`
 is enabled, so `json['a']['b']` reads the path `a.b` just like `json.a.b` does: a row where `a` holds

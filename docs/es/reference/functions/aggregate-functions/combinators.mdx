@@ -117,6 +117,10 @@ Para trabajar con estos estados, use:
 
 Si se aplica este combinador, la función de agregación toma como argumento el estado intermedio de agregación, combina los estados para completar la agregación y devuelve el valor resultante.
 
+El combinador puede omitirse si se pasa un estado de la misma función de agregación como único argumento: para un estado de tipo `AggregateFunction(uniq, UInt64)`, `uniq(state)` equivale a `uniqMerge(state)`. También funciona en combinación con otros combinadores: `uniqIf(state, cond)` equivale a `uniqMergeIf(state, cond)`. Este comportamiento se controla mediante el parámetro de configuración `implicit_merge_of_aggregate_function_states`.
+
+Para fusionar los estados sin indicar en absoluto el nombre de la función de agregación, utilice la función de agregación [`merge`](/es/reference/functions/aggregate-functions/merge): esta obtiene la función y sus parámetros a partir del tipo del argumento.
+
 ## -MergeState {#-mergestate}
 
 Combina los estados intermedios de agregación de la misma manera que el combinador -Merge. Sin embargo, no devuelve el valor resultante, sino un estado intermedio de agregación, similar al combinador -State.

@@ -1,0 +1,9 @@
+without NAMED COLLECTION
+local: the grant NAMED COLLECTION ON nc
+on cluster: the grant NAMED COLLECTION ON nc
+an empty collection_name
+local: 1
+on cluster: 1
+with NAMED COLLECTION
+local: 1
+on cluster: 1
