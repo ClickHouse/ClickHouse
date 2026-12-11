@@ -1,0 +1,140 @@
+---
+title: 'Como manter rápidas as consultas FINAL em ReplacingMergeTree'
+sidebarTitle: 'FINAL rápido em ReplacingMergeTree'
+slug: /resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance
+description: 'Faça com que SELECT ... FINAL em ReplacingMergeTree leia menos dados: filtre pelas colunas iniciais da sorting key, mantenha a chave de particionamento dentro da sorting key e conheça as configurações relacionadas.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Best Practices', 'Core Data Concepts']
+keywords: ['FINAL', 'ReplacingMergeTree', 'deduplication', 'partition pruning', 'sorting key', 'do_not_merge_across_partitions_select_final', 'max_final_threads']
+---
+
+As mesclagens em segundo plano de uma tabela `ReplacingMergeTree` acabam removendo as versões antigas das linhas, mas, a qualquer momento, a tabela ainda pode conter várias versões de uma mesma linha. `SELECT ... FINAL` retorna o resultado desduplicado no momento da execução da consulta. Seu custo depende de quantas linhas precisam ser lidas e mescladas; portanto, para mantê-la rápida, é preciso permitir que a consulta descarte dados antes do início da desduplicação: filtre pelas colunas iniciais da sorting key e inclua a chave de particionamento na sorting key.
+
+## Tabela de exemplo {#example-table}
+
+```sql
+CREATE TABLE orders
+(
+    customer_id UInt32,
+    created_at DateTime,
+    order_id UInt64,
+    status LowCardinality(String),
+    amount Decimal(18, 2),
+    updated_at DateTime
+)
+ENGINE = ReplacingMergeTree(updated_at)
+PARTITION BY toYYYYMM(created_at)
+ORDER BY (customer_id, created_at, order_id);
+
+-- Keep the parts as inserted, so that the numbers below are reproducible.
+SYSTEM STOP MERGES orders;
+
+-- 1,000,000 orders of 10,000 customers, spread over six months.
+INSERT INTO orders
+SELECT
+    number % 10000,
+    toDateTime('2026-01-01 00:00:00') + INTERVAL (number % 180) DAY,
+    number,
+    'new',
+    number % 500,
+    toDateTime('2026-07-01 00:00:00')
+FROM numbers(1000000);
+
+-- A newer version of every tenth order.
+INSERT INTO orders
+SELECT
+    number % 10000,
+    toDateTime('2026-01-01 00:00:00') + INTERVAL (number % 180) DAY,
+    number,
+    'shipped',
+    number % 500,
+    toDateTime('2026-07-02 00:00:00')
+FROM numbers(1000000)
+WHERE number % 10 = 0;
+```
+
+A tabela agora contém 1,100,000 linhas em 12 partes (duas por mês), e `SELECT count() FROM orders FINAL` retorna 1,000,000.
+
+## Filtre pelas primeiras colunas da sorting key {#filter-on-the-leading-sorting-key-columns}
+
+`FINAL` só precisa deduplicar os intervalos selecionados pelo índice primário. `EXPLAIN ESTIMATE` mostra quanto uma consulta lê. Um filtro em uma coluna que não faz parte da sorting key lê a tabela inteira:
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE status = 'shipped';
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬────rows─┬─marks─┐
+1. │ default  │ orders │    12 │ 1100000 │   134 │
+   └──────────┴────────┴───────┴─────────┴───────┘
+```
+
+Um filtro aplicado à primeira coluna da sorting key lê um granule por parte:
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE customer_id = 42;
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬───rows─┬─marks─┐
+1. │ default  │ orders │    12 │ 104142 │    12 │
+   └──────────┴────────┴───────┴────────┴───────┘
+```
+
+Escolha a sorting key de modo que ela comece pelas colunas usadas como filtro nas suas consultas com `FINAL`, seguidas pelas colunas que identificam uma linha.
+
+## Mantenha a chave de particionamento dentro da sorting key {#keep-the-partition-key-inside-the-sorting-key}
+
+No exemplo, a chave de particionamento `toYYYYMM(created_at)` usa apenas uma coluna da sorting key. Assim, linhas com a mesma sorting key sempre acabam na mesma partição, e o ClickHouse tira proveito disso de duas formas.
+
+As partições são descartadas antes do `FINAL`:
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE created_at >= '2026-06-01 00:00:00';
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬───rows─┬─marks─┐
+1. │ default  │ orders │     2 │ 172205 │    21 │
+   └──────────┴────────┴───────┴────────┴───────┘
+```
+
+Cada partição é desduplicada isoladamente, em vez de todas as partes da tabela serem mescladas em conjunto. Uma partição composta por uma única parte mesclada é lida sem nenhum trabalho de desduplicação, de modo que um mês que já foi mesclado em uma única parte custa o mesmo que sem `FINAL`. O ClickHouse decide isso automaticamente quando [`enable_automatic_decision_for_merging_across_partitions_for_final`](/pt-BR/reference/settings/session-settings/enable#enable_automatic_decision_for_merging_across_partitions_for_final) está habilitada (o padrão). Para essa decisão, ele considera a chave primária, e não a sorting key inteira: se a tabela tiver uma `PRIMARY KEY` explícita mais curta que o `ORDER BY`, as colunas da chave de particionamento também precisam estar na `PRIMARY KEY`. Com `PRIMARY KEY customer_id` na tabela de exemplo, as partições continuam sendo descartadas, mas as partes de todas as partições restantes são mescladas em conjunto.
+
+Se a chave de particionamento usar uma coluna que não está na sorting key, nenhuma das duas coisas acontece. Em uma cópia desta tabela com `ORDER BY (customer_id, order_id)`, a consulta acima lê todas as 12 partes e 1,100,000 linhas: desde a versão 26.3, as partições não são descartadas com `FINAL` em uma tabela desse tipo, porque duas versões de uma linha podem estar em partições diferentes. Se você tiver certeza de que todas as versões de uma linha sempre permanecem na mesma partição, pode alterar esse comportamento manualmente:
+
+* [`do_not_merge_across_partitions_select_final = 1`](/pt-BR/reference/settings/session-settings/other#do_not_merge_across_partitions_select_final) descarta partições e desduplica cada partição separadamente. Na cópia da tabela, a consulta volta a ler 2 partes e 172,205 linhas.
+* [`defer_partition_pruning_after_final = 0`](/pt-BR/reference/settings/session-settings/other#defer_partition_pruning_after_final) apenas restaura a poda de partições.
+
+Ambas as configurações podem retornar duplicatas ou versões desatualizadas se essa premissa não for verdadeira. Não é possível alterar a chave de particionamento de uma tabela existente; para reparticionar, crie uma nova tabela e copie os dados.
+
+<Warning>
+  Adicione uma coluna de partição à sorting key somente se o valor dela nunca mudar entre as versões de uma linha. É a sorting key que identifica uma linha no `ReplacingMergeTree`: duas linhas que diferem em qualquer coluna da sorting key são linhas distintas e nunca são desduplicadas. Com `PARTITION BY month ORDER BY (id, month)`, um pedido que recebe uma nova versão com outro `month` aparece duas vezes no resultado de `FINAL`, uma para cada mês. Com `ORDER BY id`, a consulta retorna apenas a versão mais recente.
+</Warning>
+
+## O que o ClickHouse já faz por você {#what-clickhouse-already-does-for-you}
+
+A atualização costuma ser a otimização mais barata. Estas mudanças não exigem nenhuma ação, a menos que a configuração [`compatibility`](/pt-BR/reference/settings/session-settings/compatibility#compatibility) fixe uma versão mais antiga:
+
+| Versão | Mudança                                                                                                                                                                                                            |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 23.12  | Intervalos de partes que não se sobrepõem a outras partes pela sorting key são lidos sem a etapa de mesclagem do `FINAL`. Com poucas duplicatas, uma consulta com `FINAL` custa quase o mesmo que uma sem `FINAL`. |
+| 25.6   | Data skipping indexes são usados com `FINAL` (`use_skip_indexes_if_final`, `use_skip_indexes_if_final_exact_mode`).                                                                                                |
+| 25.10  | Em tabelas com uma coluna `is_deleted`, partições com uma única parte e intervalos de partes sem sobreposição também dispensam a etapa de mesclagem do `FINAL`.                                                    |
+| 26.9   | Consultas com `FINAL` que ordenam na ordem inversa da sorting key, como `ORDER BY key DESC LIMIT n`, leem os dados nessa ordem em vez de ordená-los (`optimize_read_in_reverse_order_final`).                      |
+| 26.10  | Condições sobre colunas da sorting key são movidas para `PREWHERE` com `FINAL` (`optimize_move_to_prewhere_if_final`).                                                                                             |
+
+Vale a pena conhecer mais duas configurações:
+
+* [`max_final_threads`](/pt-BR/reference/settings/session-settings/max#max_final_threads) limita o número de threads que leem dados em uma consulta com `FINAL`. O padrão é o número de núcleos de CPU, portanto verifique se nenhum perfil de configurações reduz esse valor.
+* [`query_plan_optimize_lazy_final`](/pt-BR/reference/settings/session-settings/query-plan#query_plan_optimize_lazy_final) (adicionada na 26.4, desativada por padrão) pode ajudar consultas cuja condição `WHERE` corresponde a poucas linhas. O ClickHouse primeiro coleta as chaves primárias das linhas que atendem à condição, usa-as para restringir os intervalos que o `FINAL` precisa processar e lê as colunas restantes apenas para as linhas que sobraram. Quando a condição não é seletiva o suficiente, ele recorre ao `FINAL` regular.
+
+## Páginas relacionadas {#related-pages}
+
+* [Guia do `ReplacingMergeTree`](/pt-BR/concepts/features/operations/update/replacing-merge-tree)
+* [Modificador `FINAL`](/pt-BR/reference/statements/select/from#final-modifier)
+* [Qual é a diferença entre `OPTIMIZE FINAL` e `FINAL`?](/pt-BR/resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final)
