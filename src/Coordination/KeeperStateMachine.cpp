@@ -344,10 +344,10 @@ bool forEachRequestPath(const Coordination::ZooKeeperRequest & request, F && f)
         /// (`prepareRemoveEphemeralNodes` in KeeperStorageImpl.cpp). The paths it touches are only known
         /// from the session's ephemeral bookkeeping, so `findOrphanConflictInLogTail` verifies it
         /// separately before calling this function; reaching it here (e.g. nested in a `Multi`) fails closed.
-        case OpNum::Close:
-            return false;
+        ///
         /// `EnablePipelinedRequests` is answered by `KeeperTCPHandler` and never reaches the log, so seeing it here
         /// is unexpected and fails closed.
+        case OpNum::Close:
         case OpNum::EnablePipelinedRequests:
             return false;
         /// `SetWatches`/`SetWatches2` carry lists of paths rather than a single one (`getPath()` returns

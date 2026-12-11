@@ -42,9 +42,8 @@
 
 #    ifdef POCO_HAVE_FD_EPOLL
 #        include <sys/epoll.h>
-#    else
-#        include <poll.h>
 #    endif
+#    include <poll.h>
 
 namespace ProfileEvents
 {
@@ -65,6 +64,7 @@ namespace CoordinationSetting
     extern const CoordinationSettingsUInt64 log_slow_connection_operation_threshold_ms;
     extern const CoordinationSettingsUInt64 log_slow_total_threshold_ms;
     extern const CoordinationSettingsUInt64 max_request_size;
+    extern const CoordinationSettingsMilliseconds operation_timeout_ms;
     extern const CoordinationSettingsBool use_xid_64;
 }
 
@@ -189,6 +189,26 @@ struct SocketInterruptablePollWrapper
 
         int rc = wait(remaining_time, socket_ready, fd_ready);
         return makeResult(socket_ready, fd_ready, rc);
+    }
+
+    /// Poll of a connection that holds a request the dispatcher did not take yet: waits only on the response pipe, because
+    /// the socket may have unread bytes, and the handler must not read the next request yet.
+    PollResult pollResponses(Poco::Timespan remaining_time)
+    {
+        bool fd_ready = response_in.available() != 0;
+        int rc = 0;
+        if (!fd_ready)
+        {
+            pollfd poll_buf{.fd = pipe.fds_rw[0], .events = POLLIN, .revents = 0};
+            do
+            {
+                rc = ::poll(&poll_buf, 1, static_cast<int>(remaining_time.totalMilliseconds()));
+            }
+            while (rc < 0 && errno == EINTR);
+
+            fd_ready = rc >= 1 && (poll_buf.revents & POLLIN);
+        }
+        return makeResult(/* socket_ready = */ false, fd_ready, rc);
     }
 
 private:
@@ -688,7 +708,9 @@ void KeeperTCPHandler::runImpl()
             using namespace std::chrono_literals;
 
             PollResult result;
-            if (!pipelined_requests)
+            if (pending_request)
+                result = poll_wrapper->pollResponses(Poco::Timespan(0, 1000));
+            else if (!pipelined_requests)
                 result = poll_wrapper->poll(session_timeout, getReadBuffer());
             else if (close_received)
                 /// The read loop stops at `Close`, so bytes that the client sent after it stay buffered and must not make the
@@ -709,7 +731,7 @@ void KeeperTCPHandler::runImpl()
             /// waiting inside poll() (which can be up to session_timeout, e.g. 10s
             /// between heartbeats) is not attributed to the next operation.
             logging_stopwatch.restart();
-            if (result.has_requests && !close_received)
+            if (result.has_requests && !close_received && !pending_request)
             {
                 if (getReadBuffer().eof())
                 {
@@ -751,7 +773,7 @@ void KeeperTCPHandler::runImpl()
                     /// Each request restarts session stopwatch
                     session_stopwatch.restart();
                 }
-                while (pipelined_requests && !close_received && requests_read < max_buffered_requests_per_wakeup
+                while (pipelined_requests && !close_received && !pending_request && requests_read < max_buffered_requests_per_wakeup
                        && isNextRequestReady());
 
                 if (requests_read > 1)
@@ -809,6 +831,9 @@ void KeeperTCPHandler::runImpl()
             }
 
             flush_responses();
+
+            if (pending_request)
+                putRequest(pending_request, /* is_retry = */ true);
 
             if (result.error)
                 throw Exception(ErrorCodes::SYSTEM_ERROR, "Exception happened while reading from socket");
@@ -1044,13 +1069,47 @@ std::pair<Coordination::OpNum, Coordination::XID> KeeperTCPHandler::receiveReque
     }
 
     /// The handler answers `EnablePipelinedRequests` itself, it does not go to the dispatcher.
-    if (opnum != Coordination::OpNum::EnablePipelinedRequests && !keeper_dispatcher->putRequest(request, session_id, use_xid_64))
-        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Session {} already disconnected", session_id);
+    if (opnum != Coordination::OpNum::EnablePipelinedRequests)
+        putRequest(request, /* is_retry = */ false);
 
     if (keeper_context->shouldLogRequests())
         LOG_TRACE(log, "Received request:\n{}", request->toString(/*short_format=*/true));
 
     return std::make_pair(opnum, xid);
+}
+
+void KeeperTCPHandler::putRequest(const Coordination::ZooKeeperRequestPtr & request, bool is_retry)
+{
+    switch (keeper_dispatcher->tryPutRequest(request, session_id, use_xid_64, is_retry))
+    {
+        case PutRequestResult::Queued:
+            pending_request = nullptr;
+            return;
+        case PutRequestResult::QueueFull:
+        {
+            /// The handler must not wait for the queue while it holds responses that the dispatcher waits for. So it keeps
+            /// the request, reads no other request, writes its responses and tries again.
+            if (!is_retry)
+            {
+                pending_request = request;
+                pending_request_stopwatch.restart();
+                return;
+            }
+            std::chrono::milliseconds operation_timeout = saturatedWaitMilliseconds(
+                keeper_context->getCoordinationSettings()[CoordinationSetting::operation_timeout_ms].totalMilliseconds());
+            if (pending_request_stopwatch.elapsedMilliseconds() > static_cast<UInt64>(operation_timeout.count()))
+                throw Exception(
+                    ErrorCodes::TIMEOUT_EXCEEDED,
+                    "Cannot push request to queue within operation timeout ({} ms). "
+                    "The request queue may be full or keeper is overloaded: "
+                    "consider increasing operation_timeout_ms in keeper_server.coordination_settings "
+                    "or checking keeper load",
+                    operation_timeout.count());
+            return;
+        }
+        case PutRequestResult::ShuttingDown:
+            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Session {} already disconnected", session_id);
+    }
 }
 
 void KeeperTCPHandler::writeEnablePipelinedRequestsResponse(Coordination::XID xid)

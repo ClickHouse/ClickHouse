@@ -514,16 +514,11 @@ The following features are available:
 | `persistent_watches`   | Support for ZooKeeper `addWatch` with `PERSISTENT` watches, and for `removeWatches` and `removeAllWatches`                                                | `1`     |
 | `create_with_stats`    | Support for ZooKeeper `create` that returns the `Stat` of the created node (the `Create2` request)                                                       | `0`     |
 | `create_ttl`           | Support for ZooKeeper `create` with `PERSISTENT_WITH_TTL` nodes. TTL nodes cannot have children.                                                       | `0`     |
-| `pipelined_requests`   | Support for the `EnablePipelinedRequests` request. On a connection that sent it, Keeper reads every whole request that is already buffered in one step, so the client can write several queued requests with one socket write. The ClickHouse client sends it when its `zookeeper.pipelined_requests` setting is on (default). Turning the flag off takes effect after a restart of the Keeper node | `1`     |
+| `pipelined_requests`   | Support for `EnablePipelinedRequests` request, which lets the client send several queued requests with one socket write                                  | `1`     |
 
 <Note>
 Some of the feature flags are enabled by default from version 25.7.
 The recommended way of upgrading Keeper to 25.7+ is to first upgrade to version 24.9+.
-</Note>
-
-<Note>
-A Keeper binary that does not know a feature flag refuses to start when the flag is set in `keeper_server.feature_flags` (an unknown key throws `BAD_ARGUMENTS`).
-Before a downgrade to a version without `pipelined_requests`, remove the `pipelined_requests` key from the config.
 </Note>
 
 ### Migration from ZooKeeper {#migration-from-zookeeper}

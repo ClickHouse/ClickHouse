@@ -1131,7 +1131,6 @@ void ZooKeeper::sendThread()
                 ZooKeeperHeartbeatRequest request;
                 request.xid = PING_XID;
                 request.write(getWriteBuffer(), use_xid_64, pass_opentelemetry_tracing_context);
-                /// This also sends the pending requests.
                 flushWriteBuffer();
                 account_flushed_requests();
             }
