@@ -31,7 +31,7 @@ template <typename DataType, typename... Args>
 const DataTypePtr & getOrCreateType(DataTypePtr & type, Args &&... args)
 {
     if (!type)
-        type = std::make_shared<DataType>(std::forward<Args>(args)...);
+        type = make_intrusive<DataType>(std::forward<Args>(args)...);
     return type;
 }
 
@@ -40,7 +40,7 @@ const DataTypePtr & getOrCreateType(DataTypePtr & type, Args &&... args)
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Null &) const
 {
-    return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+    return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
 }
 
 template <LeastSupertypeOnError on_error>
@@ -72,43 +72,56 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Float64 &) const
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const UInt128 &) const
 {
-    return std::make_shared<DataTypeUInt128>();
+    return make_intrusive<DataTypeUInt128>();
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Int128 &) const
 {
-    return std::make_shared<DataTypeInt128>();
+    return make_intrusive<DataTypeInt128>();
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const UInt256 &) const
 {
-    return std::make_shared<DataTypeUInt256>();
+    return make_intrusive<DataTypeUInt256>();
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Int256 &) const
 {
-    return std::make_shared<DataTypeInt256>();
+    return make_intrusive<DataTypeInt256>();
 }
+
+template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const UInt512 &) const
+{
+    return make_intrusive<DataTypeUInt512>();
+}
+
+template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const Int512 &) const
+{
+    return make_intrusive<DataTypeInt512>();
+}
+
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const UUID &) const
 {
-    return std::make_shared<DataTypeUUID>();
+    return make_intrusive<DataTypeUUID>();
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const IPv4 &) const
 {
-    return std::make_shared<DataTypeIPv4>();
+    return make_intrusive<DataTypeIPv4>();
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const IPv6 &) const
 {
-    return std::make_shared<DataTypeIPv6>();
+    return make_intrusive<DataTypeIPv6>();
 }
 
 template <LeastSupertypeOnError on_error>
@@ -121,56 +134,70 @@ template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const DecimalField<Decimal32> & x) const
 {
     using Type = DataTypeDecimal<Decimal32>;
-    return std::make_shared<Type>(Type::maxPrecision(), x.getScale());
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), x.getScale());
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const DecimalField<Decimal64> & x) const
 {
     using Type = DataTypeDecimal<Decimal64>;
-    return std::make_shared<Type>(Type::maxPrecision(), x.getScale());
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), x.getScale());
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const DecimalField<Decimal128> & x) const
 {
     using Type = DataTypeDecimal<Decimal128>;
-    return std::make_shared<Type>(Type::maxPrecision(), x.getScale());
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), x.getScale());
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const DecimalField<Decimal256> & x) const
 {
     using Type = DataTypeDecimal<Decimal256>;
-    return std::make_shared<Type>(Type::maxPrecision(), x.getScale());
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), x.getScale());
+}
+
+template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const DecimalField<Decimal512> & x) const
+{
+    using Type = DataTypeDecimal<Decimal512>;
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), x.getScale());
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Decimal32 &, UInt32 scale) const
 {
     using Type = DataTypeDecimal<Decimal32>;
-    return std::make_shared<Type>(Type::maxPrecision(), scale);
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), scale);
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Decimal64 &, UInt32 scale) const
 {
     using Type = DataTypeDecimal<Decimal64>;
-    return std::make_shared<Type>(Type::maxPrecision(), scale);
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), scale);
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Decimal128 &, UInt32 scale) const
 {
     using Type = DataTypeDecimal<Decimal128>;
-    return std::make_shared<Type>(Type::maxPrecision(), scale);
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), scale);
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Decimal256 &, UInt32 scale) const
 {
     using Type = DataTypeDecimal<Decimal256>;
-    return std::make_shared<Type>(Type::maxPrecision(), scale);
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), scale);
+}
+
+template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const Decimal512 &, UInt32 scale) const
+{
+    using Type = DataTypeDecimal<Decimal512>;
+    return make_intrusive<Type>(static_cast<UInt32>(Type::maxPrecision()), scale);
 }
 
 template <LeastSupertypeOnError on_error>
@@ -184,7 +211,7 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Array & x) const
     for (const Field & elem : x)
         element_types.emplace_back(applyVisitor(*this, elem));
 
-    return std::make_shared<DataTypeArray>(getLeastSupertype<on_error>(element_types));
+    return make_intrusive<DataTypeArray>(getLeastSupertype<on_error>(element_types));
 }
 
 template <LeastSupertypeOnError on_error>
@@ -198,7 +225,7 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Tuple & tuple) const
     for (const auto & element : tuple)
         element_types.push_back(applyVisitor(*this, element));
 
-    return std::make_shared<DataTypeTuple>(element_types);
+    return make_intrusive<DataTypeTuple>(element_types);
 }
 
 template <LeastSupertypeOnError on_error>
@@ -219,7 +246,7 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Map & map) const
         value_types.push_back(applyVisitor(*this, tuple[1]));
     }
 
-    return std::make_shared<DataTypeMap>(
+    return make_intrusive<DataTypeMap>(
         getLeastSupertype<on_error>(key_types),
         getLeastSupertype<on_error>(value_types));
 }
@@ -227,7 +254,7 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Map & map) const
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Object &) const
 {
-    return std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+    return make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
 }
 
 template <LeastSupertypeOnError on_error>

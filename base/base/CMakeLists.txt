@@ -30,6 +30,7 @@ set (SRCS
     sleep.cpp
     terminalColors.cpp
     errnoToString.cpp
+    find_symbols.cpp
     safeExit.cpp
     throwError.cpp
     Numa.cpp
@@ -99,7 +100,6 @@ target_link_libraries (common
         Poco::Net::SSL
         Poco::Util
         Poco::Foundation
-        ch_contrib::replxx
         ch_contrib::cctz
         ch_contrib::fmt
         ch_contrib::magic_enum

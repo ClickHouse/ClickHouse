@@ -48,7 +48,8 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
-            {"n", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isInteger), nullptr, "(U)Int8/(U)Int16/(U)Int32/(U)Int64/(U)Int128/(U)Int256"},
+            /// The 512-bit integers are not supported.
+            {"n", [](const IDataType & type) { return isInteger(type) && !isUInt512(type) && !isInt512(type); }, nullptr, "(U)Int8/(U)Int16/(U)Int32/(U)Int64/(U)Int128/(U)Int256"},
         };
         FunctionArgumentDescriptors optional_args{
             {"rounds",
@@ -57,7 +58,7 @@ public:
              "UInt8/UInt16/UInt32/UInt64 (constant)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

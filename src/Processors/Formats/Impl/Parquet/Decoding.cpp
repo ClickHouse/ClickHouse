@@ -30,6 +30,57 @@ namespace DB::ErrorCodes
 namespace DB::Parquet
 {
 
+/// A copy that touches only the bytes it is given, for a source or a destination without padding. Short
+/// strings are copied in place: for them the call of `memcpy` costs more than the copy.
+static inline void copyStringBytes(char * to, const char * from, size_t size)
+{
+    if (size <= 16)
+        memcpySmall(to, from, size);
+    else
+        memcpy(to, from, size);
+}
+
+/// Appends `n` copies of a string. The first copy comes from the source. The next ones are made from what is
+/// already written, twice as much each time, until that is a block of `max_block_bytes`; the rest of the run
+/// is copies of this block. So a long run of a short string takes few copies, and what is copied stays in the
+/// CPU cache: a copy of a larger and larger part of the output would read it from memory again.
+static void appendRepeatedString(ColumnString & col, std::string_view s, size_t n)
+{
+    auto & chars = col.getChars();
+    auto & col_offsets = col.getOffsets();
+
+    const size_t pos = chars.size();
+    const size_t old_rows = col_offsets.size();
+    const size_t total_bytes = s.size() * n;
+    chars.resize(pos + total_bytes);
+    col_offsets.resize(old_rows + n);
+    for (size_t i = 0; i < n; ++i)
+        col_offsets[old_rows + i] = pos + s.size() * (i + 1);
+
+    if (!total_bytes)
+        return;
+
+    static constexpr size_t max_block_bytes = 4096;
+
+    char * out = reinterpret_cast<char *>(chars.data()) + pos;
+    copyStringBytes(out, s.data(), s.size());
+    size_t filled = s.size();
+    while (filled < total_bytes && filled < max_block_bytes)
+    {
+        const size_t length = std::min(filled, total_bytes - filled);
+        copyStringBytes(out + filled, out, length);
+        filled += length;
+    }
+
+    const size_t block_bytes = filled;
+    while (filled < total_bytes)
+    {
+        const size_t length = std::min(block_bytes, total_bytes - filled);
+        copyStringBytes(out + filled, out, length);
+        filled += length;
+    }
+}
+
 template <typename Get>
 static void appendStrings(ColumnString & col, size_t n, size_t total_bytes, const char * source_end, Get && get)
 {
@@ -47,7 +98,7 @@ static void appendStrings(ColumnString & col, size_t n, size_t total_bytes, cons
         if (likely(size_t(source_end - s.data()) >= s.size() + 15))
             memcpySmallAllowReadWriteOverflow15(out + pos, s.data(), s.size());
         else
-            memcpy(out + pos, s.data(), s.size());
+            copyStringBytes(out + pos, s.data(), s.size());
         pos += s.size();
         col_offsets[old_rows + i] = pos;
     }
@@ -2066,7 +2117,7 @@ static void indexImpl(const UInt32 * indexes, size_t size, std::span<const char>
 
 void Dictionary::index(const ColumnUInt32 & indexes_col, IColumn & out, bool use_string_value_filter)
 {
-    const PaddedPODArray<UInt32> & indexes = indexes_col.getData();
+    PaddedSpan<const UInt32> indexes = indexes_col.getData();
     if (mode == Mode::Column)
     {
         ColumnPtr temp = col->index(indexes_col, /*limit*/ 0);
@@ -2198,9 +2249,7 @@ void Dictionary::appendRepeated(size_t idx, size_t n, IColumn & out)
                 }
                 accountStringValueFilterRows(n, 0, 0);
             }
-            c.reserve(c.size() + n);
-            for (size_t i = 0; i < n; ++i)
-                c.insertData(data.data() + start, len);
+            appendRepeatedString(c, std::string_view(data.data() + start, len), n);
             break;
         }
         case Mode::Column:
@@ -2538,13 +2587,26 @@ T byteswap(T x)
         {
             std::swap(x.items[0], x.items[1]);
         }
-        else
+        else if constexpr (sizeof(T) == 32)
         {
-            static_assert(sizeof(T) == 32);
             x.items[2] = std::byteswap(x.items[2]);
             x.items[3] = std::byteswap(x.items[3]);
             std::swap(x.items[0], x.items[3]);
             std::swap(x.items[1], x.items[2]);
+        }
+        else
+        {
+            static_assert(sizeof(T) == 64);
+            x.items[2] = std::byteswap(x.items[2]);
+            x.items[3] = std::byteswap(x.items[3]);
+            x.items[4] = std::byteswap(x.items[4]);
+            x.items[5] = std::byteswap(x.items[5]);
+            x.items[6] = std::byteswap(x.items[6]);
+            x.items[7] = std::byteswap(x.items[7]);
+            std::swap(x.items[0], x.items[7]);
+            std::swap(x.items[1], x.items[6]);
+            std::swap(x.items[2], x.items[5]);
+            std::swap(x.items[3], x.items[4]);
         }
     }
     return x;
@@ -2602,6 +2664,7 @@ template struct BigEndianHelper<Int32>;
 template struct BigEndianHelper<Int64>;
 template struct BigEndianHelper<Int128>;
 template struct BigEndianHelper<Int256>;
+template struct BigEndianHelper<Int512>;
 
 template <typename T>
 void BigEndianDecimalFixedSizeConverter<T>::convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
@@ -2640,6 +2703,7 @@ template struct BigEndianDecimalFixedSizeConverter<Int32>;
 template struct BigEndianDecimalFixedSizeConverter<Int64>;
 template struct BigEndianDecimalFixedSizeConverter<Int128>;
 template struct BigEndianDecimalFixedSizeConverter<Int256>;
+template struct BigEndianDecimalFixedSizeConverter<Int512>;
 
 template <typename T>
 static T convertBigEndianDecimalWideInteger(std::span<const char> data)
@@ -2647,7 +2711,7 @@ static T convertBigEndianDecimalWideInteger(std::span<const char> data)
     if (data.empty())
         throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected empty wide-integer Decimal value");
 
-    using Unsigned = std::conditional_t<sizeof(T) == sizeof(UInt128), UInt128, UInt256>;
+    using Unsigned = make_unsigned_t<T>;
     constexpr bool is_signed = std::numeric_limits<T>::is_signed;
     const bool negative = static_cast<uint8_t>(data.front()) >= 0x80;
 
@@ -2732,6 +2796,8 @@ template struct BigEndianDecimalWideIntegerConverter<Int128>;
 template struct BigEndianDecimalWideIntegerConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerConverter<Int256>;
 template struct BigEndianDecimalWideIntegerConverter<UInt256>;
+template struct BigEndianDecimalWideIntegerConverter<Int512>;
+template struct BigEndianDecimalWideIntegerConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalWideIntegerStringConverter<T>::convertColumn(
@@ -2763,6 +2829,8 @@ template struct BigEndianDecimalWideIntegerStringConverter<Int128>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerStringConverter<Int256>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt256>;
+template struct BigEndianDecimalWideIntegerStringConverter<Int512>;
+template struct BigEndianDecimalWideIntegerStringConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const
@@ -2796,6 +2864,7 @@ template struct BigEndianDecimalStringConverter<Int32>;
 template struct BigEndianDecimalStringConverter<Int64>;
 template struct BigEndianDecimalStringConverter<Int128>;
 template struct BigEndianDecimalStringConverter<Int256>;
+template struct BigEndianDecimalStringConverter<Int512>;
 
 Int96Converter::Int96Converter()
 {
