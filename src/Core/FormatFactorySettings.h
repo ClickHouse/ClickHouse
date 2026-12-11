@@ -435,6 +435,14 @@ Average block bytes output by parquet reader
     DECLARE(Bool, input_format_protobuf_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip fields with unsupported types while schema inference for format Protobuf
 )", 0) \
+    DECLARE(NonZeroUInt64, input_format_pcap_max_block_size, DEFAULT_BLOCK_SIZE, R"(
+The maximum number of packets (rows) in one block produced by the `PCAP` input format.
+)", 0, \
+        {"26.12", DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE, "New setting: the maximum number of packets in one block produced by the `PCAP` input format."}) \
+    DECLARE(UInt64, input_format_pcap_prefer_block_bytes, DEFAULT_BLOCK_SIZE * 256, R"(
+The `PCAP` input format stops filling a block once the packet bytes it stores reach this amount, even if the block has fewer than `input_format_pcap_max_block_size` rows. The count includes the captured bytes of every packet when the `raw` column is read and the payload bytes copied into the `payload` column when it is read, so it bounds the string data of one block for captures with large packets. Reads of other columns only are not limited by bytes. 0 means no byte limit.
+)", 0, \
+        {"26.12", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}) \
     DECLARE(Bool, input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip columns with unsupported types while schema inference for format CapnProto
 )", 0) \
@@ -1666,9 +1674,18 @@ If enabled and if output is a terminal, highlight trailing spaces with a gray co
 )", 0, \
         {"25.1", false, true, "A new setting."}) \
     DECLARE(Bool, output_format_pretty_display_control_characters, true, R"(
-If enabled, non-printable control characters (NUL, SOH, CR, DEL, etc.) in the values and column names of the `Vertical` and `Pretty*` output formats are displayed as Unicode "Control Pictures" (such as ␀, ␁, ␍, ␡) instead of being printed as raw bytes that are usually swallowed by the terminal.
+If enabled, the `Vertical` and `Pretty*` output formats show the control characters in the values and in the column names as visible symbols. Otherwise, a terminal would swallow or interpret these raw bytes.
 
-`TAB`, the line feed and `ESC` are exceptions: they are always printed as is, because a terminal interprets them rather than swallowing them. A tab advances to the next tab stop, a multi-line value keeps being broken across lines so that it stays easy to read and copy-paste, and the ANSI escape sequences contained in the data keep being interpreted, which is needed for visualizations. A column name is the exception to that exception: it is rendered on a single line, so a line feed in a name is replaced like any other control character.
+- The C0 controls (such as NUL, SOH, CR and `ESC`) and DEL are shown as Unicode "Control Pictures", such as ␀, ␁, ␍, ␛ and ␡.
+- The C1 controls (U+0080 to U+009F) and the bytes that are not valid UTF-8 are shown as U+FFFD (�).
+
+There are three exceptions:
+
+- `TAB` is printed as is. It advances to the next tab stop.
+- A line feed in a value is printed as is, so that a multi-line value stays easy to read and copy-paste. A line feed in a column name is replaced, because a name is rendered on a single line.
+- A complete SGR sequence (`ESC [`, then digits, `;` or `:`, then `m`) is printed as is. It only sets the colors and the style of the text, which is what visualizations use. Any other `ESC` is replaced, and the bytes after it are printed as text. So the data cannot move the cursor, clear the screen or switch the terminal to another mode.
+
+Since version 26.12, `ESC` (except in an SGR sequence), the C1 controls and the bytes that are not valid UTF-8 are replaced as well. Before, they were printed as is.
 )", 0, \
         {"26.10", false, true, "New setting to display non-printable control characters as Unicode \"Control Pictures\" in the `Vertical` and `Pretty*` output formats."}) \
     DECLARE(Bool, output_format_pretty_multiline_fields, true, R"(
