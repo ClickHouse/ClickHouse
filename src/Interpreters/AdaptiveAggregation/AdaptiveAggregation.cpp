@@ -478,8 +478,9 @@ void Aggregator::prepareAdaptiveTopK(
     /// as it allows the pruning: the merge checks the limit against the groups it builds (see
     /// `checkMergedGroupLimit`). Settling also drops the groups tied with the output ones, which `LIMIT`
     /// allows only because the order is by the rank alone and not `WITH TIES` (see
-    /// `tryPushBucketTopKIntoAggregation`). A descending order never settles, because a rank has no largest
-    /// possible value.
+    /// `tryPushBucketTopKIntoAggregation`): a top-K that keeps the ties is never ascending. A descending order
+    /// never settles, because a rank has no largest possible value.
+    chassert(!params.bucket_top_k_keeps_ties || !params.bucket_top_k_ascending);
     std::optional<UInt64> best_possible_rank;
     if (params.bucket_top_k_ascending && !collects_statistics)
         best_possible_rank = bucket_top_k_min_rank;

@@ -1078,7 +1078,7 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
 
     if (params.bucket_top_k)
         settings.out << prefix << "Bucket top-K: " << params.bucket_top_k << (params.bucket_top_k_ascending ? " ascending" : " descending")
-                     << '\n';
+                     << (params.bucket_top_k_keeps_ties ? ", keeps ties" : "") << '\n';
 
     if (params.result_bucket_top_k)
         settings.out << prefix << "Bucket top-K by result: " << params.result_bucket_top_k
@@ -1104,6 +1104,8 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
         auto bucket_top_k_map = std::make_unique<JSONBuilder::JSONMap>();
         bucket_top_k_map->add("Limit", params.bucket_top_k);
         bucket_top_k_map->add("Ascending", params.bucket_top_k_ascending);
+        if (params.bucket_top_k_keeps_ties)
+            bucket_top_k_map->add("Keeps Ties", true);
         map.add("Bucket Top-K", std::move(bucket_top_k_map));
     }
     if (params.result_bucket_top_k)
