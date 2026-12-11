@@ -1,13 +1,16 @@
 #include <Storages/SubcolumnCodecs.h>
 
+#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/SerializationMap.h>
+#include <Parsers/ASTFunction.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 
 
@@ -109,6 +112,23 @@ bool isLossyCodec(const ASTPtr & codec, const DataTypePtr & type)
     return is_lossy;
 }
 
+/// The first encryption codec among the chain elements `elements`, also inside `Multiple` and `FirstApplicable`, or nullptr.
+CompressionCodecPtr findEncryptionCodec(const ASTs & elements)
+{
+    for (const auto & element : elements)
+    {
+        const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
+        CompressionCodecPtr codec;
+        if (CompressionCodecFirstApplicable::isFirstApplicable(element) || equalsCaseInsensitive(name, "Multiple"))
+            codec = findEncryptionCodec(arguments->children);
+        else
+            codec = CompressionCodecFactory::instance().get(makeASTFunction("CODEC", element), nullptr, nullptr, /*only_generic=*/ true);
+        if (codec && codec->isEncryption())
+            return codec;
+    }
+    return nullptr;
+}
+
 /// The generic and encryption stages that `codec` applies to the first encrypted stream of a column of `type`, or nullptr.
 ASTPtr getEncryptionStages(const ASTPtr & codec, const DataTypePtr & type)
 {
@@ -124,6 +144,11 @@ ASTPtr getEncryptionStages(const ASTPtr & codec, const DataTypePtr & type)
             stages = codec_of_stream->getFullCodecDescription();
     };
     type->getDefaultSerialization()->enumerateStreams(callback, type);
+
+    /// The value streams of `Dynamic` and `JSON` depend on the data, and `FirstApplicable` selects by their types.
+    if (!stages && type->hasDynamicStructure())
+        if (auto encryption = findEncryptionCodec(codec->as<const ASTFunction &>().arguments->children))
+            stages = encryption->getFullCodecDescription();
     return stages;
 }
 
@@ -147,21 +172,25 @@ bool isInsideSubcolumn(const ISerialization::SubstreamPath & path, const String 
 }
 
 /// The generic and encryption stages of the column codec or of a subcolumn codec around or inside `subcolumn_name`, or nullptr.
+/// A codec around the subcolumn is resolved for the type of the subcolumn, as for its streams in the column.
 ASTPtr getEncryptionStagesForSubcolumn(const ColumnDescription & column, const String & subcolumn_name)
 {
-    if (column.codec)
-        return getEncryptionStages(column.codec, column.type);
-
     auto subcolumn = column.type->tryGetSubcolumnInfo(subcolumn_name);
+    const DataTypePtr subcolumn_type = subcolumn ? subcolumn->data.type : nullptr;
+    if (column.codec)
+        return getEncryptionStages(column.codec, subcolumn_type ? subcolumn_type : column.type);
     if (!subcolumn)
         return nullptr;
 
     for (const auto & [declared_name, declared_codec] : column.subcolumn_codecs)
     {
         auto declared = column.type->tryGetSubcolumnInfo(declared_name);
-        if (!declared || (!isInsideSubcolumn(subcolumn->substreams_path, declared_name) && !isInsideSubcolumn(declared->substreams_path, subcolumn_name)))
+        if (!declared)
             continue;
-        if (auto stages = getEncryptionStages(declared_codec, declared->data.type))
+        const bool is_around = isInsideSubcolumn(subcolumn->substreams_path, declared_name);
+        if (!is_around && !isInsideSubcolumn(declared->substreams_path, subcolumn_name))
+            continue;
+        if (auto stages = getEncryptionStages(declared_codec, is_around && subcolumn_type ? subcolumn_type : declared->data.type))
             return stages;
     }
     return nullptr;

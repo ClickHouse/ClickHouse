@@ -16,6 +16,8 @@ DROP TABLE IF EXISTS t_patch_key SYNC;
 DROP TABLE IF EXISTS t_patch_sub_type SYNC;
 DROP TABLE IF EXISTS t_patch_alter SYNC;
 DROP TABLE IF EXISTS t_proj SYNC;
+DROP TABLE IF EXISTS t_dynamic SYNC;
+DROP TABLE IF EXISTS t_dynamic_key SYNC;
 DROP TABLE IF EXISTS t_sz3_patch SYNC;
 DROP TABLE IF EXISTS t_sz3_proj SYNC;
 DROP TABLE IF EXISTS t_sz3_id SYNC;
@@ -305,6 +307,78 @@ SELECT secret, count() FROM t_proj WHERE secret IN ('TOPSECRET-7', 'TOPSECRET-77
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 CHECK TABLE t_proj SETTINGS check_query_single_value_result = 1;
 
+SELECT 'Dynamic and JSON';
+
+-- `FirstApplicable` selects the codec for the type of each value, so the codec of the streams depends on the data.
+CREATE TABLE t_dynamic
+(
+    id UInt64,
+    d Dynamic CODEC(FirstApplicable(Multiple(GCD, AES_128_GCM_SIV), ZSTD(3))),
+    j JSON CODEC(FirstApplicable(Multiple(T64, LZ4, AES_128_GCM_SIV), ZSTD(3))),
+    m Map(String, String) CODEC(FirstApplicable(Multiple(T64, LZ4, AES_128_GCM_SIV), ZSTD(3))),
+    PROJECTION p (SELECT id, d ORDER BY id)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4', enable_adaptive_codec_selection = 0,
+         enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
+         max_bytes_to_merge_at_max_space_in_pool = 1;
+
+INSERT INTO t_dynamic SELECT number, toUInt64(number % 10), toJSONString(map('a', number % 10)), map('k', toString(number % 10))
+FROM numbers(100000);
+UPDATE t_dynamic SET d = toUInt64(id % 7), j = toJSONString(map('a', id % 7)), m = map('k', toString(id % 7)) WHERE id % 2 = 0;
+UPDATE t_dynamic SET d = toUInt64(id % 5), j = toJSONString(map('a', id % 5)), m = map('k', toString(id % 5)) WHERE id % 3 = 0;
+
+SELECT startsWith(part_name, 'patch-') AS is_patch, substream, groupUniqArrayArray(mapKeys(codec_block_counts)) AS codecs
+FROM mergeTreeCodecBlockCounts(currentDatabase(), t_dynamic)
+WHERE substream IN ('d.UInt64', 'j.a.Int64')
+GROUP BY is_patch, substream ORDER BY is_patch, substream;
+
+-- No stream of `m` has a type that selects the encrypting alternative, so the patches keep the part default.
+SELECT startsWith(part_name, 'patch-') AS is_patch, groupUniqArrayArray(mapKeys(codec_block_counts)) AS codecs
+FROM mergeTreeCodecBlockCounts(currentDatabase(), t_dynamic)
+WHERE column = 'm'
+GROUP BY is_patch ORDER BY is_patch;
+
+OPTIMIZE TABLE t_dynamic PARTITION ID 'patch-a0d8776815e6bc4f45416408deb631cb-all' FINAL SETTINGS optimize_throw_if_noop = 1;
+
+SELECT substream, groupUniqArrayArray(mapKeys(codec_block_counts)) AS codecs
+FROM mergeTreeCodecBlockCounts(currentDatabase(), t_dynamic)
+WHERE startsWith(part_name, 'patch-') AND substream IN ('d.UInt64', 'j.a.Int64')
+GROUP BY substream ORDER BY substream;
+
+-- `GCD` does not compress these values, `LZ4` does.
+SELECT name AS projection, column, min(column_data_compressed_bytes >= column_data_uncompressed_bytes) AS not_compressed
+FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_dynamic' AND active AND column = 'd'
+GROUP BY projection, column;
+
+SELECT count(), sum(d::UInt64), sum(j.a::Int64) FROM t_dynamic SETTINGS apply_patch_parts = 1;
+SELECT count() FROM t_dynamic WHERE id = 42 AND d::UInt64 = 2 AND m['k'] = '2' SETTINGS apply_patch_parts = 1;
+
+-- A V2 patch stores the sorting key subcolumns as columns of their own, with the codec of their streams in the main part.
+CREATE TABLE t_dynamic_key
+(
+    id UInt64,
+    d Dynamic CODEC(FirstApplicable(Multiple(GCD, LZ4, AES_128_GCM_SIV), Multiple(Gorilla, LZ4, AES_256_GCM_SIV), ZSTD(3))),
+    p Tuple(d Dynamic),
+    v UInt64,
+    CODEC p.d (FirstApplicable(Multiple(GCD, LZ4, AES_128_GCM_SIV), Multiple(Gorilla, LZ4, AES_256_GCM_SIV), ZSTD(3)))
+)
+ENGINE = MergeTree ORDER BY (d.Float64, p.d.Float64, id)
+SETTINGS allow_nullable_key = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4',
+         enable_adaptive_codec_selection = 0, enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
+         max_bytes_to_merge_at_max_space_in_pool = 1;
+
+INSERT INTO t_dynamic_key SELECT number, toFloat64(number % 10) / 4, tuple(toFloat64(number % 10) / 4), number FROM numbers(100000);
+UPDATE t_dynamic_key SET v = v + 1 WHERE id % 2 = 0;
+
+SELECT startsWith(part_name, 'patch-') AS is_patch, column, groupUniqArrayArray(mapKeys(codec_block_counts)) AS codecs
+FROM mergeTreeCodecBlockCounts(currentDatabase(), t_dynamic_key)
+WHERE position(substream, 'Float64') > 0
+GROUP BY is_patch, column ORDER BY is_patch, column;
+
+SELECT count(), sum(v) FROM t_dynamic_key SETTINGS apply_patch_parts = 1;
+
 SELECT 'lossy codec';
 
 SET enable_sz3_codec = 1;
@@ -374,6 +448,8 @@ DROP TABLE t_patch_key SYNC;
 DROP TABLE t_patch_sub_type SYNC;
 DROP TABLE t_patch_alter SYNC;
 DROP TABLE t_proj SYNC;
+DROP TABLE t_dynamic SYNC;
+DROP TABLE t_dynamic_key SYNC;
 DROP TABLE t_sz3_patch SYNC;
 DROP TABLE t_sz3_proj SYNC;
 DROP TABLE t_sz3_id SYNC;

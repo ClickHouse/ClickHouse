@@ -65,6 +65,23 @@ p	secret	1
 TOPSECRET-7	200
 TOPSECRET-77	200
 1
+Dynamic and JSON
+0	d.UInt64	['GCD, AES_128_GCM_SIV']
+0	j.a.Int64	['T64, LZ4, AES_128_GCM_SIV']
+1	d.UInt64	['GCD, AES_128_GCM_SIV']
+1	j.a.Int64	['T64, LZ4, AES_128_GCM_SIV']
+0	['ZSTD(1)']
+1	['LZ4']
+d.UInt64	['GCD, AES_128_GCM_SIV']
+j.a.Int64	['T64, LZ4, AES_128_GCM_SIV']
+p	d	1
+100000	333328	333328
+1
+0	d	['Gorilla(1), LZ4, AES_256_GCM_SIV']
+0	p	['Gorilla(1), LZ4, AES_256_GCM_SIV']
+1	d.Float64	['LZ4, AES_256_GCM_SIV']
+1	p.d.Float64	['LZ4, AES_256_GCM_SIV']
+100000	5000000000
 lossy codec
 0	1	0
 1	1	1
