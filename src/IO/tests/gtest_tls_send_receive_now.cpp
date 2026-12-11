@@ -29,6 +29,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -284,7 +285,8 @@ TEST(TLSSendReceiveNow, HeldBytesThatLeaveCountAsSent)
         {
         }
         Poco::Timespan no_wait(0);
-        pair.socket().waitForSendOrReceive(no_wait, select_write);
+        /// Only the flush of the queue in the wait matters here.
+        std::ignore = pair.socket().waitForSendOrReceive(no_wait, select_write);
     }
 
     EXPECT_EQ(pair.socket().bytesSentNow() - sent_before, queued_before - pair.queued());
@@ -501,7 +503,7 @@ TEST(TLSSendReceiveNow, ReceiveThrottlerErrorKeepsTheConnection)
     Poco::Timespan timeout(5, 0);
     ASSERT_EQ(pair.socket().waitForSendOrReceive(timeout, select_read), select_read);
     char buffer[16];
-    EXPECT_THROW(pair.socket().receiveNow(buffer, static_cast<int>(sizeof(buffer))), Poco::IOException);
+    EXPECT_THROW(std::ignore = pair.socket().receiveNow(buffer, static_cast<int>(sizeof(buffer))), Poco::IOException);
 
     ASSERT_EQ(pair.receiveSome(buffer, static_cast<int>(sizeof(buffer))), 3);
     EXPECT_EQ(std::string(buffer, 3), "abc");
@@ -618,7 +620,7 @@ TEST(TLSSendReceiveNow, ThrottlerErrorKeepsTheConnection)
     auto throttler = std::make_shared<ThrowingOnceThrottler>();
     pair.client.setSendThrottler(throttler);
 
-    EXPECT_THROW(pair.socket().sendNow("abc", 3), Poco::IOException);
+    EXPECT_THROW(std::ignore = pair.socket().sendNow("abc", 3), Poco::IOException);
     ASSERT_EQ(pair.socket().sendNow("def", 3), 3);
 
     char buffer[3];

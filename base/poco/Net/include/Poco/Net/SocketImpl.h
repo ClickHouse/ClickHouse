@@ -222,23 +222,23 @@ namespace Net
         /// A send error is held until the caller has read what arrived. Socket types that buffer
         /// data or wait in their own way override them.
 
-        virtual int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
+        [[nodiscard]] virtual int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
         /// Returns the ready directions of `mode`, or 0 on timeout; a closed connection is ready for
         /// both. Lowers `timeout`. A negative `timeout` waits without a limit, a zero one only checks.
 
-        virtual int sendNow(const void * buffer, int length);
+        [[nodiscard]] virtual int sendNow(const void * buffer, int length);
         /// Returns the bytes accepted, 0 when nothing fits, or -1 when a send error is held.
         /// Waits only for the send throttler. After 0, repeat with the same data and at least the
         /// same length. A TLS socket can hold accepted bytes; the next call on it sends them, also
         /// a wait for data.
 
-        virtual int receiveNow(void * buffer, int length);
+        [[nodiscard]] virtual int receiveNow(void * buffer, int length);
         /// Returns the bytes received, 0 when nothing has arrived, or -1 at the end of the stream.
 
         [[noreturn]] virtual void throwHeldSendError();
         /// Throws the held send error, as `sendBytes` would; `IllegalStateException` when no error is held.
 
-        virtual Poco::UInt64 bytesSentNow() const;
+        [[nodiscard]] virtual Poco::UInt64 bytesSentNow() const;
         /// Returns the bytes that the non-blocking sends have given to the kernel. A TLS socket counts
         /// the encrypted bytes, also the held ones that it sends later, in a wait or in a `sendNow`
         /// that returns 0. A caller that measures send progress compares two values.

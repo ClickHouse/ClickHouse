@@ -41,7 +41,7 @@ public:
         Poco::Net::HTTPClientSession & session_, Poco::Net::HTTPClientSession::BodyInfo body_info_, size_t buf_size);
 
     /// The server answered with an error before the end of the body, and the rest of it was dropped.
-    bool stoppedByResponse() const { return stopped; }
+    [[nodiscard]] bool stoppedByResponse() const { return stopped; }
 
     ~HTTPRequestBodyWriteBuffer() override;
 
@@ -58,7 +58,7 @@ private:
     void writeBody(const char * data, size_t size);
     /// Sends without blocking while it watches for a response. Returns the bytes sent: fewer than `size`
     /// when an error response stopped the body.
-    size_t sendBody(const char * data, size_t size);
+    [[nodiscard]] size_t sendBody(const char * data, size_t size);
     /// What the response bytes that have arrived so far say.
     enum class EarlyResponse
     {

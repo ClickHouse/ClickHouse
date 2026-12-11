@@ -106,7 +106,7 @@ namespace Net
         void setSendDataHooks(const HTTPSessionDataHooksPtr & sendDataHooks = {});
         /// Sets data hooks that will be called on every sent to the socket.
 
-        const HTTPSessionDataHooksPtr & getSendDataHooks() const;
+        [[nodiscard]] const HTTPSessionDataHooksPtr & getSendDataHooks() const;
         /// Returns the send data hooks, for a caller of `sendNow`.
 
         void setReceiveDataHooks(const HTTPSessionDataHooksPtr & receiveDataHooks = {});
@@ -192,7 +192,7 @@ namespace Net
         /// Same as `writeRaw`, but loops until all `length` bytes are written.
         /// Throws `MessageException` if the socket stops accepting data.
 
-        int sendNow(const char * buffer, std::streamsize length);
+        [[nodiscard]] int sendNow(const char * buffer, std::streamsize length);
         /// `SocketImpl::sendNow`, without the send data hooks: a non-blocking send only copies data into
         /// the kernel, so the caller calls the hooks around the whole transfer, the waits included.
 
@@ -208,7 +208,7 @@ namespace Net
         /// already arrived. Returns the number of bytes added, 0 when nothing is available or the
         /// buffer is full, and -1 when the peer has closed the connection.
 
-        int fillBufferNow();
+        [[nodiscard]] int fillBufferNow();
         /// Same as `fillBuffer`, but takes only what has already arrived, in any socket mode.
 
         const char * bufferedData() const { return _pCurrent; }
