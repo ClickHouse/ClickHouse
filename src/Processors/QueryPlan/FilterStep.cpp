@@ -443,20 +443,13 @@ static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
         if (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery())
             return false;
 
-        /// The built-in `and` cannot throw for statically typed numeric arguments. Its operands are checked separately.
+        /// The built-in `and` cannot throw for statically typed numeric arguments. Check their expressions separately.
         if (function.getName() == FunctionAnd::name)
         {
-            bool all_arguments_are_numeric = true;
             for (const auto * child : node.children)
-            {
                 if (!isNativeNumber(removeNullable(child->result_type)))
-                {
-                    all_arguments_are_numeric = false;
-                    break;
-                }
-            }
-            if (all_arguments_are_numeric)
-                continue;
+                    return false;
+            continue;
         }
 
         DataTypesWithConstInfo arguments;
