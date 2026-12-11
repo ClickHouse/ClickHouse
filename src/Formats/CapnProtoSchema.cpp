@@ -21,6 +21,26 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+void CapnProto::StructSchema::setFields(VectorWithMemoryTracking<Field> fields_)
+{
+    VectorWithMemoryTracking<const Field *> new_union_fields;
+    VectorWithMemoryTracking<const Field *> new_non_union_fields;
+    for (const auto & field : fields_)
+    {
+        if (field.isInUnion())
+            new_union_fields.push_back(&field);
+        else
+            new_non_union_fields.push_back(&field);
+    }
+
+    /// Nothing throws below, so the struct has either all of it or nothing.
+    /// The fields stay at their addresses when the vector is moved.
+    fields = std::move(fields_);
+    union_fields = std::move(new_union_fields);
+    non_union_fields = std::move(new_non_union_fields);
+    fields_source = nullptr;
+}
+
 CapnProto::ElementSize CapnProto::Type::getElementSize() const
 {
     switch (kind)
@@ -63,12 +83,12 @@ const CapnProto::StructSchema & CapnProtoSchemaParser::getMessageSchema(const Fo
 
 bool checkIfStructContainsUnnamedUnion(const CapnProto::StructSchema & struct_schema)
 {
-    return !struct_schema.union_fields.empty();
+    return !struct_schema.getUnionFields().empty();
 }
 
 bool checkIfStructIsNamedUnion(const CapnProto::StructSchema & struct_schema)
 {
-    return struct_schema.non_union_fields.empty();
+    return struct_schema.getNonUnionFields().empty();
 }
 
 /// Get full name of type for better exception messages.
@@ -116,11 +136,11 @@ String getCapnProtoFullTypeName(const CapnProto::Type & type)
             const auto & struct_schema = *type.struct_schema;
 
             VectorWithMemoryTracking<String> non_union_field_names;
-            for (const auto * nested_field : struct_schema.non_union_fields)
+            for (const auto * nested_field : struct_schema.getNonUnionFields())
                 non_union_field_names.push_back(nested_field->name + " " + getCapnProtoFullTypeName(nested_field->type));
 
             VectorWithMemoryTracking<String> union_field_names;
-            for (const auto * nested_field : struct_schema.union_fields)
+            for (const auto * nested_field : struct_schema.getUnionFields())
                 union_field_names.push_back(nested_field->name + " " + getCapnProtoFullTypeName(nested_field->type));
 
             String union_name = "Union(" + boost::algorithm::join(union_field_names, ", ") + ")";
@@ -220,7 +240,7 @@ namespace
             {
                 const auto & struct_schema = *capnp_type.struct_schema;
 
-                if (struct_schema.fields.empty())
+                if (struct_schema.getFields().empty())
                 {
                     if (skip_unsupported_fields)
                         return nullptr;
@@ -230,7 +250,7 @@ namespace
                 /// Check if it can be Nullable.
                 if (checkIfStructIsNamedUnion(struct_schema))
                 {
-                    const auto & fields = struct_schema.union_fields;
+                    const auto & fields = struct_schema.getUnionFields();
                     if (fields.size() != 2 || (!fields[0]->type.isVoid() && !fields[1]->type.isVoid()))
                     {
                         if (skip_unsupported_fields)
@@ -257,7 +277,7 @@ namespace
                 /// Treat Struct as Tuple.
                 DataTypes nested_types;
                 Names nested_names;
-                for (const auto * field : struct_schema.non_union_fields)
+                for (const auto * field : struct_schema.getNonUnionFields())
                 {
                     auto nested_type = getDataTypeFromCapnProtoType(field->type, skip_unsupported_fields);
                     if (!nested_type)
@@ -288,7 +308,7 @@ NamesAndTypesList capnProtoSchemaToCHSchema(const CapnProto::StructSchema & sche
         throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Unnamed union is not supported");
 
     NamesAndTypesList names_and_types;
-    for (const auto * field : schema.non_union_fields)
+    for (const auto * field : schema.getNonUnionFields())
     {
         auto type = getDataTypeFromCapnProtoType(field->type, skip_unsupported_fields);
         if (type)

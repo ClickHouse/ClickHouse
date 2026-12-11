@@ -51,7 +51,7 @@ namespace
 
     const CapnProto::Field * findFieldByName(const CapnProto::StructSchema & struct_schema, const String & name)
     {
-        for (const auto & field : struct_schema.fields)
+        for (const auto & field : struct_schema.getFields())
             if (boost::to_lower_copy(name) == boost::to_lower_copy(field.name))
                 return &field;
         return nullptr;
@@ -900,7 +900,7 @@ namespace
                     column_name,
                     getCapnProtoFullTypeName(capnp_type));
 
-            const auto & union_fields = struct_schema->union_fields;
+            const auto & union_fields = struct_schema->getUnionFields();
             if (union_fields.size() != 2)
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
@@ -1144,14 +1144,14 @@ namespace
                     data_type->getName(),
                     getCapnProtoFullTypeName(capnp_type));
 
-            if (struct_schema->fields.size() != 1)
+            if (struct_schema->getFields().size() != 1)
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
                     "Cannot convert ClickHouse column \"{}\": Map type can be represented as a Struct with one list field, got struct: {}",
                     column_name,
                     getCapnProtoFullTypeName(capnp_type));
 
-            const auto & field_type = struct_schema->fields[0].type;
+            const auto & field_type = struct_schema->getFields()[0].type;
             if (!field_type.isList())
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
@@ -1175,7 +1175,7 @@ namespace
                     column_name,
                     getCapnProtoFullTypeName(list_element_type));
 
-            if (key_value_struct.fields.size() != 2)
+            if (key_value_struct.getFields().size() != 2)
                 throw Exception(
                     ErrorCodes::CAPN_PROTO_BAD_CAST,
                     "Cannot convert ClickHouse column \"{}\": struct that represents Map entries should contain only 2 fields, got struct {}",
@@ -1187,7 +1187,7 @@ namespace
             Names names = {"key", "value"};
             auto entries_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(types, names));
             nested_serializer = createSerializer(entries_type, column_name, field_type, settings);
-            entries_slot_offset = struct_schema->fields[0].offset;
+            entries_slot_offset = struct_schema->getFields()[0].offset;
         }
 
         void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> & field_builder, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
@@ -1266,7 +1266,7 @@ namespace
             auto nested_types = tuple_data_type->getElements();
             Names nested_names;
             bool has_explicit_names = tuple_data_type->hasExplicitNames();
-            const auto & structure_fields = struct_schema->fields;
+            const auto & structure_fields = struct_schema->getFields();
             if (!has_explicit_names)
             {
                 if (nested_types.size() != structure_fields.size())
@@ -1337,7 +1337,7 @@ namespace
     private:
         void initialize(const DataTypes & data_types, const Names & names, const FormatSettings::CapnProto & settings)
         {
-            fields_count = struct_schema->fields.size();
+            fields_count = struct_schema->getFields().size();
             fields_serializers.reserve(data_types.size());
             fields_offsets.reserve(data_types.size());
             fields_indexes.reserve(data_types.size());
@@ -1506,7 +1506,7 @@ class CapnProtoSerializer::Impl
 public:
     Impl(const DataTypes & data_types, const Names & names, const CapnProto::StructSchema & schema, const FormatSettings::CapnProto & settings)
         : struct_serializer(std::make_unique<CapnProtoStructureSerializer>(data_types, names, schema, settings))
-        , fields_size(schema.fields.size())
+        , fields_size(schema.getFields().size())
     {
     }
 

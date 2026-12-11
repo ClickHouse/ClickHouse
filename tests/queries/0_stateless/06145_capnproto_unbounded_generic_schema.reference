@@ -1,0 +1,23 @@
+a message without the recursive field
+42
+42	('',(('')))
+three levels of the recursive field
+1	('a',(('b'),((('c')))))
+2	('',((''),((('')))))
+3	('ddd',(('ee'),((('f')))))
+a part of it
+1
+2
+3
+((((('c')))))	1
+((((('')))))	2
+((((('f')))))	3
+	
+b	a
+ee	ddd
+the recursive struct in a list and with another parameter
+1	(('a',(('b'))),[((('c')),(((('d'))))),((('e')),(((('f')))))])
+2	(('',((''))),[])
+the structure of the whole schema
+a struct inside itself
+42	(0,(0))
