@@ -98,6 +98,14 @@ FROM numbers(2);
 SELECT * FROM file(currentDatabase() || '_05618_dot.ORC', 'ORC', 'id UInt64, `d.a.b` DateTime(\'UTC\')') ORDER BY id; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT * FROM file(currentDatabase() || '_05618_dot.ORC', 'ORC', 'id UInt64, `d.null` UInt8, `d.Null` UInt8') ORDER BY id;
 SELECT * FROM file(currentDatabase() || '_05618_dot.ORC', 'ORC', 'id UInt64, `d.null` UInt8, `d.a.b` Date32') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_05618_same.ORC', 'ORC') SELECT number AS id,
+    [CAST((toDate32('2200-01-01'), toDate32('2200-01-01'), toDate32('2200-01-01'), toDate32('2200-01-01')), 'Tuple(a Date32, b Date32, `Null` Date32, `c.null` Date32)'), NULL][number + 1] AS t
+FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_05618_same.ORC', 'ORC', 'id UInt64, `t.a` Int32, `t.A` DateTime(\'UTC\'), `t.b` DateTime(\'UTC\')') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_05618_same.ORC', 'ORC', 'id UInt64, `t.null` UInt8, `t.Null` DateTime(\'UTC\')') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_05618_same.ORC', 'ORC', 'id UInt64, `t.C.null` DateTime(\'UTC\')') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+INSERT INTO FUNCTION file(currentDatabase() || '_05618_top.ORC', 'ORC') SELECT 5 AS `S.x`, tuple(tuple(toDate32('2200-01-01')))::Tuple(x Tuple(z Date32)) AS s;
+SELECT * FROM file(currentDatabase() || '_05618_top.ORC', 'ORC', '`S.x` UInt8, `s.x.z` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT count() FROM file(currentDatabase() || '_05618_null.Parquet', 'Parquet', 'e2 Enum8(\'a\' = 1, \'b\' = 2)') WHERE e2 = 'a' SETTINGS input_format_parquet_dictionary_filter_push_down = 0;
 SELECT count() FROM file(currentDatabase() || '_05618_null.Parquet', 'Parquet', 'e2 Enum8(\'a\' = 1, \'b\' = 2)') WHERE e2 = 'a' SETTINGS input_format_parquet_dictionary_filter_push_down = 1048576;
 

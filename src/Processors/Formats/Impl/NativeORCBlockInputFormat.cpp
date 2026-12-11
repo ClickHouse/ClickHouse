@@ -1750,28 +1750,6 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     bool ignore_case,
     ORCFieldIdsCache & field_ids_cache);
 
-/// Whether a subcolumn path equals another one or lies below it, compared case-insensitively with `ignore_case`.
-static bool subcolumnPathsOverlap(const VectorWithMemoryTracking<std::pair<String, DataTypePtr>> & subcolumns, bool ignore_case)
-{
-    UnorderedSetWithMemoryTracking<String> paths;
-    UnorderedSetWithMemoryTracking<String> prefixes;
-    for (const auto & [subpath, _] : subcolumns)
-    {
-        String path = ignore_case ? boost::to_lower_copy(subpath) : subpath;
-        if (paths.contains(path) || prefixes.contains(path))
-            return true;
-        for (size_t dot = path.find('.'); dot != String::npos; dot = path.find('.', dot + 1))
-        {
-            String prefix = path.substr(0, dot);
-            if (paths.contains(prefix))
-                return true;
-            prefixes.insert(std::move(prefix));
-        }
-        paths.insert(std::move(path));
-    }
-    return false;
-}
-
 /// The ORC type of the column `path` of the data lake schema, matching each struct on its way from the root as the reader
 /// selects it: by Iceberg field id if all the fields of the struct have one, else by name. nullptr if it is absent from the
 /// file, nullopt if a list or a map is on the way, in which case the reader matches it by name.
@@ -1876,7 +1854,6 @@ void NativeORCBlockInputFormat::prepareFileReader()
     bool absent_column_has_namesake = false;
     /// Under the data lake schema, the top-level struct and list columns of the file whose elements are requested, selected
     /// with the type hint that `orcColumnsToCHChunk` reads them with, so that their fields are matched by field id.
-    /// For a plain file, the structs read for their flattened subcolumns, by the file's name.
     UnorderedMapWithMemoryTracking<String, DataTypePtr> nested_table_type_hints;
     for (const auto & column : header)
     {
@@ -1944,35 +1921,6 @@ void NativeORCBlockInputFormat::prepareFileReader()
         }
         if (orc_type)
             updateIncludeTypeIds(adjusted_type, orc_type, ignore_case, include_typeids, requested_structs);
-    }
-
-    if (!column_mapper)
-    {
-        /// By the field of the file, the subcolumns below all its spellings in the header.
-        UnorderedMapWithMemoryTracking<size_t, VectorWithMemoryTracking<std::pair<String, DataTypePtr>>> structs;
-        for (const auto & column : header)
-        {
-            const String table = Nested::extractTableName(column.name);
-            if (table == column.name || findORCStructFieldByName(&file_schema, column.name, ignore_case))
-                continue;
-            const auto field = findORCStructFieldByName(&file_schema, table, ignore_case);
-            if (!field || file_schema.getSubtype(*field)->getKind() != ORC::STRUCT)
-                continue;
-            /// A subcolumn that is not a field of the file (a null map, sizes, a missing field) is taken from the struct after the read.
-            auto type = column.type;
-            if (!traverseDownORCTypeByName(column.name, &file_schema, type, ignore_case))
-                continue;
-            structs[*field].emplace_back(column.name.substr(table.size() + 1), column.type);
-        }
-        for (auto & [field, subcolumns] : structs)
-        {
-            if (subcolumnPathsOverlap(subcolumns, ignore_case))
-                continue;
-            const String & name = file_schema.getFieldName(field);
-            auto hint = makeTypeHintFromSubcolumns(
-                name, file_schema.getSubtype(field), std::move(subcolumns), nullptr, ignore_case, field_ids_cache);
-            nested_table_type_hints.emplace(name, std::move(hint));
-        }
     }
 
     /// A requested struct none of whose requested fields is in the file is still read, through its narrowest field,
@@ -3895,7 +3843,7 @@ static std::pair<String, String> splitStructElementName(
 
 /// The type of the column `path` (the file's `orc_type`, if it has one) whose requested subcolumns have the given paths below it
 /// and types, to read it under the data lake schema: a list is an array of its element, a struct has the requested elements, a
-/// whole one with its type. Without a `column_mapper` (a plain file), an element is named by the file's field.
+/// whole one with its type. Without the data lake schema (`column_mapper` is nullptr), the elements are matched by name only.
 static DataTypePtr makeTypeHintFromSubcolumns(
     const String & path,
     const ORC::Type * orc_type,
@@ -3957,6 +3905,31 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     return make_intrusive<DataTypeTuple>(types, names);
 }
 
+/// Leaves out the subcolumns that read the same field of the struct `orc_type` as another one, or a field below or above
+/// another one's: one read of the struct decodes a field with one type, so such fields are read without a hint.
+static void eraseOverlappingSubcolumns(
+    const ORC::Type & orc_type, VectorWithMemoryTracking<std::pair<String, DataTypePtr>> & subcolumns, bool ignore_case)
+{
+    VectorWithMemoryTracking<const ORC::Type *> fields;
+    for (const auto & [subpath, type] : subcolumns)
+    {
+        auto field_type = type;
+        fields.push_back(traverseDownORCTypeByName(subpath, &orc_type, field_type, ignore_case));
+    }
+    auto overlaps = [&](const ORC::Type * a, const ORC::Type * b)
+    { return a && b && a->getColumnId() <= b->getMaximumColumnId() && b->getColumnId() <= a->getMaximumColumnId(); };
+    VectorWithMemoryTracking<std::pair<String, DataTypePtr>> kept;
+    for (size_t i = 0; i < subcolumns.size(); ++i)
+    {
+        bool overlapping = false;
+        for (size_t j = 0; j < fields.size() && !overlapping; ++j)
+            overlapping = j != i && overlaps(fields[i], fields[j]);
+        if (!overlapping)
+            kept.push_back(std::move(subcolumns[i]));
+    }
+    subcolumns = std::move(kept);
+}
+
 void ORCColumnToCHColumn::orcColumnsToCHChunk(
     Chunk & res,
     NameToColumnPtr & name_to_column_ptr,
@@ -4015,17 +3988,36 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     /// Under the data lake schema the fields of a struct are matched by field id and get their defaults, which
                     /// needs the type of the column itself, not of a requested element of it.
                     const auto orc_kind = orc_column_with_type.second->getKind();
-                    /// The read type of the file lacks the unselected fields, so the hint is the one `prepareFileReader` built.
-                    if (auto it = nested_table_type_hints.find(column_mapper ? nested_table_name : resolved_nested_table_name);
-                        it != nested_table_type_hints.end())
+                    /// The read type of the file lacks the unselected fields, so the hint is the one the fields were selected with.
+                    if (auto it = nested_table_type_hints.find(nested_table_name); column_mapper && it != nested_table_type_hints.end())
                         nested_table_type = it->second;
                     /// Without it, an element of a struct is requested by name: the hint carries its requested type down to the
                     /// field, e.g. for an Iceberg `uuid` field, which is read as `UUID` or as raw bytes depending on the hint.
                     else if (orc_kind == ORC::STRUCT || (column_mapper && orc_kind == ORC::LIST))
                     {
                         VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns;
-                        for (const auto & name_and_type : nested_columns)
-                            subcolumns.emplace_back(name_and_type.name.substr(nested_table_name.size() + 1), name_and_type.type);
+                        if (column_mapper)
+                        {
+                            for (const auto & name_and_type : nested_columns)
+                                subcolumns.emplace_back(name_and_type.name.substr(nested_table_name.size() + 1), name_and_type.type);
+                        }
+                        else
+                        {
+                            /// The requests under every spelling of the file's struct share this read, except a column of the
+                            /// file, which is read itself, and the null map of the struct, unless a field is named exactly `null`.
+                            for (const auto & name_and_type : header.getNamesAndTypesList())
+                            {
+                                const String table = Nested::extractTableName(name_and_type.name);
+                                if (table == name_and_type.name || find_orc_column(name_and_type.name) != name_to_column_ptr.end()
+                                    || find_orc_column(table) != orc_nested_column_it)
+                                    continue;
+                                String subpath = name_and_type.name.substr(table.size() + 1);
+                                if (subpath == "null" && !findORCStructFieldByName(orc_column_with_type.second, subpath, /*ignore_case=*/false))
+                                    continue;
+                                subcolumns.emplace_back(std::move(subpath), name_and_type.type);
+                            }
+                            eraseOverlappingSubcolumns(*orc_column_with_type.second, subcolumns, case_insensitive_matching);
+                        }
                         ORCFieldIdsCache field_ids_cache;
                         nested_table_type = makeTypeHintFromSubcolumns(
                             nested_table_name,
