@@ -273,6 +273,34 @@ assert readstr(packet).decode() == query
 assert readstr(packet) == b'UNKNOWN_IDENTIFIER'
 assert readstr(packet).decode() == query_id
 assert packet.read() == b''
+
+# Settings of the `Query` packet are applied before the query context gets its query id.
+# An exception there (here, a settings constraint violation) still reports the query id that the client sent.
+constrained_user = 'u05218_' + os.environ['CLICKHOUSE_DATABASE']
+subprocess.run(client + ['--multiquery', '--query', f'DROP USER IF EXISTS {constrained_user}; '
+    f'CREATE USER {constrained_user} NOT IDENTIFIED SETTINGS max_threads = 1 CONST'], check=True, timeout=30)
+settings_query_id = str(uuid.uuid4())
+with socket.socket() as listener, concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+    listener.bind(('127.0.0.1', 0))
+    listener.listen(1)
+    listener.settimeout(30)
+    captured = executor.submit(capture, listener)
+    result = subprocess.run(without_options(proxy_client, {'--user', '--password'}) + [
+        '--host', '127.0.0.1', '--port', str(listener.getsockname()[1]), '--user', constrained_user,
+        '--proto_caps', 'notchunked', '--query_id', settings_query_id, '--send_logs_level', 'none',
+        '--max_threads', '2', '--query', 'SELECT 1'], capture_output=True, timeout=30)
+    assert result.returncode != 0 and b'SETTING_CONSTRAINT_VIOLATION' in result.stderr, result
+    wire = captured.result(timeout=30)
+subprocess.run(client + ['--query', f'DROP USER {constrained_user}'], check=True, timeout=30)
+
+prefix = b'\2' + struct.pack('<i', 452) + string('DB::Exception')
+packet = BufferSocket(wire[wire.index(prefix) + len(prefix):])
+readstr(packet)  # message
+readstr(packet)  # stack trace
+assert readn(packet, 1) == b'\0'  # obsolete nested flag
+assert readstr(packet) == b'SELECT 1'
+assert readstr(packet) == b'SETTING_CONSTRAINT_VIOLATION'
+assert readstr(packet).decode() == settings_query_id
 print('TCP new exception fields: OK')
 
 # The server revision is unknown on an authentication failure: even a new client
@@ -289,3 +317,21 @@ with socket.create_connection((os.environ['CLICKHOUSE_HOST'], int(os.environ['CL
 print('TCP handshake exception layout: OK')
 
 PY
+
+# The query of a SQL-defined handler belongs to the server and may contain credentials,
+# so a structured exception does not report it.
+HANDLER="h05218_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} -q "DROP HANDLER IF EXISTS ${HANDLER}"
+${CLICKHOUSE_CLIENT} -q "CREATE HANDLER ${HANDLER} URL '/${HANDLER}' AS
+    SELECT * FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', 'system', 'one', 'default', 'handler_password_05218')
+    WHERE dummy = {p:UInt8}"
+${CLICKHOUSE_CURL} -sS -H 'X-ClickHouse-Exception-Format: JSON' \
+    "${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/${HANDLER}" | python3 -c "
+import json, sys
+body = sys.stdin.read()
+assert 'handler_password_05218' not in body, body
+obj = json.loads(body)
+assert obj['code_name'] == 'UNKNOWN_QUERY_PARAMETER' and obj['query'] == '', obj
+print('HTTP handler query is not reported: OK')
+"
+${CLICKHOUSE_CLIENT} -q "DROP HANDLER ${HANDLER}"

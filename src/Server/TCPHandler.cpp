@@ -3553,10 +3553,20 @@ void TCPHandler::sendException(const Exception & e, bool with_stack_trace, const
     writeException(e, *out, with_stack_trace);
     if (hello_sent && client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_EXCEPTION_QUERY_INFO)
     {
+        /// The query context gets its query id (the one from the `Query` packet, or a generated one if it is empty)
+        /// only after the settings of the packet are applied. If they fail, report the id that the client sent.
+        String query_id;
+        if (state)
+        {
+            if (state->query_context)
+                query_id = state->query_context->getCurrentQueryId();
+            if (query_id.empty())
+                query_id = state->query_id;
+        }
+
         writeStringBinary(state ? std::string_view(state->query) : std::string_view{}, *out);
         writeStringBinary(ErrorCodes::getName(e.code()), *out);
-        writeStringBinary(
-            state && state->query_context ? state->query_context->getCurrentQueryId() : (state ? state->query_id : String{}), *out);
+        writeStringBinary(query_id, *out);
     }
 
     out->finishChunk();
