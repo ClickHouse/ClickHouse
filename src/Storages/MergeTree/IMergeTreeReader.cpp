@@ -106,8 +106,9 @@ IMergeTreeReader::IMergeTreeReader(
         {
             auto parent_in_part = data_part_info_for_read->getColumnsDescription().tryGetPhysical(
                 getStorageAndSubcolumnNameInPart(original_column).first);
+            DataTypePtr subcolumn_type_in_part = column_and_serialization_in_part.in_part ? column_to_read.type : nullptr;
             from_converted_column = parent_in_part
-                && isSubcolumnReadFromConvertedColumn(storage_snapshot, original_column, parent_in_part->type, column_to_read.type);
+                && isSubcolumnReadFromConvertedColumn(storage_snapshot, original_column, parent_in_part->type, subcolumn_type_in_part);
         }
         subcolumns_from_converted_columns.push_back(from_converted_column);
 
@@ -652,7 +653,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         }
 
         NameAndTypePair missed_column{name_pair.first, name_pair.second, type_in_part, requested_type_in_part};
-        return {missed_column, IDataType::getSerialization(missed_column), frozen};
+        return {missed_column, IDataType::getSerialization(missed_column), frozen, /*in_part=*/ false};
     }
 
     /// The `Quantize` codec attaches a custom serialization that exposes companion subcolumns (`quantized`,

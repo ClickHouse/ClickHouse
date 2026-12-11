@@ -347,6 +347,7 @@ private:
         NameAndTypePair column;
         SerializationPtr serialization;
         bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
+        bool in_part = true;
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the

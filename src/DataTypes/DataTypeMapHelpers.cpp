@@ -592,9 +592,10 @@ std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
 }
 
 bool isKeyValueSubcolumnWithChangedType(
-    const IDataType & type, std::string_view subcolumn_name, const IDataType & subcolumn_type_from, const IDataType & subcolumn_type_to)
+    const IDataType & type, std::string_view subcolumn_name, const IDataType * subcolumn_type_from, const IDataType & subcolumn_type_to)
 {
-    if (!subcolumn_name.contains(DataTypeMap::KEY_SUBCOLUMN_PREFIX) || subcolumn_type_from.equals(subcolumn_type_to))
+    if (!subcolumn_name.contains(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
+        || (subcolumn_type_from && subcolumn_type_from->equals(subcolumn_type_to)))
         return false;
 
     auto info = type.tryGetSubcolumnInfo(subcolumn_name);

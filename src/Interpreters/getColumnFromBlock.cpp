@@ -152,7 +152,7 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
     if (!elem->type->equals(*requested_column_type)
         && (is_dynamic || !subcolumn_type_in_block
             || isKeyValueSubcolumnWithChangedType(
-                *requested_column_type, subcolumn_name, *subcolumn_type_in_block, *requested_subcolumn.type)))
+                *requested_column_type, subcolumn_name, subcolumn_type_in_block.get(), *requested_subcolumn.type)))
     {
         auto source_column = elem->column->decompress()->convertToFullColumnIfConst();
         auto cast_column = castColumn({source_column, elem->type, ""}, requested_column_type);

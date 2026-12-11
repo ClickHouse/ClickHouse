@@ -210,9 +210,8 @@ bool isSubcolumnReadFromConvertedColumn(
 {
     const auto & type_in_storage = subcolumn.getTypeInStorage();
     if (!conversionReplacesNullsWithDefault(column_type_in_part, type_in_storage)
-        && !(subcolumn_type_in_part
-             && isKeyValueSubcolumnWithChangedType(
-                 *type_in_storage, subcolumn.getSubcolumnName(), *subcolumn_type_in_part, *subcolumn.type)))
+        && !isKeyValueSubcolumnWithChangedType(
+            *type_in_storage, subcolumn.getSubcolumnName(), subcolumn_type_in_part.get(), *subcolumn.type))
         return false;
 
     const auto & metadata = storage_snapshot->metadata;

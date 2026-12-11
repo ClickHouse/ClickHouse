@@ -8,6 +8,9 @@ DROP TABLE IF EXISTS t_compact;
 DROP TABLE IF EXISTS t_buckets;
 DROP TABLE IF EXISTS t_string_to_number;
 DROP TABLE IF EXISTS t_key_type;
+DROP TABLE IF EXISTS t_old_key_wide;
+DROP TABLE IF EXISTS t_old_key_compact;
+DROP TABLE IF EXISTS t_old_key_nested;
 DROP TABLE IF EXISTS t_tuple;
 DROP TABLE IF EXISTS t_array;
 DROP TABLE IF EXISTS t_json;
@@ -101,6 +104,33 @@ SELECT 'key type';
 SELECT id, m.key_1 FROM t_key_type ORDER BY id;
 SELECT id, m['1'] FROM t_key_type ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
 SELECT id, m['1'] FROM t_key_type ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+
+-- The old key type cannot hold the key.
+
+CREATE TABLE t_old_key_wide (id UInt64, m Map(UInt8, UInt8)) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+CREATE TABLE t_old_key_compact (id UInt64, m Map(UInt8, UInt8)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 10000000000, min_rows_for_wide_part = 1000000000;
+CREATE TABLE t_old_key_nested (id UInt64, n Nested(m Map(UInt8, UInt8), v UInt8)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_old_key_wide VALUES (1, {}), (2, {1: 5}), (3, {});
+INSERT INTO t_old_key_compact VALUES (1, {}), (2, {1: 5});
+INSERT INTO t_old_key_nested VALUES (1, [{}], [1]), (2, [{1: 5}], [2]);
+SYSTEM STOP MERGES t_old_key_wide;
+SYSTEM STOP MERGES t_old_key_compact;
+SYSTEM STOP MERGES t_old_key_nested;
+UPDATE t_old_key_wide SET m = map(7, 9) WHERE id = 3;
+ALTER TABLE t_old_key_wide MODIFY COLUMN m Map(String, String) SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t_old_key_compact MODIFY COLUMN m Map(String, String) SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t_old_key_nested MODIFY COLUMN `n.m` Array(Map(String, String)) SETTINGS alter_sync = 0, mutations_sync = 0;
+UPDATE t_old_key_wide SET m = map('x', 'u') WHERE id = 1;
+
+SELECT 'old key type';
+SELECT id, m.key_x, m.key_7 FROM t_old_key_wide ORDER BY id;
+SELECT id, m['x'], m['7'] FROM t_old_key_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT id FROM t_old_key_wide WHERE m.key_x = '' ORDER BY id;
+SELECT id, m.key_x FROM t_old_key_compact ORDER BY id;
+SELECT id, n.m.key_x FROM t_old_key_nested ORDER BY id;
 
 -- A `Map` inside a `Tuple`, an `Array` and a `JSON` path.
 
@@ -242,6 +272,9 @@ DROP TABLE t_compact;
 DROP TABLE t_buckets;
 DROP TABLE t_string_to_number;
 DROP TABLE t_key_type;
+DROP TABLE t_old_key_wide;
+DROP TABLE t_old_key_compact;
+DROP TABLE t_old_key_nested;
 DROP TABLE t_tuple;
 DROP TABLE t_array;
 DROP TABLE t_json;
