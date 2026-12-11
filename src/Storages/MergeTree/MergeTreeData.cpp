@@ -6613,10 +6613,10 @@ bool MergeTreeData::canAlterGranularitySettingForNewParts(const String & setting
     if (local_context->getZooKeeperMetadataTransaction())
         return false;
 
-    /// Safe only while every part is adaptive (reads its granularity from its own marks); non-adaptive
-    /// or mixed-granularity tables reconstruct granule boundaries from the live `index_granularity`, so
-    /// changing it would misread existing data.
-    if ((*getSettings())[MergeTreeSetting::index_granularity_bytes] == 0 || has_non_adaptive_index_granularity_parts)
+    /// New parts must be adaptive: a non-adaptive part takes its granule size from the live `index_granularity`.
+    /// Existing non-adaptive parts are checked from the parts themselves when the change is applied, not with
+    /// `has_non_adaptive_index_granularity_parts`, which stays set after such parts are gone.
+    if (!canUseAdaptiveGranularity())
         return false;
 
     /// Keep the table adaptive: with `index_granularity_bytes = 0` new parts get the non-adaptive mark
