@@ -817,6 +817,47 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
         return nullptr;
     };
 
+    /// Checks the TupleData at `tuple_pos` without applying it, and returns the position after it.
+    /// The tuples of a message are written to the buffer of the table as they are read, and an error in the middle
+    /// would leave a part of the change there: a row with default values, or the old row of an update without the new one.
+    /// So the whole message is checked first, and then nothing in it can fail for a reason of its layout.
+    /// It walks the tuple in the same way as `readTupleData`.
+    auto check_tuple_data = [&](size_t tuple_pos, StorageData & storage_data) -> size_t
+    {
+        Int16 num_columns = readInt16(replication_message, tuple_pos, size);
+        const size_t expected_num_columns = storage_data.getLastBuffer().columns.size() - 2;
+        if (num_columns < 0 || static_cast<size_t>(num_columns) != expected_num_columns)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Replication message has a tuple of {} columns for table {}, while its relation has {} columns",
+                num_columns, storage_data.storage->getStorageID().getNameForLogs(), expected_num_columns);
+
+        for (Int16 column_idx = 0; column_idx < num_columns; ++column_idx)
+        {
+            Int8 identifier = readInt8(replication_message, tuple_pos, size);
+            switch (identifier)
+            {
+                case 'n': /// NULL
+                case 'u': /// Unchanged TOAST value
+                case 'b': /// Binary data: `readTupleData` does not read it, see there.
+                    break;
+                case 't': /// Text formatted value
+                {
+                    Int32 value_size = readInt32(replication_message, tuple_pos, size);
+                    if (value_size < 0)
+                        throw Exception(ErrorCodes::INCORRECT_DATA,
+                            "Replication message has a value of a negative size {} in column {}", value_size, column_idx);
+                    checkMessageHasBytes(tuple_pos, size, static_cast<size_t>(value_size));
+                    tuple_pos += 2 * static_cast<size_t>(value_size);
+                    break;
+                }
+                default:
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "Replication message has a value of an unknown kind {} in column {}", static_cast<int>(identifier), column_idx);
+            }
+        }
+        return tuple_pos;
+    };
+
     /// Skip '\x'
     size_t pos = 2;
     char type = readInt8(replication_message, pos, size);
@@ -848,8 +889,12 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             if (!storage_data)
                 return;
 
-            if (new_tuple)
-                readTupleData(*storage_data, replication_message, pos, size, PostgreSQLQuery::INSERT);
+            if (new_tuple != 'N')
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Replication message Insert has an unexpected marker {} instead of the new tuple", static_cast<int>(new_tuple));
+
+            check_tuple_data(pos, *storage_data);
+            readTupleData(*storage_data, replication_message, pos, size, PostgreSQLQuery::INSERT);
 
             break;
         }
@@ -871,6 +916,22 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
                 return;
 
             auto & storage_data = *found_storage_data;
+
+            /// Either 'K' or 'O' with the old tuple, or none of them, and then 'N' with the new tuple.
+            {
+                size_t check_pos = pos;
+                Int8 identifier = readInt8(replication_message, check_pos, size);
+                if (identifier == 'K' || identifier == 'O')
+                {
+                    check_pos = check_tuple_data(check_pos, storage_data);
+                    identifier = readInt8(replication_message, check_pos, size);
+                }
+                if (identifier != 'N')
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "Replication message Update has an unexpected marker {} instead of the new tuple", static_cast<int>(identifier));
+                check_tuple_data(check_pos, storage_data);
+            }
+
             std::optional<size_t> old_row_idx;
 
             auto process_identifier = [&](Int8 identifier) -> bool
@@ -948,13 +1009,19 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             if (!isSyncAllowed(relation_id, table_name))
                 return;
 
-             /// 0 or 1 if replica identity is set to full. For now only default replica identity is supported (with primary keys).
-            readInt8(replication_message, pos, size);
+            /// 'K' if the tuple is the key (the replica identity), or 'O' if it is the old row (replica identity full).
+            /// For now only the default replica identity is supported (with primary keys).
+            Int8 old_tuple = readInt8(replication_message, pos, size);
 
             auto * storage_data = find_storage_data(relation_id, table_name);
             if (!storage_data)
                 return;
 
+            if (old_tuple != 'K' && old_tuple != 'O')
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Replication message Delete has an unexpected marker {} instead of the old tuple", static_cast<int>(old_tuple));
+
+            check_tuple_data(pos, *storage_data);
             readTupleData(*storage_data, replication_message, pos, size, PostgreSQLQuery::DELETE);
             break;
         }
