@@ -6071,6 +6071,10 @@ void MergeTreeData::rename(const String & new_table_path, const StorageID & new_
             throw Exception(ErrorCodes::DIRECTORY_ALREADY_EXISTS, "Target path already exists: {}", fullPath(disk, new_table_path));
     }
 
+    /// The table gives its UUID up, so a new table can get the paths and part names it had.
+    if (getStorageID().hasUUID() && !new_table_id.hasUUID())
+        clearCachesOfTable();
+
     for (const auto & disk : disks)
     {
         auto new_table_path_parent = parentPath(new_table_path);
@@ -6094,6 +6098,13 @@ void MergeTreeData::rename(const String & new_table_path, const StorageID & new_
 
 void MergeTreeData::clearCachesOfTable() const
 {
+    for (const auto & part : data_parts_by_info)
+    {
+        part->removeFromCaches();
+        for (const auto & [_, projection_part] : part->getProjectionParts())
+            projection_part->removeFromCaches();
+    }
+
     auto context = getContext();
     if (getStorageID().hasUUID())
         if (auto cache = context->getColumnsCache())

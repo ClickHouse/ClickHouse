@@ -1115,6 +1115,19 @@ void DatabaseCatalog::removeUUIDMappingFinally(const UUID & uuid)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mapping for table with UUID={} doesn't exist", uuid);
 }
 
+void DatabaseCatalog::removeCacheEntriesOfTable(const UUID & uuid)
+{
+    if (auto query_condition_cache = getContext()->getQueryConditionCache())
+        query_condition_cache->removeTable(uuid);
+    if (auto mmap_cache = getContext()->getMMappedFileCache())
+    {
+        Strings paths;
+        for (const auto & [disk_name, disk] : getContext()->getDisksMap())
+            paths.push_back(fs::path(disk->getPath()) / getStoreDirPath(uuid));
+        mmap_cache->removeEntriesUnderPaths(paths);
+    }
+}
+
 void DatabaseCatalog::updateUUIDMapping(const UUID & uuid, DatabasePtr database, StoragePtr table)
 {
     chassert(uuid != UUIDHelpers::Nil && getFirstLevelIdx(uuid) < uuid_map.size());
@@ -1949,17 +1962,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     LOG_INFO(log, "Removing metadata {} of dropped table {}", table.metadata_path, table.table_id.getNameForLogs());
     db_disk->removeFileIfExists(fs::path(table.metadata_path));
 
-    /// The UUID, so the data path, can be reused after this, and these caches are keyed by them.
-    if (auto query_condition_cache = getContext()->getQueryConditionCache())
-        query_condition_cache->removeTable(table.table_id.uuid);
-    if (auto mmap_cache = getContext()->getMMappedFileCache())
-    {
-        Strings paths;
-        for (const auto & [disk_name, disk] : getContext()->getDisksMap())
-            paths.push_back(fs::path(disk->getPath()) / getStoreDirPath(table.table_id.uuid));
-        mmap_cache->removeEntriesUnderPaths(paths);
-    }
-
+    removeCacheEntriesOfTable(table.table_id.uuid);
     removeUUIDMappingFinally(table.table_id.uuid);
     CurrentMetrics::sub(CurrentMetrics::TablesToDropQueueSize, 1);
 }

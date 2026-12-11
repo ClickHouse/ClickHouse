@@ -222,6 +222,8 @@ public:
     void addUUIDMapping(const UUID & uuid, const DatabasePtr & database, const StoragePtr & table);
     void removeUUIDMapping(const UUID & uuid);
     void removeUUIDMappingFinally(const UUID & uuid);
+    /// Removes the cache entries keyed by the UUID of a table or by its `store/` path, before the UUID can be reused.
+    void removeCacheEntriesOfTable(const UUID & uuid);
     /// For moving table between databases
     void updateUUIDMapping(const UUID & uuid, DatabasePtr database, StoragePtr table);
     /// Replaces `old_table` with `new_table` in the mapping of `uuid`, but only if the mapping holds

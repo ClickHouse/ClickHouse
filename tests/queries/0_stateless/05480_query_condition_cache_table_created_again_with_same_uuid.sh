@@ -74,6 +74,34 @@ $CLICKHOUSE_CLIENT --allow_deprecated_database_ordinary=1 --send_logs_level=erro
 create "$uuid"
 $CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number FROM numbers(100)"
 query tab
+# The marks are found by the part path too, and data that compresses differently has other marks.
+create "$uuid"
+$CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT intHash64(number) FROM numbers(100000)"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(a) FROM tab"
+$CLICKHOUSE_CLIENT -q "RENAME TABLE tab TO ${CLICKHOUSE_DATABASE}_ordinary.tab2"
+create "$uuid"
+$CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number FROM numbers(100000)"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(a) FROM tab"
+# The primary index of a projection part too.
+function create_projection()
+{
+    $CLICKHOUSE_CLIENT -q "
+        DROP TABLE IF EXISTS tab SYNC;
+        CREATE TABLE tab UUID '$1' (a UInt64, PROJECTION p (SELECT a ORDER BY a)) ENGINE = MergeTree ORDER BY tuple()
+            SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', use_primary_key_cache = 1;"
+}
+function query_projection()
+{
+    $CLICKHOUSE_CLIENT -q "SELECT count() FROM tab WHERE a < 50
+        SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, use_query_condition_cache = 0"
+}
+create_projection "$uuid"
+$CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number + 25 FROM numbers(1000)"
+query_projection
+$CLICKHOUSE_CLIENT -q "RENAME TABLE tab TO ${CLICKHOUSE_DATABASE}_ordinary.tab3"
+create_projection "$uuid"
+$CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number FROM numbers(1000)"
+query_projection
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE tab SYNC"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${CLICKHOUSE_DATABASE}_ordinary SYNC"
@@ -208,6 +236,18 @@ $CLICKHOUSE_CLIENT -q "SELECT countIf(ProfileEvents['MMappedFileCacheHits'] + Pr
     FROM system.query_log
     WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
         AND query_id IN ('${CLICKHOUSE_DATABASE}_log_1', '${CLICKHOUSE_DATABASE}_log_2')"
+# A table of any engine moved to a database without UUIDs gives its UUID up too.
+create_log Log "$uuid"
+$CLICKHOUSE_CLIENT -q "INSERT INTO tab_log SELECT number + 100 FROM numbers(100)"
+query_log 3
+$CLICKHOUSE_CLIENT --allow_deprecated_database_ordinary=1 --send_logs_level=error -q "
+    DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE}_ordinary SYNC;
+    CREATE DATABASE ${CLICKHOUSE_DATABASE}_ordinary ENGINE = Ordinary;
+    RENAME TABLE tab_log TO ${CLICKHOUSE_DATABASE}_ordinary.tab_log;"
+create_log Log "$uuid"
+$CLICKHOUSE_CLIENT -q "INSERT INTO tab_log SELECT number FROM numbers(100)"
+query_log 4
+$CLICKHOUSE_CLIENT -q "DROP DATABASE ${CLICKHOUSE_DATABASE}_ordinary SYNC"
 $CLICKHOUSE_CLIENT -q "DROP TABLE tab_log SYNC"
 
 # Other engines write query condition cache entries under the UUID too: a File table over the same file,

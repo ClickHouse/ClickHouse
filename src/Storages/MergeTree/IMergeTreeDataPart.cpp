@@ -1148,6 +1148,18 @@ void IMergeTreeDataPart::clearCaches()
     if (cleared_data_in_caches.exchange(true) || is_duplicate)
         return;
 
+    removeFromCaches();
+
+    /// The projection parts go away with this part. Their entries are removed when they are destroyed, but a part
+    /// whose caches are cleared early (an outdated part that nobody else holds) should not keep them until then.
+    /// Neither should a part about to be renamed to `detached`: the rename moves the paths their keys are built from.
+    /// A reader of a projection part holds its parent part, so only a reader of this part can still write them.
+    for (const auto & [_, projection_part] : projection_parts)
+        projection_part->clearCaches();
+}
+
+void IMergeTreeDataPart::removeFromCaches() const
+{
     /// Remove index and marks from the cache, because otherwise the cache will grow to its maximum size
     /// even if the overall index size is much less.
     removeMarksFromCache(storage.getContext()->getMarkCache().get());
@@ -1179,13 +1191,6 @@ void IMergeTreeDataPart::clearCaches()
             columns_cache->removePart(storage.getStorageID().uuid, getColumnsCachePartName(name, parent_part_name));
         }
     }
-
-    /// The projection parts go away with this part. Their entries are removed when they are destroyed, but a part
-    /// whose caches are cleared early (an outdated part that nobody else holds) should not keep them until then.
-    /// Neither should a part about to be renamed to `detached`: the rename moves the paths their keys are built from.
-    /// A reader of a projection part holds its parent part, so only a reader of this part can still write them.
-    for (const auto & [_, projection_part] : projection_parts)
-        projection_part->clearCaches();
 }
 
 bool IMergeTreeDataPart::mayStoreColumnsInColumnsCache() const

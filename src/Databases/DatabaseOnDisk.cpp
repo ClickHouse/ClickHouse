@@ -565,6 +565,10 @@ void DatabaseOnDisk::renameTable(
 
     table_lock = table->lockExclusively(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
+    /// The table gives its UUID up below, and nothing can fill these entries again under the lock.
+    if (from_atomic_to_ordinary)
+        DatabaseCatalog::instance().removeCacheEntriesOfTable(table->getStorageID().uuid);
+
     detachTable(local_context, table_name);
 
     UUID prev_uuid = UUIDHelpers::Nil;
@@ -630,8 +634,6 @@ void DatabaseOnDisk::renameTable(
         /// but not when moving from Atomic database to Ordinary
         if (table->storesDataOnDisk())
             atomic_db.tryRemoveSymlink(table_name);
-        /// The table gives its UUID up, so a new table can get the paths and part names it had.
-        getContext()->clearCaches();
         /// Forget about UUID, now it's possible to reuse it for new table
         DatabaseCatalog::instance().removeUUIDMappingFinally(prev_uuid);
         atomic_db.setDetachedTableNotInUseForce(prev_uuid);

@@ -322,6 +322,9 @@ public:
     /// Removes data related to data part from mark and primary index caches.
     void clearCaches();
 
+    /// Removes the entries of this part (not of its projection parts) from the caches, which it can fill again.
+    void removeFromCaches() const;
+
     /// Returns true if data related to data part may be stored in mark and primary index caches.
     bool mayStoreDataInCaches() const;
 
