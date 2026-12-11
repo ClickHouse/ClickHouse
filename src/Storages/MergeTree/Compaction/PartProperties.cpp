@@ -1,9 +1,18 @@
 #include <Storages/MergeTree/Compaction/PartProperties.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
 namespace DB
 {
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool enable_block_number_column;
+    extern const MergeTreeSettingsBool enable_block_offset_column;
+}
 
 namespace
 {
@@ -76,6 +85,38 @@ std::set<std::string> getCalculatedProjectionNames(const MergeTreeDataPartPtr & 
     return projection_names;
 }
 
+struct BlockColumnsPresence
+{
+    bool has_block_number = false;
+    bool has_block_offset = false;
+};
+
+BlockColumnsPresence getBlockColumnsPresence(const MergeTreeDataPartPtr & part)
+{
+    BlockColumnsPresence stored{
+        .has_block_number = part->getColumns().contains(BlockNumberColumn::name),
+        .has_block_offset = part->getColumns().contains(BlockOffsetColumn::name),
+    };
+
+    if (stored.has_block_number || stored.has_block_offset)
+        return stored;
+
+    /// Only merges and mutations store the columns, so a part without them is merged with the parts that
+    /// a merge in this table produces. If no column is enabled, a merge drops them, and only the parts
+    /// that store one column without another stay apart.
+    const auto data_settings = part->storage.getSettings();
+
+    BlockColumnsPresence enabled{
+        .has_block_number = (*data_settings)[MergeTreeSetting::enable_block_number_column],
+        .has_block_offset = (*data_settings)[MergeTreeSetting::enable_block_offset_column],
+    };
+
+    if (enabled.has_block_number || enabled.has_block_offset)
+        return enabled;
+
+    return {.has_block_number = true, .has_block_offset = true};
+}
+
 }
 
 PartProperties buildPartProperties(
@@ -84,10 +125,14 @@ PartProperties buildPartProperties(
     const StoragePolicyPtr & storage_policy,
     time_t current_time)
 {
+    const auto block_columns = getBlockColumnsPresence(part);
+
     return PartProperties{
         .name = part->name,
         .info = part->info,
         .projection_names = getCalculatedProjectionNames(part),
+        .has_block_number_column = block_columns.has_block_number,
+        .has_block_offset_column = block_columns.has_block_offset,
         .all_ttl_calculated_if_any = part->checkAllTTLCalculated(metadata_snapshot),
         .is_in_volume_where_merges_avoid = !part->shallParticipateInMerges(storage_policy),
         .size = part->getExistingBytesOnDisk(),

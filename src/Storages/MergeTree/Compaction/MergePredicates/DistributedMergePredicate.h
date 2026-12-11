@@ -154,6 +154,20 @@ public:
                     "Parts have different projection sets: {} in '{}' and {} in '{}'",
                     left.projection_names, left.name, right.projection_names, right.name));
 
+        if (left.has_block_number_column != right.has_block_number_column || left.has_block_offset_column != right.has_block_offset_column)
+        {
+            return std::unexpected(
+                PreformattedMessage::create(
+                    "Parts have different sets of block columns: `_block_number` is {} and `_block_offset` is {} in '{}', "
+                    "`_block_number` is {} and `_block_offset` is {} in '{}'",
+                    left.has_block_number_column ? "present" : "absent",
+                    left.has_block_offset_column ? "present" : "absent",
+                    left.name,
+                    right.has_block_number_column ? "present" : "absent",
+                    right.has_block_offset_column ? "present" : "absent",
+                    right.name));
+        }
+
         return {};
     }
 
