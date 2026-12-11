@@ -1,3 +1,4 @@
+-- Tags: long
 -- A subcolumn name can be claimed by several substreams. The winner is, in order:
 -- a substream the user named in the type, a subcolumn resolved from the data in the same
 -- namespace, and only then a name the serialization generated (sizeN, null, size).
