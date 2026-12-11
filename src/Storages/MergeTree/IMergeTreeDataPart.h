@@ -567,7 +567,8 @@ public:
     /// The path that identifies the part in the caches shared between tables.
     String getPathForCacheKey() const;
 
-    void setIndex(Columns index_columns);
+    /// Not `server_owned` for a synthetic part whose index columns are the query's (`EXPLAIN WHATIF`).
+    void setIndex(Columns index_columns, bool server_owned);
     void unloadIndex();
     bool isIndexLoaded() const;
     /// Whether `getIndex` returns the index without reading it from disk: it is loaded, or in the primary index cache.

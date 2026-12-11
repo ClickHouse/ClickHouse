@@ -797,6 +797,29 @@ std::vector<size_t> simulateWriterMarks(
 }
 
 
+/// an in-memory projection part with the given granules and primary index
+MergeTreeDataPartPtr makeSyntheticProjectionPart(
+    const ProjectionDescription & projection,
+    const DataPartPtr & parent_part,
+    size_t rows,
+    const std::vector<size_t> & marks_rows_partial_sums,
+    const Columns & index_columns)
+{
+    /// `Synthetic` leaves the part directory alone, `CreateFresh` can delete a leftover `.tmp_proj`
+    auto part = const_cast<IMergeTreeDataPart &>(*parent_part)
+                    .getProjectionPartBuilder(projection.name, &projection, PartDirIntent::Synthetic, /* is_temp_projection */ true)
+                    .withPartType(MergeTreeDataPartType::Compact)
+                    .withBytesAndRows(0, rows, 0)
+                    .build();
+    part->setColumns(
+        projection.metadata->getColumns().getAllPhysical(),
+        SerializationInfoByName(SerializationInfoSettings{}),
+        projection.metadata->getMetadataVersion());
+    part->index_granularity = std::make_shared<MergeTreeIndexGranularityAdaptive>(marks_rows_partial_sums);
+    part->setIndex(index_columns, /* server_owned */ false);
+    return part;
+}
+
 /// builds an in-memory projection part of `part_rows` rows for each layout the writer can leave
 /// returns the parts and the index of the likeliest layout
 std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionParts(
@@ -809,6 +832,15 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
     size_t part_rows)
 {
     const auto & proj_key = projection.metadata->getSortingKey();
+
+    /// no row passes the filter of the projection, so the writer writes an empty projection part
+    if (part_rows == 0)
+    {
+        Columns index_columns;
+        for (const auto & type : proj_key.data_types)
+            index_columns.push_back(type->createColumn());
+        return {{makeSyntheticProjectionPart(projection, parent_part, 0, {}, index_columns)}, 0};
+    }
 
     SortDescription sort_description;
     sort_description.reserve(proj_key.column_names.size());
@@ -937,19 +969,7 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
             index_columns.push_back(std::move(index_column));
         }
 
-        /// `Synthetic` leaves the part directory alone, `CreateFresh` can delete a leftover `.tmp_proj`
-        auto part = const_cast<IMergeTreeDataPart &>(*parent_part)
-                        .getProjectionPartBuilder(projection.name, &projection, PartDirIntent::Synthetic, /* is_temp_projection */ true)
-                        .withPartType(MergeTreeDataPartType::Compact)
-                        .withBytesAndRows(0, source.rows, 0)
-                        .build();
-        part->setColumns(
-            projection.metadata->getColumns().getAllPhysical(),
-            SerializationInfoByName(SerializationInfoSettings{}),
-            projection.metadata->getMetadataVersion());
-        part->index_granularity = std::make_shared<MergeTreeIndexGranularityAdaptive>(partial_sums);
-        part->setIndex(index_columns);
-        return part;
+        return makeSyntheticProjectionPart(projection, parent_part, source.rows, partial_sums, index_columns);
     };
 
     /// equal layouts use the same part, they have the same rows and so the same groups
@@ -1130,19 +1150,14 @@ bool buildScenarios(
         if (uneven_rows)
             ++out.uneven_width_parts;
         out.merge_history_parts += part_data.merge_history_unknown || part_data.order_dependent_states;
-        /// no row passes the filter of the projection, so the writer writes no projection part
-        if (part_data.rows == 0)
+        /// a sample with no row passing the filter of the projection shows only that the granules it read have no such row
+        if (part_data.rows == 0 && part_data.read_rows < part->rows_count)
         {
-            /// a sample shows only that the granules it read have no such row
-            if (part_data.read_rows < part->rows_count)
-            {
-                result.empirical_unsupported_reason = fmt::format(
-                    "No row of the sample of part {} passes the filter of the projection, so the sample cannot show its projection "
-                    "part (see projection_scan_budget_rows)",
-                    part->name);
-                return false;
-            }
-            continue;
+            result.empirical_unsupported_reason = fmt::format(
+                "No row of the sample of part {} passes the filter of the projection, so the sample cannot show its projection "
+                "part (see projection_scan_budget_rows)",
+                part->name);
+            return false;
         }
 
         /// a sample stands for the whole part, and the filter of the projection keeps the same share of its rows
