@@ -98,11 +98,14 @@ CREATE TABLE t_tz64 (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(t
 INSERT INTO t_tz64 SELECT number FROM numbers(1000);
 CREATE TABLE t_tz_dynamic (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, CAST(toDateTime(0), 'Dynamic')))) SETTINGS index_granularity = 1;
 INSERT INTO t_tz_dynamic SELECT number FROM numbers(1000);
+CREATE TABLE t_tz_shared (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, CAST(toDateTime(0), 'Dynamic(max_types=0)')))) SETTINGS index_granularity = 1;
+INSERT INTO t_tz_shared SELECT number FROM numbers(1000);
 CREATE TABLE t_tz_json (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, CAST(map('a', toDateTime(0)), 'JSON')))) SETTINGS index_granularity = 1;
 INSERT INTO t_tz_json SELECT number FROM numbers(1000);
 SET session_timezone = 'Asia/Kolkata';
 -- Compare with the result without the key: the test is about index analysis, not about the formatting of the time.
 SELECT 'pk DateTime in Dynamic, other session_timezone', (SELECT count() FROM t_tz_dynamic WHERE toString(tuple(x, CAST(toDateTime(0), 'Dynamic'))) = '(1,\'1970-01-01 05:30:00\')') = (SELECT count() FROM t_tz_dynamic WHERE toString(tuple(x, CAST(toDateTime(0), 'Dynamic'))) = '(1,\'1970-01-01 05:30:00\')' SETTINGS use_primary_key = 0);
+SELECT 'pk DateTime in shared variant of Dynamic, other session_timezone', (SELECT count() FROM t_tz_shared WHERE toString(tuple(x, CAST(toDateTime(0), 'Dynamic(max_types=0)'))) = '(1,\'1970-01-01 05:30:00\')') = (SELECT count() FROM t_tz_shared WHERE toString(tuple(x, CAST(toDateTime(0), 'Dynamic(max_types=0)'))) = '(1,\'1970-01-01 05:30:00\')' SETTINGS use_primary_key = 0);
 SELECT 'pk DateTime in JSON, other session_timezone', (SELECT count() FROM t_tz_json WHERE toString(tuple(x, CAST(map('a', toDateTime(0)), 'JSON'))) = (SELECT toString(tuple(toUInt64(1), CAST(map('a', toDateTime(0)), 'JSON'))))) = (SELECT count() FROM t_tz_json WHERE toString(tuple(x, CAST(map('a', toDateTime(0)), 'JSON'))) = (SELECT toString(tuple(toUInt64(1), CAST(map('a', toDateTime(0)), 'JSON')))) SETTINGS use_primary_key = 0);
 SELECT 'pk DateTime, other session_timezone', (SELECT count() FROM t_tz WHERE toString(tuple(x, toDateTime(0))) = '(1,\'1970-01-01 05:30:00\')') = (SELECT count() FROM t_tz WHERE toString(tuple(x, toDateTime(0))) = '(1,\'1970-01-01 05:30:00\')' SETTINGS use_primary_key = 0);
 SELECT 'pk DateTime64, other session_timezone', (SELECT count() FROM t_tz64 WHERE toString(tuple(x, toDateTime64(0, 3))) = '(1,\'1970-01-01 05:30:00.000\')') = (SELECT count() FROM t_tz64 WHERE toString(tuple(x, toDateTime64(0, 3))) = '(1,\'1970-01-01 05:30:00.000\')' SETTINGS use_primary_key = 0);
@@ -112,6 +115,7 @@ DROP TABLE t_tz;
 DROP TABLE t_tz64;
 DROP TABLE t_tz_dynamic;
 DROP TABLE t_tz_json;
+DROP TABLE t_tz_shared;
 
 -- Every NaN is spelled `nan`, but `cityHash64` reads its payload.
 -- https://github.com/ClickHouse/ClickHouse/pull/139025#discussion_r4875035018
