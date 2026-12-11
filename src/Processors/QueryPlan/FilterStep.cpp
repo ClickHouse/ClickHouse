@@ -426,8 +426,8 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
     return splitSingleAndFilter(dag, atoms.front());
 }
 
-/// Checks whether the remaining `AND` conditions can run in one filter.
-/// Allows only deterministic, row-local expressions that can run on more rows without throwing or causing side effects.
+/// Combine `AND` conditions only if each can safely run on rows an earlier filter would discard.
+/// For example, `number % 17` is safe on zero, but `intDiv(10, number)` needs a filter that excludes zero.
 static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
 {
     for (const auto & node : dag.getNodes())
@@ -463,13 +463,14 @@ static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
 
 static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
 {
+    /// Each split copies the remaining DAG, so splitting every condition takes quadratic time.
+    /// Keep a few filters to discard rows early, then check once whether the rest can run together.
     constexpr size_t max_split_atoms = 8;
     VectorWithMemoryTracking<ActionsAndName> res;
 
     while (auto condition = trySplitSingleAndFilter(dag, filter_name, reorder))
     {
         res.push_back(std::move(*condition));
-        /// Each split walks the remainder DAG. Bound that work when one final filter can evaluate the rest safely.
         if (res.size() == max_split_atoms && canCombineRemainingAndFilters(dag))
             break;
     }
