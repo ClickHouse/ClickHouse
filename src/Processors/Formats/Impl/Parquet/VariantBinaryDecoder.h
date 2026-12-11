@@ -291,7 +291,7 @@ void insertValueIntoOutput(
     const VariantValue & value,
     const FormatSettings & format_settings);
 
-void filterMetadataState(MetadataState & state, const IColumnFilter & filter, size_t result_size_hint, const FormatSettings & format_settings);
-void filterSourceState(SourceState & state, const IColumnFilter & filter, size_t result_size_hint, const FormatSettings & format_settings);
+void filterMetadataState(MetadataState & state, IColumnFilterView filter, size_t result_size_hint, const FormatSettings & format_settings);
+void filterSourceState(SourceState & state, IColumnFilterView filter, size_t result_size_hint, const FormatSettings & format_settings);
 
 }

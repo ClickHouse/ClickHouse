@@ -140,7 +140,7 @@ DataTypePtr buildDeclaredVariantObjectType(const DeclaredVariantObjectNode & roo
     if (field_types.empty())
         return nullptr;
 
-    return std::make_shared<DataTypeTuple>(field_types, field_names);
+    return make_intrusive<DataTypeTuple>(field_types, field_names);
 }
 
 DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr & type)
@@ -158,7 +158,7 @@ DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr 
         if (!child_type)
             return nullptr;
 
-        return std::make_shared<DataTypeArray>(makeVariantWrappedTypedValueType(child_type));
+        return make_intrusive<DataTypeArray>(makeVariantWrappedTypedValueType(child_type));
     }
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(normalized_type.get()))
@@ -181,7 +181,7 @@ DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr 
         if (field_types.empty())
             return nullptr;
 
-        return std::make_shared<DataTypeTuple>(field_types, field_names);
+        return make_intrusive<DataTypeTuple>(field_types, field_names);
     }
 
     if (const auto * object_type = typeid_cast<const DataTypeObject *>(normalized_type.get()))
@@ -839,7 +839,7 @@ void prepareColumnNullable(
     const ColumnNullable * column_nullable = assert_cast<const ColumnNullable *>(column.get());
     ColumnPtr nested_column = column_nullable->getNestedColumnPtr();
     DataTypePtr nested_type = assert_cast<const DataTypeNullable *>(type.get())->getNestedType();
-    const NullMap & null_map = column_nullable->getNullMapData();
+    NullMapView null_map = column_nullable->getNullMapData();
 
     size_t child_states_begin = states.size();
     size_t child_schema_idx = schemas.size();
@@ -954,7 +954,7 @@ std::optional<DataTypes> getFileLogicalTypeElementTypes(const DataTypeTuple & ty
                     "Cannot write column {} as Parquet `FILE` logical type: element `{}` must be an integer, got {}. "
                     "Disable the setting `output_format_parquet_write_file_logical_type` to write it as an ordinary group",
                     name, element_name, element_type->getName());
-            result.push_back(makeNullable(std::make_shared<DataTypeInt64>()));
+            result.push_back(makeNullable(make_intrusive<DataTypeInt64>()));
         }
         else
         {
@@ -963,7 +963,7 @@ std::optional<DataTypes> getFileLogicalTypeElementTypes(const DataTypeTuple & ty
                     "Cannot write column {} as Parquet `FILE` logical type: element `{}` must be a `String` or `FixedString`, got {}. "
                     "Disable the setting `output_format_parquet_write_file_logical_type` to write it as an ordinary group",
                     name, element_name, element_type->getName());
-            result.push_back(makeNullable(std::make_shared<DataTypeString>()));
+            result.push_back(makeNullable(make_intrusive<DataTypeString>()));
         }
     }
     return result;
@@ -1428,7 +1428,7 @@ void analyzeVariantColumnTypesRecursive(
         {
             const auto * column_map = assert_cast<const ColumnMap *>(column.get());
             const auto * map_type = assert_cast<const DataTypeMap *>(type.get());
-            DataTypePtr tuple_type = std::make_shared<DataTypeTuple>(map_type->getKeyValueTypes(), Strings{"key", "value"});
+            DataTypePtr tuple_type = make_intrusive<DataTypeTuple>(map_type->getKeyValueTypes(), Strings{"key", "value"});
             analyzeVariantColumnTypesRecursive(
                 column_map->getNestedColumn().getDataPtr(),
                 tuple_type,
@@ -1632,7 +1632,7 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
             null_map->insertValue(0);
         }
         column = ColumnNullable::create(std::move(result), std::move(null_map));
-        type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+        type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
         return true;
     }
 
@@ -1662,7 +1662,7 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
         transformed_column->insert(transformed_field);
     }
     column = std::move(transformed_column);
-    type = std::make_shared<DataTypeString>();
+    type = make_intrusive<DataTypeString>();
     return true;
 }
 

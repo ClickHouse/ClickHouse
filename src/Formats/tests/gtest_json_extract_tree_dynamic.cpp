@@ -24,7 +24,7 @@ void insertJSONElementIntoDynamic(IColumn & column, const String & json, const J
     SimdJSONParser::Element element;
     ASSERT_TRUE(parser.parse(json, element));
 
-    auto node = buildJSONExtractTree<SimdJSONParser>(std::make_shared<DataTypeDynamic>(), "test");
+    auto node = buildJSONExtractTree<SimdJSONParser>(make_intrusive<DataTypeDynamic>(), "test");
     FormatSettings format_settings;
     String error;
     ASSERT_TRUE(node->insertResultToColumn(column, element, insert_settings, format_settings, error)) << error;

@@ -109,10 +109,10 @@ DataTypePtr getVariantTypeHintFromMetadata(std::string_view hint, bool enable_js
         return {};
 
     if (hint == "Dynamic")
-        return std::make_shared<DataTypeDynamic>();
+        return make_intrusive<DataTypeDynamic>();
 
     if (hint == "Nullable(Dynamic)")
-        return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDynamic>());
+        return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDynamic>());
 
     if (isStoredJSONVariantTypeHint(hint))
     {
@@ -120,9 +120,9 @@ DataTypePtr getVariantTypeHintFromMetadata(std::string_view hint, bool enable_js
             return DataTypeFactory::instance().get(String(hint));
 
         if (hint.starts_with("Nullable("))
-            return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+            return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     return {};
@@ -193,19 +193,19 @@ DataTypePtr makeVariantWrappedTypedValueType(const DataTypePtr & type)
     /// enforces this invariant instead of emitting the ambiguous filler.
     DataTypePtr typed_value_type;
     if (typeid_cast<const DataTypeTuple *>(type.get()))
-        typed_value_type = std::make_shared<DataTypeNullable>(type);
+        typed_value_type = make_intrusive<DataTypeNullable>(type);
     else if (typeid_cast<const DataTypeArray *>(type.get()))
         typed_value_type = type;
     else
-        typed_value_type = std::make_shared<DataTypeNullable>(type);
+        typed_value_type = make_intrusive<DataTypeNullable>(type);
 
     DataTypes elements
     {
-        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
         typed_value_type,
     };
     Names names {"value", "typed_value"};
-    return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeTuple>(elements, names));
+    return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeTuple>(elements, names));
 }
 
 DataTypePtr makeVariantExactOutputTypeNullable(const DataTypePtr & type)
@@ -225,7 +225,7 @@ DataTypePtr makeVariantExactOutputTypeNullable(const DataTypePtr & type)
                 return nullptr;
             dictionary_type = makeNullable(dictionary_type);
         }
-        return std::make_shared<DataTypeLowCardinality>(dictionary_type);
+        return make_intrusive<DataTypeLowCardinality>(dictionary_type);
     }
 
     /// `Array`, `Map`, `Dynamic` and `Variant` cannot be wrapped: a `VARIANT` array such as `[[1], null]`
@@ -266,73 +266,73 @@ DataTypePtr getParquetVariantScalarType(VariantPrimitiveType primitive_type, std
         }
         case VariantPrimitiveType::Int8:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeInt8>();
+            static const DataTypePtr type = make_intrusive<DataTypeInt8>();
             return type;
         }
         case VariantPrimitiveType::Int16:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeInt16>();
+            static const DataTypePtr type = make_intrusive<DataTypeInt16>();
             return type;
         }
         case VariantPrimitiveType::Int32:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeInt32>();
+            static const DataTypePtr type = make_intrusive<DataTypeInt32>();
             return type;
         }
         case VariantPrimitiveType::Int64:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeInt64>();
+            static const DataTypePtr type = make_intrusive<DataTypeInt64>();
             return type;
         }
         case VariantPrimitiveType::Float:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeFloat32>();
+            static const DataTypePtr type = make_intrusive<DataTypeFloat32>();
             return type;
         }
         case VariantPrimitiveType::Double:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeFloat64>();
+            static const DataTypePtr type = make_intrusive<DataTypeFloat64>();
             return type;
         }
         case VariantPrimitiveType::Date:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeDate32>();
+            static const DataTypePtr type = make_intrusive<DataTypeDate32>();
             return type;
         }
         case VariantPrimitiveType::TimestampMicros:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeDateTime64>(6, "UTC");
+            static const DataTypePtr type = make_intrusive<DataTypeDateTime64>(6, "UTC");
             return type;
         }
         case VariantPrimitiveType::TimestampNtzMicros:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeDateTime64>(6);
+            static const DataTypePtr type = make_intrusive<DataTypeDateTime64>(6);
             return type;
         }
         case VariantPrimitiveType::TimeNtzMicros:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeTime64>(6);
+            static const DataTypePtr type = make_intrusive<DataTypeTime64>(6);
             return type;
         }
         case VariantPrimitiveType::TimestampNanos:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeDateTime64>(9, "UTC");
+            static const DataTypePtr type = make_intrusive<DataTypeDateTime64>(9, "UTC");
             return type;
         }
         case VariantPrimitiveType::TimestampNtzNanos:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeDateTime64>(9);
+            static const DataTypePtr type = make_intrusive<DataTypeDateTime64>(9);
             return type;
         }
         case VariantPrimitiveType::String:
         case VariantPrimitiveType::Binary:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeString>();
+            static const DataTypePtr type = make_intrusive<DataTypeString>();
             return type;
         }
         case VariantPrimitiveType::UUID:
         {
-            static const DataTypePtr type = std::make_shared<DataTypeUUID>();
+            static const DataTypePtr type = make_intrusive<DataTypeUUID>();
             return type;
         }
         /// The `VARIANT` specification allows scales 0..38 for every decimal width, so a scale that does
@@ -345,11 +345,11 @@ DataTypePtr getParquetVariantScalarType(VariantPrimitiveType primitive_type, std
             switch (getVariantDecimalCarrierWidth(primitive_type, decimal_scale))
             {
                 case 4:
-                    return std::make_shared<DataTypeDecimal<Decimal32>>(DataTypeDecimal<Decimal32>::maxPrecision(), decimal_scale);
+                    return make_intrusive<DataTypeDecimal<Decimal32>>(DataTypeDecimal<Decimal32>::maxPrecision(), decimal_scale);
                 case 8:
-                    return std::make_shared<DataTypeDecimal<Decimal64>>(DataTypeDecimal<Decimal64>::maxPrecision(), decimal_scale);
+                    return make_intrusive<DataTypeDecimal<Decimal64>>(DataTypeDecimal<Decimal64>::maxPrecision(), decimal_scale);
                 default:
-                    return std::make_shared<DataTypeDecimal<Decimal128>>(DataTypeDecimal<Decimal128>::maxPrecision(), decimal_scale);
+                    return make_intrusive<DataTypeDecimal<Decimal128>>(DataTypeDecimal<Decimal128>::maxPrecision(), decimal_scale);
             }
         }
         case VariantPrimitiveType::Null:
@@ -367,7 +367,7 @@ DataTypePtr inferVariantMaterializationType(const VariantReader::VariantValue & 
         return value.exact_type;
 
     if (value.isObjectLike())
-        return std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+        return make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
 
     if (value.isArray())
     {
@@ -398,9 +398,9 @@ DataTypePtr inferVariantMaterializationType(const VariantReader::VariantValue & 
             if (!element_type)
             {
                 if (all_non_null_elements_are_object_like)
-                    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
+                    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
 
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDynamic>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDynamic>());
             }
 
             if (!common_element_type)
@@ -412,18 +412,18 @@ DataTypePtr inferVariantMaterializationType(const VariantReader::VariantValue & 
             if (!common_element_type->equals(*element_type))
             {
                 if (all_non_null_elements_are_object_like)
-                    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
+                    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
 
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDynamic>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDynamic>());
             }
         }
 
         if (!common_element_type)
         {
             if (has_non_null_elements && all_non_null_elements_are_object_like)
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
 
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDynamic>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDynamic>());
         }
 
         if (has_null_elements)
@@ -432,10 +432,10 @@ DataTypePtr inferVariantMaterializationType(const VariantReader::VariantValue & 
             /// E.g. `[[1], null]`: the element type cannot be inside `Nullable`, and `Dynamic` is the only
             /// element type that holds both the nested arrays and the nulls.
             if (!common_element_type)
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDynamic>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDynamic>());
         }
 
-        return std::make_shared<DataTypeArray>(common_element_type);
+        return make_intrusive<DataTypeArray>(common_element_type);
     }
 
     if (value.isTuple())
@@ -449,16 +449,16 @@ DataTypePtr inferVariantMaterializationType(const VariantReader::VariantValue & 
         {
             auto element_type = inferVariantMaterializationType(element, format_settings, depth + 1);
             if (!element_type)
-                element_type = std::make_shared<DataTypeDynamic>();
+                element_type = make_intrusive<DataTypeDynamic>();
 
             element_types.emplace_back(std::move(element_type));
             element_names.emplace_back(name);
         }
 
-        return std::make_shared<DataTypeTuple>(element_types, element_names);
+        return make_intrusive<DataTypeTuple>(element_types, element_names);
     }
 
-    return std::make_shared<DataTypeDynamic>();
+    return make_intrusive<DataTypeDynamic>();
 }
 
 String appendVariantJSONPath(std::string_view parent_path, std::string_view key)

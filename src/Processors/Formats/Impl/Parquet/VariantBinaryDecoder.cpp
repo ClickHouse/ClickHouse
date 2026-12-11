@@ -757,7 +757,7 @@ ScalarExactDecodeStatus tryDecodeScalarExactValueImpl(
 
 const DataTypePtr & getParquetVariantJSONObjectType()
 {
-    static thread_local DataTypePtr type = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+    static thread_local DataTypePtr type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
     return type;
 }
 
@@ -799,7 +799,7 @@ DataTypePtr tryBuildExactArrayType(const VectorWithMemoryTracking<DecodedVariant
             return {};
     }
 
-    return std::make_shared<DataTypeArray>(element_type);
+    return make_intrusive<DataTypeArray>(element_type);
 }
 
 DataTypePtr tryBuildExactArrayType(const VectorWithMemoryTracking<VariantValue> & elements)
@@ -840,7 +840,7 @@ DataTypePtr tryBuildExactArrayType(const VectorWithMemoryTracking<VariantValue> 
             return {};
     }
 
-    return std::make_shared<DataTypeArray>(element_type);
+    return make_intrusive<DataTypeArray>(element_type);
 }
 
 DecodedVariantValue decodeValueImpl(const VariantMetadata & metadata, const UInt8 *& ptr, const UInt8 * end, const FormatSettings & format_settings, size_t depth)

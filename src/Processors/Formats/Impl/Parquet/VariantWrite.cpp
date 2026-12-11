@@ -88,25 +88,25 @@ const DataTypePtr & getVariantBoolType()
 
 const DataTypePtr & getVariantInt64Type()
 {
-    static const DataTypePtr type = std::make_shared<DataTypeInt64>();
+    static const DataTypePtr type = make_intrusive<DataTypeInt64>();
     return type;
 }
 
 const DataTypePtr & getVariantUInt64Type()
 {
-    static const DataTypePtr type = std::make_shared<DataTypeUInt64>();
+    static const DataTypePtr type = make_intrusive<DataTypeUInt64>();
     return type;
 }
 
 const DataTypePtr & getVariantFloat64Type()
 {
-    static const DataTypePtr type = std::make_shared<DataTypeFloat64>();
+    static const DataTypePtr type = make_intrusive<DataTypeFloat64>();
     return type;
 }
 
 const DataTypePtr & getVariantStringType()
 {
-    static const DataTypePtr type = std::make_shared<DataTypeString>();
+    static const DataTypePtr type = make_intrusive<DataTypeString>();
     return type;
 }
 
@@ -676,8 +676,8 @@ std::optional<PreparedVariantColumns> tryPrepareObjectVariantColumnsFast(
     PreparedVariantColumns result;
     result.metadata_type = getVariantStringType();
     result.metadata_column = buildVariantMetadataColumn(num_rows, shared_context.metadata);
-    result.value_type = std::make_shared<DataTypeNullable>(getVariantStringType());
-    result.typed_value_type = std::make_shared<DataTypeNullable>(shredded_type);
+    result.value_type = make_intrusive<DataTypeNullable>(getVariantStringType());
+    result.typed_value_type = make_intrusive<DataTypeNullable>(shredded_type);
 
     const auto & tuple_type = assert_cast<const DataTypeTuple &>(*shredded_type);
     result.value_column = buildVariantResidualValueColumnForObject(
@@ -985,12 +985,12 @@ DataTypePtr makeVariantShreddedLeafTypeSigned(const DataTypePtr & type)
     {
         case TypeIndex::UInt8:
         {
-            static const DataTypePtr int16_type = std::make_shared<DataTypeInt16>();
+            static const DataTypePtr int16_type = make_intrusive<DataTypeInt16>();
             return int16_type;
         }
         case TypeIndex::UInt16:
         {
-            static const DataTypePtr int32_type = std::make_shared<DataTypeInt32>();
+            static const DataTypePtr int32_type = make_intrusive<DataTypeInt32>();
             return int32_type;
         }
         case TypeIndex::UInt32:
@@ -1004,10 +1004,10 @@ DataTypePtr makeVariantShreddedLeafTypeSigned(const DataTypePtr & type)
 DataTypePtr makeVariantShreddedTypeLeavesSigned(const DataTypePtr & type)
 {
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
-        return std::make_shared<DataTypeNullable>(makeVariantShreddedTypeLeavesSigned(nullable_type->getNestedType()));
+        return make_intrusive<DataTypeNullable>(makeVariantShreddedTypeLeavesSigned(nullable_type->getNestedType()));
 
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(makeVariantShreddedTypeLeavesSigned(array_type->getNestedType()));
+        return make_intrusive<DataTypeArray>(makeVariantShreddedTypeLeavesSigned(array_type->getNestedType()));
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
     {
@@ -1017,8 +1017,8 @@ DataTypePtr makeVariantShreddedTypeLeavesSigned(const DataTypePtr & type)
             elements.push_back(makeVariantShreddedTypeLeavesSigned(element));
 
         if (tuple_type->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, tuple_type->getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, tuple_type->getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     }
 
     return makeVariantShreddedLeafTypeSigned(type);
@@ -1222,7 +1222,7 @@ DataTypePtr constructShreddedType(
             if (!child)
                 return nullptr;
 
-            return std::make_shared<DataTypeArray>(makeVariantWrappedTypedValueType(child));
+            return make_intrusive<DataTypeArray>(makeVariantWrappedTypedValueType(child));
         }
         case VariantAnalyzeCandidate::Object:
         {
@@ -1252,7 +1252,7 @@ DataTypePtr constructShreddedType(
             if (field_types.empty())
                 return nullptr;
 
-            return std::make_shared<DataTypeTuple>(field_types, field_names);
+            return make_intrusive<DataTypeTuple>(field_types, field_names);
         }
         case VariantAnalyzeCandidate::None:
             return nullptr;
@@ -2098,7 +2098,7 @@ void collectVariantColumnarObjectLeaves(
     VectorWithMemoryTracking<VariantColumnarObjectLeaf> & out)
 {
     out.clear();
-    static const DataTypePtr dynamic_type = std::make_shared<DataTypeDynamic>();
+    static const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
     const auto & declared_typed_paths = object_data_type.getTypedPaths();
 
     for (const auto & [path, column] : object_column.getTypedPaths())
@@ -3446,7 +3446,7 @@ std::optional<PreparedVariantColumns> tryPrepareScalarShreddedVariantColumns(
     VariantColumnarTransientArena arena;
     const VariantColumnarCursorContext columnar_context{.dictionary = empty_dictionary, .format_settings = format_settings, .arena = &arena};
 
-    auto typed_value_type = std::make_shared<DataTypeNullable>(shredded_type);
+    auto typed_value_type = make_intrusive<DataTypeNullable>(shredded_type);
     auto typed_nested = typed_value_type->createColumn();
     auto & typed_nullable = assert_cast<ColumnNullable &>(*typed_nested);
     auto & typed_inner = typed_nullable.getNestedColumn();
@@ -3456,7 +3456,7 @@ std::optional<PreparedVariantColumns> tryPrepareScalarShreddedVariantColumns(
 
     /// The residual `value` is `Nullable(String)`. For an accepted row that converts to the scalar the
     /// residual is absent (null); for a plain `Null` row it is the 1-byte `Null` primitive.
-    auto value_type = std::make_shared<DataTypeNullable>(getVariantStringType());
+    auto value_type = make_intrusive<DataTypeNullable>(getVariantStringType());
     auto value_column = value_type->createColumn();
     auto & value_nullable = assert_cast<ColumnNullable &>(*value_column);
     auto & value_inner = assert_cast<ColumnString &>(value_nullable.getNestedColumn());
@@ -3761,7 +3761,7 @@ void collectVariantObjectKeysForWrite(
     /// element names of a named `Tuple`, which the residual encoder writes as object keys.
     VariantFlatPathKeysCache flat_path_keys_cache;
     static const UnorderedMapWithMemoryTracking<String, UInt32> empty_dictionary;
-    static const DataTypePtr dynamic_type = std::make_shared<DataTypeDynamic>();
+    static const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
     const size_t num_rows = object_column.size();
 
     auto collect_value_keys = [&](const IColumn & column, const DataTypePtr & type, size_t row)
@@ -3888,7 +3888,7 @@ PreparedVariantColumns prepareVariantColumnsForWrite(
     VariantEncodingContext shared_context = buildVariantEncodingContext(unique_keys);
 
     PreparedVariantColumns result;
-    result.metadata_type = std::make_shared<DataTypeString>();
+    result.metadata_type = make_intrusive<DataTypeString>();
 
     MutableColumnPtr metadata = result.metadata_type->createColumn();
     MutableColumnPtr value;
@@ -3897,15 +3897,15 @@ PreparedVariantColumns prepareVariantColumnsForWrite(
 
     if (shredded_type)
     {
-        result.value_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
-        result.typed_value_type = std::make_shared<DataTypeNullable>(shredded_type);
+        result.value_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
+        result.typed_value_type = make_intrusive<DataTypeNullable>(shredded_type);
         value = result.value_type->createColumn();
         typed_value = result.typed_value_type->createColumn();
         default_typed_value = result.typed_value_type->getDefault();
     }
     else
     {
-        result.value_type = std::make_shared<DataTypeString>();
+        result.value_type = make_intrusive<DataTypeString>();
         value = result.value_type->createColumn();
     }
 

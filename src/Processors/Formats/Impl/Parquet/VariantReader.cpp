@@ -13,6 +13,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/Exception.h>
+#include <Common/iota.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -22,7 +23,6 @@
 #include <Interpreters/castColumn.h>
 #include <IO/ReadBufferFromString.h>
 
-#include <numeric>
 
 namespace DB::ErrorCodes
 {
@@ -205,7 +205,7 @@ size_t typedOutputCacheKey(const Reader::VariantSourceInfo & source_info)
 }
 
 template <typename T>
-void filterVectorInPlace(VectorWithMemoryTracking<T> & values, const IColumnFilter & filter, size_t result_size_hint)
+void filterVectorInPlace(VectorWithMemoryTracking<T> & values, IColumnFilterView filter, size_t result_size_hint)
 {
     if (values.empty())
         return;
@@ -285,7 +285,7 @@ VectorWithMemoryTracking<const VariantMetadata *> buildNestedMetadataByRow(
     const size_t metadata_rep = metadata_levels.empty() ? 0 : metadata_levels.back().rep;
 
     VectorWithMemoryTracking<size_t> owner_row(metadata_state.metadata_by_row.size());
-    std::iota(owner_row.begin(), owner_row.end(), 0);
+    iota(owner_row.data(), owner_row.size(), size_t{0});
 
     for (const auto & level : row_subgroup.nested_array_offsets)
     {
@@ -743,13 +743,13 @@ SourceState & getOrPrepareSourceState(
     return *state_ptr;
 }
 
-void filterMetadataState(MetadataState & state, const IColumnFilter & filter, size_t result_size_hint, const FormatSettings & format_settings)
+void filterMetadataState(MetadataState & state, IColumnFilterView filter, size_t result_size_hint, const FormatSettings & format_settings)
 {
     filterVectorInPlace(state.metadata_values, filter, result_size_hint);
     rebuildMetadataByRow(state, format_settings);
 }
 
-void filterSourceState(SourceState & state, const IColumnFilter & filter, size_t result_size_hint, const FormatSettings & /*format_settings*/)
+void filterSourceState(SourceState & state, IColumnFilterView filter, size_t result_size_hint, const FormatSettings & /*format_settings*/)
 {
     filterVectorInPlace(state.value_values, filter, result_size_hint);
     /// The mapping is indexed by unfiltered nested row; it is rebuilt on the next read.
@@ -796,7 +796,7 @@ static MutableColumnPtr materializeDynamicExactColumn(
     const DataTypeDynamic & dynamic_type)
 {
     DataTypes variant_types{common_exact_type, ColumnDynamic::getSharedVariantDataType()};
-    auto variant_type = std::make_shared<DataTypeVariant>(variant_types);
+    auto variant_type = make_intrusive<DataTypeVariant>(variant_types);
     auto variant_discr_opt = variant_type->tryGetVariantDiscriminator(common_exact_type->getName());
     if (!variant_discr_opt)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find `Parquet` `VARIANT` exact type {} inside `Dynamic` helper variant {}", common_exact_type->getName(), variant_type->getName());

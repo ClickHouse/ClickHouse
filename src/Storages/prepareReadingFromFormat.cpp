@@ -739,7 +739,7 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
             if (!available.has(hive_column.name))
                 available.insert({hive_column.type->createColumn(), hive_column.type, hive_column.name});
         if (!available.columns())
-            available.insert({DataTypeUInt8().createColumn(), std::make_shared<DataTypeUInt8>(), "_dummy"});
+            available.insert({DataTypeUInt8().createColumn(), make_intrusive<DataTypeUInt8>(), "_dummy"});
 
         auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
         if (dag && dag->hasNonDeterministicOrStatefulFunctions())
@@ -1226,7 +1226,7 @@ std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromF
     for (const auto & column : info.source_header)
         if (!lazy_names.contains(column.name))
             main_source_header.insert(column);
-    main_source_header.insert({std::make_shared<DataTypeUInt64>(), "__global_row_index"});
+    main_source_header.insert({make_intrusive<DataTypeUInt64>(), "__global_row_index"});
 
     Block main_format_header;
     for (const auto & column : info.format_header)

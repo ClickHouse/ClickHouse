@@ -118,7 +118,7 @@ DataTypePtr tryBuildExactArrayType(const VectorWithMemoryTracking<VariantValue> 
             return {};
     }
 
-    return std::make_shared<DataTypeArray>(element_type);
+    return make_intrusive<DataTypeArray>(element_type);
 }
 
 bool hasVariantWrapperResidualValue(const IColumn & column, size_t row, const VariantWrapperLayout &)
@@ -753,7 +753,7 @@ VariantValue mergeValues(VariantValue base, const VariantValue & patch, const Fo
 
             return makeObjectValue(
                 std::move(current_fields),
-                std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
+                make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
         }
 
         throw Exception(

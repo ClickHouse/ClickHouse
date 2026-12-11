@@ -1,5 +1,4 @@
 #include <memory>
-#include <numeric>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentThread.h>
 #include <optional>
@@ -16,6 +15,7 @@
 #include <Common/ThreadPool.h>
 #include <Core/Settings.h>
 #include <Common/setThreadName.h>
+#include <Common/iota.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatParserSharedResources.h>
@@ -50,7 +50,7 @@ namespace ErrorCodes
 namespace
 {
 
-void filterMissingValues(BlockMissingValues & missing_values, const IColumnFilter & filter, size_t rows_before_filter)
+void filterMissingValues(BlockMissingValues & missing_values, IColumnFilterView filter, size_t rows_before_filter)
 {
     if (missing_values.empty())
         return;
@@ -75,7 +75,7 @@ void filterMissingValues(BlockMissingValues & missing_values, const IColumnFilte
     missing_values = std::move(filtered_missing_values);
 }
 
-void composeRowNumberFilter(ChunkInfoRowNumbers & row_numbers, const IColumnFilter & filter, size_t rows_before_filter)
+void composeRowNumberFilter(ChunkInfoRowNumbers & row_numbers, IColumnFilterView filter, size_t rows_before_filter)
 {
     if (filter.size() != rows_before_filter)
         throw Exception(
@@ -110,7 +110,7 @@ void composeRowNumberFilter(ChunkInfoRowNumbers & row_numbers, const IColumnFilt
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Too many rows in filter while composing row-number filter");
 }
 
-void updateRowNumberInfoAfterFilter(Chunk & chunk, const IColumnFilter & filter, size_t rows_before_filter)
+void updateRowNumberInfoAfterFilter(Chunk & chunk, IColumnFilterView filter, size_t rows_before_filter)
 {
     auto row_numbers = chunk.getChunkInfos().get<ChunkInfoRowNumbers>();
     if (row_numbers)
@@ -468,7 +468,7 @@ bool ParquetV3BlockInputFormat::applyDeferredPrewhere(Chunk & chunk)
     }
 
     FilterDescription filter_description(*filter_column);
-    const IColumnFilter & filter = *filter_description.data;
+    IColumnFilterView filter = *filter_description.data;
     const size_t rows_after = filter_description.countBytesInFilter();
 
     if (rows_after == 0)
@@ -1080,7 +1080,7 @@ VectorWithMemoryTracking<FileBucketInfoPtr> ParquetBucketSplitter::splitForParal
     for (size_t b = 0; b < num_buckets; ++b)
         bucket_sizes[b] = std::max(bucket_rows[b] / total_rows, total_bytes > 0 ? bucket_bytes[b] / total_bytes : 0.0);
     VectorWithMemoryTracking<size_t> order(num_buckets);
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t{0});
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return bucket_sizes[a] > bucket_sizes[b]; });
 
     VectorWithMemoryTracking<FileBucketInfoPtr> result;

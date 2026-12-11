@@ -31,6 +31,7 @@
 #include <Databases/DatabaseAtomic.h>
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseOverlay.h>
+#include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/System/attachSystemTables.h>
 #include <Storages/System/attachInformationSchemaTables.h>
 #include <Interpreters/CancellationChecker.h>
@@ -234,6 +235,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 min_allocation_size_to_throw_on_memory_limit;
     extern const ServerSettingsUInt64 mmap_cache_size;
     extern const ServerSettingsBool show_addresses_in_stack_traces;
+    extern const ServerSettingsUInt64 shutdown_wait_unfinished;
     extern const ServerSettingsUInt64 thread_pool_queue_size;
     extern const ServerSettingsString uncompressed_cache_policy;
     extern const ServerSettingsUInt64 uncompressed_cache_size;
@@ -423,11 +425,11 @@ void LocalServer::initialize(Poco::Util::Application & self)
     /// The names of the merge directories are derived from the name of the main config file, see
     /// `ConfigProcessor::getConfigMergeFiles`, so without a config file there is nothing to derive
     /// them from and a `config.d` in the current directory would be silently ignored. Process a
-    /// config embedded in the binary in place of the missing file, taking the current directory as
+    /// config embedded in the binary when discovery finds no file, taking the current directory as
     /// the base config path: then `./config.d` and `./conf.d` are merged into it, and running
     /// `clickhouse-local` in a directory with a `config.d` does not additionally require creating
     /// an otherwise empty `config.xml` next to it.
-    if (!fs::exists(pathFromString(config_path)))
+    if (!getClientConfiguration().has("config-file") && !fs::exists(pathFromString(config_path)))
     {
         config_path = "config.xml";
         ConfigProcessor::registerEmbeddedConfig(config_path, "<clickhouse/>");
@@ -1188,9 +1190,14 @@ void LocalServer::cleanup()
 
         if (global_context)
         {
+            /// A refresh creates and exchanges tables, so none may run once the databases shut down.
+            global_context->getRefreshSet().setRefreshesStopped(true);
             /// Wait for the running jobs of the asynchronous table load and cancel the pending ones,
             /// so that they do not race with the shutdown of the databases, as in the server.
             global_context->getAsyncLoader().shutdown();
+            if (!global_context->getRefreshSet().joinBackgroundTasks(
+                    std::chrono::steady_clock::now() + std::chrono::seconds(server_settings[ServerSetting::shutdown_wait_unfinished])))
+                safeExit(std::uncaught_exceptions() ? 1 : 0, LeakCheck::SkipQuietly);
             global_context->shutdown();
             global_context.reset();
         }
