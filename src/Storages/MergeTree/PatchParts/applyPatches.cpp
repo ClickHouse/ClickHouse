@@ -22,6 +22,7 @@
 #include <absl/container/flat_hash_map.h>
 #include <base/types.h>
 #include <algorithm>
+#include <optional>
 
 namespace ProfileEvents
 {
@@ -37,7 +38,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-const PaddedPODArray<UInt64> & getColumnUInt64Data(const Block & block, const String & column_name)
+PaddedSpan<const UInt64> getColumnUInt64Data(const Block & block, const String & column_name)
 {
     return assert_cast<const ColumnUInt64 &>(*block.getByName(column_name).column).getData();
 }
@@ -391,9 +392,9 @@ struct BlockCursor
 {
     size_t num_rows = 0;
     ColumnRawPtrs sorting_key_columns;
-    const PaddedPODArray<UInt64> * block_number = nullptr;
-    const PaddedPODArray<UInt64> * block_offset = nullptr;
-    const PaddedPODArray<UInt64> * versions = nullptr;
+    PaddedSpan<const UInt64> block_number;
+    PaddedSpan<const UInt64> block_offset;
+    std::optional<PaddedSpan<const UInt64>> versions;
 
     /// Group of patch blocks with the same set of updated columns.
     size_t group_idx = 0;
@@ -409,17 +410,18 @@ struct BlockCursor
     BlockCursor(const Block & block, const KeyDescription & sorting_key)
         : num_rows(block.rows())
         , sorting_key_columns(extractRawColumns(block, sorting_key.column_names))
-        , block_number(&getColumnUInt64Data(block, BlockNumberColumn::name))
-        , block_offset(&getColumnUInt64Data(block, BlockOffsetColumn::name))
-        , versions(block.has(PartDataVersionColumn::name) ? &getColumnUInt64Data(block, PartDataVersionColumn::name) : nullptr)
+        , block_number(getColumnUInt64Data(block, BlockNumberColumn::name))
+        , block_offset(getColumnUInt64Data(block, BlockOffsetColumn::name))
     {
+        if (block.has(PartDataVersionColumn::name))
+            versions = getColumnUInt64Data(block, PartDataVersionColumn::name);
     }
 
-    [[nodiscard]] ALWAYS_INLINE size_t blockNumber() const { return (*block_number)[row]; }
-    [[nodiscard]] ALWAYS_INLINE size_t blockOffset() const { return (*block_offset)[row]; }
+    [[nodiscard]] ALWAYS_INLINE size_t blockNumber() const { return block_number[row]; }
+    [[nodiscard]] ALWAYS_INLINE size_t blockOffset() const { return block_offset[row]; }
     [[nodiscard]] ALWAYS_INLINE size_t runLength() const { return run_end - row; }
     [[nodiscard]] ALWAYS_INLINE bool isFinished() const { return row >= num_rows; }
-    [[nodiscard]] ALWAYS_INLINE UInt128 identityAt(size_t i) const { return makeBlockIdentity((*block_number)[i], (*block_offset)[i]); }
+    [[nodiscard]] ALWAYS_INLINE UInt128 identityAt(size_t i) const { return makeBlockIdentity(block_number[i], block_offset[i]); }
 
     [[nodiscard]] ALWAYS_INLINE int compare(const BlockCursor & other, const std::vector<bool> & reverse_flags) const
     {

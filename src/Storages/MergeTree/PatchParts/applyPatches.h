@@ -91,7 +91,7 @@ void applyPatchesToBlock(
     NameSet * patched_columns = nullptr);
 
 /// Helpers defined in applyPatches.cpp, shared with the legacy formats (applyPatchesLegacy.cpp).
-const PaddedPODArray<UInt64> & getColumnUInt64Data(const Block & block, const String & column_name);
+PaddedSpan<const UInt64> getColumnUInt64Data(const Block & block, const String & column_name);
 PaddedPODArray<UInt64> & getColumnUInt64Data(Block & block, const String & column_name);
 bool canApplyPatchInplace(const IColumn & column);
 /// The name of the column of a versions block with the data versions of `column_name`.

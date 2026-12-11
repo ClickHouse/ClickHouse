@@ -153,7 +153,7 @@ class FilterWithCachedCount
                                                   /// think how to handle when the column in not const but has all 0s or all 1s
     /// The filter as a full `UInt8` column. A sparse filter builds it on first use.
     mutable ColumnPtr column = nullptr;
-    mutable const IColumn::Filter * data = nullptr;
+    mutable std::optional<IColumn::FilterView> data;
     mutable size_t cached_count_bytes = -1;
 
     ColumnPtr sparse_column;
@@ -180,7 +180,7 @@ public:
         return column;
     }
 
-    const IColumn::Filter & getData() const
+    IColumn::FilterView getData() const
     {
         if (!column && sparse_column)
             materialize(sparse_column);
