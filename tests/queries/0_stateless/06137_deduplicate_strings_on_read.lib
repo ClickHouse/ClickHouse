@@ -133,8 +133,10 @@ function test_deduplicate_strings_on_read()
     # The values are really deduplicated: the profile event says how many of them were not copied.
     # There are 37 different values, and every one of them is stored once in a block, so the exact number depends on the block size.
     # (The columns cache keeps the columns ordinary, and a subcolumn is read instead of the column for some functions.)
+    # The checks of the profile events and of the limit on the bytes to read below are about a read on one server:
+    # with parallel replicas, every replica reads and counts its own share of the table.
     $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_min_compression_ratio 0 \
-        --use_columns_cache 0 --optimize_functions_to_subcolumns 0 --max_threads 1 \
+        --use_columns_cache 0 --optimize_functions_to_subcolumns 0 --max_threads 1 --enable_parallel_replicas 0 \
         --print-profile-events --profile-events-delay-ms=-1 \
         --query "SELECT sum(cityHash64(repeated)) FROM t FORMAT Null" 2>&1 \
         | grep -o -e 'StringDeduplicationValuesDeduplicated: [0-9]*' -e Exception | sort -u \
@@ -150,7 +152,7 @@ function test_deduplicate_strings_on_read()
     # not only for the next blocks: 65536 values are enough to find it out, and the batch that is being read finishes.
     # (Otherwise all the 150000 values of the block go through the match finder.)
     $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_min_compression_ratio 0 \
-        --use_columns_cache 0 --optimize_functions_to_subcolumns 0 --max_threads 1 \
+        --use_columns_cache 0 --optimize_functions_to_subcolumns 0 --max_threads 1 --enable_parallel_replicas 0 \
         --max_block_size 150000 --preferred_block_size_bytes 0 \
         --print-profile-events --profile-events-delay-ms=-1 \
         --query "SELECT sum(cityHash64(value)) FROM unique_values FORMAT Null" 2>&1 \
@@ -162,7 +164,7 @@ function test_deduplicate_strings_on_read()
     for deduplicate in 0 1
     do
         $CLICKHOUSE_CLIENT --deduplicate_strings_on_read $deduplicate --deduplicate_strings_on_read_min_compression_ratio 0 \
-            --max_bytes_to_read 500000 \
+            --max_bytes_to_read 500000 --enable_parallel_replicas 0 \
             --query "SELECT count() FROM t WHERE NOT ignore(repeated)" 2>&1 \
             | grep -o -m1 'TOO_MANY_BYTES' || echo "The limit on the bytes to read was not reached"
     done
