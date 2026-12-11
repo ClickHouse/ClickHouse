@@ -852,6 +852,8 @@ void StorageMaterializedPostgreSQL::read(
 void StorageMaterializedPostgreSQL::backupData(
     BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
+    /// Read the reset counter before the availability check, for the same reason as in `read`.
+    const UInt64 reset_count_before_backup = nested_reset_count.load();
     checkCoordinatedNestedAvailable(ErrorCodes::CANNOT_BACKUP_TABLE, "back up");
 
     /// The data lives in the nested ReplacingMergeTree table, delegate the backup to it.
@@ -865,6 +867,16 @@ void StorageMaterializedPostgreSQL::backupData(
             getStorageID().getNameForLogs());
 
     nested->backupData(backup_entries_collector, data_path_in_backup, partitions);
+
+    /// The nested table takes the data parts it backs up inside `backupData` (the backup entries hold them). The
+    /// replication handler may have reset and truncated the nested table (to reload the initial snapshot) after the
+    /// availability check, and the share lock of the backup does not block that truncate. As in `read`, an unchanged
+    /// counter here means the parts were not taken from a nested table that is being truncated or reloaded.
+    if (isCoordinatedWrapper() && nested_reset_count.load() != reset_count_before_backup)
+        throw Exception(ErrorCodes::CANNOT_BACKUP_TABLE,
+            "Cannot back up table {}: its nested table is being reloaded with a new initial snapshot. Failing closed "
+            "instead of producing a backup of a partial table. Retry once the table is available",
+            getStorageID().getNameForLogs());
 }
 
 

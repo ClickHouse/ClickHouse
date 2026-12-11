@@ -278,8 +278,9 @@ private:
     /// and updated by replication handler (only once).
     std::atomic<bool> has_nested = false;
 
-    /// Incremented by every `resetNested`. A coordinated `read` compares it before and after building its plan, so a
-    /// read that raced with a truncate-and-reload of the nested table fails instead of returning the emptied table.
+    /// Incremented by every `resetNested`. A coordinated `read` compares it before and after building its plan (and
+    /// `backupData` before and after collecting the parts of the nested table), so a read or a backup that raced with
+    /// a truncate-and-reload of the nested table fails instead of returning the emptied table.
     std::atomic<UInt64> nested_reset_count = 0;
 
     /// Nested table context is a copy of global context, but modified to answer isInternalQuery() == true.
