@@ -108,8 +108,7 @@ public:
         const FilesystemCacheSettings & cache_settings_,
         ThrottlerPtr local_throttler_ = nullptr,
         std::optional<FileCacheKey> custom_cache_key_ = std::nullopt,
-        std::optional<FileCacheOriginInfo> custom_origin_ = std::nullopt,
-        std::optional<std::pair<size_t, size_t>> read_bounds_ = std::nullopt);
+        std::optional<FileCacheOriginInfo> custom_origin_ = std::nullopt);
 
     String name() const override { return "DiskCache"; }
     CacheTier tier() const override { return CacheTier::FilesystemCache; }

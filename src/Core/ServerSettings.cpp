@@ -439,7 +439,7 @@ A value of `0` means that `max_temporary_data_on_disk_ratio_for_serialization_sp
 The limit is within `max_temporary_data_on_disk_size`. The MergeTree setting `serialization_spill_max_temporary_data_size` can lower it for the part writes of a table.
 )", 0) \
     DECLARE(Double, max_temporary_data_on_disk_ratio_for_serialization_spills, 0.3, R"(
-The limit of `max_temporary_data_on_disk_size_for_serialization_spills`, when it is `0`, as a ratio of the total size of the temporary storage: of the disks of `tmp_path` or `tmp_policy` (a local disk counts its whole filesystem), or of the cache of `temporary_data_in_cache`. The size is taken at the server's start.
+The limit of `max_temporary_data_on_disk_size_for_serialization_spills`, when it is `0`, as a ratio of `max_temporary_data_on_disk_size` when it is set (or of the total size of the temporary storage if that is smaller), otherwise of the total size of the temporary storage: of the disks of `tmp_path` or `tmp_policy` (a local disk counts its whole filesystem), or of the cache of `temporary_data_in_cache`. The size is taken at the server's start.
 
 <Note>
 A value of `0` means no limit of its own; `max_temporary_data_on_disk_size` still applies.

@@ -53,7 +53,6 @@ namespace
 
 namespace ErrorCodes
 {
-    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -1339,21 +1338,14 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(
             if (!marks_stream_name)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Marks stream of a view of column {} is not found", name_and_type.name);
 
-            /// The stream's mark indexes come from the part's mark ranges, while the view's marks count comes from the
-            /// serialization's metadata: a view covering fewer granules would be read past its loaded marks. A view has a
-            /// mark per granule and the final mark.
-            size_t num_granules_in_part = data_part_info_for_read->getIndexGranularity().getMarksCountWithoutFinal();
-            if (view->marks_count != num_granules_in_part + 1)
-                throw Exception(
-                    ErrorCodes::CORRUPTED_DATA,
-                    "A view of column {} has {} marks, the part has {} granules",
-                    name_and_type.name, view->marks_count, num_granules_in_part);
+            /// A view has a mark per granule of the part and the final mark, also in a part without a final mark.
+            size_t view_marks_count = data_part_info_for_read->getIndexGranularity().getMarksCountWithoutFinal() + 1;
 
             auto marks_loader = std::make_shared<MergeTreeMarksLoader>(
                 data_part_info_for_read,
                 mark_cache,
                 *marks_stream_name + DATA_FILE_EXTENSION,
-                view->marks_count,
+                view_marks_count,
                 data_part_info_for_read->getIndexGranularityInfo(),
                 settings.save_marks_in_cache,
                 settings.read_settings,
@@ -1381,7 +1373,7 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(
 
             auto stream = std::make_unique<MergeTreeReaderStreamSingleColumn>(
                 data_part_info_for_read->getDataPartStorage(), stream_name, DATA_FILE_EXTENSION,
-                view->marks_count, all_mark_ranges, stream_settings,
+                view_marks_count, all_mark_ranges, stream_settings,
                 uncompressed_cache, data_file_size,
                 marks_loader, profile_callback, clock_type,
                 std::move(file_view));
@@ -1742,6 +1734,13 @@ void MergeTreeReaderWide::prefetchForColumn(
         /// prefetch is either at a wrong offset or the prefix is already deserialized, and the only effect is
         /// creating the stream again and reading the file a second time.
         if (ISerialization::isMetadataStream(substream_path) && (prefix_deserialized || from_mark != 0))
+            return;
+
+        /// A data stream that starts with a prefix (like `DictionaryKeys` of `LowCardinality`) is moved to its start by
+        /// the prefix read, so a prefetch at a later mark before the prefix is read is thrown away. A Wide part keeps the
+        /// prefix in the data stream.
+        if (!prefix_deserialized && from_mark != 0
+            && ISerialization::hasPrefix(substream_path, /*use_specialized_prefixes_and_suffixes_substreams=*/ false))
             return;
 
         ResolvedSubstream computed;

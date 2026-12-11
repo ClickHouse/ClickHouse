@@ -2225,11 +2225,12 @@ void Context::setSerializationSpillsLimit(size_t max_size, double max_size_ratio
     if (shared->serialization_spills_parent_scope)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The limit of the temporary data of serialization spills is already set");
 
-    if (!max_size && max_size_ratio > 0 && !shared->temporary_storage_total_size)
+    auto settings = shared->root_temp_data_on_disk->getSettings();
+    const size_t root_max_size = settings.max_size_on_disk;
+    if (!max_size && max_size_ratio > 0 && !root_max_size && !shared->temporary_storage_total_size)
         LOG_WARNING(shared->log, "The total size of the temporary storage is unknown, so the serialization spills of part writes have no limit of their own");
 
-    auto settings = shared->root_temp_data_on_disk->getSettings();
-    settings.max_size_on_disk = getTemporaryDataLimit(max_size, max_size_ratio, shared->temporary_storage_total_size);
+    settings.max_size_on_disk = getTemporaryDataLimit(max_size, max_size_ratio, root_max_size, shared->temporary_storage_total_size);
     if (settings.max_size_on_disk)
         LOG_DEBUG(shared->log, "The serialization spills of part writes are limited to {} of the temporary storage",
             ReadableSize(settings.max_size_on_disk));

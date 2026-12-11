@@ -1133,7 +1133,7 @@ void IMergeTreeDataPart::registerMarkCacheKey(UInt128 key) const
 {
     std::lock_guard lock(registered_mark_cache_keys_mutex);
     if (!registered_mark_cache_keys)
-        registered_mark_cache_keys = std::make_unique<std::unordered_set<UInt128, UInt128TrivialHash>>();
+        registered_mark_cache_keys = makeServerOwned<MarkCacheKeys>();
     registered_mark_cache_keys->insert(key);
 }
 

@@ -106,14 +106,14 @@ void MergeTreeReaderStream::init()
     const String data_file_name = path_prefix + data_file_extension;
     const String view_file_name = file_view ? data_file_name + "#" + std::to_string(file_view->begin) : data_file_name;
 
-    /// The reader bounds its reads at the right offset of its last mark, see `adjustRightMark`, and a view at its slice.
-    /// Knowing it up front lets a pipeline stage that reads before the bound is set, such as the encryption header,
-    /// already use it.
+    /// The reader bounds its reads at the right offset of its last mark, see `adjustRightMark`. Knowing it up front lets
+    /// a pipeline stage that reads before the bound is set, such as the encryption header, already use it. A view bounds
+    /// its reads to its slice itself, so the pipeline only bounds the header read.
     const size_t right_offset = file_view ? 0 : getRightOffset(getLastMark(all_mark_ranges));
     auto set_initial_bounds = [this, right_offset](ReadPipeline & pipeline)
     {
         if (file_view)
-            pipeline.setInitialReadBounds(file_view->begin, file_view->end, /*bound_cache_reads=*/ true);
+            pipeline.boundEncryptionHeaderRead();
         else if (right_offset)
             pipeline.setInitialReadUntilPosition(right_offset);
     };

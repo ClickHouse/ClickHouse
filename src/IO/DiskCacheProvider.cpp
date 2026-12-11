@@ -519,14 +519,12 @@ DiskCacheProvider::DiskCacheProvider(
     const FilesystemCacheSettings & cache_settings_,
     ThrottlerPtr local_throttler_,
     std::optional<FileCacheKey> custom_cache_key_,
-    std::optional<FileCacheOriginInfo> custom_origin_,
-    std::optional<std::pair<size_t, size_t>> read_bounds_)
+    std::optional<FileCacheOriginInfo> custom_origin_)
     : cache(std::move(cache_))
     , cache_settings(cache_settings_)
     , local_throttler(std::move(local_throttler_))
     , custom_cache_key(std::move(custom_cache_key_))
     , custom_origin(std::move(custom_origin_))
-    , read_bounds(read_bounds_)
     /// 16 keep-alive anchors, untracked metrics; `EqualWeightFunction` makes the
     /// byte cap an entry count.
     , reader_anchors(CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/16)

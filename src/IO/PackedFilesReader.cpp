@@ -169,9 +169,9 @@ std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::readFile(
     /// So just disable them.
     ReadPipeline pipeline;
     disk->prepareRead(data_file_name, patchSettings(settings, size), read_hint, pipeline);
-    /// Only the header read: the cache aligns the reads of the file as for any file, so that it also caches the small
-    /// files next to it in the archive for their reads.
-    pipeline.setInitialReadBounds(offset, offset + size, /*bound_cache_reads=*/ false);
+    /// The view sets no cache bounds: the cache aligns the reads of the file as for any file, so that it also caches the
+    /// small files next to it in the archive for their reads.
+    pipeline.boundEncryptionHeaderRead();
     return viewMember(pipeline.build(), file_name, offset, size);
 }
 

@@ -389,6 +389,15 @@ public:
     /// The written bytes already count in the disk's free space, so the reservations go whole.
     void releaseUnusedReservation() override { reservations.clear(); }
 
+    /// For the same reason, as merges do with their reservation.
+    void shrinkReservation(size_t unused) override
+    {
+        if (reservations.empty())
+            return;
+        reservations.resize(1);
+        reservations.front()->update(unused);
+    }
+
     [[nodiscard]] String describeFilePath() const override
     {
         return fmt::format("disk({})://{}/{}", disk->getName(), disk->getPath(), path_to_file);
@@ -748,14 +757,20 @@ TemporaryFileProvider createTemporaryFileProvider(DistributedCacheTag)
 }
 #endif
 
-size_t getTemporaryDataLimit(size_t max_size, double max_size_ratio, std::optional<UInt64> total_size)
+size_t getTemporaryDataLimit(size_t max_size, double max_size_ratio, size_t root_max_size, std::optional<UInt64> total_size)
 {
     if (max_size)
         return max_size;
-    if (max_size_ratio <= 0 || !total_size)
+    if (max_size_ratio <= 0)
+        return 0;
+
+    std::optional<UInt64> base = total_size;
+    if (root_max_size)
+        base = total_size ? std::min<UInt64>(root_max_size, *total_size) : root_max_size;
+    if (!base)
         return 0;
     /// At least one byte, since 0 means no limit.
-    return std::max<size_t>(1, static_cast<size_t>(max_size_ratio * static_cast<double>(*total_size)));
+    return std::max<size_t>(1, static_cast<size_t>(max_size_ratio * static_cast<double>(*base)));
 }
 
 TemporaryDataOnDiskScopePtr TemporaryDataOnDiskScope::childScope(TemporaryDataMetrics metrics_, UInt64 buffer_size_, String compression_codec_)
@@ -1092,6 +1107,8 @@ void TemporaryDataBuffer::updateAllocAndCheck()
     parent->deltaAllocAndCheck(
         compressed_delta - static_cast<ssize_t>(from_reservation), uncompressed_delta, static_cast<size_t>(compressed_delta));
     reserved -= from_reservation;
+    if (from_reservation)
+        file_holder->shrinkReservation(reserved);
     stat.compressed_size = new_compressed_size;
     stat.uncompressed_size = new_uncompressed_size;
 

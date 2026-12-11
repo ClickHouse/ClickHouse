@@ -1915,16 +1915,24 @@ catch (...)
     throw;
 }
 
-/// A limit of temporary data in bytes wins over a ratio; a ratio applies to a known total size only.
+/// A limit of temporary data in bytes wins over a ratio; a ratio applies to the root limit capped by the total size, or
+/// to the one of them that is known.
 TEST(TemporaryDataLimit, BytesOrRatioOfTotalSize)
 {
-    ASSERT_EQ(getTemporaryDataLimit(100, 0.5, 1000), 100);
-    ASSERT_EQ(getTemporaryDataLimit(100, 0.5, std::nullopt), 100);
-    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, 1000), 300);
-    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, std::nullopt), 0);
-    ASSERT_EQ(getTemporaryDataLimit(0, 0, 1000), 0);
+    ASSERT_EQ(getTemporaryDataLimit(100, 0.5, 0, 1000), 100);
+    ASSERT_EQ(getTemporaryDataLimit(100, 0.5, 0, std::nullopt), 100);
+    ASSERT_EQ(getTemporaryDataLimit(100, 0.5, 10, 1000), 100);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, 0, 1000), 300);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, 0, std::nullopt), 0);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0, 0, 1000), 0);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0, 100, 1000), 0);
     /// A ratio that rounds down to nothing still limits, since 0 means no limit.
-    ASSERT_EQ(getTemporaryDataLimit(0, 0.001, 10), 1);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.001, 0, 10), 1);
+
+    /// A root limit smaller than the total size, larger than it, and with the total size unknown.
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, 100, 1000), 30);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, 10000, 1000), 300);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, 100, std::nullopt), 30);
 }
 
 /// The reservation of a temporary buffer in the cache grows while it is written. A refusal by a limit of the scopes
@@ -1991,6 +1999,88 @@ catch (...)
 {
     LOG_ERROR(testLog(), "{}", getCurrentExceptionMessage(true));
     throw;
+}
+
+namespace
+{
+
+/// A local disk that counts the bytes its live reservations hold.
+class DiskLocalCountingReservations final : public DiskLocal
+{
+public:
+    using DiskLocal::DiskLocal;
+    using DiskLocal::reserve;
+
+    ReservationPtr reserve(UInt64 bytes) override
+    {
+        auto reservation = DiskLocal::reserve(bytes);
+        if (!reservation)
+            return {};
+        return std::make_unique<CountedReservation>(std::move(reservation), reserved_bytes);
+    }
+
+    size_t reserved_bytes = 0;
+
+private:
+    class CountedReservation final : public IReservation
+    {
+    public:
+        CountedReservation(ReservationPtr impl_, size_t & counter_) : impl(std::move(impl_)), counter(counter_) { counter += impl->getSize(); }
+        ~CountedReservation() override { counter -= impl->getSize(); }
+
+        UInt64 getSize() const override { return impl->getSize(); }
+        std::optional<UInt64> getUnreservedSpace() const override { return impl->getUnreservedSpace(); }
+        DiskPtr getDisk(size_t i) const override { return impl->getDisk(i); }
+        Disks getDisks() const override { return impl->getDisks(); }
+
+        void update(UInt64 new_size) override
+        {
+            counter -= impl->getSize();
+            impl->update(new_size);
+            counter += new_size;
+        }
+
+    private:
+        ReservationPtr impl;
+        size_t & counter;
+    };
+};
+
+}
+
+/// A temporary file on a local disk keeps reserved only what its writes have not used yet, since the disk counts the
+/// written bytes as used space already.
+TEST(TemporaryDataOnLocalDisk, ReservationShrinksAsWritten)
+{
+    DiskPtr directory;
+    SCOPE_EXIT_SAFE(destroyDisk(directory));
+    directory = createDisk("temporary_data_local_reservation_test_dir");
+
+    auto disk = std::make_shared<DiskLocalCountingReservations>("local_disk", directory->getPath());
+    VolumePtr volume = std::make_shared<SingleDiskVolume>("volume", disk);
+    auto tmp_data_scope = std::make_shared<TemporaryDataOnDiskScope>(TemporaryDataOnDiskSettings{}, volume);
+
+    const std::string data(100, 'a');
+    {
+        auto reserved = TemporaryDataBuffer::tryCreateWithReservation(tmp_data_scope, 2_KiB);
+        ASSERT_EQ(reserved.result, TemporaryDataReserveResult::Reserved);
+        auto & buffer = *reserved.buffer;
+        ASSERT_EQ(disk->reserved_bytes, 2_KiB);
+
+        buffer.write(data.data(), data.size());
+        buffer.flushToFile();
+        ASSERT_EQ(disk->reserved_bytes, 2_KiB - buffer.getStat().compressed_size);
+
+        /// The unused part of the two reservations stays reserved, in one of them.
+        ASSERT_EQ(buffer.tryReserveMore(2_KiB), TemporaryDataReserveResult::Reserved);
+        buffer.write(data.data(), data.size());
+        buffer.flushToFile();
+        ASSERT_EQ(disk->reserved_bytes, 4_KiB - buffer.getStat().compressed_size);
+
+        buffer.finishWriting();
+        ASSERT_EQ(disk->reserved_bytes, 0);
+    }
+    ASSERT_EQ(tmp_data_scope->currentCompressedSize(), 0);
 }
 
 /// With a fallback volume, a temporary file is written to the cache while the cache has space for it,

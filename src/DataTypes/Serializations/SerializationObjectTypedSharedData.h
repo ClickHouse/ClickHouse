@@ -27,7 +27,7 @@ extern const int NOT_IMPLEMENTED;
 ///   granule in Compact parts. In Wide parts the suffix appends a record:
 ///   - v1, or v2 with <has regions> = 0 before it: per path, <compressed bytes> <uncompressed bytes> of the path's data
 ///     in the plain layout; paths share compressed blocks, so the compressed bytes are apportioned by the stream's ratio;
-///   - v2 with <has regions> = 1: <marks per region>, then per path <number of substreams> and per substream <name>
+///   - v2 with <has regions> = 1: per path <number of substreams> and per substream <name>
 ///     <compressed bytes> <uncompressed bytes> <marks slice bytes> of its region and marks slice.
 /// - ObjectTypedSharedDataPathsData (.paths_data): per granule, per path: <the path's data of the granule, prefix and
 ///   all substreams of the path type, serialized like a column of a Compact part with a fresh state>. A block is cut
@@ -125,8 +125,6 @@ public:
         MergeTreeObjectTypedSharedDataSerializationVersion serialization_version = MergeTreeObjectTypedSharedDataSerializationVersion::V1;
         /// v2 Wide parts only: the regions are written; false in a part with the plain layout alone.
         bool has_regions = false;
-        /// With regions: the marks in the slice of every substream, one per granule plus the final mark.
-        size_t region_marks_count = 0;
         std::vector<PathRecord> path_records;
     };
     using HeaderPtr = std::shared_ptr<const Header>;

@@ -1049,13 +1049,6 @@ SerializationObjectTypedSharedData::HeaderPtr readHeader(ReadBuffer & stream, si
         UInt64 has_regions = 0;
         readVarUInt(has_regions, stream);
         header->has_regions = has_regions != 0;
-        if (header->has_regions)
-        {
-            readVarUInt(header->region_marks_count, stream);
-            /// Every region has a mark per granule and the final mark.
-            if (header->region_marks_count == 0)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "The header of the typed shared data of Object has regions without marks");
-        }
     }
 
     /// The record is the last thing in the header stream, so bytes after it mean a record of other paths than the type's.
@@ -1138,11 +1131,7 @@ void writeHeaderSuffix(
     auto * stream = getStream(ISerialization::Substream::ObjectTypedSharedDataHeader, settings);
 
     if (state.header.serialization_version == Version::V2)
-    {
         writeVarUInt(state.header.has_regions ? 1 : 0, *stream);
-        if (state.header.has_regions)
-            writeVarUInt(state.header.region_marks_count, *stream);
-    }
 
     if (state.header.has_regions)
     {
@@ -1189,7 +1178,6 @@ void writeRegions(
     ISerialization::SerializeBinaryBulkSettings & settings)
 {
     size_t num_granules = state.paths_buffer->numGranules();
-    state.header.region_marks_count = num_granules + 1;
     state.header.path_records.assign(paths.size(), {});
 
     RegionsWriter regions_writer(paths, settings, num_granules, state.header.path_records);
@@ -1270,7 +1258,6 @@ makeRegionViews(const SerializationObjectTypedSharedData::Header & header, size_
         view->end = region.region_begin + region.size.compressed;
         view->marks_begin = region.marks_begin;
         view->marks_end = region.marks_end;
-        view->marks_count = header.region_marks_count;
         views.push_back(std::move(view));
     }
     return views;

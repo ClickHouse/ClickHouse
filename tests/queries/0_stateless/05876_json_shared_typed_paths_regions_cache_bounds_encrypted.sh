@@ -71,3 +71,50 @@ for storage in full packed; do
 
     $CLICKHOUSE_CLIENT -q "DROP TABLE t_cache_bounds_encrypted_$storage"
 done
+
+# The members of a packed part get no cache bounds, only their encryption header reads do: the cache aligns a member's
+# reads as for any file, so the file segment of the first read of a small packed part spans the members next to it, and
+# a read of another column creates no new segment. Both orders, so that one of them reads a member past the members
+# read first.
+cache_name="${CLICKHOUSE_TEST_UNIQUE_NAME}_members"
+$CLICKHOUSE_CLIENT -m -q "
+DROP TABLE IF EXISTS t_cache_bounds_encrypted_members;
+CREATE TABLE t_cache_bounds_encrypted_members (x UInt64, y UInt64, z UInt64)
+ENGINE = MergeTree ORDER BY x
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 1073741824,
+         disk = disk(type = encrypted,
+                     key = '1234567812345678',
+                     path = '${cache_name}_encrypted/',
+                     disk = disk(type = cache,
+                                 max_size = '1Gi',
+                                 max_file_segment_size = '40Mi',
+                                 boundary_alignment = '1Mi',
+                                 cache_on_write_operations = 0,
+                                 path = '$cache_name',
+                                 name = '$cache_name',
+                                 disk = 's3_disk'));
+INSERT INTO t_cache_bounds_encrypted_members SELECT number, number * 3, number * 7 FROM numbers(1000);
+"
+
+for reader in default executor; do
+    if [ "$reader" = executor ]; then reader_settings=", use_reader_executor = 1, remote_filesystem_read_method = 'read'"; else reader_settings=""; fi
+    for order in "y z" "z y"; do
+        read -r first second <<< "$order"
+        $CLICKHOUSE_CLIENT -m -q "
+        SYSTEM DROP FILESYSTEM CACHE '$cache_name';
+        SET enable_filesystem_cache = 1, read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 0, force_read_through_distributed_cache = 0,
+            enable_reads_from_columns_cache = 0, use_uncompressed_cache = 0 $reader_settings;
+        SELECT $first FROM t_cache_bounds_encrypted_members FORMAT Null;
+        CREATE TEMPORARY TABLE segments AS
+            SELECT arraySort(groupArray((file_segment_range_begin, file_segment_range_end))) AS ranges FROM system.filesystem_cache WHERE cache_name = '$cache_name';
+        SELECT $second FROM t_cache_bounds_encrypted_members FORMAT Null;
+        SELECT 'members $reader $first $second',
+            (SELECT any(part_storage_type) FROM system.parts WHERE database = currentDatabase() AND table = 't_cache_bounds_encrypted_members' AND active),
+            length((SELECT ranges FROM segments)) > 0,
+            (SELECT arraySort(groupArray((file_segment_range_begin, file_segment_range_end))) FROM system.filesystem_cache WHERE cache_name = '$cache_name')
+                = (SELECT ranges FROM segments);
+        "
+    done
+done
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_cache_bounds_encrypted_members"

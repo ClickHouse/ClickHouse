@@ -511,7 +511,7 @@ What a part write does when an error loses serialized data already spilled to th
 
 Possible values:
 - `throw` - the part write fails.
-- `skip` - the part is written without what the serialization built from the spilled data: for JSON columns, without the regions of the `SHARED` typed paths, which are then read from the plain layout.
+- `skip` - the part is written without what the serialization built from the spilled data: for JSON columns, without the regions of the `SHARED` typed paths, which are then read from the plain layout. Data lost while the regions are written leaves the regions written before it in the part, unread until the part is merged: up to the size of the `SHARED` typed paths' data.
 )", 0, \
         {"26.12", "throw", "throw", "New setting"}) \
     DECLARE(Bool, serialization_spill_to_part_disk_only, false, R"(

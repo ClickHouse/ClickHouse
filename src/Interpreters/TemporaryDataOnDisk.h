@@ -147,9 +147,10 @@ struct TemporaryDataScopeRequest
     std::optional<ProfileEvents::Event> bytes_uncompressed = {};
 };
 
-/// A limit of temporary data given as `max_size` bytes, or when they are 0 as `max_size_ratio` of `total_size`; 0 for
-/// none, also when the ratio is given and the total size is unknown.
-size_t getTemporaryDataLimit(size_t max_size, double max_size_ratio, std::optional<UInt64> total_size);
+/// A limit of temporary data given as `max_size` bytes, or when they are 0 as `max_size_ratio` of the space it can take:
+/// `root_max_size`, the limit of the whole temporary data, capped by `total_size`, the size of the temporary storage. 0
+/// for none, also when the ratio is given and neither size is known.
+size_t getTemporaryDataLimit(size_t max_size, double max_size_ratio, size_t root_max_size, std::optional<UInt64> total_size);
 
 /*
  * Used to account amount of temporary data written to disk.
@@ -300,6 +301,9 @@ public:
     virtual TemporaryDataReserveResult tryReserveMore(size_t /*bytes*/) { return TemporaryDataReserveResult::Reserved; }
     /// Returns what the writes have not used of the reservations, for backends that can.
     virtual void releaseUnusedReservation() {}
+    /// Lowers the reservations to the `unused` bytes the writes have not used yet, for backends that count the written
+    /// bytes as used space besides the reservations.
+    virtual void shrinkReservation(size_t /*unused*/) {}
 
     /// Get location for logging
     [[nodiscard]] virtual String describeFilePath() const = 0;
