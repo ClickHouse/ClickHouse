@@ -90,7 +90,8 @@ This is different from the function [`if`](/reference/functions/regular-function
 which is replaced by one of its branches only if the other branch is invalid, and otherwise calculates the common type of the branches.
 
 The condition is evaluated every time the query is analyzed, including the analysis that only finds the structure of a view.
-A subquery is not executed then, so the condition must not depend on a subquery.
+A subquery is not executed then, so the condition must not depend on a subquery:
+neither on its value, nor on the type of an expression or of a column that is calculated from it.
 
 The function is useful in a query that is generated for a table with unknown column types,
 in combination with functions like [`toTypeName`](/reference/functions/regular-functions/other-functions#toTypeName)

@@ -1973,8 +1973,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
           * When the query is only analyzed, for the structure of a view or of a table created from it,
           * there is a placeholder in place of its result, and the choice would be made by the placeholder.
           * The resolved condition does not always tell that: `if` and `multiIf` with a constant condition and
-          * an invalid argument are replaced by the chosen argument. So the scalar subqueries that take part
-          * in the resolution of the condition are counted, see `scalar_subquery_dependency_events`.
+          * an invalid argument are replaced by the chosen argument, and the type of an expression or of a column
+          * can depend on such a choice. So the scalar subqueries that take part in the resolution of the condition
+          * are counted, along with the uses of what was resolved with them, see `scalar_subquery_dependency_events`.
           */
         checkFunctionNodeHasEmptyNullsAction(*function_node_ptr);
 
@@ -3588,6 +3589,17 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 const auto & argument_type = function_data_type_argument_types[i];
                 auto column_name_and_type = NameAndTypePair{lambda_argument_names[i], argument_type};
                 lambda_arguments.push_back(std::make_shared<ColumnNode>(std::move(column_name_and_type), lambda_to_resolve_typed.getArgumentsTyped()));
+            }
+
+            /// The types of the arguments of the lambda are calculated from the other arguments of the function,
+            /// see `scalar_subquery_dependency_events`.
+            for (const auto & function_argument : function_arguments)
+            {
+                if (dependsOnScalarSubquery(function_argument))
+                {
+                    column_sources_depending_on_scalar_subquery.insert(lambda_to_resolve_typed.getArgumentsTyped());
+                    break;
+                }
             }
 
             /// Record the resolved argument types on the lambda arguments node so the planner

@@ -458,8 +458,12 @@ private:
     bool early_short_circuit_type_inference_failed = false;
 
     /** Counts the events that make the expression in resolve process depend on a scalar subquery:
-      * an evaluation of a scalar subquery (see `evaluateScalarSubqueryIfNeeded`), and a reuse of an expression
-      * whose resolution has counted such events (an alias, a cached identifier, an already resolved node).
+      * - an evaluation of a scalar subquery (see `evaluateScalarSubqueryIfNeeded`);
+      * - a reuse of an expression whose resolution has counted such events: an alias, a cached identifier,
+      *   an already resolved node, an argument of a lambda that is called;
+      * - a use of a column that stands for such an expression, so its type depends on it: a column of a subquery
+      *   or of a union, of `ARRAY JOIN`, of `JOIN ... USING`, an argument of a lambda of a higher-order function,
+      *   a column matched by an asterisk (see `dependsOnScalarSubquery`).
       * The function `staticIf` compares the counter before and after the resolution of its condition.
       * It is not enough to look at the resolved condition: the functions `if` and `multiIf` with a constant
       * condition and an invalid argument are replaced by the chosen argument, which keeps no trace of the condition,
@@ -470,6 +474,20 @@ private:
     /// Expressions whose resolution has counted events in `scalar_subquery_dependency_events`:
     /// the resolved ones, and the ones with an alias as they were before the resolution (an alias refers to them).
     UnorderedSetWithMemoryTracking<QueryTreeNodePtr> nodes_depending_on_scalar_subquery;
+
+    /// The sources of columns all of which have types that depend on a scalar subquery:
+    /// the arguments of a lambda of a higher-order function, the table of a recursive CTE.
+    UnorderedSetWithMemoryTracking<QueryTreeNodePtr> column_sources_depending_on_scalar_subquery;
+
+    /// Is the resolved node an expression from `nodes_depending_on_scalar_subquery`, a column that stands
+    /// for such an expression, or a function of them (a compound identifier of a column is a function of it).
+    [[nodiscard]] bool dependsOnScalarSubquery(const QueryTreeNodePtr & node) const;
+
+    /// The same for the expressions in the given position of the projection of a subquery or of every query of a union.
+    [[nodiscard]] bool isProjectionDependingOnScalarSubquery(const QueryTreeNodePtr & query_or_union_node, size_t position) const;
+
+    /// The same for the columns of `JOIN ... USING` with the given name: a column of one side gets the common type of both.
+    [[nodiscard]] bool isJoinUsingColumnDependingOnScalarSubquery(const QueryTreeNodePtr & join_tree_node, const String & column_name) const;
 
     /// True while arguments of a table function are resolved. Table functions are resolved
     /// into storages even in only-analyze mode (the storage is required to infer the query

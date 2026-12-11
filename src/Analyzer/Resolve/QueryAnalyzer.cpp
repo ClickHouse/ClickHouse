@@ -1482,6 +1482,144 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
     return result_aggregate_function_name;
 }
 
+bool QueryAnalyzer::isProjectionDependingOnScalarSubquery(const QueryTreeNodePtr & query_or_union_node, size_t position) const
+{
+    if (const auto * query_node = query_or_union_node->as<QueryNode>())
+    {
+        const auto & projection_nodes = query_node->getProjection().getNodes();
+        return position < projection_nodes.size() && dependsOnScalarSubquery(projection_nodes[position]);
+    }
+
+    if (const auto * union_node = query_or_union_node->as<UnionNode>())
+    {
+        for (const auto & query : union_node->getQueries().getNodes())
+            if (isProjectionDependingOnScalarSubquery(query, position))
+                return true;
+    }
+
+    return false;
+}
+
+bool QueryAnalyzer::isJoinUsingColumnDependingOnScalarSubquery(const QueryTreeNodePtr & join_tree_node, const String & column_name) const
+{
+    if (!join_tree_node)
+        return false;
+
+    if (const auto * join_node = join_tree_node->as<JoinNode>())
+    {
+        if (join_node->isUsingJoinExpression())
+        {
+            for (const auto & using_node : join_node->getJoinExpression()->as<ListNode &>().getNodes())
+            {
+                /// It is not a column until the join is resolved.
+                const auto * using_column_node = using_node->as<ColumnNode>();
+                if (using_column_node && using_column_node->getColumnName() == column_name && dependsOnScalarSubquery(using_node))
+                    return true;
+            }
+        }
+
+        return isJoinUsingColumnDependingOnScalarSubquery(join_node->getLeftTableExpressionNode(), column_name)
+            || isJoinUsingColumnDependingOnScalarSubquery(join_node->getRightTableExpressionNode(), column_name);
+    }
+
+    if (const auto * cross_join_node = join_tree_node->as<CrossJoinNode>())
+    {
+        for (const auto & table_expression : cross_join_node->getTableExpressions())
+            if (isJoinUsingColumnDependingOnScalarSubquery(table_expression, column_name))
+                return true;
+
+        return false;
+    }
+
+    if (const auto * array_join_node = join_tree_node->as<ArrayJoinNode>())
+        return isJoinUsingColumnDependingOnScalarSubquery(array_join_node->getTableExpressionNode(), column_name);
+
+    return false;
+}
+
+/** See `scalar_subquery_dependency_events`.
+  * A column that stands for an expression resolved elsewhere has no trace of that expression, only its type.
+  * The expression is found by the source of the column and its name, because the column nodes are copied freely.
+  */
+bool QueryAnalyzer::dependsOnScalarSubquery(const QueryTreeNodePtr & node) const
+{
+    if (nodes_depending_on_scalar_subquery.empty() && column_sources_depending_on_scalar_subquery.empty())
+        return false;
+
+    if (nodes_depending_on_scalar_subquery.contains(node))
+        return true;
+
+    checkStackSize();
+
+    /// A compound identifier of a column is a function of it. The column of `JOIN ... USING` is the list of the columns of both sides.
+    if (node->getNodeType() == QueryTreeNodeType::FUNCTION || node->getNodeType() == QueryTreeNodeType::LIST)
+    {
+        const auto & nodes = node->getNodeType() == QueryTreeNodeType::FUNCTION
+            ? node->as<FunctionNode &>().getArguments().getNodes()
+            : node->as<ListNode &>().getNodes();
+
+        for (const auto & element : nodes)
+            if (dependsOnScalarSubquery(element))
+                return true;
+
+        return false;
+    }
+
+    const auto * column_node = node->as<ColumnNode>();
+    if (!column_node)
+        return false;
+
+    if (column_node->hasExpression() && dependsOnScalarSubquery(column_node->getExpression()))
+        return true;
+
+    auto column_source = column_node->getColumnSourceOrNull();
+    if (!column_source)
+        return false;
+
+    /// An argument of a lambda of a higher-order function, a column of the table of a recursive CTE.
+    if (column_sources_depending_on_scalar_subquery.contains(column_source))
+        return true;
+
+    const auto & column_name = column_node->getColumnName();
+
+    if (const auto * array_join_node = column_source->as<ArrayJoinNode>())
+    {
+        /// The column in hand can be a copy: its expression is a copy as well, and it is not what was resolved.
+        for (const auto & join_expression : array_join_node->getJoinExpressions().getNodes())
+        {
+            const auto * join_expression_column = join_expression->as<ColumnNode>();
+            if (join_expression_column
+                && join_expression_column->getColumnName() == column_name
+                && join_expression_column->hasExpression()
+                && dependsOnScalarSubquery(join_expression_column->getExpression()))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// The columns of a union are named by its first query.
+    const IQueryTreeNode * query_node_with_names = column_source.get();
+    while (const auto * union_node = query_node_with_names->as<UnionNode>())
+    {
+        const auto & queries = union_node->getQueries().getNodes();
+        if (queries.empty())
+            return false;
+        query_node_with_names = queries.front().get();
+    }
+
+    const auto * query_node = query_node_with_names->as<QueryNode>();
+    if (!query_node)
+        return false;
+
+    const auto & projection_columns = query_node->getProjectionColumns();
+    for (size_t position = 0; position < projection_columns.size(); ++position)
+        if (projection_columns[position].name == column_name && isProjectionDependingOnScalarSubquery(column_source, position))
+            return true;
+
+    return false;
+}
+
 /** Resolve identifier from scope aliases.
   *
   * Resolve strategy:
@@ -1558,7 +1696,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
 
     /// The expression of the alias was already resolved in its place, with a scalar subquery. The copy that
     /// is resolved below starts from what is left of it, and a subquery may not be evaluated again.
-    if (nodes_depending_on_scalar_subquery.contains(alias_node))
+    /// Or the alias is of a column that stands for such an expression (a column of `ARRAY JOIN`).
+    if (dependsOnScalarSubquery(alias_node))
         ++scalar_subquery_dependency_events;
 
     auto node_type = alias_node->getNodeType();
@@ -2059,6 +2198,29 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
             resolve_result.resolved_identifier = std::move(function_node);
             resolve_result.resolve_place = IdentifierResolvePlace::NILADIC_FUNCTION;
         }
+    }
+
+    /** An argument of a lambda and a column of a table expression are returned as they are, nothing is resolved here.
+      * But the argument can be an expression that was resolved with a scalar subquery before the lambda was called,
+      * and the column can stand for such an expression. The identifiers found in parent scopes have been checked there.
+      */
+    if (resolve_result.resolved_identifier
+        && (resolve_result.isResolvedFromExpressionArguments() || resolve_result.isResolvedFromJoinTree())
+        && !(nodes_depending_on_scalar_subquery.empty() && column_sources_depending_on_scalar_subquery.empty()))
+    {
+        bool depends_on_scalar_subquery = dependsOnScalarSubquery(resolve_result.resolved_identifier);
+
+        /// A column of one side of `JOIN ... USING` is returned with the common type of the columns of both sides.
+        if (!depends_on_scalar_subquery && resolve_result.isResolvedFromJoinTree())
+        {
+            const auto * resolved_column_node = resolve_result.resolved_identifier->as<ColumnNode>();
+            const auto * query_node = scope.scope_node->as<QueryNode>();
+            if (resolved_column_node && query_node)
+                depends_on_scalar_subquery = isJoinUsingColumnDependingOnScalarSubquery(query_node->getJoinTreeNode(), resolved_column_node->getColumnName());
+        }
+
+        if (depends_on_scalar_subquery)
+            ++scalar_subquery_dependency_events;
     }
 
     /// It is remembered along with the result in the cache, see above.
@@ -3343,6 +3505,17 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         matched_expression_nodes_with_names = resolveQualifiedMatcher(matcher_node, scope);
     else
         matched_expression_nodes_with_names = resolveUnqualifiedMatcher(matcher_node, scope);
+
+    /// The matched columns are taken from the table expressions without the resolution of identifiers,
+    /// see `scalar_subquery_dependency_events`.
+    for (const auto & [matched_node, _] : matched_expression_nodes_with_names)
+    {
+        if (dependsOnScalarSubquery(matched_node))
+        {
+            ++scalar_subquery_dependency_events;
+            break;
+        }
+    }
 
     auto * join_tree_scope = findNearestScopeWithNonEmpty(scope, &IdentifierResolveScope::registered_table_expression_nodes);
 
@@ -4757,6 +4930,10 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                 correctColumnExpressionType(column_node, scope.context);
             }
 
+            /// A column that is already in the expression, e.g. a matched column inside a column transformer.
+            if (dependsOnScalarSubquery(node))
+                ++scalar_subquery_dependency_events;
+
             if (result_projection_names.empty())
                 result_projection_names.push_back(column_node.getColumnName());
 
@@ -5891,6 +6068,10 @@ void QueryAnalyzer::resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpo
         auto fake_column_node = std::make_shared<ColumnNode>(NameAndTypePair(column_to_interpolate_name, interpolate_node_typed.getExpression()->getResultType()), static_pointer_cast<ITableExpressionNode>(interpolate_node));
         interpolate_scope.expression_argument_name_to_node.emplace(column_to_interpolate_name, fake_column_node);
 
+        /// The column has the type of the expression, see `scalar_subquery_dependency_events`.
+        if (dependsOnScalarSubquery(interpolate_node_typed.getExpression()))
+            nodes_depending_on_scalar_subquery.insert(fake_column_node);
+
         resolveExpressionNode(interpolation_to_resolve, interpolate_scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
         /// a fill row is computed from one previous row, it cannot multiply rows
@@ -6088,6 +6269,10 @@ void QueryAnalyzer::initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_nod
                 resolved_identifier = resolved_identifier->clone();
                 if (table_identifier_lookup.original_ast_node)
                     resolved_identifier->setOriginalAST(table_identifier_lookup.original_ast_node);
+
+                /// The table of a recursive CTE, see `scalar_subquery_dependency_events`.
+                if (column_sources_depending_on_scalar_subquery.contains(table_identifier_resolve_result.resolved_identifier))
+                    column_sources_depending_on_scalar_subquery.insert(resolved_identifier);
 
                 /// Update alias name to table expression map
                 auto table_expression_it = scope.aliases.alias_name_to_table_expression_node.find(from_table_identifier_alias);
@@ -9090,6 +9275,8 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
     if (union_node_typed.isCTE() && union_node_typed.isRecursiveCTE())
     {
+        const size_t scalar_subquery_dependency_events_before = scalar_subquery_dependency_events;
+
         auto & non_recursive_query = queries_nodes[0];
         bool non_recursive_query_is_query_node = non_recursive_query->getNodeType() == QueryTreeNodeType::QUERY;
         auto & non_recursive_query_mutable_context = non_recursive_query_is_query_node ? non_recursive_query->as<QueryNode &>().getMutableContext()
@@ -9146,6 +9333,11 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
             recursive_cte_table_node = std::make_shared<TableNode>(temporary_table_storage, non_recursive_query_mutable_context);
             recursive_cte_table_node->setTemporaryTableName(union_node_typed.getCTEName());
+
+            /// The columns of the table have the types of the queries that were resolved with a scalar subquery,
+            /// see `scalar_subquery_dependency_events`.
+            if (scalar_subquery_dependency_events != scalar_subquery_dependency_events_before)
+                column_sources_depending_on_scalar_subquery.insert(recursive_cte_table_node);
 
             for (size_t i = 1; i < queries_nodes.size(); ++i)
             {
