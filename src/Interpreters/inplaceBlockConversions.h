@@ -49,7 +49,6 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     bool save_unneeded_columns = true,
     bool null_as_default = false);
 
-/// Converting between these types replaces NULLs with the column DEFAULT, so subcolumns must come from the converted column.
 bool conversionReplacesNullsWithDefault(const DataTypePtr & type_in_part, const DataTypePtr & type_in_storage);
 
 /// Tries to convert columns in block to required_columns

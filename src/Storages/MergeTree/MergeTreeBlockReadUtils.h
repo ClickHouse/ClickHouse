@@ -19,9 +19,8 @@ NameSet injectRequiredColumns(
     bool with_subcolumns,
     Names & columns);
 
-/// Whether the subcolumn is extracted from its converted column: the conversion replaces NULLs with the DEFAULT,
-/// or it is a key subcolumn of a `Map` whose type changed, whose row without the key takes the default of the new value type.
-/// A subcolumn of the sorting or partition key is read from the part, which is sorted and indexed by it.
+/// Whether the subcolumn comes from its converted column: the conversion replaces NULLs with the DEFAULT, or changes the `Map`
+/// of a `Map` key subcolumn. Sorting and partition key subcolumns are read from the part, which is sorted and indexed by them.
 bool isSubcolumnReadFromConvertedColumn(
     const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & subcolumn, const DataTypePtr & column_type_in_part);
 

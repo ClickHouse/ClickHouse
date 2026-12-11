@@ -202,7 +202,6 @@ protected:
     const ColumnsDescription & part_columns;
     /// Actual column names and types of columns in part, which may differ from table metadata.
     NamesAndTypes columns_to_read;
-    /// See `isSubcolumnFromConvertedColumn`, one entry per element of `columns_to_read`.
     std::vector<bool> subcolumns_from_converted_columns;
     /// Actual serialization of columns in part.
     Serializations serializations;
@@ -252,8 +251,6 @@ protected:
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
 
-    /// Returns true if the column at position @pos in columns_to_read is a subcolumn extracted from its converted column
-    /// (see `isSubcolumnReadFromConvertedColumn`). Such a subcolumn is not read from the part.
     bool isSubcolumnFromConvertedColumn(size_t pos) const;
 
     /// Same as `IDataType::hasSubcolumn` for the column @name_in_part of the part, but without

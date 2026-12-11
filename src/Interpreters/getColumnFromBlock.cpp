@@ -145,9 +145,8 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
     bool is_dynamic = elem->type->hasDynamicStructure() || requested_column_type->hasDynamicStructure();
 
     /// Cast the parent to the requested type first, then extract, when types differ and either the
-    /// subcolumn is dynamic (its data can change after cast), the block's (older) type lacks it
-    /// (metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`), or it is a key subcolumn of a `Map` whose type
-    /// changed (a row without the key takes the default of the new value type). Otherwise the subcolumn is readable
+    /// subcolumn is dynamic (its data can change after cast) or the block's (older) type lacks it
+    /// (metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`) or it holds one key of a changed `Map`. Otherwise the subcolumn is readable
     /// from the block directly, so extract it below without casting the whole parent.
     bool block_type_has_subcolumn = elem->type->tryGetSubcolumnType(subcolumn_name) != nullptr;
     if (!elem->type->equals(*requested_column_type)

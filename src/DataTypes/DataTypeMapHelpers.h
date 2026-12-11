@@ -38,9 +38,7 @@ using IsShadowingColumn = std::function<bool(const String &)>;
 std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
     const String & column_name, const IsShadowingColumn & is_shadowing_column);
 
-/// Whether `subcolumn_name` holds the values of one key of a `Map` (`m.key_<k>`, also of a `Map` inside a `Tuple`, an
-/// `Array` or a `JSON` path) whose type in `type_to` differs from `type_from`. A row without the key takes the default of
-/// the value type, so such a subcolumn of a converted column is not the converted subcolumn.
+/// Whether `subcolumn_name` is a key subcolumn (`m.key_<k>`) of a changed `Map`: rows without the key hold the value type's default.
 bool isKeyValueSubcolumnOfChangedMap(const IDataType & type_from, const IDataType & type_to, std::string_view subcolumn_name);
 
 }

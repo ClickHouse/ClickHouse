@@ -98,7 +98,6 @@ IMergeTreeReader::IMergeTreeReader(
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
 
-        /// A patch part provides a subcolumn as stored, or not at all when the patched part extracts it (see `addPatchPartsColumns`).
         bool from_converted_column = false;
         if (column.isSubcolumn() && !data_part_info_for_read->getPartInfo().isPatch())
         {

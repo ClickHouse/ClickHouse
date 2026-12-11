@@ -134,10 +134,8 @@ bool injectRequiredColumnsRecursively(
                 return true;
             }
 
-            /// Parent is present, but the part's (older) type lacks the requested subcolumn (metadata-only
-            /// `ALTER MODIFY COLUMN T -> Nullable(T)`), converting the parent replaces its NULLs with the DEFAULT,
-            /// or the subcolumn is a key of a `Map` whose type changed.
-            /// Read the parent so it can be converted and the subcolumn extracted from it.
+            /// Parent is present but the part's (older) type lacks the subcolumn (metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`)
+            /// or `isSubcolumnReadFromConvertedColumn` holds. Read the parent so it can be converted and the subcolumn extracted from it.
             add_column(column_in_storage->getNameInStorage());
             return true;
         }
@@ -506,7 +504,6 @@ void addPatchPartsColumns(
     const NameSet all_columns_to_read_set(all_columns_to_read.begin(), all_columns_to_read.end());
     const auto part_alter_conversions = data_part_info_for_reader.getAlterConversions();
 
-    /// The part extracts such a subcolumn from its column after the patches are applied to that column.
     auto is_extracted_from_patched_column = [&](const NameAndTypePair & column)
     {
         if (!column.isSubcolumn() || !all_columns_to_read_set.contains(column.getNameInStorage()))

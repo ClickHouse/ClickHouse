@@ -7421,7 +7421,6 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 const auto & new_columns = new_metadata.getColumns();
 
                 /// Replacing the NULLs of the column changes the values of its key subcolumns even if their types stay the same.
-                /// Not checked when a `Replicated` database replays an ALTER that an older version accepted.
                 const auto & old_column = old_columns.getPhysical(command.column_name);
                 auto new_column = new_columns.tryGetPhysical(command.column_name);
                 if (new_column && !isSecondaryDDLReplay(local_context)
