@@ -424,6 +424,12 @@ struct FormatSettings : FormatSettingsEnums
         size_t max_dictionary_size = 1024 * 1024;
     } parquet{};
 
+    struct PCAP
+    {
+        UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
+        size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
+    } pcap{};
+
     struct Pretty
     {
         UInt64 max_rows = 10000;
@@ -613,6 +619,25 @@ struct FormatSettings : FormatSettingsEnums
         UInt64 time_divisor_seconds = 60;
         bool streaming_animation = false;
     } image{};
+
+    struct
+    {
+        ChartType type = ChartType::Auto;
+        ChartOutput output = ChartOutput::Auto;
+        String x;
+        String y;
+        String series;
+        String value;
+        String title;
+        /// In characters and lines, for the text.
+        UInt64 text_width = 0;
+        UInt64 text_height = 0;
+        /// In pixels, for the image.
+        UInt64 image_width = 0;
+        UInt64 image_height = 0;
+        UInt64 grid_size = 0;
+        UInt64 max_rows = 1000000;
+    } chart{};
 
     struct
     {
