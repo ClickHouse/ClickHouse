@@ -30,6 +30,14 @@ such as `fields`, `stats`, `sort`, `limit`, `format`, `extract`, and `unpack_jso
 are supported. Text filters expect `String`-backed log columns; typed fields can
 be used with numeric comparisons and numeric statistics.
 
+The translation to SQL does not know the types of the columns, so it emits a generic
+expression that treats every value as text, together with a direct expression for the
+common column types, and the function [`staticIf`](/reference/functions/regular-functions/conditional-functions#staticIf)
+chooses between them by the type of the column during query analysis. A comparison of an
+integer column with an integer, such as `status:>=500`, is the plain comparison, which uses the
+primary key and data skipping indexes. Numeric statistics such as `sum` and `avg` over integer
+and floating point columns do not parse the values from text. A `String` column is used as it is.
+
 This dialect is experimental and is not a byte-for-byte implementation of
 VictoriaLogs. Unsupported syntax is rejected with `NOT_IMPLEMENTED`; query
 semantics can also differ where ClickHouse types, regular expressions, time

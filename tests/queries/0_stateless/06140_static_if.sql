@@ -1,0 +1,69 @@
+-- The function `staticIf` chooses one of two expressions during the analysis of the query.
+
+SELECT '-- The types of the expressions are not unified';
+SELECT staticIf(1, 1, 'text') AS a, toTypeName(a), staticIf(0, 1, 'text') AS b, toTypeName(b);
+SELECT staticIf(1, toUInt8(1), toUInt64(2)) AS a, toTypeName(a), if(1, toUInt8(1), toUInt64(2)) AS b, toTypeName(b);
+
+SELECT '-- NULL is false, Bool and Nullable conditions';
+SELECT staticIf(NULL, 1, 'text'), staticIf(true, 1, 'text'), staticIf(false, 1, 'text'), staticIf(toNullable(1), 1, 'text'), staticIf(2, 1, 'text');
+
+SELECT '-- The other expression is not analyzed';
+SELECT staticIf(1, 1, non_existing_column), staticIf(0, non_existing_function(1), 2), staticIf(0, 'text' = 1, 3), staticIf(1, 4, throwIf(1));
+
+SELECT '-- The chosen expression is analyzed';
+SELECT staticIf(1, non_existing_column, 1); -- { serverError UNKNOWN_IDENTIFIER }
+SELECT staticIf(0, 1, 'text' = 1); -- { serverError TYPE_MISMATCH }
+
+SELECT '-- The condition must be a constant';
+SELECT staticIf(number, 1, 2) FROM numbers(1); -- { serverError ILLEGAL_COLUMN }
+SELECT staticIf('text', 1, 2); -- { serverError ILLEGAL_COLUMN }
+SELECT staticIf(1.5, 1, 2); -- { serverError ILLEGAL_COLUMN }
+SELECT staticIf(1, 2); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT staticIf(1, 2, 3, 4); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT staticIf(); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+
+SELECT '-- Nested, with aliases, in a lambda';
+SELECT staticIf(0, 'a', staticIf(1, 'b', 'c')), staticIf(1, staticIf(0, 'a', 'b'), non_existing_column);
+SELECT staticIf(1, number + 1, 'text') AS x, x * 2 FROM numbers(3) ORDER BY x;
+SELECT x, toTypeName(x) FROM (SELECT staticIf(0, number, 'text') AS x FROM numbers(2));
+SELECT arrayMap(x -> staticIf(toTypeName(x) = 'String', concat(x, '!'), x + 1), [1, 2]),
+       arrayMap(x -> staticIf(toTypeName(x) = 'String', concat(x, '!'), x + 1), ['1', '2']);
+
+DROP TABLE IF EXISTS static_if;
+CREATE TABLE static_if (k UInt32, s String, n Nullable(Int64)) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 100;
+INSERT INTO static_if SELECT number, toString(number), if(number % 2 = 0, number, NULL) FROM numbers(10000);
+
+SELECT '-- A comparison by the type of a column';
+SELECT count() FROM static_if WHERE staticIf(toTypeName(k) = 'String', k = '62', k = 62);
+SELECT count() FROM static_if WHERE staticIf(toTypeName(s) = 'String', s = '62', s = 62);
+SELECT countIf(staticIf(isNullable(n), n = 62, 0)), countIf(NOT staticIf(isNullable(n), n = 62, 0)), count() FROM static_if;
+
+SELECT '-- The chosen comparison is used by the primary key';
+SELECT count() FROM static_if WHERE staticIf(toTypeName(k) = 'String', k = '62', k = 62) SETTINGS force_primary_key = 1;
+SELECT count() FROM static_if WHERE staticIf(match(toTypeName(k), '^U?Int'), k >= 100 AND k < 300, toFloat64OrNull(toString(k)) >= 100) AND NOT staticIf(1, k = 150, 0) SETTINGS force_primary_key = 1;
+SELECT count() FROM static_if WHERE staticIf(0, k = 62, sipHash64(k) = 62) SETTINGS force_primary_key = 1; -- { serverError INDEX_NOT_USED }
+
+SELECT '-- Only the chosen aggregate function is calculated';
+SELECT staticIf(toTypeName(k) = 'UInt32', sum(k), sum(toFloat64OrNull(toString(k)))) AS x, toTypeName(x) FROM static_if;
+SELECT staticIf(toTypeName(s) = 'UInt32', sum(s), sum(toFloat64OrNull(s))) AS x, toTypeName(x) FROM static_if;
+SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN SELECT staticIf(toTypeName(k) = 'UInt32', sum(k), sum(toFloat64OrNull(toString(k)))) FROM static_if) WHERE explain LIKE '%Aggregates:%';
+SELECT k % 3 AS key, staticIf(1, count(), sum(k)) FROM static_if GROUP BY key ORDER BY key;
+
+SELECT '-- In a distributed query';
+SELECT staticIf(toTypeName(k) = 'UInt32', sum(k), sum(toFloat64OrNull(toString(k)))), countIf(staticIf(toTypeName(s) = 'String', s = '62', s = 62))
+FROM remote('127.0.0.{1,2}', currentDatabase(), static_if);
+
+SELECT '-- In a view';
+DROP VIEW IF EXISTS static_if_view;
+CREATE VIEW static_if_view AS SELECT k, staticIf(toTypeName(s) = 'String', length(s), s) AS l FROM static_if;
+SELECT sum(l), toTypeName(any(l)) FROM static_if_view;
+DROP VIEW static_if_view;
+
+SELECT '-- In the expressions of a table, both expressions have to be valid';
+DROP TABLE IF EXISTS static_if_defaults;
+CREATE TABLE static_if_defaults (a UInt8, b String DEFAULT staticIf(1, 'x', 0), c UInt16 ALIAS staticIf(0, 'text', a + 1)) ENGINE = Memory;
+INSERT INTO static_if_defaults (a) VALUES (1), (2);
+SELECT a, b, c, toTypeName(c) FROM static_if_defaults ORDER BY a;
+DROP TABLE static_if_defaults;
+
+DROP TABLE static_if;

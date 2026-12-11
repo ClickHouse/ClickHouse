@@ -2591,12 +2591,30 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
         for (const auto & arg : args)
             columns.push_back(numericValueExpr(arg));
         bool is_avg = name == "avg";
-        return {canonical, [columns, is_avg](ASTPtr condition) -> ASTPtr
+        ASTPtr first_column = columnExpr(args[0]);
+        return {canonical, [columns, is_avg, first_column](ASTPtr condition) -> ASTPtr
         {
-            if (columns.size() == 1 && !is_avg)
-                return makeAggregate("sum", {columns[0]->clone()}, condition);
             if (columns.size() == 1)
-                return makeAggregate("avg", {columns[0]->clone()}, condition);
+            {
+                String aggregate_name = is_avg ? "avg" : "sum";
+                ASTPtr generic = makeAggregate(aggregate_name, {columns[0]->clone()}, condition ? condition->clone() : ASTPtr{});
+
+                /// The sum of a column of 8-bit or 16-bit integers is calculated in integers and converted
+                /// to `Float64` at the end: it is exact, it cannot overflow 64 bits for any realistic number
+                /// of rows, and it is the form that is answered from the statistics of the data parts,
+                /// like `count`, when the query has no filter. Wider integers could overflow, so they
+                /// are summed as `Float64` by the generic expression. The sum and the average over
+                /// no rows are NULL, like in the generic expression.
+                ASTPtr exact = makeAggregate(aggregate_name, {first_column->clone()}, condition ? condition->clone() : ASTPtr{});
+                if (!is_avg)
+                    exact = makeASTFunction("toFloat64", exact);
+                exact = makeASTFunction("if",
+                    makeASTFunction("equals", makeAggregate("count", {}, condition), makeUInt64Literal(0)),
+                    make_intrusive<ASTLiteral>(Field()),
+                    exact);
+
+                return chooseByColumnType(first_column->clone(), "^U?Int(8|16)$", std::move(exact), std::move(generic));
+            }
 
             if (!is_avg)
             {

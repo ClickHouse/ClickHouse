@@ -77,6 +77,7 @@ namespace ErrorCodes
     extern const int INVALID_IDENTIFIER;
     extern const int SYNTAX_ERROR;
     extern const int ILLEGAL_STREAM;
+    extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
     extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
@@ -1810,6 +1811,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     bool is_special_function_exists = false;
     bool is_special_function_if = false;
     bool is_special_function_multi_if = false;
+    bool is_special_function_static_if = false;
 
     if (!lambda_expression_untyped)
     {
@@ -1820,6 +1822,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         is_special_function_exists = function_name == "exists";
         is_special_function_if = function_name == "if";
         is_special_function_multi_if = function_name == "multiIf";
+        is_special_function_static_if = function_name == "staticIf";
 
         /** Special handling for count and countState functions (including with combinators like countIf, countIfState, etc.).
           *
@@ -1928,6 +1931,46 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
             first_argument = std::make_shared<ConstantNode>(identifier.getFullName());
         }
+    }
+
+    if (is_special_function_static_if)
+    {
+        /** `staticIf(condition, then, else)` is a choice that is made during the analysis of the query.
+          * The condition must be a constant. The function is replaced by the chosen argument, and the other
+          * argument is not analyzed, so it can be invalid for the types at hand:
+          *
+          * SELECT staticIf(toTypeName(x) = 'String', x = '62', x = 62) FROM test_table;
+          *
+          * Unlike `if` with a constant condition, which is replaced only if the other argument is invalid,
+          * the chosen argument is always as if it was written alone: it keeps its own type, it is visible
+          * to the analysis of indexes, and if both arguments are aggregate functions, only one is calculated.
+          */
+        checkFunctionNodeHasEmptyNullsAction(*function_node_ptr);
+
+        if (function_node_ptr->getArguments().getNodes().size() != 3)
+            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                "Function 'staticIf' expects 3 arguments. Actual {}. In scope {}",
+                function_node_ptr->getArguments().getNodes().size(),
+                scope.scope_node->formatASTForErrorMessage());
+
+        auto static_if_condition = function_node_ptr->getArguments().getNodes()[0];
+        resolveExpressionNode(static_if_condition, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, allow_niladic_functions);
+
+        auto constant_condition = tryExtractConstantFromConditionNode(static_if_condition);
+        if (!constant_condition.has_value())
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "The first argument of function 'staticIf' must be a constant expression of type UInt8, Bool, or NULL. Actual {}. In scope {}",
+                static_if_condition->formatASTForErrorMessage(),
+                scope.scope_node->formatASTForErrorMessage());
+
+        auto static_if_result_node = function_node_ptr->getArguments().getNodes()[*constant_condition ? 1 : 2];
+        auto result_projection_names = resolveExpressionNode(static_if_result_node,
+            scope,
+            false /*allow_lambda_expression*/,
+            false /*allow_table_expression*/,
+            allow_niladic_functions);
+        node = std::move(static_if_result_node);
+        return result_projection_names;
     }
 
     if (is_special_function_if && !function_node_ptr->getArguments().getNodes().empty())

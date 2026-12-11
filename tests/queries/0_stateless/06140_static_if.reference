@@ -1,0 +1,38 @@
+-- The types of the expressions are not unified
+1	UInt8	text	String
+1	UInt8	1	UInt64
+-- NULL is false, Bool and Nullable conditions
+text	1	text	1	1
+-- The other expression is not analyzed
+1	2	3	4
+-- The chosen expression is analyzed
+-- The condition must be a constant
+-- Nested, with aliases, in a lambda
+b	b
+1	2
+2	4
+3	6
+text	String
+text	String
+[2,3]	['1!','2!']
+-- A comparison by the type of a column
+1
+1
+1	4999	10000
+-- The chosen comparison is used by the primary key
+1
+199
+-- Only the chosen aggregate function is calculated
+49995000	UInt64
+49995000	Nullable(Float64)
+Aggregates: sum(k)
+0	3334
+1	3333
+2	3333
+-- In a distributed query
+99990000	2
+-- In a view
+38890	UInt64
+-- In the expressions of a table, both expressions have to be valid
+1	x	2	UInt16
+2	x	3	UInt16
