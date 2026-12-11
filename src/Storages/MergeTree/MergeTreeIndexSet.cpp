@@ -518,13 +518,13 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         return whole_range();
 
     const auto * col_uint8 = typeid_cast<const ColumnUInt8 *>(column.get());
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
     bool nullable = false;
 
     if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(&*column))
     {
         col_uint8 = typeid_cast<const ColumnUInt8 *>(&col_nullable->getNestedColumn());
-        null_map = &col_nullable->getNullMapData();
+        null_map = col_nullable->getNullMapData();
         nullable = true;
     }
 
