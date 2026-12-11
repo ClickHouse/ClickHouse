@@ -1,5 +1,6 @@
 #!/bin/bash
-# Verify that the distroless keeper image starts under a uid/gid other than the image's own 101:101 (`docker run --user`).
+# Verify that the `FROM scratch` Keeper image starts under a uid/gid other than 101:101 of its `clickhouse` user
+# (`docker run --user`).
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"

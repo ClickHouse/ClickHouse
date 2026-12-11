@@ -1,5 +1,5 @@
-/// clickhouse docker-init — Docker entrypoint for ClickHouse images without a shell:
-/// the default image built `FROM scratch` and the distroless image.
+/// clickhouse docker-init — Docker entrypoint for ClickHouse images without a shell, built `FROM scratch`:
+/// the default server image and the `-scratch` Keeper image.
 /// Replaces entrypoint.sh in shell-free environments (no bash, no coreutils).
 ///
 /// Usage:
@@ -581,7 +581,7 @@ bool createDirectoryAndChown(const std::string & dir, uid_t uid, gid_t gid, bool
         /// Running as root with CLICKHOUSE_DO_NOT_CHOWN or CLICKHOUSE_RUN_AS_ROOT.
         /// On NFS mounts root may be remapped to nobody, so create the directory as
         /// the target user. Fork a child that drops privileges before calling
-        /// fs::create_directories — distroless has no mkdir binary.
+        /// fs::create_directories — the image has no mkdir binary.
         pid_t pid = fork();
         if (pid < 0)
         {
@@ -1493,7 +1493,7 @@ int mainImpl(int argc, char ** argv)
             /// Build the full path to the symlink (e.g. /usr/bin/clickhouse-client).
             /// The symlink points to the clickhouse binary; dispatching is done by argv[0].
             /// Short names like "client" must be resolved to "clickhouse-client" since the
-            /// distroless image only has "clickhouse-*" symlinks (not bare "client", "local", etc.).
+            /// image only has "clickhouse-*" symlinks (not bare "client", "local", etc.).
             fs::path bin_dir = fs::path(g_clickhouse_binary).parent_path();
             std::string link_name = extra_args[0];
             if (!link_name.starts_with("clickhouse-"))

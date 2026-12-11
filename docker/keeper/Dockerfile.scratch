@@ -1,14 +1,22 @@
-# Distroless ClickHouse Keeper image.
-# Contains no shell, no package manager, no coreutils.
-# The entrypoint is the compiled `clickhouse docker-init --keeper` subcommand.
+# The ClickHouse Keeper image built `FROM scratch`, published with the `-scratch` tag suffix.
+# It contains the statically linked `clickhouse` binary, the Keeper configuration, and the few system files
+# the binary needs (CA certificates, `/etc/passwd`): no shell, no package manager, no C library,
+# no coreutils. The entrypoint is the compiled `clickhouse docker-init --keeper` subcommand.
 #
-# Build targets:
-#   production  — gcr.io/distroless/base-nossl-debian13:nonroot  (default)
-#   debug       — gcr.io/distroless/base-nossl-debian13:debug-nonroot  (includes busybox shell)
+# When a shell is needed for troubleshooting, mount one into the container, for example a statically
+# linked busybox:
+#   docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-keeper:latest-scratch
+# The image with a shell is the default one (`Dockerfile`, built on top of `alpine`).
 #
 # Usage:
-#   docker build -f Dockerfile.distroless --target production -t clickhouse/clickhouse-keeper:distroless .
-#   docker build -f Dockerfile.distroless --target debug     -t clickhouse/clickhouse-keeper:distroless-debug .
+#   docker build -f Dockerfile.scratch -t clickhouse/clickhouse-keeper:scratch \
+#       --build-arg single_binary_location_url=<URL of a statically linked clickhouse binary> .
+# or, from the package repository, with a release whose binary is statically linked (`musl`):
+#   docker build -f Dockerfile.scratch -t clickhouse/clickhouse-keeper:scratch --build-arg VERSION=<version> .
+# The image has no C library, so the binary must be static. Until a release built with the `musl` toolchain is
+# published, the default `VERSION` (the latest release, set by `utils/list-versions/update-docker-version.sh`) is
+# linked against glibc, and the build stops with an error saying so: pass `single_binary_location_url` (e.g. of a
+# master build) instead.
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Stage 1: Install ClickHouse and assemble the output directory tree.
@@ -38,6 +46,7 @@ RUN apt_update() { apt-get update --error-on=any || { sed -i -e "s|${apt_archive
 
 ARG REPO_CHANNEL="stable"
 ARG REPOSITORY="deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg] https://packages.clickhouse.com/deb ${REPO_CHANNEL} main"
+# The latest release, updated on every release; see "Usage" above for a release whose binary is not static.
 ARG VERSION="26.11.16.15"
 ARG PACKAGES="clickhouse-common-static clickhouse-keeper"
 
@@ -98,12 +107,9 @@ RUN if [ -n "${single_binary_location_url}" ]; then \
     fi
 
 # Fall back to installation from the ClickHouse repository.
-# `clickhouse local` is run without `--tmp` here and below. This file is also used with the packages of older
-# releases (`.github/workflows/backfill_distroless.yml` rebuilds the images of every tracked release from it),
-# and the releases before 26.11 do not have this option. It is not needed here either: the default data directory,
-# which a newer binary creates in the home, stays in this stage, and only `/output` is copied to the image.
+# `--tmp` keeps `clickhouse local` from creating its default data directory in the home inside the image.
 # The check goes first, so that the whole `RUN` is a no-op when the packages are already installed.
-RUN clickhouse local -q 'SELECT 1' >/dev/null 2>&1 && exit 0 || : \
+RUN clickhouse local --tmp -q 'SELECT 1' >/dev/null 2>&1 && exit 0 || : \
     ; apt_update() { apt-get update --error-on=any || { sed -i -e "s|${apt_archive}|http://archive.ubuntu.com|g" -e "s|${apt_ports_archive}|http://ports.ubuntu.com|g" -e "s|${apt_security_archive}|http://security.ubuntu.com|g" /etc/apt/sources.list && apt-get update --error-on=any; }; } \
     ; apt_update \
     && apt-get install --yes --no-install-recommends dirmngr gnupg2 \
@@ -135,24 +141,46 @@ RUN clickhouse local -q 'SELECT 1' >/dev/null 2>&1 && exit 0 || : \
 # Verify the installation.
 # Use "clickhouse local" (not "clickhouse-local") because the clickhouse-local symlink
 # is provided by clickhouse-server which is not installed here.
-RUN clickhouse local -q 'SELECT version()'
+RUN clickhouse local --tmp -q 'SELECT * FROM system.build_options'
 
 ARG DEFAULT_DATA_DIR="/var/lib/clickhouse"
 ARG DEFAULT_LOG_DIR="/var/log/clickhouse-keeper"
 ARG DEFAULT_CONFIG_DIR="/etc/clickhouse-keeper"
 
-# Assemble the output directory tree.
+# Assemble the output directory tree that is copied into the final image.
 RUN mkdir -p \
         /output/usr/bin \
+        /output/etc/ssl/certs \
         /output${DEFAULT_CONFIG_DIR} \
         /output${DEFAULT_DATA_DIR} \
         /output${DEFAULT_LOG_DIR} \
         /output/tmp \
+        /output/root \
+    # The home of `root` in `/etc/passwd`, where the tools started as root keep their history files.
+    && chmod 700 /output/root \
     && cp /usr/bin/clickhouse /output/usr/bin/clickhouse \
-    && for link in clickhouse-keeper clickhouse-keeper-client clickhouse-docker-init; do \
-        ln -sf /usr/bin/clickhouse "/output/usr/bin/${link}" ; \
+    # All the tools of the multi-tool binary, as installed by the packages (`clickhouse-keeper`,
+    # `clickhouse-keeper-client`, ...), and the ones the entrypoint relies on.
+    && for link in /usr/bin/clickhouse-* \
+                   clickhouse-keeper clickhouse-keeper-client \
+                   clickhouse-docker-init; do \
+        if [ -L "${link}" ] || [ "${link#/}" = "${link}" ]; then \
+            ln -sf clickhouse "/output/usr/bin/$(basename "${link}")" ; \
+        fi ; \
     done \
+    # The image has no C library and no dynamic loader, so the binary must be statically linked
+    # (the `musl` build): a dynamically linked one would fail to start with `no such file`.
+    && if ldd /usr/bin/clickhouse 2>&1 | grep -q '=>'; then \
+        echo "ERROR: /usr/bin/clickhouse is dynamically linked, but the FROM scratch image needs a static binary." ; \
+        echo "The releases built with the glibc toolchain cannot be used: pass a VERSION whose binary is statically linked (musl)," ; \
+        echo "or single_binary_location_url of a static binary (e.g. of a master build). See the usage at the top of Dockerfile.scratch." ; \
+        ldd /usr/bin/clickhouse ; \
+        exit 1 ; \
+    fi \
+    && cp /etc/ssl/certs/ca-certificates.crt /output/etc/ssl/certs/ \
     && if [ -d "${DEFAULT_CONFIG_DIR}" ]; then cp -rp "${DEFAULT_CONFIG_DIR}/." "/output${DEFAULT_CONFIG_DIR}/"; fi \
+    # The directories are owned by the `clickhouse` user, and also writable by others, because the container
+    # can be started with an arbitrary uid (the OpenShift use case).
     && chown -R clickhouse:clickhouse \
         /output${DEFAULT_CONFIG_DIR} \
         /output${DEFAULT_DATA_DIR} \
@@ -161,30 +189,32 @@ RUN mkdir -p \
         /output${DEFAULT_CONFIG_DIR} \
         /output${DEFAULT_DATA_DIR} \
         /output${DEFAULT_LOG_DIR} \
-    && chmod 1777 /output/tmp \
-    && { \
+    && chmod 1777 /output/tmp
+
+# `/etc/passwd` and `/etc/group` name the `clickhouse` user (uid/gid 101), which `docker-init` switches to
+# when started as root. Host names are resolved from `/etc/hosts` (which docker generates) and DNS by the
+# `musl` C library itself, without the Name Service Switch, so there is no `/etc/nsswitch.conf`.
+RUN { \
         printf 'root:x:0:0:root:/root:/sbin/nologin\n'; \
         printf 'nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin\n'; \
-        printf 'nonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin\n'; \
         printf 'clickhouse:x:101:101:ClickHouse:/var/lib/clickhouse:/sbin/nologin\n'; \
     } > /output/etc/passwd \
     && { \
         printf 'root:x:0:\n'; \
         printf 'nobody:x:65534:\n'; \
-        printf 'nonroot:x:65532:\n'; \
         printf 'clickhouse:x:101:\n'; \
     } > /output/etc/group
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Stage 2: Debug image — same as production but includes the busybox shell
-#           at /busybox/sh for interactive troubleshooting.
+# Stage 2: The image itself.
 # ──────────────────────────────────────────────────────────────────────────────
-# Pinned 2026-08-28. Refresh: docker pull gcr.io/distroless/base-nossl-debian13:debug-nonroot && docker inspect --format='{{index .RepoDigests 0}}' gcr.io/distroless/base-nossl-debian13:debug-nonroot
-FROM gcr.io/distroless/base-nossl-debian13:debug-nonroot@sha256:12224264396c6637ae850ff7f82fb5c759115d9aa4c8b55f4aa7d40059c2e6f1 AS debug
+FROM scratch
 
 COPY --from=ch-builder /output/ /
 
-ENV TZ=UTC \
+# Time zones are embedded into the binary.
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    TZ=UTC \
     CLICKHOUSE_WATCHDOG_ENABLE=0
 
 # 9181: ZooKeeper-compatible client port
@@ -193,27 +223,8 @@ EXPOSE 9181 9234
 
 VOLUME ["/var/lib/clickhouse", "/var/log/clickhouse-keeper"]
 
-USER 101:101
 WORKDIR /var/lib/clickhouse
 
-ENTRYPOINT ["/usr/bin/clickhouse", "docker-init", "--keeper"]
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Stage 3: Production distroless image.
-# ──────────────────────────────────────────────────────────────────────────────
-# Pinned 2026-08-28. Refresh: docker pull gcr.io/distroless/base-nossl-debian13:nonroot && docker inspect --format='{{index .RepoDigests 0}}' gcr.io/distroless/base-nossl-debian13:nonroot
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:5cab74e7f8a5e7c5f1c8a9e6268b1f352f053c36c656f493308340bcecbc636c AS production
-
-COPY --from=ch-builder /output/ /
-
-ENV TZ=UTC \
-    CLICKHOUSE_WATCHDOG_ENABLE=0
-
-EXPOSE 9181 9234
-
-VOLUME ["/var/lib/clickhouse", "/var/log/clickhouse-keeper"]
-
-USER 101:101
-WORKDIR /var/lib/clickhouse
-
+# The entrypoint starts as root to prepare the directories (including mounted volumes), and then runs
+# Keeper as the `clickhouse` user, the same as `entrypoint.sh` in the default image.
 ENTRYPOINT ["/usr/bin/clickhouse", "docker-init", "--keeper"]
