@@ -353,6 +353,8 @@ DECLARE_SETTING_ENUM_WITH_RENAME(ChartOutput, FormatSettingsEnums::ChartOutput)
 
 DECLARE_SETTING_ENUM_WITH_RENAME(ORCCompression, FormatSettingsEnums::ORCCompression)
 
+DECLARE_SETTING_ENUM_WITH_RENAME(VortexCompression, FormatSettingsEnums::VortexCompression)
+
 enum class Dialect : uint8_t
 {
     clickhouse,

@@ -34,6 +34,7 @@ namespace ProfileEvents
 {
     extern const Event FilesystemCacheLockOriginPoolMicroseconds;
     extern const Event FilesystemCacheCreatedKeyDirectories;
+    extern const Event FilesystemCacheRemoveFileMicroseconds;
 }
 
 namespace DB
@@ -192,6 +193,16 @@ LockedKeyPtr KeyMetadata::tryLock()
         return locked;
 
     return nullptr;
+}
+
+LockedKeyPtr KeyMetadata::tryLockNoWait(bool & key_mutex_is_taken)
+{
+    auto key_lock = guard.tryLock();
+    key_mutex_is_taken = !key_lock.owns_lock();
+    if (key_mutex_is_taken || key_state != KeyMetadata::KeyState::ACTIVE)
+        return nullptr;
+
+    return std::make_unique<LockedKey>(shared_from_this(), std::move(key_lock));
 }
 
 LockedKeyPtr KeyMetadata::lockNoStateCheck()
@@ -1414,6 +1425,13 @@ LockedKey::LockedKey(std::shared_ptr<KeyMetadata> key_metadata_)
 {
 }
 
+LockedKey::LockedKey(std::shared_ptr<KeyMetadata> key_metadata_, KeyGuard::Lock && lock_)
+    : key_metadata(key_metadata_)
+    , lock(std::move(lock_))
+{
+    chassert(lock.owns_lock());
+}
+
 LockedKey::~LockedKey()
 {
     if (!key_metadata->empty() || getKeyState() != KeyMetadata::KeyState::ACTIVE)
@@ -1560,7 +1578,10 @@ KeyMetadata::iterator LockedKey::removeFileSegmentImpl(
         }
         else if (fs::exists(fs_path))
         {
-            fs::remove(fs_path);
+            {
+                ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheRemoveFileMicroseconds);
+                fs::remove(fs_path);
+            }
 
             /// Clear OpenedFileCache to avoid reading from incorrect file descriptor.
             int flags = file_segment->getFlagsForLocalRead();

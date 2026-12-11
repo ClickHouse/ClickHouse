@@ -37,6 +37,7 @@ class SettingsChanges;
     M(CLASS_NAME, InputFormatColumnMatchingCaseSensitivity) \
     M(CLASS_NAME, Int64) \
     M(CLASS_NAME, IntervalOutputFormat) \
+    M(CLASS_NAME, Map) \
     M(CLASS_NAME, MsgPackUUIDRepresentation) \
     M(CLASS_NAME, ORCCompression) \
     M(CLASS_NAME, ParquetCompression) \
@@ -51,6 +52,7 @@ class SettingsChanges;
     M(CLASS_NAME, NonZeroUInt64) \
     M(CLASS_NAME, UInt64Auto) \
     M(CLASS_NAME, URI) \
+    M(CLASS_NAME, VortexCompression) \
     M(CLASS_NAME, DatabaseDataLakeCatalogType)
 
 // clang-format off
