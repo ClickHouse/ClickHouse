@@ -545,7 +545,7 @@ public:
         for (const auto & lambda_argument : lambda_arguments)
             argument_types.push_back(lambda_argument.type);
 
-        return_type = std::make_shared<DataTypeFunction>(argument_types, function_return_type);
+        return_type = make_intrusive<DataTypeFunction>(argument_types, function_return_type);
 
         capture = std::make_shared<LambdaCapture>(LambdaCapture{
             .captured_names = captured_names,

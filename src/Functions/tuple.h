@@ -71,7 +71,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.empty())
-            return std::make_shared<DataTypeTuple>(DataTypes{});
+            return make_intrusive<DataTypeTuple>(DataTypes{});
 
         DataTypes types;
         Names names;
@@ -85,8 +85,8 @@ public:
 
         if (enable_named_columns && name_set.size() == names.size()
             && std::all_of(names.cbegin(), names.cend(), [](const auto & n) { return isUnquotedIdentifier(n); }))
-            return std::make_shared<DataTypeTuple>(types, names);
-        return std::make_shared<DataTypeTuple>(types);
+            return make_intrusive<DataTypeTuple>(types, names);
+        return make_intrusive<DataTypeTuple>(types);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
