@@ -28,7 +28,7 @@ struct JoinOnKeyColumns
     Columns materialized_keys_holder;
     ColumnRawPtrs key_columns;
 
-    ConstNullMapPtr null_map;
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
 
     /// Only rows where mask == true can be joined
@@ -48,7 +48,7 @@ struct JoinOnKeyColumns
 };
 
 /// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
-const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
+const UInt8 * buildRowSkipData(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
 
 struct LazyOutput
 {

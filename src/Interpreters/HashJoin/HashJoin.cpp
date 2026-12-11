@@ -45,6 +45,7 @@
 #include <Common/assert_cast.h>
 #include <Common/formatReadable.h>
 #include <Common/typeid_cast.h>
+#include <Common/iota.h>
 #include <Interpreters/IJoin.h>
 
 #include <Interpreters/HashJoin/HashJoinMethods.h>
@@ -1157,7 +1158,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 key_columns.push_back(all_key_columns[name].get());
 
             /// We will insert to the map only keys, where all components are not NULL.
-            ConstNullMapPtr null_map{};
+            std::optional<NullMapView> null_map;
             ColumnPtr null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
 
             /// If RIGHT or FULL save blocks with nulls for NotJoinedBlocks
@@ -1790,7 +1791,7 @@ public:
             type_name.emplace_back(column.name, column.type);
 
         std::vector<size_t> positions(saved_block_sample.columns());
-        std::iota(positions.begin(), positions.end(), 0);
+        iota(positions.data(), positions.size(), size_t{0});
         EmitPlan plan = planJoinEmit(*parent.data, positions, type_name, /*with_gather=*/true);
         emit_gather = std::move(plan.gather);
         emit_row_store_row_length = plan.row_store_row_length;
@@ -1917,9 +1918,9 @@ private:
         {
             const auto & holder = nullmaps[i];
             const auto * columns = holder.columns;
-            ConstNullMapPtr nullmap = nullptr;
+            std::optional<NullMapView> nullmap;
             if (holder.column)
-                nullmap = &assert_cast<const ColumnUInt8 &>(*holder.column).getData();
+                nullmap = assert_cast<const ColumnUInt8 &>(*holder.column).getData();
 
             /// Iterate only the selector's rows to avoid emitting rows outside this partition.
             for (size_t row : columns->selector)

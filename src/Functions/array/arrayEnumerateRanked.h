@@ -145,7 +145,7 @@ private:
     static constexpr size_t INITIAL_SIZE_DEGREE = 6;
 
     void executeMethodImpl(
-        const VectorWithMemoryTracking<const ColumnArray::Offsets *> & offsets_by_depth,
+        const VectorWithMemoryTracking<ColumnArray::OffsetsView> & offsets_by_depth,
         const ColumnRawPtrs & columns,
         const ArraysDepths & arrays_depths,
         ColumnUInt32::Container & res_values) const;
@@ -182,7 +182,7 @@ ColumnPtr FunctionArrayEnumerateRankedExtended<Derived>::executeImpl(
         return array;
     };
 
-    VectorWithMemoryTracking<const ColumnArray::Offsets *> offsets_by_depth;
+    VectorWithMemoryTracking<ColumnArray::OffsetsView> offsets_by_depth;
     VectorWithMemoryTracking<ColumnPtr> offsetsptr_by_depth;
 
     size_t array_num = 0;
@@ -194,12 +194,12 @@ ColumnPtr FunctionArrayEnumerateRankedExtended<Derived>::executeImpl(
 
         if (array_num == 0) // TODO check with prev
         {
-            offsets_by_depth.emplace_back(&array->getOffsets());
+            offsets_by_depth.emplace_back(array->getOffsets());
             offsetsptr_by_depth.emplace_back(array->getOffsetsPtr());
         }
         else
         {
-            if (*offsets_by_depth[0] != array->getOffsets())
+            if (offsets_by_depth[0] != array->getOffsets())
             {
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
                                 "Lengths and effective depths of all arrays passed to {} must be equal.", getName());
@@ -217,12 +217,12 @@ ColumnPtr FunctionArrayEnumerateRankedExtended<Derived>::executeImpl(
 
             if (offsets_by_depth.size() <= col_depth)
             {
-                offsets_by_depth.emplace_back(&array->getOffsets());
+                offsets_by_depth.emplace_back(array->getOffsets());
                 offsetsptr_by_depth.emplace_back(array->getOffsetsPtr());
             }
             else
             {
-                if (*offsets_by_depth[col_depth] != array->getOffsets())
+                if (offsets_by_depth[col_depth] != array->getOffsets())
                 {
                     throw Exception(
                         ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
@@ -254,7 +254,7 @@ ColumnPtr FunctionArrayEnumerateRankedExtended<Derived>::executeImpl(
     auto res_nested = ColumnUInt32::create();
 
     ColumnUInt32::Container & res_values = res_nested->getData();
-    res_values.resize(offsets_by_depth[arrays_depths.max_array_depth - 1]->back());
+    res_values.resize(offsets_by_depth[arrays_depths.max_array_depth - 1].back());
 
     executeMethodImpl(offsets_by_depth, data_columns, arrays_depths, res_values);
 
@@ -304,14 +304,14 @@ ColumnPtr FunctionArrayEnumerateRankedExtended<Derived>::executeImpl(
 
 template <typename Derived>
 void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
-    const VectorWithMemoryTracking<const ColumnArray::Offsets *> & offsets_by_depth,
+    const VectorWithMemoryTracking<ColumnArray::OffsetsView> & offsets_by_depth,
     const ColumnRawPtrs & columns,
     const ArraysDepths & arrays_depths,
     ColumnUInt32::Container & res_values) const
 {
     /// Offsets at the depth we want to look.
     const size_t depth_to_look = arrays_depths.max_array_depth;
-    const auto & offsets = *offsets_by_depth[depth_to_look - 1];
+    const auto offsets = offsets_by_depth[depth_to_look - 1];
 
     using Container = ClearableHashMapWithStackMemory<UInt128, UInt32,
         UInt128TrivialHash, INITIAL_SIZE_DEGREE>;
@@ -347,16 +347,16 @@ void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
                 for (ssize_t depth = depth_to_look - 2; depth >= 0; --depth)
                 {
                     /// Skipping offsets for empty arrays
-                    while (last_offset_by_depth[depth] == (*offsets_by_depth[depth])[current_offset_n_by_depth[depth]])
+                    while (last_offset_by_depth[depth] == offsets_by_depth[depth][current_offset_n_by_depth[depth]])
                     {
                         ++current_offset_n_by_depth[depth];
                     }
 
                     ++indices_by_depth[depth];
 
-                    if (indices_by_depth[depth] == (*offsets_by_depth[depth])[current_offset_n_by_depth[depth]])
+                    if (indices_by_depth[depth] == offsets_by_depth[depth][current_offset_n_by_depth[depth]])
                     {
-                        last_offset_by_depth[depth] = (*offsets_by_depth[depth])[current_offset_n_by_depth[depth]];
+                        last_offset_by_depth[depth] = offsets_by_depth[depth][current_offset_n_by_depth[depth]];
                         ++current_offset_n_by_depth[depth];
                         want_clear = true;
                     }
@@ -397,18 +397,18 @@ void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
             for (ssize_t depth = static_cast<ssize_t>(depth_to_look) - 1; depth >= 0; --depth)
             {
                 /// Skipping offsets for empty arrays
-                while (last_offset_by_depth[depth] == (*offsets_by_depth[depth])[current_offset_n_by_depth[depth]])
+                while (last_offset_by_depth[depth] == offsets_by_depth[depth][current_offset_n_by_depth[depth]])
                 {
                     ++current_offset_n_by_depth[depth];
                 }
 
                 ++indices_by_depth[depth];
 
-                if (indices_by_depth[depth] == (*offsets_by_depth[depth])[current_offset_n_by_depth[depth]])
+                if (indices_by_depth[depth] == offsets_by_depth[depth][current_offset_n_by_depth[depth]])
                 {
                     if (static_cast<int>(arrays_depths.clear_depth) == depth + 1)
                         want_clear = true;
-                    last_offset_by_depth[depth] = (*offsets_by_depth[depth])[current_offset_n_by_depth[depth]];
+                    last_offset_by_depth[depth] = offsets_by_depth[depth][current_offset_n_by_depth[depth]];
                     ++current_offset_n_by_depth[depth];
                 }
                 else

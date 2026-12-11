@@ -22,12 +22,12 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Columns/ColumnsCommon.h>
 #include <base/TypeLists.h>
 
 #include <algorithm>
 #include <cstring>
-#include <numeric>
 #include <optional>
 
 namespace ProfileEvents
@@ -272,7 +272,7 @@ public:
     }
 
 private:
-    const UInt8Container & vec;
+    ColumnUInt8::ContainerView vec;
     const AssociativeApplierImpl<Op, N - 1> next;
 };
 
@@ -288,7 +288,7 @@ public:
     [[nodiscard]] ResultValueType apply(const size_t i) const { return !!vec[i]; }
 
 private:
-    const UInt8Container & vec;
+    ColumnUInt8::ContainerView vec;
 };
 
 
@@ -344,7 +344,7 @@ struct TernaryValueBuilderImpl<Type, Types...>
         }
         else if (const auto column = typeid_cast<const ColumnVector<Type> *>(x))
         {
-            auto &column_data = column->getData();
+            const auto & column_data = column->getData();
 
             for (size_t i = 0; i < size; ++i)
             {
@@ -807,7 +807,7 @@ ColumnPtr FunctionAnyArityLogical<Impl, Name>::executeShortCircuit(
     }
 
     VectorWithMemoryTracking<size_t> order(arguments.size());
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t{0});
     bool lazy_arguments_reordered = has_statistics && orderArgumentsByStatistics(order, statistics);
 
     /// Counted once per block, after the final execution order is known.

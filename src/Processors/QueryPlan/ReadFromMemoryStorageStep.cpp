@@ -44,7 +44,6 @@
 #include <atomic>
 #include <functional>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -52,6 +51,7 @@
 #include <fmt/ranges.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -405,7 +405,7 @@ protected:
             {
                 num_rows = src.rows();
                 auto global_row_index = ColumnUInt64::create(num_rows);
-                std::iota(global_row_index->getData().begin(), global_row_index->getData().end(), (*block_start_rows)[current_index]);
+                iota(global_row_index->getData().data(), global_row_index->getData().size(), (*block_start_rows)[current_index]);
                 columns.push_back(std::move(global_row_index));
             }
 
@@ -625,7 +625,7 @@ private:
 
                     if (combined_mask.empty())
                     {
-                        combined_mask.assign(*filter_description.data);
+                        combined_mask.assign(filter_description.data->begin(), filter_description.data->end());
                     }
                     else
                     {
