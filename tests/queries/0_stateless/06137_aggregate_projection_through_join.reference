@@ -16,6 +16,8 @@ second	4996000	1000	9991
 1	20715017	2389
 2	13482116	2203
 3	4479724	1037
+-- filters of the table applied one after another: the second one would divide by zero for the rows that the first one removes
+24986000	5000
 -- filters of the table, of the other table, and of both
 name0	3999849	553
 name1	4004866	554

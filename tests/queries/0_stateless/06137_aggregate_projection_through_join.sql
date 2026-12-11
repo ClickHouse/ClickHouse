@@ -49,6 +49,11 @@ SELECT f.k, sum(f.value), count() FROM (SELECT intDiv(100, toDate(ts) - toDate('
 INNER JOIN dim AS d ON f.dim_id = d.id GROUP BY f.k ORDER BY f.k LIMIT 3
 SETTINGS force_optimize_projection = 1, enable_join_runtime_filters = 0, optimize_move_to_prewhere = 0;
 
+SELECT '-- filters of the table applied one after another: the second one would divide by zero for the rows that the first one removes';
+SELECT sum(f.value), count() FROM (SELECT dim_id, value FROM fact PREWHERE dim_id != 0 WHERE intDiv(100, dim_id) > 20) AS f
+INNER JOIN dim AS d ON f.dim_id = d.id
+SETTINGS short_circuit_function_evaluation = 'disable', query_plan_merge_filters = 0, optimize_move_to_prewhere = 0;
+
 SELECT '-- filters of the table, of the other table, and of both';
 SELECT d.name, sum(f.value), count() FROM fact AS f INNER JOIN dim AS d ON f.dim_id = d.id
 WHERE f.dim_id > 2 AND toDate(f.ts) >= '2026-02-01' AND f.dim_id + d.weight < 12 AND d.name != 'name2' GROUP BY d.name ORDER BY d.name

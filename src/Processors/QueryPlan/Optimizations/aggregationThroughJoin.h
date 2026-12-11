@@ -67,6 +67,10 @@ bool canPassGroupedRowsThroughJoin(JoinKind kind, JoinStrictness strictness, Joi
 /// Nothing else is moved below the joins, where it would be computed for the rows that the joins remove as well, and
 /// could throw for them: `intDiv(10, fact.k)` for the rows with `k = 0` that an `ANTI JOIN` removes. A stored
 /// expression was computed for every row when the projection was written, and reading it computes nothing.
+///
+/// In general, the rewrite must not compute an expression for a row that the original plan does not compute it for,
+/// unless the expression cannot throw. This is also why a table with several filters applied one after another
+/// (`PREWHERE` and `WHERE`) is replaced only if the filters after the first one cannot throw.
 class AggregationThroughJoin
 {
 public:

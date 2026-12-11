@@ -131,6 +131,34 @@ bool isConstant(const ActionsDAG::Node & node)
     return skipAliases(&node)->type == ActionsDAG::ActionType::COLUMN;
 }
 
+/// Whether a function may throw among the ones that compute `nodes`, down to the `computed` nodes.
+/// `IFunctionBase::canThrow` is conservative: a function that does not say whether it can throw is assumed to.
+bool mayThrow(ActionsDAG::NodeRawConstPtrs nodes, UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> computed)
+{
+    while (!nodes.empty())
+    {
+        const auto * current = nodes.back();
+        nodes.pop_back();
+        if (!computed.insert(current).second)
+            continue;
+
+        if (current->type == ActionsDAG::ActionType::FUNCTION)
+        {
+            DataTypesWithConstInfo arguments;
+            arguments.reserve(current->children.size());
+            for (const auto * child : current->children)
+                arguments.push_back({child->result_type, child->column && isColumnConst(*child->column)});
+
+            if (!current->function_base || current->function_base->canThrow(arguments))
+                return true;
+        }
+
+        nodes.insert(nodes.end(), current->children.begin(), current->children.end());
+    }
+
+    return false;
+}
+
 VectorWithMemoryTracking<size_t> positionsOfFalse(const VectorWithMemoryTracking<bool> & flags)
 {
     VectorWithMemoryTracking<size_t> positions;
@@ -163,6 +191,23 @@ std::expected<void, String> AggregationThroughJoin::trace()
 {
     if (!query.build(*path.source))
         return std::unexpected("the steps between the join and the read cannot be rewritten onto a projection");
+
+    /// The source applies its filters one after another: a filter is computed for the rows that the filters before it
+    /// return. The replacement applies their conjunction, which may compute every filter for every row (it depends on
+    /// the settings of short-circuit evaluation and of the query plan). So only the first filter may throw.
+    if (query.num_filters > 1)
+    {
+        const auto * conjunction = skipAliases(query.filter_node);
+        if (conjunction->type == ActionsDAG::ActionType::FUNCTION)
+        {
+            if (conjunction->children.size() != query.num_filters)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The conjunction of {} filters of a table under a join has {} arguments", query.num_filters, conjunction->children.size());
+
+            if (mayThrow({conjunction->children.begin() + 1, conjunction->children.end()}, {}))
+                return std::unexpected("a filter of the table may throw for the rows that a filter before it removes");
+        }
+    }
 
     const auto & source_header = *path.source->step->getOutputHeader();
     if (!addNames(source_header, used_names))
@@ -591,37 +636,15 @@ ActionsDAG AggregationThroughJoin::getActionsBeforeAggregationByGroupKeys() cons
 bool AggregationThroughJoin::mayThrowBeforeAggregationByGroupKeys() const
 {
     /// The columns of the source are computed by the source, as they were.
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> computed;
     for (const auto & [_, node] : source_table_nodes)
-        visited.insert(node);
+        computed.insert(node);
 
-    auto stack = group_key_nodes;
+    auto nodes = group_key_nodes;
     for (const auto & [_, node] : argument_nodes)
-        stack.push_back(node);
+        nodes.push_back(node);
 
-    while (!stack.empty())
-    {
-        const auto * current = stack.back();
-        stack.pop_back();
-        if (!visited.insert(current).second)
-            continue;
-
-        if (current->type == ActionsDAG::ActionType::FUNCTION)
-        {
-            DataTypesWithConstInfo arguments;
-            arguments.reserve(current->children.size());
-            for (const auto * child : current->children)
-                arguments.push_back({child->result_type, child->column && isColumnConst(*child->column)});
-
-            /// `IFunctionBase::canThrow` is conservative: a function that does not say whether it can throw is assumed to.
-            if (!current->function_base || current->function_base->canThrow(arguments))
-                return true;
-        }
-
-        stack.insert(stack.end(), current->children.begin(), current->children.end());
-    }
-
-    return false;
+    return mayThrow(std::move(nodes), std::move(computed));
 }
 
 std::expected<void, String> AggregationThroughJoin::prepare(const SharedHeader & replacement_header)
