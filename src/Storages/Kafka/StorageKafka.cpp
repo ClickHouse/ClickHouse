@@ -30,7 +30,6 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
-#include <Storages/StreamingStorageRegistry.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
@@ -334,7 +333,6 @@ void StorageKafka::startup()
 
     if (getContext()->getMessageQueueDisableInsertion())
     {
-        StreamingStorageRegistry::instance().registerTable(getStorageID());
         LOG_INFO(log, "Streaming to views is disabled");
         return;
     }
@@ -344,7 +342,6 @@ void StorageKafka::startup()
     {
         task->holder->activateAndSchedule();
     }
-    StreamingStorageRegistry::instance().registerTable(getStorageID());
 }
 
 void StorageKafka::scheduleStreamingTasksImpl()
@@ -400,15 +397,16 @@ void StorageKafka::shutdown(bool)
     /// After the consumers: the sessions stay alive while the ones that are still in use are waited for.
     for (auto & task : heartbeat_tasks)
         task->deactivate();
-
-    StreamingStorageRegistry::instance().unregisterTable(getStorageID(), /* if_exists */ true);
 }
 
-void StorageKafka::renameInMemory(const StorageID & new_table_id)
+void StorageKafka::stopBackgroundWrites()
 {
-    const auto prev_storage_id = getStorageID();
-    IStorage::renameInMemory(new_table_id);
-    StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
+    for (auto & task : tasks)
+        task->stream_cancelled = true;
+    /// A consumer can be inside a poll that waits for a broker, see `shutdown`.
+    notifyConsumers();
+    for (auto & task : tasks)
+        task->holder->deactivate();
 }
 
 void StorageKafka::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const

@@ -41,8 +41,9 @@ public:
 
     void startup() override;
     void shutdown(bool is_drop) override;
-
-    void renameInMemory(const StorageID & new_table_id) override;
+    /// Stops consuming but keeps `shutdown_called` unset, so inserts into the table still publish.
+    void stopBackgroundWrites() override;
+    bool hasBackgroundWrites() const override { return true; }
 
     /// This is a bad way to let storage know in shutdown() that table is going to be dropped. There are some actions which need
     /// to be done only when table is dropped (not when detached). Also connection must be closed only in shutdown, but those
@@ -159,6 +160,7 @@ private:
     ContextMutablePtr addSettings(ContextPtr context) const;
     size_t getMaxBlockSize() const;
     void deactivateTask(BackgroundSchedulePoolTaskHolder & task, bool wait);
+    void stopConsumption();
 
     /// Declares the exchanges and the queues using a new connection, then creates the consumers.
     void initRabbitMQ();
