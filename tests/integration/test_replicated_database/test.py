@@ -2074,10 +2074,10 @@ def test_timeseries(started_cluster):
     main_node.query(
         """
         CREATE DATABASE ts_db ENGINE = Replicated('/clickhouse/databases/ts_db', '{shard}', '{replica}');
-        CREATE TABLE ts_db.table ENGINE = TimeSeries SETTINGS store_time_ranges = false
+        CREATE TABLE ts_db.table ENGINE = TimeSeries
         SAMPLES ENGINE = ReplicatedAggregatingMergeTree ORDER BY (id, bucket)
         RECENT SAMPLES ENGINE = ReplicatedAggregatingMergeTree ORDER BY (id, bucket)
-        TAGS ENGINE = ReplicatedReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id)
+        TAGS ENGINE = ReplicatedReplacingMergeTree PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id)
         METRICS ENGINE = ReplicatedReplacingMergeTree ORDER BY metric_family;
         """,
         settings={"allow_experimental_time_series_table": 1}

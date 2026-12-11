@@ -373,7 +373,9 @@ public:
         bool check_row_limits,
         bool skip_ranges_analysis,
         bool report_index_usage,
-        bool stop_at_first_match);
+        bool stop_at_first_match,
+        /// The given ranges are already the result of the index analysis: keep them.
+        bool index_analysis_already_done = false);
 
 
     AnalysisResultPtr selectRangesToRead(bool find_exact_ranges = false) const;
@@ -408,6 +410,8 @@ public:
     /// Whether `requestReadingInOrder` accepts a reverse direction. With `FINAL`, only the engines whose merge
     /// does not depend on the direct order of rows can read in reverse order.
     bool canReadInReverseOrder() const;
+    /// Whether `requestReadingInOrder` accepts `prefix_size`: it must not exceed the sorting key of this table.
+    bool canReadInOrderWithPrefix(size_t prefix_size) const;
     bool setVirtualRowConversions(ActionsDAG virtual_row_conversion_);
     void copyVirtualRowConversions(const ReadFromMergeTree & other)
     {
@@ -523,6 +527,11 @@ public:
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
     size_t getMaxBlockSize() const { return block_size.max_block_size_rows; }
     size_t getNumStreams() const { return requested_num_streams; }
+    /// The number of the output ports of the read: its streams may be merged into fewer ports (see `output_streams_limit`).
+    [[nodiscard]] size_t getNumOutputStreams() const
+    {
+        return output_streams_limit ? std::min(output_streams_limit, requested_num_streams) : requested_num_streams;
+    }
     bool isParallelReadingEnabled() const { return read_task_callback != std::nullopt; }
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
@@ -684,6 +693,9 @@ public:
 
     bool canRemoveUnusedColumns() const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
+
+    ReplacedColumns
+    replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
 
     bool isSelectedForTopKFilterOptimization() const { return top_k_filter_info.has_value(); }
     const std::optional<TopKFilterInfo> & getTopKFilterInfo() const { return top_k_filter_info; }
@@ -979,7 +991,6 @@ private:
         const MergeTreeIndexBuildContextPtr & index_build_context,
         std::optional<ActionsDAG> & result_projection);
 
-    Pipe groupPartitionsByStreams(AnalysisResult & result);
 
     Pipe readByLayers(
         const RangesInDataParts & parts_with_ranges,
@@ -1102,6 +1113,20 @@ private:
     /// Worker side: the virtual buckets (lanes) of this worker's task, filled from its bucket
     /// parameter. A FINAL worker builds one merge/non-merge pipe per lane and unites them.
     VectorWithMemoryTracking<DistributedReadBucket> distributed_read_task_buckets;
+
+    /// Worker side: fills `distributed_read_task_buckets` from this read's bucket parameter.
+    void readDistributedReadTaskBuckets(const BuildQueryPipelineSettings & settings);
+    /// Worker side, before the index analysis: pins `prepared_parts` to the marks of this task's bucket,
+    /// so the analysis covers only this task's share of the table. A read with sampling, from a table with
+    /// `max_concurrent_queries` admission, or with FINAL and `max_partitions_to_read`, is not pinned.
+    /// Returns whether it pinned them.
+    bool pinPartsToReceivedMarks();
+    /// Worker side: whether its own index analysis can prune the received marks further than the
+    /// coordinator's analysis did.
+    bool workerIndexAnalysisCanPruneReceivedMarks() const;
+    /// Worker side: the received marks are already the result of the index analysis the worker would run,
+    /// because the coordinator ran the same analysis to select them. The worker does not repeat it.
+    bool index_analysis_done_by_coordinator = false;
 };
 
 }

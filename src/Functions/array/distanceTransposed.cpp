@@ -672,7 +672,7 @@ public:
                 }
 
                 PaddedPODArray<Float32> ref_dequantized;
-                const PaddedPODArray<Float32> * ref_values = nullptr;
+                std::optional<PaddedSpan<const Float32>> ref_values;
                 if (type_y == TypeIndex::Int8)
                 {
                     const auto & ref_codes = assert_cast<const ColumnVector<Int8> &>(reference_vector.getData()).getData();
@@ -680,11 +680,11 @@ public:
                     ref_dequantized.resize(ref_codes.size());
                     for (size_t i = 0; i < ref_codes.size(); ++i)
                         ref_dequantized[i] = dequant_ref[static_cast<uint8_t>(ref_codes[i])];
-                    ref_values = &ref_dequantized;
+                    ref_values = ref_dequantized;
                 }
                 else
                 {
-                    ref_values = &assert_cast<const ColumnVector<Float32> &>(reference_vector.getData()).getData();
+                    ref_values = assert_cast<const ColumnVector<Float32> &>(reference_vector.getData()).getData();
                 }
                 return ref_is_const
                     ? executeOneBitAsymmetricDistanceCalculation<Float32, true>(
@@ -915,6 +915,69 @@ private:
     }
 #endif
 
+    /// The rows of the default one-bit path for a constant reference vector: the signed sum of every row from the tables
+    /// (see `executeOneBitAsymmetricDistanceCalculation`) and the distance from it.
+    ///
+    /// A function of its own that takes what the loop reads by value. The rest of the path is inlined into `executeImpl`,
+    /// where this loop would share the registers with everything else that is alive in that function: a change in another
+    /// place of it then decides whether the number of rows is read from the stack for every row, and how much padding
+    /// is executed between the parts of the loop (`qbit_distance_transposed_micro`).
+    template <typename TableT, typename AccT>
+    static NO_INLINE void oneBitDistancesToConstReference(
+        const UInt8 * const * plane_data,
+        const TableT * table,
+        const size_t num_groups,
+        const size_t bytes_per_group,
+        const Float64 y2,
+        const size_t used_dims,
+        const Float64 scale,
+        Float64 * out,
+        const size_t rows)
+    {
+        for (size_t row = 0; row < rows; ++row)
+        {
+            /// Four independent partial sums, so the lookups are not one dependent add chain. They are named scalars
+            /// rather than an array indexed by `byte % 4`: an indexed array lives in memory, and the 128-bit reload of
+            /// two partials at the end of a row, straddling the 64-bit store that last updated one of them, cannot be
+            /// forwarded from the store buffer and stalls every row (`qbit_distance_transposed_micro`).
+            AccT partial0{};
+            AccT partial1{};
+            AccT partial2{};
+            AccT partial3{};
+            for (size_t group = 0; group < num_groups; ++group)
+            {
+                const UInt8 * stored = plane_data[group] + row * bytes_per_group;
+                const TableT * entries = table + group * bytes_per_group * 256;
+                size_t byte = 0;
+                for (; byte + 4 <= bytes_per_group; byte += 4)
+                {
+                    partial0 += entries[(byte + 0) * 256 + stored[byte + 0]];
+                    partial1 += entries[(byte + 1) * 256 + stored[byte + 1]];
+                    partial2 += entries[(byte + 2) * 256 + stored[byte + 2]];
+                    partial3 += entries[(byte + 3) * 256 + stored[byte + 3]];
+                }
+                /// The tail keeps the `byte % 4` assignment of the loop above, so every partial sum receives the same
+                /// addends in the same order as before and the result is unchanged.
+                switch (bytes_per_group - byte)
+                {
+                    case 3:
+                        partial2 += entries[(byte + 2) * 256 + stored[byte + 2]];
+                        [[fallthrough]];
+                    case 2:
+                        partial1 += entries[(byte + 1) * 256 + stored[byte + 1]];
+                        [[fallthrough]];
+                    case 1:
+                        partial0 += entries[byte * 256 + stored[byte]];
+                        break;
+                    default:
+                        break;
+                }
+            }
+            const Float64 signed_sum = static_cast<Float64>(partial0 + partial1 + partial2 + partial3);
+            out[row] = Kernel::fromSignedSum(signed_sum, y2, used_dims, scale);
+        }
+    }
+
     /// Default one-bit (`precision == 1`) path: the reference vector keeps its full precision (asymmetric distance), so the
     /// results are those of the general path for the sign-only reconstruction, computed without untransposing anything.
     ///
@@ -925,8 +988,8 @@ private:
     /// its sign plane instead of an untranspose of the plane into `used_dims` words followed by a distance kernel.
     template <typename YT, bool ref_is_const>
     [[nodiscard]] ColumnPtr executeOneBitAsymmetricDistanceCalculation(
-        const PaddedPODArray<YT> & ref_values,
-        const IColumn::Offsets & ref_offsets,
+        PaddedSpan<const YT> ref_values,
+        IColumn::OffsetsView ref_offsets,
         const ColumnsWithTypeAndName & planes,
         const size_t stride,
         const size_t used_dims,
@@ -999,49 +1062,8 @@ private:
             for (size_t group = 0; group < num_groups; ++group)
                 plane_data[group] = stored_plane(group);
 
-            Float64 * out = result_data.data();
-            for (size_t row = 0; row < input_rows_count; ++row)
-            {
-                /// Four independent partial sums, so the lookups are not one dependent add chain. They are named scalars
-                /// rather than an array indexed by `byte % 4`: an indexed array lives in memory, and the 128-bit reload of
-                /// two partials at the end of a row, straddling the 64-bit store that last updated one of them, cannot be
-                /// forwarded from the store buffer and stalls every row (`qbit_distance_transposed_micro`).
-                AccT partial0{};
-                AccT partial1{};
-                AccT partial2{};
-                AccT partial3{};
-                for (size_t group = 0; group < num_groups; ++group)
-                {
-                    const UInt8 * stored = plane_data[group] + row * bytes_per_group;
-                    const TableT * entries = table.data() + group * bytes_per_group * 256;
-                    size_t byte = 0;
-                    for (; byte + 4 <= bytes_per_group; byte += 4)
-                    {
-                        partial0 += entries[(byte + 0) * 256 + stored[byte + 0]];
-                        partial1 += entries[(byte + 1) * 256 + stored[byte + 1]];
-                        partial2 += entries[(byte + 2) * 256 + stored[byte + 2]];
-                        partial3 += entries[(byte + 3) * 256 + stored[byte + 3]];
-                    }
-                    /// The tail keeps the `byte % 4` assignment of the loop above, so every partial sum receives the same
-                    /// addends in the same order as before and the result is unchanged.
-                    switch (bytes_per_group - byte)
-                    {
-                        case 3:
-                            partial2 += entries[(byte + 2) * 256 + stored[byte + 2]];
-                            [[fallthrough]];
-                        case 2:
-                            partial1 += entries[(byte + 1) * 256 + stored[byte + 1]];
-                            [[fallthrough]];
-                        case 1:
-                            partial0 += entries[byte * 256 + stored[byte]];
-                            break;
-                        default:
-                            break;
-                    }
-                }
-                const Float64 signed_sum = static_cast<Float64>(partial0 + partial1 + partial2 + partial3);
-                out[row] = Kernel::fromSignedSum(signed_sum, y2, used_dims, scale);
-            }
+            oneBitDistancesToConstReference<TableT, AccT>(
+                plane_data.data(), table.data(), num_groups, bytes_per_group, y2, used_dims, scale, result_data.data(), input_rows_count);
         }
         else
         {
@@ -1194,18 +1216,18 @@ private:
 
         /// For the sake of speed, downcast the reference vector to CalcT if `precision` is low enough
         const auto & array_data = static_cast<const ColumnVector<RefT> &>(col_y.getData()).getData();
-        const PaddedPODArray<CalcT> * data_ptr = nullptr;
+        std::optional<PaddedSpan<const CalcT>> data_ptr;
         PaddedPODArray<CalcT> array_data_downcasted;
         if constexpr (!std::is_same_v<RefT, CalcT>)
         {
             array_data_downcasted.resize(array_data.size());
             for (size_t i = 0; i < array_data.size(); ++i)
                 array_data_downcasted[i] = static_cast<CalcT>(array_data[i]);
-            data_ptr = &array_data_downcasted;
+            data_ptr = array_data_downcasted;
         }
         else
         {
-            data_ptr = &array_data;
+            data_ptr = array_data;
         }
 
         /// Only needed for non-const reference vectors
@@ -1434,10 +1456,10 @@ private:
         /// Float32 buffer once, up front. `parseInternalArguments` guarantees the reference element type is exactly Float32 or Int8.
         const IColumn & ref_data_column = col_y.getData();
         PaddedPODArray<Float32> ref_dequantized;
-        const PaddedPODArray<Float32> * ref_data_ptr = nullptr;
+        std::optional<PaddedSpan<const Float32>> ref_data_ptr;
         if (const auto * ref_f32 = checkAndGetColumn<ColumnVector<Float32>>(&ref_data_column))
         {
-            ref_data_ptr = &ref_f32->getData();
+            ref_data_ptr = ref_f32->getData();
         }
         else
         {
@@ -1446,7 +1468,7 @@ private:
             ref_dequantized.resize(ref_codes.size());
             for (size_t i = 0; i < ref_codes.size(); ++i)
                 ref_dequantized[i] = dequant_ref[static_cast<uint8_t>(ref_codes[i])];
-            ref_data_ptr = &ref_dequantized;
+            ref_data_ptr = ref_dequantized;
         }
         const auto & ref_array_data = *ref_data_ptr;
         [[maybe_unused]] const auto & ref_offsets = col_y.getOffsets();

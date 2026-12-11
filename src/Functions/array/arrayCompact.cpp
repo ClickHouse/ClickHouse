@@ -48,7 +48,7 @@ struct ArrayCompactImpl
         if (!src_values_column || !check_values_column)
             return false;
 
-        const IColumn::Offsets & src_offsets = array.getOffsets();
+        IColumn::OffsetsView src_offsets = array.getOffsets();
 
         const auto & src_values = src_values_column->getData();
         const auto & check_values = check_values_column->getData();
@@ -104,7 +104,7 @@ struct ArrayCompactImpl
     {
         const auto & null_map = check_nullable_column.getNullMapData();
         const char * check_values = check_nullable_column.getNestedColumn().getRawData().data();
-        const IColumn::Offsets & src_offsets = array.getOffsets();
+        IColumn::OffsetsView src_offsets = array.getOffsets();
 
         IColumn::Filter keep(null_map.size());
 
@@ -158,13 +158,14 @@ struct ArrayCompactImpl
             case 8: executeNullableFixedWidth<8>(*check_nullable_column, array, res_ptr); return true;
             case 16: executeNullableFixedWidth<16>(*check_nullable_column, array, res_ptr); return true;
             case 32: executeNullableFixedWidth<32>(*check_nullable_column, array, res_ptr); return true;
+            case 64: executeNullableFixedWidth<64>(*check_nullable_column, array, res_ptr); return true;
             default: return false;
         }
     }
 
     static void executeGeneric(const ColumnPtr & mapped, const ColumnArray & array, ColumnPtr & res_ptr)
     {
-        const IColumn::Offsets & src_offsets = array.getOffsets();
+        IColumn::OffsetsView src_offsets = array.getOffsets();
 
         const auto & src_values = array.getData();
         auto res_values_column = src_values.cloneEmpty();
@@ -224,6 +225,7 @@ struct ArrayCompactImpl
             executeType<Decimal64>(mapped, array, res) ||
             executeType<Decimal128>(mapped, array, res) ||
             executeType<Decimal256>(mapped, array, res) ||
+            executeType<Decimal512>(mapped, array, res) ||
             executeNullableFixed(mapped, array, res)))
         {
             executeGeneric(mapped, array, res);

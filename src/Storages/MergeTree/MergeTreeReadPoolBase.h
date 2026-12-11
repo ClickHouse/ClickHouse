@@ -38,6 +38,8 @@ public:
         bool use_const_size_tasks_for_remote_reading = false;
         /// `MergeTreeReadPool` gives the threads whole parts in turn, so the threads start with the first parts of the list.
         bool assign_parts_round_robin = false;
+        /// Upper bound for `min_marks_per_task`, 0 means no bound.
+        size_t max_min_marks_per_task = 0;
 
         // Not the same as the similar field in `ParallelReadingExtension`. Accounts for `max_parallel_replicas`.
         const size_t total_query_nodes{};

@@ -1,0 +1,119 @@
+#!/usr/bin/expect -f
+
+# The line editor does not act on what is not there anymore: a position in an empty history, a text that was yanked
+# into another line, the changes of a recalled line that were never entered, a kill that had nothing to delete,
+# the line as it was when it was drawn the last time.
+# What a query returns tells what the edited line was: the result is in angle brackets, and the typed text is not.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+set UP "\033\[A"
+set DOWN "\033\[B"
+set LEFT "\033\[D"
+set HOME "\033\[H"
+
+# The progress table is turned off: with it every query prints several kilobytes, and when a read of `expect` takes
+# everything that a full pty holds and it ends inside a multi-byte character, `expect` does not get what comes next.
+set client "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --progress-table off --progress no --highlight 0 --history_file=$history_file"
+
+exec bash -c "rm -f $history_file"
+spawn bash -c $client
+expect ":) "
+
+# The history is empty, and the line continues at another prompt: there is no entry to go to.
+send -- "SELECT format('<{}>', \\\r"
+expect ":-] "
+send -- "$DOWN$DOWN$UP'continued')\r"
+expect "<continued>"
+expect ":) "
+
+# Alt-Y replaces a text only where Ctrl-Y has put it: after a search of the history the line is another one.
+send -- "SELECT format('<{}>', 'numbers')\r"
+expect "<numbers>"
+expect ":) "
+send -- "SELECT numbers\027\031\024f"
+expect -exact "(reverse-i-search)`f': SELECT format('<{}>', 'numbers')"
+send -- "\033y"
+expect -exact ":) SELECT format('<{}>', 'numbers')"
+send -- "\r"
+expect "<numbers>"
+expect ":) "
+
+# The changes of a recalled line that was not entered are forgotten when another line is entered.
+send -- "SELECT format('<{}>', 'first')\r"
+expect "<first>"
+expect ":) "
+send -- "SELECT format('<{}>', 'second')\r"
+expect "<second>"
+expect ":) "
+send -- "$UP$UP$LEFT$LEFT!$DOWN\r"
+expect "<second>"
+expect ":) "
+send -- "$UP$UP\r"
+expect "<first>"
+expect ":) "
+
+# A kill that has nothing to delete does not make the next one a continuation of an old one.
+send -- "aaa\025"
+send -- "SELECT format('<{}>', 'x') zzz\013\027$LEFT$LEFT$LEFT\031\r"
+expect "<xzzz>"
+expect ":) "
+
+# Home on the line feed that the text begins with stays where it is.
+send -- "\033\r'home')$UP$HOME${HOME}SELECT format('<{}>', --\r"
+expect "<home>"
+expect ":) "
+
+# The keys that come fast are not drawn one by one, and a line feed among them makes the text a multi-line one
+# for the keys that follow all the same: Up goes to its first line, and not to the previous entry of the history.
+send -- "x\177\033\r'fast')${UP}SELECT format('<{}>', --\r"
+expect "<fast>"
+expect ":) "
+
+# Alt-# enters the line as a comment, and the comment is what is shown.
+send -- "SELECT 123\033#"
+expect -exact "-- SELECT 123"
+expect ":) "
+
+# Ctrl-L clears the screen without a reset of the terminal, which would turn off the bracketed paste.
+send -- "\014"
+expect {
+    -exact "\033c" { exit 1 }
+    -exact "\033\[H\033\[2J" {}
+}
+expect ":) "
+
+send -- "\004"
+expect eof
+
+# A carriage return inside an entry of the history file is a part of the entry, and the one at the end of a line is not.
+exec bash -c "printf '### 2026-01-01 00:00:01.000\\nSELECT format(\\x27<{}>\\x27, hex(\\x27a\\rb\\x27))\\r\\n' > $history_file"
+spawn bash -c $client
+expect ":) "
+send -- "$UP"
+expect "hex('a^Mb'))"
+send -- "\r"
+expect "<610D62>"
+expect ":) "
+send -- "\004"
+expect eof
+
+exec bash -c "rm -f $history_file"
