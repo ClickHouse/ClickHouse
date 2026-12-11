@@ -47,7 +47,7 @@ public:
 private:
     mutable Wyrd::SharedMutex mutex;
 
-    /// Alive processors of the query.
+    /// Alive processors.
     std::shared_ptr<Processors> processors;
     UnorderedMapWithMemoryTracking<const IProcessor *, ExecutingProcessor> records;
 

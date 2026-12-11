@@ -473,7 +473,7 @@ Respect the server's concurrency control (see the `concurrent_threads_soft_limit
     DECLARE(PipelineExecutorKind, pipeline_executor, PipelineExecutorKind::V2, R"(
 Which executor runs the query pipeline.
 )", EXPERIMENTAL, \
-        {"26.12", "v1", "v1", "New setting to choose the pipeline executor."}) \
+        {"26.12", "v2", "v2", "New setting to choose the pipeline executor."}) \
     DECLARE(Bool, use_concurrency_control_for_max_threads, true, R"(
 Choose the parallelism of a query (the number of streams and threads it is planned with) from the fair share of CPU slots of the server's concurrency control, instead of the number of CPU cores. The fair share is the slot limit (see the `concurrent_threads_soft_limit_num` and `concurrent_threads_soft_limit_ratio_to_cores` global server settings) divided evenly between the currently running pipelines and the new query.
 
