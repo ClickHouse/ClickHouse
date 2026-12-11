@@ -1113,6 +1113,7 @@ public:
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForNulls() const override { return is_null_safe_cmp_mode ? false : true; }
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForVariant() const override { return is_null_safe_cmp_mode ? false : params.use_variant_default_implementation; }
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
 
     /// Ordering an `Enum` with a string converts the string to the `Enum`, which throws for an unused default value
     /// of a `LowCardinality` dictionary and for a value behind a NULL.
@@ -1201,8 +1202,8 @@ private:
         if (!((c0_string || c0_fixed_string || c0_const) && (c1_string || c1_fixed_string || c1_const)))
             return nullptr;
 
-        const ColumnString::Chars * c0_const_chars = nullptr;
-        const ColumnString::Chars * c1_const_chars = nullptr;
+        std::optional<ColumnString::CharsView> c0_const_chars;
+        std::optional<ColumnString::CharsView> c1_const_chars;
         ColumnString::Offset c0_const_size = 0;
         ColumnString::Offset c1_const_size = 0;
         const ColumnString      * c0_const_string       = nullptr;
@@ -1217,12 +1218,12 @@ private:
 
             if (c0_const_string)
             {
-                c0_const_chars = &c0_const_string->getChars();
+                c0_const_chars = c0_const_string->getChars();
                 c0_const_size = c0_const_string->getDataAt(0).size();
             }
             else if (c0_const_fixed_string)
             {
-                c0_const_chars = &c0_const_fixed_string->getChars();
+                c0_const_chars = c0_const_fixed_string->getChars();
                 c0_const_size = c0_const_fixed_string->getN();
             }
             else
@@ -1236,12 +1237,12 @@ private:
 
             if (c1_const_string)
             {
-                c1_const_chars = &c1_const_string->getChars();
+                c1_const_chars = c1_const_string->getChars();
                 c1_const_size = c1_const_string->getDataAt(0).size();
             }
             else if (c1_const_fixed_string)
             {
-                c1_const_chars = &c1_const_fixed_string->getChars();
+                c1_const_chars = c1_const_fixed_string->getChars();
                 c1_const_size = c1_const_fixed_string->getN();
             }
             else
@@ -1478,7 +1479,7 @@ private:
             {
                 if (x[i].type->onlyNull() || isNothing(x[i].type) || y[i].type->onlyNull() || isNothing(y[i].type))
                 {
-                    auto null_type = makeNullable(std::make_shared<DataTypeUInt8>());
+                    auto null_type = makeNullable(make_intrusive<DataTypeUInt8>());
                     x[i] = {null_type->createColumnConstWithDefaultValue(input_rows_count), null_type, ""};
                     y[i] = x[i];
                 }
@@ -1651,8 +1652,8 @@ private:
         ColumnPtr full_elements0;
         ColumnPtr full_elements1;
         /// Null maps of the gathered elements (nullptr when the elements are not `Nullable`).
-        const NullMap * null_map0 = nullptr;
-        const NullMap * null_map1 = nullptr;
+        std::optional<NullMapView> null_map0;
+        std::optional<NullMapView> null_map1;
         /// Per row: the aligned prefix length both arrays share.
         PaddedPODArray<UInt64> common_lengths;
         /// Per row: whether array0 is shorter(-1), equals(0), bigger(1) than array1.
@@ -1730,12 +1731,12 @@ private:
         ColumnPtr elements1 = gathered.full_elements1;
         if (const auto * nullable0 = checkAndGetColumn<ColumnNullable>(gathered.full_elements0.get()))
         {
-            gathered.null_map0 = &nullable0->getNullMapData();
+            gathered.null_map0 = nullable0->getNullMapData();
             elements0 = nullable0->getNestedColumnPtr();
         }
         if (const auto * nullable1 = checkAndGetColumn<ColumnNullable>(gathered.full_elements1.get()))
         {
-            gathered.null_map1 = &nullable1->getNullMapData();
+            gathered.null_map1 = nullable1->getNullMapData();
             elements1 = nullable1->getNestedColumnPtr();
         }
 
@@ -1757,7 +1758,7 @@ private:
         /// the callers cannot consume.
         if (isNothing(impl->getResultType()))
         {
-            auto masked = [&](size_t arg, const NullMap * null_map)
+            auto masked = [&](size_t arg, std::optional<NullMapView> null_map)
             {
                 return isNothing(removeLowCardinality(gathered.element_args[arg].type)) && null_map
                     && std::all_of(null_map->begin(), null_map->begin() + gathered.num_elements,
@@ -1792,7 +1793,7 @@ private:
         const auto & element_equals = assert_cast<const ColumnUInt8 &>(*equals_col).getData();
 
         /// Fold the unwrapped null maps into element-level equality using array NULL semantics.
-        auto elem_is_null = [](const NullMap * null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
+        auto elem_is_null = [](std::optional<NullMapView> null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
 
         /// Null-safe element equality: a NULL is equal only to another NULL.
         auto elements_equal = [&](size_t j) -> bool
@@ -1847,7 +1848,7 @@ private:
         const auto & element_order = assert_cast<const ColumnUInt8 &>(*order_col).getData();
 
         /// Fold the unwrapped null maps into element-level equality/order using array NULL semantics.
-        auto elem_is_null = [](const NullMap * null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
+        auto elem_is_null = [](std::optional<NullMapView> null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
 
         /// Null-safe element equality: a NULL is equal only to another NULL.
         auto elements_equal = [&](size_t j) -> bool
@@ -2081,7 +2082,7 @@ public:
                     if (element_result_ok && !has_string_vs_non_string
                         && !containsUndecidableNothing(left_array->getNestedType())
                         && !containsUndecidableNothing(right_array->getNestedType()))
-                        return std::make_shared<DataTypeUInt8>();
+                        return make_intrusive<DataTypeUInt8>();
                 }
 
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal types of arguments ({}, {})"
@@ -2136,24 +2137,24 @@ public:
 
             // In null-safe cmp mode, return DataTypeUInt8 (null-safe comparison always produces a definite result)
             if (is_null_safe_cmp_mode)
-                return std::make_shared<DataTypeUInt8>();
+                return make_intrusive<DataTypeUInt8>();
 
             if (has_nothing)
-                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
+                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
             /// If any element comparison is nullable, return type will also be nullable.
             /// We useDefaultImplementationForNulls, but it doesn't work for tuples.
             if (has_null)
-                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
+                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
             if (has_nullable)
-                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
+                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
         }
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -2319,7 +2320,7 @@ public:
             /// Other systems like MySQL and Spark also do as this.
             if (left_is_float || right_is_float)
             {
-                const auto converted_type = std::make_shared<DataTypeFloat64>();
+                const auto converted_type = make_intrusive<DataTypeFloat64>();
                 ColumnPtr c0_converted = castColumn(col_with_type_and_name_left, converted_type);
                 ColumnPtr c1_converted = castColumn(col_with_type_and_name_right, converted_type);
 

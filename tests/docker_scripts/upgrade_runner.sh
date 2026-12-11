@@ -830,9 +830,19 @@ cat /etc/clickhouse-server/users.d/compatibility.xml
 # List of allowed reasons why the server cannot start up
 # ADD ENTRIES HERE ONLY IF YOU ARE CERTAIN THEY DO NOT INTRODUCE BACKWARD-INCOMPATIBLE CHANGES
 # 1. Lazy database engine has been removed in a backward-incompatible manner
+# 2. The substitutions `include`, `from_env` and `from_zk` have been removed from dynamic disks in a
+#    backward-incompatible manner (https://github.com/ClickHouse/ClickHouse/pull/139731): a table whose stored
+#    definition uses one of them is refused when the metadata is loaded. The previous release's tests of these
+#    substitutions leave such tables behind: `05495_custom_disk_identity_across_credentials_setting` never drops its
+#    `t_named` and `t_unnamed`, and `--fake-drop` keeps the tables of the other ones. Remove the entry when the
+#    previous release is 26.12 or newer: its tests do not create such tables.
 check_allow_list() {
     local log="/var/log/clickhouse-server/clickhouse-server.log"
-    if [ -f "$log" ] && rg -q "Unknown database engine: Lazy" "$log"; then
+    if [ -f "$log" ] && rg -q --text \
+        -e "Unknown database engine: Lazy" \
+        -e "Caught exception while loading metadata: .*not supported in the configuration of a dynamic disk" \
+        "$log"
+    then
         # cleanup errors
         echo -e "Found allow-listed error in logs. Suppressing failure"$OK > /test_output/test_results.tsv
         # Finishing tests because following checks would fail
@@ -957,7 +967,8 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       failing a TTL merge on purpose: the column TTL resets `x` to 0, from which the `MATERIALIZED intDiv(100, x)` column
 #       of `t_column_ttl_materialized_undefined` cannot be computed. In a stress worker's shared `--database=test_N` the
 #       table outlives the test, as `--fake-drop` ignores its `DROP`, and both the previous release and the upgraded server
-#       retry the merge without end (issue #123953). The entry pins the code, the fixture's expression and the TTL context,
+#       retry the merge without end (issue #123953). The two entries, one per spelling of the constant (`100`, or
+#       `100_UInt8` when the analyzer builds the expression), pin the code, the fixture's expression and the TTL context,
 #       so any other failing TTL merge still fails this job.
 # `SystemLogQueue` + `Queue had been full` overflow happens under heavy stress test load and is not a
 #       compatibility bug. Filtered via regex in the secondary pipe below to require both the component name
@@ -1215,6 +1226,7 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
            -e "No stream (ba1.bin) file checksum for column b" \
            -e "Query memory tracker: fault injected" \
            -e "Code: 153. DB::Exception: Division by zero: while executing 'FUNCTION intDiv(100 :: 1, x :: 0) -> intDiv(100, x) Int8 : 3': While executing TTL. (ILLEGAL_DIVISION)" \
+           -e "Code: 153. DB::Exception: Division by zero: while executing 'FUNCTION intDiv(100_UInt8 :: 1, x :: 0) -> intDiv(100_UInt8, x) Int8 : 3': While executing TTL. (ILLEGAL_DIVISION)" \
     /test_output/clickhouse-server.upgrade.log \
     | grep -av -e "_repl_01111_.*Mapping for table with UUID" \
     | grep -av -e "Error on initialization of rdb_test_.*Mapping for table with UUID=.*already exists.*TABLE_ALREADY_EXISTS" \

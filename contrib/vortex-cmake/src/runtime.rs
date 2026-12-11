@@ -1,12 +1,12 @@
 //! The runtime that the host drives: futures that Vortex spawns wait in two queues, and the caller runs
 //! them on its own threads.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 
 use async_task::Runnable;
@@ -14,9 +14,6 @@ use concurrent_queue::ConcurrentQueue;
 use futures::future::BoxFuture;
 use futures::FutureExt;
 use vortex::io::runtime::{AbortHandle, AbortHandleRef, Executor, Handle};
-use vortex::io::session::RuntimeSessionExt;
-use vortex::session::VortexSession;
-use vortex::VortexSessionDefault;
 
 use crate::ffi_wrap;
 
@@ -71,11 +68,20 @@ impl HostRuntime {
         })
     }
 
-    /// The handle Vortex spawns through. Deliberately a weak reference: the runtime is kept alive
-    /// by the reader or writer that owns it.
+    /// The handle that the tasks of this crate are spawned through, while Vortex spawns through
+    /// `current_handle`. Deliberately a weak reference: the runtime is kept alive by the reader or
+    /// writer that owns it.
     pub(crate) fn handle(self: &Arc<Self>) -> Handle {
         let executor: Arc<dyn Executor> = self.clone();
         Handle::new(Arc::downgrade(&executor))
+    }
+
+    /// Makes this the runtime that `current_handle` spawns on, on the calling thread, until the
+    /// guard is dropped. The runtime has to outlive the guard.
+    pub(crate) fn enter(&self) -> EnterGuard {
+        EnterGuard {
+            previous: CURRENT.with(|current| current.replace(self)),
+        }
     }
 
     pub(crate) fn spawn_on(
@@ -123,6 +129,7 @@ impl HostRuntime {
     }
 
     pub(crate) fn run(&self, queue: FFI_VortexTaskQueue, max_tasks: usize) -> usize {
+        let _enter = self.enter();
         let mut count = 0;
         while count < max_tasks {
             match self.queues[queue as usize].pop() {
@@ -143,6 +150,7 @@ impl HostRuntime {
     /// Runs this runtime on the calling thread until `future` completes. This is what lets the
     /// calls that are synchronous from outside work whether or not the caller drives the queues.
     pub(crate) fn block_on<F: Future>(self: &Arc<Self>, future: F) -> F::Output {
+        let _enter = self.enter();
         let parker = parking::Parker::new();
         let unparker = parker.unparker();
         let id = self.next_parked_id.fetch_add(1, Ordering::Relaxed);
@@ -343,6 +351,60 @@ pub unsafe extern "C" fn vortex_ffi_runtime_free(runtime: *mut FFI_VortexRuntime
     }
 }
 
-pub(crate) fn make_session(runtime: &Arc<HostRuntime>) -> VortexSession {
-    VortexSession::default().with_handle(runtime.handle())
+thread_local! {
+    /// The runtime entered on this thread, see `HostRuntime::enter`.
+    static CURRENT: Cell<*const HostRuntime> = const { Cell::new(std::ptr::null()) };
+}
+
+/// Returned by `HostRuntime::enter`. Dropping it makes the runtime entered before current again.
+pub(crate) struct EnterGuard {
+    previous: *const HostRuntime,
+}
+
+impl Drop for EnterGuard {
+    fn drop(&mut self) {
+        CURRENT.with(|current| current.set(self.previous));
+    }
+}
+
+fn with_current<R>(f: impl FnOnce(&HostRuntime) -> R) -> R {
+    let runtime = CURRENT.with(Cell::get);
+    // Every place that runs Vortex code enters a runtime, so a task spawned anywhere else is a bug,
+    // and it has no runtime that could run it.
+    assert!(
+        !runtime.is_null(),
+        "Vortex spawned a task outside a call that has a runtime"
+    );
+    // The guard that set the pointer is alive on this thread, and so is its runtime.
+    f(unsafe { &*runtime })
+}
+
+/// Spawns on the runtime entered on the calling thread.
+struct CurrentRuntime;
+
+impl Executor for CurrentRuntime {
+    fn spawn(&self, future: BoxFuture<'static, ()>) -> AbortHandleRef {
+        with_current(|runtime| runtime.spawn(future))
+    }
+
+    fn spawn_io(&self, future: BoxFuture<'static, ()>) -> AbortHandleRef {
+        with_current(|runtime| runtime.spawn_io(future))
+    }
+
+    fn spawn_cpu(&self, task: Box<dyn FnOnce() + Send + 'static>) -> AbortHandleRef {
+        with_current(|runtime| runtime.spawn_cpu(task))
+    }
+
+    fn spawn_blocking_io(&self, task: Box<dyn FnOnce() + Send + 'static>) -> AbortHandleRef {
+        with_current(|runtime| runtime.spawn_blocking_io(task))
+    }
+}
+
+/// A handle holds a weak reference, so the executor lives as long as the process.
+static CURRENT_RUNTIME: LazyLock<Arc<dyn Executor>> = LazyLock::new(|| Arc::new(CurrentRuntime));
+
+/// A handle that spawns on the runtime entered on the calling thread, which is the runtime of the
+/// reader or writer that the running call is for.
+pub(crate) fn current_handle() -> Handle {
+    Handle::new(Arc::downgrade(&CURRENT_RUNTIME))
 }
