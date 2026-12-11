@@ -1035,8 +1035,7 @@ void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, Quer
     new_sorting_node.step = std::move(node.step);
     new_sorting_node.children = {&exchange_scatter_node};
 
-    /// The window runs above the gather, which merges the sort's streams: a scatter by the window's
-    /// partition columns would only feed that merge and can deadlock against it.
+    /// The gather merges the sort's streams, so a split by the window's partitions would only stall that merge.
     if (sorting_step->hasPartitions())
         sorting_step->setPartitionByDescription({});
 
@@ -1292,7 +1291,6 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
     bucket_window->setStepDescription(*window_step);
     gather_step->updateInputHeader(bucket_window->getOutputHeader());
 
-    /// The window consumes the sort's streams directly again, so the sort may split them by its partitions.
     sorting_step->setPartitionByDescription(partition_by);
 
     /// Move the gather above the window; the children links already form the target chain.
