@@ -164,6 +164,11 @@ private:
     [[nodiscard]] ColumnRawPtrs getKeyColumns(const Columns & columns) const;
     Chunk filterImpl(Chunk chunk, const InsertionCheck * can_insert, UInt64 & processed_rows);
 
+    /// The rows that refer to the same rows of the nested columns of replicated keys are of one group, so
+    /// those of them that follow the first `group_limit_end` ones in the chunk are past the window of the
+    /// group, whatever was counted before. Drops them before the keys are materialized and hashed.
+    void dropRowsPastWindow(Chunk & chunk) const;
+
     /// Positions of the non-constant grouping key columns in the chunk header.
     ColumnNumbers grouping_key_positions;
     /// Types of the grouping key columns, for the key extraction.

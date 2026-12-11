@@ -1,6 +1,7 @@
 #include <Processors/Transforms/LimitByGroupFilter.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
@@ -497,8 +498,25 @@ bool LimitByGroupFilter::isExhausted() const
     return data->type == AggregatedDataVariants::Type::without_key && !group_counts.empty() && group_counts[0] >= group_limit_end;
 }
 
+void LimitByGroupFilter::dropRowsPastWindow(Chunk & chunk) const
+{
+    /// A group of this chunk alone cannot have that many rows.
+    const size_t num_rows = chunk.getNumRows();
+    if (group_limit_end >= num_rows)
+        return;
+
+    const auto groups = groupRowsOfReplicatedColumns(chunk.getColumns(), num_rows, grouping_key_positions);
+    if (!groups || groups->num_groups == num_rows)
+        return;
+
+    auto columns = chunk.detachColumns();
+    const size_t rows_left = filterRowsOfGroups(columns, *groups, group_limit_end);
+    chunk.setColumns(std::move(columns), rows_left);
+}
+
 void LimitByGroupFilter::prepareForInsert(Chunk & chunk) const
 {
+    dropRowsPastWindow(chunk);
     materializeChunk(chunk, grouping_key_positions);
 }
 
@@ -708,8 +726,13 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
     /// can call again with the next chunk, so always start from an empty buffer.
     output_slices.clear();
 
+    /// The number of processed rows is about the chunk of the caller, and the chunk of a checked insertion
+    /// is prepared: `prepareForInsert` has dropped the rows past the windows already.
+    processed_rows = chunk.getNumRows();
+    if (!can_insert)
+        dropRowsPastWindow(chunk);
+
     const UInt64 row_count = chunk.getNumRows();
-    processed_rows = row_count;
     if (row_count == 0)
         return chunk;
 

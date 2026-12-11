@@ -4,6 +4,8 @@
 #include <Columns/ColumnIndex.h>
 
 #include <memory>
+#include <optional>
+#include <span>
 
 class Collator;
 
@@ -213,6 +215,11 @@ public:
     const ColumnPtr & getNestedColumn() const { return nested_column; }
     WrappedPtr & getNestedColumn() { return nested_column; }
 
+    /// The values of the nested column that the rows `[start, start + length)` refer to: each row of the nested column once,
+    /// in the order of the first row that refers to it. A consumer that does not care how many times a value occurs
+    /// (`uniq`, `min`, a set) takes them instead of the rows.
+    [[nodiscard]] ColumnPtr getUsedValues(size_t start, size_t length) const;
+
     /// Frees the insertion cache once no more inserts from other ColumnReplicated are expected.
     void dropInsertionCache();
 
@@ -268,4 +275,21 @@ void compactReplicatedColumns(Columns & columns);
 /// For a column a merge has finished filling: drops the insertion cache and, when the indexes are
 /// 0, 1, ..., size - 1 (nothing was deduplicated), replaces it with its nested column at no copy cost.
 void finishMergedReplicatedColumn(MutableColumnPtr & column);
+
+/// The rows of a block, grouped by the rows of the nested columns that its replicated key columns refer to.
+/// The rows of a group have equal keys, and a consumer of the keys finds it out without looking at the values.
+/// The rows of different groups may have equal keys as well: a nested column may hold a value more than once.
+struct ReplicatedRowsGroups
+{
+    /// The group of every row. The groups are numbered in the order of their first rows.
+    PaddedPODArray<UInt32> group_of_row;
+    size_t num_groups = 0;
+};
+
+/// Groups the rows by the columns at `key_positions`, if every one of them is either constant or replicated,
+/// there is a replicated one, and all the replicated ones have common indexes.
+std::optional<ReplicatedRowsGroups> groupRowsOfReplicatedColumns(const Columns & columns, size_t num_rows, std::span<const size_t> key_positions);
+
+/// Leaves the first `max_rows_in_group` rows of every group, in all the columns. Returns the number of the rows left.
+size_t filterRowsOfGroups(Columns & columns, const ReplicatedRowsGroups & groups, UInt64 max_rows_in_group);
 }

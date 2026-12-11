@@ -19,6 +19,7 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Common/memcpySmall.h>
@@ -78,6 +79,7 @@ namespace ProfileEvents
     extern const Event AggregationHashTablesInitializedAsTwoLevel;
     extern const Event AggregationPartitionsMergedByCellIndex;
     extern const Event AggregationTopKRowsSkipped;
+    extern const Event ReplicatedColumnsRepeatedRowsSkipped;
     extern const Event AggregationTopKKeysEvicted;
     extern const Event AggregationTopKKeysPruned;
     extern const Event AggregationTopKHeapsFrozen;
@@ -2669,6 +2671,8 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
 
             AggregateFunctionInstruction * inst = aggregate_instructions + i;
             size_t arguments_size = inst->that->getArgumentTypes().size();
+            /// A compiled function reads the data of its arguments by rows, so it cannot take a replicated column as it is.
+            chassert(!inst->has_replicated_argument);
 
             for (size_t argument_index = 0; argument_index < arguments_size; ++argument_index)
             {
@@ -2681,8 +2685,8 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
     }
 #endif
 
-    /// Functions of the same `LowCardinality` argument share its used values.
-    std::vector<std::pair<const IColumn *, ColumnPtr>> low_cardinality_values;
+    /// Functions of the same `LowCardinality` or replicated argument share its used values.
+    std::vector<std::pair<const IColumn *, ColumnPtr>> used_values;
 
     /// Adding values
     for (size_t i = 0; i < aggregate_functions.size(); ++i)
@@ -2702,16 +2706,24 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
                 addBatchSinglePlace(0, std::min(inst->constant_argument_rows, rows - added), inst, res + inst->state_offset, arena);
             }
         }
-        else if (inst->has_low_cardinality_argument)
+        else if (inst->has_low_cardinality_argument || inst->has_replicated_argument)
         {
             const IColumn * argument = inst->batch_arguments[0];
-            auto it = std::find_if(
-                low_cardinality_values.begin(), low_cardinality_values.end(), [&](const auto & entry) { return entry.first == argument; });
-            if (it == low_cardinality_values.end())
-                it = low_cardinality_values.emplace(
-                    low_cardinality_values.end(),
-                    argument,
-                    assert_cast<const ColumnLowCardinality &>(*argument).getMinimalDictionary(row_begin, row_end - row_begin));
+            auto it = std::find_if(used_values.begin(), used_values.end(), [&](const auto & entry) { return entry.first == argument; });
+            if (it == used_values.end())
+            {
+                ColumnPtr values;
+                if (inst->has_low_cardinality_argument)
+                    values = assert_cast<const ColumnLowCardinality &>(*argument).getMinimalDictionary(row_begin, row_end - row_begin);
+                else
+                {
+                    /// The same representation as the conversion of the whole column to a full one would give.
+                    values = recursiveRemoveLowCardinality(recursiveRemoveSparse(
+                        assert_cast<const ColumnReplicated &>(*argument).getUsedValues(row_begin, row_end - row_begin)));
+                    ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, row_end - row_begin - values->size());
+                }
+                it = used_values.emplace(used_values.end(), argument, std::move(values));
+            }
 
             /// The used values in the order of their first occurrence: the state is the same as after adding every row.
             const IColumn * values = it->second.get();
@@ -2829,6 +2841,21 @@ void NO_INLINE Aggregator::mergeOnIntervalWithoutKey(
 }
 
 
+namespace
+{
+
+/// Whether the arguments of the function are arrays whose elements are the arguments of its nested function
+/// (see `buildAggregateFunctionInstruction`).
+bool hasArrayCombinator(const IAggregateFunction & function)
+{
+    const auto * that = &function;
+    while (const auto * func = typeid_cast<const AggregateFunctionState *>(that))
+        that = func->getNestedFunction().get();
+    return typeid_cast<const AggregateFunctionArray *>(that) != nullptr;
+}
+
+}
+
 void Aggregator::prepareAggregateInstructions(
     const Columns & columns,
     AggregateColumns & aggregate_columns,
@@ -2849,6 +2876,9 @@ void Aggregator::prepareAggregateInstructions(
         const bool allow_low_cardinality_argument
             = params.keys_size == 0 && aggregate_columns[i].size() == 1 && aggregate_functions[i]->ignoresRepeatedValues();
         bool has_low_cardinality_argument = false;
+        /// The values of an array are the arguments of a function with the `-Array` combinator, so the column has to be an array.
+        const bool allow_replicated_argument = allow_low_cardinality_argument && !hasArrayCombinator(*aggregate_functions[i]);
+        bool has_replicated_argument = false;
 
         size_t constant_argument_rows = 0;
         if (params.keys_size == 0 && !aggregate_columns[i].empty())
@@ -2882,7 +2912,22 @@ void Aggregator::prepareAggregateInstructions(
                 column = column->cloneResized(constant_argument_rows);
 
             /// Only the converted columns have to be held here, the original ones are held by the caller.
-            auto converted_column = column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated();
+            auto converted_column = column->convertToFullColumnIfConst();
+
+            /// A function that ignores repeated values gets every used value of a replicated column once,
+            /// instead of the rows (see `executeWithoutKeyImpl`).
+            if (allow_replicated_argument && converted_column->isReplicated())
+            {
+                has_replicated_argument = true;
+                if (converted_column.get() != aggregate_columns[i][j])
+                {
+                    materialized_columns.push_back(std::move(converted_column));
+                    aggregate_columns[i][j] = materialized_columns.back().get();
+                }
+                continue;
+            }
+
+            converted_column = converted_column->convertToFullColumnIfReplicated();
             if (converted_column.get() != aggregate_columns[i][j])
             {
                 materialized_columns.push_back(std::move(converted_column));
@@ -2925,6 +2970,7 @@ void Aggregator::prepareAggregateInstructions(
 
         buildAggregateFunctionInstruction(i, has_sparse_arguments, aggregate_columns, aggregate_functions_instructions, nested_columns_holder);
         aggregate_functions_instructions[i].has_low_cardinality_argument = has_low_cardinality_argument;
+        aggregate_functions_instructions[i].has_replicated_argument = has_replicated_argument;
         aggregate_functions_instructions[i].constant_argument_rows = constant_argument_rows;
     }
 }
@@ -3013,6 +3059,8 @@ bool Aggregator::executeOnBlock(Columns columns,
     Columns materialized_columns;
     NestedColumnsHolder nested_columns_holder;
     AggregateFunctionInstructions aggregate_functions_instructions;
+    /// The columns of the block as they came, if they are replaced in `columns` (see below).
+    Columns block_columns;
 
     /// The block's materialized key and argument columns are temporaries of this call, created and released in
     /// `aggregator_scope`: the guard releases them there, because a release is charged to the tracker current at the
@@ -3023,9 +3071,29 @@ bool Aggregator::executeOnBlock(Columns columns,
         Columns().swap(materialized_columns);
         NestedColumnsHolder().swap(nested_columns_holder);
         AggregateFunctionInstructions().swap(aggregate_functions_instructions);
+        /// The columns that replaced those of the block are temporaries of this call too,
+        /// while the columns of the block are released by the caller, as they were.
+        if (!block_columns.empty())
+        {
+            columns.swap(block_columns);
+            Columns().swap(block_columns);
+        }
     });
     std::optional<MemoryTrackerSwitcher> block_columns_scope;
     aggregator_scope(block_columns_scope, /*table_may_freeze=*/false);
+
+    /// The rows that refer to the same rows of the nested columns of replicated keys have equal keys, and it is
+    /// known before the keys are materialized, hashed and compared. Without aggregate functions only the first
+    /// of such rows matters, so the others are dropped here, whatever way the aggregation goes then.
+    if (params.keys_size != 0 && params.aggregates_size == 0 && row_begin == 0 && row_end == columns.at(keys_positions[0])->size())
+    {
+        const auto groups = groupRowsOfReplicatedColumns(columns, row_end, keys_positions);
+        if (groups && groups->num_groups != row_end)
+        {
+            block_columns = columns;
+            row_end = filterRowsOfGroups(columns, *groups, 1);
+        }
+    }
 
     bool all_keys_are_const = false;
     /// A single key row stands for the whole block, so an empty block would get a group out of nothing.

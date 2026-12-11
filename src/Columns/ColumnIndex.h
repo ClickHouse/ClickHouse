@@ -56,6 +56,20 @@ public:
 
     void collectSerializedValueSizes(PaddedPODArray<UInt64> & sizes, PaddedSpan<const UInt64> dict_sizes) const;
 
+    /// The rows of the indexed data that a range of rows refers to.
+    struct UsedRows
+    {
+        /// Every such row of the indexed data once, in the order of the first reference to it.
+        MutableColumnPtr rows;
+        /// These are all the rows of the indexed data in their own order, so the indexed data can be taken as it is.
+        bool is_identity = false;
+    };
+
+    /// Finds the rows of the indexed data that the rows `[start, end)` refer to.
+    /// If `positions` is given, it gets, for every row of the range, the position of its row of the indexed data in the result:
+    /// the rows with equal positions refer to the same row of the indexed data.
+    [[nodiscard]] UsedRows getUsedRows(size_t start, size_t end, size_t indexed_data_size, PaddedPODArray<UInt32> * positions = nullptr) const;
+
     /// Call specified callback on each pair (row, index) in the specified range.
     void callForIndexes(std::function<void(size_t, size_t)> && callback, size_t start, size_t end) const;
 

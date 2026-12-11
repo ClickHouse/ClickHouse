@@ -4,6 +4,7 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
@@ -56,6 +57,7 @@ namespace ProfileEvents
     extern const Event ExternalAggregationCompressedBytes;
     extern const Event ExternalAggregationUncompressedBytes;
     extern const Event ExternalAggregationWritePart;
+    extern const Event ReplicatedColumnsRepeatedRowsSkipped;
 }
 
 namespace CurrentMetrics
@@ -2065,6 +2067,13 @@ void RadixUniqExactRouteTransform::work()
     /// A constant is routed once. An empty chunk of it routes nothing, so that the rows stay at zero.
     if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
         column = column_const->empty() ? column_const->getDataColumnPtr()->cloneEmpty() : column_const->getDataColumnPtr();
+    /// Only the values that the rows of a replicated column refer to are routed, each of them once.
+    if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
+    {
+        const size_t num_rows = column_replicated->size();
+        column = column_replicated->getUsedValues(0, num_rows);
+        ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, num_rows - column->size());
+    }
     /// Only the values of a sparse column are routed: the default value is at position 0, followed by the other ones.
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
     {

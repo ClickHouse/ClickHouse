@@ -197,6 +197,10 @@ private:
     };
 
     FilterResult filterImpl(Chunk chunk, const InsertionCheck * can_insert);
+
+    /// The rows that refer to the same rows of the nested columns of replicated keys are equal, so only
+    /// the first of them can pass. Drops the others before the keys are materialized and hashed.
+    void dropRepeatedRows(Chunk & chunk) const;
     [[nodiscard]] HashedKeyColumns getHashedKeyColumns(const Columns & columns) const;
     void initialize(const ColumnRawPtrs & key_columns);
 
