@@ -96,7 +96,7 @@ void runShapeV2(benchmark::State & state, Build build)
     UInt64 time_ns = 0;
     UInt64 cpu_ns = 0;
     UInt64 switches = 0;
-    Runtime::V2::PoolMetrics metrics;
+    Runtime::V2::Metrics metrics;
 
     for ([[maybe_unused]] auto _ : state)
     {
@@ -113,28 +113,26 @@ void runShapeV2(benchmark::State & state, Build build)
         switches += after.switches - before.switches;
 
         const auto run = executor.getMetrics();
-        addCounters(metrics, run.workers);
-        addCounters(metrics, run.poller);
+        addCounters(metrics, run);
     }
 
     state.counters["executor_real_ms"] = average(double(time_ns) / 1e6);
     state.counters["executor_cpu_ms"] = average(double(cpu_ns) / 1e6);
     state.counters["switches"] = average(double(switches));
-    state.counters["async_picks"] = average(double(metrics.workers.async_picks));
-    state.counters["local_picks"] = average(double(metrics.workers.local_picks));
-    state.counters["global_picks"] = average(double(metrics.workers.global_picks));
-    state.counters["steal_picks"] = average(double(metrics.workers.steal_picks));
-    state.counters["stolen_records"] = average(double(metrics.workers.stolen_records));
-    state.counters["steal_misses"] = average(double(metrics.workers.steal_misses));
-    state.counters["offloads"] = average(double(metrics.workers.offloads));
-    state.counters["parks"] = average(double(metrics.workers.parks));
-    state.counters["wakes"] = average(double(metrics.workers.wakes));
-    state.counters["wake_skips"] = average(double(metrics.workers.wake_skips));
-    state.counters["spawns"] = average(double(metrics.workers.spawns));
-    state.counters["no_op_wakes"] = average(double(metrics.workers.no_op_wakes));
-    state.counters["polls"] = average(double(metrics.poller.polls));
-    state.counters["fired"] = average(double(metrics.poller.fired));
-    state.counters["poller_wakes"] = average(double(metrics.poller.wakes));
+    state.counters["async_picks"] = average(double(metrics.async_picks));
+    state.counters["local_picks"] = average(double(metrics.local_picks));
+    state.counters["global_picks"] = average(double(metrics.global_picks));
+    state.counters["steal_picks"] = average(double(metrics.steal_picks));
+    state.counters["stolen_records"] = average(double(metrics.stolen_records));
+    state.counters["steal_misses"] = average(double(metrics.steal_misses));
+    state.counters["offloads"] = average(double(metrics.offloads));
+    state.counters["parks"] = average(double(metrics.parks));
+    state.counters["wakes"] = average(double(metrics.wakes));
+    state.counters["wake_skips"] = average(double(metrics.wake_skips));
+    state.counters["spawns"] = average(double(metrics.spawns));
+    state.counters["no_op_wakes"] = average(double(metrics.no_op_wakes));
+    state.counters["polls"] = average(double(metrics.polls));
+    state.counters["fired"] = average(double(metrics.fired));
 }
 
 void runShape(benchmark::State & state, ExecutorVersion executor_version, Build build)
