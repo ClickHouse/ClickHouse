@@ -2280,6 +2280,8 @@ The replacement does not change the names and the types of the columns, nor the 
 
 A chain is replaced only if the values of every column have a common type that is a number, a string, `Bool`, or `Nullable`, `Array` or `Tuple` of them.
 
+The limits on reading, such as `max_rows_to_read`, do not apply to the rows of a replaced chain, as they do not apply to queries with no `FROM`. A chain is not replaced if `enable_scopes_for_with_statement` is disabled.
+
 Possible values:
 
 - 0 — The replacement is disabled.

@@ -2207,6 +2207,11 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
         auto table_expression_query_info = select_query_info;
         table_expression_query_info.table_expression = table_expression;
+
+        /// The rows are constants of the query, not data to read: neither the limits of this query
+        /// nor the limits of the outer ones apply to them.
+        if (table_function_node && table_function_node->isReadWithoutLimits())
+            table_expression_query_info.storage_limits = std::make_shared<const StorageLimitsList>();
         if (const auto & filter_actions = table_expression_data.getFilterActions())
             table_expression_query_info.filter_actions_dag = std::make_shared<const ActionsDAG>(filter_actions->clone());
 

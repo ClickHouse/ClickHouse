@@ -156,6 +156,18 @@ public:
     [[nodiscard]] bool isCompoundName() const { return is_compound_name; }
     void setIsCompoundName(bool value) { is_compound_name = value; }
 
+    /** The rows of the table function are constants that are written in the query in another form
+      * (see `tryBuildValuesFromUnionOfConstants`), not data that the query reads. The limits on reading
+      * (`max_rows_to_read`, `max_execution_speed` and the like) do not apply to them, as they do not apply
+      * to a query with no `FROM`.
+      *
+      * It does not take part in the comparison and in the hash of the node: the mark is not kept when the query
+      * is sent to another server as text, and the hash of the node must be the same there. The limits apply to the rows
+      * on that server, as they apply to a table function that is written in a query.
+      */
+    [[nodiscard]] bool isReadWithoutLimits() const { return is_read_without_limits; }
+    void setIsReadWithoutLimits(bool value) { is_read_without_limits = value; }
+
     /// Set table expression modifiers and update the storage snapshot metadata accordingly
     void setTableExpressionModifiers(TableExpressionModifiers table_expression_modifiers_value);
 
@@ -186,6 +198,7 @@ private:
     std::optional<TableExpressionModifiers> table_expression_modifiers;
     SettingsChanges settings_changes;
     bool is_compound_name = false;
+    bool is_read_without_limits = false;
 
     static constexpr size_t arguments_child_index = 0;
     static constexpr size_t children_size = arguments_child_index + 1;

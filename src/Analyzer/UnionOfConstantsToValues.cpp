@@ -37,7 +37,9 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_scopes_for_with_statement;
     extern const SettingsString implicit_table_at_top_level;
+    extern const SettingsUInt64 max_columns_to_read;
     extern const SettingsUInt64 optimize_min_union_of_constants_chain_length;
     extern const SettingsBool use_variant_as_common_type;
 }
@@ -242,6 +244,7 @@ using ColumnNames = VectorWithMemoryTracking<String>;
 /// The names of the columns of the table function: `c1`, `c2`, ... as the function itself names them, unless a column
 /// of the chain has one of these names. The names of the columns of the chain are aliases in the same query,
 /// and an identifier is looked up among the aliases first, so the names of the two kinds must differ.
+/// These are all the aliases of the query, as long as `enable_scopes_for_with_statement` is enabled.
 ColumnNames chooseColumnNames(const ColumnNames & names_of_chain)
 {
     UnorderedSetWithMemoryTracking<std::string_view> used(names_of_chain.begin(), names_of_chain.end());
@@ -278,12 +281,23 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
     if (!settings[Setting::implicit_table_at_top_level].value.empty())
         return {};
 
+    /// With this setting disabled, the aliases from `WITH` of the outer queries are aliases of every inner query as well.
+    /// An alias takes precedence over a column, so the columns of the table function could not be referred to by name:
+    /// `WITH 99 AS c1 SELECT * FROM (SELECT 1 AS a UNION ALL ...)` would read 99 instead of the column `c1`.
+    if (!settings[Setting::enable_scopes_for_with_statement])
+        return {};
+
     const auto * first_select = selects.front()->as<ASTSelectQuery>();
     if (!first_select || !first_select->select() || first_select->select()->children.empty())
         return {};
 
     size_t rows = selects.size();
     size_t columns_size = first_select->select()->children.size();
+
+    /// A query with no `FROM` reads one column, whatever number of constants it selects,
+    /// and the single query would read all the columns of the table function.
+    if (settings[Setting::max_columns_to_read] && columns_size > settings[Setting::max_columns_to_read])
+        return {};
 
     for (size_t row = 0; row < rows; ++row)
     {
@@ -380,6 +394,8 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
     }
 
     auto table_function = std::make_shared<TableFunctionNode>("values");
+    /// The rows are constants of the query: the limits on reading did not apply to them in the chain.
+    table_function->setIsReadWithoutLimits(true);
     auto & arguments = table_function->getArguments().getNodes();
     arguments.reserve(rows + 1);
     arguments.push_back(std::make_shared<ConstantNode>(Field(structure)));

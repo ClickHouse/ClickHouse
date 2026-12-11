@@ -36,6 +36,12 @@ struct ValuesFromUnionOfConstants
   * is the common type of its values in all queries, and every value is converted to it by the same cast as before `UNION`.
   * Only the order of the rows differs: it was arbitrary, and now it is the order of the queries in the chain.
   *
+  * The limits on reading (`max_rows_to_read` and the like) do not apply to a query with no `FROM`, so they do not apply
+  * to the rows of this table function either, see `TableFunctionNode::isReadWithoutLimits`.
+  *
+  * A chain is left as it is where the single query would not do the same, for example, if the aliases of the outer
+  * queries are visible in it (`enable_scopes_for_with_statement` is disabled).
+  *
   * `selects` are the queries of the chain, `context` is the context of the chain with its `SETTINGS` applied.
   * Returns nothing if the chain is not of this kind, or is shorter than `optimize_min_union_of_constants_chain_length`:
   * then it has to be built as a `UNION` node, as usual.

@@ -62,3 +62,25 @@ b
 1
 2
 3
+-- An alias from WITH of an outer query that is named as a column of the table function
+[1,2,3]
+[(1,'a'),(2,'b'),(3,'c')]	99	x
+-- Not replaced: the aliases from WITH of the outer queries are visible in the inner queries
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL (SELECT 3 AS `3` FROM system.one AS __table6)
+[1,2,3]
+[(1,'a'),(2,'b'),(3,'c')]	99	x
+[1,2,3]
+[1,2,3]
+-- The limits on reading do not apply to the constants, as they do not apply to queries with no FROM
+3
+3
+3
+3
+3
+1
+6
+1
+2
+-- They apply to the table function that is written in the query
+-- Not replaced: the single query would read more columns than max_columns_to_read
+15

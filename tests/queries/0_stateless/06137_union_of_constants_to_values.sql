@@ -109,3 +109,32 @@ SELECT * FROM remote('127.0.0.2', view(SELECT 1 AS id, 'a' AS name UNION ALL SEL
 
 SELECT '-- A read-only query';
 SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) ORDER BY x SETTINGS readonly = 1;
+
+SELECT '-- An alias from WITH of an outer query that is named as a column of the table function';
+WITH 99 AS c1 SELECT arraySort(groupArray(a)) FROM (SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3);
+WITH 99 AS c1, 'x' AS c2 SELECT arraySort(groupArray((a, b))), c1, c2 FROM (SELECT 1 AS a, 'a' AS b UNION ALL SELECT 2, 'b' UNION ALL SELECT 3, 'c');
+
+SELECT '-- Not replaced: the aliases from WITH of the outer queries are visible in the inner queries';
+SET enable_scopes_for_with_statement = 0;
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3;
+WITH 99 AS c1 SELECT arraySort(groupArray(a)) FROM (SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3);
+WITH 99 AS c1, 'x' AS c2 SELECT arraySort(groupArray((a, b))), c1, c2 FROM (SELECT 1 AS a, 'a' AS b UNION ALL SELECT 2, 'b' UNION ALL SELECT 3, 'c');
+WITH 99 AS c1 SELECT arraySort(groupArray(a)) FROM (SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS enable_scopes_for_with_statement = 1);
+SET enable_scopes_for_with_statement = 1;
+WITH 99 AS c1 SELECT arraySort(groupArray(a)) FROM (SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS enable_scopes_for_with_statement = 0);
+
+SELECT '-- The limits on reading do not apply to the constants, as they do not apply to queries with no FROM';
+SELECT count() FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) SETTINGS max_rows_to_read = 2;
+SELECT count() FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS max_rows_to_read = 0) SETTINGS max_rows_to_read = 2;
+SELECT count() FROM (SELECT * FROM (SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) SETTINGS max_rows_to_read = 0) SETTINGS max_rows_to_read = 2);
+WITH t AS (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) SELECT count() FROM (SELECT * FROM t SETTINGS max_rows_to_read = 2);
+SELECT count() FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) SETTINGS max_bytes_to_read = 2;
+SELECT 1 IN (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3) SETTINGS max_rows_to_read = 2;
+SELECT (SELECT sum(x) FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3)) SETTINGS max_rows_to_read = 2;
+SELECT x FROM (SELECT 1 AS x UNION DISTINCT SELECT 2 UNION DISTINCT SELECT 1) ORDER BY x SETTINGS max_rows_to_read = 2;
+SELECT '-- They apply to the table function that is written in the query';
+SELECT count() FROM values('x UInt8', 1, 2, 3) SETTINGS max_rows_to_read = 2; -- { serverError TOO_MANY_ROWS }
+
+SELECT '-- Not replaced: the single query would read more columns than max_columns_to_read';
+SELECT sum(x + y) FROM (SELECT 1 AS x, 2 AS y UNION ALL SELECT 2, 3 UNION ALL SELECT 3, 4 SETTINGS max_columns_to_read = 1);
