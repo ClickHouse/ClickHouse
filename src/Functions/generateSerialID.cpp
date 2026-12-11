@@ -149,7 +149,7 @@ public:
         const auto has_start_value = arguments.size() >= 2;
         if (has_start_value)
             /// `getUInt` of a `UInt128` or `UInt256` column keeps the low 64 bits, so a larger start value would be stored wrapped.
-            start_value = castColumnAccurate(arguments[1], std::make_shared<DataTypeUInt64>())->getUInt(0);
+            start_value = castColumnAccurate(arguments[1], make_intrusive<DataTypeUInt64>())->getUInt(0);
 
         zkutil::ZooKeeperPtr keeper = context->getZooKeeper();
 
