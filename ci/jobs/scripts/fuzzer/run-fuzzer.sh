@@ -199,7 +199,8 @@ function start_object_storages
         && exec azurite-rs --host 0.0.0.0 --blob-port 10000 --silent --in-memory ) > azurite.log 2>&1 &
     for _ in {1..30}
     do
-        if curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:10000/ | grep -qE '400|200'
+        # Any HTTP response means that it listens: azurite-rs refuses this unsigned request with 403.
+        if curl -s -o /dev/null http://127.0.0.1:10000/
         then
             return 0
         fi

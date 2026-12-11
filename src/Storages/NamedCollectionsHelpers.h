@@ -31,6 +31,9 @@ namespace ErrorCodes
 /// of a certificate or a key file (see `credentialsPathKeyFor`).
 SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot);
 
+/// The named collection that the arguments of a table engine or a table function name: the first one, if it is an identifier.
+std::optional<std::string> getNamedCollectionName(const ASTs & asts);
+
 /// Throws `BAD_ARGUMENTS` if `key` replaces a stored key (including an alias) that is `NOT OVERRIDABLE`.
 /// Does not check privileges. Used where the override was already authorized when the object was created,
 /// for example when a dictionary source is loaded in the background.

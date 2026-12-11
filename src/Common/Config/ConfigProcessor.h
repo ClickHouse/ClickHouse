@@ -118,6 +118,13 @@ public:
 #endif
     );
 
+    /// Loads the encryption keys from `encryption_codecs` of the configuration, if it has them, and decrypts its
+    /// elements with the `encrypted_by` attribute. `savePreprocessedConfig` does it after it has written the file;
+    /// this is for a caller that needs the values and must not write anything, such as a tool that looks at the
+    /// configuration of a server. With `skip_zk_encryption_keys`, nothing is done if the keys are to be taken from
+    /// ZooKeeper. In a build without SSL there is no encryption, and nothing is done.
+    static void decryptConfig(LoadedConfig & loaded_config, bool skip_zk_encryption_keys = false);
+
     /// Set path of main config.xml. It will be cut from all configs placed to preprocessed_configs/
     static void setConfigPath(const std::string & config_path);
 

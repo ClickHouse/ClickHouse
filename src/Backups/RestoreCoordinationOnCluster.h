@@ -68,6 +68,10 @@ public:
     void addReplicatedNamedCollectionsDir(const String & replication_id, const String & dir_path) override;
     Strings getReplicatedNamedCollectionsDirs(const String & replication_id) const override;
     bool doesInitiatorCheckNamedCollectionsRestoreRights() const override;
+    bool acquireReplicatedSQLDefinedHandlers(const String & replication_id) override;
+    void addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path) override;
+    Strings getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const override;
+    bool doesInitiatorCheckSQLDefinedHandlersRestoreRights() const override;
 
     /// Sets that this table is going to restore data into Keeper for all KeeperMap tables defined on root_zk_path.
     /// The function returns false if data for this specific root path is already being restored by another table.

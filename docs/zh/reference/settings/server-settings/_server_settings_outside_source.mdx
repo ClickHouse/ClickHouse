@@ -286,12 +286,12 @@ ClickHouse 每隔 x 秒会重新加载一次内置字典。因此，无需重启
 </encryption_codecs>
 ```
 
-也可以设置为十六进制：
+也可以设置为十六进制，即 24 个十六进制数字位：
 
 ```xml
 <encryption_codecs>
     <aes_128_gcm_siv>
-        <nonce_hex>abcdefabcdef</nonce_hex>
+        <nonce_hex>abcdefabcdefabcdefabcdef</nonce_hex>
     </aes_128_gcm_siv>
 </encryption_codecs>
 ```

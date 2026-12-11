@@ -201,7 +201,7 @@ namespace
     /// `offsets[i]` is the end of the range of row `i` in `timestamps`.
     struct TimestampsArray
     {
-        const ColumnArray::Offsets & offsets;
+        ColumnArray::OffsetsView offsets;
         const IColumn & timestamps;
     };
 
@@ -504,7 +504,7 @@ namespace
     /// The type of the `samples` column of a samples block: `Array(Tuple(timestamp <timestamp_type>, value <value_type>))`.
     DataTypePtr makeSamplesType(const DataTypePtr & timestamp_type, const DataTypePtr & value_type)
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
             DataTypes{timestamp_type, value_type}, Strings{TimeSeriesColumnNames::Timestamp, TimeSeriesColumnNames::Value}));
     }
 
@@ -1242,7 +1242,7 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         tags_header_before_id.insert(ColumnWithTypeAndName{column_type, column_name});
     }
 
-    auto tags_map_type = typeid_cast<std::shared_ptr<const DataTypeMap>>(tags_target_metadata->columns.get(TimeSeriesColumnNames::Tags).type);
+    auto tags_map_type = typeid_cast<boost::intrusive_ptr<const DataTypeMap>>(tags_target_metadata->columns.get(TimeSeriesColumnNames::Tags).type);
     if (!tags_map_type)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have a Map type", TimeSeriesColumnNames::Tags);
     tags_header_before_id.insert(ColumnWithTypeAndName{tags_map_type, TimeSeriesColumnNames::Tags});
@@ -1424,7 +1424,7 @@ Block TimeSeriesSink::makeTagsBlock(
         add_tag_column(tuple.at(0).safeGet<String>(), tuple.at(1).safeGet<String>());
     }
 
-    auto tags_map_type = typeid_cast<std::shared_ptr<const DataTypeMap>>(tags_header_before_id.getByName(TimeSeriesColumnNames::Tags).type);
+    auto tags_map_type = typeid_cast<boost::intrusive_ptr<const DataTypeMap>>(tags_header_before_id.getByName(TimeSeriesColumnNames::Tags).type);
     auto new_tags_names = tags_map_type->getKeyType()->createColumn();
     new_tags_names->reserve(num_time_series);
     auto new_tags_values = tags_map_type->getValueType()->createColumn();
@@ -1505,7 +1505,7 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     if (!tags_map_column)
         throw Exception(ErrorCodes::ILLEGAL_TIME_SERIES_TAGS, "Expected ColumnMap for tags column, got {}", tags_col.column->getName());
     const auto & tags_map_nested = tags_map_column->getNestedColumn();
-    const ColumnArray::Offsets & tags_offsets = tags_map_nested.getOffsets();
+    ColumnArray::OffsetsView tags_offsets = tags_map_nested.getOffsets();
 
     const auto * ts_arrays = typeid_cast<const ColumnArray *>(time_series_col.column.get());
     if (!ts_arrays)
@@ -1515,7 +1515,7 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected ColumnTuple for the data of the column `{}`, got {}", time_series_col.name, ts_arrays->getData().getName());
     if (ts_tuples->tupleSize() != 2)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected ColumnTuple with 2 elements for the data of the column `{}`, got {}", time_series_col.name, ts_tuples->tupleSize());
-    const ColumnArray::Offsets & ts_offsets = ts_arrays->getOffsets();
+    ColumnArray::OffsetsView ts_offsets = ts_arrays->getOffsets();
     size_t total_samples = getTotalSamples(ts_offsets);
 
     /// The histogram samples of the rows are in the outer column `histograms`, whose tuples the view checks against the registry

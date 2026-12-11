@@ -130,7 +130,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeNumber<Float64>>();
+        return make_intrusive<DataTypeNumber<Float64>>();
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }

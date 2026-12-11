@@ -2,6 +2,7 @@
 
 #include <base/defines.h>
 #include <Columns/IColumn_fwd.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <DataTypes/Serializations/SerializationSubstream.h>
 #include <Core/MergeTreeSerializationEnums.h>
 #include <Core/Types.h>
@@ -39,7 +40,6 @@ class ProtobufReader;
 class ProtobufWriter;
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class ISerialization;
 using SerializationPtr = std::shared_ptr<const ISerialization>;

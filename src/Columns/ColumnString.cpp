@@ -254,8 +254,8 @@ void insertStringsFromEither(
 {
     const size_t rows = condition.size();
     const UInt8 * condition_data = condition.data();
-    const ColumnString::Offsets & true_offsets = src_true.getOffsets();
-    const ColumnString::Offsets & false_offsets = src_false.getOffsets();
+    ColumnString::OffsetsView true_offsets = src_true.getOffsets();
+    ColumnString::OffsetsView false_offsets = src_false.getOffsets();
 
     /// The first pass computes the offsets, so that `res_chars` is resized once.
     const size_t old_rows = res_offsets.size();

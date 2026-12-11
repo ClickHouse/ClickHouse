@@ -18,6 +18,7 @@
 #include <Common/assert_cast.h>
 
 #include <algorithm>
+#include <optional>
 
 
 namespace DB
@@ -64,7 +65,7 @@ public:
         /// never truncate a valid bin merely because the source column uses a coarser carrier.
         const auto & value_type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(arguments[0]));
         const UInt32 result_scale = std::max<UInt32>(value_type.getScale(), 7);
-        return makeNullable(std::make_shared<DataTypeDateTime64>(result_scale, value_type));
+        return makeNullable(make_intrusive<DataTypeDateTime64>(result_scale, value_type));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const override
@@ -73,7 +74,7 @@ public:
         {
             ColumnPtr full;
             const IColumn * values = nullptr;
-            const NullMap * nulls = nullptr;
+            std::optional<NullMapView> nulls;
         };
         std::array<Operand, 3> operands;
         for (size_t i = 0; i < operands.size(); ++i)
@@ -82,7 +83,7 @@ public:
             operands[i].values = operands[i].full.get();
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(operands[i].values))
             {
-                operands[i].nulls = &nullable->getNullMapData();
+                operands[i].nulls = nullable->getNullMapData();
                 operands[i].values = &nullable->getNestedColumn();
             }
         }
@@ -221,7 +222,7 @@ private:
         KQLPlanBuilder plan(getContext());
         for (const auto & argument : arguments)
             plan.argument(argument.type);
-        const size_t null_literal = plan.constant(makeNullable(std::make_shared<DataTypeNothing>()), Field());
+        const size_t null_literal = plan.constant(makeNullable(make_intrusive<DataTypeNothing>()), Field());
         plan.step("identity", {null_literal});
         return std::move(plan).finish(name, arguments);
     }
@@ -229,7 +230,7 @@ private:
     /// `LowCardinality(Nullable(T))` reports itself as not nullable, so strip the wrapper first.
     static DataTypePtr retypedAsTicks(const DataTypePtr & original)
     {
-        const DataTypePtr ticks = std::make_shared<DataTypeInt64>();
+        const DataTypePtr ticks = make_intrusive<DataTypeInt64>();
         return removeLowCardinality(original)->isNullable() ? makeNullable(ticks) : ticks;
     }
 
@@ -337,7 +338,7 @@ private:
                 {
                     if (kind.toAvgNanoseconds() == 1)
                         return slot;
-                    const size_t ticks = plan.constant(std::make_shared<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
+                    const size_t ticks = plan.constant(make_intrusive<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
                     return plan.step("multiply", {slot, ticks});
                 };
                 value_slot = in_nanoseconds(value_slot, value_kind);

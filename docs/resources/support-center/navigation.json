@@ -185,7 +185,8 @@
             "resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
             "resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
             "resources/support-center/knowledge-base/queries-sql/softmax-udf",
-            "resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column"
+            "resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+            "resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator"
           ]
         },
         {
