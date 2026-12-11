@@ -35,8 +35,7 @@ public:
     /// Returns the types of the non-expired locks for a table
     VectorWithMemoryTracking<StorageActionBlockType> getActionTypes(const StoragePtr & table) const;
 
-    /// Returns the storages with a non-expired lock of any type. The lock of a lazily loaded table or an `Alias`
-    /// is held under the storage behind it.
+    /// Returns the storages with a non-expired lock of any type
     [[nodiscard]] VectorWithMemoryTracking<StoragePtr> getStoragesWithLocks() const;
 
     /// Removes all locks of non-existing tables
