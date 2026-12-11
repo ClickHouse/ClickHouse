@@ -36,69 +36,103 @@ clickhouse_binaries_with_tags = with_long_retention_tags(
     ArtifactConfigs.clickhouse_binaries
 )
 
+# Test jobs do not run per push: they run in MasterTests (`ci/workflows/master_tests.py`),
+# hourly on the newest master head, and reuse the builds of this workflow through the job
+# cache, as private master does with `PrivateMasterTests`. One run tests the whole batch of
+# commits merged since the previous one. Builds, Docker images and the per-commit
+# performance jobs (Performance Comparison compares each commit with the previous one,
+# ClickBench feeds the per-commit history) stay per push, so every master commit still has
+# binaries for bisect, release tooling and performance history.
+master_build_jobs = [
+    # Pull requests only read the Fast test build's sccache entries, so master writes them.
+    JobConfigs.fast_test,
+    *JobConfigs.tidy_build_arm_jobs,
+    *JobConfigs.build_jobs_with_examples,
+    *JobConfigs.release_build_jobs,
+    *JobConfigs.performance_reference_build_jobs,
+    *[
+        job.set_run_after(
+            REGULAR_BUILD_NAMES + [j.name for j in JobConfigs.tidy_build_arm_jobs]
+        )
+        for job in JobConfigs.special_build_jobs
+        if job.name != WINDOWS_BUILD_JOB.name
+    ],
+    *JobConfigs.wasm_parser_build_jobs,
+    # Nothing consumes the Windows cross-build and nothing gates on it, so it starts
+    # right away instead of waiting for every regular build and the tidy build.
+    WINDOWS_BUILD_JOB,
+]
+
+master_test_jobs = [
+    *JobConfigs.unittest_jobs,
+    *JobConfigs.install_check_master_jobs,
+    *JobConfigs.compatibility_test_jobs,
+    *MASTER_FUNCTIONAL_TESTS_JOBS,
+    *JobConfigs.functional_tests_jobs_azure,
+    *JobConfigs.integration_test_jobs_required,
+    *JobConfigs.integration_test_jobs_non_required,
+    *JobConfigs.integration_test_arm_release_coverage_replacement_pr_jobs,
+    *JobConfigs.stress_test_jobs,
+    *JobConfigs.stress_test_azure_jobs,
+    *JobConfigs.ast_fuzzer_jobs,
+    *JobConfigs.lacasadeldolor_jobs,
+    JobConfigs.sqltest_master_job,
+    JobConfigs.sqllogic_test_master_job,
+    JobConfigs.sqlstorm_test_job,
+    JobConfigs.docs_examples_job,
+]
+
+# The builds the test jobs need. MasterTests lists them with the same configuration, so
+# that its cache lookup finds the records this workflow pushed for the same commit and the
+# test jobs download the artifacts from this workflow's S3 prefix.
+_required_by_tests = {r for j in master_test_jobs for r in j.requires}
+master_test_build_jobs = [
+    j
+    for j in master_build_jobs
+    if j.name in _required_by_tests or set(j.provides) & _required_by_tests
+]
+
+# MasterTests must declare the exact same artifacts: the artifact configs (with the
+# retention tags) are part of the build job digest, so any difference turns the reuse of
+# these builds into a rebuild.
+master_artifacts = [
+    *ArtifactConfigs.unittests_binaries,
+    *clickhouse_binaries_with_tags,
+    *ArtifactConfigs.clickhouse_performance_reference_binaries,
+    *ArtifactConfigs.clickhouse_darwin_plain_binaries,
+    *ArtifactConfigs.clickhouse_debians,
+    *ArtifactConfigs.clickhouse_rpms,
+    *ArtifactConfigs.clickhouse_tgzs,
+    ArtifactConfigs.clickhouse_wasm,
+    ArtifactConfigs.wasm_parser,
+    ArtifactConfigs.fuzzers,
+    ArtifactConfigs.fuzzers_corpus,
+    ArtifactConfigs.clickhouse_examples,
+]
+
 workflow = Workflow.Config(
     name="MasterCI",
     event=Workflow.Event.PUSH,
     branches=[BASE_BRANCH],
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
-        # Pull requests only read the Fast test build's sccache entries, so master writes them.
-        JobConfigs.fast_test,
-        *JobConfigs.tidy_build_arm_jobs,
-        *JobConfigs.build_jobs_with_examples,
-        *JobConfigs.release_build_jobs,
-        *JobConfigs.performance_reference_build_jobs,
-        *[
-            job.set_run_after(
-                REGULAR_BUILD_NAMES + [j.name for j in JobConfigs.tidy_build_arm_jobs]
-            )
-            for job in JobConfigs.special_build_jobs
-            if job.name != WINDOWS_BUILD_JOB.name
-        ],
-        *JobConfigs.wasm_parser_build_jobs,
-        # Nothing consumes the Windows cross-build and nothing gates on it, so it starts
-        # right away instead of waiting for every regular build and the tidy build.
-        WINDOWS_BUILD_JOB,
-        *JobConfigs.unittest_jobs,
+        *master_build_jobs,
         JobConfigs.docker_server,
         JobConfigs.docker_keeper,
-        *JobConfigs.install_check_master_jobs,
-        *JobConfigs.compatibility_test_jobs,
-        *MASTER_FUNCTIONAL_TESTS_JOBS,
-        *JobConfigs.functional_tests_jobs_azure,
-        *JobConfigs.integration_test_jobs_required,
-        *JobConfigs.integration_test_jobs_non_required,
-        *JobConfigs.integration_test_arm_release_coverage_replacement_pr_jobs,
-        *JobConfigs.stress_test_jobs,
-        *JobConfigs.stress_test_azure_jobs,
-        *JobConfigs.ast_fuzzer_jobs,
-        *JobConfigs.lacasadeldolor_jobs,
         *JobConfigs.performance_comparison_with_master_head_jobs,
         *JobConfigs.clickbench_jobs,
-        JobConfigs.sqltest_master_job,
-        JobConfigs.sqllogic_test_master_job,
-        JobConfigs.sqlstorm_test_job,
-        JobConfigs.docs_examples_job,
     ],
-    artifacts=[
-        *ArtifactConfigs.unittests_binaries,
-        *clickhouse_binaries_with_tags,
-        *ArtifactConfigs.clickhouse_performance_reference_binaries,
-        *ArtifactConfigs.clickhouse_darwin_plain_binaries,
-        *ArtifactConfigs.clickhouse_debians,
-        *ArtifactConfigs.clickhouse_rpms,
-        *ArtifactConfigs.clickhouse_tgzs,
-        ArtifactConfigs.clickhouse_wasm,
-        ArtifactConfigs.wasm_parser,
-        ArtifactConfigs.fuzzers,
-        ArtifactConfigs.fuzzers_corpus,
-        ArtifactConfigs.clickhouse_examples,
-    ],
+    artifacts=master_artifacts,
     dockers=DOCKERS,
     enable_dockers_manifest_merge=True,
     set_latest_for_docker_merged_manifest=True,
     secrets=SECRETS + LOOM_SECRETS,
-    enable_job_filtering_by_changes=True,
+    # No filtering by changed files: MasterTests reuses these builds through the job cache,
+    # so every push must leave a cache record for the current build digests. The filter
+    # skips a build whose input files did not change, but the digest also covers the job
+    # config and the docker image, so a CI-only change can give a new digest with no build
+    # behind it. Without the filter, an unchanged build is still skipped as a cache hit.
+    enable_job_filtering_by_changes=False,
     enable_cache=True,
     enable_report=True,
     enable_cidb=True,

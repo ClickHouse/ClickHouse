@@ -259,9 +259,9 @@ async function resolveLatestInUrls(urls, credentials) {
  * Construct JSON URL for a given task name
  */
 /// Workflow names whose report is an index over every job of the workflow rather than one job's
-/// result. `PR` / `MasterCI` / `MergeQueueCI` run off master, `BackportPR` runs on backport pull
+/// result. `PR` / `MasterCI` / `MasterTests` / `MergeQueueCI` run off master, `BackportPR` runs on backport pull
 /// requests and `ReleaseBranchCI` on release branches; `REF`/`master` are the legacy tokens.
-const WORKFLOW_INDEX_LIST = ['PR', 'MasterCI', 'MergeQueueCI', 'BackportPR', 'ReleaseBranchCI', 'REF', 'master'];
+const WORKFLOW_INDEX_LIST = ['PR', 'MasterCI', 'MasterTests', 'MergeQueueCI', 'BackportPR', 'ReleaseBranchCI', 'REF', 'master'];
 const WORKFLOW_INDEX_NAMES = new RegExp(`^(${WORKFLOW_INDEX_LIST.join('|')})$`, 'i');
 
 function jsonUrlCandidates(baseUrl, suffix, sha, workflowName, taskName) {
@@ -998,7 +998,7 @@ async function fetchReport(inputUrl, options = {}) {
     // are result_<job>.json under the same directory, so they never match this and stay on the
     // single-report path. Setting name_0 to the captured workflow token reconstructs the same
     // <workflow> directory segment via jsonUrlCandidates.
-    const topJson = inputUrl.match(/\/(?:PRs\/(\d+)|REFs\/([^/]+))\/([0-9a-f]{40})\/(?:[^/?]+\/)?result_(pr|masterci|mergequeueci|backportpr|releasebranchci|ref)\.json(?:$|\?)/i);
+    const topJson = inputUrl.match(/\/(?:PRs\/(\d+)|REFs\/([^/]+))\/([0-9a-f]{40})\/(?:[^/?]+\/)?result_(pr|masterci|mastertests|mergequeueci|backportpr|releasebranchci|ref)\.json(?:$|\?)/i);
     if (topJson) {
       const prefix = inputUrl.slice(0, topJson.index);
       const workflowToken = topJson[4].toLowerCase();
