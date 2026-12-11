@@ -335,7 +335,7 @@ struct GeometryArgument::Impl
     /// The column without `ColumnConst` and `ColumnNullable` around it.
     ColumnPtr column;
     ColumnPtr nullable_holder;
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
     bool is_const = false;
 
     /// A geometry data type.
@@ -403,7 +403,7 @@ GeometryArgument::GeometryArgument(
     if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(state.column.get()))
     {
         state.nullable_holder = state.column;
-        state.null_map = &column_nullable->getNullMapData();
+        state.null_map = column_nullable->getNullMapData();
         state.column = column_nullable->getNestedColumnPtr();
     }
 
@@ -886,7 +886,7 @@ public:
         holder = column;
 
         const auto & array = typeid_cast<const ColumnArray &>(*column);
-        offsets = &array.getOffsets();
+        offsets = array.getOffsets();
 
         null_elements_as_empty = options.null_elements_as_empty;
 
@@ -919,7 +919,7 @@ private:
     ColumnPtr holder;
     bool is_const = false;
     bool null_elements_as_empty = false;
-    const IColumn::Offsets * offsets = nullptr;
+    std::optional<IColumn::OffsetsView> offsets;
     std::optional<GeometryArgument> elements;
 
     /// The geometries of the row: an element is a view into memory that the next one reuses, so they are copied.
@@ -1329,7 +1329,7 @@ public:
         VectorWithMemoryTracking<std::span<const Geo::GeometryView>> arrays(arity);
         VectorWithMemoryTracking<Int32> srids(arity, 0);
         VectorWithMemoryTracking<const IColumn *> columns(arity, nullptr);
-        VectorWithMemoryTracking<const NullMap *> null_maps(arity, nullptr);
+        VectorWithMemoryTracking<std::optional<NullMapView>> null_maps(arity);
         VectorWithMemoryTracking<UInt8> masks(arity, GeometryKinds::Any);
         Columns holders;
 
@@ -1367,11 +1367,11 @@ public:
             if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
             {
                 holders.push_back(column);
-                const NullMap & null_map = column_nullable->getNullMapData();
+                const NullMapView null_map = column_nullable->getNullMapData();
                 column = column_nullable->getNestedColumnPtr();
                 if (!is_const)
                 {
-                    null_maps[position] = &null_map;
+                    null_maps[position] = null_map;
                     nullable_positions.push_back(position);
                 }
                 else if (null_map[0])
@@ -1896,7 +1896,7 @@ private:
         auto scalar = [&](DataTypePtr type) -> DataTypePtr
         {
             if (resolution.nullable && type->canBeInsideNullable())
-                return std::make_shared<DataTypeNullable>(type);
+                return make_intrusive<DataTypeNullable>(type);
             return type;
         };
 
@@ -1907,17 +1907,17 @@ private:
             case GeometryFunctionResult::Point:
                 return GeometryResultColumn::getDataType(resolution.nullable ? std::optional<GeometryKind>() : GeometryKind::Point);
             case GeometryFunctionResult::GeometryArray:
-                return std::make_shared<DataTypeArray>(GeometryResultColumn::getDataType(options.result_kind));
+                return make_intrusive<DataTypeArray>(GeometryResultColumn::getDataType(options.result_kind));
             case GeometryFunctionResult::Float64:
-                return scalar(std::make_shared<DataTypeFloat64>());
+                return scalar(make_intrusive<DataTypeFloat64>());
             case GeometryFunctionResult::Int64:
-                return scalar(std::make_shared<DataTypeInt64>());
+                return scalar(make_intrusive<DataTypeInt64>());
             case GeometryFunctionResult::UInt64:
-                return scalar(std::make_shared<DataTypeUInt64>());
+                return scalar(make_intrusive<DataTypeUInt64>());
             case GeometryFunctionResult::Bool:
-                return scalar(std::make_shared<DataTypeUInt8>());
+                return scalar(make_intrusive<DataTypeUInt8>());
             case GeometryFunctionResult::String:
-                return scalar(std::make_shared<DataTypeString>());
+                return scalar(make_intrusive<DataTypeString>());
             case GeometryFunctionResult::Custom:
                 if (!options.custom_result_type)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Function {} does not say the type of its result", getName());

@@ -37,7 +37,7 @@ using GeometryArray = std::span<const GeometryView>;
 
 DataTypePtr clusterNumbersType()
 {
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>()));
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>()));
 }
 
 /// Appends the array of the numbers of the clusters to the column of the result:
