@@ -19,7 +19,8 @@ class ReadBuffer;
   *
   * A single object is shared by all readers of the column within one query. When too few of the
   * values read so far repeated an earlier value, the deduplication is disabled for the rest of the
-  * query: the readers then read the column as an ordinary `ColumnString`.
+  * query: the readers then read the column as an ordinary `ColumnString`, and the rest of a block
+  * that is being read at that moment is stored without looking for repetitions.
   */
 class StringDeduplicationStats
 {

@@ -74,6 +74,7 @@ value_1	second
 The results with the deduplication are identical
 Most of the values are deduplicated
 0
+The match finder is given up within a block
 TOO_MANY_BYTES
 TOO_MANY_BYTES
 100000	5983449078321363512
@@ -85,6 +86,7 @@ The results are the same as of the first variant
 The results with the deduplication are identical
 Most of the values are deduplicated
 0
+The match finder is given up within a block
 TOO_MANY_BYTES
 TOO_MANY_BYTES
 100000	5983449078321363512
@@ -96,6 +98,7 @@ The results are the same as of the first variant
 The results with the deduplication are identical
 Most of the values are deduplicated
 0
+The match finder is given up within a block
 TOO_MANY_BYTES
 TOO_MANY_BYTES
 100000	5983449078321363512
@@ -107,6 +110,7 @@ The results are the same as of the first variant
 The results with the deduplication are identical
 Most of the values are deduplicated
 0
+The match finder is given up within a block
 TOO_MANY_BYTES
 TOO_MANY_BYTES
 100000	5983449078321363512
