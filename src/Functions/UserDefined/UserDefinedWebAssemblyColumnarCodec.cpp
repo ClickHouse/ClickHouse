@@ -339,11 +339,11 @@ MutableColumnPtr lowCardinalityFromFullColumn(const IColumn & values, const Data
     const IDataType & dictionary_type = *lc_type.getDictionaryType();
     const size_t num_special = dictionary_type.isNullable() ? 2 : 1;
     const IColumn * nested = &values;
-    const NullMap * null_map = nullptr;
+    const UInt8 * null_map = nullptr;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&values))
     {
         nested = &nullable->getNestedColumn();
-        null_map = &nullable->getNullMapData();
+        null_map = nullable->getNullMapData().data();
     }
 
     MutableColumnPtr special = nested->cloneEmpty();
@@ -356,7 +356,7 @@ MutableColumnPtr lowCardinalityFromFullColumn(const IColumn & values, const Data
     {
         data.resize(values.size());
         for (size_t i = 0; i < values.size(); ++i)
-            data[i] = (null_map && (*null_map)[i]) ? 0 : static_cast<T>(positions[i]);
+            data[i] = (null_map && null_map[i]) ? 0 : static_cast<T>(positions[i]);
     });
     MutableColumnPtr dictionary = DataTypeLowCardinality::createColumnUnique(dictionary_type, builder.finish());
     return ColumnLowCardinality::create(std::move(dictionary), std::move(indexes), /*is_shared=*/false);
