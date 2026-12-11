@@ -36,6 +36,7 @@ MergeListElement::MergeListElement(
     , thread_id{getThreadId()}
     , merge_type{future_part->merge_type}
     , merge_algorithm{MergeAlgorithm::Undecided}
+    , num_parts_metric_increment(CurrentMetrics::MergeParts, num_parts)
 {
     auto format_version = MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING;
     if (result_part_name != result_part_info.getPartNameV1())
@@ -137,16 +138,6 @@ MergeListElement::~MergeListElement()
     /// The part produced goes to the table; also marks the caller for an `OPTIMIZE` merging inline.
     thread_group->memory_tracker.setDriftExpected();
     setCurrentQueryMemoryDriftExpected();
-}
-
-void MergeList::onEntryCreate(const Entry & entry)
-{
-    CurrentMetrics::add(CurrentMetrics::MergeParts, entry->num_parts);
-}
-
-void MergeList::onEntryDestroy(const Entry & entry)
-{
-    CurrentMetrics::sub(CurrentMetrics::MergeParts, entry->num_parts);
 }
 
 }

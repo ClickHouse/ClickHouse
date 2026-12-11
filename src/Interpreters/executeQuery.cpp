@@ -13,12 +13,12 @@
 #include <Common/typeid_cast.h>
 #include <Common/thread_local_rng.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/SignalHandlers.h>
 #include <Common/Stopwatch.h>
-#include <Common/checkStackSize.h>
 #include <Common/scope_guard_safe.h>
 
 #include <Interpreters/normalizeDivision.h>
@@ -37,7 +37,6 @@
 #include <Processors/Formats/Impl/NullFormat.h>
 
 #include <Parsers/ASTBackupQuery.h>
-#include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -105,6 +104,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Parsers/ASTSystemQuery.h>
 #include <Parsers/stripQuerySettings.h>
+#include <QueryPipeline/printPipeline.h>
 #include <IO/Progress.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #if CLICKHOUSE_CLOUD
@@ -566,6 +566,15 @@ static String httpRequestURLForLogging(const ContextPtr & context)
     return String(stripQueryAndFragment(url));
 }
 
+/// `IAST::formatForLogging` for the query text in `system.query_log` and the like: credentials anywhere in the text,
+/// like in a URL in a string literal, are hidden too (`maskCredentialsInText`), before the text is cut.
+static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
+{
+    String text = ast.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
 String formatQueryForLogging(const String & query, const Settings & settings)
 {
     const char * pos = query.data();
@@ -584,7 +593,7 @@ String formatQueryForLogging(const String & query, const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks],
         /*skip_insignificant*/ true);
-    return ast ? ast->formatForLogging(settings[Setting::log_queries_cut_to_length]) : "";
+    return ast ? formatASTForQueryLog(*ast, settings[Setting::log_queries_cut_to_length]) : "";
 }
 
 QueryLogElement logQueryStart(
@@ -614,7 +623,7 @@ QueryLogElement logQueryStart(
     elem.current_database = context->getCurrentDatabase();
     elem.query = query_for_logging;
     if (query_ast && settings[Setting::log_formatted_queries])
-        elem.formatted_query = query_ast->formatForLogging();
+        elem.formatted_query = formatASTForQueryLog(*query_ast);
     elem.normalized_query_hash = normalized_query_hash;
     elem.query_kind = query_ast ? query_ast->getQueryKind() : IAST::QueryKind::Select;
 
@@ -733,13 +742,13 @@ static void logQueryMetricLogFinish(ContextPtr context, bool internal, String qu
     }
 }
 
-static ResultProgress flushQueryProgress(BlockIO & io, bool pulling_pipeline, const ProgressCallback & progress_callback, QueryStatusPtr process_list_elem)
+static ResultProgress flushQueryProgress(const QueryPipeline & pipeline, bool pulling_pipeline, const ProgressCallback & progress_callback, QueryStatusPtr process_list_elem)
 {
     ResultProgress res(0, 0, 0);
 
     if (pulling_pipeline)
     {
-        io.pipeline.tryGetResultRowsAndBytes(res.result_rows, res.result_bytes);
+        pipeline.tryGetResultRowsAndBytes(res.result_rows, res.result_bytes);
     }
     else if (process_list_elem) /// will be used only for ordinary INSERT queries
     {
@@ -757,7 +766,6 @@ static ResultProgress flushQueryProgress(BlockIO & io, bool pulling_pipeline, co
         Progress p;
         p.incrementPiecewiseAtomically(Progress{res});
         progress_callback(p);
-        io.result_progress_reported = true;
     }
 
     return res;
@@ -773,9 +781,11 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
 
     VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = getProcessorsProfileLogInfo(query_pipeline.getProcessors());
 
-    /// The pipeline is reset below, so its dump can only be logged here.
-    if (!processors_profile_infos.empty())
-        logProcessorsPipeline(context, query_pipeline.getProcessors());
+    String pipeline_dump;
+    {
+        WriteBufferFromString out(pipeline_dump);
+        printPipeline(query_pipeline.getProcessors(), out, true);
+    }
 
     std::optional<ResultProgress> result_progress;
     if (pulling_pipeline)
@@ -797,7 +807,8 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
 
     return QueryPipelineFinalizedInfo{
         .result_progress = std::move(result_progress),
-        .processors_profile_infos = std::move(processors_profile_infos)};
+        .processors_profile_infos = std::move(processors_profile_infos),
+        .pipeline_dump = std::move(pipeline_dump)};
 }
 
 static bool isAsyncInsertFlush(const ASTPtr & query_ast)
@@ -914,6 +925,28 @@ static void excludeFromOuterQueryQuota(const ASTPtr & query_ast, const QueryStat
 }
 
 
+/// The text of a query for logging: `query_masking_rules`, then `maskCredentialsInText`, then cut. Masked before it is
+/// cut, which could leave a partial credential that is no longer recognized.
+static String maskQueryTextForLogging(const String & query, size_t max_length)
+{
+    String text = wipeSensitiveDataAndCutToLength(query, 0, true);
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
+/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`.
+static String formatHidingSecretsOnly(const IAST & ast)
+{
+    WriteBufferFromOwnString buf;
+    IAST::FormatSettings settings(/*one_line=*/ true);
+    settings.show_secrets = false;
+    settings.print_pretty_type_names = false;
+    settings.identifier_quoting_rule = IdentifierQuotingRule::WhenNecessary;
+    settings.identifier_quoting_style = IdentifierQuotingStyle::Backticks;
+    ast.format(buf, settings);
+    return buf.str();
+}
+
 /// The document is written into a buffer that grows from here up to the limit, rather than
 /// starting at `DBMS_DEFAULT_BUFFER_SIZE`, which every plan would then allocate in full.
 static constexpr size_t PLAN_RENDER_INITIAL_CHUNK_SIZE = 4096;
@@ -923,8 +956,7 @@ static void writeQueryPlanError(String & query_plan, String reason)
 {
     /// The reason can be the message of any exception thrown while rendering the plan, which may
     /// quote what it was rendering.
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(reason);
+    maskSecretsInText(reason);
 
     query_plan.clear();
     try
@@ -952,8 +984,9 @@ static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
         return;
 
     /// Runs on the logging path of a query that has already returned its result, so failing to
-    /// write the plan must not fail the query.
-    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+    /// write the plan must not fail the query. Producing the document is also the one part of
+    /// profiling that allocates in proportion to the plan, hence the blocker.
+    MemoryTrackerBlockerInThread block_memory_tracker;
 
     const size_t max_size = context->getSettingsRef()[Setting::log_query_plans_max_size];
 
@@ -1011,7 +1044,7 @@ static void logSQLSecurityOverriddenBodies(
         row.exception = elem.exception;
 
         row.current_database = body->current_database;
-        row.query = body->query->formatForLogging(max_query_length);
+        row.query = formatASTForQueryLog(*body->query, max_query_length);
         row.normalized_query_hash = normalizedQueryHash(row.query, false);
         row.query_kind = body->query->getQueryKind();
 
@@ -1070,8 +1103,7 @@ static void logQueryFinishImpl(
                 result_progress.result_bytes = progress_out.written_bytes;
             }
 
-            if (auto progress_callback = context->getProgressCallback();
-                progress_callback && !query_pipeline_finalized_info.result_progress_reported)
+            if (auto progress_callback = context->getProgressCallback())
             {
                 Progress p;
                 p.incrementPiecewiseAtomically(Progress{result_progress});
@@ -1162,7 +1194,7 @@ static void logQueryFinishImpl(
     }
 
     if (!query_pipeline_finalized_info.processors_profile_infos.empty())
-        logProcessorProfile(context, query_pipeline_finalized_info.processors_profile_infos);
+        logProcessorProfile(context, query_pipeline_finalized_info.processors_profile_infos, query_pipeline_finalized_info.pipeline_dump);
 }
 
 void logQueryFinish(
@@ -1359,7 +1391,7 @@ void logExceptionBeforeStart(
     {
         elem.query_kind = ast->getQueryKind();
         if (settings[Setting::log_formatted_queries])
-            elem.formatted_query = ast->formatForLogging();
+            elem.formatted_query = formatASTForQueryLog(*ast);
     }
 
     addPrivilegesInfoToQueryLogElement(elem, context);
@@ -1565,29 +1597,6 @@ static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
     };
 
     removeSettingsFromQuery(ast, limit_settings);
-}
-
-/// PARALLEL WITH and EXECUTE AS run each nested statement with its own ON CLUSTER clause, so clear it on every node.
-static void removeOnClusterFromFuzzedQuery(const ASTPtr & ast)
-{
-    VectorWithMemoryTracking<ASTPtr> nodes_to_process{ast};
-    while (!nodes_to_process.empty())
-    {
-        auto node = nodes_to_process.back();
-        nodes_to_process.pop_back();
-
-        if (auto * on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(node.get()))
-            on_cluster->cluster.clear();
-
-        /// EXECUTE AS formats `subquery`, which the fuzzer can leave out of `children` when it replaces that slot.
-        if (const auto * execute_as = node->as<ASTExecuteAsQuery>();
-            execute_as && execute_as->subquery && std::ranges::find(node->children, execute_as->subquery) == node->children.end())
-            nodes_to_process.push_back(execute_as->subquery);
-
-        for (const auto & child : node->children)
-            if (child)
-                nodes_to_process.push_back(child);
-    }
 }
 
 class ImplicitTransactionControlExecutor
@@ -2061,8 +2070,6 @@ void wrapNestedConstructionSettings(
     if (!ast)
         return;
 
-    checkStackSize();
-
     /// `INSERT … SELECT` and an *immediate* `CREATE … AS SELECT` (`CREATE TABLE … AS SELECT`, or a
     /// `POPULATE`d materialized view) run their source `SELECT` right now, so a construction setting
     /// the source `SELECT` carries in its own `SETTINGS` clause must be materialized onto it — exactly
@@ -2166,8 +2173,6 @@ static void wrapPerArmConstructionSettingsImpl(
 {
     if (!ast)
         return;
-
-    checkStackSize();
 
     /// Descend into an `INSERT … SELECT` / immediate `CREATE … AS SELECT` source `SELECT` and keep the
     /// `select` member in sync, so per-arm settings on a source `UNION` are materialized too (see
@@ -3105,14 +3110,20 @@ static BlockIO executeQueryImpl(
         /// MUST go before any modification (except for prepared statements,
         /// since it substitute parameters and without them query does not contain
         /// parameters), to keep query as-is in query_log and server log.
+        /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskCredentialsInText`
+        /// before the text is cut, which could leave a partial credential it no longer recognizes.
         if (out_ast && out_ast->hasSecretParts())
         {
-            /// IAST::formatForLogging() wipes secret parts in AST and then calls wipeSensitiveDataAndCutToLength().
-            query_for_logging = out_ast->formatForLogging(log_queries_cut_to_length);
+            /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
+            /// the query hide these values too. Compared without `query_masking_rules`, whose replacements would
+            /// stop the comparison.
+            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+
+            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
         }
         else
         {
-            query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+            query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         }
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -3126,7 +3137,7 @@ static BlockIO executeQueryImpl(
         if (query.empty())
             query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
 
-        query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+        query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         logQuery(query_for_logging, context, internal, stage);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -3704,8 +3715,8 @@ static BlockIO executeQueryImpl(
                     context->setQueryMetadataCache(query_metadata_cache);
                 }
 
-                if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
-                    context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
+                if (QueryPlanLogCapture::canCapturePlan(context, out_ast, internal))
+                    context->enablePlanLogCapture();
 
                 if (out_ast)
                     interpreter = InterpreterFactory::instance().get(
@@ -4027,16 +4038,7 @@ static BlockIO executeQueryImpl(
                 {
                     /// The query may have failed with MEMORY_LIMIT_EXCEEDED, try to preserve original exception
                     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
-                    try
-                    {
-                        logProcessorProfile(context, query_pipeline.getProcessors(), elem.exception_code, elem.exception);
-                    }
-                    catch (...)
-                    {
-                        /// The message string and the logger are created before tryLogCurrentException takes its own lock
-                        LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
-                        tryLogCurrentException(getLogger("executeQuery"), "while writing processors_profile_log");
-                    }
+                    logProcessorProfile(context, query_pipeline.getProcessors(), elem.exception_code, elem.exception);
                 }
             };
 
@@ -4240,9 +4242,6 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         /// Drop any SETTINGS that would override the fuzz-context resource caps below; otherwise a
         /// seed/fuzzed `SETTINGS max_rows_to_read = 0` (etc.) lets the heavy query run unbounded.
         stripFuzzerSafetyLimitSettings(fuzzed_ast);
-
-        /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
-        removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
@@ -4467,45 +4466,6 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
     }
 }
 
-/// Returns the AST fuzzer run for a query, or nothing when the fuzzer is off for it.
-static std::function<void()> makeASTFuzzerRunner(const ASTPtr & ast, const ContextMutablePtr & context, QueryFlags flags)
-{
-    if (flags.internal || context->getClientInfo().is_shared_catalog_internal || !ast)
-        return {};
-
-    Float64 ast_fuzzer_runs_value = static_cast<double>(context->getSettingsRef()[Setting::ast_fuzzer_runs]);
-    if (!(ast_fuzzer_runs_value > 0))
-        return {};
-
-    bool any_query = context->getSettingsRef()[Setting::ast_fuzzer_any_query];
-    return [ast, context, ast_fuzzer_runs_value, any_query]()
-    {
-        try
-        {
-            executeASTFuzzerQueries(ast, context, ast_fuzzer_runs_value, any_query);
-        }
-        catch (const Exception & e)
-        {
-            if (e.code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH)
-                throw; /// Oracle mismatch — propagate so CI sees it
-            tryLogCurrentException("ASTFuzzer");
-        }
-        catch (...)
-        {
-            tryLogCurrentException("ASTFuzzer");
-        }
-    };
-}
-
-/// Runs the AST fuzzer from `BlockIO::onFinish`, after the query's own finish callbacks, so its `query_log` entry
-/// does not include the fuzzing.
-static void addASTFuzzerFinishCallback(BlockIO & io, const ASTPtr & ast, const ContextMutablePtr & context, QueryFlags flags)
-{
-    if (auto run_ast_fuzzer = makeASTFuzzerRunner(ast, context, flags))
-        io.finish_callbacks.emplace_back(
-            [run = std::move(run_ast_fuzzer)](const QueryPipelineFinalizedInfo &, std::chrono::system_clock::time_point) { run(); });
-}
-
 
 std::pair<ASTPtr, BlockIO> executeQuery(
     std::string_view query,
@@ -4588,7 +4548,29 @@ std::pair<ASTPtr, BlockIO> executeQuery(
         });
     }
 
-    addASTFuzzerFinishCallback(res, ast, context, flags);
+    const bool is_shared_catalog_internal = context->getClientInfo().is_shared_catalog_internal;
+    if (!flags.internal && !is_shared_catalog_internal && ast)
+    {
+        Float64 ast_fuzzer_runs_value = static_cast<double>(context->getSettingsRef()[Setting::ast_fuzzer_runs]);
+        if (ast_fuzzer_runs_value > 0)
+        {
+            bool any_query = context->getSettingsRef()[Setting::ast_fuzzer_any_query];
+            res.finish_callbacks.emplace_back(
+                [ast, context, ast_fuzzer_runs_value, any_query](const QueryPipelineFinalizedInfo &, std::chrono::system_clock::time_point)
+                {
+                    try
+                    {
+                        executeASTFuzzerQueries(ast, context, ast_fuzzer_runs_value, any_query);
+                    }
+                    catch (const Exception & e)
+                    {
+                        if (e.code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH)
+                            throw; /// Oracle mismatch — propagate to abort the server
+                        tryLogCurrentException("ASTFuzzer");
+                    }
+                });
+        }
+    }
 
     return std::make_pair(std::move(ast), std::move(res));
 }
@@ -4813,7 +4795,7 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
     auto background_query_execution_started = std::make_shared<ExecutionStart>();
     background_context->setQueryExecutionStartedCallback([background_query_execution_started] { background_query_execution_started->setStarted(); });
 
-    context->getBackgroundQueryPool().scheduleOrThrow(NamedJob{ThreadName::BACKGROUND_QUERY, [query_text = String(query), background_context, background_query_execution_started]
+    context->getBackgroundQueryPool().scheduleOrThrow([query_text = String(query), background_context, background_query_execution_started]
     {
         try
         {
@@ -4858,7 +4840,7 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
             tryLogCurrentException("executeQueryInBackground");
             background_query_execution_started->setException(std::current_exception());
         }
-    }});
+    });
 
     return background_query_execution_started->promise.get_future();
 }
@@ -4933,9 +4915,7 @@ void executeQuery(
 
         /// If not - copy enough data into 'parse_buf'.
         WriteBufferFromVector<PODArray<char>> out(parse_buf);
-        /// One byte more than the limit detects a too long query; the limit may be the maximum of `size_t` already.
-        const size_t read_no_more = max_query_size == std::numeric_limits<size_t>::max() ? max_query_size : max_query_size + 1;
-        LimitReadBuffer limit(*istr, {.read_no_more = read_no_more});
+        LimitReadBuffer limit(*istr, {.read_no_more = max_query_size + 1});
         copyData(limit, out);
         out.finalize();
 
@@ -5121,11 +5101,9 @@ void executeQuery(
             String key = key_value.safeGet<Tuple>().at(0).safeGet<String>();
             String value = key_value.safeGet<Tuple>().at(1).safeGet<String>();
 
-            if (key.empty() || !std::all_of(key.begin(), key.end(), isHTTPTokenChar))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be valid HTTP header names");
-
-            if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting cannot contain ASCII control characters");
+            if (std::find_if(key.begin(), key.end(), isControlASCII) != key.end()
+                || std::find_if(value.begin(), value.end(), isControlASCII) != value.end())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys and values of the `http_response_headers` setting cannot contain ASCII control characters");
 
             if (!result_details.additional_headers.emplace(key, value).second)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are duplicate entries in the `http_response_headers` setting");
@@ -5194,9 +5172,6 @@ void executeQuery(
         result_details.framed = true;
         return true;
     };
-
-    /// Run after `query_finish_callback`, which sends the HTTP response and releases the session, on both paths below.
-    std::function<void()> run_ast_fuzzer;
 
     try
     {
@@ -5315,7 +5290,30 @@ void executeQuery(
         if (implicit_tcl_executor->transactionRunning())
             implicit_tcl_executor->commit(context);
 
-        run_ast_fuzzer = makeASTFuzzerRunner(ast, context, flags);
+        const bool is_shared_catalog_internal = context->getClientInfo().is_shared_catalog_internal;
+        if (!flags.internal && !is_shared_catalog_internal && ast)
+        {
+            Float64 ast_fuzzer_runs_value = static_cast<double>(context->getSettingsRef()[Setting::ast_fuzzer_runs]);
+            if (ast_fuzzer_runs_value > 0)
+            {
+                bool any_query = context->getSettingsRef()[Setting::ast_fuzzer_any_query];
+                try
+                {
+                    executeASTFuzzerQueries(ast, context, ast_fuzzer_runs_value, any_query);
+                }
+                catch (const Exception & e)
+                {
+                    if (e.code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH)
+                        throw; /// Oracle mismatch — propagate so CI sees it
+                    tryLogCurrentException("ASTFuzzer");
+                }
+                catch (...)
+                {
+                    tryLogCurrentException("ASTFuzzer");
+                }
+            }
+        }
+
     }
     catch (...)
     {
@@ -5382,7 +5380,7 @@ void executeQuery(
                     captured_output_format->writeFinalProgress(progress);
                 };
 
-                flushQueryProgress(streams, pulling_pipeline, progress_callback, context->getProcessListElement());
+                flushQueryProgress(pipeline, pulling_pipeline, progress_callback, context->getProcessListElement());
 
                 /// Test-only: emulate a failure after the final counters were stashed in the framing
                 /// format (see `writeFinalProgress` above) but before the query fully finished - the
@@ -5451,16 +5449,13 @@ void executeQuery(
             {
                 /// Flush the progress (result_rows/result_bytes) before query_finish_callback sends the final HTTP header,
                 /// so the X-ClickHouse-Summary header is correct.
-                flushQueryProgress(streams, pulling_pipeline, context->getProgressCallback(), context->getProcessListElement());
+                flushQueryProgress(pipeline, pulling_pipeline, context->getProgressCallback(), context->getProcessListElement());
                 query_finish_callback();
             };
         }
 
         finishExecutedQuery(streams, finish_callback);
     }
-
-    if (run_ast_fuzzer)
-        run_ast_fuzzer();
 }
 
 void finishExecutedQuery(BlockIO & io, const QueryFinishCallback & query_finish_callback)

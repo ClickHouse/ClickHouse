@@ -159,8 +159,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
             else
             {
                 size_t max_addresses = global_context->getSettingsRef()[Setting::glob_expansion_max_elements];
-                addresses = parseRemoteDescriptionForExternalDatabase(
-                    addresses_expr, max_addresses, 3306, globCaller("MySQL dictionary source"));
+                addresses = parseRemoteDescriptionForExternalDatabase(addresses_expr, max_addresses, 3306);
             }
 
             for (auto & address : addresses)
@@ -430,7 +429,7 @@ MySQLDictionarySource::MySQLDictionarySource(
     , configuration(configuration_)
     , pool(std::move(pool_))
     , sample_block(sample_block_)
-    , query_builder(dict_struct, configuration.db, "", configuration.table, configuration.query, configuration.where, IdentifierQuotingStyle::BackticksMySQLRemote)
+    , query_builder(dict_struct, configuration.db, "", configuration.table, configuration.query, configuration.where, IdentifierQuotingStyle::Backticks)
     , load_all_query(query_builder.composeLoadAllQuery())
     , settings(settings_)
 {
@@ -449,7 +448,7 @@ MySQLDictionarySource::MySQLDictionarySource(const MySQLDictionarySource & other
     , configuration(other.configuration)
     , pool(other.pool)
     , sample_block(other.sample_block)
-    , query_builder{dict_struct, configuration.db, "", configuration.table, configuration.query, configuration.where, IdentifierQuotingStyle::BackticksMySQLRemote}
+    , query_builder{dict_struct, configuration.db, "", configuration.table, configuration.query, configuration.where, IdentifierQuotingStyle::Backticks}
     , load_all_query{other.load_all_query}
     , invalidate_query_response{other.invalidate_query_response}
     , settings(other.settings)

@@ -141,7 +141,7 @@ private:
             return Pipe(std::make_unique<NullSource>(std::make_shared<const Block>(header)));
         }
 
-        auto modified_context = Context::createCopy(file_log.filelog_context);
+        auto modified_context = configureContext(getContext());
 
         auto max_streams_number = std::min<UInt64>((*file_log.filelog_settings)[FileLogSetting::max_threads], file_log.file_infos.file_names.size());
 
@@ -209,7 +209,7 @@ StorageFileLog::StorageFileLog(
 
     if (!fileOrSymlinkPathStartsWith(path, getContext()->getUserFilesPath()))
     {
-        if (!isFreshDefinition(mode))
+        if (LoadingStrictnessLevel::SECONDARY_CREATE <= mode)
         {
             LOG_ERROR(log, "The absolute data path should be inside `user_files_path`({})", getContext()->getUserFilesPath());
             return;
@@ -221,7 +221,7 @@ StorageFileLog::StorageFileLog(
     bool created_metadata_directory = false;
     try
     {
-        if (!expectsExistingState(mode))
+        if (mode < LoadingStrictnessLevel::ATTACH)
         {
             if (disk->existsDirectory(metadata_base_path))
             {
@@ -234,7 +234,7 @@ StorageFileLog::StorageFileLog(
             created_metadata_directory = true;
         }
 
-        loadMetaFiles(expectsExistingState(mode));
+        loadMetaFiles(LoadingStrictnessLevel::ATTACH <= mode);
         loadFiles();
 
         chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
@@ -253,7 +253,7 @@ StorageFileLog::StorageFileLog(
     }
     catch (...)
     {
-        if (!isLoadingFromExistingMetadata(mode))
+        if (mode <= LoadingStrictnessLevel::ATTACH)
         {
             if (created_metadata_directory)
                 disk->removeRecursive(metadata_base_path);
@@ -927,6 +927,10 @@ bool StorageFileLog::streamToViews()
     insert->table_id = table_id;
 
     auto new_context = Context::createCopy(filelog_context);
+
+    /// The files are consumed here without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    /// A direct `SELECT` is another matter: it reads the files with the context of the query, with the access rights of its user.
+    new_context->forbidExpressionsInInputData();
 
     /// Create a fresh query context from filelog_context, discarding any caches attached to the previous context to
     /// ensure no stale state is reused.

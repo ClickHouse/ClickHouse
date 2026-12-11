@@ -9,6 +9,7 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/setThreadName.h>
 
 #include <Poco/Message.h>
@@ -34,6 +35,39 @@ namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
+}
+
+/// Applies `query_masking_rules`, then hides credentials with `maskSecretsInText`: the configured rules may match text
+/// that the built-in masking would change. Runs in the thread that logs, which has the secrets of its query.
+static void maskLogMessage(Poco::Message & msg)
+{
+    const auto & masker = SensitiveDataMasker::getInstance();
+
+    /// The arguments of the format string go to `text_log`.
+    if (masker || std::ranges::any_of(msg.getFormatStringArgs(), [](const String & arg) { return maskSecretsInText(std::string_view(arg)).has_value(); }))
+    {
+        Strings args = msg.getFormatStringArgs();
+        for (auto & arg : args)
+        {
+            if (masker)
+                masker->wipeSensitiveDataThrow(arg);
+            maskSecretsInText(arg);
+        }
+        msg.setFormatStringArgs(args);
+    }
+
+    std::optional<String> wiped;
+    if (masker)
+    {
+        String text = msg.getText();
+        if (masker->wipeSensitiveDataThrow(text) > 0)
+            wiped = std::move(text);
+    }
+    std::optional<String> masked = maskSecretsInText(wiped ? std::string_view(*wiped) : std::string_view(msg.getText()));
+    if (masked)
+        msg.setText(*masked);
+    else if (wiped)
+        msg.setText(*wiped);
 }
 
 void OwnSplitChannel::open()
@@ -69,18 +103,7 @@ void OwnSplitChannel::log(Poco::Message && msg)
         && (logs_queue == nullptr || !logs_queue->isNeeded(msg.getPriority(), msg.getSource())))
         return;
 
-    if (const auto & masker = SensitiveDataMasker::getInstance())
-    {
-        auto message_text = msg.getText();
-        auto matches = masker->wipeSensitiveDataThrow(message_text);
-        if (matches > 0)
-        {
-            msg.setText(message_text);
-            logSplit(ExtendedLogMessage::getFrom(msg), logs_queue, getThreadName());
-            return;
-        }
-    }
-
+    maskLogMessage(msg);
     logSplit(ExtendedLogMessage::getFrom(msg), logs_queue, getThreadName());
 }
 
@@ -142,11 +165,6 @@ void logToSystemTextLogQueue(
     elem.logger_name = msg.getSource();
     elem.level = msg.getPriority();
     elem.source_file = msg.getSourceFile();
-    if (*msg.getSourceFunction() != '\0')
-    {
-        elem.source_file += "; ";
-        elem.source_file += msg.getSourceFunction();
-    }
 
     elem.source_line = msg.getSourceLine();
     elem.message_format_string = msg.getFormatString();
@@ -386,13 +404,7 @@ public:
         , msg_ext(ExtendedLogMessage::getFrom(msg))
         , msg_thread_name(getThreadName())
     {
-        if (const auto & masker = SensitiveDataMasker::getInstance())
-        {
-            auto message_text = msg.getText();
-            auto matches = masker->wipeSensitiveDataThrow(message_text);
-            if (matches > 0)
-                msg.setText(message_text);
-        }
+        maskLogMessage(msg);
     }
 
     Message msg; /// Need to keep a copy until we finish logging
@@ -562,7 +574,6 @@ void OwnAsyncSplitChannel::flushTextLogs()
 AsyncLogQueueSizes OwnAsyncSplitChannel::getAsynchronousMetrics()
 {
     AsyncLogQueueSizes metrics;
-    std::lock_guard lock(registration_mutex);
     for (const auto & [name, channel] : name_to_channels)
     {
         for (size_t i = 0; i < channels.size(); i++)
@@ -801,34 +812,22 @@ void OwnAsyncSplitChannel::addChannel(
     if (is_open)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Attempted to register channel '{}' while the split channel is open", name);
 
-    std::lock_guard lock(registration_mutex);
-    if (name_to_channels.contains(name))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Channel {} is already registered", name);
-
-    /// Do everything that can throw before changing any state, so a failure leaves the object as it was and
-    /// `channels`, `queues`, `threads` and `runnables` keep the same size for getAsynchronousMetrics.
-    auto queue = std::make_unique<LogQueue>(async_queue_size, event_on_passed_message_, event_on_dropped_message_);
-    const size_t i = channels.size();
-    auto runnable = std::make_unique<OwnRunnableForChannel>(*this, i);
-    channels.reserve(i + 1);
-    queues.reserve(i + 1);
-    threads.reserve(i + 1);
-    runnables.reserve(i + 1);
     auto element = name_to_channels.try_emplace(name, channel);
-
-    /// Nothing below can throw.
+    if (!element.second)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Channel {} is already registered", name);
     channel->setLevel(level);
+
     channels.emplace_back(element.first->second.get());
-    queues.emplace_back(std::move(queue));
+    queues.emplace_back(std::make_unique<LogQueue>(async_queue_size, event_on_passed_message_, event_on_dropped_message_));
     threads.emplace_back(nullptr);
-    runnables.emplace_back(std::move(runnable));
+    const size_t i = threads.size() - 1;
+    runnables.emplace_back(new OwnRunnableForChannel(*this, i));
 }
 
 void OwnAsyncSplitChannel::addTextLog(std::shared_ptr<DB::TextLogQueue> log_queue, int max_priority)
 {
     if (is_open)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Attempted to register channel for text_log while the split channel is open");
-    std::lock_guard lock(registration_mutex);
     text_log = log_queue;
     text_log_max_priority.store(max_priority, std::memory_order_relaxed);
     text_log_thread = nullptr;

@@ -200,7 +200,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
     ReadBufferFromString buf(key_string);
     try
     {
-        key_serialization->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
+        key_serialization->deserializeWholeText(*key_column, buf, FormatSettings{});
     }
     catch (...)
     {

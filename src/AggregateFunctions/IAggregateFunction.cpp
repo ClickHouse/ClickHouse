@@ -15,7 +15,6 @@ namespace ErrorCodes
 extern const int NOT_IMPLEMENTED;
 extern const int ARGUMENT_OUT_OF_BOUND;
 extern const int FAULT_INJECTED;
-extern const int LOGICAL_ERROR;
 }
 
 namespace FailPoints
@@ -159,6 +158,11 @@ bool IAggregateFunction::haveSameStateRepresentationImpl(const IAggregateFunctio
     return getStateType()->equals(*rhs.getStateType());
 }
 
+bool IAggregateFunction::haveSameDefinition(const IAggregateFunction & rhs) const
+{
+    return assert_cast<const DataTypeAggregateFunction &>(*getStateType()).equalsIgnoringVariant(*rhs.getStateType());
+}
+
 void IAggregateFunction::parallelizeMergePrepare(
     AggregateDataPtrs & /*places*/, ThreadPool & /*thread_pool*/, std::atomic<bool> & /*is_cancelled*/) const
 {
@@ -175,6 +179,19 @@ char * IAggregateFunction::serializeToMemory(ConstAggregateDataPtr __restrict, c
 void IAggregateFunction::setSumAndCount(AggregateDataPtr __restrict /*place*/, const Field & /*sum*/, UInt64 /*count*/) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method setSumAndCount is not implemented for {}", getName());
+}
+
+void IAggregateFunction::mergeStateFromDifferentVariant(
+    AggregateDataPtr __restrict /*place*/, const IAggregateFunction & rhs, ConstAggregateDataPtr /*rhs_place*/, Arena * /*arena*/) const
+{
+    throw Exception(
+        ErrorCodes::NOT_IMPLEMENTED,
+        "mergeStateFromDifferentVariant() is not implemented for aggregate function '{}' ({} state variant). "
+        "Cannot merge state produced by '{}' ({} state variant)",
+        getName(),
+        toString(getStateVariant()),
+        rhs.getName(),
+        toString(rhs.getStateVariant()));
 }
 
 void IAggregateFunction::mergeImpl(
@@ -312,26 +329,6 @@ void IAggregateFunction::addBatchSparseSinglePlace(
         addBatchSinglePlace(from, to, place, &values, arena, -1);
     if (num_defaults > 0)
         addManyDefaults(place, &values, num_defaults, arena);
-}
-
-void IAggregateFunction::createPlacesInLookupTable8(
-    const UInt8 * key,
-    size_t rows,
-    AggregateDataPtr * map,
-    const std::function<void(AggregateDataPtr &)> & init)
-{
-    for (size_t i = 0; i < rows; ++i)
-    {
-        AggregateDataPtr & place = map[key[i]];
-        if (!place)
-        {
-            init(place);
-
-            /// The callers look for the states again after this function, so it must not leave a missing one.
-            if (!place)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "The states of aggregate functions have not been created for a key");
-        }
-    }
 }
 
 void IAggregateFunction::predictValues(

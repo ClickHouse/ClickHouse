@@ -11,6 +11,7 @@
 #include <Common/DateLUT.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StackTrace.h>
+#include <Common/maskURIPassword.h>
 #include <Common/logger_useful.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 
@@ -128,7 +129,15 @@ void KafkaConsumer::createConsumer(cppkafka::Configuration consumer_config)
         cleanAssignment();
         waited_for_assignment = 0;
 
-        /// For now we use the slower (but reliable) synchronous commit in the main loop, so there is no need to commit here.
+        // for now we use slower (but reliable) sync commit in main loop, so no need to repeat
+        // try
+        // {
+        //     consumer->commit();
+        // }
+        // catch (cppkafka::HandleException & e)
+        // {
+        //     LOG_WARNING(log, "Commit error: {}", e.what());
+        // }
         num_rebalance_revocations++;
     });
 
@@ -225,7 +234,7 @@ void KafkaConsumer::commit()
                 // broker may reject commit if during offsets.commit.timeout.ms (5000 by default),
                 // there were not enough replicas available for the __consumer_offsets topic.
                 // also some other temporary issues like client-server connectivity problems are possible
-                consumer->commit(StorageKafkaUtils::COMMIT_TIMEOUT_MS);
+                consumer->commit();
                 committed = true;
                 print_offsets("Committed offset", consumer->get_offsets_committed(consumer->get_assignment()));
                 last_commit_timestamp = timeInSeconds(std::chrono::system_clock::now());
@@ -413,7 +422,7 @@ void KafkaConsumer::rewindToLastCommitted()
                         tp.set_offset(start.get_offset());
 
             consumer->assign(positions);
-            consumer->commit(block_start_offsets, StorageKafkaUtils::COMMIT_TIMEOUT_MS);
+            consumer->commit(block_start_offsets);
             LOG_TRACE(log, "Aborted in-flight block, rewound to block start: {}", block_start_offsets);
             cleanBlockStartOffsets();
             return;
@@ -596,6 +605,8 @@ void KafkaConsumer::trackCurrentBlockStart(const cppkafka::Message & message)
 void KafkaConsumer::setExceptionInfo(const std::string & text, bool with_stacktrace)
 {
     std::string enriched_text = text;
+    /// Errors of librdkafka do not come through `DB::Exception`, which masks credentials.
+    maskSecretsInText(enriched_text);
 
     if (with_stacktrace)
     {
@@ -624,16 +635,7 @@ KafkaConsumer::Stat KafkaConsumer::getStat() const
 
     if (consumer)
     {
-        try
-        {
-            cpp_assignments = consumer->get_assignment();
-        }
-        catch (const cppkafka::HandleException & e)
-        {
-            /// A consumer with an empty `group.id` has no assignment, librdkafka reports it as an unknown group.
-            if (e.get_error() != RD_KAFKA_RESP_ERR__UNKNOWN_GROUP)
-                throw;
-        }
+        cpp_assignments = consumer->get_assignment();
         cpp_offsets = consumer->get_offsets_position(cpp_assignments);
     }
 

@@ -12,8 +12,7 @@ if (ENABLE_FUZZING)
     set (ENABLE_VORTEX OFF)
 endif()
 
-# Schema exchange and writing use the Arrow C data interface from the native Arrow IPC code.
-if (NOT ENABLE_VORTEX OR NOT TARGET ch_contrib::arrow_ipc_metadata)
+if (NOT ENABLE_VORTEX OR NOT TARGET ch_contrib::arrow)
     message(STATUS "Not using vortex")
     return()
 endif()
