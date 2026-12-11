@@ -1,6 +1,7 @@
 #include <unistd.h>
 #include <base/time.h>
 #include <base/pathToString.h>
+#include <base/unit.h>
 #include <Loggers/Loggers.h>
 
 #include <Core/Types.h>
@@ -127,6 +128,9 @@ void Loggers::buildLoggers(
     const std::string & cmd_name,
     const DB::Strings & keep_loggers)
 {
+    /// Applies on config reload as well, regardless of the other logger settings changing.
+    DB::setMaxLogMessageSize(config.getUInt64("logger.max_message_size", 1_MiB));
+
     auto current_logger = config.getString("logger", "");
     if (config_logger.has_value() && *config_logger == current_logger)
         return;

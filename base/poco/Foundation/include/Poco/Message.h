@@ -104,6 +104,10 @@ public:
     Message(const Message & msg, const std::string & text);
     /// Creates a Message by copying all but the text from another message.
 
+    Message(const Message & msg, std::string && text, std::vector<std::string> && fmt_str_args);
+    /// Creates a Message by copying all but the text and the arguments of the format string from another message.
+    /// The text and the arguments are moved, so the ones of `msg` are not copied.
+
     ~Message();
     /// Destroys the Message.
 
@@ -121,6 +125,9 @@ public:
 
     void setText(const std::string & text);
     /// Sets the text of the message.
+
+    void setText(std::string && text);
+    /// Sets the text of the message, moving it.
 
     const std::string & getText() const;
     /// Returns the text of the message.
@@ -185,6 +192,7 @@ public:
 
     const std::vector<std::string> & getFormatStringArgs() const;
     void setFormatStringArgs(const std::vector<std::string> & fmt_str_args);
+    void setFormatStringArgs(std::vector<std::string> && fmt_str_args);
 
     int getSourceLine() const;
     /// Returns the source file line of the statement

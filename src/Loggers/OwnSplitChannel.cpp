@@ -13,6 +13,7 @@
 #include <Common/setThreadName.h>
 
 #include <Poco/Message.h>
+#include <fmt/format.h>
 
 #include <base/sleep.h>
 #include <base/scope_guard.h>
@@ -37,37 +38,126 @@ extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+
+std::atomic<size_t> max_log_message_size = 0;
+
+/// A secret that crosses a cut is masked only if it is inside the part of the text that is masked before the cut:
+/// the kept head and tail, and this many bytes of the text that is going to be dropped next to each of them.
+constexpr size_t masking_margin_at_cut = 64 * 1024;
+
 /// Applies `query_masking_rules`, then hides credentials with `maskSecretsInText`: the configured rules may match text
 /// that the built-in masking would change. Runs in the thread that logs, which has the secrets of its query.
-static void maskLogMessage(Poco::Message & msg)
+/// Returns the masked text, or nothing if there is nothing to mask. It does not copy or allocate if there is nothing to mask.
+std::optional<String> maskLogText(std::string_view text)
 {
-    const auto & masker = SensitiveDataMasker::getInstance();
-
-    /// The arguments of the format string go to `text_log`.
-    if (masker || std::ranges::any_of(msg.getFormatStringArgs(), [](const String & arg) { return maskSecretsInText(std::string_view(arg)).has_value(); }))
-    {
-        Strings args = msg.getFormatStringArgs();
-        for (auto & arg : args)
-        {
-            if (masker)
-                masker->wipeSensitiveDataThrow(arg);
-            maskSecretsInText(arg);
-        }
-        msg.setFormatStringArgs(args);
-    }
-
     std::optional<String> wiped;
-    if (masker)
-    {
-        String text = msg.getText();
-        if (masker->wipeSensitiveDataThrow(text) > 0)
-            wiped = std::move(text);
-    }
-    std::optional<String> masked = maskSecretsInText(wiped ? std::string_view(*wiped) : std::string_view(msg.getText()));
+    if (const auto & masker = SensitiveDataMasker::getInstance())
+        wiped = masker->tryWipeSensitiveDataThrow(text);
+    std::optional<String> masked = maskSecretsInText(wiped ? std::string_view(*wiped) : text);
     if (masked)
-        msg.setText(*masked);
-    else if (wiped)
-        msg.setText(*wiped);
+        return masked;
+    return wiped;
+}
+
+/// The head, the marker with the number of the removed bytes and the tail.
+String joinCutLogText(std::string_view head, std::string_view tail, size_t removed_bytes)
+{
+    const String marker = fmt::format(" ... [truncated {} bytes] ... ", removed_bytes);
+
+    String result;
+    result.reserve(head.size() + marker.size() + tail.size());
+    result.append(head);
+    result.append(marker);
+    result.append(tail);
+    return result;
+}
+
+/// Masks `text` and, if it is longer than `max_size`, cuts it: the head and the tail are kept, the middle is dropped.
+/// Returns the new text, or nothing if the text is unchanged. A text that is going to be cut is masked only near the
+/// kept parts, because masking all of a huge text is expensive and the result would be dropped anyway. Cutting
+/// masked text is safe: it can only show less than the masked text does.
+std::optional<String> maskAndCutLogText(std::string_view text, size_t max_size)
+{
+    if (!max_size || text.size() <= max_size)
+        return maskLogText(text);
+
+    const size_t tail_size = max_size / 4;
+    const size_t head_size = max_size - tail_size;
+
+    /// The parts to mask overlap or touch: mask all the text.
+    if (text.size() <= max_size + 2 * masking_margin_at_cut)
+    {
+        std::optional<String> masked = maskLogText(text);
+        const std::string_view masked_text = masked ? std::string_view(*masked) : text;
+        if (masked_text.size() <= max_size)
+            return masked;
+        return joinCutLogText(masked_text.substr(0, head_size), masked_text.substr(masked_text.size() - tail_size), masked_text.size() - max_size);
+    }
+
+    const std::string_view head_window = text.substr(0, head_size + masking_margin_at_cut);
+    const std::string_view tail_window = text.substr(text.size() - tail_size - masking_margin_at_cut);
+
+    const std::optional<String> masked_head = maskLogText(head_window);
+    const std::optional<String> masked_tail = maskLogText(tail_window);
+    const std::string_view head = masked_head ? std::string_view(*masked_head) : head_window;
+    const std::string_view tail = masked_tail ? std::string_view(*masked_tail) : tail_window;
+
+    return joinCutLogText(head.substr(0, head_size), tail.substr(tail.size() - std::min(tail.size(), tail_size)), text.size() - max_size);
+}
+
+
+/// Masks and cuts the arguments of the format string, they go to `text_log`. Returns the new arguments, or nothing if
+/// they are unchanged. Nothing is copied if there is nothing to mask or cut.
+std::optional<Strings> maskAndCutLogArgs(const Strings & args, size_t max_size)
+{
+    std::optional<Strings> new_args;
+    for (size_t i = 0; i < args.size(); ++i)
+    {
+        std::optional<String> result = maskAndCutLogText(args[i], max_size);
+        if (result && !new_args)
+            new_args.emplace(args.begin(), args.begin() + i);
+        if (!new_args)
+            continue;
+
+        /// Not `result ? std::move(*result) : args[i]`: that makes a copy of the result.
+        if (result)
+            new_args->push_back(std::move(*result));
+        else
+            new_args->push_back(args[i]);
+    }
+    return new_args;
+}
+}
+
+void setMaxLogMessageSize(size_t max_size)
+{
+    max_log_message_size.store(max_size, std::memory_order_relaxed);
+}
+
+/// Masks the secrets in the message and cuts the text and the arguments that are longer than `logger.max_message_size`.
+static void maskAndCutLogMessage(Poco::Message & msg)
+{
+    const size_t max_size = max_log_message_size.load(std::memory_order_relaxed);
+
+    if (std::optional<Strings> args = maskAndCutLogArgs(msg.getFormatStringArgs(), max_size))
+        msg.setFormatStringArgs(std::move(*args));
+
+    if (std::optional<String> text = maskAndCutLogText(msg.getText(), max_size))
+        msg.setText(std::move(*text));
+}
+
+/// The copy of a message with the masked and cut text and arguments, so the long ones are never copied.
+static Poco::Message copyMaskedAndCutLogMessage(const Poco::Message & msg)
+{
+    const size_t max_size = max_log_message_size.load(std::memory_order_relaxed);
+    std::optional<Strings> args = maskAndCutLogArgs(msg.getFormatStringArgs(), max_size);
+    std::optional<String> text = maskAndCutLogText(msg.getText(), max_size);
+    if (!args && !text)
+        return Poco::Message(msg);
+
+    return Poco::Message(msg, text ? std::move(*text) : String(msg.getText()), args ? std::move(*args) : Strings(msg.getFormatStringArgs()));
 }
 
 void OwnSplitChannel::open()
@@ -82,7 +172,7 @@ void OwnSplitChannel::close()
 
 void OwnSplitChannel::log(const Poco::Message & msg)
 {
-    log(Poco::Message(msg));
+    log(copyMaskedAndCutLogMessage(msg));
 }
 
 void OwnSplitChannel::log(Poco::Message && msg)
@@ -103,7 +193,7 @@ void OwnSplitChannel::log(Poco::Message && msg)
         && (logs_queue == nullptr || !logs_queue->isNeeded(msg.getPriority(), msg.getSource())))
         return;
 
-    maskLogMessage(msg);
+    maskAndCutLogMessage(msg);
     logSplit(ExtendedLogMessage::getFrom(msg), logs_queue, getThreadName());
 }
 
@@ -409,7 +499,7 @@ public:
         , msg_ext(ExtendedLogMessage::getFrom(msg))
         , msg_thread_name(getThreadName())
     {
-        maskLogMessage(msg);
+        maskAndCutLogMessage(msg);
     }
 
     Message msg; /// Need to keep a copy until we finish logging
@@ -448,7 +538,7 @@ void OwnAsyncSplitChannel::enqueueMessage(LogQueue & queue, AsyncLogMessagePtr m
 
 void OwnAsyncSplitChannel::log(const Poco::Message & msg)
 {
-    log(Poco::Message(msg));
+    log(copyMaskedAndCutLogMessage(msg));
 }
 
 void OwnAsyncSplitChannel::log(Poco::Message && msg)

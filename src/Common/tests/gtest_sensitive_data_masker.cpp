@@ -272,3 +272,34 @@ TEST(Common, ExceptionAddMessageMasked)
     auto empty_masker = std::make_unique<SensitiveDataMasker>(*empty_xml_config, "");
     SensitiveDataMasker::setInstance(std::move(empty_masker));
 }
+
+TEST(Common, SensitiveDataMaskerTryWipeThrow)
+{
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> empty_xml_config = new Poco::Util::XMLConfiguration();
+    DB::SensitiveDataMasker masker(*empty_xml_config, "");
+    masker.addMaskingRule("all a letters", "a+", "--a--", /*throw_on_match=*/false);
+    masker.addMaskingRule("all b letters", "b+", "--b--", /*throw_on_match=*/false);
+    masker.addMaskingRule("rule \"b\" result", "--b--", "*****", /*throw_on_match=*/false);
+
+    /// Nothing matches: nothing is returned.
+    EXPECT_FALSE(masker.tryWipeSensitiveDataThrow("ccc dd"));
+
+    /// The rules are applied one by one, and the result is the same as of `wipeSensitiveDataThrow`.
+    for (const std::string text : {"caab", "bbb c", "aaa", "xaxbx"})
+    {
+        std::string expected = text;
+        ASSERT_GT(masker.wipeSensitiveDataThrow(expected), 0);
+        auto result = masker.tryWipeSensitiveDataThrow(text);
+        ASSERT_TRUE(result.has_value()) << text;
+        EXPECT_EQ(*result, expected) << text;
+    }
+
+    DB::SensitiveDataMasker masker_with_throw(*empty_xml_config, "");
+    masker_with_throw.addMaskingRule("hide a", "a+", "--a--", /*throw_on_match=*/false);
+    masker_with_throw.addMaskingRule("throw on secret", "secret", "******", /*throw_on_match=*/true);
+
+    EXPECT_FALSE(masker_with_throw.tryWipeSensitiveDataThrow("no hit"));
+    EXPECT_EQ(masker_with_throw.tryWipeSensitiveDataThrow("aaa").value(), "--a--");
+    EXPECT_THROW(static_cast<void>(masker_with_throw.tryWipeSensitiveDataThrow("a secret")), DB::Exception);
+    EXPECT_THROW(static_cast<void>(masker_with_throw.tryWipeSensitiveDataThrow("secret")), DB::Exception);
+}

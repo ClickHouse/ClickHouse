@@ -38,6 +38,11 @@ using AsyncLogQueueSizes = VectorWithMemoryTracking<AsyncLogQueueSize>;
 class ExtendedLogMessage;
 enum class ThreadName : uint8_t;
 
+/// Messages (and the arguments of their format strings) longer than this are cut: the head and the tail are kept
+/// and the middle is replaced with a marker. 0 means no limit. Applies to every log channel, `system.text_log`
+/// and the logs sent to clients.
+void setMaxLogMessageSize(size_t max_size);
+
 class OwnSplitChannelBase : public Poco::Channel
 {
 public:
