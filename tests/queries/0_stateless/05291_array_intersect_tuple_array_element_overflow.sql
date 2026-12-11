@@ -12,6 +12,7 @@ SELECT arrayIntersect([[]::Array(UInt16), [300]], [[]::Array(UInt8), [44]]);
 SELECT arrayIntersect([((300, 1), 'a'), ((2, 2), 'b')], [((44, 1), 'a'), ((2, 2), 'b')]);
 SELECT arrayIntersect([[(300, 1)], [(2, 2)]], [[(44, 1)], [(2, 2)]]);
 SELECT arrayIntersect([(toDateTime('2025-01-01 12:00:00', 'UTC'), 1), (toDateTime('2025-01-02 00:00:00', 'UTC'), 2)], [(toDate('2025-01-01'), 1), (toDate('2025-01-02'), 2)]);
+SELECT arrayIntersect([(toDateTime64('2025-01-01 12:00:00.123', 3, 'UTC'), 1), (toDateTime64('2025-01-02 00:00:00', 3, 'UTC'), 2)], [(toDate('2025-01-01'), 1), (toDate('2025-01-02'), 2)]);
 
 SELECT arrayIntersect(CAST([(300, 1), (5, 2)] AS Array(Tuple(UInt16, UInt8))), CAST([(44, 1), (5, 2)] AS Array(Tuple(Nullable(UInt8), UInt8))));
 SELECT arrayIntersect(CAST([(300, 1), (2, 2)] AS Array(Nullable(Tuple(UInt16, UInt8)))), CAST([(44, 1), (2, 2)] AS Array(Nullable(Tuple(UInt8, UInt8)))));
