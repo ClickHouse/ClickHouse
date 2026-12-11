@@ -410,7 +410,8 @@ bool QueryNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) 
 
     return is_subquery == rhs_typed.is_subquery &&
         (options.ignore_cte
-            || (is_cte == rhs_typed.is_cte && cte_name == rhs_typed.cte_name && cte_name_quote == rhs_typed.cte_name_quote
+            || (is_cte == rhs_typed.is_cte && cte_name == rhs_typed.cte_name
+                && (!options.compare_name_quotes || cte_name_quote == rhs_typed.cte_name_quote)
                 && is_materialized == rhs_typed.is_materialized)) &&
         is_recursive_with == rhs_typed.is_recursive_with &&
         is_distinct == rhs_typed.is_distinct &&
@@ -425,8 +426,13 @@ bool QueryNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) 
         is_shuffle == rhs_typed.is_shuffle &&
         is_limit_after_all == rhs_typed.is_limit_after_all &&
         projection_columns == rhs_typed.projection_columns &&
-        projection_aliases_to_override == rhs_typed.projection_aliases_to_override &&
-        pinned_projection_column_names == rhs_typed.pinned_projection_column_names &&
+        std::ranges::equal(projection_aliases_to_override, rhs_typed.projection_aliases_to_override,
+            [&](const IdentifierPart & lhs_alias, const IdentifierPart & rhs_alias)
+            {
+                return lhs_alias.spelling == rhs_alias.spelling && (!options.compare_name_quotes || lhs_alias.quote == rhs_alias.quote);
+            }) &&
+        /// The pins only record which names were double-quoted, see `CompareOptions::compare_name_quotes`.
+        (!options.compare_name_quotes || pinned_projection_column_names == rhs_typed.pinned_projection_column_names) &&
         settings_changes == rhs_typed.settings_changes &&
         default_settings == rhs_typed.default_settings &&
         query_parameters == rhs_typed.query_parameters;
@@ -449,7 +455,7 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
         state.update(cte_name);
         /// Mix the quote only when non-default so quote-free queries keep byte-identical hashes:
         /// hash-keyed container iteration order shows up in test references.
-        if (cte_name_quote != IdentifierPartQuote::Unquoted)
+        if (options.compare_name_quotes && cte_name_quote != IdentifierPartQuote::Unquoted)
             state.update(static_cast<UInt8>(cte_name_quote));
     }
 
@@ -466,13 +472,16 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
     {
         state.update(projection_alias.spelling.size());
         state.update(projection_alias.spelling);
-        state.update(projection_alias.quote == IdentifierPartQuote::DoubleQuoted);
+        state.update(options.compare_name_quotes && projection_alias.quote == IdentifierPartQuote::DoubleQuoted);
     }
 
-    for (const auto & pinned_name : pinned_projection_column_names)
+    if (options.compare_name_quotes)
     {
-        state.update(pinned_name.size());
-        state.update(pinned_name);
+        for (const auto & pinned_name : pinned_projection_column_names)
+        {
+            state.update(pinned_name.size());
+            state.update(pinned_name);
+        }
     }
 
     state.update(is_materialized);
