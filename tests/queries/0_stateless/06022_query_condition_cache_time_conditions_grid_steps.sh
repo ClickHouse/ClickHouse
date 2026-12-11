@@ -42,7 +42,10 @@ settings="use_query_condition_cache = 1, use_query_condition_cache_for_time_cond
 # rounding does. Prints the three sums, then the two hit flags.
 function attempt()
 {
-    local name="$1" g="$2" d="$3" s="$4" tag="$5" counts=""
+    local name="$1" g="" d="$3" s="$4" tag="$5" counts=""
+    # G depends on the current time, so a query evaluating it after a grid point would get the next cell's G.
+    # It is evaluated once per attempt; `least(now(), G)` equals G and is still a current-time constant.
+    g="least(now('UTC'), toDateTime($(${CLICKHOUSE_CLIENT} --query "SELECT toUnixTimestamp($2)"), 'UTC'))"
     counts=$(${CLICKHOUSE_CLIENT} --query "
         CREATE TABLE ${tag} (time DateTime('UTC'), x UInt64) ENGINE = MergeTree ORDER BY x
             SETTINGS add_minmax_index_for_numeric_columns = 0, index_granularity = 64,
@@ -75,8 +78,8 @@ function attempt()
 function scenario()
 {
     local name="$1" out="" verdict=""
-    # The cache key intentionally rotates once per grid cell, so an attempt whose priming and
-    # probing queries straddle the end of a cell loses the entry; such an attempt is retried.
+    # G is fixed per attempt, but its distance to the current time grows while the attempt runs and
+    # can reach the next ladder step (step_21600s starts up to a day away); such an attempt is retried.
     for i in 1 2 3 4 5; do
         out=$(attempt "$name" "$2" "$3" "$4" "t_${CLICKHOUSE_DATABASE}_${name}_$i")
         verdict=$(echo "${out}" | tail -n 1)

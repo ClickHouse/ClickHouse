@@ -261,8 +261,6 @@ StorageRabbitMQ::StorageRabbitMQ(
 
     rabbitmq_context = addSettings(getContext());
     rabbitmq_context->makeQueryContext();
-    /// The messages are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
-    rabbitmq_context->forbidExpressionsInInputData();
 
     if (queue_base.empty())
     {
@@ -1284,6 +1282,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = RabbitMQSettings::hasBuiltin,
         },
         Documentation{

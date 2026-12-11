@@ -1,0 +1,191 @@
+---
+title: '머지가 실행 중인데도 경량 UPDATE의 패치 파트가 며칠씩 남아 있는 이유'
+sidebarTitle: '머지로 적용되지 않는 패치 파트'
+slug: /resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges
+description: '경량 UPDATE의 패치 파트는 해당 파티션의 모든 데이터 파트가 재작성된 후에야 제거됩니다. 패치를 보유한 파트를 찾는 방법과 패치를 적용하는 방법을 알아봅니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Managing Data', 'Performance and Optimizations']
+keywords: ['lightweight update', 'patch parts', 'APPLY PATCHES', 'merges', 'data_version', 'min_age_to_force_merge_seconds']
+---
+
+[경량 `UPDATE`](/ko/reference/statements/update)로 생성된 패치 파트(patch part)는 해당 파티션에서 UPDATE보다 오래된 모든 데이터 파트(data part)가 머지 또는 뮤테이션으로 재작성된 후에야 제거됩니다. 같은 파티션이라도 다른 파트의 머지는 해당되지 않습니다. 파티션에 백그라운드 머지 대상으로 더 이상 선택되지 않는 파트(일반적으로 오래된 대용량 파트 하나)가 있으면, 그 파트를 재작성하기 전까지 패치 파트가 계속 남아 있습니다. 해당 파트는 [`ALTER TABLE ... APPLY PATCHES`](/ko/reference/statements/alter/apply-patches) 등을 사용하여 재작성할 수 있습니다.
+
+## 예시 {#example}
+
+아래 테이블은 `max_bytes_to_merge_at_max_space_in_pool` 값을 낮게 설정했기 때문에 첫 번째 파트가 너무 커서 더 이상 머지될 수 없습니다. 실제 테이블에서는 기본 제한에 가깝게 커진 파트나 같은 파티션의 다른 파트보다 훨씬 큰 파트가 이와 같은 역할을 합니다.
+
+```sql
+CREATE TABLE events
+(
+    event_date Date,
+    id UInt64,
+    payload String,
+    status String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_date)
+ORDER BY id
+SETTINGS
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1,
+    max_bytes_to_merge_at_max_space_in_pool = 1000000;
+
+INSERT INTO events
+SELECT
+    toDate('2026-01-01') + number % 30,
+    number,
+    hex(sipHash128(number)),
+    'new'
+FROM numbers(200000);
+
+UPDATE events SET status = 'done' WHERE id = 7;
+```
+
+UPDATE를 실행하면 별도의 자체 파티션에 패치 파트(patch part)가 생성되며, 이 파티션의 이름은 `patch-<hash>-<original partition id>` 형식입니다.
+
+```sql
+SELECT
+    partition_id,
+    name,
+    rows,
+    data_version
+FROM system.parts
+WHERE database = currentDatabase() AND `table` = 'events' AND active
+ORDER BY name;
+```
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0                                          │ 200000 │            1 │
+2. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+같은 파티션에 행을 더 삽입한 다음 머지가 실행되도록 합니다:
+
+```sql
+INSERT INTO events VALUES ('2026-01-30', 1000001, 'a', 'new');
+INSERT INTO events VALUES ('2026-01-31', 1000002, 'b', 'new');
+
+OPTIMIZE TABLE events;
+```
+
+`system.parts`에 대해 쿼리를 다시 실행하십시오:
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0                                          │ 200000 │            1 │
+2. │ 202601                                        │ 202601_4_5_1                                          │      2 │            4 │
+3. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+파티션 `202601`에서 머지가 실행되었지만, 이 머지는 새로 생성된 파트 2개만 통합했습니다. 큰 파트 `202601_1_1_0`은 재작성되지 않았으므로 패치 파트(patch part)가 그대로 남아 있습니다. 그동안에도 쿼리 결과는 정확합니다. `SELECT`가 읽기 시점에 패치를 적용하므로 `SELECT status FROM events WHERE id = 7`은 `done`을 반환합니다.
+
+## 발생 원인 {#why-this-happens}
+
+* 패치는 해당 데이터 파트(data part) 자체가 재작성될 때에만 그 파트에 기록됩니다. 즉, 해당 파트를 포함하는 머지([`apply_patches_on_merge`](/ko/reference/settings/merge-tree-settings/other#apply_patches_on_merge) 설정, 기본적으로 활성화됨)나 뮤테이션이 수행될 때에만 기록됩니다.
+* 백그라운드 작업은 파티션의 활성 데이터 파트 중 `data_version`이 패치의 `data_version`보다 낮은 파트가 하나도 없을 때 패치 파트(patch part)를 제거합니다. UPDATE 이후에 삽입된 파트는 충분히 최신이므로 문제가 되지 않습니다. 반면 그보다 오래된 파트는 UPDATE로 변경된 행이 없는 파트까지 포함하여 모두 재작성되어야 합니다.
+* 백그라운드 머지는 하나의 파티션 내에서만 수행되며, 큰 파트는 작은 파트보다 덜 자주 머지되고, 머지 결과가 [`max_bytes_to_merge_at_max_space_in_pool`](/ko/reference/settings/merge-tree-settings/max-bytes#max_bytes_to_merge_at_max_space_in_pool)을 초과하면 해당 파트는 선택되지 않습니다. 이 때문에 주변의 작은 파트들이 계속 머지되는 동안에도 크고 오래된 파트는 오랫동안 그대로 남아 있을 수 있습니다.
+
+따라서 테이블에서 머지가 꾸준히 발생한다고 해서 패치가 적용되고 있다고 볼 수는 없습니다.
+
+## 적용 대기 중인 패치 파트로 인한 비용 {#what-pending-patch-parts-cost}
+
+* `SELECT` 쿼리는 읽기 시점에 패치를 적용해야 합니다. 테이블에 패치 파트가 있는 동안에는 프로젝션이 사용되지 않으며, 적용 대기 중인 패치가 있는 파트에는 스킵 인덱스가 사용되지 않습니다([성능 고려 사항](/ko/reference/statements/update#performance-considerations) 참조).
+* 패치 파트가 있는 테이블에는 지연 구체화(lazy materialization)([`query_plan_optimize_lazy_materialization`](/ko/reference/settings/session-settings/query-plan#query_plan_optimize_lazy_materialization))가 적용되지 않으므로, 와이드 테이블(wide tables)에 대한 `SELECT ... ORDER BY ... LIMIT` 쿼리의 비용이 크게 늘어날 수 있습니다.
+* 테이블에 있는 모든 패치 파트의 압축되지 않은 크기가 [`max_uncompressed_bytes_in_patches`](/ko/reference/settings/merge-tree-settings/max#max_uncompressed_bytes_in_patches)(기본값 30 GiB)에 도달하면, 이후의 경량 업데이트(lightweight updates)는 `TOO_LARGE_LIGHTWEIGHT_UPDATES` 오류와 함께 거부됩니다.
+
+## 패치가 포함된 파트 찾기 {#find-the-parts-that-hold-patches}
+
+테이블별 패치 파트(patch part) 수를 집계합니다.
+
+```sql
+SELECT
+    database,
+    `table`,
+    count() AS patch_parts,
+    sum(rows) AS rows_in_patches,
+    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed
+FROM system.parts
+WHERE active AND startsWith(partition_id, 'patch-')
+GROUP BY
+    database,
+    `table`
+ORDER BY sum(data_uncompressed_bytes) DESC;
+```
+
+```text
+   ┌─database─┬─table──┬─patch_parts─┬─rows_in_patches─┬─uncompressed─┐
+1. │ default  │ events │           1 │               1 │ 91.00 B      │
+   └──────────┴────────┴─────────────┴─────────────────┴──────────────┘
+```
+
+그런 다음 특정 테이블 하나에 대해, 각 파티션의 가장 최신 패치보다 오래된 데이터 파트를 조회하십시오. 이 파트들이 패치 파트를 계속 남아 있게 만드는 파트입니다:
+
+```sql
+WITH patches AS
+    (
+        SELECT
+            replaceRegexpOne(partition_id, '^patch-[0-9a-f]{32}-', '') AS base_partition_id,
+            max(data_version) AS newest_patch_version
+        FROM system.parts
+        WHERE database = currentDatabase() AND `table` = 'events' AND active AND startsWith(partition_id, 'patch-')
+        GROUP BY base_partition_id
+    )
+SELECT
+    partition_id,
+    name,
+    data_version,
+    newest_patch_version,
+    rows,
+    formatReadableSize(bytes_on_disk) AS size
+FROM system.parts AS parts
+INNER JOIN patches ON parts.partition_id = patches.base_partition_id
+WHERE database = currentDatabase() AND `table` = 'events' AND active AND data_version < newest_patch_version
+ORDER BY bytes_on_disk DESC;
+```
+
+```text
+   ┌─partition_id─┬─name─────────┬─data_version─┬─newest_patch_version─┬───rows─┬─size─────┐
+1. │ 202601       │ 202601_1_1_0 │            1 │                    2 │ 200000 │ 6.91 MiB │
+   └──────────────┴──────────────┴──────────────┴──────────────────────┴────────┴──────────┘
+```
+
+## 패치 적용 {#apply-the-patches}
+
+누적된 패치를 지금 바로 적용하려면 테이블 전체 또는 특정 파티션 하나에 대해 `APPLY PATCHES`를 실행하십시오. 이 작업은 영향을 받는 컬럼만 재작성하는 뮤테이션(mutation)입니다. 백그라운드에서 실행되며, 진행 상황은 [`system.mutations`](/ko/reference/system-tables/mutations)에서 확인할 수 있습니다. 다음 예시에서는 `mutations_sync`를 사용하여 작업이 완료될 때까지 대기합니다.
+
+```sql
+ALTER TABLE events APPLY PATCHES IN PARTITION 202601 SETTINGS mutations_sync = 2;
+```
+
+앞선 예시에서 실행한 `system.parts` 쿼리는 이제 다음 결과를 반환합니다.
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0_6                                        │ 200000 │            6 │
+2. │ 202601                                        │ 202601_4_5_1_6                                        │      2 │            6 │
+3. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+이제 두 데이터 파트(data part) 모두 `data_version`이 패치 버전보다 높습니다. 적용된 패치 파트(patch part)는 백그라운드 정리 작업으로 제거될 때까지 잠시 동안 활성 상태로 계속 표시됩니다. 백로그는 패치 파트의 개수가 아니라, 위 쿼리처럼 데이터 파트의 `data_version`을 기준으로 판단하십시오.
+
+`OPTIMIZE TABLE events PARTITION 202601 FINAL`로도 패치를 적용할 수 있지만, 이 경우 해당 파티션에 있는 모든 파트의 모든 컬럼을 재작성합니다.
+
+SQL 문을 직접 실행하지 않고도 패치가 남아 있는 기간에 상한을 두려면 오래된 파트를 강제로 머지하도록 설정하십시오.
+
+* [`min_age_to_force_merge_seconds`](/ko/reference/settings/merge-tree-settings/min-age#min_age_to_force_merge_seconds)는 범위 내 모든 파트가 지정된 기간보다 오래되었을 때 파트를 머지합니다. [`min_age_to_force_merge_on_partition_only`](/ko/reference/settings/merge-tree-settings/min-age#min_age_to_force_merge_on_partition_only)와 함께 사용하면 파티션 전체에만 적용되므로, 삽입이 계속 들어오는 파티션은 이 방식으로 머지되지 않습니다.
+* ClickHouse 26.2부터는 이러한 강제 머지가 기본적으로 `max_bytes_to_merge_at_max_space_in_pool`을 따르므로([`enable_max_bytes_limit_for_min_age_to_force_merge`](/ko/reference/settings/merge-tree-settings/enable#enable_max_bytes_limit_for_min_age_to_force_merge) 설정), 이미 크기 제한에 도달한 파트는 재작성하지 않습니다.
+* ClickHouse 26.9부터 사용할 수 있는 [`min_partition_age_to_force_merge_seconds`](/ko/reference/settings/merge-tree-settings/min#min_partition_age_to_force_merge_seconds)는 더 이상 삽입이 들어오지 않는 파티션에서 머지를 강제합니다.
+* 단일 데이터 파트로 구성된 파티션은 `min_age_to_force_merge_seconds`로 머지되지 않습니다. 이러한 파티션에는 `APPLY PATCHES`를 사용하십시오.
+
+강제 머지는 대상 파트를 매번 전부 재작성하므로, 대용량 테이블에서 이 설정을 활성화하기 전에 관련 파트의 크기를 확인하십시오.
+
+## 관련 페이지 {#related-pages}
+
+* [경량 `UPDATE`](/ko/reference/statements/update)
+* [`ALTER TABLE ... APPLY PATCHES`](/ko/reference/statements/alter/apply-patches)
+* [파트 병합](/ko/concepts/core-concepts/merges)
