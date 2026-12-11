@@ -3905,45 +3905,33 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     return make_intrusive<DataTypeTuple>(types, names);
 }
 
-/// Whether the subcolumn path `subpath` below `orc_type` can be the null map of a struct (or of the structs of a list): it ends
-/// with `null` and the struct has no field named exactly `null`.
-static bool isORCStructNullMap(const String & subpath, const ORC::Type & orc_type, DataTypePtr type, bool ignore_case)
-{
-    const size_t dot = subpath.rfind('.');
-    if (std::string_view(subpath).substr(dot == String::npos ? 0 : dot + 1) != "null")
-        return false;
-    const auto * parent
-        = dot == String::npos ? &orc_type : traverseDownORCTypeByName(subpath.substr(0, dot), &orc_type, type, ignore_case);
-    if (parent && parent->getKind() == ORC::LIST)
-        parent = parent->getSubtype(0);
-    return parent && parent->getKind() == ORC::STRUCT && !findORCStructFieldByName(parent, "null", /*ignore_case=*/false);
-}
-
-/// Leaves out the subcolumns that read the same field of the struct `orc_type` as another one, or a field below or above
-/// another one's: one read of the struct decodes a field with one type, so such fields are read without a hint. A null map
-/// that names a field only case-insensitively is that field only where the struct has no NULLs, so it yields to the other one.
+/// Leaves out the subcolumns that read the same field of the struct `orc_type` as another one with another type, or a field
+/// below or above another one's: one read of the struct decodes a field with one type, so such fields are read without a hint.
 static void eraseOverlappingSubcolumns(
     const ORC::Type & orc_type, VectorWithMemoryTracking<std::pair<String, DataTypePtr>> & subcolumns, bool ignore_case)
 {
     VectorWithMemoryTracking<const ORC::Type *> fields;
-    VectorWithMemoryTracking<bool> null_maps;
     for (const auto & [subpath, type] : subcolumns)
     {
         auto field_type = type;
         fields.push_back(traverseDownORCTypeByName(subpath, &orc_type, field_type, ignore_case));
-        null_maps.push_back(isORCStructNullMap(subpath, orc_type, type, ignore_case));
     }
-    auto overlaps = [&](const ORC::Type * a, const ORC::Type * b)
-    { return a && b && a->getColumnId() <= b->getMaximumColumnId() && b->getColumnId() <= a->getMaximumColumnId(); };
+    auto conflicts = [&](size_t i, size_t j)
+    {
+        const auto * a = fields[i];
+        const auto * b = fields[j];
+        if (!a || !b || a->getColumnId() > b->getMaximumColumnId() || b->getColumnId() > a->getMaximumColumnId())
+            return false;
+        return a != b || !subcolumns[i].second->equals(*subcolumns[j].second);
+    };
+    VectorWithMemoryTracking<bool> erased(subcolumns.size());
+    for (size_t i = 0; i < subcolumns.size(); ++i)
+        for (size_t j = 0; j < subcolumns.size() && !erased[i]; ++j)
+            erased[i] = j != i && conflicts(i, j);
     VectorWithMemoryTracking<std::pair<String, DataTypePtr>> kept;
     for (size_t i = 0; i < subcolumns.size(); ++i)
-    {
-        bool erased = false;
-        for (size_t j = 0; j < fields.size() && !erased; ++j)
-            erased = j != i && overlaps(fields[i], fields[j]) && (null_maps[i] || !null_maps[j]);
-        if (!erased)
+        if (!erased[i])
             kept.push_back(std::move(subcolumns[i]));
-    }
     subcolumns = std::move(kept);
 }
 
