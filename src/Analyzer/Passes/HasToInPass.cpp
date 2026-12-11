@@ -110,7 +110,6 @@ public:
             return;
         /// `equals` compares only the C++ type, so `Bool` would match `UInt8`. A raw `Bool` value such as 2
         /// is converted differently by `in()`, so never rewrite when either side is `Bool`.
-        auto is_bool = [](const DataTypePtr & type) { return isBool(type) || isSimpleAggregateFunctionOfBool(*type); };
         if (is_bool(unwrapped_element_type) || is_bool(unwrapped_second_arg_type))
             return;
         const bool both_native_integers = isNativeInteger(unwrapped_element_type) && isNativeInteger(unwrapped_second_arg_type);
