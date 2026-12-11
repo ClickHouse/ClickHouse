@@ -1,0 +1,75 @@
+-- INNER JOIN, keys of the other table
+name0	14994000	3000	9996
+name1	14997000	3000	9997
+name2	9997000	2000	9995
+second	4996000	1000	9991
+-- the plan reads the projection, and with the setting disabled it reads the table
+1	0	1
+0	1	1
+-- an expression of the table as a key, a filter of the other table
+2026-01-01	name0	1050	15
+2026-01-01	name1	1065	15
+2026-01-01	name2	1080	15
+2026-01-01	second	1065	15
+2026-01-02	name0	3010	14
+-- an expression under a function with short-circuit evaluation stays above the join: here it would divide by zero
+0	44984000	9000
+-- filters of the table, of the other table, and of both
+name0	3999849	553
+name1	4004866	554
+-- no keys and no rows after the join
+0	0	0
+-- LEFT JOIN with the table on the left side, RIGHT JOIN with the table on the right side
+	10007000	2000	9999
+name0	14994000	3000	9996
+name1	14997000	3000	9997
+name2	9997000	2000	9995
+second	4996000	1000	9991
+	10007000	2000
+name0	14994000	3000
+name1	14997000	3000
+name2	9997000	2000
+second	4996000	1000
+-- SEMI, ANTI and ANY LEFT JOIN
+0	4995000	1000
+1	4996000	1000
+2	4997000	1000
+3	4998000	1000
+4	4999000	1000
+5	5000000	1000
+6	5001000	1000
+7	5002000	1000
+8	5003000	1000
+9	5004000	1000
+49995000	10000
+-- two joins, a subquery on the other side, USING
+name0	14994000	3000
+name1	19993000	4000
+name2	9997000	2000
+second	9992000	2000
+NAME0	4998000	1000
+NAME1	9998000	2000
+NAME2	5000000	1000
+SECOND	4996000	1000
+0	4995000	1000
+1	9992000	2000
+2	4997000	1000
+3	4998000	1000
+4	4999000	1000
+5	5000000	1000
+6	5001000	1000
+7	5002000	1000
+-- the projection is not used: the join extends the rows of the table with defaults (LEFT with the table on the right, FULL)
+-- the projection is not used: ANY INNER JOIN takes one row of a key
+-- the projection is not used: a filter, a join condition by a column that is not its key, an aggregate function of the other table
+-- some parts do not have the projection
+name0	14994000	3000	9996
+name1	14997000	3000	9997
+name2	9997000	2000	9995
+second	4996000	1000	9991
+2026-01-21		82698	28
+2026-01-21	name0	129859	44
+2026-01-21	name1	126879	43
+2026-01-21	name2	44280	15
+2026-01-21	second	44265	15
+0	0	0

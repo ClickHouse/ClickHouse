@@ -76,6 +76,47 @@ There are now two ways to define a projection:
 The approaches above can also be mixed, storing some columns in the projection and
 others indirectly via `_part_offset`.
 
+### Aggregate projections under a `JOIN` {#aggregate-projections-under-join}
+
+A query with `GROUP BY` can use a projection with pre-computed aggregates of a table
+that it joins with other tables. ClickHouse reads the projection in place of the
+table, passes the states of the aggregate functions through the joins, and merges
+them in the aggregation above:
+
+```sql
+CREATE TABLE fact
+(
+    ts DateTime,
+    dim_id UInt32,
+    value UInt64,
+    PROJECTION by_dim (SELECT dim_id, sum(value), count() GROUP BY dim_id)
+)
+ENGINE = MergeTree ORDER BY ts;
+
+CREATE TABLE dim (id UInt32, name String) ENGINE = MergeTree ORDER BY id;
+
+-- Reads the projection `by_dim`: one row for every `dim_id`.
+SELECT d.name, sum(f.value), count()
+FROM fact AS f INNER JOIN dim AS d ON f.dim_id = d.id
+GROUP BY d.name;
+```
+
+A row of the projection stands for all the rows of the table with the same values
+of the projection keys. So the projection is used when:
+
+- the join conditions, the filters and the `GROUP BY` keys read the table only
+  through the keys of the projection (or expressions of them);
+- the arguments of the aggregate functions are columns of the table alone,
+  and the projection has these aggregate functions;
+- the join does not extend the rows of the table with default values, and does
+  not choose one of the rows with the same join key: `INNER` joins, and `LEFT`
+  (`RIGHT`) joins with the table on the left (right) side, including their
+  `SEMI`, `ANTI` and `ANY` variants. `FULL`, `CROSS`, `ASOF` and `ANY INNER`
+  joins do not qualify.
+
+The setting `optimize_use_aggregate_projections_through_join` controls this
+optimization. It is not applied to queries with parallel replicas.
+
 ## When to use Projections? {#when-to-use-projections}
 
 Projections are an appealing feature for new users as they're automatically 

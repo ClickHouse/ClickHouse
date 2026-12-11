@@ -505,6 +505,15 @@ UseProjectionsResult optimizeUseAggregateProjections(
     QueryPlan::Nodes & nodes,
     const QueryPlanOptimizationSettings & optimization_settings);
 
+/// For an aggregation over joins: reads an aggregate projection of one of the joined tables in place of the table,
+/// when the joins and the aggregation read the table only through the keys of the projection, so that the states of
+/// the aggregate functions of the projection can go through the joins and be merged above them.
+/// To be applied while the joins are logical. See `AggregationThroughJoin`.
+UseProjectionsResult optimizeUseAggregateProjectionsThroughJoin(
+    QueryPlan::Node & node,
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & optimization_settings);
+
 UseProjectionsResult optimizeUseNormalProjections(
     Stack & stack,
     QueryPlan::Nodes & nodes,
