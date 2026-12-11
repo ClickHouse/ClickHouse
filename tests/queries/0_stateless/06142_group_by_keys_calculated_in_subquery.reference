@@ -1,0 +1,75 @@
+-- functions of a key
+0	1	0	100
+1	2	2	100
+2	3	4	100
+Keys: k
+-- a renamed key and functions of it, with the keys in ORDER BY
+0	-1	-2	100
+1	0	-1	100
+2	1	0	100
+Keys: k
+-- a function of two keys
+0	0	0-0	15
+0	1	0-1	14
+0	2	0-2	14
+Keys: k, s
+-- a constant of the subquery
+1	0	100
+1	1	100
+1	2	100
+Keys: k
+-- the replaced key in other parts of the query
+9	10	1000	999
+8	9	900	998
+7	8	800	997
+10	9	100
+9	8	100
+0	0	100
+1	1	100
+2	2	100
+-- a subquery with an aggregation
+0	1	100
+1	2	100
+2	3	100
+Keys: k
+Keys: k
+-- a distributed table in the subquery
+0	1	200
+1	2	200
+2	3	200
+-- not a function of the keys: the expression reads a column that is not a key
+0	0	100
+1	2	100
+2	2	100
+Keys: k, k + v MOD 2
+-- not a function of the keys: the source column is not a key itself
+1	2	100
+2	3	100
+3	4	100
+Keys: k + 1, k + 2
+-- not deterministic
+0	0	100
+1	1	100
+2	2	100
+Keys: k, k + rand() MOD 1
+-- the keys that ORDER BY with LIMIT starts with stay keys: the aggregation keeps only the first groups by them
+1	0	100
+2	1	100
+3	2	100
+Keys: k + 1, k
+Keys: k
+Keys: k
+Keys: k
+-- totals keep the defaults of the keys
+0	1	100
+1	2	100
+
+0	0	200
+0	1	100
+1	2	100
+-- the optimization is disabled
+Keys: k, k + 1
+-- the Kusto dialect
+0	-1	-2	100
+1	0	-1	100
+2	1	0	100
