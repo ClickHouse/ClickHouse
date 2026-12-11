@@ -12,6 +12,7 @@
           "products/cloud/api-reference/organization/organization-quota-get",
           "products/cloud/api-reference/organization/organization-public-previews-get-list",
           "products/cloud/api-reference/organization/organization-public-preview-patch",
+          "products/cloud/api-reference/organization/organization-regions-get-list",
           "GET /v1/organizations/{organizationId}/activities",
           "GET /v1/organizations/{organizationId}/activities/{activityId}",
           "products/cloud/api-reference/organization/organization-private-endpoint-config-get-list",
@@ -103,6 +104,7 @@
           "PATCH /v1/organizations/{organizationId}/services/{serviceId}",
           "DELETE /v1/organizations/{organizationId}/services/{serviceId}",
           "GET /v1/organizations/{organizationId}/services/{serviceId}/privateEndpointConfig",
+          "products/cloud/api-reference/service/instance-byoc-connection-endpoints-get",
           "GET /v1/organizations/{organizationId}/services/{serviceId}/serviceQueryEndpoint",
           "DELETE /v1/organizations/{organizationId}/services/{serviceId}/serviceQueryEndpoint",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/serviceQueryEndpoint",
@@ -129,6 +131,13 @@
           "products/cloud/api-reference/service/service-clickhouse-setting-delete",
           "GET /v1/organizations/{organizationId}/services/{serviceId}/replicaAwareRouting",
           "PATCH /v1/organizations/{organizationId}/services/{serviceId}/replicaAwareRouting"
+        ]
+      },
+      {
+        "group": "Warehouse",
+        "pages": [
+          "products/cloud/api-reference/warehouse/warehouse-get-list",
+          "products/cloud/api-reference/warehouse/warehouse-get"
         ]
       },
       {

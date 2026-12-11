@@ -111,7 +111,7 @@ inline ColumnsHashing::RowRange joinKeyRows(const ScatteredBlock::Selector & sel
 
 /// The rows of the selector that have no NULL key and pass the ON section.
 template <typename Selector>
-size_t countJoinedRows(ConstNullMapPtr null_map, const JoinCommon::JoinMask & join_mask, const Selector & selector)
+size_t countJoinedRows(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & join_mask, const Selector & selector)
 {
     if constexpr (std::is_same_v<Selector, ScatteredBlock::Selector::Range>)
     {
@@ -139,7 +139,7 @@ size_t countJoinedRows(ConstNullMapPtr null_map, const JoinCommon::JoinMask & jo
 /// in chunks is also told whether few of them are asked about, unless a prefetch reads the key of every row of the selector.
 template <typename KeyGetter, typename Selector>
 ColumnsHashing::RowRange
-joinKeyRows(ConstNullMapPtr null_map, const JoinCommon::JoinMask & join_mask, const Selector & selector, bool prefetches)
+joinKeyRows(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & join_mask, const Selector & selector, bool prefetches)
 {
     ColumnsHashing::RowRange rows = joinKeyRows(selector);
     rows.skips_rows = rows.skips_rows || join_mask.getKind() != JoinCommon::JoinMask::Kind::AllTrue;
@@ -300,7 +300,7 @@ public:
         const ColumnRawPtrs & key_columns;
         const ScatteredBlock::Selector & selector;
         UInt32 stored_block_no;
-        ConstNullMapPtr null_map;
+        std::optional<NullMapView> null_map;
         const JoinCommon::JoinMask & join_mask;
     };
 
@@ -472,7 +472,7 @@ private:
 
         /// The scatter reads the key of every row of the selector, also of a row that the slot inserts skip.
         KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(
-            key_columns, key_sizes, {}, joinKeyRows<KeyGetter>(nullptr, JoinCommon::JoinMask(true, selector.size()), selector, false));
+            key_columns, key_sizes, {}, joinKeyRows<KeyGetter>(std::nullopt, JoinCommon::JoinMask(true, selector.size()), selector, false));
 
         /// The rows are routed by these keys below, and the slot inserts read them too.
         if constexpr (PreparedKeyGetter<KeyGetter>)

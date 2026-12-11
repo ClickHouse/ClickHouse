@@ -18,6 +18,7 @@
 #include <fmt/format.h>
 
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeNullable.h>
 
 #include <Parsers/ASTExpressionList.h>
@@ -325,10 +326,10 @@ std::unique_ptr<DiskSetBuilder> Set::createDiskSetBuilderWithKeys(
     return builder;
 }
 
-void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, ConstNullMapPtr null_map) const
+void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const
 {
     const size_t rows = vec_res.size();
-    auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/nullptr);
+    auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/std::nullopt);
 
     disk_set->containsBatch(*keys, {vec_res.data(), rows});
 
@@ -344,7 +345,7 @@ size_t NO_INLINE Set::insertFromBlockImpl(
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    ConstNullMapPtr null_map,
+    std::optional<NullMapView> null_map,
     ColumnUInt8::Container * out_filter,
     ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
@@ -387,7 +388,7 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    [[maybe_unused]] ConstNullMapPtr null_map,
+    [[maybe_unused]] std::optional<NullMapView> null_map,
     [[maybe_unused]] ColumnUInt8::Container * out_filter,
     [[maybe_unused]] ColumnUInt64::Container * out_new_rows,
     size_t max_keys,
@@ -488,7 +489,7 @@ void Set::setHeader(const ColumnsWithTypeAndName & header)
     }
 
     /// We will insert to the Set only keys, where all components are not NULL.
-    ConstNullMapPtr null_map{};
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
     if (!transform_null_in)
     {
@@ -595,7 +596,7 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
     rows_taken = rows;
 
     /// We will insert to the Set only keys, where all components are not NULL.
-    ConstNullMapPtr null_map{};
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
     if (!transform_null_in)
         null_map_holder = extractNestedColumnsAndNullMap(holder.key_columns, null_map);
@@ -849,7 +850,9 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
         key_columns.emplace_back(materialized_columns.back().get());
     }
 
-    const auto * null_map = non_member_rows ? &assert_cast<const ColumnUInt8 &>(*non_member_rows).getData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (non_member_rows)
+        null_map = assert_cast<const ColumnUInt8 &>(*non_member_rows).getData();
 
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_columns);
@@ -931,7 +934,7 @@ void NO_INLINE Set::executeImpl(
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    ConstNullMapPtr null_map) const
+    std::optional<NullMapView> null_map) const
 {
     auto execute = [&]<bool has_null_map>() ALWAYS_INLINE
     {
@@ -958,7 +961,7 @@ void NO_INLINE Set::executeImplCase(
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    ConstNullMapPtr null_map,
+    std::optional<NullMapView> null_map,
     bool asks_few_rows) const
 {
     Arena pool;
@@ -1078,6 +1081,20 @@ static std::optional<BoolMask> checkInRangeSingleColumn(
     }
 }
 
+/// Whether a column holding at most one value keeps a small, bounded size however often it is updated.
+/// `LowCardinality` grows its dictionary on every insert; `ColumnTuple` does not report fixed-width values even when its elements do.
+static bool keepsBoundedSizeWhenReused(const IColumn & column)
+{
+    if (column.lowCardinality())
+        return false;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+        return keepsBoundedSizeWhenReused(nullable->getNestedColumn());
+    if (column.valuesHaveFixedSize())
+        return true;
+    const auto * tuple = typeid_cast<const ColumnTuple *>(&column);
+    return tuple && std::ranges::all_of(tuple->getColumns(), [](const auto & element) { return keepsBoundedSizeWhenReused(*element); });
+}
+
 MergeTreeSetIndex::MergeTreeSetIndex(
     const Columns & set_elements, std::vector<KeyTuplePositionMapping> && indexes_mapping_, const Set * source_set)
     : has_all_keys(set_elements.size() == indexes_mapping_.size())
@@ -1125,12 +1142,12 @@ MergeTreeSetIndex::MergeTreeSetIndex(
     else
         ordered_set = sortSetIndexColumns(ordered_set);
 
-    /// Only fixed-width key columns keep the cached ranges buffer small and bounded: their
+    /// Only fixed-width key columns and tuples of them keep the cached ranges buffer small and bounded: their
     /// columns hold at most one value, so reuse cannot grow them. Variable-width columns
     /// (e.g. `ColumnString`) do not release reserved capacity on popBack, so caching them in
     /// thread-local storage could pin arbitrarily large buffers after the query ends.
     cache_ranges = std::all_of(ordered_set.begin(), ordered_set.end(),
-        [](const ColumnPtr & column) { return column->valuesHaveFixedSize(); });
+        [](const ColumnPtr & column) { return keepsBoundedSizeWhenReused(*column); });
 }
 
 MergeTreeSetIndex::FieldValueRanges & MergeTreeSetIndex::getFieldValueRangesBuffer(FieldValueRanges & scratch) const
@@ -1224,20 +1241,26 @@ BoolMask MergeTreeSetIndex::checkInRange(
             continue;
         }
 
-        std::optional<Range> new_range = KeyCondition::applyMonotonicFunctionsChainToRange(
-            sparse_key_ranges[sparse_pos],
-            indexes_mapping[i].functions,
-            mapping_first_function_number,
-            sparse_data_types[sparse_pos],
-            single_point);
+        const Range * key_range = &sparse_key_ranges[sparse_pos];
+        std::optional<Range> new_range;
+        if (!indexes_mapping[i].functions.empty())
+        {
+            new_range = KeyCondition::applyMonotonicFunctionsChainToRange(
+                *key_range,
+                indexes_mapping[i].functions,
+                mapping_first_function_number,
+                sparse_data_types[sparse_pos],
+                single_point);
 
-        if (!new_range)
-            return {true, true};
+            if (!new_range)
+                return {true, true};
+            key_range = &*new_range;
+        }
 
-        range.left.update(new_range->left);
-        range.right.update(new_range->right);
-        range.left_included = new_range->left_included;
-        range.right_included = new_range->right_included;
+        range.left.update(key_range->left);
+        range.right.update(key_range->right);
+        range.left_included = key_range->left_included;
+        range.right_included = key_range->right_included;
     }
 
     if (tuple_size == 1)
@@ -1289,7 +1312,7 @@ BoolMask MergeTreeSetIndex::checkInRange(
             }
             return false;
         }) - indices.begin();
-    size_t end = std::partition_point(indices.begin(), indices.end(), [&](size_t row)
+    auto not_above = [&](size_t row)
         {
             /// Return false if set[row] is above the key range.
             for (size_t i = 0; i < tuple_size; ++i)
@@ -1302,9 +1325,13 @@ BoolMask MergeTreeSetIndex::checkInRange(
                     return true;
             }
             return true;
-        }) - indices.begin();
+        };
 
-    if (begin > end)
+    /// The set is sorted: set[begin] decides whether an element lies in the range, and set[begin - 1], which is below
+    /// the range, can be above it as well only when the range is inverted.
+    bool can_be_true = begin < size() && not_above(begin);
+
+    if (!can_be_true && begin > 0 && !not_above(begin - 1))
     {
         /// No set element can lie in an empty input key range (e.g. the open interval between two adjacent integers).
         for (const auto & mapping : indexes_mapping)
@@ -1324,8 +1351,6 @@ BoolMask MergeTreeSetIndex::checkInRange(
         return {true, true};
 #endif
     }
-
-    bool can_be_true = begin < end;
 
     /// A special case of 1-element KeyRange. It's useful for partition pruning.
     bool at_most_one_element_range = true;
@@ -1376,21 +1401,27 @@ BoolMask MergeTreeSetIndex::checkInRange(const Ranges & key_ranges, const DataTy
         if (indexes_mapping[i].key_index >= key_ranges.size())
             return {true, true};
 
-        std::optional<Range> new_range = KeyCondition::applyMonotonicFunctionsChainToRange(
-            key_ranges[indexes_mapping[i].key_index],
-            indexes_mapping[i].functions,
-            mapping_first_function_number,
-            data_types[indexes_mapping[i].key_index],
-            single_point);
+        const Range * key_range = &key_ranges[indexes_mapping[i].key_index];
+        std::optional<Range> new_range;
+        if (!indexes_mapping[i].functions.empty())
+        {
+            new_range = KeyCondition::applyMonotonicFunctionsChainToRange(
+                *key_range,
+                indexes_mapping[i].functions,
+                mapping_first_function_number,
+                data_types[indexes_mapping[i].key_index],
+                single_point);
 
-        if (!new_range)
-            return {true, true};
+            if (!new_range)
+                return {true, true};
+            key_range = &*new_range;
+        }
 
         FieldValueRange & range = ranges[i];
-        range.left.update(new_range->left);
-        range.right.update(new_range->right);
-        range.left_included = new_range->left_included;
-        range.right_included = new_range->right_included;
+        range.left.update(key_range->left);
+        range.right.update(key_range->right);
+        range.left_included = key_range->left_included;
+        range.right_included = key_range->right_included;
     }
 
     if (tuple_size == 1)
@@ -1442,7 +1473,7 @@ BoolMask MergeTreeSetIndex::checkInRange(const Ranges & key_ranges, const DataTy
             }
             return false;
         }) - indices.begin();
-    size_t end = std::partition_point(indices.begin(), indices.end(), [&](size_t row)
+    auto not_above = [&](size_t row)
         {
             /// Return false if set[row] is above the key range.
             for (size_t i = 0; i < tuple_size; ++i)
@@ -1455,9 +1486,13 @@ BoolMask MergeTreeSetIndex::checkInRange(const Ranges & key_ranges, const DataTy
                     return true;
             }
             return true;
-        }) - indices.begin();
+        };
 
-    if (begin > end)
+    /// The set is sorted: set[begin] decides whether an element lies in the range, and set[begin - 1], which is below
+    /// the range, can be above it as well only when the range is inverted.
+    bool can_be_true = begin < size() && not_above(begin);
+
+    if (!can_be_true && begin > 0 && !not_above(begin - 1))
     {
         /// No set element can lie in an empty input key range (e.g. the open interval between two adjacent integers).
         for (const auto & mapping : indexes_mapping)
@@ -1476,8 +1511,6 @@ BoolMask MergeTreeSetIndex::checkInRange(const Ranges & key_ranges, const DataTy
         return {true, true};
 #endif
     }
-
-    bool can_be_true = begin < end;
 
     /// A special case of 1-element KeyRange. It's useful for partition pruning.
     bool at_most_one_element_range = true;
