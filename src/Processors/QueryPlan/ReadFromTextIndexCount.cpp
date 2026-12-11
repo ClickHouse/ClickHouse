@@ -79,7 +79,7 @@ size_t countSelectedRows(const RangesInDataPart & part, const RowsRange & range)
     return rows;
 }
 
-/// Reads a token's posting blocks from the postings stream, unioning the blocks that overlap a row range.
+/// Reads a token's posting blocks from the postings stream, unioning the postings of the blocks in a row range.
 template <typename CheckCancelledCallback>
 class PostingBlockReader
 {
@@ -103,7 +103,7 @@ public:
         if (!token_info.embedded_postings.empty())
         {
             const auto & embedded = token_info.embedded_postings;
-            return PostingList(embedded.size(), embedded.data());
+            return clipToRange(PostingList(embedded.size(), embedded.data()), range);
         }
 
         PostingList postings;
@@ -117,8 +117,15 @@ public:
             auto block = MergeTreeIndexGranuleText::readPostingsBlock(
                 postings_stream, state, token_info, block_idx, serialization, index_id);
 
-            if (block)
+            if (!block)
+                continue;
+
+            /// A block of a sparse token can span many slices, so only the postings in `range` are copied from it.
+            const auto & block_range = token_info.ranges[block_idx];
+            if (block_range.begin >= range.begin && block_range.end <= range.end)
                 postings |= *block;
+            else
+                postings |= clipToRange(*block, range);
         }
         return postings;
     }
@@ -457,8 +464,8 @@ UInt64 computeCountForPart(
         granule->getIndexIdForCaches(),
         check_cancelled);
 
-    /// The postings folded by the analysis cover the whole part, so they are clipped to `slice`,
-    /// and each slice does only the work of its rows.
+    /// The postings folded by the analysis cover the whole part, so they are clipped to `slice`, like the blocks read
+    /// for it, and each slice does only the work of its rows.
     if (search_mode != TextSearchMode::All)
     {
         std::optional<PostingList> merged_postings;
@@ -474,7 +481,7 @@ UInt64 computeCountForPart(
             else
                 *merged_postings |= token_postings;
         }
-        return merged_postings ? countInRange(*merged_postings, slice) : 0;
+        return merged_postings ? merged_postings->cardinality() : 0;
     }
 
     /// Candidate-driven intersection: start from the folded baseline (or the rarest unread token when
@@ -492,9 +499,7 @@ UInt64 computeCountForPart(
     }
     else
     {
-        /// The blocks overlapping `slice` can hold the rows of the neighbouring slices.
         candidates = posting_reader.read(*tokens_to_read.front(), slice, nullptr);
-        candidates->mask(slice.begin, static_cast<UInt64>(slice.end) + 1);
         next = 1;
     }
 
