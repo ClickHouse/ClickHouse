@@ -3,7 +3,6 @@
 #include <Common/DNSResolver.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
-#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Formats/FormatSettings.h>
 #include <IO/WriteBufferFromString.h>
@@ -305,13 +304,16 @@ void writeDecimalValue(UInt8 scale, Int32 integer, WriteBuffer & out)
     }
 }
 
-/// Writes the next value of a field table or an array as text, or as JSON inside a table or an array.
-/// The value types of RabbitMQ: https://www.rabbitmq.com/amqp-0-9-1-errata#section_3
-void writeFieldValue(Reader & reader, std::string_view field_name, WriteBuffer & out, bool json)
+const FormatSettings & jsonSettings()
 {
-    static const FormatSettings json_settings;
+    static const FormatSettings settings;
+    return settings;
+}
 
-    const char type = static_cast<char>(reader.readOctet());
+/// Writes a value that is not a table or an array, as text, or as JSON inside a table or an array.
+/// The value types of RabbitMQ: https://www.rabbitmq.com/amqp-0-9-1-errata#section_3
+void writeScalarValue(char type, Reader & reader, std::string_view field_name, WriteBuffer & out, bool json)
+{
     switch (type)
     {
         case 't': writeString(reader.readOctet() ? "true" : "false", out); break;
@@ -338,7 +340,7 @@ void writeFieldValue(Reader & reader, std::string_view field_name, WriteBuffer &
         {
             const auto value = reader.readLongStringView();
             if (json)
-                writeJSONString(value, out, json_settings);
+                writeJSONString(value, out, jsonSettings());
             else
                 writeString(value, out);
             break;
@@ -347,41 +349,63 @@ void writeFieldValue(Reader & reader, std::string_view field_name, WriteBuffer &
             if (json)
                 writeCString("null", out);
             break;
-        case 'F':
-        {
-            checkStackSize();
-            Reader table(reader.readLongStringView());
-            writeChar('{', out);
-            for (bool first = true; !table.atEnd(); first = false)
-            {
-                if (!first)
-                    writeChar(',', out);
-                const String name = table.readShortString();
-                writeJSONString(name, out, json_settings);
-                writeChar(':', out);
-                writeFieldValue(table, name, out, true);
-            }
-            writeChar('}', out);
-            break;
-        }
-        case 'A':
-        {
-            checkStackSize();
-            Reader array(reader.readLongStringView());
-            writeChar('[', out);
-            for (bool first = true; !array.atEnd(); first = false)
-            {
-                if (!first)
-                    writeChar(',', out);
-                writeFieldValue(array, field_name, out, true);
-            }
-            writeChar(']', out);
-            break;
-        }
         default:
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown type '{}' of the field {} in an AMQP field table from RabbitMQ",
                 type, field_name);
     }
+}
+
+/// Writes a table (`F`) or an array (`A`) as JSON. Iterative: a header can nest as deeply as a frame allows.
+void writeNestedValue(char type, std::string_view data, std::string_view field_name, WriteBuffer & out)
+{
+    struct Level
+    {
+        Reader reader;
+        bool is_table;
+        bool first = true;
+    };
+
+    VectorWithMemoryTracking<Level> levels;
+    levels.push_back(Level{Reader(data), type == 'F'});
+    writeChar(type == 'F' ? '{' : '[', out);
+    while (!levels.empty())
+    {
+        Level & level = levels.back();
+        if (level.reader.atEnd())
+        {
+            writeChar(level.is_table ? '}' : ']', out);
+            levels.pop_back();
+            continue;
+        }
+        if (!level.first)
+            writeChar(',', out);
+        level.first = false;
+        if (level.is_table)
+        {
+            writeJSONString(level.reader.readShortString(), out, jsonSettings());
+            writeChar(':', out);
+        }
+        const char value_type = static_cast<char>(level.reader.readOctet());
+        if (value_type == 'F' || value_type == 'A')
+        {
+            /// `level` is invalidated by `push_back`.
+            Reader nested(level.reader.readLongStringView());
+            writeChar(value_type == 'F' ? '{' : '[', out);
+            levels.push_back(Level{nested, value_type == 'F'});
+        }
+        else
+            writeScalarValue(value_type, level.reader, field_name, out, true);
+    }
+}
+
+/// Writes the next value of a field table as text: a table or an array as JSON.
+void writeFieldValue(Reader & reader, std::string_view field_name, WriteBuffer & out)
+{
+    const char type = static_cast<char>(reader.readOctet());
+    if (type == 'F' || type == 'A')
+        writeNestedValue(type, reader.readLongStringView(), field_name, out);
+    else
+        writeScalarValue(type, reader, field_name, out, false);
 }
 
 }
@@ -516,7 +540,7 @@ VectorWithMemoryTracking<std::pair<String, String>> decodeFieldTable(std::string
     {
         String name = reader.readShortString();
         WriteBufferFromOwnString value;
-        writeFieldValue(reader, name, value, false);
+        writeFieldValue(reader, name, value);
         fields.emplace_back(std::move(name), std::move(value.str()));
     }
     return fields;
