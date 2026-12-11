@@ -16,7 +16,6 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/TypeTree.h>
 
-#include <Common/DateLUT.h>
 #include <Common/NaNUtils.h>
 #include <Common/quoteString.h>
 
@@ -145,22 +144,13 @@ static DataTypePtr getTypeOfLiteral(const IColumn & column, size_t row, const Da
     return nullptr;
 }
 
-/// The time zones of the `DateTime` and `DateTime64` types in `type` without an explicit time zone, as `, '<time zone>'` each.
-/// The name of such a type does not tell its time zone, which comes from `session_timezone` or the server, but functions such as
-/// `toString` write the value in it. The types of the values in a `Dynamic` or a `JSON` are not in the type, so for them it is
-/// the current time zone, which such a type gets when it is created.
-static String getImplicitTimeZones(const IDataType & type)
+/// Appends the time zones of the `DateTime` and `DateTime64` types in `type` without an explicit time zone, as `, '<time zone>'` each.
+/// The name of such a type does not tell its time zone, but functions such as `toString` write the value in it. A type gets the time
+/// zone in effect (`session_timezone` or the server's) when it is created, e.g. when the key is analyzed.
+static void appendImplicitTimeZones(const IDataType & type, String & result)
 {
-    String result;
     forEachInTypeTree(type, [&](const IDataType & element)
     {
-        if (isDynamic(element) || isObject(element))
-        {
-            result += ", ";
-            result += quoteString(DateLUT::instance().getTimeZone());
-            return;
-        }
-
         const TimezoneMixin * time_zone = nullptr;
         if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&element))
             time_zone = date_time;
@@ -173,6 +163,35 @@ static String getImplicitTimeZones(const IDataType & type)
             result += quoteString(time_zone->getTimeZone().getTimeZone());
         }
     });
+}
+
+/// The implicit time zones of the values of `column` of `type`, see `appendImplicitTimeZones`. The types of the values in a `Dynamic`
+/// and in the dynamic paths of a `JSON` are in the column, not in `type`. A value in the shared variant of a `Dynamic` or in the shared
+/// data of a `JSON` keeps only the name of its type, and gets the time zone in effect when it is read: for a key, the one of the `INSERT`,
+/// which is not known. So such a key constant is named in a way that no predicate constant is (`for_key`).
+static String getImplicitTimeZones(const IColumn & column, const IDataType & type, bool for_key)
+{
+    String result;
+    appendImplicitTimeZones(type, result);
+
+    bool has_value_with_unknown_time_zone = false;
+    auto visit = [&](const IColumn & subcolumn)
+    {
+        if (const auto * column_dynamic = typeid_cast<const ColumnDynamic *>(&subcolumn))
+        {
+            appendImplicitTimeZones(*column_dynamic->getVariantInfo().variant_type, result);
+            has_value_with_unknown_time_zone |= !column_dynamic->getSharedVariant().empty();
+        }
+        else if (const auto * column_object = typeid_cast<const ColumnObject *>(&subcolumn))
+        {
+            has_value_with_unknown_time_zone |= !column_object->getSharedDataNestedColumn().getData().empty();
+        }
+    };
+    visit(column);
+    column.forEachSubcolumnRecursively(visit);
+
+    if (has_value_with_unknown_time_zone)
+        result += for_key ? ", '__time_zone_of_insert'" : ", '__time_zone_of_query'";
     return result;
 }
 
@@ -262,7 +281,7 @@ NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag)
     return names;
 }
 
-String getConstantNameForIndexAnalysis(const IColumn & constant_column, const DataTypePtr & constant_type, bool remove_nullable_and_low_cardinality)
+String getConstantNameForIndexAnalysis(const IColumn & constant_column, const DataTypePtr & constant_type, bool remove_nullable_and_low_cardinality, bool for_key)
 {
     ColumnPtr value = constant_column.getPtr();
     DataTypePtr type = constant_type;
@@ -303,7 +322,7 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
         SipHash hash;
         constant.updateHashWithValue(0, hash);
         auto [high, low] = getSipHash128AsPair(hash);
-        return fmt::format("_CAST(__hash_{}_{}, {}{})", high, low, quoteString(type->getName()), getImplicitTimeZones(*type));
+        return fmt::format("_CAST(__hash_{}_{}, {}{})", high, low, quoteString(type->getName()), getImplicitTimeZones(constant, *type, for_key));
     }
 
     /// The equal types can have other names, and the custom name changes the value, e.g. `SimpleAggregateFunction(any, Bool)` is equal
@@ -316,7 +335,7 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
         return spelling;
 
     /// A literal type has no time zone.
-    return fmt::format("_CAST({}, {}{})", spelling, quoteString(type->getName()), getImplicitTimeZones(*type));
+    return fmt::format("_CAST({}, {}{})", spelling, quoteString(type->getName()), getImplicitTimeZones(constant, *type, for_key));
 }
 
 namespace
@@ -440,7 +459,8 @@ void appendColumnNameWithoutAlias(
             if (is_value && (constants_by_value
                 || (remove_nullable_and_low_cardinality && (node.result_type->isNullable() || node.result_type->lowCardinality()))))
             {
-                writeString(getConstantNameForIndexAnalysis(*node.column, node.result_type, remove_nullable_and_low_cardinality), out);
+                writeString(getConstantNameForIndexAnalysis(
+                    *node.column, node.result_type, remove_nullable_and_low_cardinality, /*for_key=*/ constants_by_value), out);
                 break;
             }
 
