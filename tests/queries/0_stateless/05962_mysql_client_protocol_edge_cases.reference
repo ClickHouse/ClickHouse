@@ -36,7 +36,7 @@ first
 
 last
 --- a Unix socket in the abstract namespace
-one	two
+`socket` cannot be specified in a dictionary created with a DDL query
 --- the connection is used again
 --- reuse
 query 1 of the connection
