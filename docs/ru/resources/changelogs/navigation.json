@@ -7,7 +7,7 @@
         "ru/resources/changelogs/cloud/index",
         "ru/resources/changelogs/cloud/2026",
         {
-          "group": "Архив",
+          "group": "Archive",
           "pages": [
             "ru/resources/changelogs/cloud/archive/2025",
             "ru/resources/changelogs/cloud/archive/2024",
@@ -17,7 +17,7 @@
         },
         "ru/resources/changelogs/cloud/release-status",
         {
-          "group": "Журнал изменений версий базы данных Cloud",
+          "group": "Cloud database release changelog",
           "pages": [
             "ru/resources/changelogs/cloud/release-notes-index",
             {
@@ -55,12 +55,12 @@
       ]
     },
     {
-      "dropdown": "Открытый исходный код",
+      "dropdown": "Open source",
       "icon": "/images/icons/icon-server.svg",
       "pages": [
         "ru/resources/changelogs/oss/2026",
         {
-          "group": "Архив",
+          "group": "Archive",
           "expanded": false,
           "pages": [
             "ru/resources/changelogs/oss/2025",
@@ -78,5 +78,5 @@
       ]
     }
   ],
-  "item": "Журнал изменений"
+  "item": "Changelogs"
 }

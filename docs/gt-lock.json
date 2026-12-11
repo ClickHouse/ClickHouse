@@ -7,44 +7,44 @@
       "versionId": "c33c082ec2260c6f4f3b7a67780dabde513078879bf6c10f878a75a00b604e2d",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-11T17:13:27.150Z",
+          "updatedAt": "2026-12-11T17:21:41.457Z",
           "fileName": "docs.json",
-          "postProcessHash": "a51076abfe64fb2c458112be9d48204008add2818f68f0a111b49dbe22399bb5"
+          "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "ar": {
-          "updatedAt": "2026-12-11T17:13:27.329Z",
+          "updatedAt": "2026-12-11T17:21:42.314Z",
           "fileName": "docs.json",
-          "postProcessHash": "a51076abfe64fb2c458112be9d48204008add2818f68f0a111b49dbe22399bb5"
+          "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "zh": {
-          "updatedAt": "2026-12-11T17:13:27.503Z",
+          "updatedAt": "2026-12-11T17:21:42.178Z",
           "fileName": "docs.json",
-          "postProcessHash": "a51076abfe64fb2c458112be9d48204008add2818f68f0a111b49dbe22399bb5"
+          "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-11T17:13:27.676Z",
+          "updatedAt": "2026-12-11T17:21:41.904Z",
           "fileName": "docs.json",
-          "postProcessHash": "a51076abfe64fb2c458112be9d48204008add2818f68f0a111b49dbe22399bb5"
+          "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "ru": {
-          "updatedAt": "2026-12-11T17:13:27.832Z",
+          "updatedAt": "2026-12-11T17:21:42.041Z",
           "fileName": "docs.json",
-          "postProcessHash": "a51076abfe64fb2c458112be9d48204008add2818f68f0a111b49dbe22399bb5"
+          "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "fr": {
-          "updatedAt": "2026-12-11T17:13:27.989Z",
+          "updatedAt": "2026-12-11T17:21:42.430Z",
           "fileName": "docs.json",
-          "postProcessHash": "a51076abfe64fb2c458112be9d48204008add2818f68f0a111b49dbe22399bb5"
+          "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "ja": {
-          "updatedAt": "2026-12-11T17:13:28.183Z",
+          "updatedAt": "2026-12-11T17:21:41.623Z",
           "fileName": "docs.json",
-          "postProcessHash": "a51076abfe64fb2c458112be9d48204008add2818f68f0a111b49dbe22399bb5"
+          "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         },
         "ko": {
-          "updatedAt": "2026-12-11T17:13:28.344Z",
+          "updatedAt": "2026-12-11T17:21:41.766Z",
           "fileName": "docs.json",
-          "postProcessHash": "a51076abfe64fb2c458112be9d48204008add2818f68f0a111b49dbe22399bb5"
+          "postProcessHash": "ed626d6027439379314961e5dac64aa23b102de1fa7aa55a5640317d1d50169e"
         }
       },
       "fileName": "docs.json"
@@ -75613,6 +75613,11 @@
           "updatedAt": "2026-12-11T17:13:27.687Z",
           "fileName": "ar/guides/oss/deployment-and-scaling/keeper/index.mdx",
           "postProcessHash": "c0e54b8082834f358288b25294e32360c9685925998eb5a254802dae64c13ab2"
+        },
+        "ja": {
+          "updatedAt": "2026-12-11T17:21:44.522Z",
+          "fileName": "ja/guides/oss/deployment-and-scaling/keeper/index.mdx",
+          "postProcessHash": "ecb2482a09eae73acbfb0d092ba724c0e2dd74b4d4a2dbd3df6ba46ee5a228fe"
         }
       },
       "fileName": "guides/oss/deployment-and-scaling/keeper/index.mdx"

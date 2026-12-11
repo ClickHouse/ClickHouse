@@ -517,13 +517,14 @@ Keeper クラスターで新しい機能を有効にする場合は、まずク�
 | Feature                | Description                                                                                  | Default |
 | ---------------------- | -------------------------------------------------------------------------------------------- | ------- |
 | `multi_read`           | 複数の読み取りリクエストをサポート                                                                            | `1`     |
-| `filtered_list`        | ノードの種類 (一時的 または persistent) で結果を絞り込む list リクエストをサポート                                   | `1`     |
+| `filtered_list`        | ノードの種類 (一時的 または persistent) で結果を絞り込む list リクエストをサポート                                         | `1`     |
 | `check_not_exists`     | ノードが存在しないことを確認する `CheckNotExists` リクエストをサポート                                                 | `1`     |
 | `create_if_not_exists` | `CreateIfNotExists` リクエストをサポートします。ノードが存在しない場合は作成を試み、存在する場合は変更を加えずに `ZOK` を返します。              | `1`     |
 | `remove_recursive`     | ノードとそのサブツリーをまとめて削除する `RemoveRecursive` リクエストをサポート                                            | `1`     |
 | `persistent_watches`   | `PERSISTENT` ウォッチを指定した ZooKeeper の `addWatch`、および `removeWatches` と `removeAllWatches` をサポート | `1`     |
 | `create_with_stats`    | 作成したノードの `Stat` を返す ZooKeeper の `create` (`Create2` リクエスト) をサポート                             | `0`     |
 | `create_ttl`           | `PERSISTENT_WITH_TTL` ノードを作成する ZooKeeper の `create` をサポート。有効期限 (TTL) 付きノードは子ノードを持てません。       | `0`     |
+| `pipelined_requests`   | `EnablePipelinedRequests` リクエストをサポート。クライアントは、キューに入った複数のリクエストを 1 回の socket 書き込みでまとめて送信できます    | `1`     |
 
 <Note>
   一部の機能フラグは、バージョン 25.7 以降でデフォルトで有効になります。
