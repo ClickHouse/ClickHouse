@@ -105,7 +105,7 @@ SerializationPtr DataTypeNullable::doGetSerialization(const SerializationInfoSet
 
 DataTypePtr DataTypeNullable::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return std::make_shared<DataTypeNullable>(new_children[0]);
+    return make_intrusive<DataTypeNullable>(new_children[0]);
 }
 
 
@@ -160,7 +160,7 @@ static DataTypePtr create(const ASTPtr & arguments)
 
     DataTypePtr nested_type = DataTypeFactory::instance().get(arguments->children[0]);
 
-    return std::make_shared<DataTypeNullable>(nested_type);
+    return make_intrusive<DataTypeNullable>(nested_type);
 }
 
 
@@ -243,7 +243,7 @@ DataTypePtr makeNullable(const DataTypePtr & type)
 {
     if (type->isNullable())
         return type;
-    return std::make_shared<DataTypeNullable>(type);
+    return make_intrusive<DataTypeNullable>(type);
 }
 
 DataTypePtr makeNullableSafe(const DataTypePtr & type)
@@ -275,10 +275,10 @@ DataTypePtr makeNullableOrLowCardinalityNullable(const DataTypePtr & type)
     if (type->lowCardinality())
     {
         const auto & dictionary_type = assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType();
-        return std::make_shared<DataTypeLowCardinality>(makeNullable(dictionary_type));
+        return make_intrusive<DataTypeLowCardinality>(makeNullable(dictionary_type));
     }
 
-    return std::make_shared<DataTypeNullable>(type);
+    return make_intrusive<DataTypeNullable>(type);
 }
 
 DataTypePtr makeNullableOrLowCardinalityNullableSafe(const DataTypePtr & type)
@@ -289,7 +289,7 @@ DataTypePtr makeNullableOrLowCardinalityNullableSafe(const DataTypePtr & type)
     if (type->lowCardinality())
     {
         const auto & dictionary_type = assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType();
-        return std::make_shared<DataTypeLowCardinality>(makeNullable(dictionary_type));
+        return make_intrusive<DataTypeLowCardinality>(makeNullable(dictionary_type));
     }
 
     return makeNullableSafe(type);
@@ -303,7 +303,7 @@ DataTypePtr removeNullableOrLowCardinalityNullable(const DataTypePtr & type)
     if (type->isLowCardinalityNullable())
     {
         auto dict_type = removeNullable(static_cast<const DataTypeLowCardinality &>(*type).getDictionaryType());
-        return std::make_shared<DataTypeLowCardinality>(dict_type);
+        return make_intrusive<DataTypeLowCardinality>(dict_type);
     }
 
     return type;

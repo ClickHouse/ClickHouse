@@ -59,7 +59,6 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"allow_commit_order_projection", trueOrFalseSetting},
     {"allow_dimensions_outside_sorting_key", trueOrFalseSetting},
     {"allow_experimental_replacing_merge_with_cleanup", trueOrFalseSetting},
-    {"allow_experimental_text_index_phrase_search", trueOrFalseSetting},
     {"allow_floating_point_partition_key", trueOrFalseSetting},
     {"allow_minmax_index_for_json", trueOrFalseSetting},
     {"allow_nullable_key", trueOrFalseSetting},
@@ -158,6 +157,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"enable_mixed_granularity_parts", trueOrFalseSetting},
     {"enable_replacing_merge_with_cleanup_for_min_age_to_force_merge", trueOrFalseSetting},
     {"enable_row_mask_update_coalescing", trueOrFalseSetting},
+    {"enable_text_index_phrase_search", trueOrFalseSetting},
     {"enable_the_endpoint_id_with_zookeeper_name_prefix", trueOrFalseSetting},
     {"enable_vertical_merge_algorithm", trueOrFalseSetting},
     {"enforce_index_structure_match_on_partition_manipulation", trueOrFalseSetting},
@@ -1250,9 +1250,11 @@ static std::unordered_map<String, CHSetting> timeSeriesTableSettings = {
     {"samples_partition_by", timeSeriesPartitionBySetting},
     {"store_min_time_and_max_time", trueOrFalseSetting},
     {"store_time_ranges", trueOrFalseSetting},
+    {"tags_bucket_step_seconds", timeSeriesSecondsSetting},
     {"tags_deduplication_cache_expiration_seconds", timeSeriesSecondsSetting},
     {"tags_deduplication_cache_size_bytes", bytesRangeSetting},
     {"tags_index_granularity", highRangeNonZeroSetting},
+    {"tags_partition_by", timeSeriesPartitionBySetting},
     {"tags_to_columns",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)

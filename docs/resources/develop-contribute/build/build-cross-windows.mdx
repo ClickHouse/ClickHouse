@@ -13,8 +13,8 @@ always cross-compiled, as they are for macOS and FreeBSD.
 :::note
 The Windows port is **not finished**. CI links `clickhouse.exe` on every pull request to
 `master` (not on backport pull requests to release branches) and then executes it under Wine
-(see [CI](#ci)) - `clickhouse-local` over a trivial query, which is as far as the port has
-been run. Nothing has been run on a real Windows machine, and no test suite
+(see [CI](#ci)) - `clickhouse-local` over a trivial query. On Windows itself, the binary has
+only been tried by hand (see [Try it on Windows](#try-it-on-windows)), and no test suite
 runs against it. [Remaining work](#remaining-work) is an inventory of what is left, by
 subsystem.
 :::
@@ -90,14 +90,54 @@ an emulator such as FEX on ARM:
 wine build-windows/programs/clickhouse.exe local --query "SELECT 1"
 ```
 
+## Try it on Windows {#try-it-on-windows}
+
+A cross-build is not needed to try the port: CI publishes the binary of the latest commit in
+`master` (see [CI](#ci)), and the install script downloads it. In Command Prompt or in
+PowerShell:
+
+```powershell
+curl.exe https://clickhouse.com/ | cmd
+```
+
+In Git Bash, MSYS2 or Cygwin, it is `curl https://clickhouse.com/ | sh`, as on Linux. Both
+download `clickhouse.exe` into the current directory. The binary requires an x86-64 processor
+with AVX2, and Windows 11 on ARM64 runs it under emulation.
+
+What is downloaded is a self-extracting executable. The first time it is run, it prints
+`Decompressing the binary`, replaces itself with the program under the same name, and runs the
+program with the same arguments. After that, `clickhouse.exe` is the program itself. The file
+`clickhouse.exe.compressed` that appears next to it is deleted when `clickhouse.exe` is started
+again. See [The self-extracting executable](#the-self-extracting-executable).
+
+The script is `docs/_includes/install/universal.sh`, one file for both interpreters: its first
+lines are a batch file for `cmd` and a here-document for the shell. The comment in it explains
+the details, read it before changing these lines.
+
+This is how the binary has been run on Windows so far, by hand, on Windows Server 2022,
+Windows Server 2025 and Windows 11 on ARM64: the install script in Command Prompt, Windows
+PowerShell, PowerShell 7, Git Bash and MSYS2; `clickhouse.exe local` with queries from the
+command line and from the standard input, with data from a pipe, from local files and from
+the `url` table function over HTTPS, and interactively in a pseudo console;
+`clickhouse.exe client` with one query to a remote server over TLS. All of it worked, and
+nothing else has been tried.
+
+The first run of the self-extracting executable has been tried on the same systems as well:
+with arguments, the standard input and the exit code passed through; from a path with spaces
+and non-ASCII characters; by name through `PATH`; four processes started from the same file
+at once; the decompressor killed while the program runs; Ctrl+C during the first run; the
+console closed during the first run (on two of the three systems); the first run inside a job
+with a memory limit; a truncated and a damaged file, which are reported and left as they are;
+and `clickhouse.exe local` used interactively in a pseudo console.
+
 ## Current state {#current-state}
 
 What builds for Windows today:
 
 - the C++ runtime: libc++, libc++abi, LLVM libunwind (driving SEH on `x86_64`) and the
   compiler-rt builtins;
-- 117 third-party libraries, among them OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
-  cctz, c-ares, replxx and Snappy;
+- 116 third-party libraries, among them OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
+  cctz, c-ares and Snappy;
 - all of Poco - Foundation, Net, XML, JSON, Util and NetSSL;
 - every library under `src`, and `programs`, which link into a native PE `clickhouse.exe`.
 
@@ -128,10 +168,11 @@ What stands between a binary that links and one that works.
 
 **Run more of it.** CI executes `clickhouse.exe local --query "SELECT 1"` under Wine on every
 pull request - the startup path and one pipeline - plus the focused checks in
-`utils/windows-selftest`. Everything past that is still unexecuted: the client against a real
-server, `clickhouse-local` over actual files, any of the test suites, and the binary on a real
-Windows machine rather than on Wine, which stubs enough of the platform that some behaviour
-cannot be checked there at all (see [CI](#ci)). Note for a development host that is
+`utils/windows-selftest`. Past that, there are only the few manual runs on Windows listed in
+[Try it on Windows](#try-it-on-windows). No test suite has been run, neither on Wine, which
+stubs enough of the platform that some behaviour cannot be checked there at all (see
+[CI](#ci)), nor on Windows, where the binary that CI publishes can be run without a
+cross-build. Note for a development host that is
 not `x86_64`: an `x86_64` PE needs an `x86_64` host, or an emulator such as FEX, which Wine on
 ARM does not ship.
 
@@ -194,17 +235,65 @@ for every character device, `NUL` and the console input handle included, so the 
 predicate was the console call itself succeeding. Expect more of this shape: it compiles, it
 mirrors the POSIX code, and it is wrong.
 
+## The self-extracting executable {#the-self-extracting-executable}
+
+The binaries that CI publishes for the other platforms are self-extracting executables: a small
+decompressor followed by the program, compressed with zstd. The one for Windows has the same
+layout and is made by the same compressor, which runs on the build host. Its decompressor is a
+separate program, `utils/self-extracting-executable/decompressor_windows.cpp`, because the
+one for POSIX relies on two things that Windows doesn't have:
+
+- There is no `exec`. The decompressor starts the program as a child process with its own
+  command line and standard handles, waits for it, and returns its exit code. The child is in a
+  job object, so it is terminated together with the decompressor. The program asks its job for
+  the memory limit, and it can only ask the innermost one, so if the decompressor is itself in a
+  job with a memory limit, such as the job of a container, the new job repeats that limit.
+  Console events are left to the program: the decompressor ignores Ctrl+C, and when the console
+  is closed, it waits for the program, which has the same time to finish as when it is run
+  directly.
+- The file of a running program can be renamed, but it can't be deleted or overwritten. The
+  decompressor writes the program to `clickhouse.exe.decompressed`, renames its own file to
+  `clickhouse.exe.compressed`, and renames the program to `clickhouse.exe`. The file
+  `clickhouse.exe.compressed` can only be deleted after the decompressor has exited, which is
+  after the program has finished. So it remains after the first run, and the program deletes it
+  when it starts the next time (see `removeSelfExtractingExecutable` in `programs/main.cpp`).
+  On Windows on ARM64 the file stays in use for about 100 ms after the decompressor has exited,
+  apparently by the service of the x86-64 emulation, and a start within that time leaves the
+  file to the start after it. A process that waits for the decompressor to exit and deletes the
+  file right away was tried first, and for the same reason it works on x86-64 only.
+
+All of it happens on the first run only. If several processes are started from the same file
+at once, one of them decompresses it, and the others wait and then run the program.
+
+There is no stripped variant of the Windows binary. It has no debug info, and about a quarter
+of it is the symbol table.
+
 ## CI {#ci}
 
-The `Build (amd_windows)` job builds `clickhouse`, `clickhouse-windows-ported` and
-`clickhouse-windows-selftest`. It is
+The `Build (amd_windows)` job builds `clickhouse`, `clickhouse-windows-ported`,
+`clickhouse-windows-selftest` and `self-extracting`. It is
 defined by `BuildTypes.AMD_WINDOWS` in `ci/defs/defs.py`, its cmake flags in
 `ci/jobs/build_clickhouse.py`, and it runs in the `clickhouse/binary-builder` image, which
-installs `mingw-w64`. The job publishes no artifact: `clickhouse.exe` is not something to hand
-to anyone yet.
+installs `mingw-w64`.
 
-The job is part of the `PR` workflow only. The `BackportPR` workflow does not run it, so a
-cherry-pick to a release branch can break the Windows build without a CI signal.
+The job publishes `clickhouse.exe` as an artifact, linked from its CI report. It is a
+self-extracting executable, as for the other platforms (see
+[The self-extracting executable](#the-self-extracting-executable)), so that it can be
+downloaded to a Windows machine and run there: about 90 MB instead of 440 MB.
+Nothing else in CI uses it. The binary of the latest commit in `master` is also available at a
+fixed address, like the binaries of the other platforms:
+
+```text
+https://builds.clickhouse.com/master/windows/clickhouse.exe
+```
+
+The install script downloads it from there (see [Try it on Windows](#try-it-on-windows)).
+This is the binary of an unfinished port (see [Remaining work](#remaining-work)): it is
+published so that the port can be tried without a cross-build, not as a supported build.
+
+The job is part of the `PR` and `MasterCI` workflows. The `BackportPR` and `ReleaseBranchCI`
+workflows do not run it, so a cherry-pick to a release branch can break the Windows build
+without a CI signal.
 
 The job then **runs** what it built, under Wine: `clickhouse.exe --version` and
 `clickhouse.exe local --query "SELECT 1"`. That is why this cross-build, alone among the ones
@@ -215,6 +304,10 @@ temporary data directory, the thread pools and one query pipeline. Everything th
 implements for Windows - the console queries, the socket and file-mapping wrappers,
 `setThreadName`, the loopback `WakeupFd` - was written against the documentation and had never
 been executed before this step existed, so this is where those assumptions are checked.
+
+The step also runs a copy of the published self-extracting executable. Its first run must
+answer the query and leave the program in place of the copy, identical to
+`programs/clickhouse.exe`, and the second run must leave no other files next to it.
 
 Answering a query does not reach all of it, and the cross-build configures with
 `ENABLE_TESTS=0`, so behaviour that is on no path a `SELECT` takes has nowhere else to be

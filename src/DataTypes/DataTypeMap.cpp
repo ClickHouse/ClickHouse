@@ -75,14 +75,14 @@ DataTypeMap::DataTypeMap(const DataTypes & elems_)
 
     assertKeyType();
 
-    nested = std::make_shared<DataTypeArray>(
-        std::make_shared<DataTypeTuple>(DataTypes{key_type, value_type}, Names{"keys", "values"}));
+    nested = make_intrusive<DataTypeArray>(
+        make_intrusive<DataTypeTuple>(DataTypes{key_type, value_type}, Names{"keys", "values"}));
 }
 
 DataTypeMap::DataTypeMap(const DataTypePtr & key_type_, const DataTypePtr & value_type_)
     : key_type(key_type_), value_type(value_type_)
-    , nested(std::make_shared<DataTypeArray>(
-        std::make_shared<DataTypeTuple>(DataTypes{key_type_, value_type_}, Names{"keys", "values"})))
+    , nested(make_intrusive<DataTypeArray>(
+        make_intrusive<DataTypeTuple>(DataTypes{key_type_, value_type_}, Names{"keys", "values"})))
 {
     assertKeyType();
 }
@@ -160,7 +160,7 @@ DataTypePtr DataTypeMap::getNestedTypeWithUnnamedTuple() const
 {
     const auto & from_array = assert_cast<const DataTypeArray &>(*nested);
     const auto & from_tuple = assert_cast<const DataTypeTuple &>(*from_array.getNestedType());
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(from_tuple.getElements()));
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(from_tuple.getElements()));
 }
 
 DataTypePtr DataTypeMap::getNestedDataType() const
@@ -176,7 +176,7 @@ void DataTypeMap::updateHashImpl(SipHash & hash) const
 
 DataTypePtr DataTypeMap::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return std::make_shared<DataTypeMap>(new_children[0], new_children[1]);
+    return make_intrusive<DataTypeMap>(new_children[0], new_children[1]);
 }
 
 MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_name) const
@@ -265,7 +265,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     for (const ASTPtr & child : arguments->children)
         nested_types.emplace_back(DataTypeFactory::instance().get(child));
 
-    return std::make_shared<DataTypeMap>(nested_types);
+    return make_intrusive<DataTypeMap>(nested_types);
 }
 
 

@@ -47,7 +47,7 @@ public:
     bool haveSubtypes() const override { return true; }
     DataTypePtr getNormalizedType() const override
     {
-        return std::make_shared<DataTypeMap>(key_type->getNormalizedType(), value_type->getNormalizedType());
+        return make_intrusive<DataTypeMap>(key_type->getNormalizedType(), value_type->getNormalizedType());
     }
     const DataTypePtr & getKeyType() const { return key_type; }
     const DataTypePtr & getValueType() const { return value_type; }

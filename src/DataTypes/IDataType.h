@@ -9,6 +9,7 @@
 #include <Common/typeid_cast.h>
 #include <base/demangle.h>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -59,7 +60,7 @@ struct SerializationInfoSettings;
   *
   * DataType is totally immutable object. You can always share them.
   */
-class IDataType : private boost::noncopyable, public std::enable_shared_from_this<IDataType>
+class IDataType : private boost::noncopyable
 {
 public:
     IDataType();
@@ -76,7 +77,7 @@ public:
 
     String getPrettyName(size_t indent = 0) const;
 
-    DataTypePtr getPtr() const { return shared_from_this(); }
+    DataTypePtr getPtr() const { return DataTypePtr(this); }
 
     /// Returns the normalized form of the current type, currently handling the
     /// conversion of named tuples to unnamed tuples.
@@ -85,7 +86,7 @@ public:
     /// normalized argument types. E.g, `AggregateFunction(uniq, Tuple(a int, b int))`
     /// should be convertible to `AggregateFunction(uniq, Tuple(int, int))`, as both
     /// have same memory layouts for state representation and the same serialization.
-    virtual DataTypePtr getNormalizedType() const { return shared_from_this(); }
+    virtual DataTypePtr getNormalizedType() const { return getPtr(); }
 
     /// Name of data type family (example: FixedString, Array).
     virtual const char * getFamilyName() const = 0;
@@ -441,6 +442,13 @@ protected:
         size_t initial_array_level,
         bool throw_if_null,
         bool allow_dynamic_subcolumns = true);
+
+private:
+    /// Intrusive reference count of `DataTypePtr`.
+    mutable std::atomic<UInt32> ref_counter{0};
+
+    friend void intrusive_ptr_add_ref(const IDataType * p) noexcept;
+    friend void intrusive_ptr_release(const IDataType * p) noexcept;
 };
 
 
