@@ -664,7 +664,7 @@ MergeTextIndexesTask::~MergeTextIndexesTask() noexcept
 
 Block MergeTextIndexesTask::getHeader() const
 {
-    return Block{ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "token"}};
+    return Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "token"}};
 }
 
 void MergeTextIndexesTask::initializeTokensQueue()
