@@ -1,5 +1,5 @@
--- Under parallel replicas each task of a read without order evaluates fine-grained skip indexes over its own ranges at
--- data read time, so every mark is evaluated once over all replicas, instead of every replica evaluating whole parts.
+-- Under parallel replicas each read task evaluates fine-grained skip indexes over its own ranges at data read time, so
+-- every mark is evaluated once over all replicas, instead of every replica evaluating whole parts.
 
 SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, use_query_condition_cache = 0, use_query_cache = 0;
 -- With `read_overflow_mode = 'throw'`, a limit on rows to read disables applying skip indexes at data read time.
@@ -23,8 +23,11 @@ INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle',
 INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle', 'info plain') FROM numbers(12800, 12800);
 INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle', 'info plain') FROM numbers(25600, 12800);
 
-SET enable_parallel_replicas = 0;
+SET enable_parallel_replicas = 0, optimize_read_in_order = 1;
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle');
+-- The limit is above the number of rows found, so the read in order reads every mark.
+SELECT arrayStringConcat(groupArray(toString(id)), ',')
+FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100);
 
 SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
@@ -33,6 +36,9 @@ SET parallel_replicas_local_plan = 0, parallel_replicas_mark_segment_size = 16;
 
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_tasks';
+SELECT arrayStringConcat(groupArray(toString(id)), ',')
+FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100)
+SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_in_order';
 
 SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
@@ -48,7 +54,7 @@ INNER JOIN
     SELECT query_id, log_comment
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-        AND log_comment = '06138_tasks'
+        AND log_comment IN ('06138_tasks', '06138_in_order')
 ) AS i ON q.initial_query_id = i.query_id
 WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
 GROUP BY i.log_comment

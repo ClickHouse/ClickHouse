@@ -181,9 +181,18 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     /// The same RPN template must be used for sizing the bitset, recording and merging the partial results.
     const KeyCondition * rpn_template_for_part = use_for_disjunctions ? &key_condition_rpn_template->generateForPart(*part_info) : nullptr;
 
+    /// The marks of the input: those of a part, or of a task's ranges, a small piece of the part.
+    size_t first_mark = 0;
+    size_t end_mark = 0;
+    if (!ranges.empty())
+    {
+        first_mark = std::ranges::min(ranges, {}, &MarkRange::begin).begin;
+        end_mark = std::ranges::max(ranges, {}, &MarkRange::end).end;
+    }
+
     MergeTreeDataSelectExecutor::PartialDisjunctionResult partial_eval_results;
     if (rpn_template_for_part)
-        partial_eval_results.resize(part_info->getIndexGranularity().getMarksCountWithoutFinal() * rpn_template_for_part->getRPN().size(), true);
+        partial_eval_results.init(first_mark, end_mark - first_mark, rpn_template_for_part->getRPN().size());
 
     /// in a disjunction the indexes exclude granules together in the merge below
     Names indexes_without_own_drops;
@@ -368,11 +377,12 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         return {};
 
     auto res = std::make_shared<SkipIndexReadResult>();
-    res->granules_selected.resize(part_info->getIndexGranularity().getMarksCountWithoutFinal(), false);
+    res->first_mark = first_mark;
+    res->granules_selected.resize(end_mark - first_mark, false);
     for (const auto & range : ranges)
     {
         for (auto i = range.begin; i < range.end; ++i)
-            (*res).granules_selected[i] = true;
+            res->granules_selected[i - first_mark] = true;
     }
 
     res->index_granules = std::move(index_granules);
@@ -996,9 +1006,9 @@ bool MergeTreeIndexReadResult::canSkipMark(size_t mark, const MergeTreeIndexGran
     if (skip_index_read_result)
     {
         const auto & skip_result = *skip_index_read_result;
-        chassert(mark < skip_result.granules_selected.size());
-
-        if (!skip_result.granules_selected.at(mark))
+        /// A mark outside the input of the evaluation was not selected, as within it.
+        if (mark < skip_result.first_mark || mark - skip_result.first_mark >= skip_result.granules_selected.size()
+            || !skip_result.granules_selected[mark - skip_result.first_mark])
             return true;
 
         if (skip_result.threshold_tracker && skip_result.threshold_tracker->isSet() && skip_result.min_max_index_for_top_k)

@@ -7004,12 +7004,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             std::move(index_read_result_pool),
             std::move(part_remaining_marks));
 
-        /// A task reads a few dozen marks at least, so an index granule this small is rarely read by two tasks. A read in
-        /// order hands out tasks of a few marks, and the refiner cuts ranges of a few marks: an evaluation per task or cut
-        /// costs more there than the one per part, so they keep it.
+        /// A task reads a few dozen marks at least, so an index granule this small is rarely read by two tasks. The refiner
+        /// cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per part.
         static constexpr size_t max_granularity_to_evaluate_per_task = 4;
         index_build_context->evaluate_skip_indexes_per_task = is_parallel_reading_from_replicas
-            && !query_info.input_order_info && !isQueryWithFinal() && !output_each_partition_through_separate_port
+            && !isQueryWithFinal() && !output_each_partition_through_separate_port
             && !context->getSettingsRef()[Setting::use_indexes_refiner_in_read_pools]
             && index_build_context->index_reader_pool->hasOnlyFineGrainedSkipIndexes(max_granularity_to_evaluate_per_task);
 

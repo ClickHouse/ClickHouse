@@ -25,7 +25,10 @@ struct SkipIndexReadInput;
 
 struct SkipIndexReadResult
 {
-    std::vector<bool> granules_selected; /// granules selected by skip index(es) at read time
+    /// Granules selected by skip index(es) at read time, from `first_mark` on: those of a part, or of the ranges of a
+    /// read task that evaluates the indexes itself.
+    std::vector<bool> granules_selected;
+    size_t first_mark = 0;
     std::shared_ptr<MergeTreeIndexBulkGranulesMinMax> min_max_index_for_top_k;
     TopKThresholdTrackerPtr threshold_tracker;
 
