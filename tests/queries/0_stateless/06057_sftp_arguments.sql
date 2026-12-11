@@ -10,6 +10,14 @@ SELECT * FROM sftp('sftp:///file.csv'); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM sftp('sftp://127.0.0.1:99999/file.csv'); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM sftp('sftp://127.0.0.1:port/file.csv'); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM sftp('sftp://user@127.0.0.{1,2}/file.csv'); -- { serverError BAD_ARGUMENTS }
+-- The characters that end the authority or separate the failover options of a URL where it is shown must be percent-encoded,
+-- so that the password is hidden.
+SELECT * FROM sftp('sftp://user:se?cret@127.0.0.1:1/file.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM sftp('sftp://user:se#cret@127.0.0.1:1/file.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM sftp('sftp://user:se|cret@127.0.0.1:1/file.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM url('sftp://user:se?cret@127.0.0.1:1/file.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE sftp_table (x UInt8) ENGINE = SFTP('sftp://user:se?cret@127.0.0.1:1/file.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM sftp('sftp://user:se%3F%23%7Ccret@127.0.0.1:1/file.csv', 'CSV', 'x UInt8'); -- { serverError NETWORK_ERROR }
 
 -- The files of a path with wildcards are found by the names in the listings of directories, where `.`, `..` and an empty name
 -- are not: starting with the component of the first wildcard they would silently match nothing, also as one of the alternatives

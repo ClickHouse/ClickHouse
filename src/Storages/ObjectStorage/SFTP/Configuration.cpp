@@ -278,6 +278,13 @@ SFTPURL SFTPURL::parse(const String & url)
     std::string_view authority = std::string_view(url).substr(SFTP_SCHEME.size(), path_begin - SFTP_SCHEME.size());
     std::string_view user_as_written;
 
+    /// The URL is shown with its password hidden the way the URLs of the `url` table function are hidden: there the
+    /// authority ends at `?` and `#`, and `|` separates the failover options. Such characters in the password would
+    /// leave it shown, and they are not allowed in a host name.
+    if (authority.find_first_of("?#|") != std::string_view::npos)
+        throwBadURL(url, "the part before the path has a character '?', '#' or '|', which must be percent-encoded "
+            "in the user name or the password (as '%3F', '%23' and '%7C')");
+
     /// The last one: a password with `@` in it is not always percent-encoded.
     if (const size_t at = authority.rfind('@'); at != std::string_view::npos)
     {
