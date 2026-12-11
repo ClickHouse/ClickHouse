@@ -53,5 +53,5 @@ TEST(ConnectionPoolFactory, KeysDifferingOnlyInClientCertificateAreNotEqual)
 {
     EXPECT_FALSE(makeKey(true) == makeKey(false));
     EXPECT_TRUE(makeKey(false) == makeKey(false));
-    EXPECT_EQ(ConnectionPoolFactory::KeyHash{}(makeKey(true)), ConnectionPoolFactory::KeyHash{}(makeKey(true)));
+    EXPECT_NE(ConnectionPoolFactory::KeyHash{}(makeKey(true)), ConnectionPoolFactory::KeyHash{}(makeKey(false)));
 }

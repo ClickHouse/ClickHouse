@@ -44,6 +44,20 @@
             <database>system</database>
             <table>one</table>
         </cert_remote_no_port>
+        <cert_remote_addresses>
+            <addresses_expr>node:9440</addresses_expr>
+            <port>9440</port>
+            <user>john</user>
+            <database>system</database>
+            <table>one</table>
+        </cert_remote_addresses>
+        <cert_remote_aliases>
+            <hostname>node</hostname>
+            <port>9440</port>
+            <username>john</username>
+            <database>system</database>
+            <table>one</table>
+        </cert_remote_aliases>
         <cert_dictionary>
             <host>node</host>
             <port>9440</port>

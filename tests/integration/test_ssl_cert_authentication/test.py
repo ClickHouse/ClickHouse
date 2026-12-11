@@ -804,6 +804,13 @@ def test_query_named_host_gets_no_server_certificate():
             "SELECT * FROM remoteSecure(cert_remote, port = 9440)",
             # Without `port`, the function name chooses the port.
             "SELECT * FROM remoteSecure(cert_remote_no_port)",
+            # The destination or the user given in the query, even with the value of the collection.
+            "SELECT * FROM remoteSecure(cert_remote, host = 'node')",
+            "SELECT * FROM remoteSecure(cert_remote, user = 'john')",
+            "SELECT * FROM remoteSecure(cert_remote_aliases, hostname = 'node')",
+            "SELECT * FROM remoteSecure(cert_remote_aliases, username = 'john')",
+            # `addresses_expr` may name hosts without a port, so it never keeps the certificate.
+            "SELECT * FROM remoteSecure(cert_remote_addresses)",
         ]:
             assert_authentication_failed(query)
 
@@ -846,6 +853,7 @@ def test_query_named_host_gets_no_server_certificate():
 def test_operator_configured_destination_keeps_server_certificate():
     assert initiator.query("SELECT * FROM cluster('cert_cluster', system.one)") == "0\n"
     assert initiator.query("SELECT * FROM remoteSecure(cert_remote)") == "0\n"
+    assert initiator.query("SELECT * FROM remoteSecure(cert_remote_aliases)") == "0\n"
     # A key that does not choose the destination or the user.
     assert (
         initiator.query("SELECT * FROM remoteSecure(cert_remote, table = 'one')")
