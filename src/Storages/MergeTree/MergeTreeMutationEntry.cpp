@@ -303,6 +303,11 @@ std::shared_ptr<const IBackupEntry> MergeTreeMutationEntry::backup() const
     commands->writeText(out, /* with_pure_metadata_commands = */ false);
     out << "\n";
 
+    /// Backed-up mutation entries are informational (`RESTORE` does not read them back),
+    /// so keep the initiator of the mutation there too for auditing.
+    if (!author.empty())
+        out << "author: " << escape << author << "\n";
+
     return std::make_shared<BackupEntryFromMemory>(out.str());
 }
 
