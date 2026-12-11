@@ -43,8 +43,9 @@ SELECT formatQuery('SELECT ([[1, 2]][1, 1]).*, ([[(1, 2)]][][1]).COLUMNS(\'a\')'
 SELECT arrayElement([[1, 2], [3, 4]][], 1), [[1, 2], [3, 4]][][1];
 
 -- A deep expression in a list of subscripts is checked at its own depth, like in the chain of subscripts.
-SELECT [[[[[1, 2]]]]][1][1][1][1][abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1))))))))))] SETTINGS max_parser_depth = 30;
-SELECT [[[[[1, 2]]]]][1, 1, 1, 1, abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1))))))))))] SETTINGS max_parser_depth = 30;
+-- The depth leaves room for the debug build check, which parses the formatted query `((((a[1])[1])[1])[1])[...]` again.
+SELECT [[[[[1, 2]]]]][1][1][1][1][abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1))))))))))] SETTINGS max_parser_depth = 34;
+SELECT [[[[[1, 2]]]]][1, 1, 1, 1, abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1))))))))))] SETTINGS max_parser_depth = 34;
 
 -- A column named `array` is quoted to be subscripted, unquoted `array[...]` is the array constructor.
 SELECT `array`[1, 2], `array`[], array[1, 2] FROM (SELECT [[1, 2], [3, 4]] AS `array`);
