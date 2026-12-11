@@ -317,7 +317,7 @@ public:
     }
 
     /// Does the expression have aggregate functions or a GROUP BY or HAVING section.
-    bool hasAggregation() const { return has_aggregation; }
+    [[nodiscard]] bool hasAggregation() const { return has_aggregation; }
     bool hasGlobalSubqueries() { return has_global_subqueries; }
     [[nodiscard]] bool hasTableJoin() const { return syntax->ast_join; }
 

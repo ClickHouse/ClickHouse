@@ -20,7 +20,7 @@ std::string WindowFunctionDescription::dump() const
     WriteBufferFromOwnString ss;
 
     ss << "window function '" << column_name << "\n";
-    ss << "aggregate function '" << aggregate_function->getName() << "'\n";
+    ss << "function '" << getFunctionName() << "'\n";
     if (!function_parameters.empty())
     {
         ss << "parameters " << toString(function_parameters) << "\n";
