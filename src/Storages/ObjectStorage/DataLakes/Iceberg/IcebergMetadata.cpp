@@ -2688,7 +2688,7 @@ void IcebergMetadata::addDeleteTransformers(
             ColumnConst::Ptr set_col = ColumnConst::create(ColumnSet::create(1, future_set), 0);
             ActionsDAG dag(header->getColumnsWithTypeAndName());
             /// Construct right argument of 'not in' expression, it is the column set.
-            const ActionsDAG::Node * in_rhs_arg = &dag.addColumn(std::move(set_col), std::make_shared<DataTypeSet>(), "set column");
+            const ActionsDAG::Node * in_rhs_arg = &dag.addColumn(std::move(set_col), make_intrusive<DataTypeSet>(), "set column");
             /// Construct left argument of 'not in' expression
             ActionsDAG::NodeRawConstPtrs left_columns;
             std::unordered_map<std::string_view, const ActionsDAG::Node *> outputs;
