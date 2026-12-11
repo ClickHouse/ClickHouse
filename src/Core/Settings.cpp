@@ -56,6 +56,7 @@ constexpr UInt64 default_max_size_to_drop = 0lu;
 constexpr UInt64 default_distributed_cache_connect_max_tries = DistributedCache::DEFAULT_CONNECT_MAX_TRIES;
 constexpr UInt64 default_distributed_cache_read_request_max_tries = DistributedCache::DEFAULT_READ_REQUEST_MAX_TRIES;
 constexpr UInt64 default_distributed_cache_write_request_max_tries = DistributedCache::DEFAULT_WRITE_REQUEST_MAX_TRIES;
+constexpr UInt64 default_distributed_cache_retry_range = DistributedCache::DEFAULT_WRITE_RETRY_RANGE;
 constexpr UInt64 default_distributed_cache_credentials_refresh_period_seconds = DistributedCache::DEFAULT_CREDENTIALS_REFRESH_PERIOD_SECONDS;
 constexpr UInt64 default_distributed_cache_connect_backoff_min_ms = DistributedCache::DEFAULT_CONNECT_BACKOFF_MIN_MS;
 constexpr UInt64 default_distributed_cache_connect_backoff_max_ms = DistributedCache::DEFAULT_CONNECT_BACKOFF_MAX_MS;
@@ -70,6 +71,7 @@ constexpr UInt64 default_distributed_cache_data_packet_ack_window = DistributedC
 constexpr UInt64 default_distributed_cache_connect_max_tries = 5lu;
 constexpr UInt64 default_distributed_cache_read_request_max_tries = 10lu;
 constexpr UInt64 default_distributed_cache_write_request_max_tries = 10lu;
+constexpr UInt64 default_distributed_cache_retry_range = 16lu * 1024 * 1024;
 constexpr UInt64 default_distributed_cache_credentials_refresh_period_seconds = 5;
 constexpr UInt64 default_distributed_cache_connect_backoff_min_ms = 0;
 constexpr UInt64 default_distributed_cache_connect_backoff_max_ms = 50;
@@ -7536,6 +7538,14 @@ The setting has no effect on tables in a catalog that writes the metadata files 
     DECLARE(UInt64, iceberg_data_file_size_lower_threshold_compaction, 384_MiB, R"(
 Data files smaller than this are selected for compaction.
 
+More precisely, it applies to sorted runs: the files written by the pieces of one compaction merge, which cover
+consecutive ranges of the sort key. A file not written by compaction is a run of one file. The runs of a partition smaller
+than this are merged with each other within the limits of a merge (`iceberg_compaction_max_bytes_to_merge`,
+`iceberg_compaction_max_rows_to_merge` and `iceberg_max_number_datafiles_to_compact`). The bigger runs of a table with a
+sort order are merged with each other by the merge selector of `MergeTree`, which merges the runs of similar size, so that
+the number of runs grows logarithmically with the amount of data. In a table without a sort order the bigger runs are not
+merged.
+
 The default is `0.75` of the documented default of the Iceberg table property `write.target-file-size-bytes`
 (512 MiB), which is how the `rewrite_data_files` procedure derives its `min-file-size-bytes` option,
 see https://iceberg.apache.org/docs/1.5.2/configuration/.
@@ -7554,6 +7564,9 @@ The same as `max_bytes_to_merge_at_max_space_in_pool` for `MergeTree`: when the 
 `number_of_free_entries_in_pool_to_lower_max_size_of_merge`, the limit is lowered down to `max_bytes_to_merge_at_min_space_in_pool`
 (both from the `merge_tree` section of the config).
 The files of a partition that do not fit are merged by the next merges. Does not apply to a merge that applies position delete files.
+In a table with a sort order, it also limits the total size of the sorted runs merged together; such a merge is split into pieces by
+ranges of the sort key, of about twice `iceberg_data_file_size_lower_threshold_compaction` each, which write one file each, run in
+parallel and commit independently.
 )", 0, \
         {"26.11", 150_GiB, 150_GiB, "New setting. Limits the total size of the files of a compaction merge, the same way as `max_bytes_to_merge_at_max_space_in_pool` does for `MergeTree`."}) \
     DECLARE(UInt64, iceberg_compaction_max_rows_to_merge, std::numeric_limits<UInt64>::max(), R"(
@@ -9673,10 +9686,15 @@ Only has an effect in ClickHouse Cloud. Number of tries to do distributed cache 
 )", 0, \
         {"25.8", 20, 10, "Changed setting value"}, \
         {"25.4", 20, 20, "New setting"}) \
-    DECLARE(UInt64, distributed_cache_write_request_max_tries, default_distributed_cache_write_request_max_tries, R"(
-Only has an effect in ClickHouse Cloud. Number of tries to do distributed cache write request if unsuccessful
+    DECLARE(NonZeroUInt64, distributed_cache_write_request_max_tries, default_distributed_cache_write_request_max_tries, R"(
+Only has an effect in ClickHouse Cloud. Maximum number of attempts for a write request to the distributed cache. Minimum: 1 (a single attempt, no retries).
 )", 0, \
+        {"26.12", 10, 10, "The setting now counts the tries themselves (the initial attempt included) instead of the retries after it, and 0 is no longer a valid value"}, \
         {"26.4", 10, 10, "New setting"}) \
+    DECLARE(UInt64, distributed_cache_retry_range, default_distributed_cache_retry_range, R"(
+Only has an effect in ClickHouse Cloud. When a write to the distributed cache fails on the client side, or the limit of background cache writes (`distributed_cache_write_pool_size`) is reached, suspend the caching of the file and resume it with the first chunk at or after the next offset that is a multiple of this value (in bytes). The value is rounded up to a multiple of the offset alignment of the distributed cache (16 MiB by default) and can be at most 1 TiB. 0 disables such retries: the rest of the file is left uncached.
+)", 0, \
+        {"26.12", 16777216, 16777216, "New setting to resume write-through caching of a file from the next offset aligned to this value after a failed write on the client side or a reached limit of background cache writes, instead of leaving the rest of the file uncached"}) \
     DECLARE(UInt64, distributed_cache_receive_response_wait_milliseconds, 60000, R"(
 Only has an effect in ClickHouse Cloud. Wait time in milliseconds to receive data for request from distributed cache
 )", 0, \
@@ -10668,7 +10686,7 @@ Enable distributed index analysis even for non SharedMergeTree (cloud only engin
 )", 0, \
         {"26.1", false, false, "New setting"}) \
     DECLARE(Bool, distributed_index_analysis_on_stateless_workers, false, R"(
-Runs distributed index analysis on stateless workers in an initial query that runs as a distributed plan (`make_distributed_plan`) and holds or can lease workers, independently of `distributed_index_analysis`. The workers analyze the tables on object storage of a shared table. For now enabling this setting turns off index analysis on the replicas (`distributed_index_analysis`), so the reads the workers do not take, and the reads of other queries, are analyzed locally. The workers need streaming exchanges: with `Persisted` ones (`distributed_plan_force_exchange_kind`, or no streaming listener configured) the reads are analyzed locally. The MergeTree settings `distributed_index_analysis_min_parts_to_activate` and `distributed_index_analysis_min_indexes_bytes_to_activate` apply.
+Runs distributed index analysis on stateless workers in an initial query that runs as a distributed plan (`make_distributed_plan`) and holds or can lease workers, independently of `distributed_index_analysis`. The workers analyze the reads of tables on object storage of a shared table whose primary key condition or a skip index can prune, except reads with `FINAL`, `SAMPLE`, a `_part_offset` condition, vector search, top-k or an `IN` set that cannot be shipped. The workers neither fold the partition values into the condition (`use_constant_folding_in_index_analysis`) nor bound key columns by the partition minmax index, so they can select more granules than the local analysis. For now enabling this setting turns off index analysis on the replicas (`distributed_index_analysis`), so the reads the workers do not take, and the reads of other queries, are analyzed locally. The workers need streaming exchanges: with `Persisted` ones (`distributed_plan_force_exchange_kind`, or no streaming listener configured) the reads are analyzed locally. The MergeTree settings `distributed_index_analysis_min_parts_to_activate` and `distributed_index_analysis_min_indexes_bytes_to_activate` apply.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting"}) \
     DECLARE_WITH_ALIAS(Bool, allow_database_iceberg, true, R"(
@@ -11028,6 +11046,8 @@ This setting defines the granularity of work distribution across the cluster:
 
 Choosing finer granularity (like `bucket`) can improve parallelism when working with a small number of large files.
 For instance, if a Parquet file contains multiple row groups, enabling `bucket` granularity allows each group to be processed independently by different workers.
+
+A distributed plan (`make_distributed_plan`) also splits files into buckets with `bucket` granularity, but only when the table metadata records the file size and the row group offsets (`split_offsets` in Iceberg), so that every worker cuts the file into the same byte ranges without reading it. A file is cut into at most one range per reader bucket (`distributed_plan_default_reader_bucket_count`) and per row group, with the same number of row groups in each range, and into fewer ranges if `cluster_table_function_buckets_batch_size` is set and the file is small. Other files are read whole, and so are all files if a worker of the query does not support the split.
 )", 0, \
         {"25.11", "file", "file", "New setting."}) \
     DECLARE(String, cluster_table_function_pushed_down_filter, "", R"(
@@ -11475,6 +11495,21 @@ Max backoff in milliseconds for parts update when using `select_sequential_consi
 Max retries for parts update when using `select_sequential_consistency` with `SharedMergeTree`. Only available in ClickHouse Cloud.
 )", 0, \
         {"26.5", 10, 10, "New setting to reduce sporadic UNFINISHED errors in queries with sequential consistency for SharedMergeTree."}) \
+    DECLARE(UInt64, shared_merge_tree_max_replica_delay_for_sequential_consistency, 0, R"(
+Forces sequential consistency (as if `select_sequential_consistency` were enabled) for `SELECT` queries executed on a replica whose replication lag is greater than or equal to this value, in seconds.
+
+This allows keeping `select_sequential_consistency` disabled to avoid the synchronous ZooKeeper request on up-to-date replicas, while still getting consistent reads on replicas that fell behind.
+
+Possible values:
+
+- Positive integer - a replica lagging by at least this many seconds reads with sequential consistency.
+- 0 - Replica lag is not checked.
+
+See also:
+
+- [select_sequential_consistency](#select_sequential_consistency)
+)", 0, \
+        {"26.12", 0, 0, "New setting."}) \
     DECLARE(UInt64, max_bytes_before_external_join, 0, R"(
 If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk once it exceeds this many bytes. That happens only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
 )", 0, \
@@ -12223,7 +12258,7 @@ Serialize the distributed query plan for execution at replicas.
 )", PRIVATE_PREVIEW, \
         {"26.4", false, false, "New setting to serialize distributed plan for replicas"}) \
     DECLARE(String, distributed_plan_worker_cluster, "", R"(
-Name of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
+Name (or configured alias) of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
 )", PRIVATE_PREVIEW, \
         {"26.11", "", "", "New setting to select the stateless worker cluster for distributed plan execution."}) \
     DECLARE(Bool, distributed_plan_join_runtime_filters, false, R"(

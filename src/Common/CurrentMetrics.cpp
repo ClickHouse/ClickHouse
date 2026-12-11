@@ -315,6 +315,9 @@
     M(MergeTreeSubcolumnsReaderThreads, "Number of threads in the thread pool used for subcolumns reading in MergeTree.") \
     M(MergeTreeSubcolumnsReaderThreadsActive, "Number of threads in the thread pool used for subcolumns reading in MergeTree running a task.") \
     M(MergeTreeSubcolumnsReaderThreadsScheduled, "Number of queued or active jobs in the thread pool used for subcolumns reading in MergeTree.") \
+    M(MergeTreeIndexAnalysisThreads, "Number of threads in the thread pool used for the index analysis of MergeTree parts on stateless workers.") \
+    M(MergeTreeIndexAnalysisThreadsActive, "Number of threads in the thread pool used for the index analysis of MergeTree parts on stateless workers running a task.") \
+    M(MergeTreeIndexAnalysisThreadsScheduled, "Number of queued or active jobs in the thread pool used for the index analysis of MergeTree parts on stateless workers.") \
     M(FormatParsingThreads, "Number of threads in the thread pool used for parsing input.") \
     M(FormatParsingThreadsActive, "Number of threads in the thread pool used for parsing input running a task.") \
     M(FormatParsingThreadsScheduled, "Number of queued or active jobs in the thread pool used for parsing input.") \
