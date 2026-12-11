@@ -1,4 +1,6 @@
 -- Vertical merges of columns that hold only defaults in every source part.
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 
 SET enable_lightweight_update = 1;
 
@@ -178,9 +180,39 @@ ALTER TABLE t_defaults_attach_dst ATTACH PARTITION tuple() FROM t_defaults_attac
 OPTIMIZE TABLE t_defaults_attach_dst FINAL;
 SELECT k, _block_offset FROM t_defaults_attach_dst ORDER BY k, _block_offset;
 
+SELECT 'A text index on a column that no part stores';
+
+DROP TABLE IF EXISTS t_defaults_text_missing;
+
+CREATE TABLE t_defaults_text_missing
+(
+    k UInt64,
+    v UInt64,
+    e_u UInt64
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS
+    min_bytes_for_wide_part = 0,
+    ratio_of_defaults_for_sparse_serialization = 0.9,
+    compute_exact_num_defaults_for_sparse_columns = 1,
+    enable_vertical_merge_algorithm = 1,
+    vertical_merge_algorithm_min_rows_to_activate = 1,
+    vertical_merge_algorithm_min_columns_to_activate = 1,
+    max_bytes_to_merge_at_max_space_in_pool = 1;
+
+INSERT INTO t_defaults_text_missing (k, v) SELECT number * 2, number FROM numbers(3000);
+INSERT INTO t_defaults_text_missing (k, v) SELECT number * 2 + 1, number FROM numbers(3000);
+ALTER TABLE t_defaults_text_missing ADD COLUMN s Nullable(String), ADD INDEX idx_s s TYPE text(tokenizer = splitByNonAlpha);
+OPTIMIZE TABLE t_defaults_text_missing FINAL;
+
+SELECT count(), sum(v), countIf(e_u != 0), countIf(s IS NOT NULL) FROM t_defaults_text_missing;
+SELECT column, serialization_kind FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_defaults_text_missing' AND active AND column = 'e_u';
+
 DROP TABLE t_defaults_wide;
 DROP TABLE t_defaults_replacing;
 DROP TABLE t_defaults_text;
 DROP TABLE t_defaults_projection;
 DROP TABLE t_defaults_attach_src;
 DROP TABLE t_defaults_attach_dst;
+DROP TABLE t_defaults_text_missing;

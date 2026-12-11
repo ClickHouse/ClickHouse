@@ -2703,7 +2703,7 @@ std::optional<NameAndTypePair> MergeTask::VerticalMergeStage::tryGetColumnOfDefa
     /// Text indexes and statistics that a source part lacks are built from the data read from it.
     if (!global_ctx->text_indexes_to_merge.empty())
     {
-        const auto storage_columns = global_ctx->storage_columns.getNameSet();
+        const auto storage_columns = global_ctx->metadata_snapshot->getColumns().getAllPhysical().getNameSet();
         const auto virtual_columns = global_ctx->virtual_columns.getNameSet();
         for (const auto & index : global_ctx->text_indexes_to_merge)
         {
