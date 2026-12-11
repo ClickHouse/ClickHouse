@@ -201,6 +201,10 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
 void matchRegexpBitstream(
     const RegexpBitstreamMatcher & matcher, const UInt8 * chars, const UInt64 * offsets, size_t num_rows, UInt8 * res, bool negate);
 
+/// Sets `ends[i]` to the length of the shortest prefix of row i that matches, or 0 if none does.
+void findFirstRegexpBitstreamMatchEnds(
+    const RegexpBitstreamMatcher & matcher, const UInt8 * chars, const UInt64 * offsets, size_t num_rows, UInt64 * ends);
+
 /// Drop the static `CHJIT` instance used for compiled regular expressions (see `resetExpressionJITInstance`).
 void resetRegexpJITInstance();
 
