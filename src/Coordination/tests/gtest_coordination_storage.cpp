@@ -10,10 +10,16 @@
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/Stopwatch.h>
+#include <IO/WriteBufferFromString.h>
 
 #include <fmt/format.h>
 
+#include <algorithm>
+#include <array>
+#include <cctype>
 #include <map>
+#include <random>
+#include <tuple>
 #include <unordered_set>
 
 namespace HistogramMetrics
@@ -25,6 +31,8 @@ namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsUInt64 parallel_read_threads;
     extern const CoordinationSettingsUInt64 parallel_read_min_batch;
+    extern const CoordinationSettingsUInt64 parallel_read_chunk_size;
+    extern const CoordinationSettingsUInt64 read_prefetch_batch_size;
 }
 
 TEST_P(CoordinationTest, TestSystemNodeModify)
@@ -3617,6 +3625,448 @@ TEST_P(CoordinationTest, ReadViewStableCountAndRepeatedNext)
     EXPECT_EQ(view->getNodeCount(), count_before);
     EXPECT_FALSE(view->next(path, node_data, stats));
     EXPECT_FALSE(view->next(path, node_data, stats));
+}
+
+/// `read_prefetch_batch_size` only changes how the nodes are prefetched: every read request must get exactly the
+/// same response for every value of it. Runs the same batches with different group sizes, on the serial path
+/// and on the read pool, and compares the serialized responses with the ones for the group size 1 (no prefetching).
+TEST_P(CoordinationTest, TestReadBatchPrefetchGroups)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    constexpr size_t num_children = 300;
+    constexpr size_t num_kinds = 11;
+    constexpr size_t num_new_nodes = 30;
+
+    this->keeper_context->setServerState(KeeperContext::Phase::RUNNING);
+    const auto storage_ptr = KeeperStorage::create(500, "", this->keeper_context);
+    KeeperStorage & storage = *storage_ptr;
+
+    int64_t zxid = 0;
+    const auto write = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
+    {
+        ++zxid;
+        storage.preprocessRequest(request, session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, session_id, zxid);
+        EXPECT_EQ(responses.size(), 1u);
+        return responses.empty() ? Error::ZSYSTEMERROR : responses[0].response->error;
+    };
+    const auto write_ok = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
+    {
+        EXPECT_EQ(write(request, session_id), Error::ZOK) << request->toString(/*short_format=*/true);
+    };
+
+    /// Empty, 10 bytes or 5000 bytes, by `i % 3`.
+    const auto node_data = [](size_t i) -> String
+    {
+        switch (i % 3)
+        {
+            case 0:
+                return {};
+            case 1:
+                return fmt::format("d{:09}", i);
+            default:
+            {
+                String data(5000, 'a');
+                for (size_t j = 0; j < data.size(); ++j)
+                    data[j] = static_cast<char>('a' + (i + j) % 26);
+                return data;
+            }
+        }
+    };
+
+    const auto make_create = [&](const String & path, const String & data, bool ephemeral)
+    {
+        auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        request->data = data;
+        request->is_ephemeral = ephemeral;
+        return request;
+    };
+
+    /// Session 1 authenticates, sessions 2-4 do not.
+    {
+        auto auth_request = std::make_shared<ZooKeeperAuthRequest>();
+        auth_request->scheme = "digest";
+        auth_request->data = "test_user:test_password";
+        write_ok(auth_request, 1);
+    }
+
+    /// `/t/n<i>`: data by `i % 3`; every node with `i % 3 == 1` is ephemeral; the persistent nodes among
+    /// `/t/n0` .. `/t/n9` have 3 children each (one of them ephemeral).
+    write_ok(make_create("/t", "", false), 1);
+    for (size_t i = 0; i < num_children; ++i)
+    {
+        write_ok(make_create(fmt::format("/t/n{}", i), node_data(i), i % 3 == 1), 1);
+        if (i < 10 && i % 3 != 1)
+        {
+            for (size_t j = 0; j < 3; ++j)
+                write_ok(make_create(fmt::format("/t/n{}/c{}", i, j), "child", j == 1), 1);
+        }
+    }
+    {
+        auto secret = make_create("/t/secret", "secret", false);
+        secret->acls = {{.permissions = ACL::All, .scheme = "auth", .id = ""}};
+        write_ok(secret, 1);
+    }
+
+    const auto make_stat_to_check = [](int32_t data_length)
+    {
+        /// -1 means "any" in `ZooKeeperCheckRequest::stat_to_check`.
+        Coordination::Stat stat;
+        stat.czxid = -1;
+        stat.mzxid = -1;
+        stat.ctime = -1;
+        stat.mtime = -1;
+        stat.version = -1;
+        stat.cversion = -1;
+        stat.aversion = -1;
+        stat.ephemeralOwner = -1;
+        stat.dataLength = data_length;
+        stat.numChildren = -1;
+        stat.pzxid = -1;
+        return stat;
+    };
+
+    constexpr std::array<OpNum, num_kinds> expected_ops{
+        OpNum::Get,
+        OpNum::Exists,
+        OpNum::List,
+        OpNum::FilteredList,
+        OpNum::FilteredListWithStatsAndData,
+        OpNum::SimpleList,
+        OpNum::ListWithOptions,
+        OpNum::Check,
+        OpNum::CheckNotExists,
+        OpNum::CheckStat,
+        OpNum::GetACL};
+
+    /// One request for each op that the prefetching covers. `salt` varies the options.
+    const auto make_request = [&](size_t kind, const String & path, size_t salt) -> ZooKeeperRequestPtr
+    {
+        const std::array<ListRequestType, 3> filters{ListRequestType::ALL, ListRequestType::PERSISTENT_ONLY, ListRequestType::EPHEMERAL_ONLY};
+        const ListRequestType filter = filters[salt % 3];
+        /// The right version of a created node is 0.
+        const int32_t check_version = salt % 3 == 0 ? 7 : (salt % 3 == 1 ? 0 : -1);
+
+        switch (kind)
+        {
+            case 0:
+            {
+                auto request = std::make_shared<ZooKeeperGetRequest>();
+                request->path = path;
+                return request;
+            }
+            case 1:
+            {
+                auto request = std::make_shared<ZooKeeperExistsRequest>();
+                request->path = path;
+                return request;
+            }
+            case 2:
+            {
+                auto request = std::make_shared<ZooKeeperListRequest>();
+                request->path = path;
+                return request;
+            }
+            case 3:
+            {
+                auto request = std::make_shared<ZooKeeperListRequest>();
+                request->path = path;
+                request->list_request_type = filter;
+                return request;
+            }
+            case 4:
+            {
+                auto request = std::make_shared<ZooKeeperListRequest>();
+                request->path = path;
+                request->list_request_type = filter;
+                request->with_stat = true;
+                request->with_data = salt % 2 == 0;
+                return request;
+            }
+            case 5:
+            {
+                auto request = std::make_shared<ZooKeeperSimpleListRequest>();
+                request->path = path;
+                return request;
+            }
+            case 6:
+            {
+                auto request = std::make_shared<ZooKeeperListWithOptionsRequest>();
+                request->path = path;
+                request->options.filter = filter;
+                request->options.with_stat = true;
+                request->options.with_data = true;
+                return request;
+            }
+            case 7:
+            {
+                auto request = std::make_shared<ZooKeeperCheckRequest>();
+                request->path = path;
+                request->version = check_version;
+                return request;
+            }
+            case 8:
+            {
+                auto request = std::make_shared<ZooKeeperCheckRequest>();
+                request->path = path;
+                request->version = check_version;
+                request->not_exists = true;
+                return request;
+            }
+            case 9:
+            {
+                auto request = std::make_shared<ZooKeeperCheckRequest>();
+                request->path = path;
+                request->version = salt % 2 == 0 ? -1 : check_version;
+                request->stat_to_check = make_stat_to_check(salt % 2 == 0 ? 10 : -1);
+                return request;
+            }
+            default:
+            {
+                auto request = std::make_shared<ZooKeeperGetACLRequest>();
+                request->path = path;
+                return request;
+            }
+        }
+    };
+
+    for (size_t kind = 0; kind < num_kinds; ++kind)
+        ASSERT_EQ(make_request(kind, "/t/n0", kind)->getOpNum(), expected_ops[kind]);
+
+    /// Deterministic batches. A batch is built again for every run: a request keeps the state of its processing.
+    ///   0: two `MultiRead`s of 200 subrequests (the same subrequests) from sessions 2 and 1;
+    ///   1: 300 top-level requests from sessions 1-4 in turn (the read pool);
+    ///   2: 20 top-level requests (the serial path, fewer than `parallel_read_min_batch`).
+    constexpr size_t num_batches = 3;
+    const auto make_batch = [&](size_t batch) -> KeeperRequestsForSessions
+    {
+        std::mt19937_64 rng(1000 + batch);
+        Coordination::XID xid = 0;
+        std::vector<String> picked_paths;
+
+        /// The first request of some kinds is fixed, so that the facts below are always checked.
+        const std::array<String, 4> fixed_paths{"/t/secret", "/t/missing0", "/t/n2", "/t/n1"};
+        const std::array<size_t, 7> parents{0, 2, 3, 5, 6, 8, 9};
+
+        const auto pick_path = [&](size_t k) -> String
+        {
+            String path;
+            const size_t r = rng() % 100;
+            if (k % num_kinds == 0 && k / num_kinds < fixed_paths.size())
+                path = fixed_paths[k / num_kinds];
+            else if (r < 5)
+                path = "/t/secret";
+            else if (r < 25)
+                path = fmt::format("/t/missing{}", rng() % 50);
+            else if (r < 35)
+                path = fmt::format("/t/n{}", parents[rng() % parents.size()]);
+            else if (r < 45 && !picked_paths.empty())
+                path = picked_paths[rng() % picked_paths.size()];
+            else if (r < 50)
+                path = fmt::format("/t/new{}", rng() % num_new_nodes);
+            else
+                path = fmt::format("/t/n{}", rng() % num_children);
+            picked_paths.push_back(path);
+            return path;
+        };
+
+        KeeperRequestsForSessions requests;
+        if (batch == 0)
+        {
+            std::vector<std::tuple<size_t, String, size_t>> specs;
+            for (size_t k = 0; k < 200; ++k)
+                specs.emplace_back(k % num_kinds, pick_path(k), rng());
+
+            for (const int64_t session_id : {2, 1})
+            {
+                auto multi = std::make_shared<ZooKeeperMultiRequest>();
+                multi->operation_type = ZooKeeperMultiRequest::OperationType::Read;
+                for (const auto & [kind, path, salt] : specs)
+                {
+                    auto subrequest = make_request(kind, path, salt);
+                    subrequest->xid = ++xid;
+                    multi->requests.push_back(subrequest);
+                }
+                multi->xid = ++xid;
+                requests.push_back(KeeperRequestForSession{.session_id = session_id, .request = multi});
+            }
+        }
+        else
+        {
+            const size_t count = batch == 1 ? 300 : 20;
+            for (size_t k = 0; k < count; ++k)
+            {
+                auto request = make_request(k % num_kinds, pick_path(k), rng());
+                request->xid = ++xid;
+                requests.push_back(KeeperRequestForSession{.session_id = static_cast<int64_t>(1 + k % 4), .request = request});
+            }
+        }
+        return requests;
+    };
+
+    /// The parameters of the read pool are set each time: `updateSettings` takes all the hot-reloadable values of the new object.
+    const auto set_settings = [&](UInt64 prefetch_batch_size)
+    {
+        auto settings = std::make_shared<CoordinationSettings>();
+        (*settings)[CoordinationSetting::read_prefetch_batch_size] = prefetch_batch_size;
+        (*settings)[CoordinationSetting::parallel_read_threads] = 4;
+        (*settings)[CoordinationSetting::parallel_read_chunk_size] = 16;
+        (*settings)[CoordinationSetting::parallel_read_min_batch] = 128;
+        this->keeper_context->updateSettings(settings);
+
+        /// Only the in-memory storage prefetches.
+        if (auto * memory_storage = dynamic_cast<KeeperMemoryStorage *>(&storage))
+        {
+            EXPECT_EQ(
+                memory_storage->nodes.getReadPrefetchBatchSize(),
+                std::min<UInt64>(prefetch_batch_size, KeeperMemNodesStorage::max_read_prefetch_batch_size));
+        }
+    };
+
+    struct BatchResult
+    {
+        KeeperRequestsForSessions requests;
+        KeeperResponsesForSessions responses;
+        /// The response of each request as the server would send it.
+        std::vector<String> bytes;
+    };
+
+    const auto run_batch = [&](size_t batch)
+    {
+        BatchResult result;
+        result.requests = make_batch(batch);
+        result.responses = storage.processLocalRequests(result.requests, /*check_acl=*/true);
+        for (const auto & response : result.responses)
+        {
+            WriteBufferFromOwnString out;
+            response.response->write(out, /*use_xid_64=*/false);
+            result.bytes.push_back(out.str());
+        }
+        return result;
+    };
+
+    /// Runs `batch` with each of `prefetch_batch_sizes` and compares it with `reference`.
+    const auto compare_with_reference = [&](size_t batch, const BatchResult & reference, const std::vector<UInt64> & prefetch_batch_sizes)
+    {
+        for (const UInt64 prefetch_batch_size : prefetch_batch_sizes)
+        {
+            SCOPED_TRACE(fmt::format("batch {}, read_prefetch_batch_size {}", batch, prefetch_batch_size));
+            set_settings(prefetch_batch_size);
+            const auto result = run_batch(batch);
+            ASSERT_EQ(result.bytes.size(), reference.bytes.size());
+            for (size_t i = 0; i < result.bytes.size(); ++i)
+                EXPECT_TRUE(result.bytes[i] == reference.bytes[i]) << "response " << i << " differs";
+        }
+    };
+
+    /// Expected facts about the `Get` requests, so that two equally wrong runs cannot pass.
+    size_t num_noauth = 0;
+    size_t num_ok_secret = 0;
+    size_t num_nonode = 0;
+    size_t num_big_data = 0;
+    const auto check_get = [&](const ZooKeeperRequest & request, int64_t session_id, const Response & response)
+    {
+        if (request.getOpNum() != OpNum::Get)
+            return;
+        const String & path = static_cast<const ZooKeeperGetRequest &>(request).path;
+        if (path == "/t/secret")
+        {
+            if (session_id == 1)
+            {
+                EXPECT_EQ(response.error, Error::ZOK);
+                EXPECT_EQ(dynamic_cast<const GetResponse &>(response).data, "secret");
+                ++num_ok_secret;
+            }
+            else
+            {
+                EXPECT_EQ(response.error, Error::ZNOAUTH) << "session " << session_id;
+                ++num_noauth;
+            }
+        }
+        else if (path.size() > 4 && path.starts_with("/t/n") && std::isdigit(static_cast<unsigned char>(path[4])))
+        {
+            const String expected_data = node_data(std::stoul(path.substr(4)));
+            EXPECT_EQ(response.error, Error::ZOK) << path;
+            EXPECT_EQ(dynamic_cast<const GetResponse &>(response).data, expected_data) << path;
+            if (expected_data.size() == 5000)
+                ++num_big_data;
+        }
+        else
+        {
+            EXPECT_EQ(response.error, Error::ZNONODE) << path;
+            ++num_nonode;
+        }
+    };
+
+    const std::vector<UInt64> all_prefetch_batch_sizes{0, 3, 16, 64, 1000};
+
+    /// Before any change after the tree was built.
+    std::array<BatchResult, num_batches> references;
+    for (size_t batch = 0; batch < num_batches; ++batch)
+    {
+        set_settings(1);
+        references[batch] = run_batch(batch);
+        ASSERT_EQ(references[batch].responses.size(), references[batch].requests.size());
+    }
+
+    {
+        const auto & reference = references[0];
+        ASSERT_EQ(reference.responses.size(), 2u);
+        for (size_t j = 0; j < 2; ++j)
+        {
+            const int64_t session_id = reference.requests[j].session_id;
+            const auto & multi = static_cast<const ZooKeeperMultiRequest &>(*reference.requests[j].request);
+            const auto & multi_response = dynamic_cast<const ZooKeeperMultiReadResponse &>(*reference.responses[j].response);
+            ASSERT_EQ(multi_response.responses.size(), multi.requests.size());
+            for (size_t i = 0; i < multi.requests.size(); ++i)
+                check_get(*multi.requests[i], session_id, *multi_response.responses[i]);
+        }
+    }
+    for (size_t batch = 1; batch < num_batches; ++batch)
+    {
+        const auto & reference = references[batch];
+        for (size_t i = 0; i < reference.requests.size(); ++i)
+            check_get(*reference.requests[i].request, reference.requests[i].session_id, *reference.responses[i].response);
+    }
+    EXPECT_GT(num_noauth, 0u);
+    EXPECT_GT(num_ok_secret, 0u);
+    EXPECT_GT(num_nonode, 0u);
+    EXPECT_GT(num_big_data, 0u);
+
+    for (size_t batch = 0; batch < num_batches; ++batch)
+        ASSERT_NO_FATAL_FAILURE(compare_with_reference(batch, references[batch], all_prefetch_batch_sizes));
+
+    /// Change the tree while a read view is outstanding, so that the elements of the changed nodes are copies.
+    auto read_view = storage.issueReadView();
+    for (size_t j = 0; j < 50; ++j)
+    {
+        auto request = std::make_shared<ZooKeeperSetRequest>();
+        request->path = fmt::format("/t/n{}", 6 * j);
+        request->data = node_data(j);
+        write_ok(request, 1);
+    }
+    for (size_t j = 0; j < 30; ++j)
+    {
+        /// Persistent nodes without children of their own.
+        auto request = std::make_shared<ZooKeeperRemoveRequest>();
+        request->path = fmt::format("/t/n{}", 11 + 3 * j);
+        write_ok(request, 1);
+    }
+    for (size_t j = 0; j < num_new_nodes; ++j)
+        write_ok(make_create(fmt::format("/t/new{}", j), node_data(j + 1), false), 1);
+
+    for (size_t batch = 0; batch < num_batches; ++batch)
+    {
+        set_settings(1);
+        const auto reference = run_batch(batch);
+        ASSERT_EQ(reference.responses.size(), reference.requests.size());
+        ASSERT_NO_FATAL_FAILURE(compare_with_reference(batch, reference, {16, 64}));
+    }
+
+    read_view.reset();
 }
 
 #endif

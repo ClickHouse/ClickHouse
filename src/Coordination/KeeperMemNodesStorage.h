@@ -135,6 +135,12 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
             prefetchAddress(it->value.data.get());
     }
 
+    /// The largest group of read requests whose nodes `KeeperStorageImpl::processLocalRequests` prefetches together.
+    static constexpr size_t max_read_prefetch_batch_size = 64;
+
+    /// The `read_prefetch_batch_size` setting, at most `max_read_prefetch_batch_size`. 0 and 1 mean no prefetching.
+    size_t getReadPrefetchBatchSize() const;
+
     /// Traverses subtree in pre-order (parent before children). Stops early and returns false
     /// if callback returns false or if more than `limit` nodes are found.
     /// Returns true if the whole subtree was visited (reported to check_node).

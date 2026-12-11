@@ -2949,6 +2949,7 @@ keeper_settings = {
         "parallel_read_chunk_size": threshold_generator(0.2, 0.2, 1, 1024),
         "parallel_read_min_batch": threshold_generator(0.2, 0.2, 0, 4096),
         "parallel_read_threads": threshold_generator(0.2, 0.2, 0, 64),
+        "read_prefetch_batch_size": threshold_generator(0.2, 0.2, 0, 128),
         "quorum_reads": true_false_lambda,
         "raft_limits_reconnect_limit": threshold_generator(0.2, 0.2, 0, 100),
         "raft_limits_response_limit": threshold_generator(0.2, 0.2, 0, 40),

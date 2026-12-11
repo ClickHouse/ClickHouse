@@ -5,6 +5,7 @@
 #include <Coordination/KeeperStorage_fwd.h>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <ranges>
 #include <shared_mutex>
@@ -195,6 +196,35 @@ auto callOnConcreteRequestType(Coordination::ZooKeeperRequest & zk_request, F fu
             return function(static_cast<Coordination::ZooKeeperRemoveWatchRequest &>(zk_request));
         default:
             throw Exception{DB::ErrorCodes::LOGICAL_ERROR, "Unexpected request type: {}", zk_request.getOpNum()};
+    }
+}
+
+/// The path of the node that `processLocal` of a read request looks up first, or an empty view for the
+/// requests whose nodes are not prefetched. (No valid path is empty.)
+std::string_view readRequestPath(const Coordination::ZooKeeperRequest & zk_request)
+{
+    switch (zk_request.getOpNum())
+    {
+        case Coordination::OpNum::Get:
+            return static_cast<const Coordination::ZooKeeperGetRequest &>(zk_request).path;
+        case Coordination::OpNum::Exists:
+            return static_cast<const Coordination::ZooKeeperExistsRequest &>(zk_request).path;
+        case Coordination::OpNum::List:
+        case Coordination::OpNum::FilteredList:
+        case Coordination::OpNum::FilteredListWithStatsAndData:
+        case Coordination::OpNum::SimpleList:
+            return static_cast<const Coordination::ZooKeeperListRequest &>(zk_request).path;
+        /// Only the root of the listing: its children are not prefetched.
+        case Coordination::OpNum::ListWithOptions:
+            return static_cast<const Coordination::ZooKeeperListWithOptionsRequest &>(zk_request).path;
+        case Coordination::OpNum::Check:
+        case Coordination::OpNum::CheckNotExists:
+        case Coordination::OpNum::CheckStat:
+            return static_cast<const Coordination::ZooKeeperCheckRequest &>(zk_request).path;
+        case Coordination::OpNum::GetACL:
+            return static_cast<const Coordination::ZooKeeperGetACLRequest &>(zk_request).path;
+        default:
+            return {};
     }
 }
 
@@ -2485,20 +2515,84 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         task.setResponse(std::move(response));
     };
 
+    /// The group size of the prefetching, read once per batch on the calling thread. 0 and 1 mean no prefetching.
+    size_t prefetch_group_size = 0;
+    if constexpr (std::is_same_v<NS, KeeperMemNodesStorage>)
+        prefetch_group_size = nodes.getReadPrefetchBatchSize();
+
+    /// Runs the thread-safe tasks of `[begin, end)` in order.
+    ///
+    /// In-memory storage: a lookup of a committed node is a chain of dependent cache misses (the hash table cell,
+    /// the key that the cell points to, the node, then its data), and a tree larger than the CPU cache pays all of
+    /// them for every task, one task after another. So the tasks are processed in groups, and the misses of a group
+    /// overlap: stage 1 hashes the path of every task and prefetches its hash table cell, stage 2 reads the cells
+    /// and prefetches the keys and the nodes, stage 3 prefetches the data of the nodes of `Get` requests, and stage 4
+    /// runs the tasks, with their unchanged `processLocal`. Stages 1-3 only prefetch: they change no state, do not
+    /// allocate and do not throw. A group never crosses `end`, so it never spans two chunks of the read pool.
+    /// Tasks that are not thread-safe are skipped, phase 2 runs them.
+    const auto run_range = [&](size_t begin, size_t end)
+    {
+        if constexpr (std::is_same_v<NS, KeeperMemNodesStorage>)
+        {
+            if (prefetch_group_size > 1)
+            {
+                std::array<std::string_view, KeeperMemNodesStorage::max_read_prefetch_batch_size> paths;
+                std::array<size_t, KeeperMemNodesStorage::max_read_prefetch_batch_size> path_hashes;
+                std::array<bool, KeeperMemNodesStorage::max_read_prefetch_batch_size> is_get;
+
+                for (size_t group_begin = begin; group_begin < end; group_begin += prefetch_group_size)
+                {
+                    const size_t group_end = std::min(group_begin + prefetch_group_size, end);
+
+                    size_t count = 0;
+                    for (size_t task_idx = group_begin; task_idx < group_end; ++task_idx)
+                    {
+                        const Task & task = tasks[task_idx];
+                        if (!task.thread_safe)
+                            continue;
+                        const Coordination::ZooKeeperRequest & zk_request = **task.request;
+                        const std::string_view path = readRequestPath(zk_request);
+                        if (path.empty())
+                            continue;
+                        paths[count] = path;
+                        path_hashes[count] = nodes.hashCommittedPath(path);
+                        is_get[count] = zk_request.getOpNum() == Coordination::OpNum::Get;
+                        nodes.prefetchCommittedCell(path_hashes[count]);
+                        ++count;
+                    }
+
+                    for (size_t i = 0; i < count; ++i)
+                        nodes.prefetchCommittedNode(path_hashes[i]);
+
+                    for (size_t i = 0; i < count; ++i)
+                    {
+                        if (is_get[i])
+                            nodes.prefetchCommittedData(paths[i], path_hashes[i]);
+                    }
+
+                    for (size_t task_idx = group_begin; task_idx < group_end; ++task_idx)
+                    {
+                        if (tasks[task_idx].thread_safe)
+                            run_task(task_idx);
+                    }
+                }
+                return;
+            }
+        }
+
+        for (size_t task_idx = begin; task_idx < end; ++task_idx)
+        {
+            if (tasks[task_idx].thread_safe)
+                run_task(task_idx);
+        }
+    };
+
     std::vector<std::pair</*request_idx*/ size_t, KeeperResponsesForSessions>> additional_responses;
     try
     {
         {
             std::shared_lock lock(storage_mutex);
-            read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(),
-                [&](size_t begin, size_t end)
-                {
-                    for (size_t task_idx = begin; task_idx < end; ++task_idx)
-                    {
-                        if (tasks[task_idx].thread_safe)
-                            run_task(task_idx);
-                    }
-                });
+            read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(), run_range);
         }
 
         /// Phase 2 (sequential): session expiry, watch registration, processWatches.

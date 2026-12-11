@@ -61,6 +61,7 @@ namespace ErrorCodes
     DECLARE(UInt64, parallel_read_threads, 8, "Number of threads for parallel local read request processing. 0 means disabled.", HOT_RELOAD) \
     DECLARE(UInt64, parallel_read_chunk_size, 16, "Number of read requests each worker picks up atomically when parallel reads are enabled.", HOT_RELOAD) \
     DECLARE(UInt64, parallel_read_min_batch, 128, "Minimum batch size to trigger parallel read processing. Smaller batches are processed sequentially.", HOT_RELOAD) \
+    DECLARE(UInt64, read_prefetch_batch_size, 16, "Number of read requests (including subrequests of MultiRead) whose nodes are prefetched together before they are processed, to overlap their cache misses. In-memory storage only. 0 or 1 disables the prefetching. Values above 64 are treated as 64. With the parallel read pool, a group never spans two chunks of parallel_read_chunk_size requests.", HOT_RELOAD) \
     DECLARE(UInt64, max_request_size, 0, "Max request size (in bytes). Zero means unlimited.", HOT_RELOAD) \
     DECLARE(NonZeroUInt64, max_requests_append_size, 100, "Max size of batch of requests that can be sent to replica in append request", 0) \
     DECLARE(UInt64, max_requests_append_bytes_size, 10*1024*1024, "Max size in bytes of batch of requests that can be sent to replica in append request", 0) \
