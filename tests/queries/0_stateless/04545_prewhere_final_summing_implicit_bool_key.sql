@@ -95,3 +95,25 @@ SETTINGS max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_ro
 SELECT k, v FROM t_04545_computed_parts FINAL WHERE k * 10 > 5 AND v > 0;
 
 DROP TABLE t_04545_computed_parts;
+
+-- The conditions left in WHERE keep their written order, so a guard still runs before the condition it protects.
+DROP TABLE IF EXISTS t_04545_guard;
+
+CREATE TABLE t_04545_guard (k UInt64, x Int64) ENGINE = ReplacingMergeTree ORDER BY k;
+
+SYSTEM STOP MERGES t_04545_guard;
+INSERT INTO t_04545_guard VALUES (1, 0);
+INSERT INTO t_04545_guard VALUES (2, 1);
+
+SELECT count() FROM t_04545_guard FINAL WHERE x != 0 AND intDiv(1, x) > 0 AND k > 0;
+SELECT count() FROM t_04545_guard FINAL WHERE x != 0 AND intDiv(1, x) > 0 AND k > 0
+SETTINGS short_circuit_function_evaluation = 'force_enable', short_circuit_function_evaluation_reorder_arguments = 0;
+SELECT count() FROM t_04545_guard FINAL WHERE (x != 0 AND intDiv(1, x) > 0) AND k > 0 AND (x != 0 AND intDiv(1, x) > 0)
+SETTINGS short_circuit_function_evaluation = 'force_enable', short_circuit_function_evaluation_reorder_arguments = 0;
+
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT count() FROM t_04545_guard FINAL
+    WHERE (x != 0 AND intDiv(1, x) > 0) AND k > 0 AND (x != 0 AND intDiv(1, x) > 0)
+    SETTINGS short_circuit_function_evaluation = 'force_enable', short_circuit_function_evaluation_reorder_arguments = 0)
+WHERE explain ILIKE '%Prewhere filter column:%';
+
+DROP TABLE t_04545_guard;
