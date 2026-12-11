@@ -300,6 +300,17 @@ MetadataStorageFromPlainRewritableObjectStorage::SnapshotFileContents MetadataSt
     if (!read_contents)
         return result;
 
+    /// A file without the token of its writer was written by a server that did not know that other servers write to the
+    /// storage (see the comment on the class), so it may have replaced a newer file of one of them. The marker is looked
+    /// at after the file: if there is no marker by now, nobody has written under the rules of such a storage before the
+    /// file was seen, so there was no newer file to replace.
+    if (!metadata->attributes.contains(SNAPSHOT_WRITER_ATTRIBUTE) && hasMarkerOfStorageSharedWithOtherServers())
+    {
+        LOG_DEBUG(log, "The snapshot file '{}' was written by a server that did not know that other servers write to the storage, "
+            "so the state will be loaded by listing the object storage", key);
+        return result;
+    }
+
     try
     {
         auto read_settings = getReadSettings();
@@ -1326,9 +1337,10 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(
 
         /// A server that starts finds out that the storage is written by other servers before a table declares it
         /// (see `registerPathSharedWithOtherServers`), which is after the first snapshot would have been written.
-        if (mode == LoadMode::Initial && written_for_storage_shared_with_other_servers)
+        if (mode == LoadMode::Initial && (written_for_storage_shared_with_other_servers || hasMarkerOfStorageSharedWithOtherServers()))
         {
-            LOG_INFO(log, "The snapshot file was written for a storage that several servers write to, so this server writes it under the same rules");
+            LOG_INFO(log, "Several servers write to the storage, so this server writes the snapshot file under the rules of such a storage");
+            ensureMarkerOfStorageSharedWithOtherServers();
             shared_with_other_servers.store(true);
         }
 
@@ -1360,24 +1372,46 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(
     if (mode == LoadMode::Initial && has_metadata && snapshot_role == SnapshotRole::None && !isReadOnlyDisk())
     {
         const auto snapshot_key = layout->constructSnapshotObjectKey();
-        if (const auto metadata = object_storage->tryGetObjectMetadata(snapshot_key, /*with_tags=*/ false))
+        const auto metadata = object_storage->tryGetObjectMetadata(snapshot_key, /*with_tags=*/ false);
+
+        /// The file of a storage that several servers write to is not removed (see the comment on the class):
+        /// it is replaced with a file without the state, now and after every change of this server.
+        auto replace_instead_of_removing = [&]
         {
-            if (onlyInvalidatesSnapshot() && metadata->attributes.contains(SNAPSHOT_WRITER_ATTRIBUTE))
             {
-                /// The file of a storage that several servers write to is not removed (see the comment on the class):
-                /// it is replaced with a file without the state, now and after every change of this server.
-                LOG_INFO(log, "The snapshot file '{}' was written for a storage that several servers write to, "
-                    "so it will be replaced with a file without the state as snapshots are disabled", snapshot_key);
-                {
-                    std::lock_guard lock(snapshot_write_mutex);
-                    shared_with_other_servers.store(true);
-                }
-                onLayoutChanged();
+                std::lock_guard lock(snapshot_write_mutex);
+                shared_with_other_servers.store(true);
+            }
+            onLayoutChanged();
+        };
+
+        if (onlyInvalidatesSnapshot()
+            && ((metadata && metadata->attributes.contains(SNAPSHOT_WRITER_ATTRIBUTE)) || hasMarkerOfStorageSharedWithOtherServers()))
+        {
+            ensureMarkerOfStorageSharedWithOtherServers();
+            if (metadata)
+            {
+                LOG_INFO(log, "Several servers write to the storage, so the snapshot file '{}' will be replaced with a file without the state "
+                    "as snapshots are disabled", snapshot_key);
+                replace_instead_of_removing();
             }
             else
             {
-                object_storage->removeObjectIfExists(StoredObject(snapshot_key));
-                LOG_INFO(log, "Removed the snapshot file '{}' as snapshots are disabled", snapshot_key);
+                /// Nothing to replace now: only the changes of this server will do that.
+                std::lock_guard lock(snapshot_write_mutex);
+                shared_with_other_servers.store(true);
+            }
+        }
+        else if (metadata)
+        {
+            object_storage->removeObjectIfExists(StoredObject(snapshot_key));
+            LOG_INFO(log, "Removed the snapshot file '{}' as snapshots are disabled", snapshot_key);
+
+            /// The marker is looked at again after the removal, as in `writeSnapshotIfDirty`.
+            if (onlyInvalidatesSnapshot() && hasMarkerOfStorageSharedWithOtherServers())
+            {
+                LOG_INFO(log, "Several servers write to the storage, so the removed snapshot file '{}' is replaced with a file without the state", snapshot_key);
+                replace_instead_of_removing();
             }
         }
     }
@@ -1407,6 +1441,42 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(
         /// publishes its own changes. Publishing the same from here would replace the snapshot of the server that made
         /// the changes, and that server would have to list the object storage again before its next publication.
     }
+}
+
+bool MetadataStorageFromPlainRewritableObjectStorage::hasMarkerOfStorageSharedWithOtherServers() const
+{
+    /// The marker is never removed, so it is looked for until it is found.
+    if (marker_of_storage_shared_with_other_servers_found.load(std::memory_order_relaxed))
+        return true;
+
+    if (!object_storage->exists(StoredObject(layout->constructSharedWithOtherServersMarkerKey())))
+        return false;
+
+    marker_of_storage_shared_with_other_servers_found.store(true, std::memory_order_relaxed);
+    return true;
+}
+
+void MetadataStorageFromPlainRewritableObjectStorage::ensureMarkerOfStorageSharedWithOtherServers()
+{
+    if (hasMarkerOfStorageSharedWithOtherServers())
+        return;
+
+    /// Only the presence of the object matters, and several servers may write it at once.
+    const auto key = layout->constructSharedWithOtherServersMarkerKey();
+    auto out = object_storage->writeObject(StoredObject(key), WriteMode::Rewrite, /*attributes=*/ {}, DBMS_DEFAULT_BUFFER_SIZE, getWriteSettings());
+    try
+    {
+        writeString("Several servers write to this storage, see `leader_election` of `MergeTree` tables.\n", *out);
+        out->finalize();
+    }
+    catch (...)
+    {
+        out->cancel();
+        throw;
+    }
+
+    marker_of_storage_shared_with_other_servers_found.store(true, std::memory_order_relaxed);
+    LOG_INFO(getLogger("MetadataStorageFromPlainObjectStorage"), "Written the marker '{}' of a storage that several servers write to", key);
 }
 
 MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase MetadataStorageFromPlainRewritableObjectStorage::observeSnapshotBase(
@@ -1565,9 +1635,38 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt6
         {
             /// Everything was removed from the disk: do not leave the snapshot behind. The file of a storage shared
             /// with other servers is not removed: an empty state is written to it like any other (see the comment on
-            /// the class).
-            object_storage->removeObjectIfExists(StoredObject(key));
-            LOG_DEBUG(log, "Removed the snapshot file '{}' as the disk is empty", key);
+            /// the class). This server may not know yet that the storage is such (no table has declared it), and
+            /// the marker tells that.
+            bool found_marker = hasMarkerOfStorageSharedWithOtherServers();
+            if (!found_marker)
+            {
+                object_storage->removeObjectIfExists(StoredObject(key));
+                LOG_DEBUG(log, "Removed the snapshot file '{}' as the disk is empty", key);
+
+                /// The marker is looked at again: a check that is followed by a removal does not exclude a server that
+                /// has started to write under the rules of a shared storage in between. If there is still no marker,
+                /// no server has looked at the snapshot file under these rules before the removal.
+                found_marker = hasMarkerOfStorageSharedWithOtherServers();
+            }
+
+            if (found_marker)
+            {
+                /// From now on this server writes the file as the other servers do. What it has published so far, it
+                /// published without the condition, so it lists the object storage and publishes again, as when a
+                /// table declares its directory (see `registerPathSharedWithOtherServers`).
+                LOG_INFO(log, "Several servers write to the storage, so this server writes the snapshot file '{}' under the rules of such a storage", key);
+                shared_with_other_servers.store(true);
+                snapshot_base = {};
+                snapshot_written_generation = 0;
+                snapshot_write_task->schedule();
+
+                /// Until then the file lacks the changes of this server, as when a server cannot publish its changes.
+                /// And if the file was removed, also by an attempt that failed after that, the file without the state
+                /// takes its place: a removal lets a server that saw no file publish a state from before whatever was
+                /// published in between, because such a server writes on the condition that there is no file.
+                writeSnapshotWithoutState(log, generation);
+                return;
+            }
         }
         else
         {
@@ -1859,6 +1958,11 @@ void MetadataStorageFromPlainRewritableObjectStorage::shutdown()
 
 void MetadataStorageFromPlainRewritableObjectStorage::registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer)
 {
+    /// Before this server writes anything under the rules of a storage shared with other servers (see the comment
+    /// on the class). If the marker cannot be written, the path is not registered.
+    if (!isReadOnlyDisk())
+        ensureMarkerOfStorageSharedWithOtherServers();
+
     {
         auto normalized_path = pathToGenericString(normalizePath(path));
         std::lock_guard lock(shared_paths_mutex);

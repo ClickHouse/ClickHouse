@@ -141,6 +141,22 @@ namespace DB
   *   listed, as a server that takes over the writes does: the file may lack the changes that nobody else is going to
   *   publish, e.g. the ones that this server made right before it was killed. (The access check of a disk that starts
   *   is a change of this server as well, so most of the time the server would publish anyway.)
+  *
+  *   A server that has not learned yet that other servers write to the storage (it has started when nothing told that,
+  *   and its table has not declared the directory yet) writes the file as the only writer of a storage does: without
+  *   the condition and without the token, and it removes the file when the storage looks empty to it. Such a file may
+  *   replace a newer one, written by a server that follows these rules already. So the storage has a marker,
+  *   `/__meta/multiple_writers`: a server writes it before it does anything under these rules, and nobody
+  *   removes it. Then:
+  *   - a read-only disk does not use a snapshot file without the token while the marker is there, and lists the object
+  *     storage instead (it looks at the marker after the file: without the marker, nobody has written a file under
+  *     these rules before, so the file has replaced nothing newer);
+  *   - a server that starts applies these rules from its first load if the marker is there, also when there is
+  *     no snapshot file, or the file has no token;
+  *   - a server looks at the marker before it removes the file, and again after that. If the marker is there, the server
+  *     switches to these rules and writes a file without the state (also in place of a file that it has just removed).
+  *     If the marker is still not there after the removal, no server has looked at the file under these rules before
+  *     the removal.
   */
 
 struct PlainRewritableSnapshotSettings
@@ -304,6 +320,13 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
         std::string etag;
     };
 
+    /// Whether the storage has the marker of a storage shared with other servers (see the comment on the class).
+    [[nodiscard]] bool hasMarkerOfStorageSharedWithOtherServers() const;
+    /// Writes the marker unless it is there. A server does it before it writes anything under the rules of such a storage.
+    void ensureMarkerOfStorageSharedWithOtherServers();
+    /// The marker is never removed, so once it is found, it is not looked for again.
+    mutable std::atomic<bool> marker_of_storage_shared_with_other_servers_found = false;
+
     /// Looks at the snapshot file before a listing of the object storage. Also tells if the file was written under
     /// the rules of a storage shared with other servers.
     SnapshotBase observeSnapshotBase(bool & written_for_storage_shared_with_other_servers) const;
@@ -437,9 +460,9 @@ private:
     VectorWithMemoryTracking<SharedPath> shared_paths;
     /// The innermost of the declared paths that contains the given normalized path, if any. Under `shared_paths_mutex`.
     [[nodiscard]] const SharedPath * findInnermostSharedPath(const std::string & normalized_path) const;
-    /// Whether other servers write to the storage: there are such paths, or the first load has found a snapshot file
-    /// written by a server that had them. Set under `snapshot_write_mutex`, so that a snapshot write in progress finishes
-    /// before the first conditional one starts.
+    /// Whether other servers write to the storage: there are such paths, or this server has found the marker of such
+    /// a storage or a snapshot file written by a server that had such paths. Set under `snapshot_write_mutex`, so that
+    /// a snapshot write in progress finishes before the first conditional one starts.
     std::atomic<bool> shared_with_other_servers = false;
 
     /// The version of `fs` after the latest change that has to be written to the snapshot.

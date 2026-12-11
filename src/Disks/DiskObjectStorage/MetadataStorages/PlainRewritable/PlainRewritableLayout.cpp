@@ -39,6 +39,12 @@ std::string PlainRewritableLayout::constructSnapshotObjectKey() const
         appendObjectStorageKeySegment(object_storage_common_key_prefix, METADATA_DIRECTORY_TOKEN), SNAPSHOT_FILE_NAME);
 }
 
+std::string PlainRewritableLayout::constructSharedWithOtherServersMarkerKey() const
+{
+    return appendObjectStorageKeySegment(
+        appendObjectStorageKeySegment(object_storage_common_key_prefix, METADATA_DIRECTORY_TOKEN), SHARED_WITH_OTHER_SERVERS_MARKER_FILE_NAME);
+}
+
 std::string PlainRewritableLayout::constructRootFilesDirectoryKey() const
 {
     return appendObjectStorageKeySegment(object_storage_common_key_prefix, ROOT_DIRECTORY_TOKEN);

@@ -540,6 +540,15 @@ within `metadata_snapshot_write_delay_ms` before it was killed (and so did not
 write to the snapshot) get into the snapshot when that server starts again, or
 when another server takes over.
 
+Such a disk also has a marker object, `__meta/multiple_writers`. A
+server writes it before it writes the snapshot this way for the first time, and
+it is never removed. A server that starts when the marker is there follows
+these rules from its first load, also before it attaches the table. A server
+that started earlier and has not attached the table yet writes the snapshot as
+the only writer of a disk does, so its older state may replace a newer
+snapshot. While the marker is there, a read-only disk does not use a snapshot
+written this way, and lists the object storage instead.
+
 An operation in the directory of such a table that was interrupted (a removal
 of a part or a replacement of a file, when the server was killed in the middle
 of it) is rolled back or finished by the server that takes over the writes of

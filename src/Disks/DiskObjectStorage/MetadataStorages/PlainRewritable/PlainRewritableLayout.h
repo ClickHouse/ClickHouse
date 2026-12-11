@@ -15,6 +15,10 @@ public:
     constexpr static std::string ROOT_DIRECTORY_TOKEN = "__root";
     /// A compact serialized copy of the whole in-memory state, see `PlainRewritableSnapshotFile.h`.
     constexpr static std::string SNAPSHOT_FILE_NAME = "snapshot.bin";
+    /// An object under `__meta` that tells that several servers have written to the storage (see the comment on
+    /// `MetadataStorageFromPlainRewritableObjectStorage`). It is written before the first of them writes under the
+    /// rules of such a storage, and it is never removed.
+    constexpr static std::string SHARED_WITH_OTHER_SERVERS_MARKER_FILE_NAME = "multiple_writers";
     /// Holds the markers of the removals that have been committed but not finished, see `REMOVED_NAME_PREFIX`.
     /// It lives under `__meta`, where a name of this shape can never be the remote path of a directory,
     /// and the objects in it are ignored by `parseDirectoryObjectKey`.
@@ -117,6 +121,7 @@ public:
 
     [[nodiscard]] std::string constructMetadataDirectoryKey() const;
     [[nodiscard]] std::string constructSnapshotObjectKey() const;
+    [[nodiscard]] std::string constructSharedWithOtherServersMarkerKey() const;
     [[nodiscard]] std::string constructRootFilesDirectoryKey() const;
     [[nodiscard]] std::string constructFilesDirectoryKey(const std::string & directory_remote_path) const;
     [[nodiscard]] std::string constructFileObjectKey(const std::string & directory_remote_path, const std::string & file_name) const;

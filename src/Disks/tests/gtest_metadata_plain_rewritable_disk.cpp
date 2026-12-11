@@ -5661,7 +5661,10 @@ TEST_F(MetadataPlainRewritableDiskTest, UnfinishedRemovalUnderPathSharedWithOthe
         tx->commit(DB::NoCommitOptions{});
     }
 
-    EXPECT_EQ(listAllBlobs(test), std::vector<std::string>());
+    /// Nothing is left but the marker of a storage that several servers write to, which is never removed.
+    EXPECT_EQ(
+        listAllBlobs(test),
+        std::vector<std::string>{fmt::format("./{}/__meta/{}", test, PlainRewritableLayout::SHARED_WITH_OTHER_SERVERS_MARKER_FILE_NAME)});
 }
 
 /// What an operation under a directory that other servers write to as well has left (its marker and the copies of the
@@ -5861,4 +5864,62 @@ TEST_F(MetadataPlainRewritableDiskTest, DirectoryIdentity)
 
     /// There is no directory under the path anymore.
     EXPECT_NE(remove_expecting("table/clone", *identity_of_third_clone), 0);
+}
+
+/// The only writer of a storage removes the snapshot file when nothing is left in the storage. A server that has not
+/// learned yet that other servers write to the storage (no table has declared a directory) would do the same when the
+/// storage looks empty to it, and the servers that write the file under the rules of a shared storage rely on the file
+/// being never removed. The marker of such a storage tells it before the removal.
+TEST_F(MetadataPlainRewritableDiskTest, SnapshotOfStorageSharedWithOtherServersIsNotRemoved)
+{
+    const std::string test = "SnapshotOfStorageSharedWithOtherServersIsNotRemoved";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+
+    const StoredObject snapshot(fmt::format("{}/__meta/{}", object_storage->getCommonKeyPrefix(), PlainRewritableLayout::SNAPSHOT_FILE_NAME));
+    const StoredObject marker(fmt::format(
+        "{}/__meta/{}", object_storage->getCommonKeyPrefix(), PlainRewritableLayout::SHARED_WITH_OTHER_SERVERS_MARKER_FILE_NAME));
+
+    auto create_directory = [&]
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectory("A");
+        tx->commit(DB::NoCommitOptions{});
+    };
+
+    auto remove_directory = [&]
+    {
+        auto tx = metadata->createTransaction();
+        tx->removeDirectory("A");
+        tx->commit(DB::NoCommitOptions{});
+    };
+
+    create_directory();
+    EXPECT_TRUE(object_storage->exists(snapshot));
+    remove_directory();
+    EXPECT_FALSE(object_storage->exists(snapshot));
+    EXPECT_FALSE(object_storage->exists(marker));
+
+    create_directory();
+    EXPECT_TRUE(object_storage->exists(snapshot));
+
+    /// Another server starts to write under the rules of a storage shared with other servers.
+    {
+        MetadataStorageFromPlainRewritableObjectStorage other(object_storage, "", hard_links_enabled);
+        SCOPE_EXIT(other.shutdown());
+        other.registerPathSharedWithOtherServers("table/", std::make_shared<SharedPathWriterForTest>());
+        EXPECT_TRUE(object_storage->exists(marker));
+    }
+
+    /// This server was not told. It finds the marker when it is about to remove the file.
+    remove_directory();
+    EXPECT_TRUE(object_storage->exists(snapshot));
+    EXPECT_TRUE(object_storage->exists(marker));
+
+    /// A server that starts finds the marker with its first load.
+    metadata = restartMetadataStorage(test);
+    create_directory();
+    remove_directory();
+    EXPECT_TRUE(object_storage->exists(snapshot));
+    EXPECT_TRUE(object_storage->exists(marker));
 }
