@@ -107,7 +107,7 @@ static bool collectReferencedNames(const IAST & ast, NameSet & prefixes, NameSet
 
         std::vector<String> parts;
         for (const auto & name_part : identifier->name_parts)
-            splitInto<'.'>(parts, name_part);
+            splitInto<'.'>(parts, name_part.spelling);
 
         for (size_t begin = 0; begin < parts.size(); ++begin)
         {
