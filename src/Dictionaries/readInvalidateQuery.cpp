@@ -50,7 +50,10 @@ std::string readInvalidateQueryImpl(Pull && pull)
 
     WriteBufferFromOwnString out;
     auto & column_type = block.getByPosition(0);
-    column_type.type->getDefaultSerialization()->serializeTextQuoted(*column_type.column->convertToFullColumnIfConst(), 0, out, getDefaultFormatSettings());
+    /// The column of a block from a pipeline or from a remote server is not always a full column:
+    /// it can be constant, sparse, etc. The default serialization of the type works only with a full one.
+    auto full_column = column_type.column->convertToFullIfWrapped();
+    column_type.type->getDefaultSerialization()->serializeTextQuoted(*full_column, 0, out, getDefaultFormatSettings());
 
     while (pull(block))
         if (block.rows() > 0)
