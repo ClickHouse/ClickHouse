@@ -287,6 +287,22 @@ bool isDateTime64TicksSourceFieldType(Field::Types::Which which)
     }
 }
 
+bool isWideIntegerFieldType(Field::Types::Which which)
+{
+    switch (which)
+    {
+        case Field::Types::UInt128:
+        case Field::Types::Int128:
+        case Field::Types::UInt256:
+        case Field::Types::Int256:
+        case Field::Types::UInt512:
+        case Field::Types::Int512:
+            return true;
+        default:
+            return false;
+    }
+}
+
 /// `value` as an `Int64`, or nullopt when it is outside the `Int64` range.
 template <typename T>
 std::optional<Int64> int64FromInteger(const T & value)
@@ -1047,14 +1063,24 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return dynamic_cast<const IDataTypeEnum &>(type).castToValue(src);
         }
 
-        if (which_type.isDate() && src.getType() == Field::Types::UInt64)
+        if (which_type.isEnum() && isWideIntegerFieldType(src.getType()))
+        {
+            /// Enum values fit `Int64`, so a wider integer is checked as the same `Int64` value.
+            Field narrowed = convertNumericType<Int64>(src, type, strict, convert_inexact_floats);
+            if (narrowed.isNull())
+                return {};
+            return dynamic_cast<const IDataTypeEnum &>(type).castToValue(narrowed);
+        }
+
+        if (which_type.isDate() && (src.getType() == Field::Types::UInt64 || isWideIntegerFieldType(src.getType())))
         {
             /// Date is UInt16 under the hood; range-check so out-of-range integers
             /// don't get silently truncated by the Date serializer downstream.
             return convertNumericType<UInt16>(src, type, strict, convert_inexact_floats);
         }
 
-        if (which_type.isDateTime() && src.getType() == Field::Types::UInt64)
+        /// `Int64` is not accepted: it is also the `Field` of a `Date32` or `Time` value, which is not a number of seconds.
+        if (which_type.isDateTime() && (src.getType() == Field::Types::UInt64 || isWideIntegerFieldType(src.getType())))
         {
             /// `DateTime` stores `UInt32` under the hood, so `UInt64` is the canonical `Field` type,
             /// but only a value that fits `UInt32` is representable: range-check it, or the column
@@ -1063,7 +1089,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return convertNumericType<UInt32>(src, type, strict, convert_inexact_floats);
         }
 
-        if (which_type.isTime() && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
+        if (which_type.isTime()
+            && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64 || isWideIntegerFieldType(src.getType())))
         {
             /// `Time` stores `Int32` under the hood; convert through `Int32` to produce the canonical
             /// `Int64` `Field` matching what `Time` part loading produces, and to range-check the input
@@ -1071,7 +1098,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return convertNumericType<Int32>(src, type, strict, convert_inexact_floats);
         }
 
-        if (which_type.isDate32() && (src.getType() == Field::Types::Int64 || src.getType() == Field::Types::UInt64))
+        if (which_type.isDate32()
+            && (src.getType() == Field::Types::Int64 || src.getType() == Field::Types::UInt64 || isWideIntegerFieldType(src.getType())))
         {
             /// `Date32` stores an `Int32` day number under the hood (the canonical `Field` type is `Int64`),
             /// but only `[DATE_LUT_MIN_EXTEND_DAY_NUM, DATE_LUT_MAX_EXTEND_DAY_NUM]` = `[0000-01-01, 9999-12-31]`
@@ -1132,7 +1160,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             /// Already in needed type.
             return src;
         }
-        if (which_type.isIPv4() && src.getType() == Field::Types::UInt64)
+        /// `IPv4` is compared only with unsigned integers.
+        if (which_type.isIPv4()
+            && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::UInt128 || src.getType() == Field::Types::UInt256
+                || src.getType() == Field::Types::UInt512))
         {
             /// Convert through UInt32, which is the underlying type for native IPv4.
             Field converted = convertNumericType<UInt32>(src, type, strict, convert_inexact_floats);
