@@ -7,9 +7,9 @@
 #include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Transforms/ScatterByPartitionTransform.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 
 #include <algorithm>
-#include <numeric>
 
 using namespace DB;
 using namespace DB::Runtime::V1;
@@ -248,7 +248,7 @@ TEST(ScatterByPartition, DoesNotPullAnotherChunkWhileOneIsPending)
 
     std::sort(routed.begin(), routed.end());
     std::vector<UInt64> expected(rows);
-    std::iota(expected.begin(), expected.end(), 0);
+    iota(expected.data(), expected.size(), UInt64{0});
     EXPECT_EQ(routed, expected);
 }
 

@@ -43,6 +43,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/isValidUTF8.h>
 #include <Common/re2.h>
+#include <Common/iota.h>
 #include <base/arithmeticOverflow.h>
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
@@ -51,7 +52,6 @@
 #include <bit>
 #include <cstring>
 #include <memory>
-#include <numeric>
 #include <optional>
 
 #include <fmt/format.h>
@@ -1544,7 +1544,7 @@ private:
     void encodeObject(const VectorWithMemoryTracking<std::string_view> & names, WriteValue && write_value, String & out)
     {
         VectorWithMemoryTracking<size_t> order(names.size());
-        std::iota(order.begin(), order.end(), 0);
+        iota(order.data(), order.size(), size_t{0});
         std::sort(order.begin(), order.end(), [&](size_t left, size_t right) { return names[left] < names[right]; });
 
         VectorWithMemoryTracking<UInt32> ids(order.size());

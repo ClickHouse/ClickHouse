@@ -45,6 +45,7 @@
 #include <Common/assert_cast.h>
 #include <Common/formatReadable.h>
 #include <Common/typeid_cast.h>
+#include <Common/iota.h>
 #include <Interpreters/IJoin.h>
 
 #include <Interpreters/HashJoin/HashJoinMethods.h>
@@ -1787,7 +1788,7 @@ public:
             type_name.emplace_back(column.name, column.type);
 
         std::vector<size_t> positions(saved_block_sample.columns());
-        std::iota(positions.begin(), positions.end(), 0);
+        iota(positions.data(), positions.size(), size_t{0});
         EmitPlan plan = planJoinEmit(*parent.data, positions, type_name, /*with_gather=*/true);
         emit_gather = std::move(plan.gather);
         emit_row_store_row_length = plan.row_store_row_length;

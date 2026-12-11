@@ -15,6 +15,7 @@
 #include <Common/Exception.h>
 #include <Common/ErrorCodes.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
@@ -960,7 +961,7 @@ TEST(UniqueKeyEncoding, CompoundKeyShuffleSort)
     Columns cols{std::move(col_u), std::move(col_s), std::move(col_i)};
 
     std::vector<size_t> rows(N);
-    std::iota(rows.begin(), rows.end(), 0);
+    iota(rows.data(), rows.size(), size_t{0});
 
     auto order_by_encoding = rows;
     std::sort(order_by_encoding.begin(), order_by_encoding.end(),
