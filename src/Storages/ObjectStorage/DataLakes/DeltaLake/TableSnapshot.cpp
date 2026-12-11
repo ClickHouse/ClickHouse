@@ -203,8 +203,7 @@ public:
 
     const std::string & getTableLocation() const { return helper->getTableLocation(); }
 
-    /// Called on the scanning thread, and on the thread that counts the totals of the scan.
-    /// Under the mutex, so that `next` does not miss the notification between
+    /// Called on the scanning thread. Under the mutex, so that `next` does not miss the notification between
     /// checking the condition and starting to wait, and reads `scan_exception` after it is set.
     void setScanException()
     {
@@ -346,10 +345,14 @@ public:
                         }
                         else
                         {
+                            /// Read under the mutex, and only there: the thread that counts the totals
+                            /// of the scan saves its exception too, until the totals are known.
+                            bool has_scan_exception = false;
                             {
                                 std::lock_guard lock(next_mutex);
+                                has_scan_exception = bool(scan_exception);
                                 /// Before `next` can return the end of the files: its caller takes the totals then.
-                                if (!scan_exception)
+                                if (!has_scan_exception)
                                     setScanTotals(listed_totals);
                                 iterator_finished = true;
                                 LOG_TEST(log, "Set finished");
@@ -360,13 +363,13 @@ public:
                                 log, "All data files at version {} were listed "
                                 "(scan exception: {}, total data files: {}, total rows: {}, total bytes: {})",
                                 kernel_snapshot_state->snapshot_version,
-                                bool(scan_exception),
+                                has_scan_exception,
                                 total_data_files,
                                 total_rows ? DB::toString(*total_rows) : "Unknown",
                                 total_bytes);
 
                             if (update_stats_func
-                                && !scan_exception
+                                && !has_scan_exception
                                 && (!filter.has_value() || !enable_engine_predicate))
                             {
                                 update_stats_func(SnapshotStats{
@@ -690,10 +693,29 @@ public:
                 }
             }
         }
-        catch (...) // Ok: exception saved via setScanException for later handling
+        catch (...) // Ok: the exception is saved for `next`, or logged if the pass is not needed anymore
         {
-            /// The files of the scan cannot be listed either if their metadata cannot be read.
-            setScanException();
+            /// While this pass runs, only the listing can tell the totals: it has got to its last file, and this
+            /// pass was about to be stopped. Its failure then must not fail a query that has all it needs.
+            /// Otherwise the files of the scan cannot be listed either if their metadata cannot be read.
+            /// Both under the mutex, so the listing either tells the totals first, or sees the exception.
+            bool is_pass_needed = false;
+            {
+                std::lock_guard lock(next_mutex);
+                is_pass_needed = !are_scan_totals_known.load();
+                if (is_pass_needed && !scan_exception)
+                {
+                    scan_exception = std::current_exception();
+                    shutdown = true;
+                }
+            }
+
+            if (!is_pass_needed)
+            {
+                DB::tryLogCurrentException(log, "Ignoring an exception of the pass over the metadata for the totals of the scan");
+                return;
+            }
+
             data_files_cv.notify_all();
             schedule_next_batch_cv.notify_all();
             LOG_DEBUG(log, "Exception during the pass over the metadata for the totals of the scan");
