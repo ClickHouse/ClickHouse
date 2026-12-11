@@ -553,7 +553,7 @@ StorageMySQL::Configuration StorageMySQL::processNamedCollectionResult(
         else
             configuration.table_or_query = TableNameOrQuery(TableNameOrQuery::Type::TABLE, named_collection.get<String>("table"));
     }
-    configuration.replace_query = named_collection.getOrDefault<UInt64>("replace_query", false);
+    configuration.replace_query = named_collection.getOrDefault<bool>("replace_query", false);
     configuration.on_duplicate_clause = named_collection.getOrDefault<String>("on_duplicate_clause", "");
     configuration.ssl_params = getSSLParams(named_collection);
 
