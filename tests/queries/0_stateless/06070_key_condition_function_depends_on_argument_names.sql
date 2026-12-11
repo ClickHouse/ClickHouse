@@ -4,6 +4,9 @@
 -- the same result as without the index.
 
 SET use_query_condition_cache = 0;
+-- With plan-based parallel replicas, a replica builds `formatRow` again from the serialized plan, with other argument names
+-- (e.g. `_CAST(1_UInt8, 'UInt8'_String)` instead of `toUInt8(1)`), so the result differs also without an index.
+SET enable_parallel_replicas = 0;
 
 DROP TABLE IF EXISTS t_pk;
 DROP TABLE IF EXISTS t_skip;
