@@ -1101,6 +1101,22 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
     }
 }
 
+MergeTreeIndexReadResultPtr MergeTreeIndexReadResultPool::buildSkipIndexReadResult(
+    const MergeTreeDataPartInfoForReaderPtr & part_info,
+    const SkipIndexReadInput & input,
+    const StorageMetadataPtr & metadata_snapshot,
+    const NameSet & all_updated_columns,
+    const NameSet & value_updated_columns) const
+{
+    chassert(skip_index_reader && !projection_index_reader);
+    auto skip_index_res = skip_index_reader->read(part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns);
+    if (!skip_index_res)
+        return nullptr;
+    auto res = std::make_shared<MergeTreeIndexReadResult>();
+    res->skip_index_read_result = std::move(skip_index_res);
+    return res;
+}
+
 void MergeTreeIndexReadResultPool::clear(size_t part_index)
 {
     std::lock_guard lock(index_read_result_registry_mutex);

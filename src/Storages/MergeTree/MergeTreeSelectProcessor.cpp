@@ -176,6 +176,17 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
 {
     const size_t part_index = task.getInfo().part_index_in_query;
     const auto & skip_input = read_ranges.at(part_index);
+
+    if (evaluate_skip_indexes_per_task)
+    {
+        const auto & alter_conversions = task.getInfo().alter_conversions;
+        return index_reader_pool->buildSkipIndexReadResult(
+            task.getInfo().data_part_info,
+            SkipIndexReadInput{task.getMarkRanges(), skip_input.read_hints, skip_input.part_starting_offset_in_query},
+            task.getMainReader().getStorageSnapshot()->metadata,
+            alter_conversions->getColumnsInvalidatingIndexes(),
+            alter_conversions->getValueUpdatedColumns());
+    }
     auto it = projection_read_ranges.find(part_index);
     static RangesInDataParts empty_parts_ranges;
     const auto & projection_parts_ranges = it != projection_read_ranges.end() ? it->second : empty_parts_ranges;

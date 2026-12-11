@@ -363,6 +363,15 @@ public:
     /// Should be called when the last task for the part has finished.
     void clear(size_t part_index);
 
+    /// Builds the skip-index result of `input` alone, in the calling thread, and keeps nothing: for a read whose tasks
+    /// each evaluate the skip indexes over their own ranges (see `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task`).
+    MergeTreeIndexReadResultPtr buildSkipIndexReadResult(
+        const MergeTreeDataPartInfoForReaderPtr & part_info,
+        const SkipIndexReadInput & input,
+        const StorageMetadataPtr & metadata_snapshot,
+        const NameSet & all_updated_columns,
+        const NameSet & value_updated_columns) const;
+
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }
 

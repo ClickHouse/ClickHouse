@@ -260,6 +260,7 @@ public:
     Readers releaseReaders() { return std::move(readers); }
 
     [[nodiscard]] size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
+    [[nodiscard]] const MarkRanges & getMarkRanges() const { return mark_ranges; }
 
     /// `read_request_map` narrows the part's map; `patch_read_request_maps` then holds the matching patch maps.
     static Readers createReaders(

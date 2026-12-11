@@ -30,17 +30,26 @@ MarkRanges IndexReadRangesRefiner::refine(const MergeTreeReadTaskInfo & info, Ma
     const auto & skip_index_input = index_build_context->read_ranges.at(info.part_index_in_query);
     const auto all_updated_columns = info.alter_conversions->getColumnsInvalidatingIndexes();
     const auto & value_updated_columns = info.alter_conversions->getValueUpdatedColumns();
+    const bool per_task = index_build_context->evaluate_skip_indexes_per_task;
 
     /// Built once per part; concurrent callers wait on a shared future inside the pool.
     /// The same cached result is later reused by MergeTreeReaderIndex for granule- and row-level filtering.
-    auto index_read_result = index_build_context->index_reader_pool->getOrBuildIndexReadResult(
-        info.part_index_in_query,
-        info.data_part_info,
-        skip_index_input,
-        has_projection_ranges ? projection_it->second : RangesInDataParts{},
-        metadata_snapshot,
-        all_updated_columns,
-        value_updated_columns);
+    /// Evaluated over the cut ranges alone when each task evaluates its own: the task evaluates the marks left again.
+    auto index_read_result = per_task
+        ? index_build_context->index_reader_pool->buildSkipIndexReadResult(
+              info.data_part_info,
+              SkipIndexReadInput{ranges, skip_index_input.read_hints, skip_index_input.part_starting_offset_in_query},
+              metadata_snapshot,
+              all_updated_columns,
+              value_updated_columns)
+        : index_build_context->index_reader_pool->getOrBuildIndexReadResult(
+              info.part_index_in_query,
+              info.data_part_info,
+              skip_index_input,
+              has_projection_ranges ? projection_it->second : RangesInDataParts{},
+              metadata_snapshot,
+              all_updated_columns,
+              value_updated_columns);
 
     /// The read may have been cancelled; refinement is an optimization, so just do nothing.
     if (!index_read_result || (!index_read_result->skip_index_read_result && !index_read_result->projection_index_read_result))
@@ -69,7 +78,7 @@ MarkRanges IndexReadRangesRefiner::refine(const MergeTreeReadTaskInfo & info, Ma
 
     /// Marks dropped here never pass through MergeTreeIndexBuildContext::getPreparedIndexReadResult,
     /// so account for them now; otherwise the cached per-part index result would never be released.
-    if (dropped_marks != 0)
+    if (dropped_marks != 0 && !per_task)
     {
         auto & remaining_marks = index_build_context->part_remaining_marks.at(info.part_index_in_query).value;
         bool part_fully_processed = remaining_marks.fetch_sub(dropped_marks, std::memory_order_acq_rel) == dropped_marks;

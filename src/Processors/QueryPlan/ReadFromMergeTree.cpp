@@ -7005,6 +7005,15 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             std::move(part_remaining_marks));
         index_build_context->needs_analyzed_ranges
             = result.index_analysis_was_already_done_on_initiator && index_build_context->index_reader_pool->hasSkipIndexReader();
+
+        /// A granule of a skip index this coarse or coarser spans more marks than a task usually reads.
+        static constexpr size_t max_granularity_to_evaluate_per_task = 4;
+        const bool fine_grained_skip_indexes = indexes
+            && std::ranges::all_of(
+                indexes->skip_indexes.useful_indices,
+                [](const auto & idx) { return idx.index->index.granularity <= max_granularity_to_evaluate_per_task; });
+        index_build_context->evaluate_skip_indexes_per_task = is_parallel_reading_from_replicas && !projection_index_reader_ptr
+            && index_build_context->index_reader_pool->hasSkipIndexReader() && fine_grained_skip_indexes;
     }
 
     const size_t parts_to_read = result.parts_with_ranges.size();
