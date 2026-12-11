@@ -1,0 +1,25 @@
+<test>
+    <create_query>
+        CREATE TABLE fact_with_projection
+        (
+            ts DateTime('UTC'),
+            dim_id UInt32,
+            user_id UInt64,
+            value UInt64,
+            PROJECTION by_dim (SELECT dim_id, toDate(ts), sum(value), count(), uniq(user_id) GROUP BY dim_id, toDate(ts))
+        )
+        ENGINE = MergeTree ORDER BY (ts, user_id)
+    </create_query>
+    <create_query>CREATE TABLE dim_of_fact (id UInt32, name String, weight UInt8) ENGINE = MergeTree ORDER BY id</create_query>
+
+    <fill_query>INSERT INTO fact_with_projection SELECT toDateTime('2026-01-01 00:00:00', 'UTC') + intDiv(number, 10), number % 1000, cityHash64(number) % 1000000, number FROM numbers_mt(20000000)</fill_query>
+    <fill_query>INSERT INTO dim_of_fact SELECT number, 'name' || toString(number % 50), number % 7 FROM numbers(900)</fill_query>
+    <fill_query>OPTIMIZE TABLE fact_with_projection FINAL</fill_query>
+
+    <!-- The aggregate projection of the table under the join is read in place of the table. -->
+    <query>SELECT d.name, sum(f.value), count() FROM fact_with_projection AS f INNER JOIN dim_of_fact AS d ON f.dim_id = d.id GROUP BY d.name FORMAT Null</query>
+    <query>SELECT toDate(f.ts) AS day, d.name, sum(f.value), uniq(f.user_id) FROM fact_with_projection AS f LEFT JOIN dim_of_fact AS d ON f.dim_id = d.id WHERE d.weight != 3 GROUP BY day, d.name FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS fact_with_projection</drop_query>
+    <drop_query>DROP TABLE IF EXISTS dim_of_fact</drop_query>
+</test>
