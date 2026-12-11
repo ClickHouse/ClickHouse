@@ -80,27 +80,17 @@ public:
         return nested_func->getBaseAggregateFunctionWithSameStateRepresentation();
     }
 
+    /// The state is the state of the nested function.
+    [[nodiscard]] bool canIntersect() const override { return nested_func->canIntersect(); }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        return nested_func->intersect(place, rhs, arena);
+    }
+
     DataTypePtr getNormalizedStateType() const override
     {
         return nested_func->getNormalizedStateType();
-    }
-
-    bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        if (!this->haveSameDefinition(rhs))
-            return false;
-
-        chassert(rhs.getNestedFunction() != nullptr);
-
-        return nested_func->canMergeStateFromDifferentVariant(*rhs.getNestedFunction());
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const override
-    {
-        chassert(rhs.getNestedFunction() != nullptr);
-
-        nested_func->mergeStateFromDifferentVariant(place, *rhs.getNestedFunction(), rhs_place, arena);
     }
 
     bool isVersioned() const override
@@ -175,7 +165,7 @@ public:
             nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
 
         const ColumnArray & first_array_column = assert_cast<const ColumnArray &>(*columns[0]);
-        const IColumn::Offsets & offsets = first_array_column.getOffsets();
+        IColumn::OffsetsView offsets = first_array_column.getOffsets();
 
         size_t begin = offsets[static_cast<ssize_t>(row_num) - 1];
         size_t end = offsets[row_num];
@@ -184,7 +174,7 @@ public:
         for (size_t i = 1; i < num_arguments; ++i)
         {
             const ColumnArray & ith_column = assert_cast<const ColumnArray &>(*columns[i]);
-            const IColumn::Offsets & ith_offsets = ith_column.getOffsets();
+            IColumn::OffsetsView ith_offsets = ith_column.getOffsets();
 
             if (ith_offsets[row_num] != end || (row_num != 0 && ith_offsets[static_cast<ssize_t>(row_num) - 1] != begin))
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Arrays passed to {} aggregate function have different sizes", getName());
@@ -216,10 +206,10 @@ public:
     }
 
     void mergeWithInputPresence(
-        AggregateDataPtr place, const IAggregateFunction & rhs_function, ConstAggregateDataPtr rhs, Arena * arena,
+        AggregateDataPtr place, ConstAggregateDataPtr rhs, Arena * arena,
         UInt8 & has_input, UInt8 rhs_has_input) const override
     {
-        nested_func->mergeWithInputPresence(place, *rhs_function.getNestedFunction(), rhs, arena, has_input, rhs_has_input);
+        nested_func->mergeWithInputPresence(place, rhs, arena, has_input, rhs_has_input);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override

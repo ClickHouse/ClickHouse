@@ -59,27 +59,17 @@ public:
         return nested_func->getBaseAggregateFunctionWithSameStateRepresentation();
     }
 
+    /// The state is the state of the nested function.
+    [[nodiscard]] bool canIntersect() const override { return nested_func->canIntersect(); }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        return nested_func->intersect(place, rhs, arena);
+    }
+
     DataTypePtr getNormalizedStateType() const override
     {
         return nested_func->getNormalizedStateType();
-    }
-
-    bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        if (!this->haveSameDefinition(rhs))
-            return false;
-
-        chassert(rhs.getNestedFunction() != nullptr);
-
-        return nested_func->canMergeStateFromDifferentVariant(*rhs.getNestedFunction());
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const override
-    {
-        chassert(rhs.getNestedFunction() != nullptr);
-
-        nested_func->mergeStateFromDifferentVariant(place, *rhs.getNestedFunction(), rhs_place, arena);
     }
 
     bool isVersioned() const override
@@ -230,10 +220,10 @@ public:
     }
 
     void mergeWithInputPresence(
-        AggregateDataPtr place, const IAggregateFunction & rhs_function, ConstAggregateDataPtr rhs, Arena * arena,
+        AggregateDataPtr place, ConstAggregateDataPtr rhs, Arena * arena,
         UInt8 & has_input, UInt8 rhs_has_input) const override
     {
-        nested_func->mergeWithInputPresence(place, *rhs_function.getNestedFunction(), rhs, arena, has_input, rhs_has_input);
+        nested_func->mergeWithInputPresence(place, rhs, arena, has_input, rhs_has_input);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override

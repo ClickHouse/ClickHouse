@@ -138,36 +138,6 @@ public:
             return nested_function->getName() + "OrDefault";
     }
 
-    [[nodiscard]] bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        if (!this->haveSameDefinition(rhs))
-            return false;
-
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        return nested_function->canMergeStateFromDifferentVariant(*rhs_nested);
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const override
-    {
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        if (input_presence_tracking == InputPresenceTracking::State)
-        {
-            nested_function->mergeWithInputPresence(
-                place, *rhs_nested, rhs_place, arena, inputPresence(place), rhs_place[rhs_nested->sizeOfData()]);
-            return;
-        }
-
-        nested_function->mergeStateFromDifferentVariant(place, *rhs_nested, rhs_place, arena);
-
-        const size_t rhs_size_of_data = rhs_nested->sizeOfData();
-        place[size_of_data] |= rhs_place[rhs_size_of_data];
-    }
-
     [[nodiscard]] bool isVersioned() const override
     {
         return nested_function->isVersioned();
@@ -366,7 +336,7 @@ public:
     {
         if (input_presence_tracking == InputPresenceTracking::State)
         {
-            nested_function->mergeWithInputPresence(place, *nested_function, rhs, arena, inputPresence(place), rhs[size_of_data]);
+            nested_function->mergeWithInputPresence(place, rhs, arena, inputPresence(place), rhs[size_of_data]);
             return;
         }
 
@@ -403,7 +373,7 @@ public:
     {
         if (input_presence_tracking == InputPresenceTracking::State)
         {
-            nested_function->mergeWithInputPresence(place, *nested_function, rhs, arena, inputPresence(place), rhs[size_of_data]);
+            nested_function->mergeWithInputPresence(place, rhs, arena, inputPresence(place), rhs[size_of_data]);
             return;
         }
 
@@ -489,7 +459,7 @@ public:
             if (!inner_type_->canBeInsideNullable())
                 return inner_type_;
 
-            return std::make_shared<DataTypeNullable>(inner_type_);
+            return make_intrusive<DataTypeNullable>(inner_type_);
         }
         else
         {

@@ -1,0 +1,9 @@
+no_key
+refused to start: 1, timed out: 0
+BAD_ARGUMENTS 1, SSH_EXCEPTION 0
+ecdsa_key_only
+refused to start: 1, timed out: 0
+BAD_ARGUMENTS 0, SSH_EXCEPTION 1
+ed25519_key_only
+refused to start: 1, timed out: 0
+BAD_ARGUMENTS 0, SSH_EXCEPTION 1

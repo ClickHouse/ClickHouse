@@ -160,8 +160,6 @@ template <typename Data>
 class AggregateFunctionDistinct final : public IAggregateFunctionHelper<AggregateFunctionDistinct<Data>>
 {
 private:
-    /// Not `IAggregateFunctionDataHelper`, because its `addBatchLookupTable8` is final, and it adds the rows one by one
-    /// for the functions that allocate memory in the arena, see `addBatchToNested`.
     static Data & data(AggregateDataPtr __restrict place) { return *reinterpret_cast<Data *>(place); }  /// NOLINT(readability-non-const-parameter)
     static const Data & data(ConstAggregateDataPtr __restrict place) { return *reinterpret_cast<const Data *>(place); }
 
@@ -421,6 +419,10 @@ public:
             row_begin, row_end, columns, arena, if_argument_pos, [&](size_t row) { return places[row] + place_offset; }, places, place_offset);
     }
 
+    /// The states of the rows are found in the lookup table inside the loop of `addBatchToNested`,
+    /// which is faster than to find them with a separate pass, and this class has only a few instantiations.
+    [[nodiscard]] bool hasAddBatchLookupTable8() const override { return true; }
+
     void addBatchLookupTable8(
         size_t row_begin, size_t row_end,
         AggregateDataPtr * map, size_t place_offset,
@@ -455,7 +457,7 @@ public:
     }
 
     void mergeWithInputPresence(
-        AggregateDataPtr place, const IAggregateFunction & /*rhs_function*/, ConstAggregateDataPtr rhs, Arena * arena,
+        AggregateDataPtr place, ConstAggregateDataPtr rhs, Arena * arena,
         UInt8 & has_input, UInt8 /*rhs_has_input*/) const override
     {
         /// `Distinct` serializes its history only, so rebuild admission from newly merged tuples, not the source's nested state.
@@ -569,22 +571,6 @@ public:
     [[nodiscard]] DataTypePtr getStateType() const override
     {
         return this->getStateTypeWithVersionOf(*nested_func);
-    }
-
-    [[nodiscard]] bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        /// Distinct state contains a history of unique values and can be merged across
-        /// variants without reading the nested function state from rhs
-        return this->haveSameDefinition(rhs);
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place,
-        const IAggregateFunction & /*rhs*/,
-        ConstAggregateDataPtr rhs_place,
-        Arena * arena) const override
-    {
-        this->merge(place, rhs_place, arena);
     }
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_func; }

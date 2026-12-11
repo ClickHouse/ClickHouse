@@ -114,38 +114,6 @@ public:
             return nested_function->getName() + "ArgMax";
     }
 
-    [[nodiscard]] bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        if (!this->haveSameDefinition(rhs))
-            return false;
-
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        return nested_function->canMergeStateFromDifferentVariant(*rhs_nested);
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const override
-    {
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        const size_t rhs_key_offset = ::Memory::alignUp(rhs_nested->sizeOfData(), alignof(Key));
-        const auto & rhs_key = *reinterpret_cast<const Key *>(rhs_place + rhs_key_offset);
-
-        if ((isMin && data(place).data().setIfSmaller(rhs_key.data(), arena))
-            || (!isMin && data(place).data().setIfGreater(rhs_key.data(), arena)))
-        {
-            resetNested(place);
-            nested_function->mergeStateFromDifferentVariant(place, *rhs_nested, rhs_place, arena);
-        }
-        else if (data(place).data().isEqualTo(rhs_key.data()))
-        {
-            nested_function->mergeStateFromDifferentVariant(place, *rhs_nested, rhs_place, arena);
-        }
-    }
-
     [[nodiscard]] bool isState() const override { return nested_function->isState(); }
 
     [[nodiscard]] bool isVersioned() const override { return nested_function->isVersioned(); }
@@ -238,24 +206,21 @@ public:
     InputPresenceTracking getInputPresenceTracking() const override { return InputPresenceTracking::State; }
 
     void mergeWithInputPresence(
-        AggregateDataPtr place, const IAggregateFunction & rhs_function, ConstAggregateDataPtr rhs, Arena * arena,
+        AggregateDataPtr place, ConstAggregateDataPtr rhs, Arena * arena,
         UInt8 & has_input, UInt8 rhs_has_input) const override
     {
-        auto rhs_nested = rhs_function.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-        const size_t rhs_key_offset = ::Memory::alignUp(rhs_nested->sizeOfData(), alignof(Key));
-        const auto & rhs_key = *reinterpret_cast<const Key *>(rhs + rhs_key_offset);
+        const auto & rhs_key = data(rhs);
 
         if ((isMin && data(place).data().setIfSmaller(rhs_key.data(), arena))
             || (!isMin && data(place).data().setIfGreater(rhs_key.data(), arena)))
         {
             resetNested(place);
             has_input = 0;
-            nested_function->mergeWithInputPresence(place, *rhs_nested, rhs, arena, has_input, rhs_has_input);
+            nested_function->mergeWithInputPresence(place, rhs, arena, has_input, rhs_has_input);
         }
         else if (data(place).data().isEqualTo(rhs_key.data()))
         {
-            nested_function->mergeWithInputPresence(place, *rhs_nested, rhs, arena, has_input, rhs_has_input);
+            nested_function->mergeWithInputPresence(place, rhs, arena, has_input, rhs_has_input);
         }
     }
 

@@ -458,6 +458,49 @@ public:
         }
     }
 
+    void addBatchSinglePlaceNotNull(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr __restrict place,
+        const IColumn ** columns,
+        const UInt8 * null_map,
+        Arena * arena,
+        ssize_t) const final
+    {
+        if (filter_is_only_null)
+            return;
+
+        const size_t filter_column_num = number_of_arguments - 1;
+        auto final_null_flags = std::make_unique_for_overwrite<UInt8[]>(row_end);
+        std::copy(null_map + row_begin, null_map + row_end, final_null_flags.get() + row_begin);
+
+        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+        for (size_t arg = 0; arg < number_of_arguments; ++arg)
+        {
+            if (is_nullable[arg])
+            {
+                const ColumnNullable & nullable_col = assert_cast<const ColumnNullable &>(*columns[arg]);
+                const UInt8 * col_null_map = nullable_col.getNullMapData().data();
+                for (size_t row = row_begin; row < row_end; ++row)
+                    final_null_flags[row] |= col_null_map[row];
+                nested_columns[arg] = &nullable_col.getNestedColumn();
+            }
+            else
+                nested_columns[arg] = columns[arg];
+        }
+
+        const UInt8 * filter_values = assert_cast<const ColumnUInt8 &>(*nested_columns[filter_column_num]).getData().data();
+        for (size_t row = row_begin; row < row_end; ++row)
+            final_null_flags[row] |= !filter_values[row];
+
+        if (memoryIsByte(final_null_flags.get(), row_begin, row_end, 1))
+            return;
+
+        this->setFlag(place);
+        this->nested_function->addBatchSinglePlaceNotNull(
+            row_begin, row_end, this->nestedPlace(place), nested_columns.data(), final_null_flags.get(), arena, -1);
+    }
+
     void addBatch( /// NOLINT
         size_t row_begin,
         size_t row_end,
@@ -480,30 +523,6 @@ public:
         ssize_t) const final
     {
         addBatchImpl<true>(row_begin, row_end, places, place_offset, columns, arena);
-    }
-
-    void addBatchLookupTable8(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr * map,
-        size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
-        const UInt8 * key,
-        const IColumn ** columns,
-        Arena * arena) const override
-    {
-        /// The generic implementation calls `add` row by row, which is slow for some nested functions
-        /// (example: the conversion of `Variant` arguments). Resolve the places and add the rows in one batch instead.
-        PaddedPODArray<AggregateDataPtr> places(row_end);
-        for (size_t i = row_begin; i < row_end; ++i)
-        {
-            AggregateDataPtr & place = map[key[i]];
-            if (unlikely(!place))
-                init(place);
-            places[i] = place;
-        }
-
-        addBatchImpl<true>(row_begin, row_end, places.data(), place_offset, columns, arena);
     }
 
 #if USE_EMBEDDED_COMPILER
