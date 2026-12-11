@@ -1,0 +1,208 @@
+---
+title: 'ClickHouse utilise-t-il la cryptographie post-quantique ?'
+sidebarTitle: 'Cryptographie post-quantique'
+slug: /resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography
+description: 'Les données au repos dans ClickHouse sont chiffrées avec AES, qu’un ordinateur quantique ne sait pas casser. Les données en transit sont protégées par l’échange de clés hybride post-quantique X25519MLKEM768 de TLS 1.3, négocié par défaut et pouvant être imposé par configuration.'
+doc_type: 'reference'
+date: 2026-12-02
+tags: ['Security and Authentication', 'Concepts', 'Server Admin']
+keywords: ['post-quantum', 'PQC', 'quantum', 'ML-KEM', 'X25519MLKEM768', 'ML-DSA', 'TLS', 'encryption', 'AES', 'harvest now decrypt later']
+---
+
+Oui. La confidentialité des données dans ClickHouse ne repose sur aucune cryptographie qu’un ordinateur quantique sait casser :
+
+* **Les données au repos** sont chiffrées avec AES, un algorithme de chiffrement symétrique. Il n’y a ni échange de clés ni étape à clé publique : un ordinateur quantique n’a donc rien à attaquer avec l’algorithme de Shor.
+* **Les données en transit** sont protégées par TLS 1.3 avec l’échange de clés hybride post-quantique `X25519MLKEM768`. Depuis la version 25.11, ClickHouse le négocie par défaut avec tout client qui le prend en charge, et peut être configuré pour refuser tout autre mécanisme.
+* **L’interface SSH** négocie elle aussi un échange de clés hybride post-quantique dans les versions actuelles.
+
+La suite de cette page présente les détails, les commandes permettant de les vérifier sur votre propre serveur, ainsi que les limites : ce qui n’est pas encore post-quantique, et pourquoi c’est moins important.
+
+## Ce qu&#39;un ordinateur quantique compromet {#what-a-quantum-computer-breaks}
+
+Un ordinateur quantique suffisamment puissant n&#39;affecte pas de la même manière deux catégories de cryptographie :
+
+* **La cryptographie à clé publique fondée sur la factorisation et le logarithme discret** (RSA, Diffie-Hellman, courbes elliptiques) est cassée par l&#39;algorithme de Shor. Dans TLS, ces algorithmes remplissent deux fonctions : l&#39;échange de clés, qui produit les clés servant à chiffrer une session, et les signatures, qui authentifient le serveur.
+* **La cryptographie symétrique et les fonctions de hachage** (AES, ChaCha20, SHA-2) ne sont affectées que par l&#39;algorithme de Grover, qui accélère une recherche brute-force de façon au mieux quadratique. Une clé de 256 bits conserve une marge de sécurité de 128 bits, même dans ce modèle.
+
+C&#39;est l&#39;échange de clés qui est urgent. Un attaquant peut enregistrer aujourd&#39;hui du trafic chiffré et le déchiffrer dès qu&#39;un ordinateur quantique existera (« récolter maintenant, déchiffrer plus tard ») : les données envoyées aujourd&#39;hui avec un échange de clés classique sont donc déjà exposées à une future machine. Les signatures obéissent à une autre logique : pour en falsifier une, il faut disposer de l&#39;ordinateur quantique au moment même de la connexion, et cela reste sans effet sur les sessions enregistrées par le passé.
+
+Les algorithmes post-quantiques remplacent les algorithmes vulnérables. Le NIST a normalisé les trois premiers le 2024-08-13 : ML-KEM pour l&#39;échange de clés ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)), ainsi que ML-DSA et SLH-DSA pour les signatures ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final)).
+
+## Données au repos {#data-at-rest}
+
+Les fonctionnalités de chiffrement des données stockées utilisent AES avec une clé que vous fournissez :
+
+| Fonctionnalité                                                                                                | Algorithmes                                                     | Clé                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| [Disques chiffrés](/fr/concepts/features/configuration/server-config/storing-data#encrypted-virtual-file-system) | `AES_128_CTR` (par défaut), `AES_192_CTR`, `AES_256_CTR`        | `key` ou `key_hex` du disque dans la configuration du serveur                                                         |
+| [Codecs de chiffrement](/fr/reference/statements/create/table/codec#encryption-codecs) pour les colonnes         | `AES_128_GCM_SIV`, `AES_256_GCM_SIV`                            | [`encryption_codecs`](/fr/reference/settings/server-settings/settings/other#encryption) dans la configuration du serveur |
+| [`encrypt`, `decrypt`](/fr/reference/functions/regular-functions/encryption-functions) et fonctions associées    | AES avec des clés de 128, 192 ou 256 bits, dans plusieurs modes | Un argument de la fonction                                                                                            |
+
+La clé est lue depuis la configuration ou transmise dans la requête, puis utilisée directement pour chiffrer et déchiffrer. Rien n&#39;est négocié et rien n&#39;est encapsulé avec une clé publique : ces fonctionnalités n&#39;ont donc jamais reposé sur une cryptographie vulnérable aux attaques quantiques.
+
+L&#39;algorithme de Grover est la seule attaque quantique applicable, et elle est loin d&#39;être réalisable en pratique : [le NIST juge](https://csrc.nist.gov/projects/post-quantum-cryptography/faqs) « quite likely that Grover&#39;s algorithm will provide little or no advantage in attacking AES, and AES 128 will remain secure for decades to come » (très probable que l&#39;algorithme de Grover n&#39;apporte que peu ou pas d&#39;avantage pour attaquer AES, et qu&#39;AES 128 reste sûr pour les décennies à venir). Si votre politique exige malgré tout une marge de sécurité face à cette attaque, comme le fait [CNSA 2.0](https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF), utilisez des clés de 256 bits. Pour un disque chiffré, il faut alors définir explicitement l&#39;algorithme, car la valeur par défaut est `AES_128_CTR` :
+
+```xml
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <disk_encrypted>
+                <type>encrypted</type>
+                <disk>disk_local</disk>
+                <path>encrypted/</path>
+                <algorithm>AES_256_CTR</algorithm>
+                <key_hex>00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff</key_hex>
+            </disk_encrypted>
+        </disks>
+    </storage_configuration>
+</clickhouse>
+```
+
+Deux éléments échappent au périmètre de ClickHouse :
+
+* **La transmission de la clé.** Si la clé parvient au serveur depuis un gestionnaire de secrets ou un système de déploiement, le canal qui l’achemine doit lui aussi être post-quantique.
+* **Le chiffrement assuré par le fournisseur de stockage.** Le chiffrement côté serveur d’un stockage d’objet ou d’un périphérique de blocs est réalisé par le fournisseur avec ses propres clés. Dans ClickHouse Cloud, les données au repos sont chiffrées avec des [clés AES-256](/fr/products/cloud/features/security#encryption).
+
+## Données en transit {#data-in-transit}
+
+Cette section décrit TLS lorsque la terminaison est assurée par le serveur ClickHouse lui-même. Une connexion qui transite par un proxy ou un répartiteur de charge assurant la terminaison TLS négocie ce que ce composant prend en charge : utilisez les commandes de la section [Comment vérifier](#how-to-check) pour déterminer le comportement d&#39;un endpoint.
+
+### Ce qui est négocié par défaut {#what-is-negotiated-by-default}
+
+ClickHouse utilise OpenSSL 3.5, qui implémente ML-KEM et privilégie le groupe hybride `X25519MLKEM768` ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024)) en TLS 1.3. Ce groupe combine deux échanges de clés, le X25519 classique et le ML-KEM-768 post-quantique, et dérive les clés de session à partir des deux résultats.
+
+La session reste sécurisée tant que l&#39;un des deux n&#39;est pas cassé. C&#39;est pourquoi on déploie un hybride plutôt que ML-KEM seul : la cryptographie fondée sur les réseaux euclidiens est plus récente que celle des courbes elliptiques, et sa cryptanalyse est un domaine de recherche actif, mais aucune avancée dans ce domaine ne peut rendre une connexion hybride plus faible que la connexion classique qu&#39;elle remplace.
+
+Avec la configuration par défaut :
+
+* Le serveur accepte `X25519MLKEM768` et le sélectionne dès que le client l&#39;annonce comme pris en charge. Il le sélectionne également lorsque la première proposition du client était un partage de clé classique : le serveur demande alors au client d&#39;effectuer une nouvelle tentative avec le groupe hybride.
+* En tant que client, ClickHouse propose `X25519MLKEM768` en premier. Cela concerne `clickhouse-client`, les connexions entre serveurs pour les requêtes distribuées et la réplication, ainsi que les connexions HTTPS sortantes, comme celles des fonctions de table `url` et `s3`.
+* Le serveur comme le client se rabattent sur un échange de clés classique (X25519, courbes NIST) ou sur TLS 1.2 si l&#39;autre partie ne prend rien de mieux en charge.
+
+Cela s&#39;applique à tous les ports TLS du serveur : l&#39;interface HTTPS, le protocole natif (`tcp_port_secure`), le port HTTPS interserveur, les protocoles réseau MySQL et PostgreSQL, gRPC, ainsi que le port client et le port Raft de ClickHouse Keeper.
+
+L&#39;échange de clés est la seule partie de TLS qui change. Les données sont chiffrées avec les mêmes suites de chiffrement symétriques qu&#39;auparavant, `TLS_AES_256_GCM_SHA384` par défaut.
+
+### Versions {#versions}
+
+L&#39;échange de clés hybride est disponible dans toutes les versions compilées avec OpenSSL 3.5 ou une version ultérieure :
+
+* ClickHouse 25.11 et versions ultérieures.
+* La version LTS 25.8, à partir de la 25.8.23.
+
+Les versions antérieures, y compris les 25.9 et 25.10, négocient un échange de clés classique sur courbes elliptiques. Pour vérifier avec quoi votre serveur a été compilé :
+
+```sql
+SELECT value FROM system.build_options WHERE name = 'OPENSSL_VERSION';
+```
+
+```text
+   ┌─value─┐
+1. │ 3.5.9 │
+   └───────┘
+```
+
+### Les deux parties doivent y contribuer {#it-takes-both-sides}
+
+L&#39;échange de clés étant négocié, le client doit lui aussi prendre en charge le groupe hybride. C&#39;est le cas des clients construits sur OpenSSL 3.5 ou version ultérieure, ainsi que de `clickhouse-client` 25.11 ou version ultérieure, de Go 1.24 ou version ultérieure et des versions actuelles de Chrome et de Firefox. Ce n&#39;est plus une rareté : au 2026-12-01, Cloudflare [indique](https://blog.cloudflare.com/pq-is-still-safe/) que 73 % du trafic humain qu&#39;il traite bénéficie d&#39;un chiffrement post-quantique.
+
+Un client qui ne prend pas en charge le groupe hybride parvient tout de même à se connecter, au moyen d&#39;un échange de clés classique, sauf si vous [exigez](#how-to-require-it) le groupe hybride.
+
+### Comment vérifier {#how-to-check}
+
+Avec OpenSSL 3.5 ou version ultérieure sur la machine cliente, connectez-vous à n&#39;importe quel port TLS du serveur :
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -brief </dev/null
+```
+
+```text
+CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_256_GCM_SHA384
+Peer certificate: CN=clickhouse.example.com
+Hash used: SHA256
+Signature type: rsa_pss_rsae_sha256
+Verification: OK
+Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+La dernière ligne indique l&#39;échange de clés. `curl -v` l&#39;affiche également, comme troisième champ :
+
+```text
+* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 / X25519MLKEM768 / RSASSA-PSS
+```
+
+Pour vérifier que le serveur refuse un échange de clés classique une fois que vous avez [rendu obligatoire](#how-to-require-it) l&#39;échange hybride, proposez uniquement X25519. La poignée de main doit échouer :
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -groups X25519 -brief </dev/null
+```
+
+### Comment l’imposer {#how-to-require-it}
+
+Par défaut, le serveur privilégie l’échange de clés hybride, sans toutefois l’imposer. Pour refuser les échanges de clés classiques, restreignez la liste des groupes TLS. La section [`openSSL`](/fr/reference/settings/server-settings/settings/other#openssl) de la configuration du serveur ne propose aucune option pour la liste des groupes ; celle-ci doit donc être définie dans un fichier de configuration OpenSSL, que ClickHouse ne charge que si la variable d’environnement `OPENSSL_CONF` pointe vers ce fichier.
+
+Créez le fichier, par exemple `/etc/clickhouse-server/openssl-pq.cnf` :
+
+```ini
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+Groups = X25519MLKEM768
+MinProtocol = TLSv1.3
+```
+
+Définissez ensuite la variable pour le processus serveur. Avec systemd, exécutez `sudo systemctl edit clickhouse-server` et ajoutez :
+
+```ini
+[Service]
+Environment=OPENSSL_CONF=/etc/clickhouse-server/openssl-pq.cnf
+```
+
+Avec Docker, passez `-e OPENSSL_CONF=/etc/clickhouse-server/openssl-pq.cnf` et montez le fichier. Redémarrez ensuite le serveur.
+
+Trois points à connaître avant de procéder :
+
+* **Conservez `MinProtocol = TLSv1.3`.** Les groupes post-quantiques n’existent qu’en TLS 1.3. Si la liste des groupes est restreinte alors que TLS 1.2 reste autorisé, un client TLS 1.2 ne peut plus utiliser d’échange de clés à courbe elliptique et se rabat sur l’échange de clés RSA, qui n’est ni post-quantique ni doté de [confidentialité persistante](/fr/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy).
+* **Le paramètre s’applique à l’ensemble du processus** : tous les ports TLS listés ci-dessus, mais aussi les connexions que le serveur établit en tant que client. Chaque pair doit prendre en charge le groupe hybride, y compris les autres serveurs ClickHouse, les endpoints de stockage d’objet et les sources des dictionnaires et des fonctions de table. Tout pair qui ne le prend pas en charge est refusé avec l’erreur `handshake failure`.
+* **Chaque client doit le prendre en charge**, faute de quoi il ne peut plus se connecter.
+
+OpenSSL propose d’autres groupes post-quantiques, que vous pouvez lister dans `Groups` en les séparant par des deux-points. `SecP256r1MLKEM768` et `SecP384r1MLKEM1024` sont les hybrides avec courbes NIST définis dans la même RFC, destinés aux politiques qui exigent ces courbes ou ML-KEM-1024. Des groupes reposant uniquement sur ML-KEM, comme `MLKEM1024`, sont également disponibles, mais ils renoncent à la protection de la partie classique ; privilégiez donc les hybrides.
+
+Le même fichier fonctionne pour `clickhouse-client` et les autres outils ClickHouse, si vous souhaitez un client qui refuse de se connecter à un serveur sans échange de clés post-quantique.
+
+## Authentification {#authentication}
+
+L’authentification est le domaine où la cryptographie classique subsiste, et celui où son remplacement est le moins urgent. L’échéance dépend de l’arrivée de l’ordinateur quantique, et non des enregistrements effectués aujourd’hui : le plan de transition du NIST ([IR 8547](https://csrc.nist.gov/pubs/ir/8547/final)) déclare obsolètes après 2030 les algorithmes de signature et d’échange de clés vulnérables aux attaques quantiques, puis les interdit après 2035.
+
+* **Les certificats serveur** sont généralement signés avec RSA ou ECDSA, comme partout ailleurs sur Internet. Pour les casser, il faut disposer d’un ordinateur quantique au moment même de la connexion, afin d’emprunter l’identité du serveur, et cela ne révèle rien des sessions enregistrées auparavant. ClickHouse est prêt pour leur remplacement : il charge des certificats dotés de clés ML-DSA et s’en sert pour authentifier les connexions TLS 1.3, à condition que votre autorité de certification les émette et que vos clients puissent les vérifier (OpenSSL 3.5 ou version ultérieure).
+* **Les mots de passe** sont stockés sous forme de valeurs de hachage, par exemple `sha256_password` et `bcrypt_password`, que l’algorithme de Shor ne menace pas.
+* **Les clés SSH et les certificats client** utilisés pour authentifier les utilisateurs reposent sur des signatures classiques ; le raisonnement est le même que pour les certificats serveur.
+
+## Interface SSH {#ssh-interface}
+
+L&#39;[interface SSH](/fr/concepts/features/connect-to-clickhouse/protocols/ssh) n&#39;utilise pas TLS et dispose de son propre mécanisme d&#39;échange de clés. Avec un client OpenSSH récent, elle négocie `mlkem768x25519-sha256`, un hybride de ML-KEM-768 et de X25519, à partir de ClickHouse 26.7, ainsi que dans les versions LTS à partir de 25.8.31 et 26.3.20.
+
+Les versions antérieures négocient, selon la version, soit `sntrup761x25519-sha512`, également un échange de clés hybride post-quantique fondé sur Streamlined NTRU Prime, soit l&#39;algorithme classique `curve25519-sha256`. Pour le vérifier, recherchez la ligne `kex: algorithm` dans la sortie de `ssh -v` :
+
+```text
+debug1: kex: algorithm: mlkem768x25519-sha256
+```
+
+## Résumé {#summary}
+
+|                             | Algorithme                 | Post-quantique | Notes                                                                                                                                                     |
+| --------------------------- | -------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Données au repos            | AES-128, AES-192, AES-256  | Oui            | Symétrique. Utilisez des clés de 256 bits pour conserver une marge face à l&#39;algorithme de Grover.                                                     |
+| Chiffrement de session TLS  | AES-GCM, ChaCha20-Poly1305 | Oui            | Symétrique. AES-256-GCM par défaut.                                                                                                                       |
+| Échange de clés TLS         | `X25519MLKEM768`           | Oui            | Par défaut depuis la version 25.11 lorsque le client le prend en charge. Peut être rendu obligatoire.                                                     |
+| Échange de clés SSH         | `mlkem768x25519-sha256`    | Oui            | Par défaut depuis la version 26.7 avec les clients OpenSSH récents.                                                                                       |
+| Authentification TLS et SSH | RSA, ECDSA, Ed25519        | Non            | Non exposée aux attaques de type « récolter maintenant, déchiffrer plus tard » (collecter maintenant, déchiffrer plus tard). Les certificats ML-DSA sont pris en charge. |
+| Stockage des mots de passe  | SHA-256, bcrypt            | Oui            | Fonctions de hachage.                                                                                                                                     |

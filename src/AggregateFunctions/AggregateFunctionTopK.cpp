@@ -20,6 +20,7 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/KeyHolderHelpers.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -94,7 +95,7 @@ public:
         , is_approx_top_k(is_approx_top_k_)
     {}
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         if (is_approx_top_k)
             return  is_weighted ? "approx_top_sum" : "approx_top_k";
@@ -127,7 +128,7 @@ public:
         return std::make_shared<DataTypeArray>(argument_types_[0]);
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void ensureCapacity(AggregateFunctionTopKData<T>::Set & set) const
     {
@@ -142,7 +143,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -182,7 +183,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -218,7 +219,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
         if constexpr (is_weighted)
             set.insert(data[0], length * columns[1]->getUInt(0));
         else
@@ -336,7 +337,7 @@ public:
         : IAggregateFunctionDataHelper<AggregateFunctionTopKGenericData, AggregateFunctionTopKGeneric<is_plain_column, is_weighted>>(argument_types_, params, createResultType(argument_types_, include_counts_))
         , threshold(threshold_), reserved(reserved_), include_counts(include_counts_), is_approx_top_k(is_approx_top_k_) {}
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         if (is_approx_top_k)
             return  is_weighted ? "approx_top_sum" : "approx_top_k";
@@ -376,7 +377,7 @@ public:
         return std::make_shared<DataTypeArray>(argument_types_[0]);
     }
 
-    bool allocatesMemoryInArena() const override
+    [[nodiscard]] bool allocatesMemoryInArena() const override
     {
         return true;
     }
@@ -599,7 +600,8 @@ AggregateFunctionPtr createAggregateFunctionTopK(const std::string & name, const
 
         if (!is_approx_top_k || params.size() == 1)
         {
-            reserved = threshold * load_factor;
+            /// Bounded right below; the product only wraps once an operand is already out of range.
+            reserved = common::mulIgnoreOverflow(threshold, load_factor);
         }
 
         if (reserved > DB::TOP_K_MAX_SIZE || load_factor > DB::TOP_K_MAX_SIZE || threshold > DB::TOP_K_MAX_SIZE)

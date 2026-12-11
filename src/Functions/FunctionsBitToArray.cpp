@@ -33,7 +33,7 @@ namespace ErrorCodes
 namespace
 {
 
-using BitToArrayTypes = TypeList<UInt8, UInt16, UInt32, UInt64, UInt128, UInt256, Int8, Int16, Int32, Int64, Int128, Int256>;
+using BitToArrayTypes = TypeList<UInt8, UInt16, UInt32, UInt64, UInt128, UInt256, UInt512, Int8, Int16, Int32, Int64, Int128, Int256, Int512>;
 
 class FunctionBitmaskToList final : public IFunction
 {
@@ -41,25 +41,25 @@ public:
     static constexpr auto name = "bitmaskToList";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionBitmaskToList>(); }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    size_t getNumberOfArguments() const override { return 1; }
-    bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    String getSignatureString() const override { return "(Integer) -> String"; }
+    [[nodiscard]] String getSignatureString() const override { return "(Integer) -> String"; }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         return std::make_shared<DataTypeString>();
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         ColumnPtr res;
         TypeListUtils::forEach(BitToArrayTypes{}, [&]<typename T>(TypeList<T>)
@@ -95,13 +95,13 @@ private:
     }
 
     template <typename T>
-    ColumnPtr executeType(const ColumnsWithTypeAndName & columns, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr executeType(const ColumnsWithTypeAndName & columns, size_t input_rows_count) const
     {
         if (const ColumnVector<T> * col_from = checkAndGetColumn<ColumnVector<T>>(columns[0].column.get()))
         {
             auto col_to = ColumnString::create();
 
-            const typename ColumnVector<T>::Container & vec_from = col_from->getData();
+            typename ColumnVector<T>::ContainerView vec_from = col_from->getData();
             ColumnString::Chars & data_to = col_to->getChars();
             ColumnString::Offsets & offsets_to = col_to->getOffsets();
             data_to.resize(input_rows_count * 2);
@@ -130,18 +130,18 @@ public:
     static constexpr auto name = "bitmaskToArray";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionBitmaskToArray>(); }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    size_t getNumberOfArguments() const override { return 1; }
-    bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    String getSignatureString() const override { return "(T : Integer) -> Array(T)"; }
+    [[nodiscard]] String getSignatureString() const override { return "(T : Integer) -> Array(T)"; }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     template <typename T>
     bool tryExecute(const IColumn * column, ColumnPtr & out_column) const
@@ -156,7 +156,7 @@ public:
             typename ColumnVector<T>::Container & res_values = col_values->getData();
             ColumnArray::Offsets & res_offsets = col_offsets->getData();
 
-            const typename ColumnVector<T>::Container & vec_from = col_from->getData();
+            typename ColumnVector<T>::ContainerView vec_from = col_from->getData();
             size_t size = vec_from.size();
             res_offsets.resize(size);
             res_values.reserve(size * 2);
@@ -181,7 +181,7 @@ public:
         return false;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
     {
         const IColumn * in_column = arguments[0].column.get();
         ColumnPtr out_column;
@@ -192,12 +192,14 @@ public:
             tryExecute<UInt64>(in_column, out_column) ||
             tryExecute<UInt128>(in_column, out_column) ||
             tryExecute<UInt256>(in_column, out_column) ||
+            tryExecute<UInt512>(in_column, out_column) ||
             tryExecute<Int8>(in_column, out_column) ||
             tryExecute<Int16>(in_column, out_column) ||
             tryExecute<Int32>(in_column, out_column) ||
             tryExecute<Int64>(in_column, out_column) ||
             tryExecute<Int128>(in_column, out_column) ||
-            tryExecute<Int256>(in_column, out_column))
+            tryExecute<Int256>(in_column, out_column) ||
+            tryExecute<Int512>(in_column, out_column))
             return out_column;
 
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}",
@@ -211,23 +213,23 @@ public:
     static constexpr auto name = "bitPositionsToArray";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionBitPositionsToArray>(); }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    size_t getNumberOfArguments() const override { return 1; }
-    bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    String getSignatureString() const override { return "(Integer) -> Array(UInt64)"; }
+    [[nodiscard]] String getSignatureString() const override { return "(Integer) -> Array(UInt64)"; }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     template <typename T>
     ColumnPtr executeType(const IColumn * column, size_t input_rows_count) const
@@ -242,7 +244,7 @@ public:
         auto & result_array_values_data = result_array_values->getData();
         auto & result_array_offsets_data = result_array_offsets->getData();
 
-        auto & vec_from = col_from->getData();
+        const auto & vec_from = col_from->getData();
         result_array_offsets_data.resize(input_rows_count);
         result_array_values_data.reserve(input_rows_count * 2);
 
@@ -286,7 +288,7 @@ public:
         return result_column;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const IColumn * in_column = arguments[0].column.get();
         ColumnPtr result_column;

@@ -1,4 +1,5 @@
 #include <Columns/ColumnString.h>
+#include <Formats/FormatSettings.h>
 #include <Columns/ColumnStringHelpers.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -10,6 +11,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/formatString.h>
 #include <IO/WriteHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <ranges>
 
@@ -32,19 +34,19 @@ public:
         return std::make_shared<ConcatImpl>(name, is_injective);
     }
 
-    String getName() const override { return function_name; }
+    [[nodiscard]] String getName() const override { return function_name; }
 
-    bool isVariadic() const override { return true; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
 
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    bool isInjective(const ColumnsWithTypeAndName &) const override { return injective; }
+    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return injective; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         /// Accept zero or at least two arguments, but not exactly one: a single argument hits the
         /// passthrough in `executeImpl` that returns the input column unchanged, which would
@@ -55,12 +57,12 @@ public:
         return "() -> String OR (Any, Any, ...) -> String";
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         return std::make_shared<DataTypeString>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         if (arguments.empty())
         {
@@ -83,7 +85,7 @@ private:
     const char * function_name;
     bool injective;
 
-    ColumnPtr executeBinary(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr executeBinary(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
     {
         const IColumn * c0 = arguments[0].column.get();
         const IColumn * c1 = arguments[1].column.get();
@@ -110,14 +112,14 @@ private:
         return col_res;
     }
 
-    ColumnPtr executeFormatImpl(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr executeFormatImpl(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
     {
         const size_t num_arguments = arguments.size();
         chassert(num_arguments >= 2);
 
         auto col_res = ColumnString::create();
-        VectorWithMemoryTracking<const ColumnString::Chars *> data(num_arguments);
-        VectorWithMemoryTracking<const ColumnString::Offsets *> offsets(num_arguments);
+        VectorWithMemoryTracking<std::optional<ColumnString::CharsView>> data(num_arguments);
+        VectorWithMemoryTracking<std::optional<ColumnString::OffsetsView>> offsets(num_arguments);
         VectorWithMemoryTracking<size_t> fixed_string_sizes(num_arguments);
         VectorWithMemoryTracking<std::optional<String>> constant_strings(num_arguments);
         VectorWithMemoryTracking<ColumnString::MutablePtr> converted_col_ptrs(num_arguments);
@@ -129,13 +131,13 @@ private:
             if (const ColumnString * col = checkAndGetColumn<ColumnString>(column.get()))
             {
                 has_column_string = true;
-                data[i] = &col->getChars();
-                offsets[i] = &col->getOffsets();
+                data[i] = col->getChars();
+                offsets[i] = col->getOffsets();
             }
             else if (const ColumnFixedString * fixed_col = checkAndGetColumn<ColumnFixedString>(column.get()))
             {
                 has_column_fixed_string = true;
-                data[i] = &fixed_col->getChars();
+                data[i] = fixed_col->getChars();
                 fixed_string_sizes[i] = fixed_col->getN();
             }
             else if (const ColumnConst * const_col = checkAndGetColumnConstStringOrFixedString(column.get()))
@@ -163,8 +165,8 @@ private:
 
                 /// Same as the normal `ColumnString` branch
                 has_column_string = true;
-                data[i] = &converted_col_ptrs[i]->getChars();
-                offsets[i] = &converted_col_ptrs[i]->getOffsets();
+                data[i] = converted_col_ptrs[i]->getChars();
+                offsets[i] = converted_col_ptrs[i]->getOffsets();
             }
         }
 
