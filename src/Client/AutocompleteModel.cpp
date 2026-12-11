@@ -51,15 +51,6 @@ bool AutocompleteModel::isTokenLiteral(const DB::Token & token) const
         || toUpperCaseString(token.begin, token.end) == "NULL");
 }
 
-bool AutocompleteModel::isTokenOperator(const DB::Token & prev_token, const DB::Token & token) const
-{
-    if (token.type == DB::TokenType::Asterisk)
-    {
-        return isTokenIdentifier(prev_token) || isTokenLiteral(prev_token);
-    }
-    return operator_types.contains(token.type) || bare_words_operators.contains(toUpperCaseString(token.begin, token.end));
-}
-
 bool AutocompleteModel::isBadRec(const std::string & rec) const
 {
     if (rec.empty() || rec == bos || rec == literal_placeholder)
@@ -332,21 +323,4 @@ const std::unordered_set<std::string> AutocompleteModel::bare_words_operators{
     "GLOBAL NOT IN",
     "EXISTS",
     "NOT EXISTS",
-};
-
-const std::unordered_set<DB::TokenType> AutocompleteModel::operator_types{
-    // arithm
-    DB::TokenType::Plus,
-    DB::TokenType::Minus,
-    DB::TokenType::Asterisk,
-    DB::TokenType::Percent,
-
-    // comparison
-    DB::TokenType::Equals,
-    DB::TokenType::NotEquals,
-    DB::TokenType::GreaterOrEquals,
-    DB::TokenType::LessOrEquals,
-    DB::TokenType::Less,
-    DB::TokenType::Greater,
-    DB::TokenType::Spaceship,
 };

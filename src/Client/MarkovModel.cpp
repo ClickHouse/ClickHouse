@@ -138,40 +138,11 @@ const NGram::SuffixStats * NGram::getSuffixStats(std::span<const std::string> sp
     return nullptr;
 }
 
-const NGram::SuffixStats * NGram::getSuffixStats(const std::vector<std::string> & key) const
-{
-    if (context_size == 1)
-    {
-        return &bigram_suffix_stats;
-    }
-    auto it = suffix_map.find(key);
-    if (it != suffix_map.end())
-    {
-        return &it->second;
-    }
-    return nullptr;
-}
-
 bool NGram::contains(std::span<const std::string> span_key) const
 {
     auto it = map.find(span_key);
     bool result = it != map.end();
     return result;
-}
-
-bool NGram::contains(const std::vector<std::string> & key) const
-{
-    return map.contains(key);
-}
-
-size_t NGram::size() const
-{
-    return map.size();
-}
-
-const auto & NGram::at(const std::vector<std::string> & key) const
-{
-    return map.at(key);
 }
 
 const NGram::UnigramsWithStats & NGram::at(std::span<const std::string> span_key) const
@@ -182,10 +153,6 @@ const NGram::UnigramsWithStats & NGram::at(std::span<const std::string> span_key
         throw std::out_of_range("NGramMap key not found");
     }
     return it->second;
-}
-
-void NGram::printMap() const
-{
 }
 
 void NGram::update(std::span<const std::string> context, const std::string & word, size_t timestamp)
@@ -299,14 +266,6 @@ KneserNey::KneserNey(size_t order_) : order(order_), ngrams(initializeNgrams(ord
 {
 }
 
-void KneserNey::printCounts() const
-{
-    for (const auto & map : ngrams)
-    {
-        map.printMap();
-    }
-}
-
 bool KneserNey::isContextNew(std::span<const std::string> context) const
 {
     size_t context_size = context.size();
@@ -339,23 +298,6 @@ std::pair<long double, long double> KneserNey::continuationCounts(const std::str
     }
 
     return {higher_order_ngrams_with_word_count, total};
-}
-
-long double KneserNey::prefixCounts(std::span<const std::string> context) const
-{
-    long double result = 0;
-
-    if (context.empty() || context.size() + 1 > order)
-    {
-        throw std::invalid_argument("KneserNey::prefixCounts Context must have from 1 to order - 1 elements");
-    }
-
-    const auto & ngrams_map = ngrams[context.size() - 1];
-    if (ngrams_map.contains(context))
-    {
-        result = ngrams_map.at(context).getWeightedCount();
-    }
-    return result;
 }
 
 std::pair<long double, long double> KneserNey::calcAlphaGamma(const std::string & word, std::span<const std::string> context) const
@@ -445,16 +387,6 @@ long double KneserNey::score(std::string word, std::span<const std::string> cont
     return alpha + gamma * score(word, context_without_first);
 }
 
-size_t KneserNey::totalNgramsCount() const
-{
-    size_t res = 0;
-    for (const auto & map : ngrams)
-    {
-        res += map.size();
-    }
-    return res;
-}
-
 std::vector<KneserNey::Prediction> KneserNey::predictNext(
     std::span<const std::string> context, size_t n_words_to_predict, const std::function<bool(const std::string &)> & filter) const
 {
@@ -512,82 +444,6 @@ std::vector<KneserNey::Prediction> KneserNey::predictNext(
 
     return most_probable_words;
 }
-
-std::string KneserNey::predictNext(std::span<const std::string> context) const
-{
-    if (unigrams.unigram_map.empty())
-    {
-        return "";
-    }
-    long double max_score = -1;
-
-    const std::string * best_word = nullptr;
-
-    size_t count = 0;
-    for (const auto & word_with_count : words_sorted_by_freq)
-    {
-        if (count >= n_most_frequent_to_rank)
-            break;
-        count++;
-
-        long double cur_score = score(word_with_count.word, context);
-        if (cur_score > max_score)
-        {
-            best_word = &word_with_count.word;
-            max_score = cur_score;
-        }
-    }
-
-    return best_word ? *best_word : std::string();
-}
-
-std::pair<std::string, long double> KneserNey::predictNextWithProb(std::span<const std::string> context) const
-{
-    if (unigrams.unigram_map.empty())
-    {
-        return {"", 0.0};
-    }
-
-    long double total_score = 0;
-    long double max_score = -1;
-
-    const std::string * best_word = nullptr;
-
-    size_t count = 0;
-    for (const auto & word_with_count : words_sorted_by_freq)
-    {
-        if (count >= n_most_frequent_to_rank)
-            break;
-        count++;
-
-        long double cur_score = score(word_with_count.word, context);
-        total_score += cur_score;
-        if (cur_score > max_score)
-        {
-            best_word = &word_with_count.word;
-            max_score = cur_score;
-        }
-    }
-
-    return {best_word ? *best_word : std::string(), max_score / total_score};
-}
-
-
-void KneserNey::addExample(std::span<const std::string> tokens)
-{
-    chassert(tokens.size() >= order);
-
-    const auto & last_word = tokens.back();
-
-    for (size_t i = 0; i + 1 < order; ++i)
-    {
-        std::span<const std::string> context = tokens.subspan(tokens.size() - order + i, order - (i + 1));
-        ngrams[context.size() - 1].update(context, last_word, timestamp);
-    }
-
-    updateUnigrams(unigrams, last_word, timestamp);
-}
-
 
 void KneserNey::addFullQuery(std::span<const std::string> tokens)
 {

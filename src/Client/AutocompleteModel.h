@@ -36,22 +36,20 @@ private:
     static const std::string literal_placeholder;
 
     const static std::unordered_set<std::string> bare_words_operators;
-    const static std::unordered_set<DB::TokenType> operator_types;
 
-    bool isBareWordEqualToString(const DB::Token & token, const std::string & str) const;
+    [[nodiscard]] bool isBareWordEqualToString(const DB::Token & token, const std::string & str) const;
 
-    bool isTokenIdentifier(const DB::Token & token) const;
-    bool isTokenLiteral(const DB::Token & token) const;
-    bool isTokenOperator(const DB::Token & prev_token, const DB::Token & token) const;
+    [[nodiscard]] bool isTokenIdentifier(const DB::Token & token) const;
+    [[nodiscard]] bool isTokenLiteral(const DB::Token & token) const;
 
     void squashTokens(std::vector<DB::Token> & tokens, size_t start_index, size_t end_index, const std::string & operator_literal) const;
     void squashOperatorTokens(std::vector<DB::Token> & tokens) const;
 
-    std::vector<std::string> tokensToStrings(const std::vector<DB::Token> & tokens) const;
+    [[nodiscard]] std::vector<std::string> tokensToStrings(const std::vector<DB::Token> & tokens) const;
 
     /// Drop candidates that must not or cannot usefully be shown: the padding marker, the literal
     /// placeholder, empty strings, and punctuation-only tokens.
-    bool isBadRec(const std::string & rec) const;
+    [[nodiscard]] bool isBadRec(const std::string & rec) const;
 
 public:
     struct Prediction
