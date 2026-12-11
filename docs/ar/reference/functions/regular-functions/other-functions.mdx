@@ -6105,6 +6105,67 @@ Received exception:
 Code: 395. DB::Exception: Too many. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
 ```
 
+## timeAttribute {#timeAttribute}
+
+أُضيف في: v26.12.0
+
+تُعيد سمة الوقت للصف الحالي من الدفق، أي وقت الحدث الخاص به.
+
+بالنسبة إلى صف من جدول يُقرأ باستخدام `STREAM ... WATERMARK FOR column AS expression`، تكون القيمة المُعادة هي قيمة ذلك العمود.
+لا تُعدّ هذه القيمة عمودًا من أعمدة الجدول، ولذلك لا يمكن استخدام الدالة في `PREWHERE`.
+
+<Note>
+  هذه الدالة غير حتمية: قد تُعيد نتائج مختلفة عند استدعائها بالوسيطات نفسها.
+</Note>
+
+**الصيغة**
+
+```sql
+timeAttribute()
+```
+
+**الأسماء البديلة**: `rowTime`
+
+**الوسيطات**
+
+* لا يوجد.
+
+**القيمة المُعادة**
+
+تُعيد سمة الوقت للصف الحالي، بنوع العمود `WATERMARK FOR`. [`Date`](/ar/reference/data-types/date) أو [`Date32`](/ar/reference/data-types/date32) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`DateTime64`](/ar/reference/data-types/datetime64)
+
+**أمثلة**
+
+**وقت كل صف في الدفق**
+
+```sql title=Query
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2);
+
+SELECT x, timeAttribute()
+FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+ORDER BY x;
+```
+
+```response title=Response
+┌─x─┬─────timeAttribute()─┐
+│ 1 │ 2025-01-01 00:00:10 │
+│ 2 │ 2025-01-01 00:00:20 │
+└───┴─────────────────────┘
+```
+
 ## toColumnTypeName {#toColumnTypeName}
 
 أُضيف في: v1.1.0
