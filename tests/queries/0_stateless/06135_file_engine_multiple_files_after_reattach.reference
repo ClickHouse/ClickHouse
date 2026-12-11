@@ -18,6 +18,9 @@ without the setting	f.json	10
 0
 2
 10
+-- a glob reads only the files it matches, even if it matches a single file
+?	glob0.json	1
+{}	glob0.json	1
 -- TRUNCATE of a table without a path
 after truncate	0
 -- TRUNCATE of a table with a path

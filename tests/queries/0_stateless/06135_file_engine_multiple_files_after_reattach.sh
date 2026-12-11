@@ -60,6 +60,14 @@ $CLICKHOUSE_CLIENT -q "
     SELECT x FROM file('${DIR}/o.json', 'JSON', 'x UInt64') SETTINGS engine_file_allow_create_multiple_files = 1, max_threads = 1;
 "
 
+echo "-- a glob reads only the files it matches, even if it matches a single file"
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO FUNCTION file('${DIR}/glob0.json', 'JSON', 'x UInt64') SELECT 1;
+    INSERT INTO FUNCTION file('${DIR}/glob0.1.json', 'JSON', 'x UInt64') SELECT 2;
+    SELECT '?', _file, x FROM file('${DIR}/glob?.json', 'JSON', 'x UInt64') ORDER BY _file ${MULTIPLE_SETTINGS};
+    SELECT '{}', _file, x FROM file('${DIR}/glob{0,9}.json', 'JSON', 'x UInt64') ORDER BY _file ${MULTIPLE_SETTINGS};
+"
+
 echo "-- TRUNCATE of a table without a path"
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_trunc_dir (x UInt64) ENGINE = File(JSON);

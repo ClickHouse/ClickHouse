@@ -1960,6 +1960,7 @@ StorageFile::FileSource StorageFile::FileSource::parse(const String & source, co
     /// writes must not be unlocked by that, because the source still selected files by pattern.
     /// So ask whether a collapse actually happened rather than whether the source looks globbed.
     res.with_globs = res.paths.size() > 1 || collapsed_a_match;
+    res.is_glob_pattern = filename.find_first_of("*?{") != std::string::npos;
 
     if (res.archive_info)
     {
@@ -2172,6 +2173,7 @@ StorageFile::StorageFile(FileSource file_source_, CommonArguments args)
 {
     paths = std::move(file_source_.paths);
     is_path_with_globs = file_source_.with_globs;
+    is_path_glob_pattern = file_source_.is_glob_pattern;
     path_for_partitioned_write = std::move(file_source_.path_for_partitioned_write);
     archive_info = std::move(file_source_.archive_info);
     total_bytes_to_read = file_source_.total_bytes_to_read;
@@ -4725,8 +4727,8 @@ Strings StorageFile::getPathsSnapshot() const
 Strings StorageFile::getPathsForQuery(const ContextPtr & context) const
 {
     Strings snapshot = getPathsSnapshot();
-    /// The writer creates numbered files only next to a single plain path.
-    if (snapshot.empty() || use_table_fd || archive_info || is_path_with_globs || distributed_processing
+    /// Only a single plain path gets its numbered files: a glob reads only what it matches, even a single file.
+    if (snapshot.empty() || use_table_fd || archive_info || is_path_with_globs || is_path_glob_pattern || distributed_processing
         || !context->getSettingsRef()[Setting::engine_file_allow_create_multiple_files])
         return snapshot;
 

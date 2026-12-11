@@ -72,6 +72,8 @@ public:
     {
         Strings paths;
         bool with_globs = false;
+        /// Unlike `with_globs`, also set when the glob matches a single file.
+        bool is_glob_pattern = false;
         size_t total_bytes_to_read = 0;
         String path_for_partitioned_write;
         std::optional<String> format_from_filenames; /// Set if we managed to figure out which file format is used from the names of the file(s).
@@ -251,6 +253,7 @@ private:
     String path_for_partitioned_write;
 
     bool is_path_with_globs = false;
+    bool is_path_glob_pattern = false;
 
     /// These buffers are needed for schema inference when data source
     /// is file descriptor. See getTableStructureFromFileDescriptor.
