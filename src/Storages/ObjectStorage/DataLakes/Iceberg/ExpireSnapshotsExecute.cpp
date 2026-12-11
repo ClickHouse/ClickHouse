@@ -382,7 +382,8 @@ ExpiredFiles collectExpiredFiles(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
-    Int32 table_format_version)
+    Int32 table_format_version,
+    const Poco::JSON::Array::Ptr & table_partition_specs)
 {
     const auto & path_resolver = persistent_table_components.path_resolver;
 
@@ -442,7 +443,7 @@ ExpiredFiles collectExpiredFiles(
 
                 auto entries_handle = getManifestFileEntriesHandle(
                     object_storage, persistent_table_components, context, log,
-                    manifest_entry, current_schema_id, table_format_version);
+                    manifest_entry, current_schema_id, table_format_version, table_partition_specs);
 
                 for (const auto & entry : entries_handle.getFilesWithoutDeleted(FileContentType::DATA))
                 {
@@ -801,15 +802,17 @@ ExpireSnapshotsResult expireSnapshots(
         /// The files of the expired snapshots that none of `retained_snapshots` and `retained_statistics_paths` references.
         auto collect_expired_files = [&](const Poco::JSON::Array::Ptr & retained_snapshots,
                                          const std::vector<Iceberg::IcebergPathFromMetadata> & retained_statistics_paths,
-                                         Int32 table_format_version)
+                                         Int32 table_format_version,
+                                         const Poco::JSON::Array::Ptr & table_partition_specs)
         {
             auto retained = collectSnapshotReferencedFiles(
-                retained_snapshots, object_storage, persistent_table_components, context, log, current_schema_id, table_format_version);
+                retained_snapshots, object_storage, persistent_table_components, context, log, current_schema_id, table_format_version,
+                table_partition_specs);
             /// A Puffin file can hold both deletion vectors and statistics.
             retained.data_file_paths.insert(retained_statistics_paths.begin(), retained_statistics_paths.end());
             return collectExpiredFiles(
                 partition.expired_manifest_list_paths, expired_statistics_paths, retained, object_storage, persistent_table_components,
-                context, log, current_schema_id, table_format_version);
+                context, log, current_schema_id, table_format_version, table_partition_specs);
         };
 
         /// Collected before the commit, so that a failure to read the retained snapshots fails the whole request.
@@ -819,7 +822,8 @@ ExpireSnapshotsResult expireSnapshots(
             expired_files = collect_expired_files(
                 partition.retained_snapshots,
                 collectStatisticsPaths(metadata, partition.expired_snapshot_ids, /*expired=*/ false),
-                metadata->getValue<Int32>(Iceberg::f_format_version));
+                metadata->getValue<Int32>(Iceberg::f_format_version),
+                Iceberg::tryGetPartitionSpecs(metadata));
 
         if (options.dry_run)
         {
@@ -852,7 +856,8 @@ ExpireSnapshotsResult expireSnapshots(
                 committed_metadata->has(Iceberg::f_snapshots) ? committed_metadata->getArray(Iceberg::f_snapshots)
                                                               : Poco::JSON::Array::Ptr(new Poco::JSON::Array),
                 collectStatisticsPaths(committed_metadata, {}, /*expired=*/ false),
-                committed_metadata->getValue<Int32>(Iceberg::f_format_version));
+                committed_metadata->getValue<Int32>(Iceberg::f_format_version),
+                Iceberg::tryGetPartitionSpecs(committed_metadata));
         }
         else
         {

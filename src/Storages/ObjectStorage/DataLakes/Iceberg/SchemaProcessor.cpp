@@ -2068,6 +2068,20 @@ Poco::JSON::Array::Ptr tryGetPartitionSpecs(const Poco::JSON::Object::Ptr & meta
     return specs;
 }
 
+bool hasPartitionSpecWithFields(const Poco::JSON::Array::Ptr & specs, const Poco::JSON::Array::Ptr & fields)
+{
+    if (!specs)
+        return false;
+    for (UInt32 i = 0; i < specs->size(); ++i)
+    {
+        const auto spec = specs->getObject(i);
+        const auto spec_fields = spec ? spec->getArray(f_fields) : nullptr;
+        if (spec_fields && partitionSpecsAreEqual(spec_fields, fields))
+            return true;
+    }
+    return false;
+}
+
 
 std::shared_ptr<NamesAndTypesList> IcebergSchemaProcessor::getClickHouseTableSchemaById(Int32 id)
 {

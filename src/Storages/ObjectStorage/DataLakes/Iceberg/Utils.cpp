@@ -1067,6 +1067,19 @@ void checkEntries(
     }
 }
 
+/// Field ids are assigned by position only when no field of the partition spec has one.
+void checkPartitionFieldIds(const Poco::JSON::Array::Ptr & fields, std::string_view field_path, const String & metadata_file_path)
+{
+    const auto field_ids = getPartitionSpecFieldIds(fields);
+    const auto missing = std::ranges::count_if(field_ids, [](const auto & field_id) { return !field_id; });
+    if (missing != 0)
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Iceberg table metadata file '{}' has invalid field '{}': {} of its {} partition fields have no '{}'. "
+            "Field ids are assigned by position only when no field has one",
+            metadata_file_path, field_path, missing, field_ids.size(), f_field_id);
+}
+
 Int64 getLastUpdatedMs(const Poco::JSON::Object & metadata, const String & metadata_file_path)
 {
     checkField(metadata, {f_last_updated_ms, MetadataFieldType::Int64, 1}, 1, "", metadata_file_path);
@@ -1104,7 +1117,17 @@ void validateTableMetadata(const Poco::JSON::Object & metadata, const String & m
     checkEntries(metadata, f_partition_specs, partition_spec_fields, format_version, metadata_file_path, "", partition_field_fields);
     /// The deprecated `partition-spec` is ignored when `partition-specs` is present.
     if (metadata.isNull(f_partition_specs))
+    {
         checkEntries(metadata, f_partition_spec, partition_field_fields, format_version, metadata_file_path);
+        checkPartitionFieldIds(metadata.getArray(f_partition_spec), f_partition_spec, metadata_file_path);
+    }
+    else
+    {
+        const auto specs = metadata.getArray(f_partition_specs);
+        for (UInt32 i = 0; i < specs->size(); ++i)
+            checkPartitionFieldIds(
+                specs->getObject(i)->getArray(f_fields), fmt::format("{}[{}].{}", f_partition_specs, i, f_fields), metadata_file_path);
+    }
     checkEntries(metadata, f_sort_orders, sort_order_fields, format_version, metadata_file_path, "", sort_field_fields);
     checkEntries(metadata, f_snapshots, snapshot_fields, format_version, metadata_file_path);
     checkEntries(metadata, f_snapshot_log, snapshot_log_fields, format_version, metadata_file_path);
