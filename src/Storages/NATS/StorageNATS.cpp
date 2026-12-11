@@ -1535,6 +1535,7 @@ void registerStorageNATS(StorageFactory & factory)
             .defers_only_without_dependent_views = true,
             .is_streaming = true,
             .source_access_type = AccessTypeObjects::Source::NATS,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = NATSSettings::hasBuiltin,
         },
         Documentation{
