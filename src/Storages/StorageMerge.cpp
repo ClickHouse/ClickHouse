@@ -2911,14 +2911,14 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                         if (!granted_select_on_all_tables)
                         {
                             const auto columns_to_check = VirtualColumnUtils::filterVirtualColumns(all_column_names, storage_snapshot->metadata, VirtualsKind::All, VirtualsMaterializationPlace::All);
-                            /// `_partition_value` of a child carries the values of child columns, checked below from the snapshot the read uses.
+                            /// Reading `_partition_value` also checks its source columns in the child, which needs the snapshot.
                             const bool reads_partition_value = std::ranges::any_of(all_column_names, [](const String & column_name)
                             {
                                 return column_name == PartitionValueColumn::name || column_name.starts_with(PartitionValueColumn::name + '.');
                             });
-                            /// The snapshot is needed only to resolve a dotted name, which can be a subcolumn, or `_partition_value`.
-                            /// Without one there is nothing to resolve, and taking the snapshot here would refresh every data lake
-                            /// child before the time limit is checked between the children in `createChildrenPlans`.
+                            /// Only a dotted name can be a subcolumn. Without one there is nothing to resolve, and taking the
+                            /// snapshot here would refresh every data lake child before the time limit is checked between
+                            /// the children in `createChildrenPlans`.
                             if (reads_partition_value || std::ranges::any_of(columns_to_check, [](const String & column_name) { return column_name.contains('.'); }))
                             {
                                 /// A query referencing a subcolumn (e.g. `t.a` for a `Tuple` column `t`) keeps the
