@@ -107,7 +107,6 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     if (total_number_of_distinct_values)
         aggregation_stats.estimated_rows = toUInt64Saturating(*total_number_of_distinct_values);
 
-    /// The groups keep the input's assumed key when they are its rows, or a product of NDVs clamped to an estimate.
     aggregation_stats.estimate_assumes_unique_key = input_stats.estimate_assumes_unique_key && !aggregator_params.keys.empty()
         && (aggregation_stats.estimated_rows == input_stats.estimated_rows || multiplies_clamped_ndv);
 

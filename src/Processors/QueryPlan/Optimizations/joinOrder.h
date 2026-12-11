@@ -45,7 +45,6 @@ struct DPJoinEntry
     double selectivity = 0.0;
     std::optional<UInt64> estimated_rows = {};
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};
-    /// `SelectivityEstimate::assumesUniqueKey` of the selectivity `estimated_rows` was computed from.
     bool selectivity_assumes_unique_key = false;
 
     /// For join nodes

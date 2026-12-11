@@ -1294,8 +1294,6 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     const auto & optimization_settings = query_graph_builder.context->optimization_settings;
     const UInt64 cluster_id = ++optimization_settings.join_reorder_next_cluster_id;
 
-    /// Two relations have no order to choose, only the build side, which an estimate that assumes a unique key
-    /// cannot choose: the written sides stay.
     std::optional<bool> join_swap_table = optimization_settings.join_swap_table;
     if (!join_swap_table && query_graph.relation_stats.size() == 2
         && std::ranges::any_of(query_graph.relation_stats, [](const RelationStats & relation) { return relation.estimate_assumes_unique_key; }))

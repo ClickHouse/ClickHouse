@@ -1307,7 +1307,7 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::solve()
         /// of the join methods when merge joins compete.
         double rows_cost{.0};
         double sel{.0};
-        bool assumes_unique_key{false}; /// `SelectivityEstimate::assumesUniqueKey` of `sel`
+        bool assumes_unique_key{false};
         JoinKind kind{JoinKind::Inner};
         JoinStrictness strictness{JoinStrictness::All};
         JoinMethod method{JoinMethod::Hash};

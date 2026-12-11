@@ -76,7 +76,6 @@ struct RelationEstimateInfo
     /// A relation composed of sub-joins is rendered as the chain only, without its own estimate.
     bool composite = false;
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};
-    /// `estimated_rows` rests on a join key assumed unique for lack of NDV, see `joinEstimateAssumesUniqueKey`.
     bool estimate_assumes_unique_key = false;
 
     /// `name[source~rows]`, e.g. `a[no_stats~1000]`, `b[100]`, `c[hint~?]`.
