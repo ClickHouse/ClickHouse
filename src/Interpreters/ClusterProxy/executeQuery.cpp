@@ -857,7 +857,7 @@ void executeQuery(
     {
         Scalars scalars = context->hasQueryContext() ? context->getQueryContext()->getScalars() : Scalars{};
         scalars.emplace(
-            "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shards), std::make_shared<DataTypeUInt32>(), "_shard_count"}});
+            "_shard_count", Block{{DataTypeUInt32().createColumnConst(1, shards), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
         auto external_tables = context->getExternalTables();
 
         auto plan = std::make_unique<QueryPlan>();
@@ -923,8 +923,8 @@ static constexpr auto SHARD_NUM_CLUSTER_COLUMN = "_cluster_for_parallel_replicas
 Block makeShardNumScalar(UInt32 shard_num, const String & shard_scope_identity)
 {
     return Block{
-        {DataTypeUInt32().createColumnConst(1, shard_num), std::make_shared<DataTypeUInt32>(), "_shard_num"},
-        {DataTypeString().createColumnConst(1, shard_scope_identity), std::make_shared<DataTypeString>(), SHARD_NUM_CLUSTER_COLUMN}};
+        {DataTypeUInt32().createColumnConst(1, shard_num), make_intrusive<DataTypeUInt32>(), "_shard_num"},
+        {DataTypeString().createColumnConst(1, shard_scope_identity), make_intrusive<DataTypeString>(), SHARD_NUM_CLUSTER_COLUMN}};
 }
 
 /// The `_shard_num` scalar shipped by the initiator of a distributed query, or `nullopt` when this query is

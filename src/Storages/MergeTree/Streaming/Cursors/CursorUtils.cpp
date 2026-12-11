@@ -121,8 +121,8 @@ FilterDAGInfo buildPartitionFilter(
 
     chassert(partition_input && bn_input && bo_input);
 
-    const auto string_type = std::make_shared<DataTypeString>();
-    const auto int64_type = std::make_shared<DataTypeInt64>();
+    const auto string_type = make_intrusive<DataTypeString>();
+    const auto int64_type = make_intrusive<DataTypeInt64>();
     const auto & partition_const = dag.addColumn(string_type->createColumnConst(1, partition_id), string_type, "_partition_id_const");
     const auto & end_const = dag.addColumn(int64_type->createColumnConst(1, end_block_number), int64_type, "_end_block_number_const");
     const auto & last_bn_const = dag.addColumn(int64_type->createColumnConst(1, last_emitted_position.block_number), int64_type, "_last_bn_const");
