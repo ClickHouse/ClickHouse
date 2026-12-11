@@ -28,8 +28,8 @@ constexpr std::array group_placements = {
     GroupPlacement{MetricGroupKey::Right, Kind::join, "Build", {}},
     GroupPlacement{MetricGroupKey::HashTable, Kind::join, "HashTable", {}},
     GroupPlacement{MetricGroupKey::Buffer, Kind::join, "Buffer", {}},
-    /// Only whether the step spilled is under `Statistics`; the bytes of a join are fields of its sides.
-    GroupPlacement{MetricGroupKey::Spill, Kind::common, "Spill", {}},
+    /// The total bytes the step spilled; a join also has the bytes of each side as fields of that side.
+    GroupPlacement{MetricGroupKey::Spill, Kind::common, "Spilled", {}},
     /// At the step only when the stage they belong to did not run; otherwise they are moved into it.
     GroupPlacement{MetricGroupKey::Build, Kind::join, "Build", {}},
     GroupPlacement{MetricGroupKey::RuntimeFilter, Kind::runtime_filter, "", {}},

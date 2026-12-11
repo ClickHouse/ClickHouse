@@ -581,7 +581,7 @@ private:
             if (key == MetricGroupKey::RuntimeFilter)
                 renderRuntimeFilter(group, prefix);
             else if (key == MetricGroupKey::Spill)
-                renderSpill(prefix);
+                renderSpill(group, prefix);
             else if (placement.single_value)
             {
                 const std::string_view name = toString(*placement.single_value);
@@ -608,10 +608,11 @@ private:
 
     /// Mirrors `printRuntimeFilterGroup`: the type, then the reason if the filter is disabled, then the
     /// optional details, e.g. `Runtime filter (disabled: bloom filter saturated, size 524.29 KB, set bits 0.07%)`.
-    /// Whether the step spilled. A join tells how much from each side on the line of that side.
-    void renderSpill(const String & prefix)
+    /// The bytes the step spilled. A join also tells how much from each side on the line of that side.
+    void renderSpill(const PlanView & spilled, const String & prefix)
     {
-        out << prefix << toString(MetricGroupKey::Spill) << ": yes\n";
+        out << prefix << toString(MetricGroupKey::Spill) << ": " << toString(MetricKey::Spilled) << " "
+            << formatMetricValue(MetricKey::Spilled, spilled) << "\n";
     }
 
     void renderRuntimeFilter(const PlanView & group, const String & prefix)

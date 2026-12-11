@@ -24,7 +24,7 @@ INSERT INTO plans FORMAT JSONEachRow {"id": 3, "plan": {"Version": 1, "Root": 1,
 INSERT INTO plans (id) VALUES (4);
 
 -- A step that spilled says so, and a join also says how much from each side.
-INSERT INTO plans FORMAT JSONEachRow {"id": 5, "plan": {"Version": 1, "Root": 2, "Nodes": [{"NodeId": 2, "NodeType": "Join", "Children": [1], "Statistics": {"Spill": true, "Join": {"Probe": {"Spilled": 1048576}, "Build": {"Spilled": 2097152}}}}, {"NodeId": 1, "NodeType": "Sorting", "Statistics": {"Spill": true}}]}}
+INSERT INTO plans FORMAT JSONEachRow {"id": 5, "plan": {"Version": 1, "Root": 2, "Nodes": [{"NodeId": 2, "NodeType": "Join", "Children": [1], "Statistics": {"Spilled": 3145728, "Join": {"Probe": {"Spilled": 1048576}, "Build": {"Spilled": 2097152}}}}, {"NodeId": 1, "NodeType": "Sorting", "Statistics": {"Spilled": 524288}}]}}
 
 -- A version this server does not read renders as an error of its own row, so the other rows of a query
 -- over the query log still render.

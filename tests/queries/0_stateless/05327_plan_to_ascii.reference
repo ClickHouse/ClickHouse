@@ -72,10 +72,10 @@ Expression
 5	Join
 │  Probe side: spilled 1.05 MB
 │  Build side: spilled 2.10 MB
-│  Spill: yes
+│  Spill: spilled 3.15 MB
 │  I/O: rows 0 → 0
 └──Sorting
-      Spill: yes
+      Spill: spilled 524.29 KB
       I/O: rows 0 → 0
 6	Error: unsupported query plan version 99, this server reads version 1
 7	T

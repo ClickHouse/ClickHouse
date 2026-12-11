@@ -55,8 +55,8 @@ constexpr std::string_view type_template =
                     "Step Tuple(Numerator Float64, Denominator Float64), "
                     "Branch Tuple(Numerator Float64, Denominator Float64)), "
                 "Main {stage}, "
-                /// Whether the step wrote data to temporary files.
-                "Spill Bool, "
+                /// The compressed bytes the step wrote to temporary files; zero when it did not spill.
+                "Spilled UInt64, "
 
                 /// The sides of a join by their role: it builds from one side, such as a hash table, and
                 /// probes it with the rows of the other. Each holds the stage of that role and what the
@@ -368,9 +368,9 @@ private:
 
     void writeStatistics(PlanValue & statistics, const AnalyzedStepData & data)
     {
-        /// Whether the step spilled is told by its `Spill` group, and by the bytes a partial merge join
-        /// flushed from its build side, which it reports with that side instead.
-        bool spilled = false;
+        /// The bytes come from its `Spill` group, and from the bytes a partial merge join flushed from
+        /// its build side, which it reports with that side instead.
+        UInt64 spilled = 0;
 
         for (const auto & group : data.step_metric_groups)
         {
@@ -387,28 +387,28 @@ private:
                     writeConcurrency(statistics, group);
                     break;
                 case MetricGroupKey::Spill:
-                    spilled |= writeSpill(statistics, group, data.join_sides_swapped);
+                    spilled += writeSpill(statistics, group, data.join_sides_swapped);
                     break;
                 default:
-                    spilled |= writeGroup(statistics, group, data.join_sides_swapped);
+                    spilled += writeGroup(statistics, group, data.join_sides_swapped);
                     break;
             }
         }
 
         if (spilled)
-            statistics.set(placementOf(MetricGroupKey::Spill).field, true);
+            statistics.set(placementOf(MetricGroupKey::Spill).field, spilled);
 
         for (const auto & stage : data.stage_reports)
             writeStage(statistics, stage);
     }
 
-    /// Returns whether the group reports bytes spilled from a side of a join.
-    bool writeGroup(PlanValue & statistics, const MetricGroup & group, bool join_sides_swapped)
+    /// Returns the bytes the group reports spilled from a side of a join.
+    UInt64 writeGroup(PlanValue & statistics, const MetricGroup & group, bool join_sides_swapped)
     {
         const auto & placement = joinSidePlacement(group.key, join_sides_swapped);
         auto & target = statistics.at(joinPath(placement.kind, placement.field));
 
-        bool spilled = false;
+        UInt64 spilled = 0;
         for (const auto & metric : group.metrics)
         {
             auto value = metricToField(metric);
@@ -432,7 +432,7 @@ private:
                         "The metric group `{}` has an unnamed metric, which the query plan column has no field for",
                         toString(group.key));
                 if (metric.key == MetricKey::Spilled)
-                    spilled |= isNonZero(metric);
+                    spilled += spilledBytes(metric);
                 if (value->getType() == Field::Types::String)
                     text_size += value->safeGet<String>().size();
                 target.set(fieldName(metric.key), std::move(*value));
@@ -441,32 +441,32 @@ private:
         return spilled;
     }
 
-    /// Whether the step spilled, as `Statistics.Spill`, and for a join the bytes it spilled from each
-    /// side, as `Spilled` of `Join.Build` and `Join.Probe`. Returns whether it spilled.
-    static bool writeSpill(PlanValue & statistics, const MetricGroup & group, bool join_sides_swapped)
+    /// For a join, the bytes it spilled from each side, as `Spilled` of `Join.Build` and `Join.Probe`.
+    /// Returns the bytes the step spilled, which go to `Statistics.Spilled`.
+    static UInt64 writeSpill(PlanValue & statistics, const MetricGroup & group, bool join_sides_swapped)
     {
-        bool spilled = false;
+        UInt64 spilled = 0;
         for (const auto & metric : group.metrics)
         {
             switch (metric.key)
             {
-                /// The `yes`/`no` summary a join puts first in the group, for the display.
+                /// The `yes`/`no` summary a join puts first in the group, for the display. It is `yes`
+                /// exactly when the bytes that follow are not zero.
                 case MetricKey::Unnamed:
                 {
                     const auto * text = std::get_if<std::string>(&metric.value);
                     if (!text || (*text != "yes" && *text != "no"))
                         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unexpected value of the summary of the `Spill` group");
-                    spilled |= *text == "yes";
                     break;
                 }
                 case MetricKey::Spilled:
-                    spilled |= isNonZero(metric);
+                    spilled += spilledBytes(metric);
                     break;
                 /// Named by the children of the step, as the `Left` and `Right` groups are.
                 case MetricKey::LeftSpilled:
                 case MetricKey::RightSpilled:
                 {
-                    spilled |= isNonZero(metric);
+                    spilled += spilledBytes(metric);
                     const auto side = metric.key == MetricKey::LeftSpilled ? MetricGroupKey::Left : MetricGroupKey::Right;
                     const auto & placement = joinSidePlacement(side, join_sides_swapped);
                     if (auto value = metricToField(metric))
@@ -481,15 +481,15 @@ private:
         return spilled;
     }
 
-    static bool isNonZero(const StepMetric & metric)
+    static UInt64 spilledBytes(const StepMetric & metric)
     {
-        return std::visit([&](const auto & value) -> bool
+        return std::visit([&](const auto & value) -> UInt64
         {
             using T = std::decay_t<decltype(value)>;
             if constexpr (std::is_same_v<T, std::monostate>)
-                return false;
-            else if constexpr (std::is_arithmetic_v<T>)
-                return value != T{0};
+                return 0;
+            else if constexpr (std::is_integral_v<T>)
+                return value;
             else
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The spilled bytes `{}` are not a number", toString(metric.key));
         }, metric.value);

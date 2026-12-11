@@ -48,7 +48,7 @@ SELECT
     n.Statistics.Join.Probe.Processors > 0,
     n.Statistics.Join.Probe.WallClockTimeNs <= query_plan.ExecutionTimeNs,
     n.Statistics.Aggregate.MemoryBytes,
-    n.Statistics.Spill,
+    n.Statistics.Spilled,
     n.Statistics.Join.Build.Spilled,
     n.Statistics.Join.Probe.Spilled
 FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
@@ -80,17 +80,17 @@ SELECT
 FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_swap' AND n.NodeType = 'Join';
 
-SELECT '-- a grace hash join that spilled reports the bytes of each side';
+SELECT '-- a grace hash join that spilled reports the bytes of each side, and their total';
 SELECT
-    n.Statistics.Spill,
+    n.Statistics.Spilled = n.Statistics.Join.Build.Spilled + n.Statistics.Join.Probe.Spilled,
     n.Statistics.Join.Build.Spilled > 0,
     n.Statistics.Join.Probe.Spilled > 0
 FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_grace' AND n.NodeType = 'Join';
 
-SELECT '-- a sort that spilled says so, and reports its stages';
+SELECT '-- a sort that spilled reports the bytes, and its stages';
 SELECT
-    n.Statistics.Spill,
+    n.Statistics.Spilled > 0,
     n.Statistics.Sort.Sorting.Processors > 0,
     n.Statistics.Join.Build.Processors
 FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
