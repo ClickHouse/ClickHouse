@@ -150,6 +150,7 @@
 #include <Server/CloudPlacementInfo.h>
 #include <Server/DistributedQuery/ExchangeConnections.h>
 #include <Server/DistributedQuery/ExchangeServer.h>
+#include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <Server/HTTP/HTTPServer.h>
 #include <Server/HTTP/HTTPServerConnectionFactory.h>
 #include <Server/StatelessWorker/StatelessWorkerEndpoint.h>
@@ -292,6 +293,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 disk_connections_rcvbuf;
     extern const ServerSettingsUInt64 disk_connections_sndbuf;
     extern const ServerSettingsUInt64 streaming_exchange_rcvbuf;
+    extern const ServerSettingsUInt64 distributed_query_temporary_files_remover_threads;
+    extern const ServerSettingsUInt64 distributed_query_temporary_files_remover_max_pending_files;
     extern const ServerSettingsUInt64 streaming_exchange_sndbuf;
     extern const ServerSettingsBool dns_allow_resolve_names_to_ipv4;
     extern const ServerSettingsBool dns_allow_resolve_names_to_ipv6;
@@ -2409,6 +2412,12 @@ try
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "ExchangeServer is not supported on this platform");
     #endif
 
+    DistributedQueryTemporaryFilesRemover::instance().start(
+        server_settings[ServerSetting::distributed_query_temporary_files_remover_threads],
+        server_settings[ServerSetting::distributed_query_temporary_files_remover_max_pending_files]);
+    /// Runs after the wait for the queries, so the remover gets the temporary files of all of them.
+    SCOPE_EXIT({ DistributedQueryTemporaryFilesRemover::instance().shutdown(std::chrono::seconds(10)); });
+
     /// Set up caches.
 
     JemallocCacheArena::setEnabled(server_settings[ServerSetting::use_separate_cache_arena]);
@@ -3246,6 +3255,8 @@ try
             }
 
             global_context->updateStorageConfiguration(config());
+            /// The object storage for the temporary files of distributed queries is created again from the new config.
+            global_context->resetDistributedQueryTemporaryFilesStorage();
             global_context->updateInterserverCredentials(config());
 
             {

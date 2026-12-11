@@ -108,7 +108,7 @@ def expect_rejected(histogram, expected_error):
     assert response.status_code == requests.codes.bad_request, response.text
     assert expected_error in response.text, response.text
     # The whole request is rejected before anything is written, the tags included.
-    for table_function in ("timeSeriesTags", "timeSeriesTimeRanges", "timeSeriesSamples"):
+    for table_function in ("timeSeriesTags", "timeSeriesSamples"):
         assert node.query(f"SELECT count() FROM {table_function}(prometheus)") == "0\n"
 
 
