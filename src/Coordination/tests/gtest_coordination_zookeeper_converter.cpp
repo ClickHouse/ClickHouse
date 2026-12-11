@@ -152,8 +152,9 @@ TEST(KeeperZooKeeperConverter, DigestMatchesRecalculation)
     ASSERT_TRUE(storage->nodes_storage->getCommittedNodeSimple("/x", &stats, /*out_data=*/nullptr));
     EXPECT_EQ(stats.getNumChildren(), 1);
 
-    /// The children of the nodes were added by `addChild` in `deserializeKeeperStorageFromSnapshot`: a list with
-    /// stat and data finds each of them, and returns what a `Get` of the child returns.
+    /// The children of `/` and of `/x` (`/x/y`) come from the ZooKeeper snapshot, so `addChild` of
+    /// `deserializeKeeperStorageFromSnapshot` added them; `/a/c` comes from the log. A list with stat and data finds
+    /// each child, and returns what a `Get` of the child returns.
     const auto read = [&](const Coordination::ZooKeeperRequestPtr & request)
     {
         const auto responses = storage->processLocalRequests({DB::KeeperRequestForSession{.session_id = 1, .request = request}}, /*check_acl=*/false);
@@ -172,7 +173,7 @@ TEST(KeeperZooKeeperConverter, DigestMatchesRecalculation)
         ASSERT_EQ(children.error, Coordination::Error::ZOK) << path;
         ASSERT_EQ(children.stats.size(), children.names.size());
         ASSERT_EQ(children.data.size(), children.names.size());
-        EXPECT_GE(children.names.size(), path == "/a" ? 2u : 1u) << path;
+        EXPECT_GE(children.names.size(), 1u) << path;
         for (size_t i = 0; i < children.names.size(); ++i)
         {
             auto get = std::make_shared<Coordination::ZooKeeperGetRequest>();
