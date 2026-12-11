@@ -19,6 +19,7 @@ import http.server
 import json
 import os
 import re
+import socketserver
 import urllib.parse
 
 TABLES = {}
@@ -69,6 +70,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_json(200, {"totalRows": str(len(rows)), "rows": rows})
 
 
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    # Without the lookup of the name of the host that HTTPServer does here: on macOS in CI it takes
+    # 35 seconds, longer than a test waits for the port.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dir", required=True)
@@ -78,7 +89,7 @@ def main():
     with open(args.tables, encoding="utf-8") as tables_file:
         TABLES.update(json.load(tables_file))
 
-    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    httpd = Server(("127.0.0.1", 0), Handler)
 
     # The test waits for the file, so it appears with the port already in it.
     port_path = os.path.join(args.dir, "port")

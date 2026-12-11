@@ -57,6 +57,11 @@ for _ in {1..300}; do
     [ -f "$TEST_DIR/port" ] && break
     sleep 0.1
 done
+if [ ! -f "$TEST_DIR/port" ]; then
+    echo "The fake BigQuery server did not start"
+    cat "$TEST_DIR/output"
+    exit 1
+fi
 BASE_URL="http://127.0.0.1:$(cat "$TEST_DIR/port")"
 
 # The tables are read through `tabledata.list`, the way of reading that has positional values.
