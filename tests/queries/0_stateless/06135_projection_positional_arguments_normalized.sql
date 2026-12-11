@@ -80,7 +80,7 @@ ORDER BY table;
 -- order, and it is not supported with parallel replicas, so pin the settings which the test
 -- randomization may flip - the test forces the projection.
 SET optimize_aggregation_in_order = 0, parallel_replicas_local_plan = 1, parallel_replicas_support_projection = 1;
-SET force_optimize_projection = 1;
+SET optimize_use_projections = 1, force_optimize_projection = 1;
 
 SELECT b, sum(a), count() FROM t_alter GROUP BY b ORDER BY b;
 SELECT a % 3 AS k, b, count() FROM t_create GROUP BY k, b ORDER BY k, b;
