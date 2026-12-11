@@ -232,6 +232,35 @@ struct RecordingHooks : public Poco::Net::IHTTPSessionDataHooks
     std::vector<std::string> calls;
 };
 
+/// One slot for both directions, as `max_io_requests = 1` for a resource of reads and writes. A request
+/// for the taken slot throws, where the scheduler would wait forever. The bytes received without a
+/// request are counted.
+struct SharedSlot
+{
+    bool taken = false;
+    int unrequested = 0;
+};
+
+struct SharedSlotHooks : public Poco::Net::IHTTPSessionDataHooks
+{
+    explicit SharedSlotHooks(SharedSlot & slot_)
+        : slot(slot_)
+    {
+    }
+
+    void atStart(int /*bytes*/) override
+    {
+        if (slot.taken)
+            throw Poco::IllegalStateException("The only slot is taken: the request would wait forever");
+        slot.taken = true;
+    }
+    void atFinish(int /*bytes*/) override { slot.taken = false; }
+    void atFail() override { slot.taken = false; }
+    void atUnrequested(int bytes) override { slot.unrequested += bytes; }
+
+    SharedSlot & slot;
+};
+
 void sendSpaces(Poco::Net::StreamSocket & socket, int count)
 {
     const std::string spaces(static_cast<size_t>(count), ' ');
@@ -494,4 +523,26 @@ TYPED_TEST(HTTPEarlyResponseTest, OneSchedulerRequestForEachWriteOfTheBody)
     Poco::Net::HTTPResponse response;
     auto response_body = DB::receiveHTTPResponse(*this->session, response);
     EXPECT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_OK);
+}
+
+/// A read inside a write never asks the workload scheduler: with one resource for both directions, the
+/// write holds the only slot, and a read request would wait for it forever. The bytes are reported
+/// without a request.
+TYPED_TEST(HTTPEarlyResponseTest, ReadsInsideAWriteDoNotAskTheScheduler)
+{
+    const std::string answer = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+    auto body = this->sendAndAnswer(answer);
+    SharedSlot slot;
+    this->session->setSendDataHooks(std::make_shared<SharedSlotHooks>(slot));
+    this->session->setReceiveDataHooks(std::make_shared<SharedSlotHooks>(slot));
+
+    DB::writeString(std::string(this->body_size, 'x'), *body);
+    body->finalize();
+    EXPECT_TRUE(body->stoppedByResponse());
+    EXPECT_FALSE(slot.taken);
+    EXPECT_EQ(slot.unrequested, static_cast<int>(answer.size()));
+
+    Poco::Net::HTTPResponse response;
+    auto response_body = DB::receiveHTTPResponse(*this->session, response);
+    EXPECT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
 }

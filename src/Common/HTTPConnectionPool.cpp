@@ -469,6 +469,15 @@ struct ResourceGuardSessionDataHooks : public Poco::Net::IHTTPSessionDataHooks
         request.finish(0, link);
     }
 
+    void atUnrequested(int bytes) override
+    {
+        /// The bytes came inside another request, where waiting for a slot could wait for that request itself:
+        /// they are charged to the budget of the queue instead, so that the next requests pay for them.
+        if (link.queue)
+            link.queue->adjustBudget(0, bytes);
+        ProfileEvents::increment(request.metrics->cost, static_cast<ProfileEvents::Count>(bytes));
+    }
+
     ResourceLink link;
     ResourceGuard::Request request;
     bool active = false; // Whether `request` is active (granted by the scheduler and not yet finished)

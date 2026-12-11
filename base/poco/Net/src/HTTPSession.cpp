@@ -314,30 +314,16 @@ int HTTPSession::fillBufferNow()
 		return 0;
 	try
 	{
-		if (_receiveDataHooks)
-			_receiveDataHooks->atStart(space);
 		const int result = _socket.impl()->receiveNow(_pEnd, space);
-		if (result == 0)
-		{
-			if (_receiveDataHooks)
-				_receiveDataHooks->atFail();
-			return 0;
-		}
-		if (result < 0)
-		{
-			if (_receiveDataHooks)
-				_receiveDataHooks->atFinish(0);
-			return -1;
-		}
+		if (result <= 0)
+			return result;
 		if (_receiveDataHooks)
-			_receiveDataHooks->atFinish(result);
+			_receiveDataHooks->atUnrequested(result);
 		_pEnd += result;
 		return result;
 	}
 	catch (Poco::Exception& exc)
 	{
-		if (_receiveDataHooks)
-			_receiveDataHooks->atFail();
 		setException(exc);
 		throw;
 	}

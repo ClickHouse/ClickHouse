@@ -51,6 +51,10 @@ namespace Net
 
         virtual void atFail() = 0;
         /// If an error occurred during send/receive `fail()` is called instead of `finish()`.
+
+        virtual void atUnrequested(int /*bytes*/) { }
+        /// Called after `bytes` were received without `atStart`, where the caller must not wait: the hooks
+        /// may account them, but must never block.
     };
 
 
@@ -209,7 +213,9 @@ namespace Net
         /// buffer is full, and -1 when the peer has closed the connection.
 
         [[nodiscard]] int fillBufferNow();
-        /// Same as `fillBuffer`, but takes only what has already arrived, in any socket mode.
+        /// Same as `fillBuffer`, but takes only what has already arrived, in any socket mode. It never asks
+        /// the receive data hooks for permission: its caller reads inside a send request, which can hold the
+        /// only slot of a resource for both directions. The bytes go to `IHTTPSessionDataHooks::atUnrequested`.
 
         const char * bufferedData() const { return _pCurrent; }
         /// Returns the unread bytes of the read buffer; `buffered` is their number.

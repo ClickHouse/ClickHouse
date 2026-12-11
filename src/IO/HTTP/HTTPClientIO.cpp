@@ -160,7 +160,8 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
         return;
 
     /// One scheduler request covers the whole call, the waits included, as one blocking write did: the limits
-    /// of a write resource, such as `max_io_requests` and `max_bytes_inflight`, then hold for the upload.
+    /// of a write resource, such as `max_io_requests` and `max_bytes_inflight`, then hold for the upload. The
+    /// reads of an early response inside it never wait for the scheduler, see `HTTPSession::fillBufferNow`.
     const Poco::Net::HTTPSessionDataHooksPtr hooks = session.getSendDataHooks();
     size_t sent = 0;
     try
