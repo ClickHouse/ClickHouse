@@ -2082,6 +2082,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::finalizeProjections() const
             projection_squash_plan.flush(),
             projection_squash_plan.getHeader());
 
+        /// No row passed the projection's filter: write an empty projection part, so the merged part keeps the projection.
+        if (!squashed_chunk && !ctx->projection_parts.contains(projection.name))
+            squashed_chunk = Chunk(projection_squash_plan.getHeader()->cloneEmptyColumns(), 0);
+
         if (squashed_chunk)
         {
             auto result = projection_squash_plan.getHeader()->cloneWithColumns(squashed_chunk.detachColumns());
@@ -4200,7 +4204,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         {
             ActionsDAG add_source_index_dag(plan_for_part->getCurrentHeader()->getColumnsWithTypeAndName());
             const auto & source_index = add_source_index_dag.addColumn(
-                DataTypeUInt64().createColumnConst(1, plans_to_sort.size()), std::make_shared<DataTypeUInt64>(), source_index_column_name);
+                DataTypeUInt64().createColumnConst(1, plans_to_sort.size()), make_intrusive<DataTypeUInt64>(), source_index_column_name);
             /// Not a constant: it has different values in the streams that are united.
             add_source_index_dag.getOutputs().push_back(&add_source_index_dag.materializeNode(source_index));
             plan_for_part->addStep(std::make_unique<ExpressionStep>(plan_for_part->getCurrentHeader(), std::move(add_source_index_dag)));

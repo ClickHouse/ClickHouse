@@ -9017,7 +9017,8 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     /// and its `TopKThresholdTracker` are local to this server. Plan-based parallel replicas ship such a read
     /// before `installTopKDynamicFilter` adds `__topKFilter` to its PREWHERE, and a replica optimizes the
     /// fragment it receives again, so it selects the read for Top-K itself, with its own tracker, when the
-    /// fragment has the sorting step with the limit. `make_distributed_plan` does not select a read for Top-K.
+    /// fragment has the sorting step with the limit. `make_distributed_plan` selects a read only for the skip
+    /// index, which narrowed its marks before they were split, and each worker selects the read again.
 
     verifyBucketedReadSupported();
     /// The replica path serializes deferred FINAL filters as ordinary read filters, which would apply them
