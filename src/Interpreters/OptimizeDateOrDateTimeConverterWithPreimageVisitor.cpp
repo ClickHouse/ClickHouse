@@ -45,12 +45,12 @@ static ASTPtr generateOptimizedDateFilterAST(const String & comparator, const Na
     String start_date_or_date_time;
     String end_date_or_date_time;
 
-    if (isDateOrDate32(column.type.get()))
+    if (isDateOrDate32(*column.type))
     {
         start_date_or_date_time = date_lut.dateToString(range.first.safeGet<DateLUTImpl::Time>());
         end_date_or_date_time = date_lut.dateToString(range.second.safeGet<DateLUTImpl::Time>());
     }
-    else if (isDateTime(column.type.get()) || isDateTime64(column.type.get()))
+    else if (isDateTime(*column.type) || isDateTime64(*column.type))
     {
         start_date_or_date_time = date_lut.timeToString(range.first.safeGet<DateLUTImpl::Time>());
         end_date_or_date_time = date_lut.timeToString(range.second.safeGet<DateLUTImpl::Time>());

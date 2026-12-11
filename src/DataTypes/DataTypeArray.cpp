@@ -80,7 +80,7 @@ String DataTypeArray::doGetPrettyName(size_t indent) const
 
 DataTypePtr DataTypeArray::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return std::make_shared<DataTypeArray>(new_children[0]);
+    return make_intrusive<DataTypeArray>(new_children[0]);
 }
 
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeArray::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
@@ -114,7 +114,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     if (!arguments || arguments->children.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Array data type family must have exactly one argument - type of elements");
 
-    return std::make_shared<DataTypeArray>(DataTypeFactory::instance().get(arguments->children[0]));
+    return make_intrusive<DataTypeArray>(DataTypeFactory::instance().get(arguments->children[0]));
 }
 
 
