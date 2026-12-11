@@ -453,9 +453,16 @@ void vortex_ffi_scan_cancel(const FFI_VortexScan *scan);
 void vortex_ffi_scan_free(FFI_VortexScan *scan);
 
 /// Creates a writer for a file with the given schema, which it consumes. The bytes are sent to
-/// `write` with the given `context`; `options` may be null. It drives a runtime of its own on the
-/// calling thread, so writing needs no threads from the caller. Returns null on failure.
-FFI_VortexWriter *vortex_ffi_writer_create(void *context,
+/// `write` with the given `context`, always on the thread inside `vortex_ffi_writer_write` or
+/// `vortex_ffi_writer_finish`; `options` may be null. Returns null on failure.
+///
+/// The chunks are compressed by tasks in the CPU queue of `runtime`, several at a time, and the
+/// threads that run the queue share the work with the thread inside the call. The file is the same
+/// byte for byte, whichever threads run the tasks: the segments are written in the order of the
+/// chunks. A null `runtime` gives the writer one of its own, without a notification callback, so
+/// all of the work is done inside the calls and writing needs no threads from the caller.
+FFI_VortexWriter *vortex_ffi_writer_create(const FFI_VortexRuntime *runtime,
+                                           void *context,
                                            FFI_VortexWriteCallback write,
                                            ArrowSchema *schema,
                                            const FFI_VortexWriterOptions *options,
