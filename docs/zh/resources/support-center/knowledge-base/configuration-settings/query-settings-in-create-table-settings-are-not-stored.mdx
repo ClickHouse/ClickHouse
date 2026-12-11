@@ -1,0 +1,139 @@
+---
+title: '为什么 CREATE TABLE ... SETTINGS 中的查询设置对后续插入操作不生效'
+sidebarTitle: 'CREATE TABLE 中的查询设置'
+slug: /resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored
+description: '在 CREATE TABLE 的 SETTINGS 子句中指定的查询设置仅作用于该 CREATE 语句，不会存储在表中。了解应在何处指定该设置，才能让插入操作使用它。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Settings', 'Troubleshooting']
+keywords: ['CREATE TABLE', 'SETTINGS', 'query settings', 'MergeTree settings', 'type_json_skip_duplicated_paths', 'UNKNOWN_SETTING']
+---
+
+`CREATE TABLE` 的 `SETTINGS` 子句可接受两类设置：一类是表引擎设置，会存储在表定义中；另一类是查询设置，仅作用于 `CREATE` 语句本身，执行完毕后即被丢弃。写在此处的查询设置不会成为表的属性，因此后续的 `INSERT` 和 `SELECT` 查询都无法读取到它。请改为在查询、会话、用户或设置配置文件中指定该设置。
+
+## 示例 {#example}
+
+下表在创建时指定了一个 `MergeTree` 设置 (`index_granularity`) 和一个查询设置 (`type_json_skip_duplicated_paths`) ，目的是让对该表的插入操作跳过重复的 JSON 路径：
+
+```sql
+CREATE TABLE events
+(
+    id UInt64,
+    payload JSON
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 4096, type_json_skip_duplicated_paths = 1;
+
+SHOW CREATE TABLE events;
+```
+
+该语句执行成功，但只保留了引擎设置：
+
+```text
+CREATE TABLE default.events
+(
+    `id` UInt64,
+    `payload` JSON
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 4096
+```
+
+插入包含重复路径的数据时，仍会失败：
+
+```sql
+INSERT INTO events VALUES (1, '{"color": "red", "color": "blue"}');
+```
+
+```text
+Code: 117. DB::Exception: Cannot insert data into JSON column: Duplicate path found during parsing JSON object: color. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert: ... (INCORRECT_DATA)
+```
+
+## 为什么会出现这种情况 {#why-this-happens}
+
+ClickHouse 在执行 `CREATE TABLE` 语句时，会逐一检查 `SETTINGS` 子句中的每个名称：
+
+* 如果是表引擎的设置，它会随表一起存储，并显示在 `SHOW CREATE TABLE` 的输出中。
+* 如果是查询设置，它会作用于该 `CREATE` 语句，并从表定义中移除。正因如此，你才可以写入诸如 `SETTINGS allow_suspicious_low_cardinality_types = 1` 这样的设置，从而允许使用原本会被 `CREATE` 拒绝的列类型。
+* 如果两者都不是，该名称会被拒绝。对于 `MergeTree` 表，返回的错误为 `UNKNOWN_SETTING`。
+
+表本身无处存储查询设置，因此该设置不会被带到后续的查询中。
+
+在 `ALTER TABLE ... MODIFY SETTING` 中使用同一名称同样会被拒绝，因为该语句只接受引擎设置：
+
+```sql
+ALTER TABLE events MODIFY SETTING type_json_skip_duplicated_paths = 1;
+```
+
+```text
+Code: 115. DB::Exception: Unknown setting 'type_json_skip_duplicated_paths'. (UNKNOWN_SETTING)
+```
+
+## 如何判断设置的类型 {#how-to-tell-which-kind-a-setting-is}
+
+查询设置列于 `system.settings` 中，`MergeTree` 设置则列于 `system.merge_tree_settings` 中：
+
+```sql
+SELECT 'query setting' AS kind, name
+FROM system.settings
+WHERE name = 'type_json_skip_duplicated_paths'
+UNION ALL
+SELECT 'MergeTree setting' AS kind, name
+FROM system.merge_tree_settings
+WHERE name = 'type_json_skip_duplicated_paths';
+```
+
+```text
+   ┌─kind──────────┬─name────────────────────────────┐
+1. │ query setting │ type_json_skip_duplicated_paths │
+   └───────────────┴─────────────────────────────────┘
+```
+
+少数设置名称 (例如 `parts_to_throw_insert`) 在两个表中都存在。在 `CREATE TABLE ... SETTINGS` 中，这些设置会被视为引擎设置并存储下来。
+
+要查看某个表存储了哪些设置，可以运行 `SHOW CREATE TABLE`，或读取 `system.tables` 中的 `create_table_query`。
+
+## 查询设置应放在何处 {#where-to-put-a-query-setting}
+
+放在 `INSERT` 语句中。`SETTINGS` 子句应位于 `VALUES`、`FORMAT` 或 `SELECT` 之前：
+
+```sql
+INSERT INTO events SETTINGS type_json_skip_duplicated_paths = 1 VALUES (1, '{"color": "red", "color": "blue"}');
+
+SELECT id, payload FROM events;
+```
+
+```text
+   ┌─id─┬─payload─────────┐
+1. │  1 │ {"color":"red"} │
+   └────┴─────────────────┘
+```
+
+`VALUES` 之后的所有内容都会被视为数据。写在这些值之后的 `SETTINGS` 子句同样会被当作数据读取，并报错 27 `CANNOT_PARSE_INPUT_ASSERTION_FAILED` (`Cannot parse input: expected '(' before: 'SETTINGS ...`) 而失败。
+
+设置在执行插入的用户上，或设置在分配给该用户的设置配置文件上，这样该用户的每个查询都会应用此设置。以下任一语句均可：
+
+```sql
+ALTER USER etl_user MODIFY SETTING type_json_skip_duplicated_paths = 1;
+
+CREATE SETTINGS PROFILE etl_profile SETTINGS type_json_skip_duplicated_paths = 1 TO etl_user;
+```
+
+`ALTER USER ... MODIFY SETTING` 只更改一个设置，其他设置保持不变。`ALTER USER ... SETTINGS` 则会替换该用户的整个设置列表。
+
+设置配置文件只对分配给它的用户和角色生效，而 `TO` 子句的作用正是进行分配。不带 `TO` 创建的 profile 在分配之前不会产生任何影响，可以通过 `ALTER SETTINGS PROFILE etl_profile TO etl_user` 等方式进行分配。无论哪种情况，用户都要在新会话中才会获得该设置：已打开的会话仍保留旧值，因此请先重新连接，再使用 `SELECT getSetting('type_json_skip_duplicated_paths')` 进行检查。
+
+在会话或连接级别设置：运行 `SET type_json_skip_duplicated_paths = 1`，向 `clickhouse-client` 传递 `--type_json_skip_duplicated_paths 1`，或在 HTTP 接口的 URL 参数中添加 `type_json_skip_duplicated_paths=1`。
+
+<Note>
+  如上面的输出所示，`type_json_skip_duplicated_paths` 会保留重复路径的第一个值，并静默丢弃其余值，不会发出任何警告。在为所有插入操作启用该设置之前，请确认这正是您需要的值。
+</Note>
+
+## 相关页面 {#related-pages}
+
+* [查询级别会话设置](/zh/concepts/features/configuration/settings/settings-query-level)
+* [`MergeTree` 表设置](/zh/reference/settings/merge-tree-settings)
+* [`type_json_skip_duplicated_paths`](/zh/reference/settings/formats/type-json#type_json_skip_duplicated_paths)
+* [如何在 ClickHouse 中为用户配置设置](/zh/resources/support-center/knowledge-base/configuration-settings/configure-a-user-setting)

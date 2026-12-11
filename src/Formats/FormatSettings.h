@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
 #include <Core/ResultColumnOrigin.h>
@@ -423,6 +424,12 @@ struct FormatSettings : FormatSettingsEnums
         size_t max_dictionary_size = 1024 * 1024;
     } parquet{};
 
+    struct PCAP
+    {
+        UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
+        size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
+    } pcap{};
+
     struct Pretty
     {
         UInt64 max_rows = 10000;
@@ -577,6 +584,10 @@ struct FormatSettings : FormatSettingsEnums
         bool preserve_order = false;
         size_t max_block_size = DEFAULT_BLOCK_SIZE;
         bool output_string_as_string = true;
+        VortexCompression output_compression = VortexCompression::DEFAULT;
+        /// The presets of single columns, which replace `output_compression` for them. The output format
+        /// parses their names, because `getFormatSettings` runs for every query and must not throw on them.
+        VectorWithMemoryTracking<std::pair<String, String>> output_compression_by_column;
     } vortex{};
 
     struct CapnProto

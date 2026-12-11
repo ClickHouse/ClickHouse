@@ -90,6 +90,9 @@ namespace
                 users_config_path, config_path);
         }
     }
+
+    /// Set while `removeReferencesToRemovedIDs` runs on this thread: `updateImpl` skips its send, the override sends once at the end.
+    thread_local bool is_removing_references = false;
 }
 
 
@@ -813,9 +816,25 @@ bool AccessControl::updateImpl(const UUID & id, const UpdateFunc & update_func, 
 
         updated = MultipleAccessStorage::updateImpl(id, validating_update_func, throw_if_not_exists);
     }
-    if (updated)
+    if (updated && !is_removing_references)
         changes_notifier->sendNotifications();
     return updated;
+}
+
+void AccessControl::removeReferencesToRemovedIDs(const std::unordered_set<UUID> & removed_ids)
+{
+    try
+    {
+        is_removing_references = true;
+        SCOPE_EXIT({ is_removing_references = false; });
+        MultipleAccessStorage::removeReferencesToRemovedIDs(removed_ids);
+    }
+    catch (...)
+    {
+        changes_notifier->sendNotifications();
+        throw;
+    }
+    changes_notifier->sendNotifications();
 }
 
 std::vector<UUID> AccessControl::insertInto(
