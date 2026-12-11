@@ -41,10 +41,10 @@ class FunctionWidthBucket final : public IFunction
     void throwIfInvalid(
         const size_t argument_index,
         const ColumnConst * col_const,
-        const typename ColumnVector<TDataType>::Container * col_vec,
+        std::optional<typename ColumnVector<TDataType>::ContainerView> col_vec,
         const size_t expected_size) const
     {
-        if ((nullptr == col_const) ^ (nullptr != col_vec && col_vec->size() == expected_size))
+        if ((nullptr == col_const) ^ (col_vec.has_value() && col_vec->size() == expected_size))
         {
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
@@ -55,18 +55,18 @@ class FunctionWidthBucket final : public IFunction
     }
 
     template <typename TDataType>
-    const typename ColumnVector<TDataType>::Container * getDataIfNotNull(const ColumnVector<TDataType> * col_vec) const
+    std::optional<typename ColumnVector<TDataType>::ContainerView> getDataIfNotNull(const ColumnVector<TDataType> * col_vec) const
     {
         if (nullptr == col_vec)
         {
-            return nullptr;
+            return std::nullopt;
         }
-        return &col_vec->getData();
+        return col_vec->getData();
     }
 
     template <typename TDataType>
     static TDataType
-    getValue(const ColumnConst * col_const, const typename ColumnVector<TDataType>::Container * col_vec, const size_t index)
+    getValue(const ColumnConst * col_const, std::optional<typename ColumnVector<TDataType>::ContainerView> col_vec, const size_t index)
     {
         if (nullptr != col_const)
         {
@@ -151,10 +151,10 @@ class FunctionWidthBucket final : public IFunction
             cast_columns.push_back(castColumn(arguments[argument_index], common_type));
         }
 
-        const auto * operands_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[0].get()));
-        const auto * lows_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[1].get()));
-        const auto * highs_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[2].get()));
-        const auto * counts_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<TCountType>>(arguments[3].column.get()));
+        const auto operands_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[0].get()));
+        const auto lows_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[1].get()));
+        const auto highs_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<Float64>>(cast_columns[2].get()));
+        const auto counts_vec = getDataIfNotNull(checkAndGetColumn<ColumnVector<TCountType>>(arguments[3].column.get()));
 
         const auto * operands_col_const = checkAndGetColumnConst<ColumnVector<Float64>>(cast_columns[0].get());
         const auto * lows_col_const = checkAndGetColumnConst<ColumnVector<Float64>>(cast_columns[1].get());
@@ -234,6 +234,8 @@ public:
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    /// A zero bucket count is not valid.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
 };
 
 REGISTER_FUNCTION(WidthBucket)

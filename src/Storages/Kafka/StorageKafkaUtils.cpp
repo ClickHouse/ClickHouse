@@ -1,6 +1,7 @@
 #include <Storages/Kafka/StorageKafkaUtils.h>
 
 
+#include <Access/DefinerDependencies.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
@@ -11,19 +12,24 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
+#include <Formats/FormatFactory.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/evaluateConstantExpression.h>
-#include <Interpreters/SecretArgumentsSpec.h>
+#include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Storages/Kafka/Kafka_fwd.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTSQLSecurity.h>
+#include <Storages/AlterCommands.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
+#include <Storages/Kafka/KafkaConfigLoader.h>
 #include <Storages/Kafka/KafkaSettings.h>
 #include <Storages/Kafka/StorageKafka.h>
 #include <Storages/Kafka/StorageKafka2.h>
-#include <Storages/Kafka/parseSyslogLevel.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
@@ -44,28 +50,24 @@
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 
-#include <cppkafka/cppkafka.h>
-#include <librdkafka/rdkafka.h>
+#include <Databases/IDatabase.h>
 
 #if USE_KRB5
 #    include <Access/KerberosInit.h>
 #endif // USE_KRB5
-
-namespace ProfileEvents
-{
-extern const Event KafkaConsumerErrors;
-}
 
 namespace DB
 {
 namespace Setting
 {
     extern const SettingsBool allow_kafka_offsets_storage_in_keeper;
+    extern const SettingsString format_schema_source;
     extern const SettingsBool kafka_disable_num_consumers_limit;
 }
 
 namespace KafkaSetting
 {
+    extern const KafkaSettingsString format_schema_source;
     extern const KafkaSettingsUInt64 input_format_allow_errors_num;
     extern const KafkaSettingsFloat input_format_allow_errors_ratio;
     extern const KafkaSettingsBool input_format_skip_unknown_fields;
@@ -93,11 +95,10 @@ namespace KafkaSetting
     extern const KafkaSettingsUInt64 kafka_shard_count;
 }
 
-using namespace std::chrono_literals;
-
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int NOT_IMPLEMENTED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -118,22 +119,44 @@ void registerStorageKafka(StorageFactory & factory)
 
         auto kafka_settings = std::make_unique<KafkaSettings>();
         String collection_name;
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+        bool schema_from_named_collection = false;
+        auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
-            args.storage_def->settings))
+            args.storage_def->settings);
+        if (named_collection)
         {
+            /// Only for a statement of the user: a replayed definition must stay loadable, and consumers and producers check the collection again.
+            const auto local_context = args.getLocalContext();
+            if (!isLoadingFromExistingMetadata(args.mode) && !isSecondaryDDLReplay(local_context)
+                && !local_context->isRecoveryFromStoredMetadata())
+                KafkaConfigLoader::checkNamedCollection(*named_collection);
+
             kafka_settings->loadFromNamedCollection(named_collection);
             collection_name = assert_cast<const ASTIdentifier *>(args.engine_args[0].get())->name();
+            /// The schema in use is `format_schema` if set, else `kafka_schema`; a value in the table definition wins over the collection.
+            auto in_definition = [&](const String & key)
+            { return named_collection->isQueryOverridden(key) || (has_settings && args.storage_def->settings->changes.tryGet(key)); };
+            schema_from_named_collection = !in_definition("format_schema")
+                && (named_collection->has("format_schema") || (named_collection->has("kafka_schema") && !in_definition("kafka_schema")));
         }
 
         if (has_settings)
         {
             kafka_settings->loadFromQuery(*args.storage_def);
         }
+
+        /// Only a schema query runs as the definer. The consumer takes the source from the table or its collection, else from
+        /// the server's settings, and neither changes while the table is loaded.
+        const auto & schema_source = (*kafka_settings)[KafkaSetting::format_schema_source];
+        const String consumer_schema_source = schema_source.changed
+            ? schema_source.value
+            : args.getContext()->getGlobalContext()->getSettingsRef()[Setting::format_schema_source].value;
+        if (consumer_schema_source != FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
+            schema_from_named_collection = false;
 
 // Check arguments and settings
 #define CHECK_KAFKA_STORAGE_ARGUMENT(ARG_NUM, PAR_NAME, EVAL, TYPE) \
@@ -212,8 +235,12 @@ void registerStorageKafka(StorageFactory & factory)
 
         /// The limit depends on the local CPU count, so a definition read back from metadata may have been
         /// accepted on a bigger server. Validate only a freshly introduced one, so existing tables stay loadable.
-        const bool is_fresh_definition = args.mode <= LoadingStrictnessLevel::CREATE
-            || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
+        const bool is_fresh_definition = isFreshDefinition(args.mode);
+
+        /// A stored definition stays loadable; its consumer just does not use the definer then.
+        if (args.query.sql_security)
+            StorageKafkaUtils::checkSQLSecurity(
+                args.query.sql_security->as<const ASTSQLSecurity &>(), schema_from_named_collection && is_fresh_definition, collection_name);
 
         if (is_fresh_definition
             && !args.getLocalContext()->getSettingsRef()[Setting::kafka_disable_num_consumers_limit] && num_consumers > max_consumers)
@@ -296,10 +323,17 @@ void registerStorageKafka(StorageFactory & factory)
                     "(requires 'kafka_keeper_path' and 'kafka_replica_name' to be set)");
 
             return std::make_shared<StorageKafka>(
-                args.table_id, args.getContext(), args.columns, args.comment, std::move(kafka_settings), collection_name);
+                args.table_id,
+                args.getContext(),
+                args.columns,
+                args.comment,
+                args.query.sql_security,
+                std::move(kafka_settings),
+                collection_name,
+                schema_from_named_collection);
         }
 
-        if (args.mode <= LoadingStrictnessLevel::CREATE
+        if (isFreshDefinition(args.mode)
             && !args.getLocalContext()->getSettingsRef()[Setting::allow_kafka_offsets_storage_in_keeper])
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
@@ -319,11 +353,13 @@ void registerStorageKafka(StorageFactory & factory)
         // - with Atomic database only with ON CLUSTER queries, otherwise it is easy to misuse: each replica would have separate uuid generated.
         // - with Replicated database
         // - with attach queries, as those are used on server startup
-        const auto allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.attach;
+        // - on RESTORE, which assigns the UUID of the table itself
+        const auto allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.attach // STYLE_CHECK_ALLOW_ATTACH_FLAG
+            || args.mode == LoadingStrictnessLevel::RESTORE;
 
         auto context = args.getContext();
         // Unfold {database} and {table} macro on table creation, so table can be renamed.
-        if (args.mode < LoadingStrictnessLevel::ATTACH)
+        if (!expectsExistingState(args.mode))
         {
             Macros::MacroExpansionInfo info;
             /// NOTE: it's not recursive
@@ -331,18 +367,32 @@ void registerStorageKafka(StorageFactory & factory)
             info.table_id = args.table_id;
             // We could probably unfold UUID here too, but let's keep it similar to ReplicatedMergeTree, which doesn't do the unfolding.
             info.table_id.uuid = UUIDHelpers::Nil;
-            (*kafka_settings)[KafkaSetting::kafka_keeper_path].value = context->getMacros()->expand((*kafka_settings)[KafkaSetting::kafka_keeper_path].value, info);
+            /// Only an unfolded value is stored; the next load checks it as an override of the named collection.
+            auto store_unfolded = [&](const String & name, String & value)
+            {
+                auto unfolded = context->getMacros()->expand(value, info);
+                if (unfolded == value)
+                    return;
+                if (named_collection && named_collection->has(name) && !named_collection->isOverridable(name, /* default_value= */ true))
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "The value of `{}` in the named collection `{}` contains the `{{database}}` or `{{table}}` macro and must be stored "
+                        "in the table definition, but the collection does not allow overriding `{}`",
+                        name, collection_name, name);
+                value = std::move(unfolded);
+                if (!args.storage_def->settings)
+                {
+                    auto settings_ast = make_intrusive<ASTSetQuery>();
+                    settings_ast->is_standalone = false;
+                    args.storage_def->set(args.storage_def->settings, settings_ast);
+                }
+                args.storage_def->settings->changes.setSetting(name, value);
+            };
+            store_unfolded("kafka_keeper_path", (*kafka_settings)[KafkaSetting::kafka_keeper_path].value);
 
             info.level = 0;
-            (*kafka_settings)[KafkaSetting::kafka_replica_name].value = context->getMacros()->expand((*kafka_settings)[KafkaSetting::kafka_replica_name].value, info);
+            store_unfolded("kafka_replica_name", (*kafka_settings)[KafkaSetting::kafka_replica_name].value);
         }
-
-
-        auto * settings_query = args.storage_def->settings;
-        chassert(has_settings && "Unexpected settings query in StorageKafka");
-
-        settings_query->changes.setSetting("kafka_keeper_path", (*kafka_settings)[KafkaSetting::kafka_keeper_path].value);
-        settings_query->changes.setSetting("kafka_replica_name", (*kafka_settings)[KafkaSetting::kafka_replica_name].value);
 
         // Expand other macros (such as {replica}). We do not expand them on previous step to make possible copying metadata files between replicas.
         // Disable expanding {shard} macro, because it can lead to incorrect behavior and it doesn't make sense to shard Kafka tables.
@@ -363,7 +413,14 @@ void registerStorageKafka(StorageFactory & factory)
         (*kafka_settings)[KafkaSetting::kafka_replica_name].value = context->getMacros()->expand((*kafka_settings)[KafkaSetting::kafka_replica_name].value, info);
 
         return std::make_shared<StorageKafka2>(
-            args.table_id, args.getContext(), args.columns, args.comment, std::move(kafka_settings), collection_name);
+            args.table_id,
+            args.getContext(),
+            args.columns,
+            args.comment,
+            args.query.sql_security,
+            std::move(kafka_settings),
+            collection_name,
+            schema_from_named_collection);
     };
 
     factory.registerStorage(
@@ -372,12 +429,28 @@ void registerStorageKafka(StorageFactory & factory)
         SecretArgumentsSpec{
             /// Kafka(named_collection, kafka_sasl_password = '...'); the legacy positional form carries no
             /// secret and makes the collection name optional, so a named argument can be the first one.
-            .secret_settings = Kafka::SETTINGS_TO_HIDE,
+            .secret_settings = Kafka::settingsToHide(),
             .settings_as_arguments = true,
+            .custom = [](FunctionSecretArgumentsFinder & finder)
+            {
+                for (size_t i = 0; i < finder.function->arguments->size(); ++i)
+                {
+                    const auto arg = finder.function->arguments->at(i)->getFunction();
+                    if (!arg || arg->name() != "equals" || !arg->arguments || arg->arguments->size() != 2)
+                        continue;
+
+                    String key;
+                    if (FunctionSecretArgumentsFinder::tryGetStringFromArgument(*arg->arguments->at(0), &key)
+                        && KafkaConfigLoader::isSensitiveNamedCollectionKey(key))
+                        finder.markSecretArgument(i, /* argument_is_named= */ true);
+                }
+            },
         },
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .supports_sql_security = true,
             .source_access_type = AccessTypeObjects::Source::KAFKA,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = KafkaSettings::hasBuiltin,
         },
         Documentation{
@@ -429,7 +502,8 @@ SETTINGS
     [kafka_compression_codec = '',]
     [kafka_compression_level = -1,]
     [kafka_partition_shard_num = '',]
-    [kafka_shard_count = 0];
+    [kafka_shard_count = 0]
+[DEFINER = user SQL SECURITY DEFINER];
 ```
 
 Required parameters:
@@ -449,7 +523,10 @@ Optional parameters:
 - `kafka_sasl_username` - SASL username for use with the `PLAIN` and `SASL-SCRAM-..` mechanisms.
 - `kafka_sasl_password` - SASL password for use with the `PLAIN` and `SASL-SCRAM-..` mechanisms.
 - `kafka_schema` — Parameter that must be used if the format requires a schema definition. For example, [Cap'n Proto](https://capnproto.org/) requires the path to the schema file and the name of the root `schema.capnp:Message` object.
-- `kafka_schema_registry_skip_bytes` — The number of bytes to skip from the beginning of each message when using schema registry with envelope headers (e.g., AWS Glue Schema Registry which includes a 19-byte envelope). Range: `[0, 255]`. Default: `0`.
+- `kafka_schema_registry_skip_bytes` - The number of bytes to skip at the beginning of each message before parsing it, to remove a schema registry header. Range: `[0, 255]`. Default: `0`.
+  - The AWS Glue Schema Registry header is 18 bytes: a version byte, a compression byte and a 16-byte schema version UUID.
+  - For uncompressed Protobuf records, the AWS Glue serializer also writes a message index after the header. The index takes one byte when it is below 128, so set `19` and use the `ProtobufSingle` format.
+  - Skipping does not fetch the schema or decompress the payload. Compressed AWS Glue records therefore cannot be parsed in their original format. The remaining bytes must be readable by `kafka_format` on their own.
 - `kafka_num_consumers` — The number of consumers per table. Specify more consumers if the throughput of one consumer is insufficient. The total number of consumers should not exceed the number of partitions in the topic, since only one consumer can be assigned per partition, and must not be greater than the number of physical cores on the server where ClickHouse is deployed. Default: `1`.
 - `kafka_max_block_size` — The maximum batch size (in messages) for poll. Default: [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size).
 - `kafka_skip_broken_messages` — Kafka message parser tolerance to schema-incompatible messages per block. If `kafka_skip_broken_messages = N` then the engine skips *N* Kafka messages that cannot be parsed (a message equals a row of data). Default: `0`.
@@ -464,7 +541,7 @@ Optional parameters:
 - `kafka_commit_on_select` —  Commit messages when select query is made. Default: `false`.
 - `kafka_consumer_acquire_timeout_ms` — Timeout in milliseconds for acquiring a Kafka consumer during direct `SELECT` queries on a `Kafka2` table (with Keeper-based offset storage). When multiple concurrent direct `SELECT` queries run on the same table, each must wait for consumers to become available. The timeout prevents deadlocks when queries hold different subsets of consumers. Default: `30000`.
 - `kafka_max_rows_per_message` — The maximum number of rows written in one kafka message for row-based formats. Default : `1`.
-- `kafka_autodetect_client_rack` — Automatically sets the `client.rack` parameter for `librdkafka` to prefer the nearest Kafka replicas.
+- `kafka_autodetect_client_rack` — Automatically sets the `client.rack` property of the Kafka client to prefer the nearest Kafka replicas.
 Supported sources:
 `AWS_ZONE_ID` for the AWS IMDSv2 availability zone ID, for example `euc1-az1`;
 `AWS_ZONE_NAME` for the AWS IMDSv2 availability zone name, for example `eu-central-1a`;
@@ -474,34 +551,81 @@ Supported sources:
 Default: empty string, disabled.
 Tip: different environments use different availability zone formats. Amazon MSK typically uses zone IDs, so prefer `AWS_ZONE_ID`. Confluent Cloud typically uses zone names, so prefer `AWS_ZONE_NAME`. If unsure, use `AWS_ZONE_NAME_THEN_GCP_ZONE` or check the `broker.rack` value on your cluster.
 Note: Kafka brokers must be configured with `broker.rack` and `replica.selector.class=org.apache.kafka.common.replica.RackAwareReplicaSelector`.
-- `kafka_compression_codec` — Compression codec used for producing messages. Supported: empty string, `none`, `gzip`, `snappy`, `lz4`, `zstd`. In case of empty string the compression codec is not set by the table, thus values from the config files or default value from `librdkafka` will be used. Default: empty string.
+- `kafka_compression_codec` — Compression codec used for producing messages. Supported: empty string, `none`, `gzip`, `snappy`, `lz4`, `zstd`. In case of empty string the compression codec is not set by the table, thus the value from the config files is used, and without it the messages are not compressed. Default: empty string.
 - `kafka_compression_level` — Compression level parameter for algorithm selected by kafka_compression_codec. Higher values will result in better compression at the cost of more CPU usage. Usable range is algorithm-dependent: `[0-9]` for `gzip`; `[0-12]` for `lz4`; only `0` for `snappy`; `[0-12]` for `zstd`; `-1` = codec-dependent default compression level. Default: `-1`.
 - `kafka_map_virtual_columns_on_write` — If enabled, columns with special names `_key`, `_timestamp`, `_headers.name` and `_headers.value` in the table schema are mapped to the corresponding Kafka message metadata on `INSERT` and are excluded from the message payload. See [Mapping columns to Kafka message metadata](#mapping-columns-to-kafka-message-metadata). Default: `false`.
 - `kafka_partition_shard_num` — The current shard number for static partition-to-shard affinity. Must be between 1 and `kafka_shard_count` inclusive. Partitions are assigned by the formula `partition_id % kafka_shard_count == kafka_partition_shard_num - 1`. Supports macro expansion (e.g., `'{shard}'`). Must be used together with `kafka_shard_count`. Only supported with StorageKafka2 (requires `kafka_keeper_path` and `kafka_replica_name`). Default: `''` (disabled).
 - `kafka_shard_count` — Total number of shards participating in consumption. Used together with `kafka_partition_shard_num` to statically assign partitions. Must be used together with `kafka_partition_shard_num`. Only supported with StorageKafka2. Default: `0` (disabled).
 
+## SQL security {#sql-security}
+
+With [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) set to `query`, the schema of a format like `Protobuf` or `CapnProto` comes from a query.
+That query runs on behalf of a user, and the background consumer that pushes messages to materialized views has none.
+`DEFINER` names the user that runs it:
+
+```sql
+CREATE TABLE queue (id Int64, name String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group',
+         kafka_format = 'ProtobufSingle',
+         format_schema_source = 'query',
+         format_schema = 'SELECT schema FROM db.schemas WHERE name = ''Message''',
+         format_schema_message_name = 'Message'
+DEFINER = alice SQL SECURITY DEFINER;
+```
+
+- Only the schema query of the background consumer runs as the definer. Materialized views reading the table and `INSERT`s into it run as before.
+- A query run by a user, such as `INSERT` or a direct `SELECT`, runs the schema query as that user.
+- The definer needs `SELECT` on what the schema query reads. Naming another user requires the `SET DEFINER` privilege.
+- Qualify the tables of the schema query with their database: the consumer looks up a table without one in the server's default database.
+- To set the definer of an existing table, use `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`. `MODIFY SQL SECURITY INVOKER` removes it.
+- A `format_schema` wins over a `kafka_schema`, and a value in the table definition wins over its named collection.
+- A definer is refused when the schema comes from the named collection and the consumer's `format_schema_source` is `query`. The consumer takes it from the table, its named collection or the server's `system_profile`, which defaults to `default_profile`. After the schema moves to the collection, the definer is not used once the table is loaded again.
+- `SQL SECURITY NONE` is not supported.
+
 ## TLS and SASL with named collections {#kafka-tls-sasl-named-collections}
 
-The Kafka table engine exposes only a subset of [librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md) settings as table-level `kafka_*` parameters (for example `kafka_security_protocol`, `kafka_sasl_mechanism`, `kafka_sasl_username`, and `kafka_sasl_password`). **TLS certificate paths, private keys, and key passwords are not table settings**; configure them as extended `librdkafka` properties.
+The Kafka table engine exposes only a subset of the [properties of the Kafka client](#configuration) as table-level `kafka_*` parameters (for example `kafka_security_protocol`, `kafka_sasl_mechanism`, `kafka_sasl_username`, and `kafka_sasl_password`). **TLS certificate paths, private keys, and key passwords are not table settings**; configure them as properties of the Kafka client.
 
 For `ENGINE = Kafka(named_collection)`:
 
 - Top-level `kafka_*` keys in the named collection are Kafka table-engine settings (brokers, topic, format, and the protocol/SASL settings listed above).
-- Keys with the `kafka.` prefix in `CREATE NAMED COLLECTION`, or nested under `<kafka>` in XML, are forwarded to `librdkafka`. Underscores in the key name are converted to dots (for example `kafka.ssl_ca_location` → `ssl.ca.location`, or `<ssl_ca_location>` under `<kafka>` → `ssl.ca.location`).
+- Keys with the `kafka.` prefix in `CREATE NAMED COLLECTION`, or nested under `<kafka>` in XML, are properties of the Kafka client. Underscores in the key name are converted to dots (for example `kafka.ssl_ca_location` → `ssl.ca.location`, or `<ssl_ca_location>` under `<kafka>` → `ssl.ca.location`).
 
 When a named collection is used, **the global server `<kafka>` block in `config.xml` is not merged**. Each collection must include every extended property the table needs (including TLS files and `security.protocol` when it is not set via non-empty table `SETTINGS`).
 
-A common layout for `SASL_SSL` with client certificates: store TLS paths and `ssl.key.password` in the named collection; set `kafka_broker_list`, `kafka_topic_list`, `kafka_group_name`, `kafka_format`, and optionally `kafka_sasl_username` / `kafka_sasl_password` in the table `SETTINGS` clause. Both `kafka.security_protocol` and `kafka_security_protocol` set `security.protocol`, and the non-empty table setting wins. If the collection already stores that property, the table setting is a named collection override: it requires `SHOW NAMED COLLECTIONS SECRETS` on the collection, and it fails with `Override not allowed` if the key is `NOT OVERRIDABLE`. The same applies to `kafka_sasl_mechanism`, `kafka_sasl_username`, and `kafka_sasl_password`.
+A named collection created with `CREATE NAMED COLLECTION` accepts only the properties on the [allowlist](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp). The allowlist has all properties of the Kafka client except the ones that use a resource of the ClickHouse server:
 
-Example (certificate paths must exist on every ClickHouse server that runs consumers for the table):
+- Paths of files, libraries, and commands, such as `ssl.ca.location`, `sasl.kerberos.keytab`, `sasl.oauthbearer.assertion.file`, and `plugin.library.paths`.
+- `offset.store.method`, which selects a local file to store offsets.
+- `sasl.oauthbearer.metadata.authentication.type`, which sends the token of the cloud instance of the server to the broker.
+- `internal.termination.signal` and `log.queue`.
+
+If a table uses a collection with one of these properties, ClickHouse returns `BAD_ARGUMENTS`. To use them, define the collection in the server configuration file. This restriction also applies to properties added with `ALTER NAMED COLLECTION` after the table was created.
+
+The host of `sasl.oauthbearer.token.endpoint.url` in a named collection created with SQL must be allowed by [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts), like the brokers.
+
+In a named collection created with SQL, pass the contents of the file instead of its path: `ssl.key.pem`, `ssl.certificate.pem`, `ssl.ca.pem`, `https.ca.pem`, and `sasl.oauthbearer.assertion.private.key.pem`. The value `probe` of `ssl.ca.location` and `https.ca.location` is also accepted, because it is not a path.
+
+A common layout for `SASL_SSL` with client certificates: store the certificates, the private key, and `ssl.key.password` in the named collection; set `kafka_broker_list`, `kafka_topic_list`, `kafka_group_name`, `kafka_format`, and optionally `kafka_sasl_username` / `kafka_sasl_password` in the table `SETTINGS` clause. Both `kafka.security_protocol` and `kafka_security_protocol` set `security.protocol`, and the non-empty table setting wins. If the collection already stores that property, the table setting is a named collection override: it requires `SHOW NAMED COLLECTIONS SECRETS` on the collection, and it fails with `Override not allowed` if the key is `NOT OVERRIDABLE`. The same applies to `kafka_sasl_mechanism`, `kafka_sasl_username`, and `kafka_sasl_password`.
+
+Example with a named collection created with SQL, which contains the certificates and the private key in the PEM format:
 
 ```sql
 CREATE NAMED COLLECTION kafka_mtls AS
     kafka.security_protocol = 'SASL_SSL',
     kafka.sasl_mechanism = 'PLAIN',
-    kafka.ssl_ca_location = '/etc/clickhouse/certs/ca.pem',
-    kafka.ssl_certificate_location = '/etc/clickhouse/certs/client.pem',
-    kafka.ssl_key_location = '/etc/clickhouse/certs/client.key',
+    kafka.ssl_ca_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_certificate_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_key_pem = '-----BEGIN ENCRYPTED PRIVATE KEY-----
+...
+-----END ENCRYPTED PRIVATE KEY-----',
     kafka.ssl_key_password = 'secret';
 
 CREATE TABLE queue (
@@ -517,7 +641,7 @@ SETTINGS
     kafka_sasl_password = 'password';
 ```
 
-The same extended settings in an XML-defined collection:
+The same extended settings in an XML-defined collection, which can refer to the files instead (the files must exist on every ClickHouse server that runs consumers for the table):
 
 ```xml
 <clickhouse>
@@ -536,15 +660,15 @@ The same extended settings in an XML-defined collection:
 </clickhouse>
 ```
 
-See the [librdkafka configuration reference](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md) for all TLS-related properties. For server-wide defaults without named collections, see [Configuration](#configuration) below.
+For all TLS-related properties and for server-wide defaults without named collections, see [Configuration](#configuration) below.
 
 ## OAUTHBEARER/OIDC authentication {#oauthbearer-oidc-authentication}
 
-`OAUTHBEARER` authentication uses [librdkafka configuration properties](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md). Configure `sasl.oauthbearer.method`, `sasl.oauthbearer.client.id`, `sasl.oauthbearer.client.secret`, `sasl.oauthbearer.token.endpoint.url`, and `sasl.oauthbearer.scope` for the OIDC client credentials flow.
+`OAUTHBEARER` authentication is configured with the [properties of the Kafka client](#configuration). Configure `sasl.oauthbearer.method`, `sasl.oauthbearer.client.id`, `sasl.oauthbearer.client.secret`, `sasl.oauthbearer.token.endpoint.url`, and `sasl.oauthbearer.scope` for the OIDC client credentials flow.
 
 When defining these properties in ClickHouse XML, replace periods with underscores. For example, use `<sasl_oauthbearer_client_id>` for `sasl.oauthbearer.client.id`.
 
-For `ENGINE = Kafka(named_collection)`, extended `librdkafka` settings (including OIDC) use the same `kafka.` / `<kafka>` namespace described in [TLS and SASL with named collections](#kafka-tls-sasl-named-collections). The global server `<kafka>` configuration is not merged when a named collection is used, so each collection must include all required OIDC properties. See [Kafka named collections](/concepts/features/configuration/server-config/named-collections#oauthbearer-oidc-authentication) for a complete example.
+For `ENGINE = Kafka(named_collection)`, the properties of the Kafka client (including OIDC) use the same `kafka.` / `<kafka>` namespace described in [TLS and SASL with named collections](#kafka-tls-sasl-named-collections). The global server `<kafka>` configuration is not merged when a named collection is used, so each collection must include all required OIDC properties. See [Kafka named collections](/concepts/features/configuration/server-config/named-collections#oauthbearer-oidc-authentication) for a complete example.
 
 Examples:
 
@@ -643,6 +767,24 @@ Example, using [named collections](/concepts/features/configuration/server-confi
 ```
 To improve performance, received messages are grouped into blocks the size of [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size). If the block wasn't formed within [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms) milliseconds, the data will be flushed to the table regardless of the completeness of the block.
 
+The following table settings control how often the consumed data is written to the materialized views:
+
+- `kafka_max_block_size` — a block is flushed as soon as it has this many rows. Default: `max_insert_block_size` divided by `kafka_num_consumers`.
+- `kafka_flush_interval_ms` — a block is flushed after this time even if it is not full. Default: [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms) (7500 ms). Decrease it to reduce the delay between producing a message and seeing it in the target table.
+- `kafka_consumer_reschedule_ms` — when there are no new messages, the engine waits this long before polling again. Default: `500` ms.
+
+These are settings of the Kafka table, set in its `SETTINGS` clause. They cannot be set in the `<kafka>` section of the server configuration file: every key there is a property of the Kafka client (see [Configuration](#configuration)), so for example `<flush_interval_ms>` is not a ClickHouse setting there.
+
+```sql
+CREATE TABLE queue (timestamp UInt64, level String, message String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group1',
+         kafka_format = 'JSONEachRow',
+         kafka_flush_interval_ms = 1000;
+```
+
 To stop receiving topic data or to change the conversion logic, detach the materialized view:
 
 ```sql
@@ -696,7 +838,17 @@ Similar to GraphiteMergeTree, the Kafka engine supports extended configuration u
 </kafka>
 ```
 
-For a list of possible configuration options, see the [librdkafka configuration reference](https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md). Use the underscore (`_`) instead of a dot in the ClickHouse configuration. For example, `check.crcs=true` will be `<check_crcs>true</check_crcs>`.
+ClickHouse uses its own implementation of the Kafka client. Its configuration options have the names and the meaning of the [configuration properties of librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md), the library that ClickHouse used before, so that the existing configurations keep working. Use the underscore (`_`) instead of a dot in the ClickHouse configuration. For example, `check.crcs=true` will be `<check_crcs>true</check_crcs>`.
+
+Every property is one of:
+
+- Supported. These are the properties of the connections (including TLS and SASL), of the consumer groups, of fetching, and of producing.
+- Accepted and not used. Such a property tunes an internal mechanism of librdkafka that the client does not have, for example its queues and sockets (`queued.min.messages`, `socket.keepalive.enable`) or its debug contexts (`debug`). The value is checked, and the names of such properties are written to the server log.
+- Refused with an exception. Such a property asks for something that the client cannot do: transactions and the idempotent producer (`transactional.id`, `enable.idempotence`), the `cooperative-sticky` assignment strategy, the `consumer` group protocol, a keystore (`ssl.keystore.location`), a choice of cipher suites (`ssl.cipher.suites`), and the `OAUTHBEARER` methods other than `oidc`. Unknown properties and invalid values are refused as well.
+
+An `INSERT` into a Kafka table does not fail at once when the brokers are not reachable: its messages wait for the brokers for `message.timeout.ms` (5 minutes by default), and for a topic that the brokers do not know, for `topic.metadata.propagation.max.ms` (30 seconds by default). The producer does not keep a queue of messages: when the brokers do not take the messages as fast as the `INSERT` produces them, the `INSERT` waits. Hence `queue.buffering.max.messages` and `queue.buffering.max.kbytes` are accepted and not used.
+
+The client works with the brokers of Kafka 0.11 and newer. A subscription to the topics that match a regular expression is not supported.
 
 ### AWS MSK IAM Authentication {#kafka-aws-msk-iam}
 
@@ -974,42 +1126,6 @@ For the recommended materialized-view consumption path (the offset is committed 
             .related = {"RabbitMQ", "NATS", "FileLog"}});
 }
 
-template <typename RevocationCb, typename AssignmentCb>
-void stopConsumerImpl(
-    cppkafka::Consumer& consumer,
-    RevocationCb revocation_cb,
-    AssignmentCb assignment_cb,
-    const std::chrono::milliseconds drain_timeout,
-    const LoggerPtr& log,
-    StorageKafkaUtils::ErrorHandler error_handler)
-{
-    consumer.set_revocation_callback(revocation_cb);
-
-    consumer.set_assignment_callback(assignment_cb);
-
-    try
-    {
-        auto assignment = consumer.get_assignment();
-
-        if (!assignment.empty())
-        {
-            consumer.pause_partitions(assignment);
-
-            for (const auto& partition : assignment)
-            {
-                // that call disables the forwarding of the messages to the customer queue
-                consumer.get_partition_queue(partition);
-            }
-        }
-    }
-    catch (const cppkafka::HandleException & e)
-    {
-        LOG_ERROR(log, "Error during pause (stopConsumerImpl): {}", e.what());
-    }
-
-    StorageKafkaUtils::drainConsumer(consumer, drain_timeout, log, std::move(error_handler));
-}
-
 namespace StorageKafkaUtils
 {
 Names parseTopics(String topic_list)
@@ -1028,16 +1144,13 @@ String getDefaultClientId(const StorageID & table_id)
 
 String validateBrokerList(const String & broker_list, const ContextPtr & context)
 {
-    /// The remote host filter must see exactly the host and port librdkafka will dial, so the value is
+    /// The remote host filter must see exactly the host and port the client connects to, so the value is
     /// not passed on as it was written: every entry is parsed here, validated, and the returned list is
     /// rebuilt from the parsed entries. The rebuilt entries are `[SCHEME://]host:port` with an explicit
-    /// port, a form librdkafka re-parses to the same host and port.
+    /// port (9092 when none is given).
     ///
-    /// librdkafka reads `metadata.broker.list` as a C string, splits it on `,` and ` `, cuts an entry at
-    /// the first `/` after the `scheme://` prefix, substitutes `localhost` for an empty host, and
-    /// connects to port 9092 when none is given (`rd_kafka_broker_name_parse`). An entry which such a
-    /// re-parse could read differently - a NUL, a `/`, an empty host, a character outside printable
-    /// ASCII - is rejected instead of repaired.
+    /// The entries are separated by `,` or ` `. An entry that could be read in more than one way - with
+    /// a NUL, a `/`, an empty host, a character outside printable ASCII - is rejected instead of repaired.
 
     if (broker_list.contains('\0'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka broker list must not contain NUL characters");
@@ -1060,7 +1173,7 @@ String validateBrokerList(const String & broker_list, const ContextPtr & context
             scheme = broker.substr(0, scheme_end + strlen("://"));
             broker = broker.substr(scheme_end + strlen("://"));
 
-            /// The underscore appears in the librdkafka protocols `sasl_plaintext` and `sasl_ssl`.
+            /// The underscore appears in the protocols `sasl_plaintext` and `sasl_ssl`.
             for (const char c : scheme.substr(0, scheme_end))
                 if (!isAlphaASCII(c) && c != '_')
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid protocol in Kafka broker '{}{}'", scheme, broker);
@@ -1071,128 +1184,6 @@ String validateBrokerList(const String & broker_list, const ContextPtr & context
     }
 
     return boost::algorithm::join(canonical_brokers, ",");
-}
-
-void consumerGracefulStop(
-    cppkafka::Consumer & consumer, const std::chrono::milliseconds drain_timeout, const LoggerPtr & log, ErrorHandler error_handler)
-{
-    // Note: librdkafka is very sensitive to the proper termination sequence and have some race conditions there.
-    // Before destruction, our objectives are:
-    //   (1) Process all outstanding callbacks by polling the event queue.
-    //   (2) Ensure that only special events (e.g. callbacks, rebalances) are polled (we don't want to poll regular messages).
-    //
-    // Previously, we performed an unsubscribe to stop message consumption and clear 'read' messages.
-    // However, unsubscribe triggers a rebalance that schedules additional background tasks, such as locking
-    // and removal of internal toppar queues. Meanwhile, polling to release callbacks may concurrently
-    // cause those same queues to be destroyed.
-    // This can lead to a situation where the background thread doing rebalance and the current thread doing polling access
-    // the toppar queues simultaneously, potentially locking them in a different order, which risks a deadlock.
-    //
-    // To mitigate this, we now:
-    //   (1) Avoid calling unsubscribe (letting rebalance occur naturally via consumer group timeout).
-    //   (2) Set up different rebalance callbacks to repeat (3) if a rebalance will occur before consumer destruction.
-    //   (3) Pause the consumer to stop processing new messages.
-    //   (4) Disconnect the toppar queues to reduce the risk of lock inversion (less cascading locks).
-    //   (5) Poll the event queue to process any remaining callbacks.
-
-    stopConsumerImpl(
-        consumer,
-        /*revocation*/ [](const cppkafka::TopicPartitionList &)
-        {
-            // we don't care during the destruction
-        },
-        /*assignment*/ [&consumer](const cppkafka::TopicPartitionList & topic_partitions)
-        {
-            if (!topic_partitions.empty())
-            {
-                consumer.pause_partitions(topic_partitions);
-            }
-
-            // it's not clear if get_partition_queue will work in that context
-            // as just after processing the callback cppkafka will call run assign
-            // and that can reset the queues
-        },
-        drain_timeout, log, std::move(error_handler));
-}
-
-void consumerStopWithoutRebalance(
-    cppkafka::Consumer & consumer, const std::chrono::milliseconds drain_timeout, const LoggerPtr & log, ErrorHandler error_handler)
-{
-    stopConsumerImpl(
-        consumer,
-        /*revocation*/ [](const cppkafka::TopicPartitionList &)
-        {
-            // we don't care during the destruction
-        },
-        /*assignment*/ [](const cppkafka::TopicPartitionList &)
-        {
-            // we don't care during the destruction
-        },
-        drain_timeout, log, std::move(error_handler));
-}
-
-// Needed to drain rest of the messages / queued callback calls from the consumer after unsubscribe, otherwise consumer
-// will hang on destruction. Partition queues doesn't have to be attached as events are not handled by those queues.
-// see https://github.com/edenhill/librdkafka/issues/2077
-//     https://github.com/confluentinc/confluent-kafka-go/issues/189 etc.
-void drainConsumer(
-    cppkafka::Consumer & consumer, const std::chrono::milliseconds drain_timeout, const LoggerPtr & log, ErrorHandler error_handler)
-{
-    auto start_time = std::chrono::steady_clock::now();
-    cppkafka::Error last_error(RD_KAFKA_RESP_ERR_NO_ERROR);
-
-    while (true)
-    {
-        auto msg = consumer.poll(100ms);
-        if (!msg)
-            break;
-
-        auto error = msg.get_error();
-
-        if (error)
-        {
-            if (msg.is_eof() || error == last_error)
-            {
-                break;
-            }
-
-            LOG_ERROR(log, "Error during draining: {}", error);
-            error_handler(error);
-        }
-
-        // i don't stop draining on first error,
-        // only if it repeats once again sequentially
-        last_error = error;
-
-        auto ts = std::chrono::steady_clock::now();
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(ts - start_time) > drain_timeout)
-        {
-            LOG_ERROR(log, "Timeout during draining.");
-            break;
-        }
-    }
-}
-
-size_t eraseMessageErrors(Messages & messages, const LoggerPtr & log, ErrorHandler error_handler)
-{
-    size_t skipped = std::erase_if(
-        messages,
-        [&](auto & message)
-        {
-            if (auto error = message.get_error())
-            {
-                ProfileEvents::increment(ProfileEvents::KafkaConsumerErrors);
-                LOG_ERROR(log, "Consumer error: {}", error);
-                error_handler(error);
-                return true;
-            }
-            return false;
-        });
-
-    if (skipped)
-        LOG_ERROR(log, "There were {} messages with an error", skipped);
-
-    return skipped;
 }
 
 SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const String & schema_name)
@@ -1229,6 +1220,54 @@ SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const 
     result.setSetting("input_format_custom_detect_header", false);
 
     return result;
+}
+
+void checkSQLSecurity(const ASTSQLSecurity & sql_security, bool schema_from_named_collection, const String & collection_name)
+{
+    if (sql_security.type == SQLSecurityType::NONE)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "SQL SECURITY NONE is not supported by the Kafka engine");
+
+    if (sql_security.type == SQLSecurityType::DEFINER && schema_from_named_collection)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "SQL SECURITY DEFINER cannot be used with a schema from the named collection `{}`: "
+            "set the schema in the table's SETTINGS, not in the named collection",
+            collection_name);
+}
+
+void checkAlterIsPossible(
+    const AlterCommands & commands, const String & storage_name, bool schema_from_named_collection, const String & collection_name)
+{
+    for (const auto & command : commands)
+    {
+        if (command.type == AlterCommand::MODIFY_SQL_SECURITY)
+            checkSQLSecurity(command.sql_security->as<const ASTSQLSecurity &>(), schema_from_named_collection, collection_name);
+        else if (!command.isCommentAlter())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter of type '{}' is not supported by storage {}", command.type, storage_name);
+    }
+}
+
+void updateDefinerDependency(const StorageInMemoryMetadata & metadata, const StorageID & table_id)
+{
+    auto & instance = DefinerDependencies::instance();
+    if (metadata.sql_security_type == SQLSecurityType::DEFINER)
+        instance.addDependency(*metadata.definer, table_id);
+    else
+        instance.removeDependencies(table_id);
+}
+
+std::optional<FormatSettings> getBackgroundConsumerFormatSettings(
+    const StorageInMemoryMetadata & metadata, const ContextPtr & consumer_context, bool schema_from_named_collection)
+{
+    if (metadata.sql_security_type != SQLSecurityType::DEFINER || schema_from_named_collection)
+        return std::nullopt;
+
+    auto format_settings = getFormatSettings(consumer_context);
+    if (format_settings.schema.format_schema_source != FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
+        return std::nullopt;
+
+    format_settings.schema.definer_context = metadata.getSQLSecurityOverriddenContext(consumer_context);
+    return format_settings;
 }
 
 bool checkDependencies(const StorageID & table_id, const ContextPtr & context)

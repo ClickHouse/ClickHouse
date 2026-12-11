@@ -17,7 +17,12 @@
 namespace DB
 {
 
-static ColumnPtr castColumn(CastType cast_type, const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache = nullptr)
+static ColumnPtr castColumn(
+    CastType cast_type,
+    const ColumnWithTypeAndName & arg,
+    const DataTypePtr & type,
+    InternalCastFunctionCache * cache = nullptr,
+    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default)
 {
     if (arg.type->equals(*type) && cast_type != CastType::accurateOrNull)
     {
@@ -41,9 +46,9 @@ static ColumnPtr castColumn(CastType cast_type, const ColumnWithTypeAndName & ar
             ""
         }
     };
-    auto get_cast_func = [from = arg, to = type, cast_type]
+    auto get_cast_func = [from = arg, to = type, cast_type, tuple_elements_matching]
     {
-        return createInternalCast(from, to, cast_type, {}, nullptr);
+        return createInternalCast(from, to, cast_type, {}, nullptr, tuple_elements_matching);
     };
 
     FunctionBasePtr func_cast = cache ? cache->getOrSet(cast_type, from_name, to_name, std::move(get_cast_func)) : get_cast_func();
@@ -56,6 +61,12 @@ static ColumnPtr castColumn(CastType cast_type, const ColumnWithTypeAndName & ar
 ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
 {
     return castColumn(CastType::nonAccurate, arg, type, cache);
+}
+
+ColumnPtr castColumnMatchingTupleElementsByName(const ColumnWithTypeAndName & arg, const DataTypePtr & type, bool case_insensitive)
+{
+    const auto matching = case_insensitive ? TupleElementsMatching::ByNameCaseInsensitive : TupleElementsMatching::ByName;
+    return castColumn(CastType::nonAccurate, arg, type, nullptr, matching);
 }
 
 ColumnPtr castColumnAccurate(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
@@ -87,7 +98,7 @@ ColumnPtr castColumnAccurateSkipNulls(
     if (values.type->equals(*type))
         return values.column;
 
-    const NullMap & null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
+    NullMapView null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
     const size_t rows = arg.column->size();
     const size_t not_null_rows = rows - countBytesInFilter(null_map);
     if (not_null_rows == 0)
@@ -117,7 +128,7 @@ ColumnPtr castColumnAccurateOrNullSkipNulls(
 
     /// A column of NULLs has no value to convert, and its cast could fail on the types alone, e.g. for
     /// tuples of different sizes.
-    const NullMap & null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
+    NullMapView null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
     const size_t rows = arg.column->size();
     if (countBytesInFilter(null_map) == rows)
         return makeNullable(type->createColumn()->cloneResized(rows));
@@ -129,6 +140,30 @@ ColumnPtr castColumnAccurateOrNullSkipNulls(
     for (size_t i = 0; i < rows; ++i)
         result_null_map[i] &= !null_map[i];
     return result;
+}
+
+CastColumnToType::CastColumnToType(DataTypePtr type_)
+    : type(std::move(type_))
+{
+}
+
+ColumnPtr CastColumnToType::operator()(const ColumnWithTypeAndName & arg)
+{
+    if (arg.type->equals(*type))
+        return castColumn(arg, type);
+
+    const size_t rows = arg.column->size();
+    if (!type_name.column || type_name.column->size() != rows)
+        type_name = {DataTypeString().createColumnConst(rows, type->getName()), std::make_shared<DataTypeString>(), ""};
+
+    ColumnsWithTypeAndName arguments{arg, type_name};
+    PreparedCast & cast = casts[arg.type->getName()];
+    if (!cast.executable)
+    {
+        cast.function = createInternalCast(arg, type, CastType::nonAccurate, {}, nullptr);
+        cast.executable = cast.function->prepare(arguments);
+    }
+    return cast.executable->execute(arguments, type, rows, /* dry_run = */ false);
 }
 
 }

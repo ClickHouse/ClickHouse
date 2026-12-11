@@ -19,9 +19,9 @@ DROP TABLE IF EXISTS t_coord_baseline;
 -- Pinned layout: the cost model works off estimated bytes, and leaving granularity or part format to
 -- randomization changes whether the optimization runs at all.
 CREATE TABLE t_coord_big   (key UInt64, v UInt64) ENGINE = MergeTree ORDER BY key
-    SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 0;
+    SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0;
 CREATE TABLE t_coord_small (key UInt64, v UInt64) ENGINE = MergeTree ORDER BY key
-    SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 0;
+    SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0;
 
 -- The two tables differ by two orders of magnitude so that which one is "big" is never in doubt.
 INSERT INTO t_coord_big   SELECT number, number FROM numbers(300000);
@@ -42,7 +42,6 @@ SET query_plan_optimize_join_order_randomize = 0;
 -- `query_plan_optimize_join_order_limit 0`.
 SET query_plan_optimize_join_order_limit = 10;
 SET use_statistics = 1;
-SET use_statistics_cache = 1;
 SET max_threads = 1;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
 SET automatic_parallel_replicas_min_bytes_per_replica = 0;

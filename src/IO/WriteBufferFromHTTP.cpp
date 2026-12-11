@@ -30,17 +30,14 @@ WriteBufferFromHTTPRequestSender::WriteBufferFromHTTPRequestSender(
     : http_session{makeHTTPSession(connection_group, uri, timeouts, proxy_configuration)}
     , request{method, uri.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1}
 {
-    if (uri.getPort())
-        request.setHost(uri.getHost(), uri.getPort());
-    else
-        request.setHost(uri.getHost());
+    request.setHost(uri);
     request.setChunkedTransferEncoding(true);
 
     if (!content_encoding.empty())
         request.set("Content-Encoding", content_encoding);
 
     for (const auto & header : additional_headers)
-        request.add(header.name, header.value);
+        request.add(header.name, String(header.value));
 
     if (!content_type.empty() && !request.has("Content-Type"))
     {
