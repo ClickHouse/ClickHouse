@@ -18,6 +18,7 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsCommon.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/ClearableHashMap.h>
 #include <Common/assert_cast.h>
@@ -403,24 +404,38 @@ static ColumnPtr getOverflowMask(
     const auto * initial_nullable = typeid_cast<const ColumnNullable *>(&initial);
     if (cast_nullable || initial_nullable)
     {
-        ColumnPtr nested_mask = getOverflowMask(
-            cast_nullable ? cast_nullable->getNestedColumn() : cast, removeNullable(cast_type),
-            initial_nullable ? initial_nullable->getNestedColumn() : initial, removeNullable(initial_type),
-            not_equals_func);
-        if (!nested_mask)
+        const IColumn & cast_nested = cast_nullable ? cast_nullable->getNestedColumn() : cast;
+        const IColumn & initial_nested = initial_nullable ? initial_nullable->getNestedColumn() : initial;
+        const auto cast_nested_type = removeNullable(cast_type);
+        const auto initial_nested_type = removeNullable(initial_type);
+        if (cast_nested_type->equals(*initial_nested_type))
             return nullptr;
 
-        auto mask = IColumn::mutate(std::move(nested_mask));
-        auto & mask_data = typeid_cast<ColumnUInt8 &>(*mask).getData();
+        /// The cast can replace the value under a NULL with the default one (an array in it becomes empty),
+        /// so only the rows that are not NULL on either side are compared.
+        IColumn::Filter not_null(cast.size(), 1);
         for (const auto * nullable : {cast_nullable, initial_nullable})
         {
             if (!nullable)
                 continue;
             const auto & null_map = nullable->getNullMapData();
-            for (size_t i = 0; i < mask_data.size(); ++i)
+            for (size_t i = 0; i < not_null.size(); ++i)
                 if (null_map[i])
-                    mask_data[i] = 0;
+                    not_null[i] = 0;
         }
+        const size_t rows_without_nulls = countBytesInFilter(not_null);
+        if (rows_without_nulls == not_null.size())
+            return getOverflowMask(cast_nested, cast_nested_type, initial_nested, initial_nested_type, not_equals_func);
+
+        ColumnPtr nested_mask = getOverflowMask(
+            *cast_nested.filter(not_null, rows_without_nulls), cast_nested_type,
+            *initial_nested.filter(not_null, rows_without_nulls), initial_nested_type,
+            not_equals_func);
+        if (!nested_mask)
+            return nullptr;
+
+        auto mask = IColumn::mutate(std::move(nested_mask));
+        mask->expand(not_null, /* inverted = */ false);
         return mask;
     }
 
@@ -510,6 +525,7 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
             arg.nested_column = &argument_column_array->getData();
 
             initial_column = &typeid_cast<const ColumnArray &>(*initial_column).getData();
+            const IColumn & initial_elements = *initial_column;
 
             if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(arg.nested_column))
             {
@@ -517,22 +533,18 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
                 arg.nested_column = &column_nullable->getNestedColumn();
             }
 
-            /// The cast column can be not `Nullable` while this one is: a `Dynamic` common element type
-            /// cannot be, and the comparison below declares both element types without `Nullable`.
+            /// The cast column can be not `Nullable` while this one is: a `Dynamic` common element type cannot be.
             if (initial_column->isNullable())
                 initial_column = &typeid_cast<const ColumnNullable &>(*initial_column).getNestedColumn();
 
             /// In case the column was cast, we need to create an overflow mask for integer types.
             if (arg.nested_column != initial_column)
             {
-                /// The nested columns above are already unwrapped out of `ColumnNullable`, and `WhichDataType`
-                /// reports `Nullable` for `Nullable(T)`: both uses below need the element type without it.
-                const auto nested_init_type
-                    = removeNullable(typeid_cast<const DataTypeArray &>(*removeNullable(initial_columns[i].type)).getNestedType());
-                const auto nested_cast_type
-                    = removeNullable(typeid_cast<const DataTypeArray &>(*removeNullable(columns[i].type)).getNestedType());
+                const auto init_element_type = typeid_cast<const DataTypeArray &>(*removeNullable(initial_columns[i].type)).getNestedType();
+                const auto cast_element_type = typeid_cast<const DataTypeArray &>(*removeNullable(columns[i].type)).getNestedType();
 
-                if (auto overflow_mask = getOverflowMask(*arg.nested_column, nested_cast_type, *initial_column, nested_init_type, not_equals_func))
+                if (auto overflow_mask = getOverflowMask(
+                        argument_column_array->getData(), cast_element_type, initial_elements, init_element_type, not_equals_func))
                 {
                     arg.overflow_mask = typeid_cast<const ColumnUInt8 &>(*overflow_mask).getData();
                     arrays.column_holders.emplace_back(std::move(overflow_mask));

@@ -19,6 +19,9 @@ SELECT arrayIntersect([[toNullable(toUInt16(300))], [7]], CAST([[44], [7]] AS Ar
 -- a NULL is a member whatever value is stored under it (here 300, which does not fit)
 SELECT arrayIntersect([tuple(nullIf(materialize(toUInt16(300)), 300), 1), (7, 2)], CAST([(NULL, 1), (7, 2)] AS Array(Tuple(Nullable(UInt8), UInt8))));
 SELECT arrayIntersect([[nullIf(materialize(toUInt16(300)), 300)], [7]], CAST([[NULL], [7]] AS Array(Array(Nullable(UInt8)))));
+-- the cast empties the array stored under a NULL
+WITH [nullIf(materialize(tuple([toUInt16(300)])), tuple([toUInt16(300)])), tuple([toUInt16(300)]), tuple([toUInt16(7)])] AS a SELECT arrayIntersect(a, [NULL, tuple([toUInt8(44)]), tuple([toUInt8(7)])]);
+WITH [tuple(nullIf(materialize(tuple([toUInt16(300)])), tuple([toUInt16(300)])), 1), tuple(tuple([toUInt16(300)]), 2), tuple(tuple([toUInt16(7)]), 3)] AS a SELECT arrayIntersect(a, [tuple(NULL, 1), tuple(tuple([toUInt8(44)]), 2), tuple(tuple([toUInt8(7)]), 3)]);
 
 -- the result keeps the order of the first array, which is longer, then shorter than the second one
 SELECT arrayIntersect(CAST([(257, 0), (2, 0), (1, 0)] AS Array(Tuple(UInt16, UInt8))), CAST([(1, 0), (2, 0)] AS Array(Tuple(UInt8, UInt8))));
@@ -34,5 +37,6 @@ SELECT round(arrayJaccardIndex([(300, 1), (2, 2)], [(44, 1), (2, 2)]), 2);
 SELECT arrayIntersect([(0.2, 1)], CAST([(0.2, 1)] AS Array(Tuple(Float32, UInt8))));
 -- unchanged: union and symmetric difference do not narrow
 SELECT arraySort(arrayUnion([(300, 1)], [(toUInt8(44), 1)])), arraySort(arraySymmetricDifference([(300, 1), (2, 2)], [(toUInt8(44), 1), (toUInt8(2), 2)]));
+WITH [nullIf(materialize(tuple([toUInt8(3)])), tuple([toUInt8(3)])), tuple([toUInt8(7)])] AS b SELECT arraySort(arrayUnion([tuple([toUInt16(300)])], b)), arraySort(arraySymmetricDifference([tuple([toUInt16(300)])], b));
 SELECT arraySort(arrayUnion([(1, NULL)], [('a'::Dynamic, 1)])), arraySort(arraySymmetricDifference([(toNullable(1), 2)], [('a'::Dynamic, 2)]));
 SELECT n, arraySort(arrayUnion(n, [('a'::Dynamic, 1)])) FROM values('n Array(Tuple(Nullable(UInt8), UInt8))', [], [(1, 1), (NULL, 1)], [(NULL, 1)]) ORDER BY n;
