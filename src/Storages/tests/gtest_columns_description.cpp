@@ -102,7 +102,7 @@ columns format version: 1
 #if !defined(SANITIZER)
 TEST_F(ColumnsDescriptionTest, MoveConstructorThrowsOnMemoryLimit)
 {
-    ColumnsDescription source(NamesAndTypesList{{"a", std::make_shared<DataTypeUInt64>()}});
+    ColumnsDescription source(NamesAndTypesList{{"a", make_intrusive<DataTypeUInt64>()}});
     std::optional<ColumnsDescription> target;
 
     /// In a thread without a `ThreadStatus`, every allocation goes straight to `total_memory_tracker`.
