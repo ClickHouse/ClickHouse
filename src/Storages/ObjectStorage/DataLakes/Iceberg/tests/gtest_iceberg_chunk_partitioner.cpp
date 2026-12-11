@@ -36,6 +36,7 @@ struct PartitionerFixture
         schema->add(field);
 
         Poco::JSON::Object::Ptr spec_field = new Poco::JSON::Object;
+        spec_field->set("name", "c0");
         spec_field->set("transform", "identity");
         spec_field->set("source-id", 1);
         spec->add(spec_field);
