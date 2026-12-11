@@ -919,9 +919,11 @@ Parquet のカラムを CH のカラムと照合する際に、大文字と小�
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "辞書ページの内容に基づく Parquet 行グループのプルーニングを有効にする新しい設定（reader v3）。この値は、この最適化が適用される辞書ページの最大サイズ（バイト単位）です。0（従来の動作）を指定すると無効になります。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "辞書ページの内容に基づく Parquet 行グループのプルーニングを有効にする新しい設定（リーダー v3）。この値は、この最適化が適用される辞書ページの最大サイズ（バイト単位）です。0（従来の動作）を指定すると無効になります。"}]}]} />
 
-Parquet ファイルを読み取る際 (reader v3) 、カラム chunk のすべてのデータページが辞書エンコードされている場合、WHERE/PREWHERE 式と辞書ページの内容に基づいて行グループ全体をスキップします。この値は、この最適化が適用される辞書ページの最大サイズ (バイト単位) です。無効にするには 0 を設定します。ブルームフィルタ と両方を利用できる場合は、こちらが優先されます。
+Parquet ファイルを読み取る際 (リーダー v3) 、カラムチャンクのすべてのデータページが辞書エンコードされている場合、WHERE/PREWHERE 式と辞書ページの内容に基づいて行グループ全体をスキップします。この値は、この最適化が適用される辞書ページの最大サイズ (バイト単位) です。無効にするには 0 を設定します。
+
+バージョン 26.10 以降では、ブルームフィルタも併用している場合 (`input_format_parquet_bloom_filter_push_down` を参照) 、まずブルームフィルタがチェックされ、辞書フィルタはブルームフィルタで除外されなかった行グループに対してのみ実行されます。
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 
@@ -939,6 +941,22 @@ Parquet ファイルを読み取る際、JSON カラムを ClickHouse の JSON �
 
 Parquet のパース時に行グループのプリフェッチを有効にします。現在、プリフェッチに対応しているのはシングルスレッドのパースのみです。
 
+## input_format_parquet_filesystem_cache_min_bytes_for_seek {#input_format_parquet_filesystem_cache_min_bytes_for_seek}
+
+<SettingsInfoBlock type="UInt64" default_value="8192" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8192"},{"label": "新しい設定: すべての範囲がファイルシステムキャッシュ内にある Parquet ファイルに対する seek のしきい値です。`remote_read_min_bytes_for_seek` の値（デフォルトは 4 MiB）を指定すると、このようなファイルは従来どおりに読み取られます。"}]}]} />
+
+オブジェクトストレージ上のファイルを Parquet 入力形式 (リーダー v3) で読み取る際、このしきい値に基づいてリーダーが読み取るデータがすべてファイルシステムキャッシュに既に存在する場合に、読み飛ばし (読み取って破棄) ではなく seek を行うために必要な最小バイト数です。キャッシュからの読み取りには毎回固定のコストがかかるため、必要な範囲間のギャップが短い場合は、スキップせずにキャッシュから読み取ります。`remote_read_min_bytes_for_seek` 以上の値を指定すると、このようなファイルのギャップは、キャッシュされていない場合と同様にスキップされます。カラムチャンクは `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read` に従ってページに分割されます。
+
+## input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read {#input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read}
+
+<SettingsInfoBlock type="UInt64" default_value="4194304" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "4194304"},{"label": "新しい設定: 読み取り対象の範囲がすべてファイルシステムキャッシュにある Parquet ファイルについて、カラムチャンクをページ単位で読み取る長さの下限。デフォルト値は `remote_read_min_bytes_for_seek` のデフォルト値と同じであるため、このようなファイルは従来どおりに分割されます。"}]}]} />
+
+オブジェクトストレージ上のファイルで、読み取り対象の範囲がすべてファイルシステムキャッシュにある場合 (`input_format_parquet_filesystem_cache_min_bytes_for_seek` を参照) に、Parquet 入力形式 (リーダー v3) が一括ではなくページ単位 (ブロック単位) で読み取るカラムチャンク (またはブルームフィルタ) の最小長です。キャッシュからの読み取りには 1 回ごとに固定のコストがかかるため、これより短いチャンクは行サブグループごとに読み取るのではなく、1 回の読み取りでまとめて読み取られます。`remote_read_min_bytes_for_seek` 以上の値を指定すると、このようなファイルはキャッシュされていない場合と同様に分割されます。
+
 ## input_format_parquet_filter_push_down {#input_format_parquet_filter_push_down}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -951,7 +969,7 @@ Parquetファイルの読み込み時に、Parquetメタデータ内のWHERE/PRE
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Parquet フッターの初回読み取りサイズを指定するための新しい設定です。0 の場合、ローカルファイルでは 64 KiB を読み取り、その他のソースでは読み取りサイズをアダプティブに決定します。"}]}]} />
 
-リーダー v3 でファイルを開く際に、Parquet フッター (`FileMetaData`) をフェッチするためにファイル末尾から最初に読み取るサイズ (バイト単位) です。`0` (デフォルト) の場合、ファイルをローカルファイルシステムから直接読み取るときは末尾 64 KiB を読み取り、その他のソース (オブジェクトストレージ、URL、HDFS) では読み取りサイズをアダプティブに決定します。具体的には、ファイルサイズの 1% を `[128 KiB, 2 MiB]` の範囲に収めた値が使用されるため、数百のカラムを持つ wide なファイルであっても、通常は 1 回の読み取りでフッター全体を取得できます。アダプティブなサイズではなく固定の初回読み取りサイズを使用したい場合は、0 以外の値を設定してください。レイテンシが非常に高いオブジェクトストレージでは、最初に末尾をより大きく読み取っておくことで 2 回目のラウンドトリップを回避できるため有用です。なお、この値はファイルサイズを超えないように制限されます。
+リーダー v3 でファイルを開く際に、Parquet フッター (`FileMetaData`) をフェッチするためにファイル末尾から最初に読み取るサイズ (バイト単位) です。`0` (デフォルト) の場合、ファイルをローカルファイルシステムから直接読み取るとき、またはアダプティブに決定される末尾部分がすでにファイルシステムキャッシュに存在するときは末尾 64 KiB を読み取り、それ以外の場合 (オブジェクトストレージ、URL、HDFS) は読み取りサイズをアダプティブに決定します。具体的には、ファイルサイズの 1% を `[128 KiB, 2 MiB]` の範囲に収めた値が使用されるため、数百のカラムを持つ wide なファイルであっても、通常は 1 回の読み取りでフッター全体を取得できます。アダプティブなサイズではなく固定の初回読み取りサイズを使用したい場合は、0 以外の値を設定してください。レイテンシが非常に高いオブジェクトストレージでは、最初に末尾をより大きく読み取っておくことで 2 回目のラウンドトリップを回避できるため有用です。なお、この値はファイルサイズを超えないように制限されます。
 
 ## input_format_parquet_local_file_min_bytes_for_seek {#input_format_parquet_local_file_min_bytes_for_seek}
 
@@ -1020,6 +1038,14 @@ Parquet ファイルの読み取り時に行を並べ替えないようにしま
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 Parquetフォーマットのスキーマ推論時に、サポートされていない型のカラムをスキップします
+
+## input_format_parquet_skip_prewhere_for_matching_row_groups {#input_format_parquet_skip_prewhere_for_matching_row_groups}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新しい設定"}]}]} />
+
+Parquetファイルの読み取り時に、Parquet メタデータの min/max 統計情報からすべての行が PREWHERE の条件を満たすと判断できる行グループについては、PREWHERE の評価を省略し、PREWHERE でのみ使用されるカラムの読み取りも行いません。クエリに行ポリシーが適用される場合は使用されません。`input_format_parquet_filter_push_down` を有効にする必要があります。
 
 ## input_format_parquet_spatial_filter_push_down {#input_format_parquet_spatial_filter_push_down}
 

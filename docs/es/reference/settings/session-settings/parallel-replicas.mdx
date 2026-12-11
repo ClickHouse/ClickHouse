@@ -211,7 +211,9 @@ Tipo de filtro que se utiliza con la clave personalizada para las réplicas para
 
 Decide si se utilizan réplicas paralelas y dónde, mediante el análisis del plan de consulta en lugar del análisis basado en el árbol de consultas. Como resultado, se envía un fragmento del plan a las réplicas remotas en lugar de una consulta SQL. Experimental.
 
-No tiene efecto sobre un `INSERT SELECT` distribuido ([parallel&#95;distributed&#95;insert&#95;select](/es/reference/settings/session-settings/parallel#parallel_distributed_insert_select) = 2), que envía el `INSERT` completo como consulta a cada réplica: la réplica que ejecuta esa consulta realiza la lectura con la implementación basada en el árbol de consultas, por lo que el iniciador, que participa como una réplica más, también la utiliza.
+Las réplicas solo aceptan un fragmento de plan procedente de otro servidor si el cluster indicado en [cluster&#95;for&#95;parallel&#95;replicas](/es/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) tiene un `secret`, idéntico en todos sus servidores, o si tienen habilitado el ajuste del servidor `process_query_plan_packet`. De lo contrario, cualquier consulta que utilice réplicas paralelas falla con `SUPPORT_IS_DISABLED`. En el caso de una tabla `Distributed` o de las funciones de tabla `cluster` y `remote` sobre un cluster con nombre, es ese cluster el que debe tener el `secret`.
+
+No tiene efecto sobre un `INSERT SELECT` distribuido ([parallel&#95;distributed&#95;insert&#95;select](/es/reference/settings/session-settings/parallel#parallel_distributed_insert_select) = 2), que envía el `INSERT` completo como consulta a cada réplica: la réplica que ejecuta esa consulta realiza la lectura con la implementación basada en el árbol de consultas, por lo que el initiator, que participa como una réplica más, también la utiliza.
 
 ## parallel_replicas_prefer_local_join {#parallel_replicas_prefer_local_join}
 
