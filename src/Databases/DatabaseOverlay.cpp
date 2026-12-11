@@ -849,9 +849,16 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Overlay database requires at least one source database");
 
         if (isFreshDefinition(args.mode))
+        {
             for (const auto & source : sources)
+            {
+                /// `DatabaseCatalog::tryGetDatabase` does not accept an empty name.
+                if (source.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `Overlay` requires a non-empty source database name");
                 if (!tryGetOverlaySource(source))
                     throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} doesn't exist", backQuoteIfNeed(source));
+            }
+        }
 
         return std::make_shared<DatabaseOverlayReadOnly>(args.database_name, std::move(sources), args.context);
     };
