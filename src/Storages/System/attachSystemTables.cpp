@@ -2915,7 +2915,7 @@ This table contains histogram metrics that can be calculated instantly and expor
 | `keeper_dispatcher_responses_queue_time_milliseconds_bucket` | Time a response spends in the Keeper dispatcher responses queue, in milliseconds. |
 | `keeper_send_response_time_milliseconds_bucket` | Time to send a response to the client in the Keeper TCP handler (includes queueing and writing to socket), in milliseconds. |
 | `keeper_read_wait_for_write_time_milliseconds_bucket` | Time a read request waits for the write request it depends on to complete, in milliseconds. |
-| `keeper_read_process_time_milliseconds_bucket` | Time to process a read request in Keeper, in milliseconds. |
+| `keeper_read_process_time_milliseconds_bucket` | Time to process a read request in Keeper, from the start of its batch to the end of the batch processing, in milliseconds. One sample per client request: a `MultiRead` counts once. |
 | `keeper_batch_size_elements_bucket` | Batch size sent to Raft, in elements. |
 | `keeper_batch_size_bytes_bucket` | Batch size sent to Raft, in bytes. |
 | `filesystem_cache_evicted_segment_hits_bucket` | Distribution of cache-hit counts on file segments at the moment of their eviction, labelled by cache name. |
