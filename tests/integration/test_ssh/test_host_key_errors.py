@@ -45,7 +45,7 @@ def test_host_key_missing(started_cluster):
 
 
 def test_host_key_not_a_key(started_cluster):
-    restart_with_host_key(f"{KEY_DIR}/users.xml")
+    restart_with_host_key(f"{KEY_DIR}/server.xml")
 
     log = instance.exec_in_container(["bash", "-c", "cat /var/log/clickhouse-server/clickhouse-server*.log || true"])
-    assert f"Failed setting host key {KEY_DIR}/users.xml in sshbind: the file is not a valid private key" in log
+    assert f"Failed setting host key {KEY_DIR}/server.xml in sshbind: the file is not a valid private key" in log

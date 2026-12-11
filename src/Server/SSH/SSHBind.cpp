@@ -6,7 +6,6 @@
 #include <base/types.h>
 #include <stdexcept>
 #include <fmt/format.h>
-#include <fcntl.h>
 #include <unistd.h>
 #include <Common/Exception.h>
 #include <Common/clibssh.h>
@@ -43,12 +42,14 @@ void SSHBind::setHostKey(const std::string & key_path)
     if (ssh_bind_options_set(bind.get(), SSH_BIND_OPTIONS_HOSTKEY, key_path.c_str()) == SSH_OK)
         return;
 
+    String error = getError();
+    if (!error.empty())
+        throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed setting host key {} in sshbind due to {}", key_path, error);
+
     /// libssh does not set an error message when it fails to import the key file, so find the reason here.
-    int fd = ::open(key_path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
+    if (access(key_path.c_str(), R_OK) != 0)
         throw DB::Exception(
             DB::ErrorCodes::SSH_EXCEPTION, "Failed setting host key {} in sshbind: cannot read the file: {}", key_path, errnoToString());
-    ::close(fd);
 
     throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed setting host key {} in sshbind: the file is not a valid private key", key_path);
 }
