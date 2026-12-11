@@ -155,6 +155,14 @@ void OrphanCleanupLease::renew()
 
 OrphanCleanupLease::~OrphanCleanupLease()
 {
+    if (keep_marker)
+    {
+        LOG_WARNING(log,
+            "Leaving the marker '{}' that excludes `add_files` and `remove_orphan_files` to expire by itself after {} seconds: "
+            "the outcome of the commit that it protects is unknown",
+            marker_path, lease_validity_seconds);
+        return;
+    }
     try
     {
         object_storage->removeObjectIfExists(StoredObject(marker_path));

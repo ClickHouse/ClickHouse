@@ -338,6 +338,8 @@ namespace DB
     ONCE(iceberg_writes_lose_metadata_commit_request) \
     ONCE(iceberg_mutation_lose_metadata_commit_response) \
     ONCE(iceberg_mutation_lose_metadata_commit_request) \
+    ONCE(iceberg_add_files_lose_metadata_commit_response) \
+    ONCE(iceberg_add_files_lose_metadata_commit_request) \
     PAUSEABLE_ONCE(glue_catalog_pause_before_update_table) \
     REGULAR(iceberg_slow_manifest_read) \
     PAUSEABLE_ONCE(iceberg_drop_partition_pause_after_discovery) \

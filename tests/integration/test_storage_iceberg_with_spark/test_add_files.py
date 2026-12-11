@@ -559,6 +559,21 @@ def download_for_spark(cluster, storage_type, table_name):
         return local_dir, json.load(f)
 
 
+def patch_metadata(env, patch):
+    """Rewrite the latest metadata file of a table on local storage with `patch(metadata)` applied, to get a schema or a
+    property that ClickHouse does not create."""
+    metadata_dir = f"{TABLE_PREFIX}/{env.table_name}/metadata"
+    metadata_name = env.instance.exec_in_container(
+        ["bash", "-c", f"ls {metadata_dir} | grep '\\.metadata\\.json$' | sort -V | tail -n 1"]).strip()
+    metadata = json.loads(env.instance.exec_in_container(["cat", f"{metadata_dir}/{metadata_name}"]))
+    patch(metadata)
+    host_path = os.path.join(tempfile.gettempdir(), f"add_files_metadata_{get_uuid_str()}.json")
+    with open(host_path, "w") as f:
+        json.dump(metadata, f)
+    env.instance.copy_file_to_container(host_path, f"{metadata_dir}/{metadata_name}")
+    os.remove(host_path)
+
+
 def name_mapping_of(metadata):
     """Field id -> names of the default name mapping, over all nesting levels."""
     result = {}
@@ -888,21 +903,113 @@ def test_add_files_checks_existing_name_mapping(started_cluster_iceberg_with_spa
         started_cluster_iceberg_with_spark, storage_type, "test_add_name_mapping",
         schema="(a Nullable(Int32))",
     )
-    metadata_dir = f"{TABLE_PREFIX}/{env.table_name}/metadata"
-    metadata_name = env.instance.exec_in_container(
-        ["bash", "-c", f"ls {metadata_dir} | grep '\\.metadata\\.json$' | sort -V | tail -n 1"]).strip()
-    metadata = json.loads(env.instance.exec_in_container(["cat", f"{metadata_dir}/{metadata_name}"]))
-    metadata.setdefault("properties", {})["schema.name-mapping.default"] = json.dumps([{"field-id": 1, "names": ["old_a"]}])
-    host_path = os.path.join(tempfile.gettempdir(), f"add_files_metadata_{get_uuid_str()}.json")
-    with open(host_path, "w") as f:
-        json.dump(metadata, f)
-    env.instance.copy_file_to_container(host_path, f"{metadata_dir}/{metadata_name}")
-    os.remove(host_path)
+
+    def set_stale_mapping(metadata):
+        metadata.setdefault("properties", {})["schema.name-mapping.default"] = json.dumps(
+            [{"field-id": 1, "names": ["old_a"]}])
+
+    patch_metadata(env, set_stale_mapping)
 
     env.write_parquet_arrow("data/import", "no_ids.parquet", pa.table({"a": pa.array([7], type=pa.int32())}))
     error = env.add_files_error(env.table_path("data/import", "no_ids.parquet"))
     assert "schema.name-mapping.default" in error and "field ids" in error, f"got {error}"
     assert env.count() == 0
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_resolves_columns_through_name_mapping_aliases(started_cluster_iceberg_with_spark, storage_type):
+    """A reader finds a column without a field id by any of the names that the name mapping lists for the field, so a
+    column written under a former name is the table column: its partition value is derived from it rather than NULL, and
+    a reader that prunes by the partition keeps the file. The mapping of a table is kept as is, and a mapping that lists
+    one name for two fields is ambiguous to readers and rejected."""
+    cluster = started_cluster_iceberg_with_spark
+    env = AddFilesTestEnv(
+        cluster, storage_type, "test_add_mapping_alias",
+        schema="(a Nullable(Int32))", partition_by="icebergTruncate(10, a)",
+    )
+
+    def add_alias(metadata):
+        metadata.setdefault("properties", {})["schema.name-mapping.default"] = json.dumps(
+            [{"field-id": 1, "names": ["a", "old_a"]}])
+
+    patch_metadata(env, add_alias)
+    env.write_parquet_arrow("data/import", "old_name.parquet", pa.table({"old_a": pa.array([7], type=pa.int32())}))
+    assert env.add_files(env.table_path("data/import", "old_name.parquet"))["files_registered"] == 1
+
+    local_dir, metadata = download_for_spark(cluster, storage_type, env.table_name)
+    assert name_mapping_of(metadata) == {1: ["a", "old_a"]}
+    table = cluster.spark_session.read.format("iceberg").load(local_dir)
+    assert [row["a"] for row in table.collect()] == [7]
+    assert [row["a"] for row in table.filter("a = 7").collect()] == [7]
+
+    def add_ambiguous_alias(metadata):
+        metadata["properties"]["schema.name-mapping.default"] = json.dumps(
+            [{"field-id": 1, "names": ["a"]}, {"field-id": 2, "names": ["b", "a"]}])
+
+    patch_metadata(env, add_ambiguous_alias)
+    env.write_parquet_arrow("data/import", "other.parquet", pa.table({"a": pa.array([8], type=pa.int32())}))
+    error = env.add_files_error(env.table_path("data/import", "other.parquet"))
+    assert "lists the name 'a' for more than one field" in error, f"got {error}"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_required_field_of_optional_struct(started_cluster_iceberg_with_spark, storage_type):
+    """A required field of an optional struct must have a value wherever the struct has one. The null counts of its
+    column do not tell its nulls from the nulls of the struct, so a file proves it with a `REQUIRED` column, or with no
+    nulls at all; a present struct that lacks the column has no value for it."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_optional_struct",
+        schema="(id Int32, s Tuple(a Int32))",
+    )
+
+    def make_struct_optional(metadata):
+        for schema in metadata["schemas"]:
+            for field in schema["fields"]:
+                if field["name"] == "s":
+                    field["required"] = False
+
+    patch_metadata(env, make_struct_optional)
+
+    nullable_field = pa.schema([
+        pa.field("id", pa.int32(), nullable=False),
+        pa.field("s", pa.struct([pa.field("a", pa.int32())])),
+    ])
+    env.write_parquet_arrow(
+        "data/import", "null_field.parquet",
+        pa.Table.from_pylist([{"id": 1, "s": {"a": None}}], schema=nullable_field))
+    error = env.add_files_error(env.table_path("data/import", "null_field.parquet"))
+    assert "'s.a'" in error and "may contain nulls in it" in error, f"got {error}"
+
+    env.write_parquet_arrow(
+        "data/import", "null_struct.parquet",
+        pa.Table.from_pylist([{"id": 1, "s": {"a": 4}}, {"id": 2, "s": None}], schema=nullable_field))
+    error = env.add_files_error(env.table_path("data/import", "null_struct.parquet"))
+    assert "'s.a'" in error and "may contain nulls in it" in error, f"got {error}"
+
+    without_field = pa.schema([
+        pa.field("id", pa.int32(), nullable=False),
+        pa.field("s", pa.struct([pa.field("b", pa.int32())])),
+    ])
+    env.write_parquet_arrow(
+        "data/import", "without_field.parquet",
+        pa.Table.from_pylist([{"id": 1, "s": {"b": 4}}], schema=without_field))
+    error = env.add_files_error(env.table_path("data/import", "without_field.parquet"), allow_missing_columns=1)
+    assert "lacks column 's.a', which is required" in error, f"got {error}"
+    assert env.count() == 0
+
+    required_field = pa.schema([
+        pa.field("id", pa.int32(), nullable=False),
+        pa.field("s", pa.struct([pa.field("a", pa.int32(), nullable=False)])),
+    ])
+    env.write_parquet_arrow(
+        "data/import", "required_field.parquet",
+        pa.Table.from_pylist([{"id": 3, "s": {"a": 5}}, {"id": 4, "s": None}], schema=required_field))
+    assert env.add_files(env.table_path("data/import", "required_field.parquet"))["files_registered"] == 1
+    env.write_parquet_arrow(
+        "data/import", "no_nulls.parquet",
+        pa.Table.from_pylist([{"id": 5, "s": {"a": 6}}], schema=nullable_field))
+    assert env.add_files(env.table_path("data/import", "no_nulls.parquet"))["files_registered"] == 1
+    assert env.query(f"SELECT id FROM {env.table_name} ORDER BY id") == "3\n4\n5\n"
 
 
 @pytest.mark.parametrize("storage_type", ["local"])

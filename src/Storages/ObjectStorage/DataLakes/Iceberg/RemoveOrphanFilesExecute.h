@@ -47,7 +47,8 @@ OrphanCleanupLock acquireOrphanCleanupLock(const String & table_path, bool exclu
 /// not list its own marker. A marker older than an hour, left by a crashed command, is ignored; the age is measured by the
 /// clock of the storage, not of the server. A command calls `renew` between the steps that the lease protects: it rewrites
 /// the marker so that a command of any length keeps the lease, and fails if the marker could have been ignored since the
-/// last write, because the other kind could have started then. The marker is removed by the destructor.
+/// last write, because the other kind could have started then. The marker is removed by the destructor, unless the
+/// command could not tell whether its last protected step completed: then `keepMarker` leaves it to expire by itself.
 class OrphanCleanupLease : private boost::noncopyable
 {
 public:
@@ -64,6 +65,11 @@ public:
     /// Throws `ABORTED` if the marker may already be ignored by a command of the other kind, and rewrites it if it is not new.
     void renew();
 
+    /// Leaves the marker in place when the lease is destroyed. For a command whose protected step may still complete
+    /// after it failed: a commit whose write was not confirmed can land after the command has returned, so the other
+    /// kind must stay excluded until the marker expires.
+    void keepMarker() { keep_marker = true; }
+
 private:
     void writeMarker();
 
@@ -71,6 +77,7 @@ private:
     WriteSettings write_settings;
     String marker_path;
     LoggerPtr log;
+    bool keep_marker = false;
     /// Restarted before each write of the marker, so it never shows less than the age of the marker.
     Stopwatch watch;
 };

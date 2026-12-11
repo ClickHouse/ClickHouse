@@ -76,6 +76,12 @@ extern const int NOT_IMPLEMENTED;
 extern const int SUPPORT_IS_DISABLED;
 }
 
+namespace FailPoints
+{
+extern const char iceberg_add_files_lose_metadata_commit_request[];
+extern const char iceberg_add_files_lose_metadata_commit_response[];
+}
+
 namespace Setting
 {
 extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
@@ -397,31 +403,42 @@ String truncateToCodePoints(const String & value, size_t code_points)
     return value.substr(0, std::min(pos, value.size()));
 }
 
-/// Leaf fields (over nested structs) that must have a value in every row: the field and all its
-/// ancestors are required. A file without such a column cannot be registered.
-std::unordered_set<Int64> collectRequiredFieldIds(Poco::JSON::Array::Ptr schema_fields)
+/// The required leaf fields over nested structs. A required field has a value whenever its parent struct has one, so
+/// a field whose ancestors are all required (`in_every_row`) has a value in every row, and a file without its column
+/// cannot be registered. A required field under an optional struct may be null only where that struct is null.
+struct RequiredLeafFields
 {
-    std::unordered_set<Int64> result;
-    std::function<void(Poco::JSON::Object::Ptr)> collect;
-    collect = [&](Poco::JSON::Object::Ptr field)
+    std::unordered_set<Int64> all;
+    std::unordered_set<Int64> in_every_row;
+};
+
+RequiredLeafFields collectRequiredLeafFields(Poco::JSON::Array::Ptr schema_fields)
+{
+    RequiredLeafFields result;
+    std::function<void(Poco::JSON::Object::Ptr, bool)> collect;
+    collect = [&](Poco::JSON::Object::Ptr field, bool ancestors_required)
     {
-        if (!field->has(Iceberg::f_required) || !field->getValue<bool>(Iceberg::f_required))
-            return;
+        const bool required = field->has(Iceberg::f_required) && field->getValue<bool>(Iceberg::f_required);
         auto type_var = field->get(Iceberg::f_type);
         if (type_var.isString())
         {
-            result.insert(field->getValue<Int64>(Iceberg::f_id));
+            if (!required)
+                return;
+            const Int64 field_id = field->getValue<Int64>(Iceberg::f_id);
+            result.all.insert(field_id);
+            if (ancestors_required)
+                result.in_every_row.insert(field_id);
             return;
         }
         const auto & type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
         if (type_obj->getValue<String>(Iceberg::f_type) == "struct")
         {
             for (const auto & nested : *type_obj->getArray(Iceberg::f_fields))
-                collect(nested.extract<Poco::JSON::Object::Ptr>());
+                collect(nested.extract<Poco::JSON::Object::Ptr>(), ancestors_required && required);
         }
     };
     for (const auto & field_var : *schema_fields)
-        collect(field_var.extract<Poco::JSON::Object::Ptr>());
+        collect(field_var.extract<Poco::JSON::Object::Ptr>(), /* ancestors_required */ true);
     return result;
 }
 
@@ -479,6 +496,92 @@ Poco::JSON::Array::Ptr buildNameMappingOfType(const Poco::Dynamic::Var & type_va
 }
 
 constexpr auto name_mapping_property = "schema.name-mapping.default";
+
+/// The names under which a reader finds a column that has no field id in the file, per field id of the table: the
+/// names that the default name mapping of the table lists for the id, or the current name of the field when the table
+/// has no mapping. See https://iceberg.apache.org/spec/#column-projection.
+using FieldNamesById = std::unordered_map<Int64, std::vector<String>>;
+
+/// The current name of every field of the schema, at every nesting level.
+FieldNamesById collectCurrentFieldNames(const Poco::JSON::Array::Ptr & schema_fields)
+{
+    FieldNamesById result;
+    std::function<void(const Poco::Dynamic::Var &)> collect_type;
+    auto collect_fields = [&](const Poco::JSON::Array::Ptr & fields)
+    {
+        for (const auto & field_var : *fields)
+        {
+            const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
+            result[field->getValue<Int64>(Iceberg::f_id)].push_back(field->getValue<String>(Iceberg::f_name));
+            collect_type(field->get(Iceberg::f_type));
+        }
+    };
+    collect_type = [&](const Poco::Dynamic::Var & type_var)
+    {
+        if (type_var.isString())
+            return;
+        const auto & type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
+        const String kind = type_obj->getValue<String>(Iceberg::f_type);
+        if (kind == "struct")
+        {
+            collect_fields(type_obj->getArray(Iceberg::f_fields));
+        }
+        else if (kind == "list")
+        {
+            collect_type(type_obj->get(Iceberg::f_element));
+        }
+        else if (kind == "map")
+        {
+            collect_type(type_obj->get(Iceberg::f_key));
+            collect_type(type_obj->get(Iceberg::f_value));
+        }
+    };
+    collect_fields(schema_fields);
+    return result;
+}
+
+/// The names of the `schema.name-mapping.default` property, per field id. An entry without a field id maps its columns
+/// to no field, but its nested entries are read. A name that two entries of one level list is ambiguous to a reader, as
+/// it is to the Java implementation, so such a mapping is rejected.
+FieldNamesById parseNameMappingNames(const String & name_mapping)
+{
+    FieldNamesById result;
+    std::function<void(const Poco::JSON::Array::Ptr &, const String &)> parse
+        = [&](const Poco::JSON::Array::Ptr & entries, const String & parent_path)
+    {
+        std::unordered_set<String> names_of_level;
+        for (const auto & entry_var : *entries)
+        {
+            if (entry_var.type() != typeid(Poco::JSON::Object::Ptr))
+                continue;
+            const auto & entry = entry_var.extract<Poco::JSON::Object::Ptr>();
+            const bool has_id = entry->has("field-id") && !entry->isNull("field-id");
+            const Int64 field_id = has_id ? entry->getValue<Int64>("field-id") : -1;
+            String first_name;
+            if (entry->has("names") && !entry->isNull("names"))
+            {
+                for (const auto & name_var : *entry->getArray("names"))
+                {
+                    const String name = name_var.toString();
+                    if (!names_of_level.insert(name).second)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "add_files: the `{}` property of the table lists the name '{}' for more than one field{}, which is "
+                            "ambiguous to readers. Fix the property first",
+                            name_mapping_property, name, parent_path.empty() ? "" : " of '" + parent_path + "'");
+                    if (first_name.empty())
+                        first_name = name;
+                    if (has_id)
+                        result[field_id].push_back(name);
+                }
+            }
+            if (entry->has("fields") && !entry->isNull("fields"))
+                parse(entry->getArray("fields"), parent_path.empty() ? first_name : parent_path + "." + first_name);
+        }
+    };
+    Poco::JSON::Parser parser;
+    parse(parser.parse(name_mapping).extract<Poco::JSON::Array::Ptr>(), "");
+    return result;
+}
 
 /// Registered files are written by other tools and usually carry no Iceberg field ids. Without a name
 /// mapping, readers that resolve columns by id read them as NULLs or by position. Like `add_files` of
@@ -695,6 +798,8 @@ struct AnalyzedFile
     std::unordered_map<Int32, Int64> complete_null_counts;
     /// Field ids whose parquet column cannot hold nulls (it and all its parents are `REQUIRED`).
     std::unordered_set<Int32> non_nullable_field_ids;
+    /// Field ids whose parquet leaf is `REQUIRED` itself, so that its nulls are nulls of an optional parent.
+    std::unordered_set<Int32> leaf_required_field_ids;
     /// The top-level table columns present in the file, by field id, and whether each is a group (a struct, list or map)
     /// rather than a leaf in the file.
     std::unordered_map<Int64, bool> top_level_is_group_by_field_id;
@@ -719,15 +824,25 @@ struct ParquetSchemaNode
 };
 
 /// The child of `parent` that a reader reads as the table field: matched by the field id if the child has one, and by
-/// name otherwise, as `SchemaConverter::useColumnMapperIfNeeded` does. So a column renamed in the table, or written
-/// under another name, is still found by its id, and a column of the table name with another id is another column.
+/// the names of the field (`field_names`) otherwise: the names that the name mapping of the table lists for its id, which
+/// include the names the column had before a rename. So a column renamed in the table, or written under another name,
+/// is still found by its id or by its mapped name, and a column of the table name with another id is another column.
 const ParquetSchemaNode * findFieldNode(
-    const ParquetSchemaNode & parent, const String & name, Int64 field_id, const String & path, const String & registration_path)
+    const ParquetSchemaNode & parent,
+    const FieldNamesById & field_names,
+    Int64 field_id,
+    const String & path,
+    const String & registration_path)
 {
+    const auto names_it = field_names.find(field_id);
+    const auto matches_name = [&](const String & name)
+    {
+        return names_it != field_names.end() && std::find(names_it->second.begin(), names_it->second.end(), name) != names_it->second.end();
+    };
     const ParquetSchemaNode * found = nullptr;
     for (const auto & child : parent.children)
     {
-        if (child.field_id ? static_cast<Int64>(*child.field_id) != field_id : child.name != name)
+        if (child.field_id ? static_cast<Int64>(*child.field_id) != field_id : !matches_name(child.name))
             continue;
         if (found)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -885,6 +1000,7 @@ struct NestedTypeCheckContext
 {
     const VectorWithMemoryTracking<Parquet::FooterMetadata::Column> & leaf_columns;
     const String & registration_path;
+    const FieldNamesById & field_names;
     bool allow_missing_columns = false;
     bool lacks_field_ids = false;
 };
@@ -954,12 +1070,18 @@ void checkNestedParquetType(
             const auto nested_type = nested->get(Iceberg::f_type);
             const bool nested_required = nested->has(Iceberg::f_required) && nested->getValue<bool>(Iceberg::f_required);
             const auto * child = findFieldNode(
-                node, nested_name, nested->getValue<Int64>(Iceberg::f_id), nested_path, check.registration_path);
+                node, check.field_names, nested->getValue<Int64>(Iceberg::f_id), nested_path, check.registration_path);
             /// Outside of lists and maps, a primitive struct field has a column path and is checked with the other columns.
+            /// But a required field that the present struct lacks is null wherever the struct is not, whatever the
+            /// requiredness of the struct: the check by column path does not see that the struct is present.
             if (!inside_collection && nested_type.isString())
             {
                 if (child)
                     checkPrimitiveIsNotGroup(*child, nested_path, nested_type.extract<String>(), check.registration_path);
+                else if (nested_required)
+                    throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                        "add_files: file {} lacks column '{}', which is required in the table schema",
+                        check.registration_path, nested_path);
                 continue;
             }
             if (!child)
@@ -1087,6 +1209,7 @@ AnalyzedFile analyzeFile(
     const ObjectStoragePtr & object_storage,
     const std::unordered_map<Int64, String> & iceberg_type_by_field_id,
     const Poco::JSON::Array::Ptr & schema_fields,
+    const FieldNamesById & field_names,
     bool allow_missing_columns,
     const ContextPtr & context,
     const FormatSettings & format_settings)
@@ -1150,14 +1273,18 @@ AnalyzedFile analyzeFile(
             const String name = field->getValue<String>(Iceberg::f_name);
             const String path = parent_path.empty() ? name : parent_path + "." + name;
             const Int64 field_id = field->getValue<Int64>(Iceberg::f_id);
-            const auto * node = findFieldNode(parent, name, field_id, path, registration_path);
+            const auto * node = findFieldNode(parent, field_names, field_id, path, registration_path);
             if (!node)
                 continue;
             const auto type_var = field->get(Iceberg::f_type);
             if (type_var.isString())
             {
                 if (!node->isGroup() && !node->repeated)
+                {
                     leaf_table_field_ids[node->leaf_index] = static_cast<Int32>(field_id);
+                    if (!node->optional)
+                        result.leaf_required_field_ids.insert(static_cast<Int32>(field_id));
+                }
                 continue;
             }
             const auto & type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
@@ -1169,12 +1296,14 @@ AnalyzedFile analyzeFile(
 
     for (size_t leaf = 0; leaf < leaf_columns.size(); ++leaf)
     {
+        /// Also a leaf that no table column matched: the name mapping may be the reason, and it is checked for every
+        /// file that a reader resolves through it.
+        if (!schema_info.leaf_field_ids[leaf])
+            result.lacks_field_ids = true;
         if (!leaf_table_field_ids[leaf])
             continue;
         const Int32 field_id = *leaf_table_field_ids[leaf];
         const auto & descriptor = leaf_columns[leaf];
-        if (!schema_info.leaf_field_ids[leaf])
-            result.lacks_field_ids = true;
         auto type_it = iceberg_type_by_field_id.find(field_id);
         if (type_it == iceberg_type_by_field_id.end())
             continue;
@@ -1187,14 +1316,14 @@ AnalyzedFile analyzeFile(
     /// Check every struct, list and map column as a tree: the leaves of lists and maps are not found by column path above,
     /// and the requiredness of a group is not seen by the checks of its leaves. A missing optional top-level column is
     /// checked with the others.
-    NestedTypeCheckContext nested_check{leaf_columns, registration_path, allow_missing_columns};
+    NestedTypeCheckContext nested_check{leaf_columns, registration_path, field_names, allow_missing_columns};
     for (const auto & field_var : *schema_fields)
     {
         const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
         const auto type_var = field->get(Iceberg::f_type);
         const String name = field->getValue<String>(Iceberg::f_name);
         const Int64 field_id = field->getValue<Int64>(Iceberg::f_id);
-        const auto * node = findFieldNode(schema_info.root, name, field_id, name, registration_path);
+        const auto * node = findFieldNode(schema_info.root, field_names, field_id, name, registration_path);
         if (node)
             result.top_level_is_group_by_field_id[field_id] = node->isGroup();
         if (type_var.isString())
@@ -1754,6 +1883,14 @@ AddFilesResult addFiles(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: only .parquet files can be registered, got '{}'", path);
     }
 
+    /// A column without a field id is found by the names of the name mapping of the table, if there is one: the mapping is
+    /// kept as is, and the files are registered as a reader resolves them through it.
+    const bool has_name_mapping = metadata->has(Iceberg::f_properties) && !metadata->isNull(Iceberg::f_properties)
+        && metadata->getObject(Iceberg::f_properties)->has(name_mapping_property);
+    const FieldNamesById field_names = has_name_mapping
+        ? parseNameMappingNames(metadata->getObject(Iceberg::f_properties)->getValue<String>(name_mapping_property))
+        : collectCurrentFieldNames(schema_fields);
+
     /// Read every file once: footer statistics + bounds.
     std::vector<AnalyzedFile> analyzed_files;
     analyzed_files.reserve(paths.size());
@@ -1761,13 +1898,13 @@ AddFilesResult addFiles(
     {
         cleanup_lease.renew();
         analyzed_files.push_back(analyzeFile(
-            path, resolver, object_storage, iceberg_type_by_field_id, schema_fields,
+            path, resolver, object_storage, iceberg_type_by_field_id, schema_fields, field_names,
             allow_missing_columns, context, format_settings));
     }
 
     /// Validate the file's columns against the table schema. A missing column reads as NULL, which a
     /// required field must never return, so `allow_missing_columns` applies to optional fields only.
-    const auto required_field_ids = collectRequiredFieldIds(schema_fields);
+    const auto required_fields = collectRequiredLeafFields(schema_fields);
     for (const auto & file : analyzed_files)
     {
         for (const auto & [field_path, field_id] : column_path_to_field_id)
@@ -1776,9 +1913,14 @@ AddFilesResult addFiles(
                 continue;
             if (file.bounds_by_field_id.contains(static_cast<Int32>(field_id)))
             {
-                /// A required field must have a value in every row. Readers return the type default or fail
-                /// for nulls in it, so the file must prove that the column has none.
-                if (required_field_ids.contains(field_id) && !file.non_nullable_field_ids.contains(static_cast<Int32>(field_id)))
+                /// A required field must have a value wherever its parent struct has one. Readers return the type
+                /// default or fail for nulls in it, so the file must prove that the column has none: a column that
+                /// is `REQUIRED` in the file has none of its own (a parent that is optional in the file is optional
+                /// in the table too, or the checks of the tree have rejected the file), and the null counts of the
+                /// leaf count also the nulls of an optional parent, so a count of zero proves it, and any other
+                /// count is ambiguous.
+                const bool in_every_row = required_fields.in_every_row.contains(field_id);
+                if (required_fields.all.contains(field_id) && !file.leaf_required_field_ids.contains(static_cast<Int32>(field_id)))
                 {
                     auto null_count_it = file.complete_null_counts.find(static_cast<Int32>(field_id));
                     if (null_count_it == file.complete_null_counts.end())
@@ -1786,14 +1928,20 @@ AddFilesResult addFiles(
                             "add_files: column '{}' of file {} is required in the table schema, but the file may contain "
                             "nulls in it: the column is optional in the file and the parquet footer has no complete null counts",
                             field_path, file.registration_path);
-                    if (null_count_it->second != 0)
+                    if (null_count_it->second != 0 && in_every_row)
                         throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                             "add_files: column '{}' of file {} is required in the table schema, but the file contains {} null(s) in it",
+                            field_path, file.registration_path, null_count_it->second);
+                    if (null_count_it->second != 0)
+                        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                            "add_files: column '{}' of file {} is required in the table schema wherever its parent struct has a "
+                            "value, but the file may contain nulls in it: the column is optional in the file, and its {} null(s) "
+                            "cannot be told from the nulls of the parent. Write the column as required in the file",
                             field_path, file.registration_path, null_count_it->second);
                 }
                 continue;
             }
-            if (required_field_ids.contains(field_id))
+            if (required_fields.in_every_row.contains(field_id))
                 throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                     "add_files: file {} lacks column '{}', which is required in the table schema",
                     file.registration_path, field_path);
@@ -1873,8 +2021,7 @@ AddFilesResult addFiles(
     }
 
     /// A file without field ids is read through the existing default name mapping, if any.
-    if (metadata->has(Iceberg::f_properties) && !metadata->isNull(Iceberg::f_properties)
-        && metadata->getObject(Iceberg::f_properties)->has(name_mapping_property))
+    if (has_name_mapping)
     {
         const String name_mapping = metadata->getObject(Iceberg::f_properties)->getValue<String>(name_mapping_property);
         for (const auto & file : analyzed_files)
@@ -1888,8 +2035,6 @@ AddFilesResult addFiles(
     /// itself and does not take the mapping from here, so the table must have it already.
     if (catalog)
     {
-        const bool has_name_mapping = metadata->has(Iceberg::f_properties) && !metadata->isNull(Iceberg::f_properties)
-            && metadata->getObject(Iceberg::f_properties)->has(name_mapping_property);
         if (!has_name_mapping)
         {
             for (const auto & file : analyzed_files)
@@ -2138,7 +2283,8 @@ AddFilesResult addFiles(
                         return getMetadataJSONObject(
                             latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
                     },
-                    /* fail_points */ {},
+                    {.lose_request = FailPoints::iceberg_add_files_lose_metadata_commit_request,
+                     .lose_response = FailPoints::iceberg_add_files_lose_metadata_commit_response},
                     "add_files",
                     commit_outcome_unknown,
                     object_storage,
@@ -2171,6 +2317,10 @@ AddFilesResult addFiles(
             /// The snapshot that references the files is published, or may be.
             if (!committed && !commit_outcome_unknown)
                 cleanup();
+            /// A write that was not confirmed may still land: until it can no longer, `remove_orphan_files` must not
+            /// delete the files that it would publish, so the marker that excludes it stays until it expires.
+            if (!committed && commit_outcome_unknown)
+                cleanup_lease.keepMarker();
             throw;
         }
 
