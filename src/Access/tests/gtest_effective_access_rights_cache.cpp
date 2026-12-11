@@ -99,8 +99,15 @@ TEST(EffectiveAccessRightsCache, ValidatesUserRoleAndSettingsSnapshots)
         ImplicitExpansionSettings settings{bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8)};
         snapshot.store(first, settings);
         EXPECT_TRUE(second.find(snapshot.user, snapshot.roles, settings));
-        settings.table_engines_require_grant = !settings.table_engines_require_grant;
-        EXPECT_FALSE(second.find(snapshot.user, snapshot.roles, settings));
+        for (auto flag : {&ImplicitExpansionSettings::select_from_system_db_requires_grant,
+                          &ImplicitExpansionSettings::select_from_information_schema_requires_grant,
+                          &ImplicitExpansionSettings::user_query_log_enabled,
+                          &ImplicitExpansionSettings::table_engines_require_grant})
+        {
+            auto changed_settings = settings;
+            changed_settings.*flag = !(changed_settings.*flag);
+            EXPECT_FALSE(second.find(snapshot.user, snapshot.roles, changed_settings));
+        }
     }
 }
 
