@@ -981,15 +981,19 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
         || settings[Setting::use_indexes_refiner_in_read_pools] || isQueryWithFinal() || output_each_partition_through_separate_port)
         return;
 
-    /// A granule of an index of `GRANULARITY 1` is one mark, which only one task reads. A coarser granule can span tasks,
-    /// and each would read it: the coordinator sets the task size from the initiator's analysis, so no size known here
-    /// bounds it from below.
-    if (!index_build_context->index_reader_pool->hasOnlyFineGrainedSkipIndexes(/*max_granularity=*/1))
+    const size_t max_granularity = index_build_context->index_reader_pool->getMaxGranularityOfPlainSkipIndexes();
+    if (!max_granularity)
         return;
 
     index_build_context->evaluate_skip_indexes_per_task = true;
-    /// A task that evaluates the indexes over its own ranges needs no ranges of the whole part.
-    index_build_context->needs_analyzed_ranges = false;
+    /// A granule of an index of `GRANULARITY 1` is one mark, read by one task whatever its size. A coarser granule spans
+    /// marks of several tasks, each of which reads it, so a task evaluates the indexes itself only if it reads many such
+    /// granules. The task decides when it starts: the coordinator sets the size of the tasks from the initiator's
+    /// analysis, so no size known here bounds it from below.
+    index_build_context->min_marks_to_evaluate_skip_indexes_per_task = max_granularity == 1 ? 0 : 8 * max_granularity;
+    /// Every task evaluating the indexes over its own ranges needs no ranges of the whole part.
+    if (max_granularity == 1)
+        index_build_context->needs_analyzed_ranges = false;
 }
 
 Pipe ReadFromMergeTree::readFromPool(

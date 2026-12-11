@@ -90,10 +90,10 @@ public:
     /// so its result must not be built before the build side has published the filters.
     bool hasRuntimeFilters() const;
 
-    /// Whether `read` evaluates nothing but skip indexes whose granules span at most `max_granularity` marks: no top-K
-    /// pruning, which also drops marks while the part is read, and no JOIN runtime filters. Such a result over some
-    /// ranges is cheap to build again for other ranges of the part.
-    bool hasOnlyFineGrainedSkipIndexes(size_t max_granularity) const;
+    /// The largest `GRANULARITY` of the skip indexes `read` evaluates, if it evaluates nothing else: no top-K pruning,
+    /// which also drops marks while the part is read, and no JOIN runtime filters. Otherwise 0. Such a result over some
+    /// ranges can be built again for other ranges of the part.
+    size_t getMaxGranularityOfPlainSkipIndexes() const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
     /// while reading (see `TopKThresholdTracker`): the threshold column is the primary key column at
@@ -387,10 +387,10 @@ public:
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }
 
-    /// Whether the results hold only fine-grained skip indexes (see `MergeTreeSkipIndexReader::hasOnlyFineGrainedSkipIndexes`).
-    bool hasOnlyFineGrainedSkipIndexes(size_t max_granularity) const
+    /// See `MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes`; 0 also with a projection index.
+    size_t getMaxGranularityOfPlainSkipIndexes() const
     {
-        return skip_index_reader && !projection_index_reader && skip_index_reader->hasOnlyFineGrainedSkipIndexes(max_granularity);
+        return skip_index_reader && !projection_index_reader ? skip_index_reader->getMaxGranularityOfPlainSkipIndexes() : 0;
     }
 
     /// Whether index read results depend on JOIN runtime filters (see MergeTreeSkipIndexReader::hasRuntimeFilters).

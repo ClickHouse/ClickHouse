@@ -6,6 +6,7 @@ SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, use_query_condition
 SET max_rows_to_read = 0;
 
 DROP TABLE IF EXISTS t_skip_per_task;
+DROP TABLE IF EXISTS t_skip_per_task_coarse;
 
 CREATE TABLE t_skip_per_task
 (
@@ -23,8 +24,22 @@ INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle',
 INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle', 'info plain') FROM numbers(12800, 12800);
 INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle', 'info plain') FROM numbers(25600, 12800);
 
+-- An index of `GRANULARITY 4`: a task of at least 32 marks evaluates it itself, a smaller one takes the result of the
+-- part, so the tasks of one part can do either.
+CREATE TABLE t_skip_per_task_coarse
+(
+    id UInt64,
+    msg String,
+    INDEX msg_idx msg TYPE tokenbf_v1(512, 3, 0) GRANULARITY 4
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+INSERT INTO t_skip_per_task_coarse SELECT * FROM t_skip_per_task;
+
 SET enable_parallel_replicas = 0, optimize_read_in_order = 1;
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle');
+SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle');
 -- With `use_skip_indexes_on_data_read_per_task = 2` local reads evaluate per task too.
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
 SETTINGS use_skip_indexes_on_data_read_per_task = 2, use_indexes_refiner_in_read_pools = 0;
@@ -39,6 +54,10 @@ SET parallel_replicas_local_plan = 0, parallel_replicas_mark_segment_size = 16;
 
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_tasks';
+SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle')
+SETTINGS use_indexes_refiner_in_read_pools = 0;
+SELECT count(), sum(id) FROM t_skip_per_task_coarse WHERE hasToken(msg, 'needle')
+SETTINGS use_indexes_refiner_in_read_pools = 0, parallel_replicas_mark_segment_size = 128, max_threads = 2;
 -- A read in order evaluates the indexes per part: only its result is checked.
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100)
@@ -65,3 +84,4 @@ GROUP BY i.log_comment
 ORDER BY i.log_comment;
 
 DROP TABLE t_skip_per_task;
+DROP TABLE t_skip_per_task_coarse;
