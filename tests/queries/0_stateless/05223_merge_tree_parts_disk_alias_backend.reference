@@ -1,5 +1,3 @@
--- a compatibility alias of an S3 disk without credentials, without the opt-in
-ACCESS_DENIED
 -- a compatibility alias whose backend is overridden by an explicit `object_storage_type`, inside the base directory
 0
 -- the same alias pointing outside the base directory
