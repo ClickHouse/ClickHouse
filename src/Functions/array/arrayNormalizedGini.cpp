@@ -13,6 +13,7 @@
 
 #include <numeric>
 #include <pdqsort.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -30,9 +31,9 @@ struct Impl
 {
     template <typename T1, typename T2>
     static void vectorConst(
-        const PaddedPODArray<T1> & array_predicted_data,
+        PaddedSpan<const T1> array_predicted_data,
         ColumnArray::OffsetsView array_predicted_offsets,
-        const PaddedPODArray<T2> & array_labels_const,
+        PaddedSpan<const T2> array_labels_const,
         PaddedPODArray<Float64> & col_gini_predicted,
         PaddedPODArray<Float64> & col_gini_labels,
         PaddedPODArray<Float64> & col_gini_normalized)
@@ -66,9 +67,9 @@ struct Impl
 
     template <typename T1, typename T2>
     static void vectorVector(
-        const PaddedPODArray<T1> & array_predicted_data,
+        PaddedSpan<const T1> array_predicted_data,
         ColumnArray::OffsetsView array_predicted_offsets,
-        const PaddedPODArray<T2> & array_labels_data,
+        PaddedSpan<const T2> array_labels_data,
         ColumnArray::OffsetsView array_labels_offsets,
         PaddedPODArray<Float64> & col_gini_predicted,
         PaddedPODArray<Float64> & col_gini_labels,
@@ -100,8 +101,8 @@ struct Impl
 
     template <typename T1, typename T2>
     static void constVector(
-        const PaddedPODArray<T1> & array_predicted_const,
-        const PaddedPODArray<T2> & array_labels_data,
+        PaddedSpan<const T1> array_predicted_const,
+        PaddedSpan<const T2> array_labels_data,
         ColumnArray::OffsetsView array_labels_offsets,
         PaddedPODArray<Float64> & col_gini_predicted,
         PaddedPODArray<Float64> & col_gini_labels,
@@ -133,7 +134,7 @@ struct Impl
 private:
     template <typename T1, typename T2>
     static std::tuple<Float64, Float64, Float64> calculateNormalizedGini(
-        const PaddedPODArray<T1> & array1, size_t offset,
+        PaddedSpan<const T1> array1, size_t offset,
         PODArrayWithStackMemory<T2, 1024> & array2, size_t array_size)
     {
         auto sort_idx = sortIndexes(array1, offset, array_size);
@@ -174,10 +175,10 @@ private:
     }
 
     template <typename T>
-    static PODArrayWithStackMemory<size_t, 1024> sortIndexes(const PaddedPODArray<T> & array, size_t offset, size_t array_size)
+    static PODArrayWithStackMemory<size_t, 1024> sortIndexes(PaddedSpan<const T> array, size_t offset, size_t array_size)
     {
         PODArrayWithStackMemory<size_t, 1024> idx(array_size);
-        std::iota(idx.begin(), idx.end(), 0);
+        iota(idx.data(), idx.size(), size_t{0});
         pdqsort(idx.begin(), idx.end(), [&array, offset](size_t i1, size_t i2) { return array[i1 + offset] < array[i2 + offset]; });
         return idx;
     }
@@ -225,8 +226,8 @@ public:
                 getName(),
                 arguments[1]->getName());
 
-        return std::make_shared<DataTypeTuple>(
-            DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()});
+        return make_intrusive<DataTypeTuple>(
+            DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()});
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
