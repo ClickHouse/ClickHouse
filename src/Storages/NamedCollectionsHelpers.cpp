@@ -314,12 +314,12 @@ std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context)
 
 std::optional<String> tryGetNamedCollectionNameFromEngineArguments(const ASTs & asts)
 {
-    auto collection_name = getCollectionName(asts);
+    auto collection_name = getNamedCollectionName(asts);
     if (!collection_name.has_value())
         return std::nullopt;
 
-    NamedCollectionFactory::instance().loadIfNot();
-    if (!NamedCollectionFactory::instance().exists(*collection_name))
+    /// Only whether the collection exists: no value of it is read, so no access is checked.
+    if (!NamedCollectionFactory::instance().tryGetSourceId(*collection_name))
         return std::nullopt;
 
     return collection_name;
