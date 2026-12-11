@@ -134,14 +134,6 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
         auto context_const = WithContext(context).getContext();
         context->makeGlobalContext();
 
-#if !USE_REPLXX
-        if (hilite)
-        {
-            std::cerr << "Option 'hilite' is only available if ClickHouse is built with replxx library." << std::endl;
-            return 2;
-        }
-#endif
-
         if (quiet && (hilite || oneline || obfuscate))
         {
             std::cerr << "Options 'hilite' or 'oneline' or 'obfuscate' have no sense in 'quiet' mode." << std::endl;
@@ -310,10 +302,8 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
                         settings.show_secrets = show_secrets;
                         settings.print_pretty_type_names = !oneline_current_query;
                         String formatted_query = formatASTWithWrapping(*res, settings, wrap_width);
-#if USE_REPLXX
                         if (hilite)
                             formatted_query = highlighted(formatted_query, *context, rainbow_parentheses);
-#endif
                         str_buf.write(formatted_query.data(), formatted_query.size());
 
                         if (insert_query_payload)
@@ -371,10 +361,8 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
                         }
 
                         formatted_query = str_buf.str();
-#if USE_REPLXX
                         if (hilite)
                             formatted_query = highlighted(formatted_query, *context, rainbow_parentheses);
-#endif
                         WriteBufferFromOStream res_cout(std::cout, 4096);
 
                         const char * s_pos = formatted_query.data();

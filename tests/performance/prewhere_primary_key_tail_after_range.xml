@@ -1,0 +1,14 @@
+<test>
+    <!-- Selective conditions on the key columns `s` and `h` after a range on the first key column `ts`:
+         the key analysis cannot filter by them, so they must run in PREWHERE before the `LIKE` on the wide `c1`. -->
+
+    <create_query>CREATE TABLE pk_tail_range (`c1` String, `ts` DateTime64(9), `h` LowCardinality(String), `s` LowCardinality(String), `n` UInt64) ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(ts) PRIMARY KEY (ts, s, h) ORDER BY (ts, s, h, n) SETTINGS index_granularity = 8192</create_query>
+
+    <fill_query>INSERT INTO pk_tail_range SELECT if(intDiv(number, 140000) % 50 = 0 AND number % 10 = 0, concat('k_a ', toString(number % 7), ', k_b 1, k_c 2, k_d 3'), concat('m ', randomPrintableASCII(350))), toDateTime64('2026-11-12 00:00:00', 9) + toIntervalMillisecond((number % 7) * 86400000 + intDiv(number, 7) * 4), if(intDiv(number, 140000) % 50 = 0, 'h1', concat('g', toString(cityHash64(number) % 7))), if(intDiv(number, 140000) % 50 = 0, if(number % 2 = 0, 's1', 's2'), concat('x', toString(cityHash64(number, 1) % 20))), number FROM numbers(6000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE pk_tail_range FINAL</fill_query>
+
+    <query>SELECT s, toDate(ts) AS d, if(toHour(ts) &lt; 10, 'p1', 'p2') AS p, groupArray(10)(c1) AS m FROM pk_tail_range WHERE (ts >= '2026-11-12 00:00:00') AND (ts &lt; '2026-11-19 00:00:00') AND (s IN ('s1', 's2')) AND (h = 'h1') AND (c1 LIKE 'k_a%') AND (c1 NOT LIKE 'k_a 0, k_b 0, k_c 0, k_d 0') AND ((toHour(ts) = 0) OR ((toHour(ts) = 12) AND (toMinute(ts) >= 30))) GROUP BY s, d, p ORDER BY s ASC, d ASC, p ASC FORMAT Null SETTINGS use_query_condition_cache = 0</query>
+    <query>SELECT s, toDate(ts) AS d, if(toHour(ts) &lt; 10, 'p1', 'p2') AS p, groupArray(10)(c1) AS m FROM pk_tail_range WHERE (ts >= '2026-11-12 00:00:00') AND (ts &lt; '2026-11-19 00:00:00') AND (s IN ('s1', 's2')) AND (h = 'h1') AND (c1 LIKE 'k_a%') AND (c1 NOT LIKE 'k_a 0, k_b 0, k_c 0, k_d 0') GROUP BY s, d, p ORDER BY s ASC, d ASC, p ASC FORMAT Null SETTINGS use_query_condition_cache = 0</query>
+
+    <drop_query>DROP TABLE IF EXISTS pk_tail_range</drop_query>
+</test>

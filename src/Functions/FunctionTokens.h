@@ -109,7 +109,7 @@ public:
     {
         Generator::checkArguments(*this, arguments);
 
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -137,8 +137,8 @@ public:
 
         if (col_str)
         {
-            const ColumnString::Chars & src_chars = col_str->getChars();
-            const ColumnString::Offsets & src_offsets = col_str->getOffsets();
+            ColumnString::CharsView src_chars = col_str->getChars();
+            ColumnString::OffsetsView src_offsets = col_str->getOffsets();
 
             res_offsets.reserve(input_rows_count);
             res_strings_offsets.reserve(input_rows_count * 5);    /// Constant 5 - at random.

@@ -117,6 +117,8 @@ public:
         return false;
     }
 
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
+
     /// An empty set makes the result independent of the left operand, so the result is constant
     /// even when that operand is not. Reporting it here keeps DAG nodes in agreement with
     /// `executeImpl`, which returns a ColumnConst for the same case.
