@@ -37,7 +37,8 @@ public:
         UInt64 group_length_,
         UInt64 group_offset_,
         const Names & column_names,
-        bool always_read_till_end_ = false);
+        bool always_read_till_end_ = false,
+        const StatsCollectingParams & stats_collecting_params_ = {});
 
     String getName() const override { return "LimitByTransform"; }
 
@@ -46,9 +47,25 @@ public:
 protected:
     void transform(Chunk & chunk) override;
 
+    Status prepareOnOutputFinished() override
+    {
+        output_finished_first = true;
+        return ISimpleTransform::prepareOnOutputFinished();
+    }
+
+    /// Only a filter that counted its whole input knows the number of groups of the query, so a transform whose
+    /// output was finished first, by a consumer that needs no more rows, records nothing.
+    void onFinish() override
+    {
+        if (!output_finished_first)
+            filter.updateStatistics();
+    }
+
 private:
     LimitByGroupFilter filter;
     const bool always_read_till_end;
+    bool preallocation_checked = false;
+    bool output_finished_first = false;
 
     RowsBeforeStepCounterPtr rows_before_limit_at_least;
 };

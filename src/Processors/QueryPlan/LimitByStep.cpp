@@ -10,6 +10,7 @@
 #include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
+#include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
@@ -43,6 +44,8 @@ namespace Setting
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const SettingsString temporary_files_codec;
     extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
+    extern const SettingsBool collect_hash_table_stats_during_aggregation;
+    extern const SettingsUInt64 max_size_to_preallocate_for_aggregation;
 }
 
 namespace QueryPlanSerializationSetting
@@ -90,6 +93,9 @@ LimitByStep::Settings::Settings(const DB::Settings & settings_)
     min_free_disk_space = settings_[Setting::min_free_disk_space_for_temporary_data];
     temporary_files_codec = settings_[Setting::temporary_files_codec];
     temporary_files_buffer_size = settings_[Setting::temporary_files_buffer_size];
+
+    collect_hash_table_stats = settings_[Setting::collect_hash_table_stats_during_aggregation];
+    max_size_to_preallocate = settings_[Setting::max_size_to_preallocate_for_aggregation];
 }
 
 LimitByStep::Settings LimitByStep::Settings::forInternalStep(const DB::Settings & settings_)
@@ -192,11 +198,23 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         && (external_threshold || build_settings.isSchedulerSpillingEnabled());
 
     TemporaryDataOnDiskScopePtr tmp_data_on_disk;
+
+    /// Only a single hash transform sees every group; transforms of disjoint streams keep no statistics.
+    auto create_stats_collecting_params = [&]
+    {
+        return StatsCollectingParams(
+            stats_cache_key,
+            canCollectHashTableStats() && pipeline.getNumStreams() == 1,
+            max_entries_for_hash_table_stats,
+            settings.max_size_to_preallocate);
+    };
+
     auto create_hash_transform = [&](const SharedHeader & header) -> ProcessorPtr
     {
         /// Constant keys form one group, and `LIMIT 0 BY` returns no rows, so neither needs spill storage.
         if (!external || group_length == 0 || calculateLimitByKeyColumnsPositions(*header, columns).empty())
-            return std::make_shared<LimitByTransform>(header, group_length, group_offset, columns, always_read_till_end);
+            return std::make_shared<LimitByTransform>(
+                header, group_length, group_offset, columns, always_read_till_end, create_stats_collecting_params());
 
         /// Sorted-stream execution never invokes this factory. Create the scope only for hash-based execution,
         /// and share it among transforms when the input streams contain disjoint groups.
@@ -222,7 +240,8 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
                 .group_offset = group_offset,
                 .group_limit_end = group_limit_end,
                 .limit_hint = limit_hint,
-                .num_streams = pipeline.getNumStreams()},
+                .num_streams = pipeline.getNumStreams(),
+                .stats_collecting_params = create_stats_collecting_params()},
             external_threshold,
             tmp_data_on_disk,
             settings.min_free_disk_space,

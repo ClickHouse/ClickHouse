@@ -7961,6 +7961,8 @@ Result:
     \
     DECLARE(Bool, collect_hash_table_stats_during_aggregation, true, R"(
 Enable collecting hash table statistics to optimize memory allocation
+
+Since version 26.12, `LIMIT BY` also uses these statistics to presize its hash table, within `max_size_to_preallocate_for_aggregation`.
 )", 0) \
     DECLARE(UInt64, max_size_to_preallocate_for_aggregation, 1'000'000'000'000, R"(
 For how many elements it is allowed to preallocate space in all hash tables in total before aggregation

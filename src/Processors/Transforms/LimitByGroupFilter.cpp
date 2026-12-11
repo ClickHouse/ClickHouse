@@ -15,6 +15,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/HashTable/KeysAndPackedString.h>
+#include <Common/logger_useful.h>
 
 #include <algorithm>
 #include <limits>
@@ -417,12 +418,14 @@ LimitByGroupFilter::LimitByGroupFilter(
     UInt64 group_offset_,
     UInt64 group_limit_end_,
     const IProcessor & owner_,
-    bool keep_fingerprints_)
+    bool keep_fingerprints_,
+    const StatsCollectingParams & stats_collecting_params_)
     : grouping_key_positions(calculateLimitByKeyColumnsPositions(header, column_names))
     , group_offset(group_offset_)
     , group_limit_end(group_limit_end_)
     , data(std::make_unique<AggregatedDataVariants>())
     , owner(owner_)
+    , stats_collecting_params(stats_collecting_params_)
 {
     /// Constant columns do not help distinguish groups because they have the same value on every row.
     Names key_names;
@@ -492,6 +495,18 @@ size_t LimitByGroupFilter::getTotalByteCount() const
         + group_fingerprints.capacity() * sizeof(UInt128);
 }
 
+void LimitByGroupFilter::updateStatistics() const
+{
+    if (!stats_collecting_params.isCollectionAndUseEnabled() || !data || data->type == AggregatedDataVariants::Type::without_key
+        || owner.isCancelled())
+        return;
+
+    const size_t num_groups = data->size();
+    getHashTablesStatistics<AggregationEntry>().update(
+        {.sum_of_sizes = num_groups, .median_size = num_groups, .sum_of_sizes_with_empty_string = data->sizeWithEmptyString()},
+        stats_collecting_params);
+}
+
 bool LimitByGroupFilter::isExhausted() const
 {
     return data->type == AggregatedDataVariants::Type::without_key && !group_counts.empty() && group_counts[0] >= group_limit_end;
@@ -517,6 +532,51 @@ size_t LimitByGroupFilter::estimateGroupStateGrowth(size_t new_groups) const
     if (retains_fingerprints)
         growth += estimateVectorGrowth(group_fingerprints, new_groups);
     return growth;
+}
+
+size_t LimitByGroupFilter::estimateGroupsGrowthMemory(size_t new_groups) const
+{
+    size_t table_growth = 0;
+    switch (data->type)
+    {
+        case AggregatedDataVariants::Type::EMPTY:
+        case AggregatedDataVariants::Type::without_key:
+            return 0;
+#define M(NAME, IS_TWO_LEVEL) \
+        case AggregatedDataVariants::Type::NAME: \
+            table_growth = estimateTableGrowth(data->NAME->data, new_groups); \
+            break;
+        APPLY_FOR_AGGREGATED_VARIANTS(M)
+#undef M
+    }
+
+    size_t growth = 0;
+    if (common::addOverflow(table_growth, estimateGroupStateGrowth(new_groups), growth))
+        return std::numeric_limits<size_t>::max();
+    return growth;
+}
+
+void LimitByGroupFilter::preallocate(const InsertionCheck & can_allocate)
+{
+    chassert(group_counts.empty());
+    /// A cancelled query would allocate the table only to release it.
+    if (data->type == AggregatedDataVariants::Type::without_key || !stats_collecting_params.isCollectionAndUseEnabled()
+        || owner.isCancelled())
+        return;
+
+    const auto hint = getSizeHint(stats_collecting_params, /*tables_cnt=*/1);
+    if (!hint)
+        return;
+
+    if (!can_allocate(estimateGroupsGrowthMemory(hint->median_size)))
+    {
+        LOG_TRACE(getLogger("LimitByGroupFilter"), "Not preallocating the LIMIT BY table for {} groups", hint->median_size);
+        return;
+    }
+
+    data->init(data->type, AggregatedDataVariants::SizeHint{
+        .keys = hint->median_size, .keys_with_empty_string = hint->medianSizeWithEmptyString()});
+    group_counts.reserve(hint->median_size);
 }
 
 template <typename Method>

@@ -18,6 +18,7 @@
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/typeid_cast.h>
@@ -877,5 +878,79 @@ void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & opti
         aggregating_step->setStatsCacheKey(key);
 }
 
+void setLimitByHashTableCacheKeys(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
+{
+    if (!optimization_settings.collect_hash_table_stats_during_aggregation || optimization_settings.max_entries_for_hash_table_stats == 0)
+        return;
+
+    /// Identical subtrees in one plan (e.g. two `UNION ALL` branches) share the subtree and root hashes, and only one of
+    /// them may be stopped early, so a step is also identified by its path of child indices from the root.
+    VectorWithMemoryTracking<std::pair<QueryPlan::Node *, UInt64>> limit_by_nodes;
+    {
+        SipHash root_position;
+        root_position.update(std::string_view("LimitByStep"));
+        VectorWithMemoryTracking<std::pair<QueryPlan::Node *, UInt64>> stack;
+        stack.emplace_back(&root, root_position.get64());
+        while (!stack.empty())
+        {
+            auto [node, position] = stack.back();
+            stack.pop_back();
+            if (const auto * limit_by = typeid_cast<const LimitByStep *>(node->step.get()); limit_by && limit_by->canCollectHashTableStats())
+                limit_by_nodes.emplace_back(node, position);
+            for (size_t i = 0; i < node->children.size(); ++i)
+            {
+                SipHash child_position;
+                child_position.update(position);
+                child_position.update(i);
+                stack.emplace_back(node->children[i], child_position.get64());
+            }
+        }
+    }
+
+    if (limit_by_nodes.empty())
+        return;
+
+    /// Unlike the aggregation, which reads its whole input, `LIMIT BY` returns its rows as they come, and the steps
+    /// above it decide how much of its input it reads, so the key also mixes in the hash of the whole plan.
+    VectorWithMemoryTracking<std::pair<LimitByStep *, UInt64>> keys_to_set;
+    try
+    {
+        UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> cache_keys;
+        UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
+        calculateHashTableCacheKeys(root, cache_keys, raw_hashes);
+        const auto raw_hash = [&raw_hashes](const QueryPlan::Node * node) -> UInt64
+        {
+            const auto it = raw_hashes.find(node);
+            return it == raw_hashes.end() ? 0 : it->second;
+        };
+
+        /// A sub-plan over query-local data keeps no statistics, and its zero raw hash reaches the root.
+        if (!raw_hash(&root))
+            return;
+
+        for (const auto & [limit_by_node, position] : limit_by_nodes)
+        {
+            if (!raw_hash(limit_by_node))
+                continue;
+
+            SipHash hash;
+            hash.update(cache_keys.at(&root));
+            hash.update(position);
+            hash.update(cache_keys.at(limit_by_node));
+            keys_to_set.emplace_back(typeid_cast<LimitByStep *>(limit_by_node->step.get()), hash.get64());
+        }
+    }
+    catch (...)
+    {
+        LOG_TRACE(
+            getLogger("QueryPlanOptimizations"),
+            "Skipping LIMIT BY hash-table preallocation keys: {}",
+            getCurrentExceptionMessage(/*with_stacktrace=*/false));
+        return;
+    }
+
+    for (auto & [limit_by_step, key] : keys_to_set)
+        limit_by_step->setStatsCacheKey(key, optimization_settings.max_entries_for_hash_table_stats);
+}
 }
 }

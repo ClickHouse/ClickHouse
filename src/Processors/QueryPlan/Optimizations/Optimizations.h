@@ -449,6 +449,9 @@ calculateHashTableCacheKeys(const QueryPlan::Node & root, bool for_autopr_plan_m
 /// AST. Mirrors how join steps get their keys. No-op unless collect_hash_table_stats_during_aggregation.
 void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
 
+/// The same for every LimitByStep, whose hash table starts at the number of groups of the previous runs.
+void setLimitByHashTableCacheKeys(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+
 /// Populates two maps in lock-step:
 ///   raw_hashes[N]  = bottom-up hash of the sub-plan rooted at N, independent of N's parent,
 ///                    or zero if the sub-plan reads query-local data and gets no `HashTablesStatistics` entry.

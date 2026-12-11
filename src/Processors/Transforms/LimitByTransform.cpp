@@ -24,9 +24,12 @@ LimitByTransform::LimitByTransform(
     UInt64 group_length_,
     UInt64 group_offset_,
     const Names & column_names,
-    bool always_read_till_end_)
+    bool always_read_till_end_,
+    const StatsCollectingParams & stats_collecting_params_)
     : ISimpleTransform(header, header, true)
-    , filter(*header, column_names, group_offset_, computeGroupLimitEnd(group_length_, group_offset_), *this)
+    , filter(
+          *header, column_names, group_offset_, computeGroupLimitEnd(group_length_, group_offset_), *this,
+          /*keep_fingerprints_=*/false, stats_collecting_params_)
     , always_read_till_end(always_read_till_end_)
 {
 }
@@ -41,6 +44,13 @@ void LimitByTransform::transform(Chunk & chunk)
         chunk.setColumns(Columns{}, 0);
         stopReading();
         return;
+    }
+
+    /// The transform never spills, so the table is presized like the one of `GROUP BY` without external aggregation.
+    if (!preallocation_checked)
+    {
+        preallocation_checked = true;
+        filter.preallocate([](size_t) { return true; });
     }
 
     chunk = filter.filter(std::move(chunk));

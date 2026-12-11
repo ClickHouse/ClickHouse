@@ -1,0 +1,64 @@
+-- Random settings limits: index_granularity=(8192, None); index_granularity_bytes=(10485760, None)
+-- A repeated `LIMIT BY` presizes its hash table for the number of groups that its previous runs recorded in the
+-- hash table statistics, checked through `AggregationPreallocatedElementsInHashTables`; 650e3 groups exceed the
+-- 500e3 preallocation bound. A run whose consumer stopped it, or that spilled, records nothing.
+
+SET enable_parallel_replicas = 0;
+SET collect_hash_table_stats_during_aggregation = 1;
+SET max_size_to_preallocate_for_aggregation = 1000000000000;
+SET max_bytes_before_external_limit_by = 0, max_bytes_ratio_before_external_limit_by = 0;
+
+DROP TABLE IF EXISTS t_06145;
+CREATE TABLE t_06145 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_06145 SELECT number, number FROM numbers(650000);
+
+SELECT count(), sum(k), sum(v) FROM (SELECT k, v FROM t_06145 LIMIT 1 BY k) SETTINGS log_comment = 'q06145_01_cold';
+SELECT count(), sum(k), sum(v) FROM (SELECT k, v FROM t_06145 LIMIT 1 BY k) SETTINGS log_comment = 'q06145_02_warm';
+
+-- The same `LIMIT BY` under a consumer that stops it, and under a pushed-down limit.
+SELECT k FROM (SELECT k, v FROM t_06145 LIMIT 1 BY k) WHERE v % 3 = 0 LIMIT 10 FORMAT Null SETTINGS log_comment = 'q06145_03_stopped';
+SELECT k FROM t_06145 LIMIT 1 BY k LIMIT 10 FORMAT Null SETTINGS log_comment = 'q06145_04_limit_hint';
+
+-- A spill threshold that cannot hold the presized table: no presize, and the spilled run records nothing.
+SELECT count(), sum(k), sum(v) FROM (SELECT k, v FROM t_06145 LIMIT 1 BY k) SETTINGS max_bytes_before_external_limit_by = 1000000, log_comment = 'q06145_05_spill';
+SELECT count(), sum(k), sum(v) FROM (SELECT k, v FROM t_06145 LIMIT 1 BY k) SETTINGS log_comment = 'q06145_06_after_spill';
+
+-- The transform that can spill, under a threshold that it never reaches.
+SELECT count(), sum(k), sum(v) FROM (SELECT k, v FROM t_06145 LIMIT 2 BY k) SETTINGS max_bytes_before_external_limit_by = 10000000000, log_comment = 'q06145_07_external_cold';
+SELECT count(), sum(k), sum(v) FROM (SELECT k, v FROM t_06145 LIMIT 2 BY k) SETTINGS max_bytes_before_external_limit_by = 10000000000, log_comment = 'q06145_08_external_warm';
+
+-- Two identical `LIMIT BY` subtrees in one plan (both read `k` and `v`): the first reads its whole input, the second
+-- is stopped by its `LIMIT`.
+SELECT count(), max(v) FROM
+(
+    SELECT k, v FROM (SELECT k, v FROM t_06145 LIMIT 3 BY k)
+    UNION ALL
+    SELECT k, v FROM (SELECT k, v FROM t_06145 LIMIT 3 BY k) WHERE v % 3 = 0 LIMIT 10
+) SETTINGS max_block_size = 8192, log_comment = 'q06145_09_union_cold';
+SELECT count(), max(v) FROM
+(
+    SELECT k, v FROM (SELECT k, v FROM t_06145 LIMIT 3 BY k)
+    UNION ALL
+    SELECT k, v FROM (SELECT k, v FROM t_06145 LIMIT 3 BY k) WHERE v % 3 = 0 LIMIT 10
+) SETTINGS max_block_size = 8192, log_comment = 'q06145_10_union_warm';
+
+-- A materialized view reads every inserted block as query-local data, which keeps no statistics.
+DROP TABLE IF EXISTS src_06145;
+DROP TABLE IF EXISTS dst_06145;
+DROP TABLE IF EXISTS mv_06145;
+CREATE TABLE src_06145 (k UInt64, v UInt64) ENGINE = Null;
+CREATE TABLE dst_06145 (k UInt64, v UInt64) ENGINE = Null;
+CREATE MATERIALIZED VIEW mv_06145 TO dst_06145 AS SELECT k, v FROM src_06145 LIMIT 1 BY k;
+INSERT INTO src_06145 SELECT number, number FROM numbers(650000) SETTINGS max_block_size = 1000000, min_insert_block_size_rows = 1000000, max_insert_threads = 1, max_threads = 1, log_comment = 'q06145_11_mv_cold';
+INSERT INTO src_06145 SELECT number, number FROM numbers(650000) SETTINGS max_block_size = 1000000, min_insert_block_size_rows = 1000000, max_insert_threads = 1, max_threads = 1, log_comment = 'q06145_12_mv_warm';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, ProfileEvents['AggregationPreallocatedElementsInHashTables'], ProfileEvents['ExternalLimitByWritePart'] > 0
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'q06145\_%'
+ORDER BY log_comment;
+
+DROP TABLE mv_06145;
+DROP TABLE dst_06145;
+DROP TABLE src_06145;
+DROP TABLE t_06145;

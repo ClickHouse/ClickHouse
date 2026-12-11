@@ -533,7 +533,10 @@ void ExternalGroupLimitTransform<Traits>::work()
             /// single-stream `DISTINCT` would still retain these keys while other partitions insert theirs,
             /// so the combined byte limit must count them even if this partition finishes first.
             if (phase.input_finished)
+            {
+                Traits::onInputCounted(phase.filter);
                 state.template emplace<Finishing>();
+            }
             else
                 consumeHashing(phase);
         }
@@ -642,6 +645,14 @@ void ExternalGroupLimitTransform<Traits>::consumeHashing(Hashing & hashing)
         /// Checking workspace before subtracting it avoids unsigned underflow or an overflowing sum.
         return workspace <= available_memory && growth <= available_memory - workspace;
     };
+
+    /// The presized state is allocated before a spill can release it, so it must fit the budget.
+    if (!hashing.preallocation_checked)
+    {
+        hashing.preallocation_checked = true;
+        const size_t workspace = std::max(filtering_memory, spill_memory);
+        Traits::preallocate(hashing.filter, [&](size_t bytes) { return max_bytes_before_external && check_memory_budget(bytes, workspace); });
+    }
 
     chassert(!output_chunk);
     const size_t input_rows = input_chunk.getNumRows();

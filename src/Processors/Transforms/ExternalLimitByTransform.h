@@ -27,11 +27,17 @@ struct ExternalLimitByTraits
     static Filter createFilter(const Block & header, const GroupLimitParams & params, const IProcessor & owner)
     {
         return LimitByGroupFilter(
-            header, params.key_columns, params.group_offset, params.group_limit_end, owner, /*keep_fingerprints_=*/ true);
+            header, params.key_columns, params.group_offset, params.group_limit_end, owner, /*keep_fingerprints_=*/ true,
+            params.stats_collecting_params);
     }
 
     /// `LIMIT BY` has no size limits on its grouping state.
     static bool isLimitReached(const Filter &) { return false; }
+
+    static void preallocate(Filter & filter, const LimitByGroupFilter::InsertionCheck & can_allocate) { filter.preallocate(can_allocate); }
+
+    /// The filter counted the whole input without spilling, so its number of groups is exact.
+    static void onInputCounted(const Filter & filter) { filter.updateStatistics(); }
 
     static ProfileEvents::Event mergeEvent() { return ProfileEvents::ExternalLimitByMerge; }
     static ProfileEvents::Event tailSpilledRowsEvent() { return ProfileEvents::ExternalLimitByTailSpilledRows; }

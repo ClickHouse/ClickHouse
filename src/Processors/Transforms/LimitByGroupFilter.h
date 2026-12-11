@@ -4,6 +4,7 @@
 #include <Core/Names.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Interpreters/AggregatedDataVariants.h>
+#include <Interpreters/HashTablesStatistics.h>
 #include <Processors/Chunk.h>
 #include <Processors/Transforms/ChunkRowRange.h>
 #include <Processors/Transforms/SeenGroupExtractor.h>
@@ -49,6 +50,10 @@ ChunkRowRange shrinkRunToLimitWindow(
 ///
 /// The row loop observes cancellation of `owner_`: a cancelled filter returns the chunk without rows, and its
 /// counts no longer describe the consumed input.
+///
+/// With enabled `stats_collecting_params_`, `preallocate` presizes the hash table and the group counts for the
+/// number of groups that previous runs of the same `LIMIT BY` reached (see `HashTablesStatistics`), and
+/// `updateStatistics` records the number of groups of this run.
 class LimitByGroupFilter
 {
 public:
@@ -58,7 +63,8 @@ public:
         UInt64 group_offset_,
         UInt64 group_limit_end_,
         const IProcessor & owner_,
-        bool keep_fingerprints_ = false);
+        bool keep_fingerprints_ = false,
+        const StatsCollectingParams & stats_collecting_params_ = {});
 
     /// Positions of the non-constant grouping key columns in the header.
     [[nodiscard]] const ColumnNumbers & getKeyColumnsPositions() const { return grouping_key_positions; }
@@ -113,6 +119,14 @@ public:
     /// column.
     FilterResult filterWithInsertionCheck(Chunk chunk, const InsertionCheck & can_insert);
 
+    /// Presizes the table and the group counts for the number of groups that the previous runs recorded (see
+    /// `stats_collecting_params_`), if `can_allocate` accepts the estimated growth. Only before the first group.
+    void preallocate(const InsertionCheck & can_allocate);
+
+    /// Records the number of groups for the next run of the query. Called once the whole input was counted, and
+    /// does nothing for a cancelled filter, for one without key columns, or after `extractSeenGroups`.
+    void updateStatistics() const;
+
     /// Moves the groups into an extractor that returns their keys in the representation of
     /// `getKeyRepresentation`, with the count of each group (see `group_counts`). Typed keys follow
     /// `getKeyColumnsPositions`; the hash table stays alive until the last group is materialized or the
@@ -161,6 +175,10 @@ private:
     /// The growth of the group counts and fingerprints after `new_groups` more groups.
     [[nodiscard]] size_t estimateGroupStateGrowth(size_t new_groups) const;
 
+    /// The growth of the table, the group counts and the fingerprints after `new_groups` more groups, without the
+    /// key arena.
+    [[nodiscard]] size_t estimateGroupsGrowthMemory(size_t new_groups) const;
+
     [[nodiscard]] ColumnRawPtrs getKeyColumns(const Columns & columns) const;
     Chunk filterImpl(Chunk chunk, const InsertionCheck * can_insert, UInt64 & processed_rows);
 
@@ -192,6 +210,8 @@ private:
     PODArray<ChunkRowRange> output_slices;
 
     const IProcessor & owner;
+
+    const StatsCollectingParams stats_collecting_params;
 };
 
 }
