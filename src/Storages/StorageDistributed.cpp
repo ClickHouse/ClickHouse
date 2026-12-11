@@ -3176,6 +3176,7 @@ void registerStorageRemote(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
         .stores_no_table_data = true,
         .supports_quantized_codec = true,
