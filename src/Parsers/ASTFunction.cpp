@@ -149,6 +149,7 @@ void ASTFunction::writeJSON(WriteBuffer & out) const
 {
     JSONObjectWriter w(out, "Function");
     w.writeString("name", name);
+    w.writeQuote("name_quote", getNameQuote());
     w.writeChild("arguments", arguments);
     w.writeChild("parameters", parameters);
     if (!window_name.empty())
@@ -265,6 +266,7 @@ void ASTFunction::readJSON(const Poco::JSON::Object & json)
     if (parameters)
         children.push_back(parameters);
 
+    setNameQuote(r.readQuote("name_quote"));
     window_name = r.getString("window_name");
     setWindowNameQuote(r.readQuote("window_name_quote"));
 

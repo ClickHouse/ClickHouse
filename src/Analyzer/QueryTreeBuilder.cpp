@@ -834,6 +834,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
             auto function_node = std::make_shared<FunctionNode>(function->name);
             function_node->setNullsAction(function->getNullsAction());
             function_node->markAsOperator(function->isOperator());
+            function_node->setNameQuote(function->getNameQuote());
 
             if (function->parameters)
             {

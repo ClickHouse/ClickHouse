@@ -181,10 +181,15 @@ void FunctionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state
     }
 }
 
-bool FunctionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*compare_options*/) const
+bool FunctionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions compare_options) const
 {
     const auto & rhs_typed = assert_cast<const FunctionNode &>(rhs);
     if (function_name != rhs_typed.function_name || kind != rhs_typed.kind || nulls_action != rhs_typed.nulls_action)
+        return false;
+
+    /// The quote of the name selects a lambda of the query only before the call is resolved.
+    if (compare_options.compare_name_quotes && !isResolved() && !rhs_typed.isResolved()
+        && (name_quote == IdentifierPartQuote::DoubleQuoted) != (rhs_typed.name_quote == IdentifierPartQuote::DoubleQuoted))
         return false;
 
     /// is_operator is ignored here because it affects only AST formatting, except for the function
@@ -211,7 +216,7 @@ bool FunctionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
     return true;
 }
 
-void FunctionNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*compare_options*/) const
+void FunctionNode::updateTreeHashImpl(HashState & hash_state, CompareOptions compare_options) const
 {
     hash_state.update(function_name.size());
     hash_state.update(function_name);
@@ -226,7 +231,12 @@ void FunctionNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*c
         hash_state.update(is_operator);
 
     if (!isResolved())
+    {
+        /// Mixed only when double-quoted, so the hashes of quote-free trees stay as they were, see `isEqualImpl`.
+        if (compare_options.compare_name_quotes && name_quote == IdentifierPartQuote::DoubleQuoted)
+            hash_state.update(static_cast<UInt8>(name_quote));
         return;
+    }
 
     if (auto result_type = getResultType())
         result_type->updateHash(hash_state);
@@ -244,6 +254,7 @@ QueryTreeNodePtr FunctionNode::cloneImpl() const
     result_function->nulls_action = nulls_action;
     result_function->wrap_with_nullable = wrap_with_nullable;
     result_function->is_operator = is_operator;
+    result_function->name_quote = name_quote;
 
     return result_function;
 }
@@ -256,6 +267,7 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
     function_ast->setNullsAction(nulls_action);
     /// Table functions are `TableFunctionNode`, so `not` here is boolean NOT
     function_ast->setIsOperator(is_operator || function_name == "not");
+    function_ast->setNameQuote(name_quote);
 
     if (isWindowCall())
     {

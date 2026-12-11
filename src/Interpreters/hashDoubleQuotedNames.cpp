@@ -36,6 +36,7 @@ void updateHash(const IAST & ast, SipHash & hash, size_t & node_index, bool & mi
     };
     constexpr size_t alias_tag = std::numeric_limits<size_t>::max();
     constexpr size_t name_tag = alias_tag - 1;
+    constexpr size_t function_name_tag = alias_tag - 2;
 
     /// Also `ASTTableIdentifier`, which `as<ASTIdentifier>` does not match.
     if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
@@ -47,6 +48,9 @@ void updateHash(const IAST & ast, SipHash & hash, size_t & node_index, bool & mi
 
     if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(&ast); with_alias && isDoubleQuoted(with_alias->getAliasQuote()))
         mix(alias_tag);
+
+    if (const auto * function = ast.as<ASTFunction>(); function && isDoubleQuoted(function->getNameQuote()))
+        mix(function_name_tag);
 
     if (const auto * function = ast.as<ASTFunction>(); function && isDoubleQuoted(function->getWindowNameQuote()))
         mix(name_tag);

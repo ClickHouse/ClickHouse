@@ -1149,8 +1149,19 @@ public:
 class FunctionLayer : public Layer
 {
 public:
-    explicit FunctionLayer(String function_name_, bool allow_function_parameters_ = true, bool is_compound_name_ = false, bool is_operator_ = false)
-        : function_name(function_name_), allow_function_parameters(allow_function_parameters_), is_compound_name(is_compound_name_), is_operator(is_operator_) {}
+    explicit FunctionLayer(
+        String function_name_,
+        bool allow_function_parameters_ = true,
+        bool is_compound_name_ = false,
+        bool is_operator_ = false,
+        IdentifierPartQuote name_quote_ = IdentifierPartQuote::Unquoted)
+        : function_name(function_name_)
+        , allow_function_parameters(allow_function_parameters_)
+        , is_compound_name(is_compound_name_)
+        , is_operator(is_operator_)
+        , name_quote(name_quote_)
+    {
+    }
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
     {
@@ -1293,6 +1304,7 @@ public:
             auto function_node = makeASTFunction(function_name, std::move(elements));
             function_node->setIsCompoundName(is_compound_name);
             function_node->setIsOperator(is_operator);
+            function_node->setNameQuote(name_quote);
 
             if (parameters)
             {
@@ -1357,6 +1369,7 @@ private:
     bool allow_function_parameters;
     bool is_compound_name;
     bool is_operator;
+    IdentifierPartQuote name_quote;
 };
 
 /// The value of a literal element that is folded into an enclosing literal. Moved when nothing else holds the element:
@@ -3332,7 +3345,13 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
     if (function_name_lowercase == "not" && (!is_table_function || !is_first_identifier))
         return std::make_unique<FunctionLayer>(function_name_lowercase, allow_function_parameters_, false, true);
 
-    return std::make_unique<FunctionLayer>(function_name, allow_function_parameters_, identifier->as<ASTIdentifier>()->compound());
+    const auto & function_identifier = identifier->as<ASTIdentifier &>();
+    return std::make_unique<FunctionLayer>(
+        function_name,
+        allow_function_parameters_,
+        function_identifier.compound(),
+        /*is_operator_=*/ false,
+        function_identifier.compound() ? IdentifierPartQuote::Unquoted : function_identifier.name_parts.front().quote);
 }
 
 

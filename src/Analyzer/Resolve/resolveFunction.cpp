@@ -1653,9 +1653,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     QueryTreeNodePtr lambda_expression_untyped;
     if (!function_node_ptr->isWindowCall())
     {
-        /// A function name is written without quotes, so it folds under `standard` matching.
+        /// A double-quoted function name (`"F"(x)`) is matched exactly under `standard` matching, other names fold.
         IdentifierLookup function_name_lookup{Identifier{function_name}, IdentifierLookupContext::FUNCTION};
-        function_name_lookup.identifier_name = IdentifierName({IdentifierPart{function_name, IdentifierPartQuote::Unquoted}});
+        function_name_lookup.identifier_name = IdentifierName({IdentifierPart{function_name, function_node_ptr->getNameQuote()}});
         auto function_lookup_result = tryResolveIdentifier(function_name_lookup, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
     }
