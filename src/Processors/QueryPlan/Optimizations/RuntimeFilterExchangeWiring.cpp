@@ -234,7 +234,7 @@ bool siteAdmitsRuntimeFilterTransport(
     /// The estimate runs on the cut fragment and cannot see across exchange boundaries;
     /// sites above a nested exchange (and Cloud worker-scan steps) yield no estimate and
     /// take the no-estimate admission path.
-    auto site_stats = estimateReadRowsCount(*site.node);
+    auto site_stats = estimateRowsWithoutAssumedSelectivity(*site.node);
     if (site_stats.estimated_rows && estimated_keys >= *site_stats.estimated_rows)
     {
         LOG_TRACE(

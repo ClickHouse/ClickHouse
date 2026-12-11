@@ -606,7 +606,7 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     QueryPlan::Node * source_a = node.children[0];
     QueryPlan::Node * source_b = node.children[1];
 
-    auto row_count_b = estimateReadRowsCount(*source_b).estimated_rows;
+    auto row_count_b = estimateRowsWithoutAssumedSelectivity(*source_b).estimated_rows;
 
     enum DistributedJoinStrategy
     {
@@ -831,7 +831,7 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
     /// Choose Shuffle when the estimated number of groups is high.
     if (!aggregation_keys.empty())
     {
-        auto input_stats = estimateReadRowsCount(*source);
+        auto input_stats = estimateRowsWithoutAssumedSelectivity(*source);
 
         /// Use max NDV among GROUP BY keys as a lower-bound estimate for groups.
         std::optional<UInt64> estimated_groups;

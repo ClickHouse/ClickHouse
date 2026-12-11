@@ -443,7 +443,7 @@ static void uniteGraphs(QueryGraphBuilder & lhs, QueryGraphBuilder rhs)
     lhs.disjunctions_optimization_applied |= rhs.disjunctions_optimization_applied;
 }
 
-void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit);
+bool buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit);
 
 void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 
@@ -582,9 +582,59 @@ static bool canFlattenThroughExpression(const ActionsDAG & dag, bool merge_expre
     return canMergeExpressionIntoJoinGraph(dag, merge_expression_into_join);
 }
 
+static QueryPlan::Node chooseJoinOrder(
+    QueryGraphBuilder query_graph_builder, QueryPlan::Nodes & nodes, JoinStrictness join_strictness, JoinSetOperation set_operation);
+
+/// Adds `node` to the graph as one relation with its statistics.
+static void addRelation(QueryGraphBuilder & graph, QueryPlan::Node * node, const String & label, size_t relation_index)
+{
+    graph.inputs.push_back(node);
+    RelationStats stats = estimateReadRowsCount(
+        *node, RelationStatsOptions{.find_single_node_read = &graph.context->optimization_settings.find_single_node_read});
+
+    std::optional<size_t> num_rows_from_cache = graph.context->statistics_context.getCachedHint(node);
+    if (graph.context->join_settings.use_hash_table_stats_for_join_reordering && num_rows_from_cache
+        && (!stats.estimated_rows || stats.source == RowEstimateSource::AssumedSelectivity
+            || num_rows_from_cache.value() < stats.estimated_rows.value()))
+    {
+        /// A measured row count beats statistics: take the minimum and mark it a precise cache value.
+        /// An assumed row count is not an upper bound, so a measured one replaces it also when it is larger.
+        stats.estimated_rows = num_rows_from_cache;
+        stats.imprecise_estimate = false;
+        /// A previous run's count, not necessarily this one's.
+        stats.rows_exact = false;
+        stats.source = RowEstimateSource::HashTableCache;
+    }
+
+    if (!label.empty())
+        stats.table_name = label;
+
+    if (UInt64 seed = graph.context->effective_randomize_seed)
+        stats = getRandomizedStats(seed, relation_index, stats.table_name, *node->step->getOutputHeader());
+
+    LOG_TRACE(getLogger("optimizeJoin"), "Estimated statistics{} for {} {}",
+        stats.source == RowEstimateSource::HashTableCache ? " (from cache)" : "",
+        node->step->getName(), dumpRelationStatsForLogs(stats));
+    graph.relation_stats.push_back(stats);
+}
+
+/// A child join that `addChildQueryGraph` flattened into a graph. Until `finishChildQueryGraph` the join can still be solved
+/// on its own and become one relation of the parent join.
+struct FlattenedChildJoin
+{
+    /// The input of the parent join: the child join, or the expression above it.
+    QueryPlan::Node * node = nullptr;
+    QueryPlan::Node * join_node = nullptr;
+    /// Merged into the graph, unless the child join is solved on its own.
+    ExpressionStep * expression_step = nullptr;
+    JoinStrictness strictness = JoinStrictness::All;
+};
+
+/// Builds the graph of an input of a join into the empty `graph`: the relations of a child join that can be reordered
+/// together with its parent (then `flattened` describes it), or one relation. Returns the number of relations.
 static size_t addChildQueryGraph(
     QueryGraphBuilder & graph, QueryPlan::Node * node, QueryPlan::Nodes & nodes, const String & label, int join_steps_limit,
-    bool below_null_supplying)
+    bool below_null_supplying, size_t relation_index, FlattenedChildJoin & flattened)
 {
     auto * join_node = node;
     auto * expression_step = typeid_cast<ExpressionStep *>(node->step.get());
@@ -621,22 +671,23 @@ static size_t addChildQueryGraph(
             allow_child_join_kind = allow_child_join_kind && child_join_step->typeChangingSides().empty();
             if (graph.hasCompatibleSettings(*child_join_step) && join_steps_limit > 1 && allow_child_join_kind)
             {
-                QueryGraphBuilder child_graph(graph.context);
-                child_graph.below_null_supplying = below_null_supplying;
-                buildQueryGraph(child_graph, *join_node, nodes, join_steps_limit);
-
-                if (expression_step)
-                {
-                    ActionsDAG::NodeMapping node_mapping;
-                    child_graph.expression_actions.getActionsDAG()->mergeInplace(std::move(expression_step->getExpression()), node_mapping, true);
-                }
-
-                size_t count = child_graph.inputs.size();
-                uniteGraphs(graph, std::move(child_graph));
-                return count;
+                flattened = FlattenedChildJoin{
+                    .node = node,
+                    .join_node = join_node,
+                    .expression_step = expression_step,
+                    .strictness = child_join_step->getJoinOperator().strictness};
+                graph.below_null_supplying = below_null_supplying;
+                if (buildQueryGraph(graph, *join_node, nodes, join_steps_limit))
+                    return graph.inputs.size();
+                /// The child join stays as written and is one relation.
+                flattened = {};
+                child_join_step->setOptimized();
             }
-            /// Optimize child subplan before continuing to get size estimation
-            optimizeJoinLogicalImpl(child_join_step, *join_node, nodes, graph.context->optimization_settings);
+            else
+            {
+                /// Optimize child subplan before continuing to get size estimation
+                optimizeJoinLogicalImpl(child_join_step, *join_node, nodes, graph.context->optimization_settings);
+            }
         }
     }
 
@@ -656,32 +707,45 @@ static size_t addChildQueryGraph(
         }
     }
 
-    graph.inputs.push_back(node);
-    RelationStats stats = estimateReadRowsCount(
-        *node, RelationStatsOptions{.find_single_node_read = &graph.context->optimization_settings.find_single_node_read});
+    addRelation(graph, node, label, relation_index);
+    return 1;
+}
 
-    std::optional<size_t> num_rows_from_cache = graph.context->statistics_context.getCachedHint(node);
-    if (graph.context->join_settings.use_hash_table_stats_for_join_reordering && num_rows_from_cache
-        && (!stats.estimated_rows || num_rows_from_cache.value() < stats.estimated_rows.value()))
+static bool hasRelationWithoutRowCount(const QueryGraphBuilder & graph)
+{
+    return std::ranges::any_of(graph.relation_stats, [](const auto & stats) { return !stats.estimated_rows; });
+}
+
+/// Completes the graph that `addChildQueryGraph` built for an input of a join, and returns the number of its relations.
+/// A flattened child join that is solved on its own becomes one relation, like a join that cannot be reordered.
+static size_t finishChildQueryGraph(
+    QueryGraphBuilder & graph, const FlattenedChildJoin & child, const String & label, QueryPlan::Nodes & nodes, bool solve_on_its_own)
+{
+    if (!child.join_node)
+        return graph.inputs.size();
+
+    if (!solve_on_its_own)
     {
-        /// A measured row count beats statistics: take the minimum and mark it a precise cache value.
-        stats.estimated_rows = num_rows_from_cache;
-        stats.imprecise_estimate = false;
-        /// A previous run's count, not necessarily this one's.
-        stats.rows_exact = false;
-        stats.source = RowEstimateSource::HashTableCache;
+        if (child.expression_step)
+        {
+            ActionsDAG::NodeMapping node_mapping;
+            graph.expression_actions.getActionsDAG()->mergeInplace(std::move(child.expression_step->getExpression()), node_mapping, true);
+        }
+        return graph.inputs.size();
     }
 
-    if (!label.empty())
-        stats.table_name = label;
+    for (auto * input : graph.inputs)
+    {
+        if (auto * lookup_step = typeid_cast<JoinStepLogicalLookup *>(input->step.get()))
+            lookup_step->optimize(graph.context->optimization_settings);
+    }
 
-    if (UInt64 seed = graph.context->effective_randomize_seed)
-        stats = getRandomizedStats(seed, graph.relation_stats.size(), stats.table_name, *node->step->getOutputHeader());
-
-    LOG_TRACE(getLogger("optimizeJoin"), "Estimated statistics{} for {} {}",
-        num_rows_from_cache.has_value() ? " (from cache)" : "",
-        node->step->getName(), dumpRelationStatsForLogs(stats));
-    graph.relation_stats.push_back(stats);
+    QueryGraphBuilder relation_graph(graph.context);
+    /// A set-operation join is never flattened, see `isFlattenableChildJoin`.
+    *child.join_node = chooseJoinOrder(std::move(graph), nodes, child.strictness, JoinSetOperation::None);
+    graph = std::move(relation_graph);
+    /// The estimates are not randomized here: with randomized ones every relation has a row count.
+    addRelation(graph, child.node, label, /*relation_index=*/ 0);
     return 1;
 }
 
@@ -791,7 +855,8 @@ static BitSet predicateNullRejectingRelations(const ActionsDAG::Node * node, con
     return strictOnRelations(node, actions);
 }
 
-void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit)
+/// Returns false and leaves `query_graph` without relations if the join cannot be rebuilt and has to stay as written.
+bool buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit)
 {
     /// Recurses through `addChildQueryGraph` and `optimizeJoinLogicalImpl` once per JOIN of a chain.
     checkStackSize();
@@ -857,10 +922,35 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
         }
     }
 
+    QueryGraphBuilder lhs_graph(query_graph.context);
+    QueryGraphBuilder rhs_graph(query_graph.context);
+    FlattenedChildJoin lhs_child;
+    FlattenedChildJoin rhs_child;
     size_t lhs_count = addChildQueryGraph(
-        query_graph, lhs_plan, nodes, lhs_label, allow_left_subgraph ? join_steps_limit - 1 : 0, lhs_below_null_supplying);
-    size_t rhs_count = addChildQueryGraph(
-        query_graph, rhs_plan, nodes, rhs_label, allow_right_subgraph ? static_cast<int>(join_steps_limit - lhs_count) : 0, rhs_below_null_supplying);
+        lhs_graph, lhs_plan, nodes, lhs_label, allow_left_subgraph ? join_steps_limit - 1 : 0, lhs_below_null_supplying,
+        /*relation_index=*/ 0, lhs_child);
+    addChildQueryGraph(
+        rhs_graph, rhs_plan, nodes, rhs_label, allow_right_subgraph ? static_cast<int>(join_steps_limit - lhs_count) : 0,
+        rhs_below_null_supplying, /*relation_index=*/ lhs_count, rhs_child);
+
+    /// A relation without a row count is a barrier for reordering: the join keeps its two inputs as written, each of them
+    /// solved on its own, and it keeps its sides, as a swap needs the row counts of both inputs.
+    const bool keep_inputs = hasRelationWithoutRowCount(lhs_graph) || hasRelationWithoutRowCount(rhs_graph);
+    lhs_count = finishChildQueryGraph(lhs_graph, lhs_child, lhs_label, nodes, keep_inputs);
+    const size_t rhs_count = finishChildQueryGraph(rhs_graph, rhs_child, rhs_label, nodes, keep_inputs);
+
+    /// Two inputs that are solved on their own can have columns of the same name, for example the dummy column of a join
+    /// that nothing is read from. The join cannot be rebuilt then, see `joinGraphHasOverlappingColumnNames`.
+    if (keep_inputs)
+    {
+        const auto & lhs_header = *lhs_graph.inputs.front()->step->getOutputHeader();
+        const auto & rhs_header = *rhs_graph.inputs.front()->step->getOutputHeader();
+        if (std::ranges::any_of(lhs_header, [&](const auto & column) { return rhs_header.has(column.name); }))
+            return false;
+    }
+
+    uniteGraphs(query_graph, std::move(lhs_graph));
+    uniteGraphs(query_graph, std::move(rhs_graph));
 
     size_t total_inputs = query_graph.inputs.size();
 
@@ -1003,6 +1093,7 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
 
     if (!residual_filter.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Residual filter is not supported in join reorder");
+    return true;
 }
 
 static VectorWithMemoryTracking<DPJoinEntry *> getJoinTreePostOrderSequence(DPJoinEntryPtr root)
@@ -1204,6 +1295,18 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
     QueryGraph query_graph;
     query_graph.relation_stats = std::move(query_graph_builder.relation_stats);
+    /// Two relations have no order to choose, only the build side, and the written one is kept over an assumed row count.
+    if (query_graph.relation_stats.size() == 2)
+    {
+        for (auto & relation : query_graph.relation_stats)
+        {
+            if (relation.source == RowEstimateSource::AssumedSelectivity)
+            {
+                relation.estimated_rows.reset();
+                relation.source = RowEstimateSource::NoStatistics;
+            }
+        }
+    }
     query_graph.edges = std::move(query_graph_builder.join_edges);
     query_graph.edge_conflict_ops = std::move(query_graph_builder.join_edge_ops);
     BitSet null_supplying_relations;
@@ -1258,7 +1361,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             .composite = rel.composite,
             .column_stats = rel.column_stats};
 
-        if (isMissingStatisticsSource(rel.source))
+        /// A sub-join reported its tables when it was optimized.
+        if (isMissingStatisticsSource(rel.source) && !rel.composite)
             relations_without_statistics.push_back(rel.table_name.empty() ? fmt::format("table{}", i) : rel.table_name);
         else if (rel.source == RowEstimateSource::DataLakeMetadata && rel.imprecise_estimate && rel.column_stats.empty())
             relations_estimated_from_data_lake_metadata.push_back(rel.table_name.empty() ? fmt::format("table{}", i) : rel.table_name);
@@ -1338,8 +1442,9 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     if (!query_graph_builder.context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "QueryGraphBuilder context is not set");
 
-    auto join_settings = std::move(query_graph_builder.context->join_settings);
-    auto sorting_settings = std::move(query_graph_builder.context->sorting_settings);
+    /// Copies: the graphs of the inputs of a join share the context, and each of them can be solved on its own.
+    auto join_settings = query_graph_builder.context->join_settings;
+    auto sorting_settings = query_graph_builder.context->sorting_settings;
 
     /// After applying OUTER joins some columns may change their types (in case of join_use_nulls or JOIN USING)
     /// We need to track this change, this map tracks input columns and how they are transformed
@@ -1628,14 +1733,18 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                     imprecise_estimate |= leaf_imprecise[i];
 
             join_step->setInputRelations(relation_infos[left_rels], relation_infos[right_rels]);
+            /// A row count computed from an assumed one is assumed too.
             relation_infos[entry->relations] = RelationEstimateInfo{
                 .name = join_step->getReadableRelationName(),
                 .estimated_rows = entry->estimated_rows,
+                .source = join_step->hasAssumedInputRows() ? RowEstimateSource::AssumedSelectivity : RowEstimateSource::NoSource,
                 .imprecise_estimate = imprecise_estimate,
                 .composite = true,
                 .column_stats = entry->column_stats};
 
-            join_step->setOptimized(entry->estimated_rows, entry->column_stats, imprecise_estimate, entry->cost, entry->selectivity, cluster_id);
+            /// A join without a row count was not costed, see `computeJoinCost`.
+            const auto cost = entry->estimated_rows ? std::make_optional(entry->cost) : std::nullopt;
+            join_step->setOptimized(entry->estimated_rows, entry->column_stats, imprecise_estimate, cost, entry->selectivity, cluster_id);
 
             auto & new_node = nodes.emplace_back();
 
@@ -1959,7 +2068,11 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     query_graph_builder.context->stats_hint = join_step->getTableStatsHint();
     query_graph_builder.context->allow_semi_anti_flattening = reorder_semi_anti;
 
-    buildQueryGraph(query_graph_builder, node, nodes, query_graph_size_limit);
+    if (!buildQueryGraph(query_graph_builder, node, nodes, query_graph_size_limit))
+    {
+        join_step->setOptimized();
+        return;
+    }
     node = chooseJoinOrder(std::move(query_graph_builder), nodes, strictness, set_operation);
 }
 
