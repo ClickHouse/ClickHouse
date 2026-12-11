@@ -146,7 +146,7 @@ public:
         const DataTypes & values_types_)
     {
         DataTypes types;
-        types.emplace_back(std::make_shared<DataTypeArray>(keys_type_));
+        types.emplace_back(make_intrusive<DataTypeArray>(keys_type_));
 
         for (const auto & value_type : values_types_)
         {
@@ -193,10 +193,10 @@ public:
                     result_type = value_type_without_nullable->promoteNumericType();
             }
 
-            types.emplace_back(std::make_shared<DataTypeArray>(result_type));
+            types.emplace_back(make_intrusive<DataTypeArray>(result_type));
         }
 
-        return std::make_shared<DataTypeTuple>(types);
+        return make_intrusive<DataTypeTuple>(types);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }

@@ -2252,7 +2252,7 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
 
                             if (eti.is_nullable)
                             {
-                                command.data_type = std::make_shared<DataTypeNullable>(command.data_type);
+                                command.data_type = make_intrusive<DataTypeNullable>(command.data_type);
                             }
 
                             /// Advance the working snapshot so that a subsequent command in the same

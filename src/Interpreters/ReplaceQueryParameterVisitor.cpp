@@ -211,7 +211,7 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
             [](const DataTypePtr & type) -> DataTypePtr
             {
                 if (isDateTime64(type) || isTime64(type))
-                    return std::make_shared<DataTypeDecimal<Decimal128>>(DecimalUtils::max_precision<Decimal128>, getDecimalScale(*type));
+                    return make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), getDecimalScale(*type));
                 /// Parsing the name checks the aggregate function's argument types, which may reject the decimals,
                 /// e.g. `SimpleAggregateFunction(timeSeriesGroupArray, ...)`.
                 if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))

@@ -1145,7 +1145,7 @@ static void formatExplain(IQueryPlanStep::FormatSettings & settings, Pipes pipes
 
 void ReadFromRemote::describeDistributedPlan(FormatSettings & settings, const ExplainPlanOptions & options)
 {
-    auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "explain"}});
+    auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "explain"}});
     ClusterProxy::SelectStreamFactory::Shards used_shards;
 
     for (const auto & shard : shards)
@@ -1168,7 +1168,7 @@ void ReadFromRemote::describeDistributedPlan(FormatSettings & settings, const Ex
 void ReadFromRemote::describeDistributedPipeline(FormatSettings & settings, bool distributed)
 {
     auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "explain"}});
+        Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "explain"}});
     ClusterProxy::SelectStreamFactory::Shards used_shards;
 
     for (const auto & shard : shards)
@@ -1403,7 +1403,7 @@ Pipe ReadFromParallelRemoteReplicasStep::createPipeForSingeReplica(
 void ReadFromParallelRemoteReplicasStep::describeDistributedPlan(FormatSettings & settings, const ExplainPlanOptions & options)
 {
     auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "explain"}});
+        Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "explain"}});
 
     if (query_plan)
     {
@@ -1424,7 +1424,7 @@ void ReadFromParallelRemoteReplicasStep::describeDistributedPipeline(FormatSetti
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN PIPELINE distributed=1 is not supported with serialize_query_plan=1");
 
     auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "explain"}});
+        Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "explain"}});
 
     auto explain_query = makeExplainPipeline(settings.write_header, distributed, settings.compact_repeated_processor_chains, query_ast);
     formatExplain(settings, addPipes(explain_query, header));

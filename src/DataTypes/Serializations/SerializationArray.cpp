@@ -240,7 +240,7 @@ ColumnPtr arrayOffsetsToSizes(const IColumn & column)
 
 DataTypePtr SerializationArray::SubcolumnCreator::create(const DataTypePtr & prev) const
 {
-    return std::make_shared<DataTypeArray>(prev);
+    return make_intrusive<DataTypeArray>(prev);
 }
 
 SerializationPtr SerializationArray::SubcolumnCreator::create(const SerializationPtr & prev, const DataTypePtr & prev_type) const
@@ -273,7 +273,7 @@ void SerializationArray::enumerateStreams(
 
     settings.path.push_back(Substream::ArraySizes);
     settings.path.back().data = SubstreamData(offsets_serialization)
-        .withType(type_array ? std::make_shared<DataTypeUInt64>() : nullptr)
+        .withType(type_array ? make_intrusive<DataTypeUInt64>() : nullptr)
         .withColumn(std::move(offsets_column))
         .withSerializationInfo(data.serialization_info);
 

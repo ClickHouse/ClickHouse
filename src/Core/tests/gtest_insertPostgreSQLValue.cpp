@@ -29,8 +29,8 @@ namespace DB::ErrorCodes
 
 TEST(InsertPostgreSQLValue, MalformedArrayClosingBracketThrows)
 {
-    auto nested_type = std::make_shared<DataTypeInt32>();
-    auto array_type = std::make_shared<DataTypeArray>(nested_type);
+    auto nested_type = make_intrusive<DataTypeInt32>();
+    auto array_type = make_intrusive<DataTypeArray>(nested_type);
     auto column = ColumnArray::create(ColumnInt32::create());
 
     UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo> array_info;
@@ -54,8 +54,8 @@ TEST(InsertPostgreSQLValue, MalformedArrayClosingBracketThrows)
 
 TEST(InsertPostgreSQLValue, MalformedArrayClosingThenOpeningThrows)
 {
-    auto nested_type = std::make_shared<DataTypeInt32>();
-    auto array_type = std::make_shared<DataTypeArray>(nested_type);
+    auto nested_type = make_intrusive<DataTypeInt32>();
+    auto array_type = make_intrusive<DataTypeArray>(nested_type);
     auto column = ColumnArray::create(ColumnInt32::create());
 
     UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo> array_info;
@@ -78,8 +78,8 @@ TEST(InsertPostgreSQLValue, MalformedArrayClosingThenOpeningThrows)
 
 TEST(InsertPostgreSQLValue, WellFormedArraySucceeds)
 {
-    auto nested_type = std::make_shared<DataTypeInt32>();
-    auto array_type = std::make_shared<DataTypeArray>(nested_type);
+    auto nested_type = make_intrusive<DataTypeInt32>();
+    auto array_type = make_intrusive<DataTypeArray>(nested_type);
     auto column = ColumnArray::create(ColumnInt32::create());
 
     UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo> array_info;

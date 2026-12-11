@@ -148,7 +148,7 @@ bool traverseDAGFilterSingleColumn(
 
         /// `=` compares a float with a `Decimal`, `DateTime64` or `Time64` key as `Float64`, so the float can equal keys other than its cast.
         /// A constant of the DAG is a `ColumnConst` of 0 rows.
-        if (floatValuesMissKeyValues(value->column->cloneResized(1), value->result_type, primary_key_type, std::make_shared<DataTypeFloat64>()))
+        if (floatValuesMissKeyValues(value->column->cloneResized(1), value->result_type, primary_key_type, make_intrusive<DataTypeFloat64>()))
             return false;
 
         /// The type of the literal decides how it converts: a `DateTime` literal compared with a `Date`
@@ -359,9 +359,9 @@ bool traverseDAGFilter(
                                       value_tuple_column->getColumnPtr(i),
                                       value_full_tuple_type->getElement(i),
                                       primary_key_types[i],
-                                      std::make_shared<DataTypeFloat64>())
+                                      make_intrusive<DataTypeFloat64>())
                                 : floatValuesMissKeyValues(
-                                      right->column->cloneResized(1), right->result_type, primary_key_types[i], std::make_shared<DataTypeFloat64>()))
+                                      right->column->cloneResized(1), right->result_type, primary_key_types[i], make_intrusive<DataTypeFloat64>()))
                     return false;
 
                 const auto element_type = removeNullable(recursiveRemoveLowCardinality(value_tuple_type->getElements()[i]));
@@ -447,7 +447,7 @@ bool traverseDAGFilter(
                 /// The keys below are converted from a `Field`, which holds a `Float32` as `Float64`.
                 if (WhichDataType(removeLowCardinalityAndNullable(elements_type)).isFloat32())
                 {
-                    DataTypePtr float64_type = std::make_shared<DataTypeFloat64>();
+                    DataTypePtr float64_type = make_intrusive<DataTypeFloat64>();
                     if (isNullableOrLowCardinalityNullable(elements_type))
                         float64_type = makeNullable(float64_type);
                     elements = castColumn({elements, elements_type, ""}, float64_type);

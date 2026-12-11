@@ -43,6 +43,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/isValidUTF8.h>
 #include <Common/re2.h>
+#include <Common/iota.h>
 #include <base/arithmeticOverflow.h>
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
@@ -51,7 +52,6 @@
 #include <bit>
 #include <cstring>
 #include <memory>
-#include <numeric>
 #include <optional>
 
 #include <fmt/format.h>
@@ -1074,8 +1074,8 @@ WrittenTypesOfVariantMembers getWrittenTypesOfVariantMembers(const DataTypeVaria
 ColumnPtr convertDynamicToVariant(const ColumnPtr & dynamic, const DataTypeVariant & type, std::string_view column_name)
 {
     const auto [written_types, member_of_written_type] = getWrittenTypesOfVariantMembers(type, column_name);
-    const auto written_variant_type = std::make_shared<DataTypeVariant>(written_types);
-    const ColumnPtr written = castColumn({dynamic, std::make_shared<DataTypeDynamic>(), ""}, written_variant_type);
+    const auto written_variant_type = make_intrusive<DataTypeVariant>(written_types);
+    const ColumnPtr written = castColumn({dynamic, make_intrusive<DataTypeDynamic>(), ""}, written_variant_type);
     const auto & written_variant = assert_cast<const ColumnVariant &>(*written);
 
     const auto & members = type.getVariants();
@@ -1553,7 +1553,7 @@ private:
     void encodeObject(const VectorWithMemoryTracking<std::string_view> & names, WriteValue && write_value, String & out)
     {
         VectorWithMemoryTracking<size_t> order(names.size());
-        std::iota(order.begin(), order.end(), 0);
+        iota(order.data(), order.size(), size_t{0});
         std::sort(order.begin(), order.end(), [&](size_t left, size_t right) { return names[left] < names[right]; });
 
         VectorWithMemoryTracking<UInt32> ids(order.size());
@@ -1674,7 +1674,7 @@ void decodeVariantColumn(
 {
     if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(output_type.get()); variant_type && !output_type->getCustomName())
     {
-        const DataTypePtr dynamic_type = std::make_shared<DataTypeDynamic>();
+        const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
         auto dynamic = dynamic_type->createColumn();
         decodeVariantColumn(metadata, value, *dynamic, dynamic_type, column_name, num_rows, settings);
         const ColumnPtr converted = convertDynamicToVariant(std::move(dynamic), *variant_type, column_name);

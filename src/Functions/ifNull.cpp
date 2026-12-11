@@ -163,7 +163,7 @@ public:
 
         ColumnsWithTypeAndName columns{castNullableEnumToResultType(arguments[0], result_type)};
 
-        auto is_not_null_type = std::make_shared<DataTypeUInt8>();
+        auto is_not_null_type = make_intrusive<DataTypeUInt8>();
         auto is_not_null_res = is_not_null->build(columns)->execute(columns, is_not_null_type, input_rows_count, /* dry_run = */ false);
 
         auto assume_not_null_type = removeNullable(columns[0].type);

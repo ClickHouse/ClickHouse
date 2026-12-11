@@ -461,7 +461,7 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationDynamic::deserializeD
             }
             /// Add shared variant, Dynamic column should always have it.
             variants.push_back(ColumnDynamic::getSharedVariantDataType());
-            auto variant_type = std::make_shared<DataTypeVariant>(variants);
+            auto variant_type = make_intrusive<DataTypeVariant>(variants);
 
             /// Read statistics.
             if (settings.read_statistics)
@@ -724,7 +724,7 @@ void SerializationDynamic::serializeBinary(const Field & field, WriteBuffer & os
     /// Serialize NULL as Nothing type with no value.
     if (field.isNull())
     {
-        encodeDataType(std::make_shared<DataTypeNothing>(), ostr);
+        encodeDataType(make_intrusive<DataTypeNothing>(), ostr);
         return;
     }
 
@@ -771,7 +771,7 @@ void SerializationDynamic::serializeBinary(const ColumnDynamic & dynamic_column,
     /// Serialize NULL as Nothing type with no value.
     if (global_discr == ColumnVariant::NULL_DISCRIMINATOR)
     {
-        encodeDataType(std::make_shared<DataTypeNothing>(), ostr);
+        encodeDataType(make_intrusive<DataTypeNothing>(), ostr);
         return;
     }
     if (global_discr == dynamic_column.getSharedVariantDiscriminator())
@@ -981,7 +981,7 @@ static void deserializeTextImpl(
         }
 
         /// We cannot insert value with incomplete type, insert it as String.
-        variant_type = std::make_shared<DataTypeString>();
+        variant_type = make_intrusive<DataTypeString>();
         /// To be able to deserialize field as String with Quoted escaping rule, it should be quoted.
         /// Use `writeQuotedString` so inner single quotes and backslashes are escaped properly;
         /// naive concatenation `"'" + field + "'"` would terminate prematurely at the first inner

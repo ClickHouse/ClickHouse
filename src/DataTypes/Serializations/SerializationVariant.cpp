@@ -136,7 +136,7 @@ void SerializationVariant::enumerateStreams(
 
     settings.path.push_back(Substream::VariantDiscriminators);
     auto discriminators_data = SubstreamData(discriminators_serialization)
-                             .withType(type_variant ? std::make_shared<DataTypeNumber<ColumnVariant::Discriminator>>() : nullptr)
+                             .withType(type_variant ? make_intrusive<DataTypeNumber<ColumnVariant::Discriminator>>() : nullptr)
                              .withColumn(column_variant ? column_variant->getLocalDiscriminatorsPtr() : nullptr)
                              .withSerializationInfo(data.serialization_info);
 
@@ -187,7 +187,7 @@ void SerializationVariant::enumerateStreams(
     /// serialization with null map subcolumn. To be able to read null map subcolumn from the variant subcolumn we use special serialization
     /// SerializationVariantElementNullMap.
     auto null_map_data = SubstreamData(SerializationNumber<UInt8>::create())
-                             .withType(type_variant ? std::make_shared<DataTypeUInt8>() : nullptr)
+                             .withType(type_variant ? make_intrusive<DataTypeUInt8>() : nullptr)
                              .withColumn(column_variant ? ColumnUInt8::create() : nullptr);
 
     chassert(variant_serializations.size() <= std::numeric_limits<ColumnVariant::Discriminator>::max());

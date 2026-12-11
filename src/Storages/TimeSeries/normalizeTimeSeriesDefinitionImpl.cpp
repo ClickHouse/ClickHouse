@@ -331,7 +331,7 @@ namespace
                     throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD,
                         "{}: Column `{}` must have type SimpleAggregateFunction(timeSeriesGroupArray, {}), got {}",
                         table_id.getNameForLogs(), TimeSeriesColumnNames::Histograms,
-                        TimeSeriesHistogramsColumns::makeHistogramsArrayType(std::make_shared<DataTypeDateTime64>(3))->getName(), column_type->getName());
+                        TimeSeriesHistogramsColumns::makeHistogramsArrayType(make_intrusive<DataTypeDateTime64>(3))->getName(), column_type->getName());
                 setOrCheckDataType(timestamp_type, timestamp_src, histograms_timestamp_type, "samples inner column `histograms`", "timestamp", table_id);
             }
         }
@@ -590,18 +590,18 @@ namespace
 
         /// Apply defaults for unset types.
         if (!types.timestamp_type)
-            types.timestamp_type = std::make_shared<DataTypeDateTime64>(3);
+            types.timestamp_type = make_intrusive<DataTypeDateTime64>(3);
         if (!types.value_type)
-            types.value_type = std::make_shared<DataTypeFloat64>();
+            types.value_type = make_intrusive<DataTypeFloat64>();
         if (!types.id_type)
         {
             /// The default `id` type follows the `uuid_type_version` setting the same way a bare `UUID` declared
             /// by the user does: a new table created under version 2 gets a properly sorted `UUID2` identifier.
             DataTypePtr uuid_type = (uuid_type_version == 2)
-                ? DataTypePtr(std::make_shared<DataTypeUUID2>())
-                : DataTypePtr(std::make_shared<DataTypeUUID>());
-            types.id_type = std::make_shared<DataTypeTuple>(
-                DataTypes{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeLowCardinality>(std::move(uuid_type))});
+                ? DataTypePtr(make_intrusive<DataTypeUUID2>())
+                : DataTypePtr(make_intrusive<DataTypeUUID>());
+            types.id_type = make_intrusive<DataTypeTuple>(
+                DataTypes{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeLowCardinality>(std::move(uuid_type))});
         }
 
         /// Validate types.
@@ -1614,7 +1614,7 @@ namespace
     /// The type of the samples in a row of a samples table with buckets of samples: `Array(Tuple(timestamp <timestamp_type>, value <value_type>))`.
     DataTypePtr makeSamplesType(const DataTypePtr & timestamp_type, const DataTypePtr & value_type)
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
             DataTypes{timestamp_type, value_type}, Strings{TimeSeriesColumnNames::Timestamp, TimeSeriesColumnNames::Value}));
     }
 
@@ -1913,11 +1913,11 @@ namespace
         DataTypePtr id_type = type_from_outer(TimeSeriesColumnNames::ID);
         chassert(timestamp_type || value_type || id_type);
         if (!timestamp_type)
-            timestamp_type = std::make_shared<DataTypeDateTime64>(3);
+            timestamp_type = make_intrusive<DataTypeDateTime64>(3);
         if (!value_type)
-            value_type = std::make_shared<DataTypeFloat64>();
+            value_type = make_intrusive<DataTypeFloat64>();
         if (!id_type)
-            id_type = std::make_shared<DataTypeUUID>();
+            id_type = make_intrusive<DataTypeUUID>();
 
         for (auto inner_table_kind : getTargetKinds())
         {
@@ -2039,8 +2039,8 @@ namespace
         /// Replace the prealpha flat outer columns with a single `time_series` column.
         auto time_series_decl = make_intrusive<ASTColumnDeclaration>();
         time_series_decl->name = TimeSeriesColumnNames::TimeSeries;
-        time_series_decl->setType(dataTypeToAST(std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type}))));
+        time_series_decl->setType(dataTypeToAST(make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type}))));
 
         auto new_outer_list = make_intrusive<ASTExpressionList>();
         new_outer_list->children.push_back(std::move(time_series_decl));
@@ -2930,21 +2930,21 @@ namespace
             result.add(ColumnDescription{name, std::move(type)});
         };
 
-        add_column(TimeSeriesColumnNames::MetricName, std::make_shared<DataTypeString>());
+        add_column(TimeSeriesColumnNames::MetricName, make_intrusive<DataTypeString>());
 
         add_column(TimeSeriesColumnNames::Tags,
-                   std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()));
+                   make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()));
 
         add_column(TimeSeriesColumnNames::getOuterSamples(version),
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type})));
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type})));
 
         if (version >= TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
             add_column(TimeSeriesColumnNames::Histograms, TimeSeriesHistogramsColumns::makeHistogramsArrayType(timestamp_type));
 
-        add_column(TimeSeriesColumnNames::MetricFamily, std::make_shared<DataTypeString>());
-        add_column(TimeSeriesColumnNames::Type, std::make_shared<DataTypeString>());
-        add_column(TimeSeriesColumnNames::Unit, std::make_shared<DataTypeString>());
-        add_column(TimeSeriesColumnNames::Help, std::make_shared<DataTypeString>());
+        add_column(TimeSeriesColumnNames::MetricFamily, make_intrusive<DataTypeString>());
+        add_column(TimeSeriesColumnNames::Type, make_intrusive<DataTypeString>());
+        add_column(TimeSeriesColumnNames::Unit, make_intrusive<DataTypeString>());
+        add_column(TimeSeriesColumnNames::Help, make_intrusive<DataTypeString>());
 
         return result;
     }

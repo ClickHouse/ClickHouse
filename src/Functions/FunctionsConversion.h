@@ -4362,7 +4362,7 @@ public:
             }
         }
         if (null_presence.has_nullable && !isNullableOrLowCardinalityNullable(result_type))
-            result_type = std::make_shared<DataTypeNullable>(std::move(result_type));
+            result_type = make_intrusive<DataTypeNullable>(std::move(result_type));
 
         try
         {
@@ -4904,14 +4904,14 @@ public:
             if (isTime64<Name, ToDataType>(arguments))
             {
                 if (to_time64 || scale != 0)
-                    res = std::make_shared<DataTypeTime64>(scale);
+                    res = make_intrusive<DataTypeTime64>(static_cast<UInt32>(scale));
                 else
-                    res = std::make_shared<DataTypeTime>();
+                    res = make_intrusive<DataTypeTime>();
             }
             else if (to_datetime64 || scale != 0)
-                res = std::make_shared<DataTypeDateTime64>(scale, timezone);
+                res = make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), timezone);
             else
-                res = std::make_shared<DataTypeDateTime>(timezone);
+                res = make_intrusive<DataTypeDateTime>(timezone);
         }
         else
         {
@@ -4962,7 +4962,7 @@ public:
             }
 
             if constexpr (std::is_same_v<ToDataType, DataTypeDateTime>)
-                res = std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, false));
+                res = make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, false));
             else if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected behavior for function {}: DataTypeDateTime64 is not expected here.", getName());
             else if constexpr (to_decimal)
@@ -4973,11 +4973,11 @@ public:
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected behavior for function {}: createDecimalMaxPrecision didn't return any value.", getName());
             }
             else
-                res = std::make_shared<ToDataType>();
+                res = make_intrusive<ToDataType>();
         }
 
         if constexpr (exception_mode == ConvertFromStringExceptionMode::Null)
-            res = std::make_shared<DataTypeNullable>(res);
+            res = make_intrusive<DataTypeNullable>(res);
 
         return res;
     }
