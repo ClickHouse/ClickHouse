@@ -41,4 +41,17 @@ SET @@SESSION.character_set_client = 'big5': ERR 2
 SET NAMES utf8mb4, @@character_set_client = gbk: ERR 2
 SET @@autocommit = 1, @@character_set_client = sjis: ERR 2
 SET NAMESgbk: ERR 2
+SET @@autocommit = 1, NAMES gbk: ERR 2
+SET autocommit = 1, CHARACTER SET big5: ERR 2
+SET @@autocommit = 1, CHARSET sjis: ERR 2
+SET @@lc_time_names = 'en_US': OK
+SET autocommit = 1; : OK
+SET @@autocommit = 1; SET NAMES gbk: ERR 62
+SET autocommit = 1; SET NAMES gbk: ERR 62
+SET NAMES utf8mb4; SELECT 1: ERR 62
 SELECT 1: ['1']
+-- a SET statement whose packet arrives in two parts
+split statement: ERR 2
+SELECT 1: ['1']
+-- a SET statement longer than max_query_size
+long statement: connection closed

@@ -19,6 +19,7 @@ import os
 import socket
 import struct
 import sys
+import time
 
 HOST = os.environ.get("CLICKHOUSE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CLICKHOUSE_PORT_MYSQL", 9004))
@@ -155,11 +156,55 @@ try:
         "SET NAMES utf8mb4, @@character_set_client = gbk",
         "SET @@autocommit = 1, @@character_set_client = sjis",
         "SET NAMESgbk",
+        "SET @@autocommit = 1, NAMES gbk",
+        "SET autocommit = 1, CHARACTER SET big5",
+        "SET @@autocommit = 1, CHARSET sjis",
+        "SET @@lc_time_names = 'en_US'",
+        "SET autocommit = 1; ",
+        "SET @@autocommit = 1; SET NAMES gbk",
+        "SET autocommit = 1; SET NAMES gbk",
+        "SET NAMES utf8mb4; SELECT 1",
     ]:
         packet, _ = query(sock, statement.encode())
         print(f"{statement}: {describe(packet)}")
     packet, values = query(sock, b"SELECT 1")
     print(f"SELECT 1: {values}")
+finally:
+    sock.close()
+
+print("-- a SET statement whose packet arrives in two parts")
+sock, reply = login(45)
+try:
+    payload = bytes([COM_QUERY]) + b"SET NAMES utf8mb4, @@character_set_client = gbk"
+    head = len(bytes([COM_QUERY]) + b"SET NAMES utf8mb4")
+    sock.sendall(struct.pack("<I", len(payload))[:3] + b"\x00" + payload[:head])
+    # Let the server read the first part alone: the statement must be checked as a whole all the same.
+    time.sleep(0.2)
+    sock.sendall(payload[head:])
+    print(f"split statement: {describe(read_packet(sock))}")
+    packet, values = query(sock, b"SELECT 1")
+    print(f"SELECT 1: {values}")
+finally:
+    sock.close()
+
+print("-- a SET statement longer than max_query_size")
+sock, reply = login(45)
+try:
+    # The server refuses the statement without reading all of it, and closes the connection. The client can see
+    # an error packet before the end of the connection or not (the unread data resets the connection), so both
+    # outcomes give the same line.
+    result = "connection closed"
+    try:
+        send_packet(sock, 0, bytes([COM_QUERY]) + b"SET @@autocommit = '" + b"a" * (4 << 20) + b"'")
+        packet = read_packet(sock)
+        if packet[0] != 0xFF:
+            result = describe(packet)
+        else:
+            packet = read_packet(sock)
+            result = f"error, then {describe(packet)}"
+    except OSError:
+        pass
+    print(f"long statement: {result}")
 finally:
     sock.close()
 EOF
