@@ -10,8 +10,6 @@ SET join_algorithm = 'hash';
 SET max_bytes_ratio_before_external_join = 0;
 SET collect_hash_table_stats_during_joins = 0;
 SET query_plan_join_swap_table = 'false';
--- A join with `max_rows_in_join` or `max_bytes_in_join` stores every row, and the test profile sets both.
-SET max_rows_in_join = 0, max_bytes_in_join = 0;
 
 SELECT 'serial fits', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000000)) AS l
@@ -45,7 +43,7 @@ FROM (SELECT number AS k FROM numbers(1000000)) AS l
 INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
 SETTINGS hash_join_layout = 'parallel', max_threads = 16, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_parallel16_spills';
 
--- One build thread: one slot holds every bucket of the parallel layout.
+-- One build thread fills every bucket of the parallel layout.
 SELECT 'parallel fits, 1 thread', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000000)) AS l
 INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
@@ -120,7 +118,8 @@ FULL JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.
 SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_full_mixed_cond_spills';
 
 -- Two `Nullable` keys: the join keeps their merged null map for the right rows with a NULL key, 1 MB of the 5 MB the right
--- side needs. `max_rows_in_join` makes the join insert the blocks in early rounds, after which more blocks come.
+-- side needs. `max_rows_in_join` makes the join insert the stored blocks in a round before the last, after which more
+-- blocks come.
 SELECT 'full, two Nullable keys, spills', count()
 FROM (SELECT toNullable(toUInt8(number % 256)) AS a, toNullable(toUInt8(number % 251)) AS b FROM numbers(1000)) AS l
 FULL JOIN (SELECT if(number % 1000 != 0, NULL, toUInt8(number % 256)) AS a, toNullable(toUInt8(number % 251)) AS b FROM numbers(1000000)) AS r
@@ -254,14 +253,6 @@ LEFT SEMI JOIN (SELECT if(number < 65409, NULL, toNullable(toUInt64(0))) AS k FR
 SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 3000000, enable_join_key_only_hash_tables = 1,
     log_comment = 'spill_at_threshold_nulls_then_one_key_semi';
 
--- 1M short `String` keys in one block take less memory than their 16-byte keys, so the block keeps the key column and the
--- keys built ahead are not kept.
-SELECT 'short String keys', count()
-FROM (SELECT toString(toUInt64(0)) AS k) AS l
-LEFT SEMI JOIN (SELECT toString(number % 100) AS k FROM numbers(1000000)) AS r USING (k)
-SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 1000000, max_bytes_before_external_join = 1000000000,
-    log_comment = 'spill_at_threshold_short_string_keys';
-
 -- `LowCardinality` keys in a bucket that splits: the join finishes under `max_memory_usage`.
 SELECT 'LowCardinality keys spill', count(), sum(l.v), sum(r.v)
 FROM (SELECT toLowCardinality(concat(toString(number % 3101), repeat('x', 20))) AS k, number % 3101 AS v FROM numbers(5000)) AS l
@@ -319,8 +310,3 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 80000000 AS sized_after_split
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_grace_splits_key_only';
-
--- 16-byte keys built ahead for each of the 1M rows would take the peak from about 23 MB to about 39 MB.
-SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 30000000 AS keys_not_built_ahead
-FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_short_string_keys';

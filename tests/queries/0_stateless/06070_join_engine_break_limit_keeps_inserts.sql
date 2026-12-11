@@ -18,9 +18,11 @@ SELECT 'restored', joinGet('join_break', 'v', toUInt64(1)), joinGet('join_break'
 DROP TABLE join_break;
 
 DROP TABLE IF EXISTS join_throw;
-CREATE TABLE join_throw (k UInt64) ENGINE = Join(ANY, LEFT, k) SETTINGS max_rows_in_join = 1, join_overflow_mode = 'throw';
+CREATE TABLE join_throw (k UInt64) ENGINE = Join(ANY, LEFT, k)
+    SETTINGS max_rows_in_join = 1, join_overflow_mode = 'throw', join_any_take_last_row = 0;
 
-INSERT INTO join_throw VALUES (1), (2); -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+INSERT INTO join_throw VALUES (1), (1), (1), (1), (2); -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+INSERT INTO join_throw VALUES (1); -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 INSERT INTO join_throw VALUES (3); -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT 'after exceptions', arraySort(groupArray(k)) FROM join_throw;
 

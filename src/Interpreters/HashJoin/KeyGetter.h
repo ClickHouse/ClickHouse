@@ -197,9 +197,8 @@ struct LowCardinalityKeyGetterForJoin
 ///   key of row `i` for the rows [begin, end). `skip` is the skip bytes of the block: the keys of the rows `i` with
 ///   `skip[i] != 0` may be left unset.
 /// `getKeyHolder` builds the key of a row, or reads keys built ahead:
-/// - after `buildAllKeys` or `usePrebuiltKeys`, the keys of the rows that the selector of a block lists. The slot scatter
-///   of a parallel build and `HashJoinTable::saveKeys` call `buildAllKeys`. The slot inserts pass the keys that the scatter
-///   or `saveKeys` built to `usePrebuiltKeys`;
+/// - after `buildAllKeys` or `usePrebuiltKeys`, the keys of the rows that the slot scatter of a parallel build routed.
+///   The scatter calls `buildAllKeys`, and the slot inserts pass the keys it built to `usePrebuiltKeys`;
 /// - after `prepareRange`, the keys of a continuous range of rows, built 256 rows at a time when a read goes past the
 ///   built ones. Each insert of the build and each key search of the probe prepares its rows before it creates its
 ///   prefetcher, so each key is built once for both the prefetch and the lookup: a range with `prepareRange`, a row list
@@ -234,8 +233,6 @@ struct PreparedJoinKeys
     IColumn::Filter all_selected;
     /// The rows of the block.
     size_t num_rows;
-    /// Without the key columns the getter only reads the keys that `usePrebuiltKeys` gives it.
-    bool has_columns = true;
 
     explicit PreparedJoinKeys(size_t num_rows_)
         : num_rows(num_rows_)
@@ -281,10 +278,10 @@ struct PreparedJoinKeys
     }
 
     /// `keys[row]` is the key of each row that `buildAllKeys` listed. The key of `check_row`, a listed row, is built again
-    /// to check that they are the keys of this column. A getter without columns leaves the check to the getter that built the keys.
+    /// to check that they are the keys of this column.
     void usePrebuiltKeys(std::span<const UInt128> keys, size_t check_row)
     {
-        if (has_columns && (check_row >= keys.size() || keys[check_row] != derived().buildKey(check_row)))
+        if (check_row >= keys.size() || keys[check_row] != derived().buildKey(check_row))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The join key built for row {} is not the key of that row", check_row);
         ready_begin = 0;
         ready_keys = keys;
@@ -411,14 +408,6 @@ struct HashMethodHashedJoinKey : public ColumnsHashing::columns_hashing_impl::Ha
     {
     }
 
-    /// Without the key columns, for the keys of a block of `num_rows_` rows that were built ahead.
-    explicit HashMethodHashedJoinKey(size_t num_rows_)
-        : PreparedJoinKeys<HashMethodHashedJoinKey>(num_rows_)
-        , key(ColumnRawPtrs{})
-    {
-        this->has_columns = false;
-    }
-
     [[nodiscard]] ALWAYS_INLINE UInt128 buildKey(size_t row) const { return key.build(row); }
 
     void buildKeys(size_t begin, size_t end, UInt128 * keys, const UInt8 * skip) { key.buildRange(begin, end, keys, skip); }
@@ -493,15 +482,6 @@ struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_im
         , offsets(column.getOffsets().data())
         , chars(column.getChars().data())
     {
-    }
-
-    /// Without the key column, for the keys of a block of `num_rows_` rows that were built ahead.
-    explicit HashMethodPackedStringJoinKey(size_t num_rows_)
-        : PreparedJoinKeys<HashMethodPackedStringJoinKey>(num_rows_)
-        , offsets(nullptr)
-        , chars(nullptr)
-    {
-        this->has_columns = false;
     }
 
     [[nodiscard]] ALWAYS_INLINE UInt128 buildKey(size_t row) const

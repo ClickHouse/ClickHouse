@@ -262,7 +262,7 @@ public:
 
     [[nodiscard]] virtual bool hasDelayedBlocks() const { return false; }
     /// Runtime counterpart of `hasDelayedBlocks`: whether the delayed blocks are processed at all.
-    /// Decided before the probe starts, after that the returned value should not change.
+    /// Decided at latest in `onBuildPhaseFinish`, after that the returned value should not change.
     [[nodiscard]] virtual bool isDelayedBlocksProcessingEnabled() const { return hasDelayedBlocks(); }
 
     [[nodiscard]] virtual IBlocksStreamPtr
@@ -272,7 +272,7 @@ public:
     /// This serves as a runtime check in JoiningTransform to decide whether to utilize the parallel processing of
     /// non-joined blocks. Only relevant for joins that support parallel processing of non-joined blocks.
     /// If the join supports parallel processing, it can still decide during build phase whether to utilize it or not.
-    /// The decision should be done before the probe starts, after that the returned value should not change.
+    /// The decision should be done at latest in onBuildPhaseFinish, after that the returned value should not change.
     /// This is important for SpillingHashJoin, which can change algorithms runtime, and parallel non-joined blocks
     /// processing depends on the algorithm used.
     [[nodiscard]] virtual bool isParallelNonJoinedProcessingEnabled() const { return supportParallelNonJoinedBlocksProcessing(); }
@@ -303,7 +303,9 @@ public:
     /// only when `canPreserveLeftBlockOrder` is true.
     virtual void keepLeftPipelineInOrder() {}
 
-    /// Called after all build streams finish adding the right blocks.
+    /// Called after all build streams finish adding the right blocks. When `JoinBuildCoordinatorTransform` runs the build
+    /// steps (see `hasBuildSteps`), it is called after the last one. A join can finish its build here: a join with build
+    /// steps and one build stream runs its steps itself, and `GraceHashJoin` builds the bucket that it keeps in memory.
     virtual void onBuildPhaseFinish() { }
 
     /// Called by `JoiningTransform` when every probe stream has consumed its whole left input.
@@ -312,18 +314,26 @@ public:
     /// empty if any of them did not count matches.
     virtual void onProbePhaseFinish(std::optional<size_t> /*matched_right_rows*/) { }
 
-    /// Called by `FillingRightJoinSideTransform` after `onBuildPhaseFinish`, and by a wrapping join for the join it wraps.
-    /// A join that has work left on its right side before the probe, such as merging, converting or switching its tables, does it here.
+    /// Called after `onBuildPhaseFinish` if the join has a post build optimization step.
+    [[nodiscard]] virtual bool hasPostBuildPhase() const { return false; }
     virtual void runPostBuildPhase() { }
 
-    /// With build steps and several build streams, each stream calls `onBuildStreamInputFinished` when its right input ends. Then
-    /// `JoinBuildCoordinatorTransform` calls `onBuildPhaseFinish`, and `beginNextBuildStep` once all the streams of the previous
-    /// step have returned from `runBuildStep`. It returns 0 when the build is done, else how many streams at most call `runBuildStep`
-    /// next, possibly at the same time.
+    /// A join with build steps inserts its stored right blocks on the build streams after the right input ends.
+    /// `hasBuildSteps` is read once, when the pipeline is built, and must not change afterwards.
+    /// With several build streams, each stream calls `onBuildStreamInputFinished` with its own number when its right input
+    /// ends. `JoinBuildCoordinatorTransform` calls `beginNextBuildStep` once every stream has returned from
+    /// `onBuildStreamInputFinished` and every stream of the previous step has returned from `runBuildStep`. It returns 0 when
+    /// the steps are done, else how many streams call `runBuildStep` next. A count above the number of build streams is
+    /// clamped to it. Streams `0` to `count - 1` then call `runBuildStep` with their own number, possibly at the same time,
+    /// so a step must not wait for another one. `spill` can run during any of these calls.
     virtual void onBuildStreamInputFinished(size_t /*stream*/) { }
     [[nodiscard]] virtual bool hasBuildSteps() const { return false; }
     [[nodiscard]] virtual size_t beginNextBuildStep() { return 0; }
     virtual void runBuildStep(size_t /*stream*/) { }
+    /// Called once, instead of the next `beginNextBuildStep`, when the build stops early. It can come before the first
+    /// `beginNextBuildStep`, while other streams still add right blocks. It waits only for the `runBuildStep` calls that run.
+    /// A `runBuildStep` of the open step can still start after it and must then return at once, and some streams of that
+    /// step never call `runBuildStep`. It is not called on executor cancellation.
     virtual void cancelBuildSteps() { }
 
     /// Enables lazy columns indexing optimization on hash join variants

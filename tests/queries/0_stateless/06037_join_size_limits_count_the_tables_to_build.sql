@@ -12,7 +12,7 @@ SET max_threads = 1;
 -- The tables of 1M keys take 32 MiB, so the join switches before any round builds them.
 SELECT 'auto, switched before the tables are built';
 SELECT count(), sum(r.v)
-FROM numbers(1000) AS l
+FROM numbers(0, 1000000, 1000) AS l
 INNER JOIN (SELECT number, number AS v FROM numbers(1000000)) AS r USING (number)
 SETTINGS log_comment = '06037_auto_estimate', join_algorithm = 'auto', max_block_size = 65536, max_bytes_in_join = 20000000;
 
@@ -20,7 +20,7 @@ SETTINGS log_comment = '06037_auto_estimate', join_algorithm = 'auto', max_block
 -- that the round built show that the join is over the limit.
 SELECT 'auto, switched after the tables are built';
 SELECT count(), sum(r.v)
-FROM numbers(1000) AS l
+FROM numbers(0, 289799, 290) AS l
 INNER JOIN (SELECT number, number AS v FROM numbers(289799)) AS r USING (number)
 SETTINGS log_comment = '06037_auto_built', join_algorithm = 'auto', max_block_size = 17047, max_bytes_in_join = 16000000;
 

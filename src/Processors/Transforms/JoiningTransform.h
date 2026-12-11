@@ -160,7 +160,8 @@ struct RuntimeFilterSealInfo : public ChunkInfoCloneable<RuntimeFilterSealInfo>
 };
 
 /// Fills Join with block from right table.
-/// Has single input and single output port.
+/// Has the right input, an optional totals input and an optional build step input, an output port and an optional seal
+/// output port (see `addSealPort`).
 /// Output port has empty header. It is closed when all data is inserted in join.
 class FillingRightJoinSideTransform final : public IProcessor
 {
@@ -178,9 +179,9 @@ public:
     using SealPayloadGetter = std::function<RuntimeFilterConstPtr()>;
 
     /// Adds an extra output port emitting a single "seal" chunk when the whole build side is
-    /// complete (the hash table is ready to be probed). Only the transform which completes
-    /// the build emits, the seal ports of the concurrent others just finish, so resizing all
-    /// of them to one stream yields exactly one seal. Called by the join pipeline wiring.
+    /// complete (the hash table is ready to be probed). Only one of the concurrent transforms
+    /// emits, the seal ports of the others just finish, so resizing all of them to one stream
+    /// yields exactly one seal. Called by the join pipeline wiring.
     OutputPort * addSealPort(SealPayloadGetter seal_payload_getter_);
 
     Status prepare() override;
@@ -228,7 +229,6 @@ public:
 private:
     JoinPtr join;
     ISpillable * const spillable = join->getSpillable();
-    bool build_phase_finished = false;
     size_t pending_workers = 0;
     bool all_steps_done = false;
     bool cancel_build_steps = false;

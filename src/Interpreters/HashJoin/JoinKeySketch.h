@@ -16,11 +16,10 @@ namespace DB
 /// Estimates how many distinct keys the right side of a hash join has, and the share of them seen more than once, while
 /// its blocks wait for their insert.
 ///
-/// A HyperLogLog with 2^14 one-byte registers over a 64-bit hash of the key: a standard error of 0.81%. It is read with the
-/// estimator of Ertl ("New cardinality estimation algorithms for HyperLogLog sketches", 2017), which needs no bias correction
-/// for small counts. The first 1,024 registers also keep a 4-bit fingerprint and a seen-once flag in one 16-bit word: the
-/// largest (rank, fingerprint) pair wins, a larger pair sets the flag and an equal one clears it. The flagged share of the
-/// non-empty words estimates the share of keys seen once.
+/// A HyperLogLog with 2^14 one-byte registers over a 64-bit hash of the key. That many registers give a standard error of
+/// 1.04 / sqrt(2^14), or 0.81%. The first 1,024 registers also keep a 4-bit fingerprint and a seen-once flag in one 16-bit
+/// word: the largest (rank, fingerprint) pair wins, a larger pair sets the flag and an equal one clears it. The flagged share
+/// of the non-empty words estimates the share of keys seen once.
 ///
 /// One build stream writes a sketch while a refresh on another thread merges it. When the stream raises a register from
 /// 1,024 on, it copies the 8-byte word of `ranks` that holds the register to `published_rank_words` with one relaxed store; raises are
@@ -66,13 +65,13 @@ public:
     class Union
     {
     public:
-        /// Call with all the sketches each time. The ranks of a sketch merge only if it changed since the last call.
-        void merge(std::span<JoinKeySketch * const> sketches);
-
-        /// The estimated count of distinct keys.
-        [[nodiscard]] double distinct() const { return distinct_keys; }
+        /// Call with all the sketches each time. The ranks of a sketch merge only if it changed since the last call. Returns
+        /// the estimated count of distinct keys.
+        [[nodiscard]] double merge(std::span<JoinKeySketch * const> sketches);
 
     private:
+        /// The estimator of Ertl ("New cardinality estimation algorithms for HyperLogLog sketches", 2017), which needs no bias
+        /// correction for small counts.
         [[nodiscard]] double estimateDistinct() const;
 
         alignas(64) std::array<UInt8, num_registers> ranks{};
@@ -110,6 +109,7 @@ private:
     alignas(64) std::array<UInt8, num_registers> ranks{};
     /// Words 0 to 127 stay unused: they would hold the registers with a fingerprint, whose ranks `Union::merge` reads from `words`.
     alignas(64) std::array<UInt64, num_rank_words> published_rank_words{};
+    /// Bits 5 and up hold the rank, bits 1 to 4 the fingerprint, and bit 0 the seen-once flag.
     std::array<UInt16, num_fingerprint_registers> words{};
     std::atomic<bool> changed{false};
 };

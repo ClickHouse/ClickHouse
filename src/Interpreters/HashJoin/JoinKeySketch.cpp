@@ -10,7 +10,7 @@ namespace DB
 namespace
 {
 
-/// The series of Ertl's estimator, see the paper in `JoinKeySketch.h`.
+/// The series of Ertl's estimator, see `JoinKeySketch::Union::estimateDistinct`.
 double sigma(double x)
 {
     if (x == 1)
@@ -47,7 +47,7 @@ double tau(double x)
 
 }
 
-void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches)
+double JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches)
 {
     bool any_changed = false;
     for (auto * sketch : sketches)
@@ -69,6 +69,7 @@ void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches)
     }
     if (any_changed)
         distinct_keys = estimateDistinct();
+    return distinct_keys;
 }
 
 double JoinKeySketch::Union::estimateDistinct() const
@@ -77,7 +78,7 @@ double JoinKeySketch::Union::estimateDistinct() const
     /// repeat, as the empty registers of a small sketch all do.
     std::array<std::array<UInt32, max_rank + 1>, 8> partial{};
     for (size_t i = 0; i < num_registers; ++i)
-        ++partial[i % 8][ranks[i]];
+        ++partial[i % partial.size()][ranks[i]];
     std::array<size_t, max_rank + 1> counts{};
     for (const auto & histogram : partial)
         for (size_t k = 0; k <= max_rank; ++k)

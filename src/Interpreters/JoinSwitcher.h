@@ -90,10 +90,14 @@ public:
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
 
+    /// Finishes the build of the join, then switches to `MergeJoin` if the built `HashJoin` is over the limits.
+    void onBuildPhaseFinish() override;
+
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override { join->onProbePhaseFinish(matched_right_rows); }
 
-    /// Finishes the build of the join, then switches to `MergeJoin` if the built `HashJoin` is over the limits.
-    void runPostBuildPhase() override;
+    bool hasPostBuildPhase() const override { return join->hasPostBuildPhase(); }
+
+    void runPostBuildPhase() override { join->runPostBuildPhase(); }
 
     void setEnableLazyColumnsIndexing(bool value) override { join->setEnableLazyColumnsIndexing(value); }
 

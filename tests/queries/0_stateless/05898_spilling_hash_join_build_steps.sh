@@ -11,17 +11,11 @@ SET_THRESHOLD="SET query_plan_join_swap_table = 'false', enable_join_runtime_fil
 SET max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = '1Gi';"
 
 $CLICKHOUSE_CLIENT -q "$SET_THRESHOLD
-SELECT 'fits', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000)) AS l
-INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(2000000)) AS r ON l.k = r.k
-SETTINGS max_threads = 8;
-
 SELECT 'spills', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000)) AS l
 INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(2000000)) AS r ON l.k = r.k
 SETTINGS max_threads = 8, max_bytes_before_external_join = '20Mi';
 
--- The probe side is empty, so the build stops before it is complete.
 SELECT 'empty probe side', count()
 FROM (SELECT number AS k FROM numbers(0)) AS l
 INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(2000000)) AS r ON l.k = r.k

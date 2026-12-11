@@ -847,8 +847,7 @@ static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, Block bl
 {
     size_t num_cols = block.columns();
 
-    const auto hash = hashKeysForScatter(key_columns_names, block);
-    IColumn::Selector selector = hashToSelector(hash, sharder);
+    IColumn::Selector selector = hashToSelector(hashKeysForScatter(key_columns_names, block), sharder);
 
     Blocks result;
     result.reserve(num_shards);

@@ -203,4 +203,5 @@ private:
 using MemoryReservationPtr = std::unique_ptr<MemoryReservation>;
 
 void syncJoinSpillBeforeSeal(ISpillable * spillable);
+
 }

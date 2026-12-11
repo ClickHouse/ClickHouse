@@ -23,9 +23,6 @@ namespace DB
 class BuildSlots
 {
 public:
-    /// 256 cells, the initial size of a `TwoLevelHashTableGrower<>` bucket.
-    static constexpr size_t min_keys_per_bucket = 128;
-
     explicit BuildSlots(size_t num_slots)
         : slots(num_slots)
         , reserved(num_slots, 0)
@@ -49,10 +46,14 @@ public:
         return res;
     }
 
+    /// 256 cells, the initial size of a `TwoLevelHashTableGrower<>` bucket.
+    static constexpr size_t min_keys_per_bucket = 128;
+
     /// Call under the lock of `slot`. At the first call for `slot`, reserves `min_keys_per_bucket` keys in each of its buckets.
     template <typename Map>
     void reserveOnFirstInsert(Map & map, size_t slot)
     {
+        /// A `PartitionedFixedHashTable` has all its cells from the start.
         if constexpr (!is_partitioned_fixed_table<Map>)
         {
             if (reserved[slot])

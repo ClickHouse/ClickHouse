@@ -35,8 +35,8 @@ SETTINGS join_algorithm = 'hash',
 
 SYSTEM FLUSH LOGS query_log;
 
--- The post-build phase of the in-memory join ran (the event stays 0 when the wrapper does not
--- forward the phase to it), and the join stayed in memory rather than spilling.
+-- The post-build phase ran at all (it is skipped entirely when the wrapper does not
+-- report having one), and the join stayed in memory rather than spilling.
 SELECT
     ProfileEvents['JoinBuildPostProcessingMicroseconds'] > 0 AS post_build_phase_ran,
     ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] AS spills

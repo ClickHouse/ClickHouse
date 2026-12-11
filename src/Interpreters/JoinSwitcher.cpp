@@ -52,21 +52,19 @@ bool JoinSwitcher::addBlockToJoin(const Block & block, size_t num_rows, JoinBuil
     return true;
 }
 
-void JoinSwitcher::runPostBuildPhase()
+void JoinSwitcher::onBuildPhaseFinish()
 {
     join->onBuildPhaseFinish();
+
+    std::lock_guard lock(switch_mutex);
+    if (!switched)
     {
-        std::lock_guard lock(switch_mutex);
-        if (!switched)
-        {
-            /// The last round can build larger tables than `addBlockToJoin` estimated.
-            if (!limits.softCheck(join->getTotalRowCount(), join->getTotalByteCount()))
-                switchJoin(JoinBuildContext::serial());
-            else /// No switch comes after this check, so nothing takes the right blocks any more.
-                assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
-        }
+        /// The last round can build larger tables than `addBlockToJoin` estimated.
+        if (!limits.softCheck(join->getTotalRowCount(), join->getTotalByteCount()))
+            switchJoin(JoinBuildContext::serial());
+        else /// No switch comes after this check, so nothing takes the right blocks any more.
+            assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
     }
-    join->runPostBuildPhase();
 }
 
 bool JoinSwitcher::canPreserveLeftBlockOrder() const

@@ -38,7 +38,6 @@ UInt16 keys, long rows, grace_hash	1700	816084150	170000
 one key, then NULL keys	1000000	499999500000	65409
 NULL keys, then one key	1000000	499999500000	934591
 NULL keys, then one key, left semi	1
-short String keys	1
 LowCardinality keys spill	129374	170081251	170081251
 serial_fits	0	0
 serial_spills	1	1
@@ -77,7 +76,6 @@ uint16_keys_long_rows	0	1
 one_key_then_nulls	0	1
 nulls_then_one_key	0	1
 nulls_then_one_key_semi	0	0
-short_string_keys	0	0
 serial_spills	1
 parallel_spills	1
 parallel16_spills	1
@@ -96,4 +94,3 @@ repeated_blocks_grace_fits	1
 repeated_blocks_parallel1_fits	1
 grace_splits	1
 grace_splits_key_only	1
-short_string_keys	1

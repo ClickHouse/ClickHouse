@@ -1,14 +1,17 @@
 rows, no spill threshold	106496
 rows, one stream	106496
-rows, four streams	131072
+rows, four streams	1
 rows, limit at a block end	98304
 bytes, no spill threshold	139264
 bytes, one stream	139264
-bytes, four streams	163840
-bytes, moved to disk, one stream	139264
-bytes, moved to disk, four streams	1
-bytes, grace bucket past the threshold	139264
+bytes, four streams	1
+bytes, spill threshold, one stream	237568
+bytes, spill threshold, four streams	1
+bytes, grace bucket past the threshold	250000
 far limits, repeated keys, four streams	50000
 throw, four streams	120320
-fixed map, no spill threshold	393216
-fixed map, one stream	393216
+fixed map, no spill threshold	655360
+fixed map, one stream	589824
+05899_break_bytes_one_stream	1
+05899_break_bytes_spill_threshold_one_stream	1
+05899_break_rows_four_streams	1

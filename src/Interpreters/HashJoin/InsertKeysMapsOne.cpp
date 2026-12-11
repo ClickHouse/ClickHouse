@@ -2,11 +2,7 @@
 
 namespace DB
 {
-template BuildResult HashJoinTable::insert<HashJoin::MapsOne>(
-    const InsertSettings &,
-    const InsertRows &,
-    size_t,
-    absl::FunctionRef<void(size_t, bool)>,
-    absl::FunctionRef<bool(size_t)>,
-    const SavedKeys &);
+template BuildResult
+HashJoinTable::insert<HashJoin::MapsOne>(
+    const InsertSettings &, const InsertRows &, size_t, absl::FunctionRef<void(size_t, bool)>, absl::FunctionRef<bool(size_t)>);
 }

@@ -1252,25 +1252,28 @@ static std::shared_ptr<IJoin> tryCreateJoin(
             return std::make_shared<MergeJoin>(table_join, right_table_expression_header);
     }
 
-    const auto make_spilling_hash_join = [&]
-    {
-        return std::make_shared<SpillingHashJoin>(
-            table_join,
-            left_table_expression_header,
-            right_table_expression_header,
-            table_join->getTempDataOnDisk(),
-            params.grace_hash_join_initial_buckets,
-            params.grace_hash_join_max_buckets,
-            build_layout,
-            stats_collecting_params,
-            params.join_any_take_last_row);
-    };
-
     if (algorithm == JoinAlgorithm::HASH ||
         /// partial_merge is preferred, but can't be used for specified kind of join, fallback to hash
         algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE ||
         algorithm == JoinAlgorithm::DEFAULT)
-        return make_spilling_hash_join();
+    {
+        if (params.max_bytes_before_external_join > 0 && table_join->getTempDataOnDisk() && GraceHashJoin::isSupported(table_join))
+        {
+            return std::make_shared<SpillingHashJoin>(
+                table_join,
+                left_table_expression_header,
+                right_table_expression_header,
+                table_join->getTempDataOnDisk(),
+                params.grace_hash_join_initial_buckets,
+                params.grace_hash_join_max_buckets,
+                build_layout,
+                stats_collecting_params,
+                params.join_any_take_last_row);
+        }
+
+        return HashJoin::create(
+            table_join, right_table_expression_header, build_layout, params.join_any_take_last_row, stats_collecting_params);
+    }
 
     /// `parallel_full_sorting_merge` uses the same `FullSortingMergeJoin`; the optimizer turns it into a
     /// hash-sharded set of independent per-shard merge joins (see `optimizeJoinByShards`).
@@ -1316,12 +1319,24 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     if (algorithm == JoinAlgorithm::AUTO)
     {
         if (params.max_bytes_before_external_join > 0 && table_join->getTempDataOnDisk() && GraceHashJoin::isSupported(table_join))
-            return make_spilling_hash_join();
+        {
+            return std::make_shared<SpillingHashJoin>(
+                table_join,
+                left_table_expression_header,
+                right_table_expression_header,
+                table_join->getTempDataOnDisk(),
+                params.grace_hash_join_initial_buckets,
+                params.grace_hash_join_max_buckets,
+                build_layout,
+                stats_collecting_params,
+                params.join_any_take_last_row);
+        }
 
         if (MergeJoin::isSupported(table_join))
             return std::make_shared<JoinSwitcher>(
                 table_join, right_table_expression_header, params.join_any_take_last_row, stats_collecting_params);
-        return make_spilling_hash_join();
+        return HashJoin::create(
+            table_join, right_table_expression_header, build_layout, params.join_any_take_last_row, stats_collecting_params);
     }
 
     return nullptr;

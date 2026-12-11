@@ -20,7 +20,6 @@
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/MergeJoin.h>
-#include <Interpreters/SpillingHashJoin.h>
 #include <Interpreters/TableJoin.h>
 
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -216,7 +215,7 @@ bool optimizeJoinLegacy(QueryPlan::Node & node, QueryPlan::Nodes & /*nodes*/, co
     const auto & table_join = join->getTableJoin();
 
     /// Algorithms other than HashJoin may not support all JOIN kinds, so changing from LEFT to RIGHT is not always possible
-    bool allow_outer_join = typeid_cast<const HashJoin *>(join.get()) || typeid_cast<const SpillingHashJoin *>(join.get());
+    bool allow_outer_join = typeid_cast<const HashJoin *>(join.get());
     if (table_join.kind() != JoinKind::Inner && !allow_outer_join)
         return true;
 

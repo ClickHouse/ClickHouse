@@ -4655,6 +4655,13 @@ and
 The exception is `legacy_join_size_limits_trigger_spilling`: with it on, the part of a
 join that already runs on disk treats this limit as a further spill trigger instead of a cap.
 
+An in-memory hash join stores the right blocks as they come and inserts them into
+its hash tables in rounds. It checks this limit and `max_bytes_in_join` when a round
+has inserted its stored blocks, so the query fails or, with
+`join_overflow_mode = 'break'`, each build stream stops reading the right side once
+a round has reached the limit. A stream that had no block in that round processes
+its next input block before stopping.
+
 When an `ON` section determines no join key at all, there is no algorithm to choose: the limit
 applies to the right side materialized by the
 [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition),
@@ -4690,6 +4697,16 @@ trigger for the part of a join that already runs on disk.
 The limit counts what the hash tables hold, so a join that spilled reaches it as
 each bucket is loaded rather than while the right side is read: it can read more
 of the right side before stopping than an in-memory hash join would.
+
+An in-memory hash join stores the right blocks as they come and inserts them into
+its hash tables in rounds. It checks `max_rows_in_join` and this
+limit when a round has inserted its stored blocks, so the query fails or, with
+`join_overflow_mode = 'break'`, each build stream stops reading the right side once
+a round has reached the limit. A stream that had no block in that round processes
+its next input block before stopping. With `ANY`, `SEMI` or `ANTI`
+strictness, except in a `RIGHT` or `FULL` join, the join may drop the rows whose keys
+its hash tables already hold.
+It drops them from a block before it stores the block, so this limit does not count them.
 
 When an `ON` section determines no join key at all, there is no algorithm to choose: the limit
 applies to the right side materialized by the
@@ -7939,7 +7956,7 @@ For how many elements it is allowed to preallocate space in all hash tables in t
         {"22.12", 10'000'000, 100'000'000, "This optimizes performance"}) \
     \
     DECLARE(Bool, collect_hash_table_stats_during_joins, true, R"(
-Enable collecting hash table statistics to optimize memory allocation
+Enable collecting hash table statistics of joins. The planner uses them in later runs of the same query, for example for join reordering.
 )", 0, \
         {"24.7", false, true, "New setting."}) \
     DECLARE(Bool, use_hash_table_stats_for_join_reordering, true, R"(
@@ -7947,7 +7964,7 @@ Enable using collected hash table statistics for cardinality estimation during j
 )", 0, \
         {"26.1", true, true, "New setting. Previously mirrored 'collect_hash_table_stats_during_joins' setting."}) \
     DECLARE(UInt64, max_size_to_preallocate_for_joins, 1'000'000'000'000, R"(
-For how many elements it is allowed to preallocate space in all hash tables in total before join
+Has no effect: hash joins do not preallocate their hash tables from collected statistics.
 )", 0, \
         {"24.12", 100'000'000, 1'000'000'000'000, "Enable optimisation for bigger tables."}, \
         {"24.7", 0, 100'000'000, "New setting."}) \
@@ -11426,11 +11443,11 @@ Max retries for parts update when using `select_sequential_consistency` with `Sh
 )", 0, \
         {"26.5", 10, 10, "New setting to reduce sporadic UNFINISHED errors in queries with sequential consistency for SharedMergeTree."}) \
     DECLARE(UInt64, max_bytes_before_external_join, 0, R"(
-If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk before it would exceed this many bytes. The join counts its stored right blocks and its hash tables, and what the next right block would add to them. A join can go over the threshold where spilling cannot help. The rows of one key cannot be split. A single key of one or two bytes, such as `UInt16` or `Date`, uses a hash table of fixed size, which alone can be larger than the threshold. A `grace_hash` bucket stays in memory when one more split would go past `grace_hash_join_max_buckets`, or when its empty hash table alone is larger than the threshold and a split would free no memory. A join spills only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
+If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk before it would reach or exceed this many bytes. The join counts its stored right blocks and its hash tables, and what the next right block would add to them. A join can go over the threshold where spilling cannot help. Rows whose keys hash to the same value cannot be split, even when the keys differ. A single key of one or two bytes, such as `UInt16` or `Date`, uses a hash table of fixed size, which alone can be larger than the threshold. A `grace_hash` bucket stays in memory when one more split would go past `grace_hash_join_max_buckets`, or when its empty hash table alone takes at least the threshold and a split would free no memory. A join spills only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
 )", 0, \
         {"26.4", 0, 0, "New setting to control automatic spilling of hash joins to disk. Non-zero value enables spilling and sets the byte threshold."}) \
     DECLARE(Double, max_bytes_ratio_before_external_join, 0.5, R"(
-The ratio of available memory that is allowed for `JOIN`. A hash join spills the right-side data to disk before it would use more memory than that, as described for `max_bytes_before_external_join`. A join spills only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (see `max_bytes_before_external_join`).
+The ratio of available memory that is allowed for `JOIN`. A hash join spills the right-side data to disk before it would reach or exceed that much memory, as described for `max_bytes_before_external_join`. A join spills only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (see `max_bytes_before_external_join`).
 
 For example, if set to `0.6`, `JOIN` will allow using `60%` of the available memory (under the query's `max_memory_usage` and the server/user/merges limits) for the right-side hash table at the beginning of the execution; after that, it starts spilling to disk. The userspace page cache above `page_cache_min_size` counts as available memory.
 
@@ -11456,11 +11473,11 @@ When it is enabled, `enable_robin_hood_hash_under_memory_pressure` has no effect
     DECLARE(Bool, enable_robin_hood_hash_under_memory_pressure, true, R"(
 Lets a hash join stay in memory where it would otherwise spill to disk or fail with `MEMORY_LIMIT_EXCEEDED`, and return the same result. It applies to a hash join that splits its hash table into parts (see `hash_join_layout`). To do so, the join switches the parts to the Robin Hood mode. A part in that mode holds up to about 1.8 times more keys in the same memory, but its lookups can be slower.
 
-A part switches instead of growing when growing it would exceed the memory limit of the query (`max_memory_usage`, or the limit of the user or of the server). A join sizes its parts before it inserts the keys, and takes the Robin Hood mode for them only when they would not fit otherwise under its spill threshold (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) or the memory limit.
+A part switches instead of growing when growing it would make the join spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) or exceed the memory limit of the query (`max_memory_usage`, or the limit of the user or of the server). The join can also make the parts in that mode from the start, when it sizes them for the stored right blocks and parts of the usual size would not fit under the spill threshold or in the memory that the query has left.
 
 It has no effect when `enable_robin_hood_hash_for_joins` is enabled. When both settings are disabled, the parts never switch to the Robin Hood mode.
 )", 0, \
-        {"26.12", false, true, "New setting. A hash join switches its hash tables to the Robin Hood mode when growing them would exceed the memory limit, or sizes them in that mode when they would otherwise make it spill to disk or exceed the memory limit."}) \
+        {"26.12", false, true, "New setting. A hash join switches its hash tables to the Robin Hood mode when growing them would make it spill to disk or exceed the memory limit."}) \
     DECLARE(Bool, enable_packed_string_keys_in_hash_join, true, R"(
 Makes `hash`, `parallel_hash` and `grace_hash` joins on a single `String` or `Nullable(String)` key faster and lowers their memory use. A join with `OR` qualifies when each of its conditions has a single such key.
 

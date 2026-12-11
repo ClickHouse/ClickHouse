@@ -16,8 +16,9 @@ namespace ProfileEvents
 namespace DB
 {
 
-void JoinGrowthBudget::configure(size_t cell_size_, size_t buckets_, size_t num_slots_)
+void JoinGrowthBudget::configure(const std::atomic<size_t> & total_bytes_, size_t cell_size_, size_t buckets_, size_t num_slots_)
 {
+    total_bytes = &total_bytes_;
     cell_size = cell_size_;
     buckets = buckets_;
     num_slots = num_slots_;
@@ -63,9 +64,8 @@ bool JoinGrowthBudget::Table::preferSmallerTable(size_t growth_cells, size_t buc
     const size_t size_degree = std::bit_width(bucket_cells) - 1;
     raiseTo(largest_size_degree, size_degree);
     const size_t step_bytes = growth_cells * join.cell_size * join.bucketsToGrowFrom(size_degree);
-    /// `realloc` charges the new buffer before it releases the old one, and one bucket per build slot can be in it at once.
     const size_t transient_bytes = bucket_cells * join.cell_size * join.num_slots;
-    if (join.reachesMemoryLimit(step_bytes + transient_bytes))
+    if (join.crossesLimits(step_bytes, transient_bytes))
         return true;
 
     grown_from_size[size_degree].fetch_add(1, std::memory_order_relaxed);
@@ -73,19 +73,29 @@ bool JoinGrowthBudget::Table::preferSmallerTable(size_t growth_cells, size_t buc
     return false;
 }
 
-bool JoinGrowthBudget::reachesMemoryLimit(size_t peak_bytes)
+bool JoinGrowthBudget::crossesLimits(size_t step_bytes, size_t transient_bytes)
 {
+    const size_t join_bytes = total_bytes->load(std::memory_order_relaxed);
+    /// Half, so that a hash table buffer, which holds 3X while it grows from X to 2X, still fits.
+    const bool crosses_spill_threshold = max_bytes_before_external_join && (join_bytes + step_bytes) * 2 >= max_bytes_before_external_join;
+
     const auto available_memory = getAvailableMemoryForSpilling();
-    if (!available_memory || *available_memory > peak_bytes)
+    const bool crosses_memory_limit = available_memory && *available_memory <= step_bytes + transient_bytes;
+
+    if (!crosses_spill_threshold && !crosses_memory_limit)
         return false;
 
     latched.store(true, std::memory_order_relaxed);
     ProfileEvents::increment(ProfileEvents::JoinRobinHoodSwitchesOnMemoryPressure);
     LOG_DEBUG(
         getLogger("JoinGrowthBudget"),
-        "Hash tables stay smaller: a growth step of {} with the old buffers would take the query over its memory limit, {} available",
-        ReadableSize(peak_bytes),
-        ReadableSize(*available_memory));
+        "Hash tables stay smaller: a growth step of {} would take {}",
+        ReadableSize(step_bytes),
+        crosses_spill_threshold ? fmt::format(
+                                      "the join, now {}, to half of its spill threshold of {}",
+                                      ReadableSize(join_bytes),
+                                      ReadableSize(max_bytes_before_external_join))
+                                : fmt::format("the query over its memory limit, {} available", ReadableSize(*available_memory)));
     return true;
 }
 

@@ -309,9 +309,8 @@ void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, const Mem
             {
                 try
                 {
-                    if (q->parent)
+                    if (auto * root = q->parent)
                     {
-                        ISchedulerNode * root = q;
                         while (root->parent)
                             root = root->parent;
                         auto * space_root = static_cast<ISpaceSharedNode *>(root);
@@ -693,4 +692,5 @@ void syncJoinSpillBeforeSeal(ISpillable * spillable)
     if (MemoryReservation * reservation = query_status ? query_status->getMemoryReservation() : nullptr)
         reservation->syncAndSpillBeforeSeal(spillable, query_status->getMemoryTracker());
 }
+
 }

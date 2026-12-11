@@ -114,6 +114,7 @@ public:
 
     void setTotals(const Block &) override;
 
+    bool hasPostBuildPhase() const override { return true; }
     void runPostBuildPhase() override;
 
     size_t getTotalRowCount() const override { return right_blocks.row_count; }

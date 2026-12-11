@@ -112,7 +112,7 @@ namespace DB
     DECLARE(NonZeroUInt64, temporary_files_buffer_size, DBMS_DEFAULT_BUFFER_SIZE, "Size of the buffer for temporary files writers. Larger buffer size means less system calls, but more memory consumption.", 0) \
     \
     DECLARE(Bool, collect_hash_table_stats_during_joins, true, "Enable collecting hash table statistics to optimize memory allocation", 0) \
-    DECLARE(UInt64, max_size_to_preallocate_for_joins, 1'000'000'000'000, "For how many elements it is allowed to preallocate space in all hash tables in total before join", 0) \
+    DECLARE(UInt64, max_size_to_preallocate_for_joins, 1'000'000'000'000, "Has no effect: hash joins do not preallocate their hash tables from collected statistics.", 0) \
     DECLARE(UInt64, parallel_hash_join_threshold, 100'000, "For an `INNER`, `LEFT`, `RIGHT` or `FULL` hash join, this threshold decides how the hash table is built: below it with a right-table estimate, as one part on one thread; at or above it, and also without an estimate, in parts that up to `max_threads` threads fill at the same time.", 0) \
     DECLARE(HashJoinLayout, hash_join_layout, HashJoinLayout::AUTO, "How an `INNER`, `LEFT`, `RIGHT` or `FULL` hash join builds its hash table: `auto` (by `parallel_hash_join_threshold`), `serial` (one part on one thread) or `parallel` (parts that up to `max_threads` threads fill at the same time).", 0) \
     DECLARE(UInt64, join_output_by_rowlist_perkey_rows_threshold, 5, "The lower limit of per-key average rows in the right table to determine whether to output by row list in hash join.", 0) \

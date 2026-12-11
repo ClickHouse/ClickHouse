@@ -1,10 +1,8 @@
-#include <algorithm>
 #include <ctime>
 #include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Processors/Executors/Runtime/V1/ExecutionThreadContext.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/IProcessor.h>
-#include <Processors/ISpillable.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>

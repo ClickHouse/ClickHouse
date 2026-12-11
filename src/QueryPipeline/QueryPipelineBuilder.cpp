@@ -679,7 +679,8 @@ void QueryPipelineBuilder::wireSealGatedReading(
     }
 
     /// Exactly one of the concurrent filling transforms emits the seal (the one which
-    /// completes the build), the others just finish their seal ports.
+    /// completes the build, or the one of stream 0 when `JoinBuildCoordinatorTransform` runs
+    /// the build steps), the others just finish their seal ports.
     OutputPortRawPtrs seal_ports;
     seal_ports.reserve(filling_transforms.size());
     for (auto * filling : filling_transforms)
@@ -953,7 +954,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
                 : nullptr;
             auto coordinator_output = coordinator ? coordinator->getOutputs().begin() : OutputPorts::iterator{};
             size_t next_stream = 0;
-            for (const auto & outport : outports)
+            for (OutputPort * port : outports)
             {
                 auto adding_joined = std::make_shared<FillingRightJoinSideTransform>(
                     right->getSharedHeader(), join, filling_finish_counter, JoinBuildContext::forStream(next_stream++, outports.size()));
@@ -964,12 +965,11 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
                 if (min_block_size_rows > 0 || min_block_size_bytes > 0)
                 {
                     auto squashing = std::make_shared<SimpleSquashingChunksTransform>(right->getSharedHeader(), min_block_size_rows, min_block_size_bytes);
-                    connect(*outport, squashing->getInputs().front());
-                    connect(squashing->getOutputPort(), adding_joined->getInputs().front());
+                    connect(*port, squashing->getInputs().front());
+                    port = &squashing->getOutputPort();
                     processors.emplace_back(std::move(squashing));
                 }
-                else
-                    connect(*outport, adding_joined->getInputs().front());
+                connect(*port, adding_joined->getInputs().front());
                 processors.emplace_back(std::move(adding_joined));
             }
             if (coordinator)

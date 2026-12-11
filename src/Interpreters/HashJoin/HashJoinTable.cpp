@@ -1,9 +1,10 @@
 #include <Interpreters/HashJoin/HashJoinTable.h>
 
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
+#include <Interpreters/HashJoin/JoinKeySketch.h>
 #include <Common/Exception.h>
-#include <base/getPageSize.h>
 #include <base/sanitizer_defs.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/joinDispatch.h>
@@ -63,14 +64,15 @@ HashJoinTable::HashJoinTable(
     : key_type(layout.two_level ? toTwoLevelType(key_class) : key_class)
     , key_sizes(std::move(key_sizes_))
     , slots(layout.num_slots)
+    /// The two-level maps have the Robin Hood grower, except the direct-addressed ones, whose buckets a round never sizes.
+    , robin_hood_buckets(layout.two_level ? robin_hood_mode : RobinHoodMode::Never)
 {
     joinDispatchInit(kind, strictness, maps, maps_kind);
     std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_mode, growth_budget); }, maps);
-    /// The two-level maps have the Robin Hood grower, except the direct-addressed ones, whose buckets a round never sizes.
-    robin_hood_buckets = layout.two_level ? robin_hood_mode : RobinHoodMode::Never;
 
-    arenas.resize(layout.num_build_streams);
-    setArenaChunkBytes(max_arena_chunk_bytes);
+    arenas.reserve(layout.num_build_streams);
+    for (size_t stream = 0; stream < layout.num_build_streams; ++stream)
+        arenas.push_back(std::make_unique<Arena>());
 }
 
 void HashJoinTable::setArenaChunkBytes(size_t bytes)
@@ -213,6 +215,14 @@ size_t HashJoinTable::bufferSizeInCells() const
     return std::visit([&](const auto & maps_) { return maps_.getBufferSizeInCells(key_type); }, maps);
 }
 
+size_t HashJoinTable::cellSize() const
+{
+    return std::visit(
+        [&](const auto & maps_)
+        { return maps_.visit(key_type, []<typename Table>(const std::shared_ptr<Table> &) { return sizeof(typename Table::cell_type); }); },
+        maps);
+}
+
 size_t HashJoinTable::roundBuckets() const
 {
     return std::visit(
@@ -231,7 +241,7 @@ size_t HashJoinTable::roundBuckets() const
         maps);
 }
 
-size_t HashJoinTable::scatterBytes(size_t rows, size_t block_rows, bool keys_built_ahead) const
+size_t HashJoinTable::scatterBytes(size_t rows, size_t block_rows) const
 {
     if (slots.size() <= 1 || !rows)
         return 0;
@@ -243,18 +253,12 @@ size_t HashJoinTable::scatterBytes(size_t rows, size_t block_rows, bool keys_bui
                 [&]<Type TYPE>() -> size_t
                 {
                     using Map = JoinMapOf<TYPE, Maps>;
-                    if constexpr (Map::NUM_BUCKETS <= 1)
-                        return 0;
-                    else
-                    {
-                        /// The slot of each row and the selectors of the slots, see `scatterBySlot`.
-                        size_t bytes = rows * (sizeof(UInt32) + sizeof(UInt64));
-                        /// The skip bytes of the block, and without saved keys the keys and the skip bytes of the rows that the
-                        /// selector does not list.
-                        if constexpr (PreparedKeyGetter<typename KeyGetterForType<TYPE, Map>::Type>)
-                            bytes += block_rows + (keys_built_ahead ? 0 : block_rows * (sizeof(UInt128) + 1));
-                        return bytes;
-                    }
+                    /// The slot of each row and the selectors of the slots, see `scatterBySlot`.
+                    size_t bytes = rows * (sizeof(UInt32) + sizeof(UInt64));
+                    /// Count the key and both skip masks that `buildAllKeys` holds for an indexed selector.
+                    if constexpr (PreparedKeyGetter<typename KeyGetterForType<TYPE, Map>::Type>)
+                        bytes += block_rows * (sizeof(UInt128) + 2 * sizeof(UInt8));
+                    return bytes;
                 });
         },
         maps);
@@ -272,7 +276,7 @@ size_t HashJoinTable::grownBucketCells(size_t keys) const
     }
 
     HashJoin::JoinTwoLevelHashTableGrower grower;
-    /// The Robin Hood mode on memory pressure is for the plans that do not fit, see `HashJoin::planWithSmallerBuckets`.
+    /// With `OnMemoryPressure` a bucket switches to the Robin Hood mode only when the budget says so, which a plan cannot know.
     grower.setRobinHoodMode(robin_hood_buckets == RobinHoodMode::Always ? RobinHoodMode::Always : RobinHoodMode::Never, nullptr);
     grower.set(BuildSlots::min_keys_per_bucket);
     while (grower.overflow(keys))
@@ -280,11 +284,93 @@ size_t HashJoinTable::grownBucketCells(size_t keys) const
     return grower.isRobinHood() ? 0 : grower.bufSize();
 }
 
-size_t HashJoinTable::cellSize() const
+template <HashJoin::Type TYPE, typename Maps>
+void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & sketch) const
 {
-    return std::visit(
+    using Map = JoinMapOf<TYPE, Maps>;
+    using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
+    constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
+
+    const auto & selector = rows.selector;
+    const size_t num_rows = selector.size();
+    if (!num_rows)
+        return;
+
+    [[maybe_unused]] const Map & map = typedMap<TYPE, Maps>(*this);
+    KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
+    IColumn::Filter skip_buffer;
+    const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer);
+    /// Within its range, `selector` leaves out only the rows with a `NULL` in the `ASOF` column, whose keys are built but not read.
+    if constexpr (PreparedKeyGetter<KeyGetter>)
+        key_getter.prepareRange({selector[0], selector[num_rows - 1] + 1}, key_getter.skipOrAllSelected(skip));
+    /// A `Nullable` key or an `ON` filter gives skip bytes even when they skip no row.
+    if (skip && selector.isContinuousRange())
+    {
+        const auto [first, last] = selector.getRange();
+        if (memoryIsZero(skip, first, last))
+            skip = nullptr;
+    }
+
+    /// The hashes of a chunk of rows go into the sketch after the chunk, so that the register updates do not each wait
+    /// for a hash and can overlap.
+    static constexpr size_t chunk_rows = 256;
+    UInt64 sketch_hashes[chunk_rows];
+    Arena scratch_pool;
+    const auto sketch_hash_of_row = [&](size_t row) ALWAYS_INLINE -> UInt64
+    {
+        auto key_holder = key_getter.getKeyHolder(row, scratch_pool);
+        const auto & key = keyHolderGetKey(key_holder);
+        /// A packed `String` of 16 bytes or more is already its SipHash, so it needs no `map.hash`.
+        if constexpr (TYPE == Type::key_packed_string || TYPE == Type::two_level_key_packed_string)
+            return joinKeySketchHash(
+                (key.items[1] & PackedStringJoinKey::hashed_flag) ? key.items[0] : static_cast<UInt64>(map.hash(key)));
+        else if constexpr (std::unsigned_integral<std::decay_t<decltype(key)>>)
+            return joinKeySketchHash(key);
+        else
+            return joinKeySketchHash(map.hash(key));
+    };
+
+    /// A range of rows with none skipped needs no selector lookup and no skip check per row.
+    if (selector.isContinuousRange() && !skip)
+    {
+        const auto [first, last] = selector.getRange();
+        for (size_t begin = first; begin < last; begin += chunk_rows)
+        {
+            const size_t count = std::min(last - begin, chunk_rows);
+            for (size_t k = 0; k < count; ++k)
+                sketch_hashes[k] = sketch_hash_of_row(begin + k);
+            for (size_t k = 0; k < count; ++k)
+                sketch.insert(sketch_hashes[k]);
+        }
+    }
+    else
+    {
+        for (size_t begin = 0; begin < num_rows; begin += chunk_rows)
+        {
+            const size_t end = std::min(num_rows, begin + chunk_rows);
+            size_t taken = 0;
+            for (size_t i = begin; i < end; ++i)
+            {
+                const size_t row = selector[i];
+                if (skip && skip[row])
+                    continue;
+                sketch_hashes[taken++] = sketch_hash_of_row(row);
+            }
+            for (size_t k = 0; k < taken; ++k)
+                sketch.insert(sketch_hashes[k]);
+        }
+    }
+    sketch.markChanged();
+}
+
+void HashJoinTable::sketchKeys(const InsertRows & rows, JoinKeySketch & sketch) const
+{
+    std::visit(
         [&](const auto & maps_)
-        { return maps_.visit(key_type, []<typename Table>(const std::shared_ptr<Table> &) { return sizeof(typename Table::cell_type); }); },
+        {
+            using Maps = std::decay_t<decltype(maps_)>;
+            dispatchType([&]<Type TYPE>() { sketchKeysTyped<TYPE, Maps>(rows, sketch); });
+        },
         maps);
 }
 

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <optional>
 #include <utility>
 #include <Processors/Transforms/JoiningTransform.h>
@@ -9,10 +10,12 @@
 #include <Processors/Port.h>
 #include <Processors/ISpillable.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 
 namespace ProfileEvents
 {
+    extern const Event JoinBuildPostProcessingMicroseconds;
     extern const Event JoinBuildTableRowCount;
     extern const Event JoinProbeTableRowCount;
     extern const Event JoinResultRowCount;
@@ -336,6 +339,22 @@ Block JoiningTransform::readExecute(Chunk & chunk)
     return std::move(data.block);
 }
 
+namespace
+{
+
+/// The join is ready to be probed when it returns.
+void finishBuildPhase(IJoin & join)
+{
+    join.onBuildPhaseFinish();
+    if (join.hasPostBuildPhase())
+    {
+        ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::JoinBuildPostProcessingMicroseconds);
+        join.runPostBuildPhase();
+    }
+}
+
+}
+
 FillingRightJoinSideTransform::FillingRightJoinSideTransform(
     SharedHeader input_header, JoinPtr join_, FinishCounterPtr finish_counter_, JoinBuildContext build_context_)
     : IProcessor({input_header}, {Block()})
@@ -478,6 +497,7 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
         return Status::Ready;
     }
 
+    /// Another transform completes the build and emits the seal.
     finishSealPort(/*emit=*/ false);
     output.finish();
     return Status::Finished;
@@ -498,7 +518,8 @@ IProcessor::Status FillingRightJoinSideTransform::prepareBuildStep()
         return Status::NeedData;
     }
 
-    finishSealPort(/*emit=*/build_context.getStream() == 0);
+    /// The coordinator has ended the build steps. Every stream has a build step port, so only stream 0 emits the seal.
+    finishSealPort(/*emit=*/ build_context.getStream() == 0);
     outputs.front().finish();
     return Status::Finished;
 }
@@ -512,6 +533,7 @@ void FillingRightJoinSideTransform::work()
         return;
     }
 
+    /// After the notification, `prepare` returns `Ready` only for a build step.
     if (build_stream_finished)
     {
         join->runBuildStep(build_context.getStream());
@@ -520,9 +542,8 @@ void FillingRightJoinSideTransform::work()
 
     if (completed_the_build)
     {
-        /// Not in `prepare`: a hash join can build its tables in `onBuildPhaseFinish`.
-        join->onBuildPhaseFinish();
-        join->runPostBuildPhase();
+        /// Not in `prepare`: `onBuildPhaseFinish` can insert every stored right block.
+        finishBuildPhase(*join);
         return;
     }
 
@@ -556,21 +577,15 @@ IProcessor::Status JoinBuildCoordinatorTransform::prepare()
         return Status::Finished;
     }
 
-    for (auto & output : outputs)
+    if (std::ranges::any_of(outputs, &OutputPort::isFinished))
     {
-        if (output.isFinished())
-        {
-            /// `cancelBuildSteps` waits for the streams that run a build step, so `work` calls it.
-            cancel_build_steps = true;
-            return Status::Ready;
-        }
+        /// `cancelBuildSteps` waits for the build steps that run, so `work` calls it, not `prepare`.
+        cancel_build_steps = true;
+        return Status::Ready;
     }
 
-    for (auto & output : outputs)
-    {
-        if (!output.canPush())
-            return Status::PortFull;
-    }
+    if (!std::ranges::all_of(outputs, &OutputPort::canPush))
+        return Status::PortFull;
 
     if (pending_workers > 0)
     {
@@ -593,14 +608,14 @@ void JoinBuildCoordinatorTransform::work()
         return;
     }
 
-    if (!build_phase_finished)
+    const size_t workers = join->beginNextBuildStep();
+    if (workers == 0)
     {
-        build_phase_finished = true;
-        join->onBuildPhaseFinish();
+        finishBuildPhase(*join);
+        all_steps_done = true;
+        return;
     }
 
-    const size_t workers = join->beginNextBuildStep();
-    all_steps_done = workers == 0;
     pending_workers = std::min(workers, outputs.size());
 }
 
