@@ -108,6 +108,12 @@ bool SubstraitType::hasPortableOrder() const
     }
 }
 
+/// A NULL or a NaN inside a list equals itself only in ClickHouse.
+bool SubstraitType::hasPortableEquality() const
+{
+    return kind != Kind::List || (!element->nullable && !element->isFloat() && element->hasPortableEquality());
+}
+
 bool SubstraitType::operator==(const SubstraitType & other) const { return nullable == other.nullable && equalsIgnoringNullability(other); }
 
 bool SubstraitType::equalsIgnoringNullability(const SubstraitType & other) const

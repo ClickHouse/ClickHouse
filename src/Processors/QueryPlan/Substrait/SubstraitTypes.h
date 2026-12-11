@@ -61,6 +61,7 @@ public:
     [[nodiscard]] Kind getKind() const { return kind; }
     [[nodiscard]] bool isFloat() const { return std::ranges::contains(float_kinds, kind); }
     [[nodiscard]] bool hasPortableOrder() const; /// NULL and NaN aside, whether every engine orders the values as ClickHouse does.
+    [[nodiscard]] bool hasPortableEquality() const; /// Whether every engine finds two values equal when ClickHouse does.
 
     [[nodiscard]] bool isNullable() const { return nullable; }
     void setNullable(bool nullable_) { nullable = nullable_; }
