@@ -9,6 +9,7 @@ from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import wait_condition
 
 from .http_auth_server import (
+    BAD_VALUE_USER_RESPONSES,
     EARLY_HINTS_USER,
     GOOD_PASSWORD,
     PROFILE_USER_RESPONSES,
@@ -254,3 +255,34 @@ def test_profile_from_auth_response(started_cluster: ClickHouseCluster):
         instance.query(
             "DROP SETTINGS PROFILE IF EXISTS auth_profile, auth_profile_bounded"
         )
+
+
+def test_bad_setting_value_from_auth_response(started_cluster: ClickHouseCluster):
+    """A value in the settings of the response that cannot be converted rejects the login, even when
+    another authentication method of the user accepts the password: skipping the value would drop the
+    other settings of the response, like `readonly`."""
+    for user in BAD_VALUE_USER_RESPONSES:
+        instance.query(
+            f"CREATE USER OR REPLACE {user} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC', "
+            f"sha256_password BY '{GOOD_PASSWORD}'"
+        )
+    query = "SELECT getSetting('max_threads'), getSetting('readonly')"
+    try:
+        for user in BAD_VALUE_USER_RESPONSES:
+            for error in [
+                instance.query_and_get_error(query, user=user, password=GOOD_PASSWORD),
+                instance.http_query_and_get_error(
+                    query, user=user, password=GOOD_PASSWORD
+                ),
+            ]:
+                assert f"{user}: Authentication failed" in error
+        for user, value in [
+            ("bad_value_and_readonly_user", "'max_threads' to value 'abc'"),
+            ("bad_unknown_setting_user", "'zzz_unknown_bad' to value 'x'"),
+        ]:
+            assert instance.contains_in_log(
+                f"user: {user}: Authentication failed: .*while setting {value}"
+            )
+    finally:
+        for user in BAD_VALUE_USER_RESPONSES:
+            instance.query(f"DROP USER IF EXISTS {user}")

@@ -100,8 +100,10 @@ CREATE USER my_user IDENTIFIED WITH HTTP SERVER 'basic_server'
 
 ### Passing session settings {#passing-session-settings}
 
-If a response body from HTTP authentication server has JSON format and contains `settings` sub-object, ClickHouse will try parse its key: value pairs as string values and set them as session settings for authenticated user's current session. If parsing is failed, a response body from server will be ignored.
+If a response body from HTTP authentication server has JSON format and contains `settings` sub-object, ClickHouse will try parse its key: value pairs as string values and set them as session settings for authenticated user's current session. If the response body is not valid JSON, it is ignored.
 
 A `profile` key switches the settings profile, like `SET profile`. Since version 26.12, its value is the profile name, for example `{"settings": {"profile": "my_profile"}}`. Earlier versions accept only the quoted name, `{"settings": {"profile": "'my_profile'"}}`.
 
 The profile is applied before the other settings of the response, so its constraints apply to them. If the profile does not exist, or a setting of the response violates its constraints, the login fails.
+
+Since version 26.12, the login also fails if a value cannot be converted to the type of its setting. A custom setting takes its value in the dump format, for example `'text'` or `UInt64_15`. Earlier versions skip such a value, together with every setting after it in alphabetical order.
