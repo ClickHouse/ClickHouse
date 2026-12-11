@@ -2595,6 +2595,9 @@ def test_postgres_delete_decimal_literal_rejected(started_cluster):
         "DELETE FROM test.pg_delete_dlit WHERE id > toDecimal32(0, 9)",
         "DELETE FROM test.pg_delete_dlit WHERE id IN (toDecimal64(3, 4), toDecimal64(5, 4))",
         "ALTER TABLE test.pg_delete_dlit DELETE WHERE id > toDecimal32(0, 9)",
+        # Decimal512 is the widest decimal type; it must be rejected like the narrower ones.
+        "DELETE FROM test.pg_delete_dlit WHERE id > toDecimal512(0, 153)",
+        "ALTER TABLE test.pg_delete_dlit DELETE WHERE id > toDecimal512(0, 153)",
     ):
         error = node1.query_and_get_error(query)
         assert "decimal literal" in error or "cannot be pushed down" in error

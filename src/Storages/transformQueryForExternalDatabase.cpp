@@ -1957,6 +1957,7 @@ String transformMutationPredicateForExternalDatabase(
                 case Field::Types::Decimal64:
                 case Field::Types::Decimal128:
                 case Field::Types::Decimal256:
+                case Field::Types::Decimal512:
                     return decimal;
                 case Field::Types::Tuple:
                     for (const auto & element : field.safeGet<Tuple>())
