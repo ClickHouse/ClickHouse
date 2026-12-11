@@ -3019,6 +3019,18 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     }
     else
     {
+        /// A query can do what `final` and `additional_table_filters` do with `FINAL` and `WHERE`, so they are taken
+        /// without a check, unless this user has its own value: replacing it could return more rows.
+        const auto & own_settings = state->query_context->getSettingsRef();
+        SettingsChanges taken_changes;
+        std::erase_if(settings_changes, [&](const SettingChange & change)
+        {
+            bool take = (change.name == "final" || change.name == "additional_table_filters") && !own_settings.isChanged(change.name);
+            if (take)
+                taken_changes.push_back(change);
+            return take;
+        });
+
         /// Settings that choose the rows to read are checked, not clamped: dropping them would silently change the result.
         static constexpr std::array<std::string_view, 7> row_choosing_settings = {
             "additional_table_filters", "final", "apply_deleted_mask", "apply_mutations_on_fly", "apply_patch_parts",
@@ -3029,6 +3041,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
 
         /// Quietly clamp to the constraints if it's not an initial query.
         state->query_context->clampToSettingsConstraints(settings_changes, SettingSource::QUERY);
+        settings_changes.insert(settings_changes.end(), taken_changes.begin(), taken_changes.end());
     }
     state->query_context->applySettingsChanges(settings_changes);
 
