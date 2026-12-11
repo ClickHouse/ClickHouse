@@ -36,8 +36,7 @@ SET parallel_replicas_local_plan = 0, parallel_replicas_mark_segment_size = 16;
 
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_tasks';
--- A read in order evaluates the block of marks around a task, which other replicas may read as well: only its result
--- is checked.
+-- A read in order evaluates the indexes per part: only its result is checked.
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100)
 SETTINGS use_indexes_refiner_in_read_pools = 0;

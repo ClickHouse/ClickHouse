@@ -172,59 +172,21 @@ void MergeTreeIndexBuildContext::addAnalyzedReadRanges(size_t part_index, const 
     part_ranges = std::move(merged);
 }
 
-MergeTreeIndexReadResultPtr
-MergeTreeIndexBuildContext::evaluateSkipIndexesForTask(const MergeTreeReadTask & task, MarkRanges & evaluated_ranges) const
-{
-    chassert(evaluate_skip_indexes_per_task);
-    const size_t min_marks_to_evaluate = min_marks_to_evaluate_per_task;
-
-    const auto & skip_input = read_ranges.at(task.getInfo().part_index_in_query);
-    const auto & task_ranges = task.getMarkRanges();
-    evaluated_ranges = task_ranges;
-    if (!task_ranges.empty())
-    {
-        const size_t task_begin = std::ranges::min(task_ranges, {}, &MarkRange::begin).begin;
-        const size_t task_end = std::ranges::max(task_ranges, {}, &MarkRange::end).end;
-        if (min_marks_to_evaluate > 1 && task_end - task_begin < min_marks_to_evaluate)
-        {
-            /// The aligned block of marks around the task, whichever direction the next tasks go.
-            const size_t block_begin = task_begin / min_marks_to_evaluate * min_marks_to_evaluate;
-            const size_t block_end = (task_end + min_marks_to_evaluate - 1) / min_marks_to_evaluate * min_marks_to_evaluate;
-            for (const auto & range : skip_input.ranges)
-            {
-                const size_t begin = std::max(range.begin, block_begin);
-                const size_t end = std::min(range.end, block_end);
-                if (begin < end)
-                    evaluated_ranges.emplace_back(begin, end);
-            }
-
-            std::ranges::sort(evaluated_ranges, {}, &MarkRange::begin);
-            MarkRanges merged;
-            for (const auto & range : evaluated_ranges)
-            {
-                if (!merged.empty() && range.begin <= merged.back().end)
-                    merged.back().end = std::max(merged.back().end, range.end);
-                else
-                    merged.push_back(range);
-            }
-            evaluated_ranges = std::move(merged);
-        }
-    }
-
-    const auto & alter_conversions = task.getInfo().alter_conversions;
-    return index_reader_pool->buildSkipIndexReadResult(
-        task.getInfo().data_part_info,
-        SkipIndexReadInput{evaluated_ranges, skip_input.read_hints, skip_input.part_starting_offset_in_query},
-        task.getMainReader().getStorageSnapshot()->metadata,
-        alter_conversions->getColumnsInvalidatingIndexes(),
-        alter_conversions->getValueUpdatedColumns());
-}
-
 MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResult(const MergeTreeReadTask & task) const
 {
-    chassert(!evaluate_skip_indexes_per_task);
     const size_t part_index = task.getInfo().part_index_in_query;
     const auto & skip_input = read_ranges.at(part_index);
+
+    if (evaluate_skip_indexes_per_task)
+    {
+        const auto & alter_conversions = task.getInfo().alter_conversions;
+        return index_reader_pool->buildSkipIndexReadResult(
+            task.getInfo().data_part_info,
+            SkipIndexReadInput{task.getMarkRanges(), skip_input.read_hints, skip_input.part_starting_offset_in_query},
+            task.getMainReader().getStorageSnapshot()->metadata,
+            alter_conversions->getColumnsInvalidatingIndexes(),
+            alter_conversions->getValueUpdatedColumns());
+    }
     auto it = projection_read_ranges.find(part_index);
     static RangesInDataParts empty_parts_ranges;
     const auto & projection_parts_ranges = it != projection_read_ranges.end() ? it->second : empty_parts_ranges;

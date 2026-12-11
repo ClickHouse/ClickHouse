@@ -100,16 +100,12 @@ struct MergeTreeIndexBuildContext
     /// analyzed on the initiator.
     bool needs_analyzed_ranges = false;
 
-    /// Set on a read by parallel replicas: each task evaluates the skip indexes over its own ranges instead of waiting for
-    /// one thread to evaluate them over the whole part. The coordinator hands all threads of a replica pieces of the same
-    /// part, so a build per part would run the evaluation of the parts one after another. Only for fine-grained skip
-    /// indexes and no projection index: a granule of a coarse index spans many tasks and would be read by each.
+    /// Set on a read by parallel replicas without order: each task evaluates the skip indexes over its own ranges instead
+    /// of waiting for one thread to evaluate them over the whole part. The coordinator hands all threads of a replica
+    /// pieces of the same part, so a build per part would run the evaluation of the parts one after another. Only for
+    /// fine-grained skip indexes and no projection index: a granule of a coarse index spans many tasks and would be read
+    /// by each.
     bool evaluate_skip_indexes_per_task = false;
-
-    /// With `evaluate_skip_indexes_per_task`: a smaller task evaluates the skip indexes over the aligned block of this many
-    /// marks around it, which the next tasks of the part in the block reuse; 0 for none. Set for a read in order, whose
-    /// tasks are small enough that opening the index streams for each costs more than evaluating the block.
-    size_t min_marks_to_evaluate_per_task = 0;
 
     /// Parts whose `read_ranges` were replaced by `addAnalyzedReadRanges`.
     std::unordered_set<size_t> parts_with_analyzed_ranges;
@@ -131,10 +127,6 @@ struct MergeTreeIndexBuildContext
         PartRemainingMarks part_remaining_marks_);
 
     [[nodiscard]] MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
-
-    /// With `evaluate_skip_indexes_per_task`: evaluates the skip indexes for a task, over its ranges or the marks of the
-    /// part in its block (see `min_marks_to_evaluate_per_task`), and returns the ranges evaluated over in `evaluated_ranges`.
-    [[nodiscard]] MergeTreeIndexReadResultPtr evaluateSkipIndexesForTask(const MergeTreeReadTask & task, MarkRanges & evaluated_ranges) const;
 
     /// Replaces the whole-part ranges the skip indexes of a part are evaluated over with the analyzed ones. Later calls
     /// for the same part extend them: an in-order read splits a part between streams that share this context, and each
