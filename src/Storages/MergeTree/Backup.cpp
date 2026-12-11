@@ -130,6 +130,55 @@ private:
 };
 }
 
+bool removeDirectoryOfFailedCopy(
+    const DiskPtr & disk, const String & path, bool keep_all_shared_data, const std::function<bool()> & may_remove_after_failure)
+{
+    if (!may_remove_after_failure)
+    {
+        if (keep_all_shared_data)
+            disk->removeSharedRecursive(path, /*keep_all_shared_data=*/ true, {});
+        else
+            disk->removeRecursive(path);
+        return true;
+    }
+
+    /// The order matters: the identity is taken before the predicate is called. If the predicate holds afterwards,
+    /// this server has been the only one that writes to the storage since before the copy, so the directory that had
+    /// the name a moment ago is the one that the copy has left. What the name refers to after the predicate was called
+    /// is not known: the lease may be lost right after, and a refresh of the disk may bring a directory of the next
+    /// leader under the same name.
+    const auto identity = disk->getDirectoryIdentity(path);
+
+    if (!may_remove_after_failure())
+    {
+        LOG_WARNING(getLogger("Backup"), "Keeping directory {} after a failed copy: it may no longer be ours to remove",
+            DB::fullPath(disk, path));
+        return false;
+    }
+
+    if (!identity)
+    {
+        /// The copy has failed before it created the directory. If there is a directory nevertheless, it is not
+        /// known to be the one of the copy (it has appeared just now, or it cannot be told from another one),
+        /// and so it is not removed by its name.
+        if (!disk->existsDirectory(path))
+            return true;
+
+        LOG_WARNING(getLogger("Backup"), "Keeping directory {} after a failed copy: it cannot be told from a directory of another server",
+            DB::fullPath(disk, path));
+        return false;
+    }
+
+    auto transaction = disk->createTransaction();
+    transaction->expectDirectoryIdentity(path, *identity);
+    if (keep_all_shared_data)
+        transaction->removeSharedRecursive(path, /*keep_all_shared_data=*/ true, {});
+    else
+        transaction->removeRecursive(path);
+    transaction->commit();
+    return true;
+}
+
 /// src_disk and dst_disk can be the same disk when local backup.
 /// copy_instead_of_hardlinks must be true when remote backup.
 void Backup(
@@ -146,19 +195,15 @@ void Backup(
     DiskTransactionPtr disk_transaction,
     const std::function<bool()> & may_remove_after_failure)
 {
-    /// The destination of a failed copy is removed by its name. See `MergeTreeData::getRemovalGuardOfFailedCopy`.
-    /// Once the removal is refused, the destination is no longer ours to write either: a retry would write into a
-    /// directory that may belong to another server by now, next to the leftovers of the failed attempt.
+    /// See `removeDirectoryOfFailedCopy`. Once the removal is refused, or is not known to be done on a storage shared
+    /// with other servers, the destination is no longer ours to write either: a retry would write into a directory
+    /// that may belong to another server by now, next to the leftovers of the failed attempt.
     bool destination_kept = false;
-    auto may_remove_destination = [&]
+    auto remove_destination = [&](bool keep_all_shared_data)
     {
-        if (!may_remove_after_failure || may_remove_after_failure())
-            return true;
-
-        destination_kept = true;
-        LOG_WARNING(getLogger("Backup"), "Keeping directory {} after a failed copy: it may no longer be ours to remove",
-            DB::fullPath(dst_disk, destination_path));
-        return false;
+        destination_kept = static_cast<bool>(may_remove_after_failure);
+        if (removeDirectoryOfFailedCopy(dst_disk, destination_path, keep_all_shared_data, may_remove_after_failure))
+            destination_kept = false;
     };
 
     if (dst_disk->existsFileOrDirectory(destination_path) && !dst_disk->isDirectoryEmpty(destination_path))
@@ -204,33 +249,19 @@ void Backup(
             }
             else if (copy_instead_of_hardlinks)
             {
-                CleanupOnFail cleanup([&]()
-                {
-                    if (may_remove_destination())
-                        dst_disk->removeRecursive(destination_path);
-                });
+                CleanupOnFail cleanup([&]() { remove_destination(/*keep_all_shared_data=*/ false); });
                 src_disk->copyDirectoryContent(source_path, dst_disk, destination_path, read_settings, write_settings, /*cancellation_hook=*/{});
                 cleanup.success();
             }
             else
             {
-                std::function<void()> cleaner;
-                if (dst_disk->supportZeroCopyReplication())
-                    /// Note: this code will create garbage on s3. We should always remove `copy_instead_of_hardlinks` files.
-                    /// The third argument should be a list of exceptions, but (looks like) it is ignored for keep_all_shared_data = true.
-                    cleaner = [&]()
-                    {
-                        if (may_remove_destination())
-                            dst_disk->removeSharedRecursive(destination_path, /*keep_all_shared_data*/ true, {});
-                    };
-                else
-                    cleaner = [&]()
-                    {
-                        if (may_remove_destination())
-                            dst_disk->removeRecursive(destination_path);
-                    };
-
-                CleanupOnFail cleanup(std::move(cleaner));
+                /// Note: this code will create garbage on s3. We should always remove `copy_instead_of_hardlinks` files.
+                /// The third argument of `removeSharedRecursive` should be a list of exceptions, but (looks like) it is
+                /// ignored for keep_all_shared_data = true.
+                CleanupOnFail cleanup([&, keep_all_shared_data = dst_disk->supportZeroCopyReplication()]()
+                {
+                    remove_destination(keep_all_shared_data);
+                });
                 BackupImpl(
                     src_disk,
                     dst_disk,

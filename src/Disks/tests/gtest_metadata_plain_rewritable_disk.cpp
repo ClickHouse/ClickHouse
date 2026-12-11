@@ -33,6 +33,7 @@
 #include <chrono>
 #include <map>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <ranges>
 #include <thread>
@@ -5742,4 +5743,122 @@ TEST_F(MetadataPlainRewritableDiskTest, UnfinishedReplacementUnderPathSharedWith
     metadata = restartMetadataStorage(test);
     EXPECT_EQ(allObjects(object_storage, test), objects_before);
     EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/part/target").front().remote_path), "the target file");
+}
+
+/// A directory is found by its path, and under a path that other servers write to as well the path may refer to
+/// another directory a moment later (the failed copy of a part is removed by a server that has just lost the right
+/// to write, while the next one has put its own copy under the same name). The identity of a directory tells it from
+/// every other directory that has had the path, also from one made of hard links to the same files, and an operation
+/// that expects the identity is refused once another directory has got the path.
+TEST_F(MetadataPlainRewritableDiskTest, DirectoryIdentity)
+{
+    thread_local_rng.seed(42);
+
+    const std::string test = "DirectoryIdentity";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+    metadata->registerPathSharedWithOtherServers("table/", std::make_shared<SharedPathWriterForTest>());
+
+    EXPECT_FALSE(metadata->getDirectoryIdentity("table/part"));
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("table/part");
+        const size_t size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part/data").serialize(), "data");
+        tx->createMetadataFile("table/part/data", {StoredObject("data", "data", size)});
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    auto clone = [&]
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("table/clone");
+        tx->createHardLink("table/part/data", "table/clone/data");
+        tx->commit(DB::NoCommitOptions{});
+    };
+
+    /// Returns the code of the exception (zero if there was none).
+    auto remove_expecting = [&](const std::string & directory, const std::string & identity, std::function<void()> before_commit = {})
+    {
+        try
+        {
+            auto tx = metadata->createTransaction();
+            tx->expectDirectoryIdentity(directory, identity);
+            tx->removeRecursive(directory, /*should_remove_blob=*/nullptr);
+            if (before_commit)
+                before_commit();
+            tx->commit(DB::NoCommitOptions{});
+        }
+        catch (const Exception & e)
+        {
+            return e.code();
+        }
+        return 0;
+    };
+
+    const auto blob = metadata->getStorageObjects("table/part/data").front().remote_path;
+    const auto identity_of_part = metadata->getDirectoryIdentity("table/part");
+    ASSERT_TRUE(identity_of_part);
+
+    /// The files of a clone are the blobs of the source, and the directory is another one.
+    clone();
+    const auto identity_of_clone = metadata->getDirectoryIdentity("table/clone");
+    ASSERT_TRUE(identity_of_clone);
+    EXPECT_EQ(metadata->getStorageObjects("table/clone/data").front().remote_path, blob);
+    EXPECT_NE(*identity_of_clone, *identity_of_part);
+
+    /// A rename keeps the identity, and the same clone made again under the old name has its own.
+    {
+        auto tx = metadata->createTransaction();
+        tx->moveDirectory("table/clone", "table/renamed");
+        tx->commit(DB::NoCommitOptions{});
+    }
+    EXPECT_EQ(metadata->getDirectoryIdentity("table/renamed"), identity_of_clone);
+    EXPECT_FALSE(metadata->getDirectoryIdentity("table/clone"));
+
+    clone();
+    const auto identity_of_second_clone = metadata->getDirectoryIdentity("table/clone");
+    ASSERT_TRUE(identity_of_second_clone);
+    EXPECT_EQ(metadata->getStorageObjects("table/clone/data").front().remote_path, blob);
+    EXPECT_NE(*identity_of_second_clone, *identity_of_clone);
+    EXPECT_NE(*identity_of_second_clone, *identity_of_part);
+
+    /// The identities are those of the storage, not of this process.
+    metadata = restartMetadataStorage(test);
+    metadata->registerPathSharedWithOtherServers("table/", std::make_shared<SharedPathWriterForTest>());
+    EXPECT_EQ(metadata->getDirectoryIdentity("table/part"), identity_of_part);
+    EXPECT_EQ(metadata->getDirectoryIdentity("table/renamed"), identity_of_clone);
+    EXPECT_EQ(metadata->getDirectoryIdentity("table/clone"), identity_of_second_clone);
+
+    /// The directory that had the path is under another one now: the directory that has the path is left as it is.
+    EXPECT_EQ(remove_expecting("table/clone", *identity_of_clone), ErrorCodes::INCORRECT_DATA);
+    EXPECT_EQ(metadata->getDirectoryIdentity("table/clone"), identity_of_second_clone);
+    EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/clone/data").front().remote_path), "data");
+
+    /// Another directory gets the path after the transaction has found the expected one, and before the commit.
+    std::optional<std::string> identity_of_third_clone;
+    EXPECT_EQ(
+        remove_expecting("table/clone", *identity_of_second_clone, [&]
+        {
+            auto tx = metadata->createTransaction();
+            tx->removeRecursive("table/clone", /*should_remove_blob=*/nullptr);
+            tx->commit(DB::NoCommitOptions{});
+            clone();
+            identity_of_third_clone = metadata->getDirectoryIdentity("table/clone");
+        }),
+        ErrorCodes::INCORRECT_DATA);
+    ASSERT_TRUE(identity_of_third_clone);
+    EXPECT_NE(*identity_of_third_clone, *identity_of_second_clone);
+    EXPECT_EQ(metadata->getDirectoryIdentity("table/clone"), identity_of_third_clone);
+    EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/clone/data").front().remote_path), "data");
+
+    /// The directory is the expected one: it is removed, and the files that it shared with others stay.
+    EXPECT_EQ(remove_expecting("table/clone", *identity_of_third_clone), 0);
+    EXPECT_FALSE(metadata->existsDirectory("table/clone"));
+    EXPECT_FALSE(metadata->getDirectoryIdentity("table/clone"));
+    EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/part/data").front().remote_path), "data");
+    EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/renamed/data").front().remote_path), "data");
+
+    /// There is no directory under the path anymore.
+    EXPECT_NE(remove_expecting("table/clone", *identity_of_third_clone), 0);
 }

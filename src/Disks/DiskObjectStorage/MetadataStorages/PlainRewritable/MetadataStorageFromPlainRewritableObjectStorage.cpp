@@ -2074,6 +2074,18 @@ std::optional<StoredObjects> MetadataStorageFromPlainRewritableObjectStorage::ge
     return StoredObjects{StoredObject(object_key, path, file_it->second.bytes_size)};
 }
 
+std::optional<std::string> MetadataStorageFromPlainRewritableObjectStorage::getDirectoryIdentity(const std::string & path) const
+{
+    /// The prefix is random, a directory gets it when it is created, and a rename only rewrites the `prefix.path`
+    /// object under it. The blobs of the files do not tell one directory from another: a hard link keeps the blob
+    /// of its source, so a directory made of hard links has the blobs of another directory, and a directory that
+    /// is made of the same hard links again has them too.
+    if (const auto remote_info = fs.takeReadOnlySnapshot()->getDirectoryRemoteInfo(path))
+        return remote_info->remote_path;
+
+    return std::nullopt;
+}
+
 uint32_t MetadataStorageFromPlainRewritableObjectStorage::getHardlinkCount(const std::string & path) const
 {
     const auto tree = fs.takeReadOnlySnapshot();
@@ -2406,6 +2418,14 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::removeRecursive
     if (metadata_storage.getPathSharedWithOtherServers(normalizePath(path)))
         operation->setConditionalOnStoredState(undo_fence);
     operations.addOperation(std::move(operation));
+}
+
+void MetadataStorageFromPlainRewritableObjectStorageTransaction::expectDirectoryIdentity(const std::string & path, const std::string & identity)
+{
+    /// Checked when the transaction is committed, under the lock of the path, against the state that the operations
+    /// are applied to: neither a refresh nor another transaction can put another directory under the path in between.
+    addAffectedPath(path);
+    uncommitted_state.expectDirectory(path, identity);
 }
 
 void MetadataStorageFromPlainRewritableObjectStorageTransaction::createHardLink(const std::string & path_from, const std::string & path_to)

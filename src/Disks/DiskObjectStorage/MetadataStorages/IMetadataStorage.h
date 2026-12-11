@@ -96,6 +96,15 @@ public:
         throwNotImplemented();
     }
 
+    /// Makes the commit of the transaction fail, without changing anything, unless the directory `path` is still
+    /// the one with this identity (see `IMetadataStorage::getDirectoryIdentity`). It is for an operation on
+    /// a directory that is found by its path some time after the path was looked at: on a storage that other
+    /// servers write to as well, the path may refer to a directory of another server by then.
+    virtual void expectDirectoryIdentity(const std::string & /* path */, const std::string & /* identity */)
+    {
+        throwNotImplemented();
+    }
+
     virtual void createHardLink(const std::string & /* path_from */, const std::string & /* path_to */)
     {
         throwNotImplemented();
@@ -308,6 +317,16 @@ public:
     {
         if (existsFile(path))
             return getStorageObjects(path);
+        return std::nullopt;
+    }
+
+    /// What tells the directory `path` from every other directory that has had, or will have, the same path:
+    /// no two directories of the storage have the same identity, and a directory keeps its identity when it is
+    /// renamed or moved. The files of the directory do not take part in it, so two directories whose files are
+    /// hard links to the same blobs have different identities.
+    /// `std::nullopt` if there is no such directory, or if the storage keeps nothing of this kind.
+    [[nodiscard]] virtual std::optional<std::string> getDirectoryIdentity(const std::string & /* path */) const
+    {
         return std::nullopt;
     }
 

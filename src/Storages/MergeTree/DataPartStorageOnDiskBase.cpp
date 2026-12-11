@@ -23,7 +23,6 @@
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
 #include <Storages/MergeTree/Backup.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
-#include <Storages/MergeTree/DataPartStorageOnDiskPacked.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
@@ -743,16 +742,25 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::clonePart(
     }
     catch (...)
     {
-        if (may_remove_after_failure && !may_remove_after_failure())
-        {
-            LOG_WARNING(log, "Keeping directory {} after failed attempt to move a data part: it may no longer be ours to remove", path_to_clone);
-            throw;
-        }
-
         /// It's safe to remove it recursively (even with zero-copy-replication)
         /// because we've just did full copy through copyDirectoryContent
         LOG_WARNING(log, "Removing directory {} after failed attempt to move a data part", path_to_clone);
-        dst_disk->removeRecursive(path_to_clone);
+        if (!may_remove_after_failure)
+        {
+            dst_disk->removeRecursive(path_to_clone);
+            throw;
+        }
+
+        /// On a storage shared with other servers the removal may be refused, and it must not replace the error
+        /// of the copy: the directory is left then.
+        try
+        {
+            removeDirectoryOfFailedCopy(dst_disk, path_to_clone, /*keep_all_shared_data=*/ false, may_remove_after_failure);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot remove directory {} after failed attempt to move a data part", path_to_clone));
+        }
         throw;
     }
 
@@ -1181,42 +1189,12 @@ bool DataPartStorageOnDiskBase::isCaseInsensitive() const
 
 std::optional<String> DataPartStorageOnDiskBase::getSharedStorageIdentity(const IDisk & disk, const String & directory)
 {
-    if (!disk.isRemote())
-        return std::nullopt;
-
-    /// The identity is the key prefix under which the object storage keeps the files of the directory. On
-    /// `plain_rewritable` every directory has its own prefix, random and unique, and the key of a file is that
-    /// prefix followed by the name of the file. So the key of any file of the directory gives the identity, and it
-    /// does not depend on which files the part has: `checksums.txt` is optional for a `MergeTree` part, a `Packed`
-    /// part keeps it inside its archive, and the directory may have been replaced by a part of another format.
-    /// A part that can be read has at least one file, so it always has an identity.
-    auto identity_by_file = [&](const String & file_name) -> std::optional<String>
-    {
-        auto objects = disk.getStorageObjectsIfExist(pathToGenericString(pathFromString(directory) / pathFromString(file_name)));
-        if (!objects || objects->empty())
-            return std::nullopt;
-
-        const fs::path key = pathFromString(objects->front().remote_path);
-        /// A storage that does not keep the files of a directory under a common prefix: the key of the file itself
-        /// still tells the directory from another one created later under the same name.
-        if (key.filename() != pathFromString(file_name))
-            return pathToGenericString(key);
-        return pathToGenericString(key.parent_path());
-    };
-
-    /// The files that almost every part has are probed first, which takes no listing of the directory.
-    for (const auto & file_name : {String("checksums.txt"), DataPartStorageOnDiskPacked::DATA_FILE_NAME, String("columns.txt")})
-        if (auto identity = identity_by_file(file_name))
-            return identity;
-
-    if (!disk.existsDirectory(directory))
-        return std::nullopt;
-
-    for (auto it = disk.iterateDirectory(directory); it->isValid(); it->next())
-        if (auto identity = identity_by_file(it->name()))
-            return identity;
-
-    return std::nullopt;
+    /// The identity is the one that the disk gives to the directory itself (on `plain_rewritable`, the key prefix
+    /// that the directory got when it was created). It does not depend on the files of the directory: the key of
+    /// a file is the key of its blob, and a hard link keeps the blob of its source, so the files of a part cloned
+    /// with hard links have the keys of the files of the source, and so have the files of another clone made
+    /// later under the same name.
+    return disk.getDirectoryIdentity(directory);
 }
 
 std::optional<String> DataPartStorageOnDiskBase::getSharedStorageIdentity() const

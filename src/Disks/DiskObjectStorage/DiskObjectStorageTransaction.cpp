@@ -238,6 +238,14 @@ void DiskObjectStorageTransaction::removeRecursive(const std::string & path)
     });
 }
 
+void DiskObjectStorageTransaction::expectDirectoryIdentity(const std::string & path, const std::string & identity)
+{
+    addOperation([path, identity](MetadataTransactionPtr tx)
+    {
+        tx->expectDirectoryIdentity(path, identity);
+    });
+}
+
 void DiskObjectStorageTransaction::removeFileIfExists(const std::string & path)
 {
     addOperation([path](MetadataTransactionPtr tx)

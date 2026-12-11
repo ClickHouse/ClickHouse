@@ -258,10 +258,14 @@ MergeTreePartsMover::TemporaryClonedPart MergeTreePartsMover::clonePart(
     /// the source copy are removed only by the lease holder in this epoch: after a lease loss the
     /// deterministic `moving/<part>` path may already be used by the next leader for its own move.
     const UInt64 move_epoch = admission_epoch.value_or(background_move_epoch.value_or(data->currentLeadershipEpoch()));
-    auto may_remove_after_failure = [this, move_epoch]()
+    std::function<bool()> may_remove_after_failure;
+    if (data->hasLeaderElection())
     {
-        return data->mayMutateSharedStorage() && data->currentLeadershipEpoch() == move_epoch;
-    };
+        may_remove_after_failure = [this, move_epoch]()
+        {
+            return data->mayMutateSharedStorage() && data->currentLeadershipEpoch() == move_epoch;
+        };
+    }
     cancellation_hook();
 
     auto settings = data->getSettings();

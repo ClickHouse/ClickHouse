@@ -66,6 +66,8 @@ public:
     StoredObjects getStorageObjects(const std::string & path) const override;
     std::optional<StoredObjects> getStorageObjectsIfExist(const std::string & path) const override;
 
+    [[nodiscard]] std::optional<std::string> getDirectoryIdentity(const std::string & path) const override;
+
     bool isReadOnly() const override;
     bool isRemote() const override;
     bool isTransactional() const override;
@@ -131,6 +133,8 @@ public:
     void createDirectoryRecursive(const std::string & path) override;
     void removeDirectory(const std::string & path) override;
     void removeRecursive(const std::string & path, const ShouldRemoveObjectsPredicate & should_remove_objects) override;
+
+    void expectDirectoryIdentity(const std::string & path, const std::string & identity) override;
 
     void createHardLink(const std::string & path_from, const std::string & path_to) override;
 

@@ -115,6 +115,11 @@ public:
         delegate->removeRecursive(wrappedPath(path), unwrapped_should_remove_objects);
     }
 
+    void expectDirectoryIdentity(const std::string & path, const std::string & identity) override
+    {
+        delegate->expectDirectoryIdentity(wrappedPath(path), identity);
+    }
+
     void createHardLink(const std::string & path_from, const std::string & path_to) override
     {
         delegate->createHardLink(wrappedPath(path_from), wrappedPath(path_to));
@@ -272,6 +277,11 @@ public:
     [[nodiscard]] StoredObjects getStorageObjects(const std::string & path) const override
     {
         return delegate->getStorageObjects(wrappedPath(path));
+    }
+
+    [[nodiscard]] std::optional<std::string> getDirectoryIdentity(const std::string & path) const override
+    {
+        return delegate->getDirectoryIdentity(wrappedPath(path));
     }
 
     [[nodiscard]] bool isReadOnly() const override

@@ -376,6 +376,9 @@ public:
     StoredObjects getStorageObjects(const std::string & path) const override;
     std::optional<StoredObjects> getStorageObjectsIfExist(const std::string & path) const override;
 
+    /// The key prefix of the directory in the object storage (see the comment on the class).
+    [[nodiscard]] std::optional<std::string> getDirectoryIdentity(const std::string & path) const override;
+
     Poco::Timestamp getLastModified(const std::string & path) const override;
     std::optional<Poco::Timestamp> getLastModifiedIfExists(const std::string & path) const override;
 
@@ -519,6 +522,7 @@ public:
     void unlinkFile(const std::string & path, bool if_exists, bool should_remove_objects) override;
     void removeDirectory(const std::string & path) override;
     void removeRecursive(const std::string & path, const ShouldRemoveObjectsPredicate & should_remove_objects) override;
+    void expectDirectoryIdentity(const std::string & path, const std::string & identity) override;
 
     void createHardLink(const std::string & path_from, const std::string & path_to) override;
     void moveFile(const std::string & path_from, const std::string & path_to) override;

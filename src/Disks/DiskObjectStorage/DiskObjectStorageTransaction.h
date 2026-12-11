@@ -106,6 +106,7 @@ public:
     void removeFileIfExists(const std::string & path) override;
     void removeDirectory(const std::string & path) override;
     void removeRecursive(const std::string & path) override;
+    void expectDirectoryIdentity(const std::string & path, const std::string & identity) override;
 
     void removeSharedFile(const std::string & path, bool keep_shared_data) override;
     void removeSharedRecursive(const std::string & path, bool keep_all_shared_data, const NameSet & file_names_remove_metadata_only) override;

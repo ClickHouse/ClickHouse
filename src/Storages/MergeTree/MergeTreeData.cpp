@@ -6659,6 +6659,9 @@ bool MergeTreeData::holdsLeaseOfEpoch(UInt64 epoch) const
 
 std::function<bool()> MergeTreeData::getRemovalGuardOfFailedCopy() const
 {
+    if (!hasLeaderElection())
+        return {};
+
     return [this, epoch = currentLeadershipEpoch()]
     {
         return holdsLeaseOfEpoch(epoch);

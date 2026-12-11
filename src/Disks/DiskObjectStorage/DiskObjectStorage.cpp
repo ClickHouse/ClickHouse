@@ -264,6 +264,11 @@ StoredObjects DiskObjectStorage::getStorageObjects(const String & local_path) co
     return metadata_storage->getStorageObjects(local_path);
 }
 
+std::optional<String> DiskObjectStorage::getDirectoryIdentity(const String & path) const
+{
+    return metadata_storage->getDirectoryIdentity(path);
+}
+
 bool DiskObjectStorage::existsFile(const String & path) const
 {
     return metadata_storage->existsFile(path);

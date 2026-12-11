@@ -1030,7 +1030,9 @@ public:
     ///
     /// The predicate returned here allows the removal only while this server holds the lease in the leadership
     /// epoch of this call, so it must be called before the copy creates its destination. Otherwise the
-    /// destination is left as is. Without `leader_election` the removal is always allowed.
+    /// destination is left as is. The lease may also be lost between the check and the removal, so the removal
+    /// itself is refused if the name refers to another directory by then (see `removeDirectoryOfFailedCopy`).
+    /// Without `leader_election` there is no predicate (an empty function): the removal is always allowed.
     std::function<bool()> getRemovalGuardOfFailedCopy() const;
 
     /// Whether this server holds the lease, and holds it in the leadership epoch `epoch` (see
@@ -1163,10 +1165,9 @@ public:
     size_t retirePartsReplacedOnStorage(
         const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts, DataPartsVector & replaced_active_parts);
 
-    /// The identity of the directory of a part on shared storage under `leader_election`: the key prefix
-    /// under which the object storage keeps the files of the directory, taken from the key of any file the
-    /// directory has now (see `DataPartStorageOnDiskBase::getSharedStorageIdentity`). Empty when it cannot be
-    /// determined (not a remote disk, or the directory has no files).
+    /// The identity of the directory of a part on shared storage under `leader_election`: what the disk tells
+    /// the directory from another one with the same name by (see `DataPartStorageOnDiskBase::getSharedStorageIdentity`).
+    /// Empty when the disk does not have such identities or there is no directory.
     std::optional<String> getPartSharedStorageIncarnation(const IMergeTreeDataPart & part) const;
 
     /// The same for the directory `directory` (relative to the disk) on the disk named `disk_name` of the
