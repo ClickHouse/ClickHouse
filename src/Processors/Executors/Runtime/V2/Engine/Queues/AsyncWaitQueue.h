@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Processors/Executors/Runtime/V2/Engine/Metrics.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingProcessor.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/PollRequest.h>
 
@@ -11,7 +10,6 @@
 #include <Common/Wyrd/Facade/Atomic.h>
 #include <Common/Wyrd/Facade/Mutex.h>
 
-#include <array>
 #include <memory>
 #include <span>
 
@@ -21,11 +19,9 @@ namespace DB
 namespace Runtime::V2
 {
 
-class WorkerPool;
-
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
-class Poller
+class AsyncWaitQueue
 {
     class Deadlines;
 
@@ -33,54 +29,40 @@ class Poller
     void unregister(ExecutingProcessor * processor);
     void updateTimer();
     size_t collectExpired(std::span<ExecutingProcessor *> out);
-    size_t poll(std::span<ExecutingProcessor *> out);
+    size_t collectFired(std::span<const epoll_event> events, std::span<ExecutingProcessor *> out);
 
 public:
-    explicit Poller(WorkerPool & pool_);
-    ~Poller();
+    AsyncWaitQueue();
+    ~AsyncWaitQueue();
 
     void pushMany(std::span<const PollRequest> requests);
-    size_t pending() const;
-
-    void run();
-    void stop();
-    const PollerMetrics & getMetrics() const;
+    size_t tryPopFired(std::span<ExecutingProcessor *> out);
+    size_t popFired(std::span<ExecutingProcessor *> out);
+    void wakeup();
+    [[nodiscard]] size_t size() const;
 
 private:
-    WorkerPool & pool;
-
-    /// Registered descriptors. The mutex is not held while waiting in epoll.
-    mutable Wyrd::Mutex mutex;
+    Wyrd::Mutex mutex;
     Epoll epoll;
     UnorderedMapWithMemoryTracking<ExecutingProcessor *, int> fds;
-    Wyrd::Atomic<size_t> pending_count = 0;
+    Wyrd::Atomic<size_t> count = 0;
+    Wyrd::Atomic<bool> is_polled = false;
 
-    /// System signals.
     std::unique_ptr<Deadlines> deadlines;
     TimerDescriptor timer_signal;
     WakeupFd wakeup_signal;
-
-    /// Temporary buffers for worker.
-    std::array<ExecutingProcessor *, 16> fired_buffer{};
-    PollerMetrics metrics;
 };
 
 #else
 
-class Poller
+class AsyncWaitQueue
 {
 public:
-    explicit Poller(WorkerPool &) {}
-
     void pushMany(std::span<const PollRequest> requests);
-    size_t pending() const { return 0; }
-
-    void run() {}
-    void stop() {}
-    const PollerMetrics & getMetrics() const { return metrics; }
-
-private:
-    PollerMetrics metrics;
+    size_t tryPopFired(std::span<ExecutingProcessor *>) { return 0; }
+    size_t popFired(std::span<ExecutingProcessor *>) { return 0; }
+    void wakeup() {}
+    [[nodiscard]] size_t size() const { return 0; }
 };
 
 #endif

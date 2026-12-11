@@ -23,9 +23,9 @@ namespace
 
 constexpr size_t steal_rounds = 4;
 constexpr size_t max_take_from_global = LocalQueue::capacity / 2;
-constexpr size_t max_take_from_async_ready = LocalQueue::capacity / 2;
 constexpr double shuffle_probability = 0.125;
 constexpr double early_offload_probability = 0.125;
+constexpr UInt64 poll_period_ns = 100'000;
 
 void injectShuffle(std::span<ExecutingProcessor *> batch)
 {
@@ -63,6 +63,7 @@ Worker::Worker(WorkerPool & pool_, ProcessorsProfiler & profiler_, ProcessorsSpi
     , worker_id(worker_id_)
     , runner(pool.pipeline, profiler, spiller, pool.options, worker_id)
     , local_tasks(fmt::format("worker[{}].local_tasks", worker_id))
+    , poll_timer(poll_period_ns)
 {
     Wyrd::setName(park_futex, "worker[{}].park_futex", worker_id);
 }
@@ -98,6 +99,27 @@ ExecutingProcessor * Worker::pick(WorkerSlot & slot, std::atomic_bool * yield_fl
         if (pool.pipeline.hasReadyForRemoval())
             profiler.reportRemoved(pool.pipeline.removeReady());
 
+        /// Polling
+        if (pool.async_wait_tasks.size() > 0 && pool.coordinator.startPolling())
+        {
+            size_t fired = 0;
+            if (noWorkLeft())
+            {
+                metrics.polls += 1;
+                CPULeaseParkGuard park_guard;
+                fired = pool.async_wait_tasks.popFired(tmp_buffer);
+            }
+
+            pool.coordinator.stopPolling();
+
+            if (fired == 0)
+                continue;
+
+            metrics.fired += fired;
+            metrics.async_picks += 1;
+            return pickFromBatch(std::span(tmp_buffer).first(fired), /*source_not_empty=*/ false);
+        }
+
         /// Parking logic
         {
             UInt32 park_futex_before = park_futex.load();
@@ -111,17 +133,22 @@ ExecutingProcessor * Worker::pick(WorkerSlot & slot, std::atomic_bool * yield_fl
                 Wyrd::futexWaitFetch(park_futex, park_futex_before);
             }
 
-            pool.coordinator.becomeNormal(worker_id);
+            pool.coordinator.stopParking(worker_id);
         }
     }
 }
 
 ExecutingProcessor * Worker::tryPick()
 {
-    if (const size_t count = pool.async_ready_tasks.popMany(std::span(tmp_buffer).first(max_take_from_async_ready), pool.coordinator.registeredWorkers()))
+    if (pool.async_wait_tasks.size() > 0 && poll_timer.hasElapsed())
     {
-        metrics.async_picks += 1;
-        return pickFromBatch(std::span(tmp_buffer).first(count), pool.async_ready_tasks.size() > 0);
+        metrics.polls += 1;
+        if (const size_t fired = pool.async_wait_tasks.tryPopFired(tmp_buffer))
+        {
+            metrics.fired += fired;
+            metrics.async_picks += 1;
+            return pickFromBatch(std::span(tmp_buffer).first(fired), /*source_not_empty=*/ false);
+        }
     }
 
     if (auto * picked = local_tasks.pop())
@@ -183,7 +210,7 @@ size_t Worker::trySteal(size_t rounds)
 
 bool Worker::noWorkLeft() const
 {
-    if (pool.async_ready_tasks.size() > 0 || pool.global_tasks.size() > 0)
+    if (pool.global_tasks.size() > 0)
         return false;
 
     for (const Worker & other : pool.workers)
@@ -237,11 +264,7 @@ void Worker::execute(ExecutingProcessor & executing)
     pushMany(runnable);
 
     const auto & poll_requests = runner.getPollRequests();
-    if (!poll_requests.empty())
-    {
-        pool.poller.pushMany(poll_requests);
-        pool.spawnPoller();
-    }
+    pool.async_wait_tasks.pushMany(poll_requests);
 
     const auto & finished_processors = runner.getFinishedProcessors();
     spiller.removeProcessors(finished_processors);
@@ -285,7 +308,7 @@ void Worker::wake()
     Wyrd::futexWakeOne(park_futex);
 }
 
-const WorkerMetrics & Worker::getMetrics() const
+const Metrics & Worker::getMetrics() const
 {
     return metrics;
 }

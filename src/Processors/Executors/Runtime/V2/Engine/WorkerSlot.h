@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Processors/Executors/Runtime/V2/Engine/PeriodicTimer.h>
 #include <Common/ISlotControl.h>
 #include <Common/MemoryTracker.h>
 #include <Common/Scheduler/MemoryReservation.h>
@@ -19,10 +20,10 @@ public:
 
 private:
     AcquiredSlotPtr slot;
+    PeriodicTimer timer;
 
     /// Lease workloads
     ISlotLease * lease;
-    UInt64 last_check_ns = 0;
 
     /// Memory synchronization
     MemoryReservation * memory_reservation;

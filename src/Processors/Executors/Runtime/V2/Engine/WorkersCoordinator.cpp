@@ -21,12 +21,13 @@ WorkersCoordinator::WorkersCoordinator(WorkerPool & pool_, size_t max_workers)
     Wyrd::setName(registered_workers, "coordinator.registered_workers");
     Wyrd::setName(sleepers_count, "coordinator.sleepers_count");
     Wyrd::setName(stealing_count, "coordinator.stealing_count");
+    Wyrd::setName(has_poller, "coordinator.has_poller");
     Wyrd::setName(is_stopped, "coordinator.is_stopped");
 }
 
 bool WorkersCoordinator::isFinished() const
 {
-    return sleepers_count.load() == registered_workers.load() && pool.poller.pending() == 0 && pool.async_ready_tasks.size() == 0 && pool.global_tasks.size() == 0;
+    return sleepers_count.load() == registered_workers.load() && pool.async_wait_tasks.size() == 0 && pool.global_tasks.size() == 0;
 }
 
 std::optional<size_t> WorkersCoordinator::takeAnySleepingWorker()
@@ -48,7 +49,7 @@ void WorkersCoordinator::stopLocked()
     is_stopped.store(true);
     while (auto worker_id = takeAnySleepingWorker())
         pool.workers[*worker_id].wake();
-    pool.poller.stop();
+    pool.async_wait_tasks.wakeup();
 }
 
 void WorkersCoordinator::enter(size_t worker_id)
@@ -78,6 +79,8 @@ void WorkersCoordinator::leave(size_t worker_id)
         stopLocked();
     else if (auto sleeper = takeAnySleepingWorker())
         pool.workers[*sleeper].wake();
+    else if (has_poller.load())
+        pool.async_wait_tasks.wakeup();
 }
 
 size_t WorkersCoordinator::registeredWorkers() const
@@ -128,7 +131,7 @@ bool WorkersCoordinator::startParking(size_t worker_id)
     return true;
 }
 
-void WorkersCoordinator::becomeNormal(size_t worker_id)
+void WorkersCoordinator::stopParking(size_t worker_id)
 {
     std::lock_guard lock(mutex);
 
@@ -136,9 +139,29 @@ void WorkersCoordinator::becomeNormal(size_t worker_id)
         sleepers_count.fetch_sub(1);
 }
 
+bool WorkersCoordinator::startPolling()
+{
+    if (has_poller.exchange(true))
+        return false;
+
+    if (is_stopped.load())
+    {
+        has_poller.store(false);
+        return false;
+    }
+
+    return true;
+}
+
+void WorkersCoordinator::stopPolling()
+{
+    has_poller.store(false);
+}
+
 bool WorkersCoordinator::wakeOne()
 {
     std::optional<size_t> worker_id;
+    if (sleepers_count.load() > 0)
     {
         std::lock_guard lock(mutex);
         worker_id = takeAnySleepingWorker();
@@ -150,12 +173,13 @@ bool WorkersCoordinator::wakeOne()
         return true;
     }
 
-    return false;
-}
+    if (has_poller.load())
+    {
+        pool.async_wait_tasks.wakeup();
+        return true;
+    }
 
-bool WorkersCoordinator::hasSleepers() const
-{
-    return sleepers_count.load() > 0;
+    return false;
 }
 
 void WorkersCoordinator::stop()

@@ -33,9 +33,10 @@ public:
     bool hasStealer() const;
 
     bool startParking(size_t worker_id);
-    void becomeNormal(size_t worker_id);
+    void stopParking(size_t worker_id);
+    bool startPolling();
+    void stopPolling();
     bool wakeOne();
-    bool hasSleepers() const;
 
     void stop();
     bool isStopped() const;
@@ -50,6 +51,7 @@ private:
     Wyrd::Atomic<Int32> registered_workers = 0;
     Wyrd::Atomic<Int32> sleepers_count = 0;
     Wyrd::Atomic<Int32> stealing_count = 0;
+    Wyrd::Atomic<bool> has_poller = false;
     Wyrd::Atomic<bool> is_stopped = false;
 };
 

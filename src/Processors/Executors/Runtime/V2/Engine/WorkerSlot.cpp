@@ -1,5 +1,4 @@
 #include <Processors/Executors/Runtime/V2/Engine/WorkerSlot.h>
-#include <Common/Stopwatch.h>
 
 namespace DB
 {
@@ -11,6 +10,7 @@ static constexpr UInt64 check_period_ns = 1'000'000;
 
 WorkerSlot::WorkerSlot(AcquiredSlotPtr slot_, MemoryReservation * memory_reservation_, MemoryTracker * memory_tracker_)
     : slot(std::move(slot_))
+    , timer(check_period_ns)
     , lease(dynamic_cast<ISlotLease *>(slot.get()))
     , memory_reservation(memory_reservation_)
     , memory_tracker(memory_tracker_)
@@ -24,10 +24,8 @@ bool WorkerSlot::keepRunning()
     if (!lease && !memory_reservation)
         return true;
 
-    const UInt64 now_ns = clock_gettime_ns();
-    if (now_ns - last_check_ns < check_period_ns)
+    if (!timer.hasElapsed())
         return true;
-    last_check_ns = now_ns;
 
     if (lease && !lease->renew())
         return false;

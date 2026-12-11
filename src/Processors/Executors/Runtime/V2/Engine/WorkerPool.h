@@ -2,8 +2,7 @@
 
 #include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
 #include <Processors/Executors/Runtime/V2/Engine/Metrics.h>
-#include <Processors/Executors/Runtime/V2/Engine/Poller.h>
-#include <Processors/Executors/Runtime/V2/Engine/Queues/AsyncReadyQueue.h>
+#include <Processors/Executors/Runtime/V2/Engine/Queues/AsyncWaitQueue.h>
 #include <Processors/Executors/Runtime/V2/Engine/Queues/GlobalQueue.h>
 #include <Processors/Executors/Runtime/V2/Engine/Worker.h>
 #include <Processors/Executors/Runtime/V2/Engine/WorkersCoordinator.h>
@@ -38,13 +37,11 @@ class WorkerPool
 {
     friend class Worker;
     friend class WorkersCoordinator;
-    friend class Poller;
 
     SlotAllocationPtr allocateCPU(bool concurrency_control, bool lazy_allocation);
     void initializeExecution();
     void runSlot(AcquiredSlotPtr slot, std::atomic_bool * yield_flag);
     void spawn(AcquiredSlotPtr slot);
-    void spawnPoller();
     size_t grow(size_t threads_needed);
     void preempt(size_t worker_id);
     void resume(size_t worker_id);
@@ -69,7 +66,7 @@ public:
     void finish();
 
     std::exception_ptr getException() const;
-    PoolMetrics getMetrics() const;
+    Metrics getMetrics() const;
 
 private:
     ExecutingPipeline & pipeline;
@@ -80,8 +77,7 @@ private:
     DequeWithMemoryTracking<Worker> workers;
     WorkersCoordinator coordinator;
     GlobalQueue global_tasks;
-    AsyncReadyQueue async_ready_tasks;
-    Poller poller;
+    AsyncWaitQueue async_wait_tasks;
 
     /// CPU slots
     size_t requested_threads;
@@ -92,10 +88,6 @@ private:
     VectorWithMemoryTracking<std::optional<Wyrd::Thread>> threads;
     Wyrd::Mutex spawn_mutex;
     Wyrd::Atomic<size_t> workers_count = 0;
-
-    /// Poller thread
-    std::optional<Wyrd::Thread> poller_thread;
-    Wyrd::Atomic<bool> poller_spawned = false;
 
     /// First failure
     Wyrd::Atomic<bool> failed = false;

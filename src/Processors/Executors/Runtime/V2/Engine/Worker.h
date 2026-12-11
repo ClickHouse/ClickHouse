@@ -2,6 +2,7 @@
 
 #include <Processors/Executors/Runtime/V2/Pipeline/ProcessorRunner.h>
 #include <Processors/Executors/Runtime/V2/Engine/Metrics.h>
+#include <Processors/Executors/Runtime/V2/Engine/PeriodicTimer.h>
 #include <Processors/Executors/Runtime/V2/Engine/Queues/LocalQueue.h>
 #include <Processors/Executors/Runtime/V2/Engine/WorkerSlot.h>
 #include <Common/Wyrd/Facade/Atomic.h>
@@ -37,7 +38,7 @@ public:
     Worker(WorkerPool & pool_, ProcessorsProfiler & profiler_, ProcessorsSpiller & spiller_, size_t worker_id_);
 
     void run(WorkerSlot & slot, std::atomic_bool * yield_flag);
-    const WorkerMetrics & getMetrics() const;
+    const Metrics & getMetrics() const;
 
     UInt32 steal(std::span<ExecutingProcessor *> out);
     void handOver();
@@ -52,10 +53,11 @@ private:
     ProcessorRunner runner;
     LocalQueue local_tasks;
     std::array<ExecutingProcessor *, LocalQueue::capacity> tmp_buffer{};
-    WorkerMetrics metrics;
+    Metrics metrics;
 
     Wyrd::Atomic<UInt32> park_futex = 0;
     bool spawn_is_pending = false;
+    PeriodicTimer poll_timer;
 };
 
 }

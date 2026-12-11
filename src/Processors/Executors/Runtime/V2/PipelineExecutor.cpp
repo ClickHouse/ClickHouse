@@ -202,7 +202,7 @@ void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
     options.exception_callback = std::move(callback);
 }
 
-PoolMetrics PipelineExecutor::getMetrics() const
+Metrics PipelineExecutor::getMetrics() const
 {
     Wyrd::verify(pool.has_value(), "The metrics of the executor are available only after it has run");
     return pool->getMetrics();
