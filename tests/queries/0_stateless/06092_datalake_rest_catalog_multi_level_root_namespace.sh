@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 namespaces = {
     'control': b'{\"namespaces\": [[\"a\"]]}',
     'multilevel': b'{\"namespaces\": [[\"x\", \"a\"]]}',
+    'leading': b'{\"namespaces\": [[\"\", \"a\"]]}',
+    'trailing': b'{\"namespaces\": [[\"x\", \"\"]]}',
 }
 
 class Handler(BaseHTTPRequestHandler):
@@ -33,6 +35,10 @@ class Handler(BaseHTTPRequestHandler):
                 body, code = b'{\"identifiers\": [{\"namespace\": [\"a\"], \"name\": \"marker\"}]}', 200
             elif parts[2:] == ['namespaces', 'x%1Fa', 'tables']:
                 body, code = b'{\"identifiers\": [{\"namespace\": [\"x\", \"a\"], \"name\": \"deep\"}]}', 200
+            elif parts[2:] == ['namespaces', '%1Fa', 'tables']:
+                body, code = b'{\"identifiers\": [{\"namespace\": [\"\", \"a\"], \"name\": \"deep\"}]}', 200
+            elif parts[2:] == ['namespaces', 'x%1F', 'tables']:
+                body, code = b'{\"identifiers\": [{\"namespace\": [\"x\", \"\"], \"name\": \"deep\"}]}', 200
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -53,7 +59,7 @@ cleanup() {
     kill $HTTP_PID 2>/dev/null
     wait $HTTP_PID 2>/dev/null
     rm -f "$PORT_FILE"
-    for case in control multilevel; do
+    for case in control multilevel leading trailing; do
         ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE}_${case}" 2>/dev/null
     done
 }
@@ -66,10 +72,10 @@ done
 HTTP_PORT=$(cat "$PORT_FILE")
 [ -n "$HTTP_PORT" ] || { echo 'the catalog server did not start'; exit 1; }
 
-for case in control multilevel; do
+for case in control multilevel leading trailing; do
     DB="${CLICKHOUSE_DATABASE}_${case}"
     ${CLICKHOUSE_CLIENT} --allow_database_iceberg=1 --query "
         CREATE DATABASE ${DB} ENGINE = DataLakeCatalog('http://127.0.0.1:${HTTP_PORT}/${case}/v1')
         SETTINGS catalog_type = 'rest', warehouse = 'wh'"
-    echo "${case}: $(${CLICKHOUSE_CLIENT} --query "SHOW TABLES FROM ${DB}" 2>&1 | grep -o -m1 'x.a.deep\|a.marker')"
+    echo "${case}: $(${CLICKHOUSE_CLIENT} --query "SHOW TABLES FROM ${DB}" 2>&1 | grep -o -m1 'x\.a\.deep\|\.a\.deep\|x\.\.deep\|a\.marker')"
 done

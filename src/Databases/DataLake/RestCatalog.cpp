@@ -1608,7 +1608,7 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
             const int idx = static_cast<int>(current_namespace_array->size()) - 1;
             const auto current_namespace = current_namespace_array->get(idx).extract<String>();
             /// An empty name at the root would denote the root itself.
-            if (base_namespace.empty() && current_namespace.empty())
+            if (base_namespace.empty() && idx == 0 && current_namespace.empty())
                 throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Iceberg REST catalog listed a top-level namespace with an empty name");
 
             /// Some catalogs have flat (single-level) namespaces and do not support multi-level ones:
@@ -1622,9 +1622,10 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
                 continue;
             }
             String full_namespace = base_namespace;
-            for (int level = base_namespace.empty() ? 0 : idx; level <= idx; ++level)
+            const int first_level = base_namespace.empty() ? 0 : idx;
+            for (int level = first_level; level <= idx; ++level)
             {
-                if (!full_namespace.empty())
+                if (level > first_level || !base_namespace.empty())
                     full_namespace += ".";
                 full_namespace += current_namespace_array->get(level).extract<String>();
             }
