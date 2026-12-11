@@ -245,6 +245,11 @@ protected:
 
     bool is_internal;
     const bool is_ddl_or_on_cluster_internal;
+
+    /// Rows and bytes written by the materialized views of this query in the contexts whose quota is accounted
+    /// by the caller (see `Context::setQuotaAccountedByCaller`), which takes them from here to charge them.
+    std::atomic<UInt64> written_rows_accounted_by_caller{0};
+    std::atomic<UInt64> written_bytes_accounted_by_caller{0};
 public:
     QueryStatus(
         ContextPtr context_,
@@ -312,6 +317,15 @@ public:
 
     /// Returns the sum of the excluded profile events, if any were added.
     std::optional<ProfileEvents::Counters::Snapshot> getExcludedProfileEvents() const;
+
+    /// See `written_rows_accounted_by_caller`.
+    void addWrittenAccountedByCaller(UInt64 rows, UInt64 bytes)
+    {
+        written_rows_accounted_by_caller.fetch_add(rows, std::memory_order_relaxed);
+        written_bytes_accounted_by_caller.fetch_add(bytes, std::memory_order_relaxed);
+    }
+    [[nodiscard]] UInt64 getWrittenRowsAccountedByCaller() const { return written_rows_accounted_by_caller.load(std::memory_order_relaxed); }
+    [[nodiscard]] UInt64 getWrittenBytesAccountedByCaller() const { return written_bytes_accounted_by_caller.load(std::memory_order_relaxed); }
 
     /// See `executed_non_exempt_scalar_subquery`.
     void markNonExemptScalarSubqueryExecuted() { executed_non_exempt_scalar_subquery.store(true, std::memory_order_relaxed); }

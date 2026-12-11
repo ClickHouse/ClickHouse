@@ -455,6 +455,7 @@ protected:
 
     std::weak_ptr<QueryStatus> process_list_elem;  /// For tracking total resource usage for query.
     bool has_process_list_elem = false;     /// It's impossible to check if weak_ptr was initialized or not
+    bool quota_accounted_by_caller = false; /// See `setQuotaAccountedByCaller`.
     UInt64 normalized_query_hash = 0;       /// Hash of the normalized query text, used for `NORMALIZED_QUERY_HASH` quotas.
     struct InsertionTableInfo
     {
@@ -1103,6 +1104,13 @@ public:
 
     std::shared_ptr<const EnabledQuota> getQuota() const;
     std::vector<QuotaUsage> getQuotaUsages() const;
+
+    /// Makes `getQuota` return nullptr in this context and in its copies: the work done in it is charged to quotas
+    /// by the code that runs it. This is for the flush of asynchronous inserts, which writes the data of queries with
+    /// different quotas (of clients with different addresses or quota keys) at once and has no client of its own,
+    /// so `AsynchronousInsertQueue` charges every insert to the quota of the query that submitted it.
+    void setQuotaAccountedByCaller() { quota_accounted_by_caller = true; }
+    [[nodiscard]] bool isQuotaAccountedByCaller() const { return quota_accounted_by_caller; }
 
     /// Resource management related
     ResourceManagerPtr getResourceManager() const;

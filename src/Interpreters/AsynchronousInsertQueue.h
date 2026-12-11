@@ -18,6 +18,7 @@
 #include <functional>
 #include <future>
 #include <optional>
+#include <unordered_map>
 #include <variant>
 
 namespace DB
@@ -27,6 +28,10 @@ class ThreadGroup;
 using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
 class AccessRightsElements;
+class EnabledQuota;
+
+class QueryStatus;
+using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 
 struct Settings;
 
@@ -128,18 +133,10 @@ public:
         String current_user;
         String initial_user;
         String authenticated_user;
-        /// Client quota key, so `KEYED BY client_key` quotas bill separate buckets per key.
-        String quota_key;
-        /// Client address and the last forwarded address of the originating INSERT query, so that quotas keyed by
-        /// `ip_address` or `forwarded_ip_address` are checked on submission and charged on flush in the same bucket.
-        /// Empty unless a quota of the inserting user is keyed by an address: otherwise the address does not matter,
-        /// and inserts from different clients are coalesced into one flush. Part of the batching key.
-        String quota_client_address;
-        String quota_forwarded_address;
-        /// The normalized hash of the originating INSERT query, so that quotas keyed by `normalized_query_hash` are checked
-        /// on submission and charged on flush in the same bucket. Unset unless a quota of the inserting user is keyed by it.
-        /// Part of the batching key.
-        std::optional<UInt64> quota_normalized_query_hash;
+        /// What selects the quota bucket of the originating INSERT query (the quota key, the client address, the
+        /// forwarded address, the normalized query hash) is not a part of the batching key: inserts of clients with
+        /// different buckets are coalesced into one flush, and every insert is charged to the quota of the query
+        /// that submitted it (see `InsertData::Entry::quota`).
         std::unique_ptr<Settings> settings;
 
         AsynchronousInsertQueueDataKind data_kind;
@@ -155,12 +152,8 @@ public:
             const String & current_user_,
             const String & initial_user_,
             const String & authenticated_user_,
-            const String & quota_key_,
             const Settings & settings_,
-            AsynchronousInsertQueueDataKind data_kind_,
-            const String & quota_client_address_ = {},
-            const String & quota_forwarded_address_ = {},
-            std::optional<UInt64> quota_normalized_query_hash_ = {});
+            AsynchronousInsertQueueDataKind data_kind_);
 
         InsertQuery(const InsertQuery & other);
         InsertQuery & operator=(const InsertQuery & other);
@@ -170,7 +163,7 @@ public:
     private:
         /// `authentication_grants` is compared by content in `operator==` (a shared_ptr would compare
         /// identity, which is inconsistent with the content-based hash), so it is not part of this tuple.
-        [[nodiscard]] auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, authentication_valid_until, current_user, initial_user, authenticated_user, quota_key, quota_client_address, quota_forwarded_address, quota_normalized_query_hash, setting_changes); }
+        [[nodiscard]] auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, authentication_valid_until, current_user, initial_user, authenticated_user, setting_changes); }
 
         std::vector<SettingChange> setting_changes;
     };
@@ -228,6 +221,12 @@ private:
             NameToNameMap query_parameters;
             /// Called once by the flush after the entry's data is stored, before the flush is logged.
             std::function<void()> on_success;
+            /// The quota of the query that submitted the insert, and the normalized hash of that query, which selects
+            /// the bucket of a quota keyed by `normalized_query_hash`. A flush writes the data of queries with different
+            /// quotas (of clients with different addresses or quota keys) at once, so it charges every insert to the
+            /// quota of its own query instead of having a quota of its own.
+            std::shared_ptr<const EnabledQuota> quota;
+            UInt64 quota_normalized_query_hash = 0;
 
             Entry(
                 DataChunk && chunk_,
@@ -245,6 +244,15 @@ private:
             /// calls it too; calling it earlier attributes the failure to the current thread group, e.g. to
             /// the flush query, before the flush takes the snapshot of its profile events for the quotas.
             void countFailure();
+            [[nodiscard]] bool isFailureCounted() const { return failure_counted; }
+
+            /// Whether the quota of the submitting query tracks anything, so there is something to check and to charge.
+            [[nodiscard]] bool hasQuota() const;
+            /// Throws `QUOTA_EXCEEDED` if the quota of the submitting query does not allow it to write anything more.
+            void checkQuota() const;
+            /// Charges what the flush is going to write for this entry to the quota of the submitting query.
+            /// Throws `QUOTA_EXCEEDED` if that exceeds the quota; the usage stays charged, as for a synchronous insert.
+            void chargeQuota(size_t rows, size_t bytes) const;
 
             std::future<ResultProgress> getFuture() { return promise.get_future(); }
             bool isFinished() const { return finished; }
@@ -421,6 +429,20 @@ private:
         LogFunc && add_to_async_insert_log);
 
     static void countFailureOfUnfinishedEntries(const InsertData & data);
+
+    /// Finishes an entry that its quota does not allow to write, with the current exception. The other entries
+    /// of the flush are not affected. Call it from a `catch` block.
+    template <typename LogFunc>
+    static void rejectEntryByQuota(const InsertData::EntryPtr & entry, size_t num_bytes, LoggerPtr logger, LogFunc && add_to_async_insert_log);
+
+    using PerEntryProgress = std::unordered_map<InsertData::Entry *, ResultProgress>;
+
+    /// Charges what the flush did as a whole (what its materialized views wrote, its profile events, and the error
+    /// if it `failed_before_start`) to the quotas of the queries that submitted its inserts. The rows and bytes of
+    /// the inserts themselves are charged per entry instead, while the entries are processed (see
+    /// `InsertData::Entry::chargeQuota`). `per_entry_progress` has the rows of the entries that are in the flush.
+    static void chargeFlushToQuotas(
+        const InsertData & data, const PerEntryProgress & per_entry_progress, const QueryStatusPtr & process_list_elem, bool failed_before_start);
 
     template <typename E>
     static void finishWithException(const ASTPtr & query, const std::list<InsertData::EntryPtr> & entries, const E & exception);

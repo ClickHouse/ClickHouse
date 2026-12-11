@@ -71,6 +71,10 @@ public:
     /// an overflow of one counter does not leave the others underreported for the same chunk of work.
     void usedForQuery(UInt64 normalized_query_hash, std::initializer_list<std::pair<QuotaType, QuotaValue>> usages, bool check_exceeded = true) const;
 
+    /// Returns whether no quota governs this user/context, so there is nothing to track and nothing to check.
+    /// This is a single atomic flag maintained by `QuotaCache`, the one the tracking functions start with.
+    [[nodiscard]] bool isEmpty() const { return empty.load(); }
+
     /// Returns whether any of the governing quotas defines a limit over a profile event.
     /// This is a single atomic flag maintained by `QuotaCache`, so the check is cheap; callers
     /// use it to avoid taking a snapshot of the query's profile events counters when no quota

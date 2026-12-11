@@ -23,6 +23,8 @@ void CountingTransform::onConsume(Chunk chunk)
 
     if (quota)
         quota->usedForQuery(normalized_query_hash, {{QuotaType::WRITTEN_ROWS, written_rows}, {QuotaType::WRITTEN_BYTES, written_bytes}});
+    else if (quota_accounted_by_caller && process_elem)
+        process_elem->addWrittenAccountedByCaller(written_rows, written_bytes);
 
     Progress local_progress{WriteProgress(written_rows, written_bytes)};
 
