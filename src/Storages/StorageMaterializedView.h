@@ -56,6 +56,7 @@ public:
     bool supportsOptimizationToTupleElementSubcolumns() const override { return getTargetTable()->supportsOptimizationToTupleElementSubcolumns(); }
     bool hasBucketedMapSerialization() const override { return getTargetTable()->hasBucketedMapSerialization(); }
     bool supportsColumnsWithDynamicStructure() const override;
+    bool supportsQuantizedCodec() const override;
     bool supportsTransactions() const override { return getTargetTable()->supportsTransactions(); }
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
@@ -86,6 +87,11 @@ public:
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
+    /// `ON LOCAL GROUP` changes the refresh settings of a refreshable view.
+    bool supportsLocalGroupSettings() const override;
+    SettingsChanges prepareLocalGroupSettings(const SettingsChanges & current, const AlterCommands & commands, ContextPtr context) const override;
+    void setLocalGroupSettings(SettingsChanges overrides, AlterLockHolder & alter_lock_holder, bool apply) override;
+
     Pipe alterPartition(const StorageMetadataPtr & metadata_snapshot, const PartitionCommands & commands, ContextPtr context) override;
 
     void checkAlterPartitionIsPossible(const PartitionCommands & commands, const StorageMetadataPtr & metadata_snapshot, const Settings & settings, ContextPtr local_context) const override;
@@ -96,6 +102,8 @@ public:
 
     void startup() override;
     void flushAndPrepareForShutdown() override;
+    bool hasBackgroundWrites() const override { return isRefreshable(); }
+    void stopBackgroundWrites() override { flushAndPrepareForShutdown(); }
     void shutdown(bool is_drop) override;
 
     QueryProcessingStage::Enum
