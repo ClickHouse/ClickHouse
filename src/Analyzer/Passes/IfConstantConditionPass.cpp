@@ -11,6 +11,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/Utils.h>
 
 namespace DB
@@ -173,13 +174,16 @@ public:
             argument_types.push_back(arguments[i]->getResultType());
 
         const auto & if_function = function_node->getAggregateFunction();
-        AggregateFunctionProperties properties;
-        auto function = AggregateFunctionFactory::instance().get(
+        const auto & parameters = if_function->getParameters();
+        /// The name that the shards of a distributed query resolve the function to: `countDistinct` is `uniqExact`.
+        const auto name = QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
             function_name.substr(0, function_name.size() - combinator->getName().size()),
             NullsAction::EMPTY,
             argument_types,
-            if_function->getParameters(),
-            properties);
+            parameters,
+            getContext());
+        AggregateFunctionProperties properties;
+        auto function = AggregateFunctionFactory::instance().get(name, NullsAction::EMPTY, argument_types, parameters, properties);
 
         /// Not the same for a few functions with `Nullable` arguments, for example returning a `Tuple` or a state.
         if (!isSameType(*function->getResultType(), *if_function->getResultType()))
