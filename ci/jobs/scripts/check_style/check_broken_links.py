@@ -152,7 +152,7 @@ def load_ignore_list():
         for line in f:
             line = line.strip()
             if line and not line.startswith("#"):
-                ignored.append(line)
+                ignored.append(line.lower())
     return ignored
 
 
@@ -194,7 +194,7 @@ def collect_urls(added_lines):
         for url in extract_urls(path, line):
             if url in urls or not is_checkable(url):
                 continue
-            if any(url.startswith(prefix) for prefix in ignored):
+            if any(url.lower().startswith(prefix) for prefix in ignored):
                 continue
             # A link to a file of this repository that the change itself adds.
             same_repo = SAME_REPO_FILE_RE.match(url)
