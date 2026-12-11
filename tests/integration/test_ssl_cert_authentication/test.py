@@ -41,6 +41,7 @@ initiator = cluster.add_instance(
         "certs/ca-cert.pem",
     ],
     user_configs=["configs/initiator_users.xml"],
+    dictionaries=["configs/xml_cert_dictionary.xml"],
 )
 
 
@@ -870,6 +871,23 @@ def test_operator_configured_destination_keeps_server_certificate():
     finally:
         initiator.query("DROP DICTIONARY IF EXISTS collection_dictionary")
 
+    initiator.query("SYSTEM RELOAD DICTIONARY xml_cert_dictionary")
+    assert (
+        initiator.query("SELECT dictHas('xml_cert_dictionary', toUInt64(0))") == "1\n"
+    )
+
+    try:
+        initiator.query(
+            "CREATE DATABASE IF NOT EXISTS collection_remote_secure_database "
+            "ENGINE = RemoteSecure(cert_database)"
+        )
+        assert (
+            initiator.query("SELECT * FROM collection_remote_secure_database.one")
+            == "0\n"
+        )
+    finally:
+        initiator.query("DROP DATABASE IF EXISTS collection_remote_secure_database")
+
 
 def test_server_credentials_setting():
     allowed = {"allow_server_credentials_in_user_queries": 1}
@@ -893,6 +911,19 @@ def test_server_credentials_setting():
         )
     finally:
         initiator.query("DROP DICTIONARY IF EXISTS allowed_literal_dictionary")
+
+    # A database decides when it is created, so it is read here without the setting.
+    try:
+        initiator.query(
+            "CREATE DATABASE IF NOT EXISTS allowed_remote_secure_database "
+            "ENGINE = RemoteSecure('node:9440', 'system', 'john')",
+            settings=allowed,
+        )
+        assert (
+            initiator.query("SELECT * FROM allowed_remote_secure_database.one") == "0\n"
+        )
+    finally:
+        initiator.query("DROP DATABASE IF EXISTS allowed_remote_secure_database")
 
 
 def test_clickhouse_local_keeps_its_certificate():

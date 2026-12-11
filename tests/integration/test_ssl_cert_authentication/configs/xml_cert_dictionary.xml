@@ -1,0 +1,25 @@
+<clickhouse>
+    <!-- Defined in the server configuration, so it presents the certificate of `openSSL.client`. -->
+    <dictionary>
+        <name>xml_cert_dictionary</name>
+        <source>
+            <clickhouse>
+                <host>node</host>
+                <port>9440</port>
+                <secure>1</secure>
+                <user>john</user>
+                <db>system</db>
+                <table>one</table>
+            </clickhouse>
+        </source>
+        <layout>
+            <flat/>
+        </layout>
+        <lifetime>0</lifetime>
+        <structure>
+            <id>
+                <name>dummy</name>
+            </id>
+        </structure>
+    </dictionary>
+</clickhouse>

@@ -182,7 +182,8 @@ Cluster::Address::Address(
     replica_group = info.replica_group;
     port = parsed_host_port.second;
     secure = params.secure ? Protocol::Secure::Enable : Protocol::Secure::Disable;
-    send_client_certificate = params.send_client_certificate;
+    /// The flag matters only for a secure connection, so a plain address stays equal to the same address of a configured cluster.
+    send_client_certificate = params.send_client_certificate || !params.secure;
     bind_host = params.bind_host;
     priority = params.priority;
     if (info.is_local.has_value())

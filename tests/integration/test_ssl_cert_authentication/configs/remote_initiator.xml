@@ -58,6 +58,12 @@
             <database>system</database>
             <table>one</table>
         </cert_remote_aliases>
+        <cert_database>
+            <host>node</host>
+            <port>9440</port>
+            <user>john</user>
+            <database>system</database>
+        </cert_database>
         <cert_dictionary>
             <host>node</host>
             <port>9440</port>
