@@ -68,7 +68,7 @@ static DataTypePtr getTypeOfLiteral(const IColumn & column, size_t row, const Da
     if (which.isNullable())
     {
         if (column.isNullAt(row))
-            return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+            return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
         return getTypeOfLiteral(
             assert_cast<const ColumnNullable &>(column).getNestedColumn(), row, assert_cast<const DataTypeNullable &>(*type).getNestedType());
     }
@@ -113,7 +113,7 @@ static DataTypePtr getTypeOfLiteral(const IColumn & column, size_t row, const Da
         auto element_supertype = tryGetLeastSupertype(element_types);
         if (!element_supertype)
             return nullptr;
-        return std::make_shared<DataTypeArray>(std::move(element_supertype));
+        return make_intrusive<DataTypeArray>(std::move(element_supertype));
     }
 
     if (which.isTuple())
@@ -134,7 +134,7 @@ static DataTypePtr getTypeOfLiteral(const IColumn & column, size_t row, const Da
                 return nullptr;
             literal_element_types.push_back(std::move(element_type));
         }
-        return std::make_shared<DataTypeTuple>(std::move(literal_element_types));
+        return make_intrusive<DataTypeTuple>(std::move(literal_element_types));
     }
 
     return nullptr;
