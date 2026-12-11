@@ -7384,6 +7384,19 @@ Possible values:
 
 - string: name of preferred projection
 )", 0) \
+    DECLARE(Bool, optimize_use_projection_day_keys, true, R"(
+Allows an aggregate projection keyed by the day of a `DateTime` expression to serve a query that asks for another function of the same day.
+
+A key is the day of `t` when it is `toStartOfDay(t)`, `toDate(t)`, `toDate32(t)` or a `CAST` of `t` to `Date` or `Date32`. Functions such as `CAST(t AS Date)`, `toDate(t)`, `toStartOfDay(t)`, `toStartOfWeek(t)`, `toStartOfMonth(t)`, `toYYYYMM(t)` and `toYear(t)` have one value over a calendar day, so in the keys and in the filter of a query they are computed from such a key of the projection. Without this setting the projection is used only if the query contains the expression of the key itself.
+
+The function and the key must take the day in the same time zone, and the function is not computed from a key that disagrees with it on the zero `DateTime` value. For example, in a time zone east of UTC `toDate(t)` is not computed from the key `toStartOfDay(t)`, because `toStartOfDay` of the first hours of 1970-01-01 UTC is the start of the next day there. `DateTime64` expressions are not supported.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"26.12", false, true, "New setting to compute functions of a calendar day from a day key of an aggregate projection."}) \
     DECLARE(UInt64, max_projection_rows_to_use_projection_index, 1'000'000, R"(
 If the number of rows to read from the projection index is less than or equal to this threshold, ClickHouse will try to apply the projection index during query execution.
 )", 0, \

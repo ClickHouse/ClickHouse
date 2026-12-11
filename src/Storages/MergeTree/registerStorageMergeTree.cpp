@@ -2052,6 +2052,8 @@ Projections are stored inside the part directory. It's similar to an index but c
 2. Select the best feasible match, which contains the least granules to read.
 3. The query pipeline which uses projections will be different from the one that uses the original parts. If the projection is absent in some parts, we can add the pipeline to "project" it on the fly.
 
+A projection with `GROUP BY` can answer a query whose keys and filter are expressions of the keys of the projection. A key that is the day of a `DateTime` expression `t`, that is `toStartOfDay(t)`, `toDate(t)`, `toDate32(t)` or a `CAST` of `t` to `Date` or `Date32`, also answers a query with another function of the same day, such as `CAST(t AS Date)`, `toStartOfWeek(t)`, `toStartOfMonth(t)` or `toYear(t)`, if both take the day in the same time zone. The setting `optimize_use_projection_day_keys` controls it.
+
 ## Concurrent data access {#concurrent-data-access}
 
 For concurrent table access, we use multi-versioning. In other words, when a table is simultaneously read and updated, data is read from a set of parts that is current at the time of the query. There are no lengthy locks. Inserts do not get in the way of read operations.

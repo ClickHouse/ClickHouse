@@ -392,6 +392,13 @@ static MatchedTrees::Matches matchTreesImpl(
                                 const auto & children = parent->children;
                                 if (children.size() == num_children)
                                 {
+                                    /// The second argument of `CAST` is the name of the type as the query spells it, and
+                                    /// `CAST(x AS DATE)`, `CAST(x AS Date)` and `x::Date` are one calculation, so the types
+                                    /// are compared instead of the spellings. The names of the types are compared because
+                                    /// `equals` does not look at everything a type has, such as the time zone.
+                                    const bool is_cast_to_same_type = (func_name == "CAST" || func_name == "_CAST") && num_children == 2
+                                        && parent->result_type->getName() == frame.node->result_type->getName();
+
                                     bool all_children_matched = true;
                                     for (size_t i = 0; all_children_matched && i < num_children; ++i)
                                     {
@@ -399,6 +406,9 @@ static MatchedTrees::Matches matchTreesImpl(
                                         {
                                             const auto * inner_col = children[i]->column.get();
                                             const auto * outer_col = frame.node->children[i]->column.get();
+                                            if (i == 1 && is_cast_to_same_type && inner_col && outer_col)
+                                                continue;
+
                                             all_children_matched = inner_col && outer_col
                                                 && constantsMatch(
                                                     inner_col->getDataColumn(),
@@ -722,7 +732,8 @@ void applyActionsToSortDescription(
 std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>> resolveMatchedInputs(
     const MatchedTrees::Matches & matches,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & allowed_inputs,
-    const ActionsDAG::NodeRawConstPtrs & nodes)
+    const ActionsDAG::NodeRawConstPtrs & nodes,
+    const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> * substitutions)
 {
     struct Frame
     {
@@ -758,6 +769,14 @@ std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const Act
                         stack.pop();
                         continue;
                     }
+                }
+
+                /// The caller computes the node another way, so its children are not needed.
+                if (substitutions && substitutions->contains(frame.node))
+                {
+                    visited.insert(frame.node);
+                    stack.pop();
+                    continue;
                 }
             }
 
