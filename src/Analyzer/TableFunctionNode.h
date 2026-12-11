@@ -156,17 +156,19 @@ public:
     [[nodiscard]] bool isCompoundName() const { return is_compound_name; }
     void setIsCompoundName(bool value) { is_compound_name = value; }
 
-    /** The rows of the table function are constants that are written in the query in another form
-      * (see `tryBuildValuesFromUnionOfConstants`), not data that the query reads. The limits on reading
-      * (`max_rows_to_read`, `max_execution_speed` and the like) do not apply to them, as they do not apply
-      * to a query with no `FROM`.
+    /** The table function is `values` that stands for a chain of `UNION` of queries with no `FROM`
+      * (see `tryBuildValuesFromUnionOfConstants`): its rows are constants of the query, not data that the query reads.
+      * It is planned as the chain was, as far as reading is concerned:
+      * - the limits on reading (`max_rows_to_read`, `max_execution_speed` and the like) do not apply to the rows;
+      * - a row is counted in the progress of reading as one row of `system.one`, which a query with no `FROM` reads;
+      * - a query that reads nothing else is exempt from quotas, as a query that reads only `system.one` is.
       *
       * It does not take part in the comparison and in the hash of the node: the mark is not kept when the query
-      * is sent to another server as text, and the hash of the node must be the same there. The limits apply to the rows
-      * on that server, as they apply to a table function that is written in a query.
+      * is sent to another server as text, and the hash of the node must be the same there. That server reads the rows
+      * as it reads a table function that is written in a query.
       */
-    [[nodiscard]] bool isReadWithoutLimits() const { return is_read_without_limits; }
-    void setIsReadWithoutLimits(bool value) { is_read_without_limits = value; }
+    [[nodiscard]] bool isUnionOfConstants() const { return is_union_of_constants; }
+    void setIsUnionOfConstants(bool value) { is_union_of_constants = value; }
 
     /// Set table expression modifiers and update the storage snapshot metadata accordingly
     void setTableExpressionModifiers(TableExpressionModifiers table_expression_modifiers_value);
@@ -198,7 +200,7 @@ private:
     std::optional<TableExpressionModifiers> table_expression_modifiers;
     SettingsChanges settings_changes;
     bool is_compound_name = false;
-    bool is_read_without_limits = false;
+    bool is_union_of_constants = false;
 
     static constexpr size_t arguments_child_index = 0;
     static constexpr size_t children_size = arguments_child_index + 1;

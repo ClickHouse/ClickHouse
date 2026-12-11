@@ -84,3 +84,13 @@ b
 -- They apply to the table function that is written in the query
 -- Not replaced: the single query would read more columns than max_columns_to_read
 15
+-- The constants are counted as the rows of system.one that the queries with no FROM read: one byte for a row
+2
+195
+1
+-- Not replaced: a filter of system.one filters the rows of the queries with no FROM
+0
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL SELECT 3 AS `3` FROM system.one AS __table6 SETTINGS additional_table_filters = {\'system.one\':\'dummy != 0\'}
+-- Not replaced: the filter of the result is applied to every query of the chain, with the names of its columns
+5	1
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS x FROM system.one AS __table4) UNION ALL SELECT 3 AS x FROM system.one AS __table6 SETTINGS additional_result_filter = \'x != 2\'

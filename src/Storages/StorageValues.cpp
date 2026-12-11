@@ -1,6 +1,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageValues.h>
+#include <Processors/ISource.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Interpreters/ActionsDAG.h>
@@ -18,6 +19,37 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
+}
+
+namespace
+{
+
+/// Returns the rows of a chain of `UNION` of queries with no `FROM`, and reports to the progress of reading
+/// what the queries of the chain would: each of them reads one row of `system.one`, which is one byte.
+class UnionOfConstantsSource final : public ISource
+{
+public:
+    UnionOfConstantsSource(SharedHeader header, Chunk chunk_)
+        : ISource(std::move(header), /*enable_auto_progress=*/ false), chunk(std::move(chunk_))
+    {
+        addTotalRowsApprox(chunk.getNumRows());
+    }
+
+    String getName() const override { return "UnionOfConstants"; }
+
+protected:
+    Chunk generate() override
+    {
+        size_t rows = chunk.getNumRows();
+        if (rows)
+            progress(rows, rows);
+        return std::move(chunk);
+    }
+
+private:
+    Chunk chunk;
+};
+
 }
 
 StorageValues::StorageValues(
@@ -111,7 +143,10 @@ Pipe StorageValues::read(
         block.insert(res_block.getColumnOrSubcolumnByName(name));
 
     Chunk chunk(block.getColumns(), block.rows());
-    return Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(block.cloneEmpty()), std::move(chunk)));
+    auto header = std::make_shared<const Block>(block.cloneEmpty());
+    if (is_union_of_constants)
+        return Pipe(std::make_shared<UnionOfConstantsSource>(std::move(header), std::move(chunk)));
+    return Pipe(std::make_shared<SourceFromSingleChunk>(std::move(header), std::move(chunk)));
 }
 
 std::optional<UInt64> StorageValues::totalRows(ContextPtr) const

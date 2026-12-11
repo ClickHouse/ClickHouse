@@ -138,3 +138,20 @@ SELECT count() FROM values('x UInt8', 1, 2, 3) SETTINGS max_rows_to_read = 2; --
 
 SELECT '-- Not replaced: the single query would read more columns than max_columns_to_read';
 SELECT sum(x + y) FROM (SELECT 1 AS x, 2 AS y UNION ALL SELECT 2, 3 UNION ALL SELECT 3, 4 SETTINGS max_columns_to_read = 1);
+
+SELECT '-- The constants are counted as the rows of system.one that the queries with no FROM read: one byte for a row';
+SELECT count() FROM numbers(3) WHERE number IN (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3) SETTINGS max_rows_to_read = 6;
+SELECT count() FROM numbers(3) WHERE number IN (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3) SETTINGS max_rows_to_read = 5; -- { serverError TOO_MANY_ROWS }
+SELECT sum(length(s)) + sum(number) FROM numbers(2) CROSS JOIN (SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' AS s UNION ALL SELECT 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' UNION ALL SELECT 'cccccccccccccccccccccccccccccccc') SETTINGS max_bytes_to_read = 64, max_threads = 1;
+SELECT count() FROM numbers(3) WHERE toString(number) IN (SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' UNION ALL SELECT 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' UNION ALL SELECT '1') SETTINGS max_bytes_to_read = 27;
+SELECT count() FROM numbers(3) WHERE toString(number) IN (SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' UNION ALL SELECT 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' UNION ALL SELECT '1') SETTINGS max_bytes_to_read = 26; -- { serverError TOO_MANY_BYTES }
+
+SELECT '-- Not replaced: a filter of system.one filters the rows of the queries with no FROM';
+SELECT count() FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) SETTINGS additional_table_filters = {'system.one': 'dummy != 0'};
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS additional_table_filters = {'system.one': 'dummy != 0'};
+
+SELECT '-- Not replaced: the filter of the result is applied to every query of the chain, with the names of its columns';
+SELECT 1 AS x, 2 AS y UNION ALL SELECT 5 AS y, 1 AS x UNION ALL SELECT 3 AS x, 3 AS y SETTINGS additional_result_filter = 'x = 1 AND y = 5';
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT 1 AS x UNION ALL SELECT 2 AS x UNION ALL SELECT 3 AS x SETTINGS additional_result_filter = 'x != 2';

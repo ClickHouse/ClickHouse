@@ -6,6 +6,8 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/TableFunctionNode.h>
 
+#include <Access/Common/RowPolicyDefs.h>
+
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnTuple.h>
 
@@ -25,6 +27,7 @@
 #include <Functions/IFunction.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 
 #include <Parsers/ASTExpressionList.h>
@@ -37,6 +40,8 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsString additional_result_filter;
+    extern const SettingsMap additional_table_filters;
     extern const SettingsBool enable_scopes_for_with_statement;
     extern const SettingsString implicit_table_at_top_level;
     extern const SettingsUInt64 max_columns_to_read;
@@ -281,6 +286,18 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
     if (!settings[Setting::implicit_table_at_top_level].value.empty())
         return {};
 
+    /// A query with no `FROM` reads `system.one`, and what filters this table filters the rows of the chain.
+    /// Nothing filters the rows of the table function: neither a row policy on `system.one`,
+    /// nor a filter for it in `additional_table_filters`, which is not looked into here.
+    if (!settings[Setting::additional_table_filters].value.empty()
+        || context->getRowPolicyFilter(DatabaseCatalog::SYSTEM_DATABASE, "one", RowPolicyFilterType::SELECT_FILTER))
+        return {};
+
+    /// The filter of the result is applied to every query of a chain that is not a subquery,
+    /// and it refers to the columns by the names that they have in that query, not in the first one.
+    if (!settings[Setting::additional_result_filter].value.empty())
+        return {};
+
     /// With this setting disabled, the aliases from `WITH` of the outer queries are aliases of every inner query as well.
     /// An alias takes precedence over a column, so the columns of the table function could not be referred to by name:
     /// `WITH 99 AS c1 SELECT * FROM (SELECT 1 AS a UNION ALL ...)` would read 99 instead of the column `c1`.
@@ -394,8 +411,8 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
     }
 
     auto table_function = std::make_shared<TableFunctionNode>("values");
-    /// The rows are constants of the query: the limits on reading did not apply to them in the chain.
-    table_function->setIsReadWithoutLimits(true);
+    /// The rows are constants of the query: they are not read as the data of a table function is.
+    table_function->setIsUnionOfConstants(true);
     auto & arguments = table_function->getArguments().getNodes();
     arguments.reserve(rows + 1);
     arguments.push_back(std::make_shared<ConstantNode>(Field(structure)));

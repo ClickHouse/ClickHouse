@@ -2209,9 +2209,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         table_expression_query_info.table_expression = table_expression;
 
         /// The rows are constants of the query, not data to read: neither the limits of this query
-        /// nor the limits of the outer ones apply to them.
-        if (table_function_node && table_function_node->isReadWithoutLimits())
+        /// nor the limits of the outer ones apply to them, and they are counted in the progress of reading
+        /// as the rows of `system.one` that the queries of the chain would read.
+        if (table_function_node && table_function_node->isUnionOfConstants())
+        {
             table_expression_query_info.storage_limits = std::make_shared<const StorageLimitsList>();
+            typeid_cast<StorageValues &>(*storage).setIsUnionOfConstants();
+        }
         if (const auto & filter_actions = table_expression_data.getFilterActions())
             table_expression_query_info.filter_actions_dag = std::make_shared<const ActionsDAG>(filter_actions->clone());
 
@@ -4133,6 +4137,11 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
     {
         auto * table_node = table_expressions_stack[0]->as<TableNode>();
         if (table_node && shouldIgnoreQuota(*table_node))
+            select_query_options.ignore_quota = true;
+
+        /// It stands for a chain of queries each of which reads only `system.one`, and such a chain is exempt.
+        auto * table_function_node = table_expressions_stack[0]->as<TableFunctionNode>();
+        if (table_function_node && table_function_node->isUnionOfConstants())
             select_query_options.ignore_quota = true;
     }
 

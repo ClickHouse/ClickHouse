@@ -101,8 +101,8 @@ void TableFunctionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_
 
     buffer << ", table_function_name: " << table_function_name;
 
-    if (is_read_without_limits)
-        buffer << ", is_read_without_limits: 1";
+    if (is_union_of_constants)
+        buffer << ", is_union_of_constants: 1";
 
     if (table_expression_modifiers)
     {
@@ -186,7 +186,7 @@ QueryTreeNodePtr TableFunctionNode::cloneImpl() const
     result->settings_changes = settings_changes;
     result->unresolved_arguments_indexes = unresolved_arguments_indexes;
     result->is_compound_name = is_compound_name;
-    result->is_read_without_limits = is_read_without_limits;
+    result->is_union_of_constants = is_union_of_constants;
 
     return result;
 }
