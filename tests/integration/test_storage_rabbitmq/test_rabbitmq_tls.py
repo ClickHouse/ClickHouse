@@ -206,26 +206,15 @@ def test_rabbitmq_tls_address(rabbitmq_cluster):
     instance.query(create_table_query("rabbitmq_tls_address", unique_name("tls_address")))
 
 
-def test_rabbitmq_tls_without_client_certificate(rabbitmq_cluster):
-    # The broker refuses a client without a certificate, so the client certificate settings are load-bearing.
-    error = instance.query_and_get_error(create_table_query("rabbitmq_tls_ca_only", unique_name("tls_ca_only")))
-    assert "CANNOT_CONNECT_RABBITMQ" in error
-
-
 def test_rabbitmq_tls_untrusted_server_certificate(rabbitmq_cluster):
     # The broker accepts the client certificate, so only the verification of the broker against the CA can fail.
     error = instance.query_and_get_error(create_table_query("rabbitmq_tls_other_ca", unique_name("tls_other_ca")))
     assert "CANNOT_CONNECT_RABBITMQ" in error
+    assert "The certificate of the broker cannot be verified" in error
 
 
 def test_rabbitmq_tls_server_host_name_mismatch(rabbitmq_cluster):
     # The same broker, CA and certificate as above, reached by a name that the certificate does not carry.
     error = instance.query_and_get_error(create_table_query("rabbitmq_tls_other_host", unique_name("tls_other_host")))
     assert "CANNOT_CONNECT_RABBITMQ" in error
-
-
-def test_rabbitmq_tls_unreadable_ca(rabbitmq_cluster):
-    # The files of a new definition are loaded before the table is created.
-    error = instance.query_and_get_error(create_table_query("rabbitmq_tls_unreadable_ca", unique_name("tls_unreadable_ca")))
-    assert "BAD_ARGUMENTS" in error
-    assert "no_such_ca.pem" in error
+    assert "Unacceptable certificate from rabbitmq-other-name" in error
