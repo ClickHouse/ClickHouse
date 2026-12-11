@@ -47,58 +47,58 @@ StorageSystemReplicas::StorageSystemReplicas(const StorageID & table_id_)
 {
 
     ColumnsDescription description = {
-        { "database",                             std::make_shared<DataTypeString>(),   "Database name."},
-        { "table",                                std::make_shared<DataTypeString>(),   "Table name."},
-        { "uuid",                                 std::make_shared<DataTypeUUID>(),     "Table UUID."},
-        { "engine",                               std::make_shared<DataTypeString>(),   "Table engine name."},
-        { "is_leader",                            std::make_shared<DataTypeUInt8>(),    "Whether the replica is the leader. Multiple replicas can be leaders at the same time. "
+        { "database",                             make_intrusive<DataTypeString>(),   "Database name."},
+        { "table",                                make_intrusive<DataTypeString>(),   "Table name."},
+        { "uuid",                                 make_intrusive<DataTypeUUID>(),     "Table UUID."},
+        { "engine",                               make_intrusive<DataTypeString>(),   "Table engine name."},
+        { "is_leader",                            make_intrusive<DataTypeUInt8>(),    "Whether the replica is the leader. Multiple replicas can be leaders at the same time. "
                                                                                           "A replica can be prevented from becoming a leader using the merge_tree setting replicated_can_become_leader. "
                                                                                           "The leaders are responsible for scheduling background merges. "
                                                                                           "Note that writes can be performed to any replica that is not in read-only mode (see `is_readonly`), regardless of whether it is a leader. "
                                                                                           "A `SimpleReplicatedMergeTree` replica on read-only disks is not a leader: it does not assign merges and mutations."},
-        { "can_become_leader",                    std::make_shared<DataTypeUInt8>(),    "Whether the replica can be a leader. It cannot if the merge_tree setting replicated_can_become_leader is disabled, "
+        { "can_become_leader",                    make_intrusive<DataTypeUInt8>(),    "Whether the replica can be a leader. It cannot if the merge_tree setting replicated_can_become_leader is disabled, "
                                                                                           "or if it is a `SimpleReplicatedMergeTree` replica on read-only disks."},
-        { "is_readonly",                          std::make_shared<DataTypeUInt8>(),    "Whether the replica is in read-only mode. This mode is turned on if the config does not have sections with ClickHouse Keeper, "
+        { "is_readonly",                          make_intrusive<DataTypeUInt8>(),    "Whether the replica is in read-only mode. This mode is turned on if the config does not have sections with ClickHouse Keeper, "
                                                                                           "if an unknown error occurred when reinitializing sessions in ClickHouse Keeper, and during session reinitialization in ClickHouse Keeper. "
                                                                                           "A `SimpleReplicatedMergeTree` replica is also in read-only mode if its disks are read-only: such a replica has a session with ClickHouse Keeper "
                                                                                           "and it shows the data that another replica writes to the same storage, but it does not accept writes."},
-        { "readonly_start_time", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "The timestamp when the replica transitioned into readonly mode. Null if the replica is not in readonly mode." },
-        { "is_session_expired",                   std::make_shared<DataTypeUInt8>(),    "Whether the session with ClickHouse Keeper has expired. A replica with an expired session is in read-only mode until the session is reinitialized. "
+        { "readonly_start_time", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "The timestamp when the replica transitioned into readonly mode. Null if the replica is not in readonly mode." },
+        { "is_session_expired",                   make_intrusive<DataTypeUInt8>(),    "Whether the session with ClickHouse Keeper has expired. A replica with an expired session is in read-only mode until the session is reinitialized. "
                                                                                           "The opposite is not true: a replica can be in read-only mode while its session is valid, see `is_readonly`."},
-        { "future_parts",                         std::make_shared<DataTypeUInt32>(),   "The number of data parts that will appear as the result of INSERTs or merges that haven't been done yet."},
-        { "parts_to_check",                       std::make_shared<DataTypeUInt32>(),   "The number of data parts in the queue for verification. A part is put in the verification queue if there is suspicion that it might be damaged."},
-        { "zookeeper_name",                       std::make_shared<DataTypeString>(),   "The name of the [Zoo]Keeper cluster (possibly auxiliary one) where the table's metadata is stored"},
-        { "zookeeper_path",                       std::make_shared<DataTypeString>(),   "Path to table data in ClickHouse Keeper."},
-        { "replica_name",                         std::make_shared<DataTypeString>(),   "Replica name in ClickHouse Keeper. Different replicas of the same table have different names."},
-        { "replica_path",                         std::make_shared<DataTypeString>(),   "Path to replica data in ClickHouse Keeper. The same as concatenating 'zookeeper_path/replicas/replica_path'."},
-        { "columns_version",                      std::make_shared<DataTypeInt32>(),    "Version number of the table structure. Indicates how many times ALTER was performed. "
+        { "future_parts",                         make_intrusive<DataTypeUInt32>(),   "The number of data parts that will appear as the result of INSERTs or merges that haven't been done yet."},
+        { "parts_to_check",                       make_intrusive<DataTypeUInt32>(),   "The number of data parts in the queue for verification. A part is put in the verification queue if there is suspicion that it might be damaged."},
+        { "zookeeper_name",                       make_intrusive<DataTypeString>(),   "The name of the [Zoo]Keeper cluster (possibly auxiliary one) where the table's metadata is stored"},
+        { "zookeeper_path",                       make_intrusive<DataTypeString>(),   "Path to table data in ClickHouse Keeper."},
+        { "replica_name",                         make_intrusive<DataTypeString>(),   "Replica name in ClickHouse Keeper. Different replicas of the same table have different names."},
+        { "replica_path",                         make_intrusive<DataTypeString>(),   "Path to replica data in ClickHouse Keeper. The same as concatenating 'zookeeper_path/replicas/replica_path'."},
+        { "columns_version",                      make_intrusive<DataTypeInt32>(),    "Version number of the table structure. Indicates how many times ALTER was performed. "
                                                                                             "If replicas have different versions, it means some replicas haven't made all of the ALTERs yet."},
-        { "queue_size",                           std::make_shared<DataTypeUInt32>(),   "Size of the queue for operations waiting to be performed. Operations include inserting blocks of data, merges, and certain other actions. It usually coincides with future_parts."},
-        { "inserts_in_queue",                     std::make_shared<DataTypeUInt32>(),   "Number of inserts of blocks of data that need to be made. Insertions are usually replicated fairly quickly. If this number is large, it means something is wrong."},
-        { "merges_in_queue",                      std::make_shared<DataTypeUInt32>(),   "The number of merges waiting to be made. Sometimes merges are lengthy, so this value may be greater than zero for a long time."},
-        { "part_mutations_in_queue",              std::make_shared<DataTypeUInt32>(),   "The number of mutations waiting to be made."},
-        { "queue_oldest_time",                    std::make_shared<DataTypeDateTime>(), "If `queue_size` greater than 0, shows when the oldest operation was added to the queue."},
-        { "inserts_oldest_time",                  std::make_shared<DataTypeDateTime>(), "See `queue_oldest_time`."},
-        { "merges_oldest_time",                   std::make_shared<DataTypeDateTime>(), "See `queue_oldest_time`."},
-        { "part_mutations_oldest_time",           std::make_shared<DataTypeDateTime>(), "See `queue_oldest_time`."},
-        { "oldest_part_to_get",                   std::make_shared<DataTypeString>(),   "The name of the part to fetch from other replicas obtained from the oldest GET_PARTS entry in the replication queue."},
-        { "oldest_part_to_merge_to",              std::make_shared<DataTypeString>(),   "The result part name to merge to obtained from the oldest MERGE_PARTS entry in the replication queue."},
-        { "oldest_part_to_mutate_to",             std::make_shared<DataTypeString>(),   "The result part name to mutate to obtained from the oldest MUTATE_PARTS entry in the replication queue."},
-        { "log_max_index",                        std::make_shared<DataTypeUInt64>(),   "Maximum entry number in the log of general activity. This column and the next three (`log_pointer`, `total_replicas`, `active_replicas`) have a non-zero value only where there is an active session with ClickHouse Keeper."},
-        { "log_pointer",                          std::make_shared<DataTypeUInt64>(),   "Maximum entry number in the log of general activity that the replica copied to its execution queue, plus one. "
+        { "queue_size",                           make_intrusive<DataTypeUInt32>(),   "Size of the queue for operations waiting to be performed. Operations include inserting blocks of data, merges, and certain other actions. It usually coincides with future_parts."},
+        { "inserts_in_queue",                     make_intrusive<DataTypeUInt32>(),   "Number of inserts of blocks of data that need to be made. Insertions are usually replicated fairly quickly. If this number is large, it means something is wrong."},
+        { "merges_in_queue",                      make_intrusive<DataTypeUInt32>(),   "The number of merges waiting to be made. Sometimes merges are lengthy, so this value may be greater than zero for a long time."},
+        { "part_mutations_in_queue",              make_intrusive<DataTypeUInt32>(),   "The number of mutations waiting to be made."},
+        { "queue_oldest_time",                    make_intrusive<DataTypeDateTime>(), "If `queue_size` greater than 0, shows when the oldest operation was added to the queue."},
+        { "inserts_oldest_time",                  make_intrusive<DataTypeDateTime>(), "See `queue_oldest_time`."},
+        { "merges_oldest_time",                   make_intrusive<DataTypeDateTime>(), "See `queue_oldest_time`."},
+        { "part_mutations_oldest_time",           make_intrusive<DataTypeDateTime>(), "See `queue_oldest_time`."},
+        { "oldest_part_to_get",                   make_intrusive<DataTypeString>(),   "The name of the part to fetch from other replicas obtained from the oldest GET_PARTS entry in the replication queue."},
+        { "oldest_part_to_merge_to",              make_intrusive<DataTypeString>(),   "The result part name to merge to obtained from the oldest MERGE_PARTS entry in the replication queue."},
+        { "oldest_part_to_mutate_to",             make_intrusive<DataTypeString>(),   "The result part name to mutate to obtained from the oldest MUTATE_PARTS entry in the replication queue."},
+        { "log_max_index",                        make_intrusive<DataTypeUInt64>(),   "Maximum entry number in the log of general activity. This column and the next three (`log_pointer`, `total_replicas`, `active_replicas`) have a non-zero value only where there is an active session with ClickHouse Keeper."},
+        { "log_pointer",                          make_intrusive<DataTypeUInt64>(),   "Maximum entry number in the log of general activity that the replica copied to its execution queue, plus one. "
                                                                                              "If log_pointer is much smaller than log_max_index, something is wrong."},
-        { "last_queue_update",                    std::make_shared<DataTypeDateTime>(), "When the queue was updated last time."},
-        { "absolute_delay",                       std::make_shared<DataTypeUInt64>(),   "How big lag in seconds the current replica has."},
-        { "total_replicas",                       std::make_shared<DataTypeUInt32>(),    "The total number of known replicas of this table."},
-        { "active_replicas",                      std::make_shared<DataTypeUInt32>(),    "The number of replicas of this table that have a session in ClickHouse Keeper (i.e., the number of functioning replicas)."},
-        { "lost_part_count",                      std::make_shared<DataTypeUInt64>(),   "The number of data parts lost in the table by all replicas in total since table creation. Value is persisted in ClickHouse Keeper and can only increase."},
-        { "last_queue_update_exception",          std::make_shared<DataTypeString>(),   "When the queue contains broken entries. Especially important when ClickHouse breaks backward compatibility between versions and log entries written by newer versions aren't parseable by old versions."},
-        { "zookeeper_exception",                  std::make_shared<DataTypeString>(),   "The last exception message, got if the error happened when fetching the info from ClickHouse Keeper."},
-        { "replica_is_active",                    std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt8>()), "Map between replica name and is replica active."}
+        { "last_queue_update",                    make_intrusive<DataTypeDateTime>(), "When the queue was updated last time."},
+        { "absolute_delay",                       make_intrusive<DataTypeUInt64>(),   "How big lag in seconds the current replica has."},
+        { "total_replicas",                       make_intrusive<DataTypeUInt32>(),    "The total number of known replicas of this table."},
+        { "active_replicas",                      make_intrusive<DataTypeUInt32>(),    "The number of replicas of this table that have a session in ClickHouse Keeper (i.e., the number of functioning replicas)."},
+        { "lost_part_count",                      make_intrusive<DataTypeUInt64>(),   "The number of data parts lost in the table by all replicas in total since table creation. Value is persisted in ClickHouse Keeper and can only increase."},
+        { "last_queue_update_exception",          make_intrusive<DataTypeString>(),   "When the queue contains broken entries. Especially important when ClickHouse breaks backward compatibility between versions and log entries written by newer versions aren't parseable by old versions."},
+        { "zookeeper_exception",                  make_intrusive<DataTypeString>(),   "The last exception message, got if the error happened when fetching the info from ClickHouse Keeper."},
+        { "replica_is_active",                    make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt8>()), "Map between replica name and is replica active."}
     };
 
     description.setAliases({
-        {"readonly_duration", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "if(isNull(readonly_start_time), NULL, now() - readonly_start_time)"},
+        {"readonly_duration", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "if(isNull(readonly_start_time), NULL, now() - readonly_start_time)"},
     });
 
     StorageInMemoryMetadata storage_metadata;
@@ -110,8 +110,8 @@ StorageSystemReplicas::StorageSystemReplicas(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemReplicas::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -168,10 +168,10 @@ void ReadFromSystemReplicas::applyFilters(ActionDAGNodes added_filter_nodes)
     {
         Block block_to_filter
         {
-            { ColumnString::create(), std::make_shared<DataTypeString>(), "database" },
-            { ColumnString::create(), std::make_shared<DataTypeString>(), "table" },
-            { ColumnString::create(), std::make_shared<DataTypeUUID>(), "uuid" },
-            { ColumnString::create(), std::make_shared<DataTypeString>(), "engine" },
+            { ColumnString::create(), make_intrusive<DataTypeString>(), "database" },
+            { ColumnString::create(), make_intrusive<DataTypeString>(), "table" },
+            { ColumnString::create(), make_intrusive<DataTypeUUID>(), "uuid" },
+            { ColumnString::create(), make_intrusive<DataTypeString>(), "engine" },
         };
 
         /// Read the conditions on `database` and `table` before the filter below is built: that
@@ -329,10 +329,10 @@ void ReadFromSystemReplicas::initializePipeline(QueryPipelineBuilder & pipeline,
     {
         Block filtered_block
         {
-            { col_database, std::make_shared<DataTypeString>(), "database" },
-            { col_table, std::make_shared<DataTypeString>(), "table" },
-            { col_uuid, std::make_shared<DataTypeUUID>(), "uuid" },
-            { col_engine, std::make_shared<DataTypeString>(), "engine" },
+            { col_database, make_intrusive<DataTypeString>(), "database" },
+            { col_table, make_intrusive<DataTypeString>(), "table" },
+            { col_uuid, make_intrusive<DataTypeUUID>(), "uuid" },
+            { col_engine, make_intrusive<DataTypeString>(), "engine" },
         };
 
         if (virtual_columns_filter)

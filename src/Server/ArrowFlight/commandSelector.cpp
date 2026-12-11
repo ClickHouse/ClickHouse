@@ -703,7 +703,7 @@ static SQLSet commandGetTables(const arrow::flight::protocol::sql::CommandGetTab
 
         block.getByPosition(table_schema_pos) = ColumnWithTypeAndName(
             std::move(new_column),
-            std::make_shared<DataTypeString>(),
+            make_intrusive<DataTypeString>(),
             table_schema_column.name);
     };
 
