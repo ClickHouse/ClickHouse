@@ -10,6 +10,11 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #endif
 
+namespace DB::ErrorCodes
+{
+extern const int ACCESS_DENIED;
+}
+
 using namespace DB;
 using Iceberg::BlobStorageDescription;
 using Iceberg::IcebergPathFromMetadata;
@@ -288,6 +293,55 @@ TEST(IcebergPathResolver, EmptyComponents)
     check({"object storage", "s3://bucket/x/t", "x/t", s3Storage(), "s3://bucket/x//t/data/a", "x//t/data/a"});
     check({"local", "/w/t", "w/t", localStorage(), "/w//t/data/a", "w/t/data/a"});
     check({"hdfs", "hdfs://nn/x/t", "/x/t", hdfsStorage(), "hdfs://nn/x/t/data//a", "/x/t/data//a"});
+}
+
+/// A call allowed by a source grant with a filter uses only the files inside the table root.
+TEST(IcebergPathResolver, RejectsPathsOutsideTableRoot)
+{
+    auto confined = [](BlobStorageDescription storage)
+    {
+        storage.reject_paths_outside_table_root = true;
+        return storage;
+    };
+    auto expect_access_denied = [](const IcebergPathResolver & resolver, const String & path)
+    {
+        try
+        {
+            std::ignore = resolver.resolve(metadataPath(path));
+            ADD_FAILURE() << path << " is resolved";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::ACCESS_DENIED) << path;
+        }
+    };
+
+    const String location = "s3://bucket/dir/t";
+    const std::vector<std::pair<String, String>> outside = {
+        {"s3://bucket/other/a.parquet", "other/a.parquet"},
+        {"s3://other/dir/t/data/a.parquet", "s3://other/dir/t/data/a.parquet"},
+        {"s3://bucket/dir/t/data/../../x", "dir/t/data/../../x"},
+        {"s3://bucket/dir/t//x", "dir/t//x"},
+        {"s3://bucket/dir/t/./x", "dir/t/./x"},
+    };
+
+    IcebergPathResolver s3(location, "dir/t", confined(s3Storage(/* allow_foreign_namespaces */ true)));
+    EXPECT_EQ(s3.resolve(metadataPath("s3://bucket/dir/t/data/a.parquet")), "dir/t/data/a.parquet");
+    for (const auto & [path, _] : outside)
+        expect_access_denied(s3, path);
+
+    IcebergPathResolver unconfined(location, "dir/t", s3Storage(/* allow_foreign_namespaces */ true));
+    EXPECT_EQ(unconfined.resolve(metadataPath("s3://bucket/dir/t/data/a.parquet")), "dir/t/data/a.parquet");
+    for (const auto & [path, resolved] : outside)
+        EXPECT_EQ(unconfined.resolve(metadataPath(path)), resolved) << path;
+
+    IcebergPathResolver local("/ufp/t", "/ufp/t", confined(localStorage()));
+    EXPECT_EQ(local.resolve(metadataPath("/ufp/t/data/a")), "/ufp/t/data/a");
+    expect_access_denied(local, "/ufp/secret/a");
+
+    IcebergPathResolver bucket_root("s3://bucket", "", confined(s3Storage(/* allow_foreign_namespaces */ true)));
+    EXPECT_EQ(bucket_root.resolve(metadataPath("s3://bucket/data/a.parquet")), "data/a.parquet");
+    expect_access_denied(bucket_root, "s3://other/data/a.parquet");
 }
 
 TEST(IcebergPathResolver, TryStorageIdentity)

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
@@ -152,13 +153,14 @@ Iceberg::ManifestFileCacheableInfo getManifestFile(
     const IcebergPathFromMetadata & filename)
 {
     const bool use_iceberg_metadata_cache = useMetadataCacheForManifestFiles(persistent_table_components, local_context);
+    const String storage_path = persistent_table_components.path_resolver.resolve(filename);
 
     auto create_fn = [&, use_iceberg_metadata_cache]()
     {
         ProfileEvents::increment(ProfileEvents::IcebergManifestFilesRead);
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergManifestFilesReadMicroseconds);
 
-        RelativePathWithMetadata manifest_object_info(persistent_table_components.path_resolver.resolve(filename));
+        RelativePathWithMetadata manifest_object_info(storage_path);
         /// `manifest_length` is not always exact, so the manifest is read to the end without a size.
         manifest_object_info.metadata = ObjectMetadata::fromTableRecords(std::nullopt);
 
@@ -275,13 +277,14 @@ ManifestFileCacheKeys getManifestList(
 
     bool use_iceberg_metadata_cache
         = (persistent_table_components.metadata_cache && log_level < DB::IcebergMetadataLogLevel::ManifestListMetadata);
+    const String storage_path = persistent_table_components.path_resolver.resolve(filename);
 
     auto create_fn = [&, use_iceberg_metadata_cache]()
     {
         ProfileEvents::increment(ProfileEvents::IcebergManifestListsRead);
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergManifestListsReadMicroseconds);
 
-        RelativePathWithMetadata object_info(persistent_table_components.path_resolver.resolve(filename));
+        RelativePathWithMetadata object_info(storage_path);
 
         auto read_settings = local_context->getReadSettings();
         /// Do not utilize filesystem cache if more precise cache enabled
@@ -505,8 +508,12 @@ void ManifestFilesPrefetcher::fill()
 
         std::optional<ManifestFileCacheableInfo> cached;
         if (use_metadata_cache)
+        {
+            /// The cache is keyed by the metadata path, so the path is resolved before a lookup: the resolver may refuse it.
+            std::ignore = persistent_table_components.path_resolver.resolve(manifest.manifest_file_path);
             cached = persistent_table_components.metadata_cache->tryGetManifestFile(
                 IcebergMetadataFilesCache::getKey(*persistent_table_components.table_uuid, manifest.manifest_file_path.serialize()));
+        }
 
         const size_t known_bytes = manifest.manifest_file_byte_size;
         const size_t bytes = cached ? 0 : (known_bytes != 0 ? known_bytes : max_manifest_bytes_in_flight);

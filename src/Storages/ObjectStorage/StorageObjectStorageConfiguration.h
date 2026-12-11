@@ -171,6 +171,10 @@ public:
 
     [[nodiscard]] virtual bool supportsFullyQualifiedPaths() const { return false; }
 
+    /// Set by a data lake table function whose call only a grant with a filter, matched against its typed URI, allows.
+    void setSourceAccessFiltered() { source_access_filtered = true; }
+    [[nodiscard]] bool isSourceAccessFiltered() const { return source_access_filtered; }
+
     [[nodiscard]] virtual bool supportsTotalRows(ContextPtr, ObjectStorageType) const { return false; }
     virtual std::optional<size_t> totalRows(ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) { return {}; }
     [[nodiscard]] virtual bool supportsTotalBytes(ContextPtr, ObjectStorageType) const { return false; }
@@ -508,6 +512,8 @@ private:
     // Path used for reading, by default it is the same as `getRawPath`
     // When using `partition_strategy=hive`, a recursive reading pattern will be appended `'table_root/**.parquet'
     Path read_path;
+
+    bool source_access_filtered = false;
 };
 
 using StorageObjectStorageConfigurationPtr = std::shared_ptr<StorageObjectStorageConfiguration>;

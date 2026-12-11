@@ -5,6 +5,8 @@
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
 
+#include <Access/Common/AccessType.h>
+#include <Access/ContextAccess.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Interpreters/Context.h>
@@ -173,6 +175,20 @@ StorageObjectStorageConfigurationPtr TableFunctionObjectStorage<Definition, Conf
 }
 
 template <typename Definition, typename Configuration, bool is_data_lake>
+void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::confinePathsIfSourceGrantFiltered(
+    const ContextPtr & context, bool is_insert_query) const
+{
+    if constexpr (is_data_lake)
+    {
+        /// An HDFS grant filters the authority only, which no path of the metadata can leave.
+        const auto source = getSourceAccessObject();
+        if (source && *source != AccessTypeObjects::Source::HDFS
+            && !context->getAccess()->isGranted(is_insert_query ? AccessType::WRITE : AccessType::READ, toStringSource(*source)))
+            configuration->setSourceAccessFiltered();
+    }
+}
+
+template <typename Definition, typename Configuration, bool is_data_lake>
 VectorWithMemoryTracking<size_t> TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::skipAnalysisForArguments(
     const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
 {
@@ -229,6 +245,7 @@ ColumnsDescription TableFunctionObjectStorage<
 {
     if (configuration->structure == "auto")
     {
+        confinePathsIfSourceGrantFiltered(context, /*is_insert_query*/ false);
         configuration->check(context);
         auto storage = getObjectStorage(context, /*create_readonly=*/ true);
         configuration->lazyInitializeIfNeeded(object_storage, context);
@@ -266,6 +283,8 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     bool is_insert_query) const
 {
     chassert(configuration);
+    if (cached_columns.empty())
+        confinePathsIfSourceGrantFiltered(context, is_insert_query);
     ColumnsDescription columns;
 
     if (configuration->structure != "auto")

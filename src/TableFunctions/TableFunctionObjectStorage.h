@@ -95,6 +95,9 @@ protected:
     ObjectStoragePtr getObjectStorage(const ContextPtr & context, bool create_readonly) const;
     StorageObjectStorageConfigurationPtr getConfiguration(ContextPtr context) const;
 
+    /// The source grant was matched against the typed URI only, so a data lake must not use the files its metadata names elsewhere.
+    void confinePathsIfSourceGrantFiltered(const ContextPtr & context, bool is_insert_query) const;
+
     static std::shared_ptr<Settings> createEmptySettings();
 
     mutable StorageObjectStorageConfigurationPtr configuration;

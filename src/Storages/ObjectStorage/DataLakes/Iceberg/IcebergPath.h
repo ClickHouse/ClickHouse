@@ -84,6 +84,9 @@ struct BlobStorageDescription
     /// only address its own namespace, and stripping the namespace from the path would read an
     /// object with the same key in the wrong bucket.
     bool reject_foreign_namespaces = false;
+    /// A path that resolves outside the table root is refused: the source grant of the call was matched against the
+    /// table's URI only, through a filter.
+    bool reject_paths_outside_table_root = false;
 
     static BlobStorageDescription fromConfiguration(const DB::StorageObjectStorageConfiguration & configuration);
 
@@ -203,6 +206,7 @@ private:
     [[nodiscard]] bool isInForeignNamespace(const String & raw_path) const;
     [[nodiscard]] ParsedPath parse(std::string_view path) const;
     [[nodiscard]] std::optional<String> resolveImpl(const String & raw_path) const;
+    [[nodiscard]] bool isInsideTableRoot(std::string_view storage_path) const;
     [[noreturn]] void throwUnresolvable(const IcebergPathFromMetadata & metadata_path) const;
 
     String table_location;

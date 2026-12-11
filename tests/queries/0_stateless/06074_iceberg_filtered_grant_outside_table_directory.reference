@@ -1,0 +1,24 @@
+-- an unfiltered grant reads the table, and the metadata cache holds its manifest list and manifests
+secret
+-- a filtered grant reads its own table
+own
+-- the manifest list is in another directory
+ACCESS_DENIED
+secret
+-- the manifest list is in another bucket
+ACCESS_DENIED
+-- the structure, with the manifest list in the cache
+ACCESS_DENIED
+ACCESS_DENIED
+-- the manifests, in the cache
+ACCESS_DENIED
+-- through a cluster
+ACCESS_DENIED
+-- an insert into a table whose metadata names a data directory elsewhere
+ACCESS_DENIED
+0
+-- local
+ACCESS_DENIED
+secret
+-- a table created from the function is not confined
+secret
