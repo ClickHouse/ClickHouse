@@ -17,7 +17,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <ranges>
 #include <utility>
 
 namespace CurrentMetrics
@@ -48,9 +47,10 @@ namespace FailPoints
     extern const char distributed_plan_cancel_query_lost[];
 }
 
-RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, size_t workers, ContextPtr context_,
+RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
     DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
     : unique_query_id(std::move(unique_query_id_))
+    , query_lease_ms(query_lease_ms_)
     , context(std::move(context_))
     , query_status(context->getProcessListElement())
     , cancellation(std::move(cancellation_))
@@ -65,7 +65,7 @@ RemoteTaskTracker::~RemoteTaskTracker()
 {
     {
         std::lock_guard g(lock);
-        stopping = true;
+        polls_stopped = true;
     }
     state_changed.notify_all();
     /// wait() joins the poll threads (needed: they run while logger/lock/context are
@@ -85,7 +85,8 @@ void RemoteTaskTracker::registerTask(const String & stage_name, RunningTaskInfo 
 {
     auto task_name = task_info.task_id;
     std::lock_guard g(lock);
-    registered_tasks.try_emplace(task_name, RegisteredTask{.stage_name = stage_name, .info = std::move(task_info)});
+    if (!registered_tasks.try_emplace(task_name, RegisteredTask{.stage_name = stage_name, .info = std::move(task_info)}).second)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Task {} is registered twice", task_name);
 
     if (!all_stages.contains(stage_name))
         all_stages[stage_name] = std::make_shared<StageInfo>(stage_name);
@@ -95,17 +96,19 @@ void RemoteTaskTracker::registerTask(const String & stage_name, RunningTaskInfo 
 void RemoteTaskTracker::markStarted(const String & task_name)
 {
     std::lock_guard g(lock);
-    if (auto it = registered_tasks.find(task_name); it != registered_tasks.end())
-        it->second.started = true;
+    auto it = registered_tasks.find(task_name);
+    if (it == registered_tasks.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Task {} is started without being registered", task_name);
+    it->second.started = true;
 }
 
-std::optional<String> RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms)
+std::optional<String> RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token)
 {
     {
         std::lock_guard g(lock);
         if (cancel_started)
             return std::nullopt;
-        auto [it, inserted] = opened_workers.try_emplace(endpoint_uri, OpenedWorker{.token = token, .lease_ms = lease_ms, .polling = true});
+        auto [it, inserted] = opened_workers.try_emplace(endpoint_uri, OpenedWorker{.token = token, .polling = true});
         if (!inserted)
             return it->second.token;
     }
@@ -113,16 +116,15 @@ std::optional<String> RemoteTaskTracker::addOpenedWorker(const String & endpoint
     try
     {
         /// `this`: the destructor joins `thread_pool` before the members are destroyed.
-        thread_pool.scheduleOrThrow([this, endpoint_uri, token, lease_ms]
+        thread_pool.scheduleOrThrow([this, endpoint_uri, token]
         {
             ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
             try
             {
-                pollWorker(endpoint_uri, token, lease_ms);
+                pollWorker(endpoint_uri, token);
             }
             catch (...)
             {
-                /// recordFailure logs and stores the exception. Ok.
                 recordFailure(std::current_exception());
             }
             stopPolling(endpoint_uri);
@@ -170,8 +172,7 @@ bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UI
     }
     else
     {
-        /// Poll with timeout instead of blocking indefinitely, so that
-        /// checkCancelled can detect worker failures stored in first_exception.
+        /// Wakes up every 100 ms, so `checkCancelled` throws a failure recorded meanwhile.
         while (finished.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
             checkCancelled();
         stage_finished = true;
@@ -238,8 +239,7 @@ void RemoteTaskTracker::cancel()
         for (const auto & [_, task] : registered_tasks)
             if (is_unfinished(task))
                 unfinished.push_back(task.info);
-        for (const auto & endpoint_uri : worker_tokens | std::views::keys)
-            opened_workers.at(endpoint_uri).cleaned_up = true;
+        polls_stopped = true;
     }
     state_changed.notify_all();
     for (const auto & task : unfinished)
@@ -270,7 +270,6 @@ void RemoteTaskTracker::recordTaskFailureOnce(const RunningTaskInfo & task, cons
     const int code = task_status.error_code != 0 ? task_status.error_code : ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
     recordFailure(std::make_exception_ptr(Exception(code, "Task {} did not finish successfully (status: {}): {}",
         task.task_id, task_status.status, task_status.error_message)));
-    /// Mark only after the record, otherwise a concurrent poll could skip the task before its failure is recorded.
     std::lock_guard g(lock);
     tasks_with_recorded_failure.insert(task.task_id);
 }
@@ -346,10 +345,10 @@ void RemoteTaskTracker::handleWorkerLogs(const RunningTaskInfo & task, Distribut
             newly_dropped, task.endpoint_uri));
 }
 
-bool RemoteTaskTracker::pollingStopped(const String & endpoint_uri)
+bool RemoteTaskTracker::pollingStopped()
 {
     std::lock_guard g(lock);
-    return stopping || opened_workers.at(endpoint_uri).cleaned_up;
+    return polls_stopped;
 }
 
 void RemoteTaskTracker::stopPolling(const String & endpoint_uri)
@@ -361,14 +360,14 @@ void RemoteTaskTracker::stopPolling(const String & endpoint_uri)
     state_changed.notify_all();
 }
 
-void RemoteTaskTracker::pollWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms)
+void RemoteTaskTracker::pollWorker(const String & endpoint_uri, const String & token)
 {
     /// The poll renews the lease, so it returns at least three times per lease.
-    const UInt64 wait_ms = std::min(MAX_POLL_WAIT_MS, lease_ms / 3);
+    const UInt64 wait_ms = std::min(MAX_POLL_WAIT_MS, query_lease_ms / 3);
     Strings acknowledged;
     auto replied_at = std::chrono::steady_clock::now();
     bool failure_logged = false;
-    while (!pollingStopped(endpoint_uri))
+    while (!pollingStopped())
     {
         DistributedQueryTaskStatuses reply;
         try
@@ -378,10 +377,10 @@ void RemoteTaskTracker::pollWorker(const String & endpoint_uri, const String & t
         }
         catch (...)
         {
-            if (pollingStopped(endpoint_uri))
+            if (pollingStopped())
                 return;
             const auto silent_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - replied_at).count();
-            if (static_cast<UInt64>(silent_ms) >= lease_ms)
+            if (static_cast<UInt64>(silent_ms) >= query_lease_ms)
             {
                 LOG_WARNING(logger, "The stateless worker {} has not answered the status polls of query {} for {} ms", endpoint_uri,
                     unique_query_id, silent_ms);
@@ -392,10 +391,7 @@ void RemoteTaskTracker::pollWorker(const String & endpoint_uri, const String & t
             if (!std::exchange(failure_logged, true))
                 tryLogCurrentException(logger, fmt::format("Polling query {} on {}, retrying", unique_query_id, endpoint_uri), LogsLevel::information);
             std::unique_lock g(lock);
-            state_changed.wait_for(g, std::chrono::milliseconds(POLL_RETRY_PAUSE_MS), [&]() TSA_NO_THREAD_SAFETY_ANALYSIS
-            {
-                return stopping || opened_workers.at(endpoint_uri).cleaned_up;
-            });
+            state_changed.wait_for(g, std::chrono::milliseconds(POLL_RETRY_PAUSE_MS), [&]() TSA_NO_THREAD_SAFETY_ANALYSIS { return polls_stopped; });
             continue;
         }
 

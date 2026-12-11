@@ -12,7 +12,6 @@
 #include <base/defines.h>
 #include <base/types.h>
 
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <exception>
@@ -34,9 +33,9 @@ public:
         String task_id;
     };
 
-    /// One poll thread for each of the query's `workers`.
-    RemoteTaskTracker(String unique_query_id_, size_t workers, ContextPtr context_, DistributedQueryCancellationPtr cancellation_,
-        StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
+    /// One poll thread for each of the query's `workers`; the query is open on them with a lease of `query_lease_ms_`.
+    RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
+        DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
     /// Ends the polls of workers the query was not cleaned up on.
     ~RemoteTaskTracker();
 
@@ -50,10 +49,9 @@ public:
     /// Marks a registered task whose worker accepted its batch, so the teardown waits for its end.
     void markStarted(const String & task_name);
 
-    /// Records that the query is open under `token` on the worker with a lease of `lease_ms`, starts polling the worker, and returns
-    /// the token its tasks start under there: the endpoint's first one. Nothing once `cancel` started; the caller cleans up a token
-    /// not returned.
-    [[nodiscard]] std::optional<String> addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms);
+    /// Records that the query is open under `token` on the worker, starts polling the worker, and returns the token its tasks
+    /// start under there: the endpoint's first one. Nothing once `cancel` started; the caller cleans up a token not returned.
+    [[nodiscard]] std::optional<String> addOpenedWorker(const String & endpoint_uri, const String & token);
 
     [[nodiscard]] bool cancelStarted();
 
@@ -61,9 +59,8 @@ public:
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
 
     /// Tears the query down on its workers, once: `cancel_query` to each worker with tasks that have not ended, a wait of at most
-    /// `TEARDOWN_WAIT_MS` for the polls to get the final statuses of its started tasks, then `cleanup_query` to every worker the
-    /// query was opened on, which ends its poll. It can run on the killed query's own thread, so its requests skip the query
-    /// cancellation check.
+    /// `TEARDOWN_WAIT_MS` for the polls to get the final statuses of its started tasks, then the end of the polls and
+    /// `cleanup_query` to every worker the query was opened on.
     void cancel();
 
     /// Applies a status of the task: forwards its progress and logs, records its failure, and counts it finished, which wakes
@@ -71,15 +68,11 @@ public:
     bool applyTaskUpdate(const String & unique_task_id, DistributedQueryTaskStatus update);
 
 private:
-    /// Record a task's failed status under the worker's error code, so the client sees it and the
-    /// record can rank it. A status other than `Failed` or `Failing` carries no code and gets the
-    /// generic remote error code, which ranks below a known root cause. A failing task reports its
-    /// failure on every poll until it ends, but it is recorded once.
+    /// Records a failed or failing status under the worker's error code, so the client sees it and the record can rank it. A
+    /// failing task reports its failure on every poll until it ends, but it is recorded once.
     void recordTaskFailureOnce(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status);
 
-    /// Log the exception, record it as the query's failure, and request cancellation. The poll
-    /// threads call it from their catch blocks, so a failure there surfaces through
-    /// `checkCancelled` instead of escaping the thread and terminating the server.
+    /// Logs the exception, records it as the query's failure and requests cancellation, so `checkCancelled` throws it.
     void recordFailure(std::exception_ptr exception);
 
     void checkCancelled();
@@ -93,10 +86,9 @@ private:
 
     /// Polls the worker with `get_statuses` until the query is cleaned up there or the tracker is destroyed. Each request
     /// acknowledges the ended tasks of the previous reply. A failed request is sent again; no reply for a lease fails the query.
-    void pollWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms);
+    void pollWorker(const String & endpoint_uri, const String & token);
 
-    /// The query is cleaned up on the worker, or the tracker is destroyed.
-    bool pollingStopped(const String & endpoint_uri);
+    bool pollingStopped();
 
     void stopPolling(const String & endpoint_uri);
 
@@ -125,6 +117,7 @@ private:
     using StageInfoPtr = std::shared_ptr<StageInfo>;
 
     const String unique_query_id;
+    const UInt64 query_lease_ms;
     ContextPtr context;
     QueryStatusPtr query_status;
 
@@ -144,15 +137,11 @@ private:
     struct OpenedWorker
     {
         String token;
-        UInt64 lease_ms = 0;
         bool polling = false;
-        /// `cleanup_query` is sent, so the poll ends.
-        bool cleaned_up = false;
     };
     /// The workers the query is open on, by endpoint.
     UnorderedMapWithMemoryTracking<String, OpenedWorker> opened_workers TSA_GUARDED_BY(lock);
     /// Per task: where the next batch should start and how many worker drops were already reported.
-    /// Kept after the task ends, so a late poll reads as "nothing new".
     struct WorkerLogCursor
     {
         UInt64 expected_offset = 0;
@@ -160,8 +149,8 @@ private:
     };
     UnorderedMapWithMemoryTracking<String, WorkerLogCursor> worker_log_cursors TSA_GUARDED_BY(lock);
     bool cancel_started TSA_GUARDED_BY(lock) = false;
-    /// Set by the destructor: the polls end.
-    bool stopping TSA_GUARDED_BY(lock) = false;
+    /// Set by `cancel` after its wait, or by the destructor: the polls end.
+    bool polls_stopped TSA_GUARDED_BY(lock) = false;
     /// Notified when a task ends, a poll ends or polling stops; the teardown's wait and a poll's pause before a retry wait on it.
     std::condition_variable state_changed;
     /// Tasks whose failure is recorded, see `recordTaskFailureOnce`.

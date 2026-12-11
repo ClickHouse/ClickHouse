@@ -186,7 +186,7 @@ struct StatelessTaskExecutor::TaskSetup
     LogsLevel client_logs_level = LogsLevel::none;
 };
 
-StatelessTaskExecutor::TaskSetup StatelessTaskExecutor::setupTask(const String & unique_task_id, const DistributedQueryTaskDescription & task_description, const String & unique_temp_file_path, const TaskCollectors & collectors, const OpenTelemetry::TracingContext & trace_context)
+StatelessTaskExecutor::TaskSetup StatelessTaskExecutor::setupTask(const String & unique_task_id, const DistributedQueryTaskDescription & task_description, const String & unique_query_id, const TaskCollectors & collectors, const OpenTelemetry::TracingContext & trace_context)
 {
     ContextPtr global_context = Context::getGlobalContextInstance();
     ContextMutablePtr query_context = Context::createCopy(global_context);
@@ -218,7 +218,7 @@ StatelessTaskExecutor::TaskSetup StatelessTaskExecutor::setupTask(const String &
         query_context->setSetting("max_threads", worker_cores);
 
     TaskSetup setup;
-    std::tie(setup.object_storage, setup.object_storage_path) = getObjectStorageForTemporaryFiles(unique_temp_file_path, query_context);
+    std::tie(setup.object_storage, setup.object_storage_path) = getObjectStorageForTemporaryFiles(unique_query_id, query_context);
 
     /// Collect logs only when the coordinator asked for them and `send_logs_level` is not `none`.
     setup.client_logs_level = query_context->getSettingsRef()[Setting::send_logs_level];
@@ -274,7 +274,7 @@ StatelessTaskExecutor::QueryEntry * StatelessTaskExecutor::findQueryLocked(const
 }
 
 StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const String & unique_query_id, const String & token,
-    DistributedQueryTaskBatch batch, const String & unique_temp_file_path, const TaskCollectors & collectors)
+    DistributedQueryTaskBatch batch, const TaskCollectors & collectors)
 {
     const OpenTelemetry::TracingContext & trace_context = OpenTelemetry::CurrentContext();
 
@@ -348,12 +348,12 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
 
     for (auto * task : to_start)
         scheduleTask(task->unique_task_id, std::move(task->state), std::move(task->promise), std::move(task->description),
-            unique_temp_file_path, trace_context);
+            unique_query_id, trace_context);
     return StartResult::Started;
 }
 
 void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStatePtr task_state, TaskPromisePtr task_promise,
-    DistributedQueryTaskDescription task_description_, const String & unique_temp_file_path, OpenTelemetry::TracingContext trace_context_)
+    DistributedQueryTaskDescription task_description_, const String & unique_query_id, OpenTelemetry::TracingContext trace_context_)
 {
     try
     {
@@ -381,7 +381,7 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
             query_wakeup->notify();
         };
 
-        auto task_function = [unique_task_id, task_description = std::move(task_description_), distributed_query_id = unique_temp_file_path,
+        auto task_function = [unique_task_id, task_description = std::move(task_description_), distributed_query_id = unique_query_id,
             collectors = task_state->collectors, trace_context = std::move(trace_context_), logs_queue_slot = task_state->logs_queue,
             query_wakeup = task_state->query_wakeup, task_promise, is_task_cancelled, update_progress, report_failure] mutable
         {

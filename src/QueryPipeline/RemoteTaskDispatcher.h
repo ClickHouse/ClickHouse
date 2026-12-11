@@ -7,7 +7,6 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SettingsChanges.h>
 #include <Common/ThreadPool.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/defines.h>
@@ -28,7 +27,7 @@ public:
     using StagePerWorker = MapWithMemoryTracking<WorkerIndex, DistributedQueryTaskBatch::Stage>;
 
     /// `workers` are the query's workers, in the order of `WorkerIndex`; the other fields are the same in every batch.
-    RemoteTaskDispatcher(const UUID & unique_query_id_, const VectorWithMemoryTracking<WorkerAddress> & workers,
+    RemoteTaskDispatcher(const UUID & unique_query_id_, const VectorWithMemoryTracking<WorkerAddress> & worker_addresses,
         String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_,
         ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
 
@@ -41,54 +40,56 @@ public:
     void cleanup();
 
 private:
-    /// The batches of one worker, sent by one sender at a time, so the worker gets them in order.
-    struct WorkerSendQueue
+    struct Worker
     {
+        explicit Worker(String endpoint_uri_) : endpoint_uri(std::move(endpoint_uri_)) {}
+
+        const String endpoint_uri;
+        /// The batch `enqueueStage` built and `flush` has not handed over yet; query thread only.
+        std::optional<DistributedQueryTaskBatch> queued_batch;
+
         std::mutex mutex;
+        /// The batches handed over and not sent yet.
         DequeWithMemoryTracking<DistributedQueryTaskBatch> batches TSA_GUARDED_BY(mutex);
-        /// A sender job drains the queue: only the flush that sets it starts one, and the job clears it when it finds the queue
-        /// empty, so every batch has a sender and the next one goes only after the worker scheduled the previous one. The worker
-        /// then starts its stages in the walk's order, consumers before their streaming producers.
+        /// Set while a sender job drains `batches`, cleared by the job when it finds them empty: one sender at a time, so the
+        /// worker starts its stages in the walk's order, consumers before their streaming producers.
         bool send_in_flight TSA_GUARDED_BY(mutex) = false;
-        /// The token the query is open under on the worker; set by the sender that opened it.
+        /// The token the query is open under on the worker.
         std::optional<String> token TSA_GUARDED_BY(mutex);
     };
 
     /// Tracks the tasks of `batch` before it is sent, so the teardown cancels a task whose start is in flight.
-    void registerQueuedTasks(WorkerIndex worker, const DistributedQueryTaskBatch & batch);
+    void registerQueuedTasks(const Worker & worker, const DistributedQueryTaskBatch & batch);
 
-    /// Pops the next batch of `queue` or returns nullopt when none is available
-    /// Clears the flag to enable new thread to send tasks over the same worker queue
-    std::optional<DistributedQueryTaskBatch> takeNextBatch(WorkerSendQueue & queue);
+    /// Pops the next batch of `worker`; nullopt, with the batches cleared for the next flush's sender, when there is none or the
+    /// query is cancelled.
+    std::optional<DistributedQueryTaskBatch> takeNextBatch(Worker & worker);
 
-    /// Sends the batches of one worker in order until its queue is empty, opening the query there before the first one.
-    void sendQueuedBatches(WorkerIndex worker, const std::shared_ptr<WorkerSendQueue> & queue);
+    /// Sends the batches of one worker in order until there are none, opening the query there before the first one.
+    void sendQueuedBatches(Worker & worker);
 
-    /// The token the query is open under on `worker`, opening it on the first call; nullopt once the teardown started.
-    std::optional<String> openOnWorker(WorkerIndex worker, WorkerSendQueue & queue);
+    /// The token the query is open under on `worker`, opening it on the first call; nullopt when the teardown started before
+    /// the open.
+    std::optional<String> openOnWorker(Worker & worker);
 
-    /// Clears the queue and lets the next flush start a sender.
-    static void stopSending(WorkerSendQueue & queue);
+    /// Clears the batches and lets the next flush start a sender.
+    static void stopSending(Worker & worker);
 
-    const UUID unique_query_id;
+    const String unique_query_id;
     const String initial_query_id;
     const ExchangeDescriptions exchanges;
     const SettingsChanges settings_changes;
     ContextPtr context;
     DistributedQueryCancellationPtr cancellation;
     LoggerPtr logger;
-    /// The stateless worker endpoint of each worker, by `WorkerIndex`.
-    VectorWithMemoryTracking<String> worker_endpoint_uris;
-    RemoteTaskTracker running_tasks;
     /// How long a worker keeps the query without a request from the coordinator.
     const UInt64 query_lease_ms;
-    /// The batch of each worker that `enqueueStage` built and `flush` has not handed over yet; query thread only.
-    UnorderedMapWithMemoryTracking<WorkerIndex, DistributedQueryTaskBatch> queued_batches;
-    /// The send queue of each worker that got batches; query thread only, a sender job holds its own queue.
-    UnorderedMapWithMemoryTracking<WorkerIndex, std::shared_ptr<WorkerSendQueue>> send_queues;
-    /// Sends the batches, so the query thread never waits for a worker; set in the constructor. Declared last, so its jobs are
-    /// joined before the other members are destroyed.
-    std::optional<ThreadPool> task_senders;
+    RemoteTaskTracker running_tasks;
+    /// By `WorkerIndex`.
+    VectorWithMemoryTracking<std::unique_ptr<Worker>> workers;
+    /// Sends the batches, so the query thread never waits for a worker. Declared last, so its jobs are joined before the other
+    /// members are destroyed.
+    ThreadPool task_senders;
 };
 
 }

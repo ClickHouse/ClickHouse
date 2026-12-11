@@ -45,55 +45,66 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const VectorWithMemoryTracking<WorkerAddress> & workers,
+namespace
+{
+
+UInt64 getQueryLeaseMs(const ContextPtr & context)
+{
+    const UInt64 lease_ms = context->getSettingsRef()[Setting::distributed_plan_worker_query_lease_ms];
+    if (lease_ms < MIN_QUERY_LEASE_MS || lease_ms > MAX_QUERY_LEASE_MS)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `distributed_plan_worker_query_lease_ms` must be between {} and {}, got {}",
+            MIN_QUERY_LEASE_MS, MAX_QUERY_LEASE_MS, lease_ms);
+    return lease_ms;
+}
+
+}
+
+RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const VectorWithMemoryTracking<WorkerAddress> & worker_addresses,
     String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_,
     ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
-    : unique_query_id(unique_query_id_)
+    : unique_query_id(toString(unique_query_id_))
     , initial_query_id(std::move(initial_query_id_))
     , exchanges(std::move(exchanges_))
     , settings_changes(std::move(settings_changes_))
     , context(std::move(context_))
     , cancellation(std::move(cancellation_))
     , logger(std::move(logger_))
-    , running_tasks(toString(unique_query_id), workers.size(), context, cancellation, std::move(stage_wakeup_), logger)
-    , query_lease_ms(context->getSettingsRef()[Setting::distributed_plan_worker_query_lease_ms])
-{
-    if (query_lease_ms < MIN_QUERY_LEASE_MS || query_lease_ms > MAX_QUERY_LEASE_MS)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `distributed_plan_worker_query_lease_ms` must be between {} and {}, got {}",
-            MIN_QUERY_LEASE_MS, MAX_QUERY_LEASE_MS, query_lease_ms);
-
-    for (const auto & worker : workers)
-        worker_endpoint_uris.push_back(makeStatelessWorkerEndpointUri(worker.host, worker.stateless_worker_port, context));
-
+    , query_lease_ms(getQueryLeaseMs(context))
+    , running_tasks(unique_query_id, worker_addresses.size(), query_lease_ms, context, cancellation, std::move(stage_wakeup_), logger)
     /// One sender per worker, so all workers get their batches at the same time. No free threads: the batches usually go out at
     /// the start, and an idle sender would hold a global pool thread until the query ends.
-    task_senders.emplace(CurrentMetrics::DistributedPlanTaskDispatchThreads, CurrentMetrics::DistributedPlanTaskDispatchThreadsActive,
-        CurrentMetrics::DistributedPlanTaskDispatchThreadsScheduled, std::max<size_t>(workers.size(), 1), /*max_free_threads=*/ 0,
-        /*queue_size=*/ 0);
+    , task_senders(CurrentMetrics::DistributedPlanTaskDispatchThreads, CurrentMetrics::DistributedPlanTaskDispatchThreadsActive,
+        CurrentMetrics::DistributedPlanTaskDispatchThreadsScheduled, std::max<size_t>(worker_addresses.size(), 1), /*max_free_threads=*/ 0,
+        /*queue_size=*/ 0)
+{
+    workers.reserve(worker_addresses.size());
+    for (const auto & address : worker_addresses)
+        workers.push_back(std::make_unique<Worker>(makeStatelessWorkerEndpointUri(address.host, address.stateless_worker_port, context)));
 }
 
 void RemoteTaskDispatcher::enqueueStage(StagePerWorker stage)
 {
-    for (auto & [worker, worker_stage] : stage)
+    for (auto & [worker_index, worker_stage] : stage)
     {
-        auto [it, inserted] = queued_batches.try_emplace(worker);
-        if (inserted)
+        auto & batch = workers.at(worker_index)->queued_batch;
+        if (!batch)
         {
-            it->second.initial_query_id = initial_query_id;
-            it->second.exchanges = exchanges;
-            it->second.settings_changes = settings_changes;
+            batch.emplace();
+            batch->initial_query_id = initial_query_id;
+            batch->exchanges = exchanges;
+            batch->settings_changes = settings_changes;
         }
-        it->second.stages.push_back(std::move(worker_stage));
+        batch->stages.push_back(std::move(worker_stage));
     }
 }
 
-void RemoteTaskDispatcher::registerQueuedTasks(WorkerIndex worker, const DistributedQueryTaskBatch & batch)
+void RemoteTaskDispatcher::registerQueuedTasks(const Worker & worker, const DistributedQueryTaskBatch & batch)
 {
     for (const auto & batch_stage : batch.stages)
     {
         for (const auto & batch_task : batch_stage.tasks)
         {
-            RemoteTaskTracker::RunningTaskInfo task_info{worker_endpoint_uris[worker], makeUniqueTaskId(unique_query_id, batch_task.task.task_id)};
+            RemoteTaskTracker::RunningTaskInfo task_info{worker.endpoint_uri, makeUniqueTaskId(unique_query_id, batch_task.task.task_id)};
             LOG_DEBUG(logger, "Queueing task {} for {}", task_info.task_id, task_info.endpoint_uri);
             running_tasks.registerTask(batch_stage.name, std::move(task_info));
             ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasks);
@@ -103,89 +114,83 @@ void RemoteTaskDispatcher::registerQueuedTasks(WorkerIndex worker, const Distrib
 
 void RemoteTaskDispatcher::flush()
 {
-    for (auto & [worker, batch] : queued_batches)
+    for (auto & worker_ptr : workers)
     {
-        registerQueuedTasks(worker, batch);
+        auto & worker = *worker_ptr;
+        if (!worker.queued_batch)
+            continue;
+        registerQueuedTasks(worker, *worker.queued_batch);
 
-        auto & queue = send_queues[worker];
-        if (!queue)
-            queue = std::make_shared<WorkerSendQueue>();
         bool start_sender = false;
         {
-            std::lock_guard lock(queue->mutex);
-            queue->batches.push_back(std::move(batch));
-            start_sender = !std::exchange(queue->send_in_flight, true);
+            std::lock_guard lock(worker.mutex);
+            worker.batches.push_back(std::move(*worker.queued_batch));
+            start_sender = !std::exchange(worker.send_in_flight, true);
         }
+        worker.queued_batch.reset();
 
         if (!start_sender)
             continue;
 
         try
         {
-            task_senders->scheduleOrThrow(
-                [this, worker, queue, query_cancellation = cancellation, task_logger = logger, thread_group = CurrentThread::getGroup()]
+            task_senders.scheduleOrThrow([this, &worker, thread_group = CurrentThread::getGroup()]
+            {
+                ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
+                try
                 {
-                    ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
-                    try
-                    {
-                        sendQueuedBatches(worker, queue);
-                    }
-                    catch (...)
-                    {
-                        tryLogCurrentException(task_logger, fmt::format("Cannot send a batch of tasks to {}", worker_endpoint_uris[worker]));
-                        query_cancellation->recordCurrentException();
-                    }
-                });
+                    sendQueuedBatches(worker);
+                }
+                catch (...)
+                {
+                    stopSending(worker);
+                    tryLogCurrentException(logger, fmt::format("Cannot send a batch of tasks to {}", worker.endpoint_uri));
+                    cancellation->recordCurrentException();
+                }
+            });
         }
         catch (...)
         {
-            /// The tasks are tracked, so the teardown cancels them on their worker.
-            {
-                std::lock_guard lock(queue->mutex);
-                queue->batches.clear();
-                queue->send_in_flight = false;
-            }
+            stopSending(worker);
             cancellation->recordCurrentException();
             throw;
         }
     }
-    queued_batches.clear();
 }
 
-std::optional<DistributedQueryTaskBatch> RemoteTaskDispatcher::takeNextBatch(WorkerSendQueue & queue)
+std::optional<DistributedQueryTaskBatch> RemoteTaskDispatcher::takeNextBatch(Worker & worker)
 {
-    std::lock_guard lock(queue.mutex);
+    std::lock_guard lock(worker.mutex);
     /// A cancelled query needs no more tasks; the teardown cancels the tracked ones on their worker.
-    if (queue.batches.empty() || cancellation->isCancelled())
+    if (worker.batches.empty() || cancellation->isCancelled())
     {
-        queue.batches.clear();
-        queue.send_in_flight = false;
+        worker.batches.clear();
+        worker.send_in_flight = false;
         return std::nullopt;
     }
-    auto batch = std::move(queue.batches.front());
-    queue.batches.pop_front();
+    auto batch = std::move(worker.batches.front());
+    worker.batches.pop_front();
     return batch;
 }
 
-void RemoteTaskDispatcher::stopSending(WorkerSendQueue & queue)
+void RemoteTaskDispatcher::stopSending(Worker & worker)
 {
-    std::lock_guard lock(queue.mutex);
-    queue.batches.clear();
-    queue.send_in_flight = false;
+    std::lock_guard lock(worker.mutex);
+    worker.batches.clear();
+    worker.send_in_flight = false;
 }
 
-std::optional<String> RemoteTaskDispatcher::openOnWorker(WorkerIndex worker, WorkerSendQueue & queue)
+std::optional<String> RemoteTaskDispatcher::openOnWorker(Worker & worker)
 {
     {
-        std::lock_guard lock(queue.mutex);
-        if (queue.token)
-            return queue.token;
+        std::lock_guard lock(worker.mutex);
+        if (worker.token)
+            return worker.token;
     }
-    const String & endpoint_uri = worker_endpoint_uris[worker];
-    const String unique_query_id_string = toString(unique_query_id);
+    const String & endpoint_uri = worker.endpoint_uri;
     ProfileEvents::increment(ProfileEvents::DistributedPlanQueryOpenRequests);
-    const auto opened_token = openQuery(endpoint_uri, unique_query_id_string, query_lease_ms, context);
-    auto token = running_tasks.addOpenedWorker(endpoint_uri, opened_token, query_lease_ms);
+    const auto opened_token = openQuery(endpoint_uri, unique_query_id, query_lease_ms, context);
+    auto token = running_tasks.addOpenedWorker(endpoint_uri, opened_token);
     if (token != opened_token)
     {
         /// The teardown has already taken its list of workers, or the sender of another index of the same endpoint opened the
@@ -193,7 +198,7 @@ std::optional<String> RemoteTaskDispatcher::openOnWorker(WorkerIndex worker, Wor
         try
         {
             ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCleanupRequests);
-            cleanupQuery(endpoint_uri, unique_query_id_string, opened_token, context);
+            cleanupQuery(endpoint_uri, unique_query_id, opened_token, context);
         }
         catch (...)
         {
@@ -202,56 +207,47 @@ std::optional<String> RemoteTaskDispatcher::openOnWorker(WorkerIndex worker, Wor
     }
     if (!token)
         return std::nullopt;
-    std::lock_guard lock(queue.mutex);
-    queue.token = token;
-    return queue.token;
+    std::lock_guard lock(worker.mutex);
+    worker.token = token;
+    return worker.token;
 }
 
-void RemoteTaskDispatcher::sendQueuedBatches(const WorkerIndex worker, const std::shared_ptr<WorkerSendQueue> & queue)
+void RemoteTaskDispatcher::sendQueuedBatches(Worker & worker)
 {
     TaskCollectors collectors;
     collectors.logs = running_tasks.receivesWorkerLogs();
-    const String unique_query_id_string = toString(unique_query_id);
-    try
+    while (auto batch = takeNextBatch(worker))
     {
-        while (auto batch = takeNextBatch(*queue))
+        const auto token = openOnWorker(worker);
+        if (!token || running_tasks.cancelStarted())
         {
-            const auto token = openOnWorker(worker, *queue);
-            if (!token || running_tasks.cancelStarted())
+            stopSending(worker);
+            return;
+        }
+        size_t task_count = 0;
+        for (const auto & batch_stage : batch->stages)
+            task_count += batch_stage.tasks.size();
+        LOG_DEBUG(logger, "Sending a batch of {} tasks of {} stages to {}", task_count, batch->stages.size(), worker.endpoint_uri);
+        try
+        {
+            sendTaskBatch(worker.endpoint_uri, unique_query_id, *token, *batch, collectors, context);
+        }
+        catch (const HTTPException & e)
+        {
+            /// The teardown closed the query on the worker while the batch was on the wire, and the worker refused it.
+            if (e.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_CONFLICT && running_tasks.cancelStarted())
             {
-                stopSending(*queue);
+                LOG_DEBUG(logger, "{} refused a batch of a query that is torn down", worker.endpoint_uri);
+                stopSending(worker);
                 return;
             }
-            size_t task_count = 0;
-            for (const auto & batch_stage : batch->stages)
-                task_count += batch_stage.tasks.size();
-            LOG_DEBUG(logger, "Sending a batch of {} tasks of {} stages to {}", task_count, batch->stages.size(), worker_endpoint_uris[worker]);
-            try
-            {
-                sendTaskBatch(worker_endpoint_uris[worker], unique_query_id_string, *token, *batch, unique_query_id_string, collectors, context);
-            }
-            catch (const HTTPException & e)
-            {
-                /// The teardown closed the query on the worker while the batch was on the wire, and the worker refused it.
-                if (e.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_CONFLICT && running_tasks.cancelStarted())
-                {
-                    LOG_DEBUG(logger, "{} refused a batch of a query that is torn down", worker_endpoint_uris[worker]);
-                    stopSending(*queue);
-                    return;
-                }
-                throw;
-            }
-            ProfileEvents::increment(ProfileEvents::DistributedPlanTaskBatches);
-            ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasksSent, task_count);
-            for (const auto & batch_stage : batch->stages)
-                for (const auto & batch_task : batch_stage.tasks)
-                    running_tasks.markStarted(makeUniqueTaskId(unique_query_id, batch_task.task.task_id));
+            throw;
         }
-    }
-    catch (...)
-    {
-        stopSending(*queue);
-        throw;
+        ProfileEvents::increment(ProfileEvents::DistributedPlanTaskBatches);
+        ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasksSent, task_count);
+        for (const auto & batch_stage : batch->stages)
+            for (const auto & batch_task : batch_stage.tasks)
+                running_tasks.markStarted(makeUniqueTaskId(unique_query_id, batch_task.task.task_id));
     }
 }
 

@@ -26,7 +26,7 @@ constexpr UInt64 MAX_QUERY_LEASE_MS = 24 * 3600 * 1000;
 constexpr UInt64 TASK_STATUS_PAYLOAD_END = 0;
 constexpr UInt64 TASK_STATUS_PAYLOAD_LOGS = 1;
 
-/// The `collect` parameter of `start`: which payloads the worker adds to status replies. Unknown names are ignored.
+/// The `collect` parameter of `start_tasks`: which payloads the worker adds to status replies. Unknown names are ignored.
 struct TaskCollectors
 {
     bool logs = false;
@@ -53,7 +53,7 @@ struct DistributedQueryTaskStatus
     String status;
     String error_message;
     Progress progress;
-    /// Error code of a failed or failing task, 0 otherwise. Sent since task serialization version 3.
+    /// Error code of a failed or failing task, 0 otherwise.
     Int32 error_code = 0;
 
     std::optional<TaskLogsPayload> logs;

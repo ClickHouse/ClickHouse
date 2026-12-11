@@ -54,14 +54,12 @@
 #include <Interpreters/Cluster.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/InternalTextLogsQueue.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/executeQuery.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/Stopwatch.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadPool.h>
 #include <Common/OpenTelemetryTraceContext.h>
@@ -71,7 +69,6 @@
 #include <Core/Settings.h>
 #include <base/defines.h>
 #include <base/getFQDNOrHostName.h>
-#include <Poco/Message.h>
 
 
 namespace ProfileEvents

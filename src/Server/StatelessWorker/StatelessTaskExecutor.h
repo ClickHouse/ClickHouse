@@ -78,7 +78,7 @@ public:
     /// Registers the tasks of a `start_tasks` batch of the query open under `token` all together, skipping those already started
     /// under it, then starts them; a task that cannot start ends as failed. `QueryNotOpen`: none of the batch is registered.
     StartResult startTasks(const String & unique_query_id, const String & token, DistributedQueryTaskBatch batch,
-        const String & unique_temp_file_path, const TaskCollectors & collectors);
+        const TaskCollectors & collectors);
     struct TaskStatusEntry
     {
         String task_id;
@@ -156,7 +156,7 @@ private:
         std::shared_ptr<FailureSlot> failure = std::make_shared<FailureSlot>();
         std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false);
         std::shared_ptr<Progress> progress = std::make_shared<Progress>();
-        /// What the coordinator asked to collect for this task; decides which payloads a status reply carries.
+        /// What the coordinator asked to collect for this task.
         TaskCollectors collectors;
         /// Filled by the task's setup only when logs are collected; drained by `getStatuses`.
         std::shared_ptr<LogsQueueSlot> logs_queue = std::make_shared<LogsQueueSlot>();
@@ -174,12 +174,12 @@ private:
     struct TaskSetup;
 
     static TaskSetup setupTask(const String & unique_task_id, const DistributedQueryTaskDescription & task_description,
-        const String & unique_temp_file_path, const TaskCollectors & collectors, const OpenTelemetry::TracingContext & trace_context);
+        const String & unique_query_id, const TaskCollectors & collectors, const OpenTelemetry::TracingContext & trace_context);
 
     /// Schedules a registered task in `thread_pool`; a task that cannot be scheduled ends as failed. `trace_context_` is the
     /// dispatch request's.
     void scheduleTask(const String & unique_task_id, TaskStatePtr task_state, TaskPromisePtr task_promise,
-        DistributedQueryTaskDescription task_description_, const String & unique_temp_file_path, OpenTelemetry::TracingContext trace_context_);
+        DistributedQueryTaskDescription task_description_, const String & unique_query_id, OpenTelemetry::TracingContext trace_context_);
 
     ThreadPool thread_pool;
 

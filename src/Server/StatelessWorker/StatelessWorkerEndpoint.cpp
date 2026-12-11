@@ -393,7 +393,6 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
     {
         auto unique_query_id = params.get("query_id");
         auto token = params.get("token");
-        auto unique_temp_file_path = params.get("temp_path");
         TaskCollectors collectors;
         if (params.has("collect"))
             collectors = TaskCollectors::parse(params.get("collect"));
@@ -407,7 +406,7 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         /// Holds a start that is on the wire, so a cancel can overtake it.
         FailPointInjection::pauseFailPoint(FailPoints::stateless_worker_pause_before_start_task);
 
-        if (task_runner->startTasks(unique_query_id, token, std::move(batch), unique_temp_file_path, collectors)
+        if (task_runner->startTasks(unique_query_id, token, std::move(batch), collectors)
             == StatelessTaskExecutor::StartResult::QueryNotOpen)
         {
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT);
