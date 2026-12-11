@@ -150,6 +150,16 @@ function test()
         --query "SELECT sum(cityHash64(repeated)) FROM t FORMAT Null" 2>&1 \
         | grep -c -e 'StringDeduplicationValuesDeduplicated' -e Exception
 
+    # The values that are not stored twice were read from the part as well, so the limit on the bytes to read
+    # counts every row with its value, as it does without the setting: about 1 MB, not the 0.1 MB of the indexes.
+    for deduplicate in 0 1
+    do
+        $CLICKHOUSE_CLIENT --deduplicate_strings_on_read $deduplicate --deduplicate_strings_on_read_min_compression_ratio 0 \
+            --max_bytes_to_read 500000 \
+            --query "SELECT count() FROM t WHERE NOT ignore(repeated)" 2>&1 \
+            | grep -o -m1 'TOO_MANY_BYTES' || echo "The limit on the bytes to read was not reached"
+    done
+
     # The deduplicated columns can be written to another table.
     $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_min_compression_ratio 0 --query "
         CREATE TABLE copy AS t;
