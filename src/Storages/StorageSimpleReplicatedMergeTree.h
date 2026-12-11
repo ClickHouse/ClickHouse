@@ -588,6 +588,15 @@ private:
     /// Throws if the table is shut down or the query is cancelled. It is called in the loops that wait for something.
     void checkCanContinueWaiting(const ContextPtr & query_context) const;
 
+    /// The replicas that a synchronous query waits for, each with the `czxid` of its node in Keeper. The name of a replica
+    /// is not enough: a replica can be dropped and created again with the same name while the query waits, and the new replica
+    /// is not what the query waits for, the same as a replica that is created later with a new name.
+    using ReplicasToWait = std::vector<std::pair<String, int64_t>>;
+    ReplicasToWait getReplicasToWait(const zkutil::ZooKeeperPtr & zookeeper) const;
+    /// The replicas from `replicas_to_wait` that still exist and are not created again. It must be called after reading
+    /// the state of the replicas: if a replica is the same after the read, the state that was read belongs to it.
+    NameSet getRemainingReplicasToWait(const zkutil::ZooKeeperPtr & zookeeper, const ReplicasToWait & replicas_to_wait) const;
+
     String getPartPath(const String & partition_id, const String & part_name) const;
     String getPartPath(const MergeTreePartInfo & info, const String & part_name) const;
     String getPartitionPath(const String & partition_id) const;

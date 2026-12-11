@@ -633,20 +633,18 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
 
     /// The query waits for the replicas that exist when the wait starts, like `ReplicatedMergeTree` does:
     /// a replica that is created later can take a long time to obtain all parts, and it is not what the query asked for.
-    const String replicas_path = zkutil::joinZooKeeperPath(zookeeper_path, "replicas");
-    const Strings replicas_to_wait = zookeeper->getChildren(replicas_path);
+    /// It is also true for a replica that is dropped and created again with the same name, see `getReplicasToWait`.
+    const ReplicasToWait replicas_to_wait = getReplicasToWait(zookeeper);
 
     Stopwatch watch;
     while (true)
     {
         checkCanContinueWaiting(query_context);
 
-        /// A replica that is removed in the meantime is not waited for.
-        const Strings existing_replicas = zookeeper->getChildren(replicas_path);
+        /// A replica that is removed in the meantime is not waited for, it is checked after reading the state of the replicas.
         Strings replicas;
-        for (const auto & replica : replicas_to_wait)
-            if (std::ranges::find(existing_replicas, replica) != existing_replicas.end())
-                replicas.push_back(replica);
+        for (const auto & [replica, _] : replicas_to_wait)
+            replicas.push_back(replica);
 
         NameSet unfinished_replicas;
 
@@ -690,9 +688,20 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
         if (unfinished_replicas.empty())
             return;
 
-        bool has_active_unfinished_replica = false;
+        NameSet active_unfinished_replicas;
         for (const auto & replica : unfinished_replicas)
             if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "is_active")))
+                active_unfinished_replicas.insert(replica);
+
+        /// The state that was read can belong to a replica that is removed, or dropped and created again with the same name, in the meantime.
+        const NameSet remaining_replicas = getRemainingReplicasToWait(zookeeper, replicas_to_wait);
+        std::erase_if(unfinished_replicas, [&](const String & replica) { return !remaining_replicas.contains(replica); });
+        if (unfinished_replicas.empty())
+            return;
+
+        bool has_active_unfinished_replica = false;
+        for (const auto & replica : unfinished_replicas)
+            if (active_unfinished_replicas.contains(replica))
                 has_active_unfinished_replica = true;
 
         if (!has_active_unfinished_replica && only_active)

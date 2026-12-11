@@ -326,6 +326,54 @@ void StorageSimpleReplicatedMergeTree::checkCanContinueWaiting(const ContextPtr 
             process_list_element->checkTimeLimit(OverflowMode::THROW);
 }
 
+StorageSimpleReplicatedMergeTree::ReplicasToWait StorageSimpleReplicatedMergeTree::getReplicasToWait(const zkutil::ZooKeeperPtr & zookeeper) const
+{
+    const String replicas_path = zkutil::joinZooKeeperPath(zookeeper_path, "replicas");
+    const Strings replicas = zookeeper->getChildren(replicas_path);
+
+    Strings paths;
+    paths.reserve(replicas.size());
+    for (const auto & replica : replicas)
+        paths.push_back(zkutil::joinZooKeeperPath(replicas_path, replica));
+
+    auto responses = zookeeper->exists(paths);
+
+    ReplicasToWait result;
+    result.reserve(replicas.size());
+    for (size_t i = 0; i < replicas.size(); ++i)
+    {
+        /// A replica that is removed just now is not waited for.
+        if (responses[i].error == Coordination::Error::ZNONODE)
+            continue;
+        if (responses[i].error != Coordination::Error::ZOK)
+            throw zkutil::KeeperException::fromPath(responses[i].error, paths[i]);
+        result.emplace_back(replicas[i], responses[i].stat.czxid);
+    }
+    return result;
+}
+
+NameSet StorageSimpleReplicatedMergeTree::getRemainingReplicasToWait(const zkutil::ZooKeeperPtr & zookeeper, const ReplicasToWait & replicas_to_wait) const
+{
+    Strings paths;
+    paths.reserve(replicas_to_wait.size());
+    for (const auto & [replica, _] : replicas_to_wait)
+        paths.push_back(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica));
+
+    auto responses = zookeeper->exists(paths);
+
+    NameSet result;
+    for (size_t i = 0; i < replicas_to_wait.size(); ++i)
+    {
+        if (responses[i].error == Coordination::Error::ZNONODE)
+            continue;
+        if (responses[i].error != Coordination::Error::ZOK)
+            throw zkutil::KeeperException::fromPath(responses[i].error, paths[i]);
+        if (responses[i].stat.czxid == replicas_to_wait[i].second)
+            result.insert(replicas_to_wait[i].first);
+    }
+    return result;
+}
+
 String StorageSimpleReplicatedMergeTree::getPartitionPath(const String & partition_id) const
 {
     return zkutil::joinZooKeeperPath(zookeeper_path, "parts", partition_id);

@@ -582,9 +582,10 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
 
     /// The replicas to wait for are the replicas that exist when the query starts waiting: a replica that is created later
     /// is not required, so that a concurrent scale-out does not delay the query (the same as in `ReplicatedMergeTree`).
-    Strings replicas_to_wait;
+    /// It is also true for a replica that is dropped and created again with the same name, see `getReplicasToWait`.
+    ReplicasToWait replicas_to_wait;
     if (mutations_sync >= 2)
-        replicas_to_wait = getZooKeeper()->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+        replicas_to_wait = getReplicasToWait(getZooKeeper());
 
     /// Load the current list of mutations: an earlier mutation that has failed on this replica
     /// could have been killed on another replica, and then its failure must not be reported.
@@ -650,7 +651,7 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
 
         Strings unfinished_replicas;
         Strings unfinished_inactive_replicas;
-        for (const auto & replica : replicas_to_wait)
+        for (const auto & [replica, _] : replicas_to_wait)
         {
             /// A replica that is dropped meanwhile is not waited for.
             String pointer_str;
@@ -665,6 +666,14 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
                 unfinished_replicas.push_back(replica);
             else
                 unfinished_inactive_replicas.push_back(replica);
+        }
+
+        /// The state that was read can belong to a replica that is dropped and created again with the same name in the meantime.
+        if (!unfinished_replicas.empty() || !unfinished_inactive_replicas.empty())
+        {
+            const NameSet remaining_replicas = getRemainingReplicasToWait(zookeeper, replicas_to_wait);
+            std::erase_if(unfinished_replicas, [&](const String & replica) { return !remaining_replicas.contains(replica); });
+            std::erase_if(unfinished_inactive_replicas, [&](const String & replica) { return !remaining_replicas.contains(replica); });
         }
 
         if (unfinished_replicas.empty() && unfinished_inactive_replicas.empty())
@@ -1601,7 +1610,8 @@ void StorageSimpleReplicatedMergeTree::waitForMetadataVersionOnReplicas(Int32 ve
 
     /// The query waits for the replicas that exist when the wait starts, as the waits for mutations and merges do:
     /// a replica that is created later applies the metadata from Keeper when it is initialized, it is not what the query asked for.
-    const Strings replicas_to_wait = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+    /// It is also true for a replica that is dropped and created again with the same name, see `getReplicasToWait`.
+    const ReplicasToWait replicas_to_wait = getReplicasToWait(zookeeper);
 
     while (true)
     {
@@ -1609,7 +1619,7 @@ void StorageSimpleReplicatedMergeTree::waitForMetadataVersionOnReplicas(Int32 ve
 
         Strings unfinished_replicas;
         Strings unfinished_inactive_replicas;
-        for (const auto & replica : replicas_to_wait)
+        for (const auto & [replica, _] : replicas_to_wait)
         {
             /// A replica that is removed in the meantime is not waited for.
             String version_str;
@@ -1623,6 +1633,14 @@ void StorageSimpleReplicatedMergeTree::waitForMetadataVersionOnReplicas(Int32 ve
                 unfinished_replicas.push_back(replica);
             else
                 unfinished_inactive_replicas.push_back(replica);
+        }
+
+        /// The state that was read can belong to a replica that is dropped and created again with the same name in the meantime.
+        if (!unfinished_replicas.empty() || !unfinished_inactive_replicas.empty())
+        {
+            const NameSet remaining_replicas = getRemainingReplicasToWait(zookeeper, replicas_to_wait);
+            std::erase_if(unfinished_replicas, [&](const String & replica) { return !remaining_replicas.contains(replica); });
+            std::erase_if(unfinished_inactive_replicas, [&](const String & replica) { return !remaining_replicas.contains(replica); });
         }
 
         if (unfinished_replicas.empty() && unfinished_inactive_replicas.empty())
