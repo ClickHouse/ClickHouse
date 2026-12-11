@@ -364,7 +364,7 @@ DataTypePtr DataTypeObject::doCloneWithChildren(const DataTypes & new_children) 
     for (size_t i = 0; i < sorted_typed_paths.size(); ++i)
         new_typed_paths.emplace(sorted_typed_paths[i].first, new_children[i]);
 
-    return std::make_shared<DataTypeObject>(
+    return make_intrusive<DataTypeObject>(
         schema_format, std::move(new_typed_paths), paths_to_skip, path_regexps_to_skip, max_dynamic_paths, max_dynamic_types, shared_typed_paths);
 }
 
@@ -663,7 +663,7 @@ DataTypePtr createSubObjectType(
             shared_typed_sub_paths.insert(sub_path);
         typed_sub_paths.emplace(std::move(sub_path), type);
     }
-    return std::make_shared<DataTypeObject>(
+    return make_intrusive<DataTypeObject>(
         schema_format, std::move(typed_sub_paths), std::unordered_set<String>{}, std::vector<String>{},
         max_dynamic_paths, max_dynamic_types, std::move(shared_typed_sub_paths));
 }
@@ -783,7 +783,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
 
             auto res = std::make_unique<SubcolumnInfo>();
             res->data = SubstreamData(SerializationObjectDistinctPaths::create(typed_path_names));
-            res->data.type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+            res->data.type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
             /// If column was provided, we should create a column for the requested subcolumn.
             if (data.column)
             {
@@ -903,7 +903,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
         path_subcolumn = split.fullSubcolumn();
         res = std::make_unique<SubcolumnInfo>();
         res->data = SubstreamData(dynamic_path_serialization);
-        res->data.type = std::make_shared<DataTypeDynamic>(max_dynamic_types);
+        res->data.type = make_intrusive<DataTypeDynamic>(max_dynamic_types);
     }
 
     if (data.column)
@@ -958,7 +958,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
 static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::SchemaFormat & schema_format)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeObject>(schema_format);
+        return make_intrusive<DataTypeObject>(schema_format);
 
     DataTypeObject::TypedPathsMap typed_paths;
     std::unordered_set<String> shared_typed_paths;
@@ -1039,13 +1039,13 @@ static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::
     }
 
     std::sort(path_regexps_to_skip.begin(), path_regexps_to_skip.end());
-    return std::make_shared<DataTypeObject>(schema_format, std::move(typed_paths), std::move(paths_to_skip), std::move(path_regexps_to_skip), max_dynamic_paths, max_dynamic_types, std::move(shared_typed_paths));
+    return make_intrusive<DataTypeObject>(schema_format, std::move(typed_paths), std::move(paths_to_skip), std::move(path_regexps_to_skip), max_dynamic_paths, max_dynamic_types, std::move(shared_typed_paths));
 }
 
 const DataTypePtr & DataTypeObject::getTypeOfSharedData()
 {
     /// Array(Tuple(String, String))
-    thread_local static DataTypePtr type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}, Names{"paths", "values"}));
+    thread_local static DataTypePtr type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()}, Names{"paths", "values"}));
     return type;
 }
 
@@ -1082,12 +1082,12 @@ void DataTypeObject::updateHashImpl(SipHash & hash) const
 
 DataTypePtr DataTypeObject::getTypeOfNestedObjects() const
 {
-    return std::make_shared<DataTypeObject>(schema_format, max_dynamic_paths / NESTED_OBJECT_MAX_DYNAMIC_PATHS_REDUCE_FACTOR, max_dynamic_types / NESTED_OBJECT_MAX_DYNAMIC_TYPES_REDUCE_FACTOR);
+    return make_intrusive<DataTypeObject>(schema_format, max_dynamic_paths / NESTED_OBJECT_MAX_DYNAMIC_PATHS_REDUCE_FACTOR, max_dynamic_types / NESTED_OBJECT_MAX_DYNAMIC_TYPES_REDUCE_FACTOR);
 }
 
 DataTypePtr DataTypeObject::getDynamicType() const
 {
-    return std::make_shared<DataTypeDynamic>(max_dynamic_types);
+    return make_intrusive<DataTypeDynamic>(max_dynamic_types);
 }
 
 ColumnPtr DataTypeObject::extractCombinedSubcolumn(const String & path, const ColumnPtr & column, bool skip_null_typed_paths) const

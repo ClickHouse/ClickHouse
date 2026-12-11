@@ -231,6 +231,13 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] bool isBooleanValued() const override
+    {
+        if constexpr (requires { Impl::is_boolean_valued; })
+            return Impl::is_boolean_valued;
+        return false;
+    }
+
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
     {
         if constexpr (requires(const DataTypesWithConstInfo & a) { Impl::canThrowIfKnown(a); })
@@ -273,7 +280,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeNumber<typename Impl::ResultType>>();
+        return make_intrusive<DataTypeNumber<typename Impl::ResultType>>();
     }
 
     /// A value in `value_to_index` (see `buildEnumHaystackDictionary`) that marks a slot which does
@@ -411,7 +418,7 @@ public:
             }
 
             if (!enum_needs_transform)
-                column_haystack = castColumn(haystack_argument, std::make_shared<DataTypeString>());
+                column_haystack = castColumn(haystack_argument, make_intrusive<DataTypeString>());
         }
 
         ColumnPtr column_needle_rewritten;

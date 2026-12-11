@@ -205,3 +205,7 @@ else
         SELECT groupArray(x) FROM (SELECT x FROM t ORDER BY x);
         SELECT count() FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't' AND content = 'POSITION_DELETE';"
 fi
+
+echo "a data file under an object storage path outside the table location"
+mkdir -p objstore && cp -r "${CUR_DIR}/data_iceberg/object_storage_outside_location/." objstore/
+(cd objstore && local_query "SELECT id, part FROM icebergLocal('db/t') ORDER BY id")
