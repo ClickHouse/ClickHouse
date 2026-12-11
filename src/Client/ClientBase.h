@@ -44,6 +44,8 @@ namespace po = boost::program_options;
 namespace DB
 {
 
+struct FormatSettings;
+
 static constexpr std::string_view DEFAULT_CLIENT_NAME = "client";
 
 constexpr std::array<std::string_view, 20> exit_strings
@@ -532,6 +534,14 @@ private:
     void sendExternalTables(ASTPtr parsed_query);
 
     void initOutputFormat(const Block & block, ASTPtr parsed_query);
+    /// The output format the client encodes the result of the query in.
+    String getOutputFormatName(const ASTPtr & parsed_query) const;
+    /// Sets up the buffers the result of the query is written into: stdout or the pager, the file of `INTO OUTFILE`,
+    /// the compression. `non_empty_appended_file` is set if the result is appended to a file that is not empty.
+    void initOutputBuffers(const ASTPtr & parsed_query, String & non_empty_appended_file);
+    void checkOutputFormatSupportsAppend(const String & format_name, const String & non_empty_appended_file, const FormatSettings & format_settings) const;
+    /// Asks the user to confirm writing a binary format into the terminal. True if the output goes elsewhere.
+    bool confirmBinaryOutputToTerminal(const String & format_name);
     void initLogsOutputStream();
 
     String getPrompt() const;
