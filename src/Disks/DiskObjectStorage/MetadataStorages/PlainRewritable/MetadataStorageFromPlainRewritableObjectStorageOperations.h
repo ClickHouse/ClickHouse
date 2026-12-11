@@ -121,7 +121,10 @@ private:
     VectorWithMemoryTracking<std::string> attempted_subdirs;
 
     std::unique_ptr<WriteBufferFromFileBase> createWriteBuf(const DirectoryRemoteInfo & remote_info, std::optional<std::string> expected_logical_path);
-    void rewriteSingleDirectory(const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer);
+    /// `kept_files`: see `serializePrefixPath`.
+    void rewriteSingleDirectory(
+        const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer,
+        const std::unordered_map<std::string, FileRemoteInfo> & kept_files = {});
     /// Under a path that this server shares with other servers (see `setConditionalOnStoredState`), for a request
     /// that may have been sent before: gives a directory of the subtree the path `target_path` with the files of
     /// `target_info`, if its object has it under `current_path` with the files of `current_info`. The write replaces
@@ -143,8 +146,10 @@ public:
         std::shared_ptr<PlainRewritableMetrics> metrics_);
 
     /// The metadata objects of these directories of the subtree (by the keys of `FsSnapshot::getSubtreeRemoteInfo`) are
-    /// written under the new path with the given file lists instead of the ones the directories have. The state in
-    /// memory is not affected, and `undo` writes the file lists that the directories have.
+    /// written under the new path with the given file lists instead of the ones the directories have. The files that
+    /// a given list leaves out are written after it as the kept ones (see `PrefixPath.h`), so that the directory can
+    /// get all its files back. The state in memory is not affected, and `undo` writes the file lists that
+    /// the directories have.
     /// Used by a removal, see `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation`.
     void setFileListsToWrite(UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write_);
 

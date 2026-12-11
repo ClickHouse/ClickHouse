@@ -575,11 +575,12 @@ std::unique_ptr<WriteBufferFromFileBase> MetadataStorageFromPlainObjectStorageMo
 }
 
 void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::rewriteSingleDirectory(
-    const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer)
+    const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer,
+    const std::unordered_map<std::string, FileRemoteInfo> & kept_files)
 {
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation"), "Rewriting '{}' to '{}'", from, to);
 
-    writeString(serializePrefixPath(pathToGenericString(to), remote_info), buffer);
+    writeString(serializePrefixPath(pathToGenericString(to), remote_info, kept_files), buffer);
     buffer.finalize();
 
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation"), "Updated '{}' to '{}'", from, to);
@@ -675,6 +676,16 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
         const auto file_list_to_write = file_lists_to_write.find(subdir);
         const auto & info_to_write = file_list_to_write == file_lists_to_write.end() ? remote_info.value() : file_list_to_write->second;
 
+        /// The files of the directory that are not in the list to write are recorded apart from it (see `PrefixPath.h`):
+        /// if the process dies before the removal is committed, the directory gets its path back with all its files.
+        std::unordered_map<std::string, FileRemoteInfo> kept_files;
+        if (file_list_to_write != file_lists_to_write.end())
+        {
+            for (const auto & [file_name, file_info] : remote_info->files)
+                if (!info_to_write.files.contains(file_name))
+                    kept_files.emplace(file_name, file_info);
+        }
+
         /// Under a path that this server shares with other servers the transaction is not reversed from here.
         const bool is_not_reversed_anymore = conditional_on_stored_state && undo_fence && gives_directory_its_new_name;
 
@@ -683,7 +694,7 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
         {
             try
             {
-                rewriteSingleDirectory(sub_path_from, sub_path_to, info_to_write, *write_buf);
+                rewriteSingleDirectory(sub_path_from, sub_path_to, info_to_write, *write_buf, kept_files);
 
                 /// The request has reached the object storage, and this server does not know it.
                 if (is_not_reversed_anymore)

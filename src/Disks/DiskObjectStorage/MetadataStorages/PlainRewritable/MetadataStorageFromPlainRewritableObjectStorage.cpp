@@ -851,6 +851,9 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                 /// Assuming that local and the object storage clocks are synchronized.
                 Poco::Timestamp last_modified = metadata->last_modified;
                 std::unordered_map<std::string, FileRemoteInfo> files;
+                /// The files that a removal of the directory keeps (see `PrefixPath.h`). The directory has them
+                /// only if the removal was not committed, and it gets its path back.
+                std::unordered_map<std::string, FileRemoteInfo> files_kept_by_removal;
                 bool is_orphaned = false;
 
                 try
@@ -868,17 +871,23 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                         has_explicit_file_list = prefix_path.has_explicit_file_list;
 
                         /// In the explicit form, the list of files comes from the metadata object and the blobs are not listed.
-                        for (auto & listed_file : prefix_path.files)
+                        auto add_listed_files = [&](std::vector<PrefixPathContents::File> & listed_files, std::unordered_map<std::string, FileRemoteInfo> & to)
                         {
-                            if (listed_file.blob_key == getDefaultBlobKey(remote_path, listed_file.name))
-                                listed_file.blob_key.clear();
+                            for (auto & listed_file : listed_files)
+                            {
+                                if (listed_file.blob_key == getDefaultBlobKey(remote_path, listed_file.name))
+                                    listed_file.blob_key.clear();
 
-                            files.emplace(std::move(listed_file.name), FileRemoteInfo{
-                                .bytes_size = listed_file.bytes_size,
-                                .last_modified = last_modified.epochTime(),
-                                .blob_key = std::move(listed_file.blob_key),
-                            });
-                        }
+                                to.emplace(std::move(listed_file.name), FileRemoteInfo{
+                                    .bytes_size = listed_file.bytes_size,
+                                    .last_modified = last_modified.epochTime(),
+                                    .blob_key = std::move(listed_file.blob_key),
+                                });
+                            }
+                        };
+
+                        add_listed_files(prefix_path.files, files);
+                        add_listed_files(prefix_path.kept_files, files_kept_by_removal);
                     }
 
                     /// The root directory has a metadata object only in the explicit form, and it is stored under the reserved remote path.
@@ -913,6 +922,10 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                         auto original_local_path = PlainRewritableLayout::restoreLocalPathOfPendingRemoval(local_path, tombstone->second.value());
                         LOG_TRACE(log, "The directory '{}' with the key '{}' was moved by a removal that was not committed, moving it back to '{}'",
                             local_path, object_path, original_local_path);
+
+                        /// The removal has left out of the list the files whose blobs it was going to keep. They are
+                        /// files of the directory as well, as long as the directory is not removed.
+                        files.merge(files_kept_by_removal);
 
                         if (resolves_marker)
                         {

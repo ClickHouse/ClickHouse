@@ -5613,6 +5613,8 @@ TEST_F(MetadataPlainRewritableDiskTest, UnfinishedRemovalUnderPathSharedWithOthe
         EXPECT_TRUE(leftover.has_explicit_file_list);
         ASSERT_EQ(leftover.files.size(), 1);
         EXPECT_EQ(leftover.files.front().name, "own");
+        ASSERT_EQ(leftover.kept_files.size(), 1);
+        EXPECT_EQ(leftover.kept_files.front().name, "linked");
     }
 
     /// The marker of the removal tells the directory that the servers share.
@@ -5655,6 +5657,129 @@ TEST_F(MetadataPlainRewritableDiskTest, UnfinishedRemovalUnderPathSharedWithOthe
     EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/part_2/own").front().remote_path), "new");
 
     /// And the blob is deleted with its last link.
+    {
+        auto tx = metadata->createTransaction();
+        tx->removeRecursive("table", /*should_remove_objects=*/nullptr);
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    /// Nothing is left but the marker of a storage that several servers write to, which is never removed.
+    EXPECT_EQ(
+        listAllBlobs(test),
+        std::vector<std::string>{fmt::format("./{}/__meta/{}", test, PlainRewritableLayout::SHARED_WITH_OTHER_SERVERS_MARKER_FILE_NAME)});
+}
+
+/// A server dies in the middle of a removal under a directory that other servers write to as well: the directory is
+/// under the removed name already, with the list of only the files whose blobs the removal deletes, and the removal
+/// is not committed. The server that takes over the writes gives the directory its path back with all its files,
+/// including the ones whose blobs the removal was going to keep.
+TEST_F(MetadataPlainRewritableDiskTest, RemovalUnderPathSharedWithOtherServersThatWasNotCommitted)
+{
+    thread_local_rng.seed(42);
+
+    const std::string test = "RemovalUnderPathSharedWithOtherServersThatWasNotCommitted";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+    metadata->registerPathSharedWithOtherServers("table/", /*writer=*/ nullptr);
+
+    /// The second part is the first one after a mutation: it links one file and has its own version of another one.
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("table/part_1");
+        tx->createDirectoryRecursive("table/part_2");
+        size_t size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part_1/linked").serialize(), "linked");
+        tx->createMetadataFile("table/part_1/linked", {StoredObject("linked", "linked", size)});
+        size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part_1/own").serialize(), "old");
+        tx->createMetadataFile("table/part_1/own", {StoredObject("own", "own", size)});
+        size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part_2/own").serialize(), "new");
+        tx->createMetadataFile("table/part_2/own", {StoredObject("own", "own", size)});
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createHardLink("table/part_1/linked", "table/part_2/linked");
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    const auto linked_blob = metadata->getStorageObjects("table/part_2/linked").front().remote_path;
+    const auto old_blob = metadata->getStorageObjects("table/part_1/own").front().remote_path;
+    const auto metadata_object_of_part_1 = createMetadataObjectPath(metadata, "table/part_1/");
+
+    /// The removal of the first part moves the directory under the removed name, and the server dies...
+    {
+        FailPointInjection::enableFailPoint("plain_object_storage_fail_on_finalize");
+        SCOPE_EXIT(FailPointInjection::disableFailPoint("plain_object_storage_fail_on_finalize"));
+
+        auto tx = metadata->createTransaction();
+        tx->removeRecursive("table/part_1", /*should_remove_objects=*/nullptr);
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    /// ... a moment before the removal is committed: its marker still tells where the directory was.
+    {
+        const auto markers = listTombstoneMarkers(test);
+        ASSERT_EQ(markers.size(), 1);
+        writeObject(object_storage, markers.front(), PlainRewritableLayout::makePendingTombstoneContent("table/part_1/"));
+    }
+
+    {
+        const auto leftover = parsePrefixPath(readObject(object_storage, metadata_object_of_part_1));
+        EXPECT_TRUE(leftover.logical_path.starts_with(PlainRewritableLayout::REMOVED_NAME_PREFIX)) << leftover.logical_path;
+        ASSERT_EQ(leftover.files.size(), 1);
+        EXPECT_EQ(leftover.files.front().name, "own");
+        ASSERT_EQ(leftover.kept_files.size(), 1);
+        EXPECT_EQ(leftover.kept_files.front().name, "linked");
+    }
+
+    /// A read-only disk shows the directory where it was, with all its files.
+    {
+        LocalObjectStorageSettings read_only_settings("test", "./" + test, /*read_only_=*/true);
+        auto read_only_object_storage = std::make_shared<LocalObjectStorage>(std::move(read_only_settings));
+        auto read_only_metadata = std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(read_only_object_storage, "", hard_links_enabled);
+        EXPECT_EQ(sorted(read_only_metadata->listDirectory("table/part_1")), (std::vector<std::string>{"linked", "own"}));
+        EXPECT_EQ(read_only_metadata->getStorageObjects("table/part_1/linked").front().remote_path, linked_blob);
+    }
+
+    /// The server that takes over the writes gives the directory its path back.
+    metadata = restartMetadataStorage(test);
+    auto writer = std::make_shared<SharedPathWriterForTest>();
+    writer->is_writer = true;
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+    metadata->dropCache();
+
+    EXPECT_EQ(listTombstoneMarkers(test), std::vector<std::string>());
+    EXPECT_EQ(sorted(metadata->listDirectory("table")), (std::vector<std::string>{"part_1", "part_2"}));
+    EXPECT_EQ(sorted(metadata->listDirectory("table/part_1")), (std::vector<std::string>{"linked", "own"}));
+    EXPECT_EQ(metadata->getStorageObjects("table/part_1/linked").front().remote_path, linked_blob);
+    EXPECT_EQ(metadata->getStorageObjects("table/part_1/own").front().remote_path, old_blob);
+    EXPECT_EQ(readObject(object_storage, linked_blob), "linked");
+    EXPECT_EQ(readObject(object_storage, old_blob), "old");
+
+    /// The directory is stored with all its files again, as files of the directory.
+    {
+        const auto restored = parsePrefixPath(readObject(object_storage, metadata_object_of_part_1));
+        EXPECT_FALSE(restored.logical_path.starts_with(PlainRewritableLayout::REMOVED_NAME_PREFIX)) << restored.logical_path;
+        EXPECT_TRUE(restored.has_explicit_file_list);
+        EXPECT_EQ(restored.files.size(), 2);
+        EXPECT_TRUE(restored.kept_files.empty());
+    }
+
+    /// The same after a restart, and the links of the blob are counted as before: it stays while the first part
+    /// links it, and it is deleted with its last link.
+    metadata = restartMetadataStorage(test);
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+    EXPECT_EQ(sorted(metadata->listDirectory("table/part_1")), (std::vector<std::string>{"linked", "own"}));
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->removeRecursive("table/part_2", /*should_remove_objects=*/nullptr);
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    EXPECT_TRUE(object_storage->exists(StoredObject(linked_blob)));
+    EXPECT_EQ(metadata->getStorageObjects("table/part_1/linked").front().remote_path, linked_blob);
+
     {
         auto tx = metadata->createTransaction();
         tx->removeRecursive("table", /*should_remove_objects=*/nullptr);
