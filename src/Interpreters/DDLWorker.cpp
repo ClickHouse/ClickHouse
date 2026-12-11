@@ -27,7 +27,11 @@
 #include <Parsers/ASTQueryWithTableAndOutput.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ParserQuery.h>
+#include <Storages/AlterCommands.h>
 #include <Storages/IStorage.h>
+#include <Storages/PartitionCommands.h>
+#include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageProxy.h>
 
 #include <Poco/Timestamp.h>
 #include <Common/OpenTelemetryTraceContext.h>
@@ -915,6 +919,20 @@ bool DDLWorker::taskShouldBeExecutedOnLeader(const ASTPtr & ast_ddl, const Stora
             alter->isCommentAlter() ||
             alter->isSettingsOrCommentAlter())
             return false;
+
+        /// A materialized view hands the mutations of an `ALTER` to its inner table, so for an `ALTER` made of mutations
+        /// only, the inner table's replication decides where it runs.
+        auto is_mutation = [](const ASTPtr & child)
+        {
+            const auto * command = child->as<ASTAlterCommand>();
+            return command->type != ASTAlterCommand::EXECUTE_COMMAND && !AlterCommand::parse(command) && !PartitionCommand::parse(command);
+        };
+        if (auto view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load); view && view->hasInnerTable()
+            && alter->command_list && std::ranges::all_of(alter->command_list->children, is_mutation))
+        {
+            auto target = view->tryGetTargetTable();
+            return target && target->supportsReplication();
+        }
     }
 
     return storage->supportsReplication();
