@@ -2968,6 +2968,7 @@ bool newLeafTypedPathsNeedFormatParse(
 FormatSettings getJSONRoundTripFormatSettings(const FormatSettings & format_settings)
 {
     FormatSettings result = format_settings;
+    result.resetValueTextOutput();
     result.json.quote_64bit_integers = false;
     result.json.quote_denormals = true;
     /// An internal round trip must be lossless and independent of the user's presentation settings, which

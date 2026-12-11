@@ -109,6 +109,9 @@ SELECT count() FROM t_string WHERE j.s::String IN ('hello', 'zzz') SETTINGS forc
 SELECT count() FROM t_string WHERE j.b::String = 'true' SETTINGS bool_true_representation = 'yes', force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
 SELECT count() FROM t_string WHERE j.fa::String = '[1.23]' SETTINGS output_format_float_precision = 2;
 SELECT count() FROM t_string WHERE j.fa::String = '[1.23]' SETTINGS output_format_float_precision = 2, use_skip_indexes = 0;
+-- Settings that do not change the text of a value keep the index for a cast to `String`.
+SELECT count() FROM t_string WHERE j.b::String = 'true' SETTINGS format_csv_delimiter = ';', output_format_json_quote_64bit_integers = 1, output_format_json_quote_denormals = 1, force_data_skipping_indices = 'idx';
+SELECT count() FROM t_string WHERE j.s::String IN ('hello', 'zzz') SETTINGS format_csv_delimiter = ';', output_format_pretty_max_rows = 5, force_data_skipping_indices = 'idx';
 
 CREATE TABLE t_zero (id UInt64, j JSON(v Variant(Float64, String), w Variant(FixedString(4), Int64)),
     INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'array'))
@@ -124,6 +127,11 @@ SELECT count() FROM t_zero WHERE j.v = 'zzz' SETTINGS force_data_skipping_indice
 -- The index holds `ab` padded with zero bytes, which a cast to `String` drops.
 SELECT count() FROM t_zero WHERE j.w::String = 'ab';
 SELECT count() FROM t_zero WHERE j.w::String = 'ab' SETTINGS use_skip_indexes = 0;
+
+-- The index holds `['O\'Brien']`, while a cast to `String` writes `['O''Brien']` with this setting.
+INSERT INTO t_zero VALUES (4, '{"a": ["O\'Brien"]}');
+SELECT count() FROM t_zero WHERE j.a::String = '[''O''''Brien'']' SETTINGS output_format_values_escape_quote_with_quote = 1;
+SELECT count() FROM t_zero WHERE j.a::String = '[''O''''Brien'']' SETTINGS output_format_values_escape_quote_with_quote = 1, use_skip_indexes = 0;
 
 CREATE TABLE t_object (id UInt64, j JSON(o Variant(JSON(a Float64), Int64)), INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'array'))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;

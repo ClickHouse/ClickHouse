@@ -12,7 +12,6 @@
 #include <Common/RegexpUtils.h>
 #include <Common/isValidUTF8.h>
 #include <Common/likePatternToRegexp.h>
-#include <Core/FormatFactorySettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -1218,28 +1217,7 @@ static bool castToStringMatchesIndexText(const IDataType & path_type, const Cont
     if (anyInTypeTree(path_type, [](const IDataType & type) { return isFixedString(type) || isObject(type); }))
         return false;
 
-    static const std::unordered_set<std::string_view> format_setting_names = {
-#define FORMAT_SETTING_NAME(TYPE, NAME, ...) #NAME,
-        FORMAT_FACTORY_SETTINGS(FORMAT_SETTING_NAME, FORMAT_SETTING_NAME)
-#undef FORMAT_SETTING_NAME
-    };
-    static const Settings default_settings;
-
-    const auto & settings = context->getSettingsRef();
-    for (const auto & change : settings.changes())
-    {
-        /// The settings of reading and of binary output formats do not change the text of a value.
-        const std::string_view name = change.name;
-        if (!format_setting_names.contains(name) || name.starts_with("input_format_") || name.starts_with("schema_inference_")
-            || name == "date_time_input_format" || name == "precise_float_parsing" || name.starts_with("output_format_parquet_")
-            || name.starts_with("output_format_arrow_") || name.starts_with("output_format_orc_")
-            || name.starts_with("output_format_avro_") || name == "output_format_parallel_formatting")
-            continue;
-
-        if (settings.get(name) != default_settings.get(name))
-            return false;
-    }
-    return true;
+    return getFormatSettings(context).hasDefaultValueTextOutput();
 }
 
 /// With a string needle, these functions accept only a string haystack.
@@ -1266,6 +1244,8 @@ bool MergeTreeIndexConditionText::equalValuesContainTokens(const IDataType & pat
             std::make_shared<DataTypeIPv6>()};
     else if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&path_type))
         types = variant_type->getVariants();
+    else
+        return false;
 
     const auto format_settings = getFormatSettings(getContext());
     const DataTypeString string_type;
