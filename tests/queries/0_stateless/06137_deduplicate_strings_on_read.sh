@@ -27,7 +27,8 @@ SELECT id, runs, row_number() OVER (PARTITION BY repeated ORDER BY id) AS n FROM
 SELECT arrayJoin([repeated, runs, mostly_empty]) AS x, count() FROM t GROUP BY x ORDER BY count() DESC, x LIMIT 5;
 SELECT repeated, runs, mostly_empty, switching FROM t WHERE id IN (64999, 65000, 65001) ORDER BY id FORMAT JSONEachRow;
 SELECT sum(cityHash64(repeated, runs)), sum(cityHash64(mostly_empty, id)) FROM t WHERE NOT ignore(unique);
-SELECT repeated, runs FROM t ORDER BY id LIMIT 3 SETTINGS max_block_size = 3;
+SELECT count(), sum(cityHash64(repeated, runs)) FROM tiny_blocks SETTINGS max_block_size = 3;
+SELECT repeated, runs FROM tiny_blocks ORDER BY id LIMIT 3 OFFSET 100 SETTINGS max_block_size = 3;
 SELECT count(), sum(cityHash64(repeated)), sum(cityHash64(version)) FROM replacing FINAL;
 SELECT repeated, version FROM replacing FINAL WHERE id < 3 ORDER BY id;
 SELECT count(), max(length(value)), sum(cityHash64(value)) FROM long_values;
@@ -43,6 +44,7 @@ function test()
 
     $CLICKHOUSE_CLIENT --query "
         DROP TABLE IF EXISTS t;
+        DROP TABLE IF EXISTS tiny_blocks;
         DROP TABLE IF EXISTS long_values;
         DROP TABLE IF EXISTS replacing;
         DROP TABLE IF EXISTS copy;
@@ -77,6 +79,15 @@ function test()
             toFixedString(toString(number % 9), 4),
             ['array_' || toString(number % 5), '']
         FROM numbers(100000);
+
+        -- A table to read in blocks of a few rows. It is small, because every block takes a lot of time
+        -- in the builds that inject delays into the threads.
+        CREATE TABLE tiny_blocks (id UInt64, repeated String, runs String)
+        ENGINE = MergeTree ORDER BY id
+        SETTINGS index_granularity = 8192, min_bytes_for_wide_part = $min_bytes_for_wide_part, min_rows_for_wide_part = 0,
+            string_serialization_version = '$serialization', serialization_info_version = 'with_types';
+
+        INSERT INTO tiny_blocks SELECT number, 'value_' || toString(number % 7), 'run_' || toString(intDiv(number, 10)) FROM numbers(300);
 
         -- Values that do not fit into one buffer of the uncompressed data.
         CREATE TABLE long_values (id UInt64, value String)
@@ -156,6 +167,7 @@ function test()
 
     $CLICKHOUSE_CLIENT --query "
         DROP TABLE t;
+        DROP TABLE tiny_blocks;
         DROP TABLE long_values;
         DROP TABLE replacing;
         DROP TABLE copy;

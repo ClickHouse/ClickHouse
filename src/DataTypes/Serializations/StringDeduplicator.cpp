@@ -79,8 +79,8 @@ ALWAYS_INLINE UInt64 loadPrefix(const char * data, size_t size)
 
 /// The first bytes alone make a poor hash: values of one column often share a long prefix
 /// (URLs of one site), and then all of them would compete for one cell of the table. The size and
-/// the last bytes tell such values apart.
-ALWAYS_INLINE UInt64 hashValue(const char * data, size_t size)
+/// the last bytes tell such values apart. The arithmetic wraps around on purpose.
+ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 hashValue(const char * data, size_t size)
 {
     UInt64 x = loadPrefix(data, size) ^ (size * 0x9E3779B97F4A7C15ULL);
     if (size > 8)

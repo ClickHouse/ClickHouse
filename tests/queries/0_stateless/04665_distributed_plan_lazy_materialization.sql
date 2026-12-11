@@ -6,6 +6,8 @@ SET enable_parallel_replicas = 0;
 SET query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 1000;
 SET distributed_plan_default_reader_bucket_count = 4, distributed_plan_default_shuffle_join_bucket_count = 4;
 SET distributed_plan_max_rows_to_broadcast = 1000;
+-- The test compares `read_bytes` with and without the wide column, and its repeated values take no memory when deduplicated.
+SET deduplicate_strings_on_read = 0;
 
 DROP TABLE IF EXISTS t_dist_lazy;
 
