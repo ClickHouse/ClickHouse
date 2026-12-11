@@ -185,16 +185,8 @@ def test_streaming_recovers_after_lost_bucket_lock(started_cluster):
 
     # The ownership loss must have been detected exactly once: after the
     # iterator invalidation the fresh iterator must not fail on it again.
-    # ForcedCriticalErrorsLogger mirrors every logical error into the log,
-    # so filter its duplicate of the same single exception out.
-    detections = [
-        line
-        for line in node.grep_in_log("Lost ownership of bucket lock").splitlines()
-        if "(processor: " in line and "ForcedCriticalErrorsLogger" not in line
-    ]
-    assert 1 == len(detections)
-
-    # The profile event must count exactly one ownership loss as well.
+    # Count detections with the profile event, not log lines: an exception
+    # thrown inside the pipeline is also logged by `PipelineExecutor`.
     assert 1 == int(
         node.query(
             "SELECT value FROM system.events "

@@ -25,28 +25,32 @@ doc_type: 'reference'
 
 下表列出了在 `INSERT` 和 `SELECT` 查询中，Vortex 数据类型与 ClickHouse [数据类型](/zh/reference/data-types/index)之间的对应关系。
 
-| Vortex 数据类型 (`INSERT`) | ClickHouse 数据类型                                                                           | Vortex 数据类型 (`SELECT`)                                              |
-| ---------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `Bool`                 | [Bool](/zh/reference/data-types/boolean)                                                     | `Bool`                                                              |
-| `I8`, `U8`             | [Int8/UInt8](/zh/reference/data-types/int-uint)                                              | `I8`, `U8`                                                          |
-| `I16`, `U16`           | [Int16/UInt16](/zh/reference/data-types/int-uint)                                            | `I16`, `U16`                                                        |
-| `I32`, `U32`           | [Int32/UInt32](/zh/reference/data-types/int-uint)                                            | `I32`, `U32`                                                        |
-| `I64`, `U64`           | [Int64/UInt64](/zh/reference/data-types/int-uint)                                            | `I64`, `U64`                                                        |
-| `F32`                  | [Float32](/zh/reference/data-types/float)                                                    | `F32`                                                               |
-| `F64`                  | [Float64](/zh/reference/data-types/float)                                                    | `F64`                                                               |
-| `Utf8`, `Binary`       | [String](/zh/reference/data-types/string)                                                    | `Utf8` (当 `output_format_vortex_string_as_string = 0` 时为 `Binary`)  |
-| `Binary`               | [FixedString](/zh/reference/data-types/fixedstring)                                          | `Binary`                                                            |
-| `Decimal`              | [Decimal](/zh/reference/data-types/decimal)                                                  | `Decimal`                                                           |
-| `vortex.date`          | [Date32](/zh/reference/data-types/date32)                                                    | `vortex.date`                                                       |
-| `vortex.timestamp`     | [DateTime](/zh/reference/data-types/datetime)/[DateTime64](/zh/reference/data-types/datetime64) | `vortex.timestamp`                                                  |
-| `vortex.time`          | [Time64](/zh/reference/data-types/time64)                                                    | `vortex.time`                                                       |
-| `List`                 | [Array](/zh/reference/data-types/array)                                                      | `List`                                                              |
-| `Struct`               | [Tuple](/zh/reference/data-types/tuple)                                                      | `Struct`                                                            |
-| `Null`                 | [Nullable(Nothing)](/zh/reference/data-types/special-data-types/nothing)                     | `Null`                                                              |
+| Vortex 数据类型 (`INSERT`) | ClickHouse 数据类型                                                                           | Vortex 数据类型 (`SELECT`)                                             |
+| ---------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `Bool`                 | [Bool](/zh/reference/data-types/boolean)                                                     | `Bool`                                                             |
+| `I8`, `U8`             | [Int8/UInt8](/zh/reference/data-types/int-uint)                                              | `I8`, `U8`                                                         |
+| `I16`, `U16`           | [Int16/UInt16](/zh/reference/data-types/int-uint)                                            | `I16`, `U16`                                                       |
+| `I32`, `U32`           | [Int32/UInt32](/zh/reference/data-types/int-uint)                                            | `I32`, `U32`                                                       |
+| `I64`, `U64`           | [Int64/UInt64](/zh/reference/data-types/int-uint)                                            | `I64`, `U64`                                                       |
+| `F32`                  | [Float32](/zh/reference/data-types/float)                                                    | `F32`                                                              |
+| `F64`                  | [Float64](/zh/reference/data-types/float)                                                    | `F64`                                                              |
+| `Utf8`, `Binary`       | [String](/zh/reference/data-types/string)                                                    | `Utf8` (当 `output_format_vortex_string_as_string = 0` 时为 `Binary`) |
+| `Binary`               | [FixedString](/zh/reference/data-types/fixedstring)                                          | `Binary`                                                           |
+| `Decimal`              | [Decimal](/zh/reference/data-types/decimal)                                                  | `Decimal`                                                          |
+| `vortex.date`          | [Date32](/zh/reference/data-types/date32)                                                    | `vortex.date`                                                      |
+| `vortex.timestamp`     | [DateTime](/zh/reference/data-types/datetime)/[DateTime64](/zh/reference/data-types/datetime64) | `vortex.timestamp`                                                 |
+| `vortex.time`          | [Time64](/zh/reference/data-types/time64)                                                    | `vortex.time`                                                      |
+| `List`                 | [Array](/zh/reference/data-types/array)                                                      | `List`                                                             |
+| `Struct`               | [Tuple](/zh/reference/data-types/tuple)                                                      | `Struct`                                                           |
+| `Map`                  | [Map](/zh/reference/data-types/map)                                                          | `Map`                                                              |
+| `Null`                 | [Nullable(Nothing)](/zh/reference/data-types/special-data-types/nothing)                     | `Null`                                                             |
 
-不支持其他类型。具体而言，[Map](/zh/reference/data-types/map)、
-[Int128/UInt128/Int256/UInt256](/zh/reference/data-types/int-uint)、[IPv6](/zh/reference/data-types/ipv6)
-和 [Interval](/zh/reference/data-types/special-data-types/interval) 列无法写入 Vortex 文件。
+不支持其他类型。具体而言，[Int128/UInt128/Int256/UInt256](/zh/reference/data-types/int-uint)、
+[IPv6](/zh/reference/data-types/ipv6) 和 [Interval](/zh/reference/data-types/special-data-types/interval) 列
+无法写入 Vortex 文件。若 [Map](/zh/reference/data-types/map) 嵌套在 [Array](/zh/reference/data-types/array) 中或另一个 `Map` 的值中
+(无论是直接嵌套还是通过 [Tuple](/zh/reference/data-types/tuple) 嵌套) ，写入时
+可能会视数据情况抛出异常，因为 Vortex 无法比较
+`Map` 值。
 [String](/zh/reference/data-types/string) 列以 `Utf8` 写入，Vortex 对其的压缩效果优于
 `Binary`。Vortex 要求 `Utf8` 值必须是有效的 UTF-8，而 ClickHouse 字符串可以是任意
 字节序列，因此写入非有效 UTF-8 的值时会抛出异常；若设置
@@ -93,6 +97,7 @@ SELECT * FROM numbers(3) INTO OUTFILE 'numbers.vortex' FORMAT Vortex;
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `input_format_vortex_filter_push_down`  | 将 `WHERE` 条件中可转换的部分下推到扫描中，使选择性查询读取和解码的数据更少。只有已转换的那部分条件会在扫描内部生效：对于仅部分可转换的条件，会将其放宽为至少保留所有匹配行的条件，因此不匹配的行仍可能被读取和解码，随后 ClickHouse 会重新应用完整的过滤器。下推目前支持顶层的整数、浮点、字符串/二进制、`Bool`、`Date`、`Date32` 和 `DateTime64` 列。 | `1`     |
 | `input_format_vortex_preserve_order`    | 按文件中的顺序返回行。默认情况下，文件的各个行拆分会并行解码，并在就绪后立即返回，因此不保证行的顺序；启用该设置后，较慢的拆分会阻塞其后的拆分。                                                                                                                                 | `0`     |
+| `input_format_vortex_max_block_size`    | 读取器返回的单个块中的最大行数。                                                                                                                                                                                         | `65409` |
 | `output_format_vortex_string_as_string` | 将 [String](/zh/reference/data-types/string) 列写入为 `Utf8` 而非 `Binary`。如果值不是有效的 UTF-8，则会抛出异常；禁用该设置即可将此类数据写入为 `Binary`。                                                                                         | `1`     |
 | `max_parsing_threads`                   | 用于解码 Vortex 文件的线程数 (由同一查询并行读取的多个文件共享) 。设为 `1` 时禁用线程池：此时文件在 `read` 内部、于查询管道的线程上读取。                                                                                                                        | CPU 核心数 |
 | `max_download_threads`                  | 用于读取文件的线程数。设为 `0` 时，读取操作与解码共享线程。                                                                                                                                                                         | `4`     |
