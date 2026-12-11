@@ -2200,6 +2200,20 @@ def test_write_named_collection_metadata(cluster):
 
     azure_query(node, "DROP TABLE test_write_named_collection_metadata")
 
+    azure_query(
+        node,
+        f"INSERT INTO TABLE FUNCTION azureBlobStorage(azure_conf_metadata, "
+        f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}', "
+        f"blob_path = 'test_write_metadata_override.csv', "
+        f"structure = 'key UInt64', `metadata.shard_id` = '7', `metadata.Env` = 'prod') VALUES (1)",
+        settings={"azure_truncate_on_insert": 1},
+    )
+    assert get_azure_blob_metadata("test_write_metadata_override.csv", port) == {
+        "cluster_name": "test_cluster",
+        "shard_id": "7",
+        "env": "prod",
+    }
+
 
 def test_named_collection_invalid_metadata_name(cluster):
     node = cluster.instances["node"]
@@ -2211,3 +2225,17 @@ def test_named_collection_invalid_metadata_name(cluster):
         expect_error=True,
     )
     assert "Invalid Azure blob metadata name" in error, error
+
+    for override, message in [
+        ("`metadata.tier` = 'v\\r\\nx-ms-access-tier: Archive'", "Invalid value of Azure blob metadata"),
+        ("`metadata.tier` = ''", "Invalid value of Azure blob metadata"),
+        ("`metadata.Cluster_Name` = 'other'", "Duplicate Azure blob metadata name"),
+    ]:
+        error = azure_query(
+            node,
+            f"INSERT INTO TABLE FUNCTION azureBlobStorage(azure_conf_metadata, "
+            f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}', "
+            f"structure = 'key UInt64', {override}) VALUES (1)",
+            expect_error=True,
+        )
+        assert message in error and "BAD_ARGUMENTS" in error, error
