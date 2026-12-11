@@ -205,15 +205,24 @@ class GHAuth:
         )
 
     @classmethod
-    def auth(cls, workflow=None, job=None, force=False, no_strict: bool = False) -> bool:
+    def auth(
+        cls,
+        workflow=None,
+        job=None,
+        lambda_name: str = "",
+        force=False,
+        no_strict: bool = False,
+    ) -> bool:
         """
         Authenticate `gh` for GitHub API calls and return whether `gh` is usable.
 
-        A token is minted from the AWS Lambda configured for the job
-        (Job.Config.gh_auth_lambda_name), falling back to the workflow
-        (Workflow.Config.gh_auth_lambda_name) and then the global
-        (Settings.GH_AUTH_LAMBDA_NAME). When no lambda is configured, the
-        ambient `gh` token is assumed and this is a no-op.
+        A token is minted from the AWS Lambda chosen with precedence: an explicit
+        `lambda_name`, then the job (Job.Config.gh_auth_lambda_name), then the
+        workflow (Workflow.Config.gh_auth_lambda_name), then the global
+        (Settings.GH_AUTH_LAMBDA_NAME). When no lambda is configured, the ambient
+        `gh` token is assumed and this is a no-op. Pass `lambda_name` from a code
+        path that mints directly (no job/workflow in hand) and needs a specific
+        scope, e.g. a write-capable minter for a `git push`.
 
         The token is minted at most once per process unless `force` is set.
 
@@ -226,7 +235,8 @@ class GHAuth:
             return True
 
         lambda_name = (
-            (job.gh_auth_lambda_name if job else "")
+            lambda_name
+            or (job.gh_auth_lambda_name if job else "")
             or (workflow.gh_auth_lambda_name if workflow else "")
             or Settings.GH_AUTH_LAMBDA_NAME
         )
