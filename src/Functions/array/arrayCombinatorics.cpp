@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
-#include <numeric>
 #include <vector>
 
 #include <Columns/ColumnArray.h>
@@ -9,7 +8,7 @@
 #include <Core/Types.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/IDataType.h>
-#include <Functions/CancellationBudget.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
@@ -18,6 +17,7 @@
 #include <Common/Exception.h>
 #include <Common/FunctionDocumentation.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -316,7 +316,7 @@ public:
 
             builder.prepareSourceRow(array_data, source_row_begin, n);
             permutation_indexes.resize(n);
-            std::iota(permutation_indexes.begin(), permutation_indexes.end(), 0);
+            iota(permutation_indexes.data(), permutation_indexes.size(), size_t{0});
 
             do
             {
@@ -495,7 +495,7 @@ public:
             else
             {
                 combination_indexes.resize(k);
-                std::iota(combination_indexes.begin(), combination_indexes.end(), 0);
+                iota(combination_indexes.data(), combination_indexes.size(), size_t{0});
 
                 while (true)
                 {

@@ -850,6 +850,41 @@ GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
 └─────────────┴─────────────┘
 ```
 
+## concatWithSeparatorIgnoreNulls {#concatWithSeparatorIgnoreNulls}
+
+도입 버전: v26.12.0
+
+상수 구분자를 사용하여 값을 순서대로 이어 붙이며, 최상위 `NULL` 값은 건너뜁니다.
+빈 문자열은 유지됩니다. 값이 하나도 제공되지 않거나 모든 값이 `NULL`인 경우, 구분자가 `NULL`이 아니면 `''`를 반환합니다.
+`String` 및 `FixedString` 이외의 타입 값은 기본 텍스트 직렬화 방식에 따라 문자열로 변환됩니다.
+
+**구문**
+
+```sql
+concatWithSeparatorIgnoreNulls(separator[, value1, value2, ...])
+```
+
+**인수**
+
+* `separator` — 상수 `String` 또는 `FixedString`(NULL 허용 및 LowCardinality 형식 포함), 또는 `NULL` 리터럴(Literal)입니다. [`String`](/ko/reference/data-types/string) 또는 [`FixedString`](/ko/reference/data-types/fixedstring) 또는 [`Nullable(String)`](/ko/reference/data-types/nullable) 또는 [`Nullable(FixedString)`](/ko/reference/data-types/nullable) 또는 [`LowCardinality`](/ko/reference/data-types/lowcardinality) 또는 [`NULL`](/ko/reference/syntax#null)
+* `value1, value2, ...` — 이어 붙일 값입니다. [`Any`](/ko/reference/data-types/index)
+
+**반환 값**
+
+이어 붙인 문자열을 반환합니다. 구분자 타입이 NULL 허용이면(`NULL` 리터럴 포함) 결과(result)는 `Nullable(String)`이고, 그렇지 않으면 `String`입니다. 구분자가 `NULL`이면 `NULL`을 반환합니다. [`String`](/ko/reference/data-types/string) 또는 [`Nullable(String)`](/ko/reference/data-types/nullable)
+
+**예시**
+
+**NULL 값 건너뛰기**
+
+```sql title=Query
+SELECT concatWithSeparatorIgnoreNulls(',', 'x', NULL, 'y') AS result
+```
+
+```response title=Response
+x,y
+```
+
 ## conv {#conv}
 
 도입 버전: v25.10.0
@@ -1093,6 +1128,82 @@ SELECT editDistance('clickhouse', 'mouse')
 └─────────────────────────────────────┘
 ```
 
+## editDistanceRatio {#editDistanceRatio}
+
+도입 버전: v26.11.0
+
+두 바이트 문자열 간의 정규화된 [편집 거리](https://en.wikipedia.org/wiki/Edit_distance) 유사도를 계산합니다:
+`1 - editDistance(s1, s2) / max(length(s1), length(s2))`.
+`0`(`'ab'`와 `'ba'`처럼 편집 거리가 더 긴 문자열의 길이와 같은 경우)에서 `1`(두 문자열이 같은 경우) 사이의 값을 반환합니다. 빈 문자열 두 개는 같은 것으로 간주합니다.
+
+**구문**
+
+```sql
+editDistanceRatio(s1, s2)
+```
+
+**별칭**: `levenshteinRatio`
+
+**인수**
+
+* `s1` — 첫 번째 입력 문자열입니다. [`String`](/ko/reference/data-types/string)
+* `s2` — 두 번째 입력 문자열입니다. [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+두 문자열 간의 정규화된 편집 거리 기반 유사도를 반환합니다. [`Float64`](/ko/reference/data-types/float)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT editDistanceRatio('kitten', 'sitting')
+```
+
+```response title=Response
+┌─editDistanceRatio('kitten', 'sitting')─┐
+│                     0.5714285714285714 │
+└────────────────────────────────────────┘
+```
+
+## editDistanceRatioUTF8 {#editDistanceRatioUTF8}
+
+도입 버전: v26.11.0
+
+[`editDistanceRatio`](#editDistanceRatio)와 동일하지만 UTF8-encoded 문자열을 대상으로 하며, 편집 거리와 길이를 코드 포인트 단위로 계산합니다.
+
+**구문**
+
+```sql
+editDistanceRatioUTF8(s1, s2)
+```
+
+**별칭**: `levenshteinRatioUTF8`
+
+**인수**
+
+* `s1` — 첫 번째 입력 UTF8 문자열입니다. [`String`](/ko/reference/data-types/string)
+* `s2` — 두 번째 입력 UTF8 문자열입니다. [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+두 UTF8 문자열 간의 정규화된 편집 거리 유사도를 반환합니다. [`Float64`](/ko/reference/data-types/float)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT editDistanceRatioUTF8('我是谁', '我是我') AS ratio
+```
+
+```response title=Response
+┌──────────────ratio─┐
+│ 0.6666666666666667 │
+└────────────────────┘
+```
+
 ## editDistanceUTF8 {#editDistanceUTF8}
 
 도입 버전: v24.6.0
@@ -1312,6 +1423,156 @@ SELECT endsWithUTF8('данных', 'ых');
 └──────────────────────────────┘
 ```
 
+## extractHTMLAll {#extractHTMLAll}
+
+도입 버전: v26.12.0
+
+CSS 셀렉터와 일치하는 HTML 문서의 모든 프래그먼트를 문서 순서대로 반환합니다. JavaScript의 `document.querySelectorAll`과 유사하게 동작합니다.
+일치하는 원소가 중첩된 경우 바깥쪽과 안쪽 원소가 모두 반환됩니다.
+
+셀렉터는 브라우저의 `document.querySelector`와 호환되는 CSS 셀렉터의 부분 집합을 지원합니다.
+
+* 유형 셀렉터와 전체 셀렉터: `div`, `*`;
+* ID와 클래스: `#main`, `.item`;
+* 속성 셀렉터: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`. 값은 대소문자를 구분하여 비교하지만, HTML 표준에서 대소문자를 구분하지 않는 것으로 지정된 속성(`type`, `rel`, `lang`, `method` 등)은 예외입니다. 이 동작은 `i` 및 `s` 플래그로 재정의할 수 있습니다: `[title=hello i]`, `[type=text s]`;
+* 조합자(Combinator): 자손(`div p`), 자식(`ul > li`), 인접 형제(`h2 + p`), 일반 형제(`h2 ~ p`);
+* 의사 클래스: `:first-child`, `:nth-child(an+b)`(`odd` 및 `even`도 지원), 복합 셀렉터 목록을 인수로 받는 `:not(...)`, `:root`;
+* 셀렉터 목록: `h1, h2`.
+
+반환되는 결과(result)는 셀렉터 끝에 선택적으로 지정하는 의사 원소에 따라 결정됩니다(Scrapy와 유사).
+
+* 기본적으로 일치한 원소는 태그와 내용을 포함하여 반환됩니다(`outerHTML`과 유사).
+* `::text`는 원소의 텍스트 내용을 `extractTextFromHTML` 함수의 규칙에 따라 추출하여 반환합니다. 단, `script` 및 `style` 원소의 내용은 그대로 반환되며(JSON-LD 추출에 유용), `title` 및 `textarea`의 내용은 연속된 공백 문자를 하나로 축약하여 반환됩니다.
+* `::attr(name)`은 해당 속성의 값을 반환하며, 이 속성이 없는 원소는 건너뜁니다.
+
+HTML은 단일 패스로 근사 파싱되지만, HTML 파서의 주요 규칙은 반영됩니다.
+void 원소(`br`, `img`, ...), 자체 닫힘 태그(`<x/>`), 주석, `CDATA`, 원시 텍스트 원소(`script`, `style`, `textarea`, `title`),
+종료 태그가 없는 원소(`p`, `li`, `td`, `tr`, `option`, ...), 짝이 맞지 않는 종료 태그 등이 이에 해당합니다.
+태그 및 속성 이름은 대소문자를 구분하지 않습니다. 누락된 `html`, `head`, `body` 원소는 자동으로 삽입되지 않습니다.
+HTML 엔터티는 디코딩되지 않습니다. 디코딩하려면 `decodeHTMLComponent` 함수를 사용하세요.
+
+**구문**
+
+```sql
+extractHTMLAll(html, selector)
+```
+
+**인수**
+
+* `html` — HTML 문서 또는 프래그먼트. [`String`](/ko/reference/data-types/string)
+* `selector` — CSS 셀렉터. [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+일치하는 프래그먼트의 배열을 반환합니다. [`Array(String)`](/ko/reference/data-types/array)
+
+**예시**
+
+**원소**
+
+```sql title=Query
+SELECT extractHTMLAll('<ul><li>One<li>Two</ul>', 'li')
+```
+
+```response title=Response
+['<li>One','<li>Two']
+```
+
+**링크**
+
+```sql title=Query
+SELECT extractHTMLAll('<a href="/a">A</a> <a name="x">X</a> <a href="/b">B</a>', 'a::attr(href)')
+```
+
+```response title=Response
+['/a','/b']
+```
+
+**테이블 셀**
+
+```sql title=Query
+SELECT extractHTMLAll('<table><tr><td>1<td>2<tr><td>3<td>4</table>', 'tr > td:nth-child(2)::text')
+```
+
+```response title=Response
+['2','4']
+```
+
+## extractHTMLOne {#extractHTMLOne}
+
+도입 버전: v26.12.0
+
+CSS 셀렉터와 일치하는 HTML 문서의 첫 번째 프래그먼트를 반환합니다. JavaScript의 `document.querySelector`와 유사하게 동작합니다.
+일치하는 항목이 없으면 빈 문자열을 반환합니다.
+
+셀렉터는 CSS 셀렉터의 부분 집합을 지원하며, 브라우저의 `document.querySelector`와 호환됩니다:
+
+* 유형 셀렉터와 전체 셀렉터: `div`, `*`;
+* ID와 클래스: `#main`, `.item`;
+* 속성 셀렉터: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`; 값은 대소문자를 구분하여 비교합니다. 단, HTML 표준에서 대소문자를 구분하지 않는 것으로 명시된 속성(예: `type`, `rel`, `lang`, `method`)은 예외이며, 이 동작은 `i` 및 `s` 플래그로 재정의할 수 있습니다: `[title=hello i]`, `[type=text s]`;
+* 조합자(Combinator): 자손(`div p`), 자식(`ul > li`), 인접 형제(`h2 + p`), 일반 형제(`h2 ~ p`);
+* 의사 클래스: `:first-child`, `:nth-child(an+b)`(`odd` 및 `even`도 지원), 복합 셀렉터 목록을 인수로 받는 `:not(...)`, `:root`;
+* 셀렉터 목록: `h1, h2`.
+
+결과(result)는 셀렉터 끝에 선택적으로 지정하는 의사 원소에 따라 달라집니다(Scrapy와 같은 방식):
+
+* 기본적으로 일치한 원소를 태그와 내용을 포함하여 반환합니다(`outerHTML`과 동일);
+* `::text`는 원소의 텍스트 내용을 `extractTextFromHTML` 함수의 규칙에 따라 추출하여 반환합니다. 단, `script` 및 `style` 원소의 내용은 그대로 반환하고(JSON-LD 추출에 유용), `title` 및 `textarea`의 내용은 공백 문자를 축약하여 반환합니다;
+* `::attr(name)`은 속성 값을 반환합니다. 해당 속성이 없는 원소는 건너뜁니다.
+
+HTML은 단일 패스로 근사적으로 파싱하지만, HTML 파서의 주요 규칙은 반영합니다:
+void 원소(`br`, `img`, ...), 자체 닫힘 태그(`<x/>`), 주석, `CDATA`, 원시 텍스트 원소(`script`, `style`, `textarea`, `title`),
+종료 태그가 없는 원소(`p`, `li`, `td`, `tr`, `option`, ...), 짝이 맞지 않는 종료 태그.
+태그 이름과 속성 이름은 대소문자를 구분하지 않습니다. 누락된 `html`, `head`, `body` 원소는 삽입되지 않습니다.
+HTML 엔터티는 디코딩되지 않습니다. 디코딩이 필요하면 `decodeHTMLComponent` 함수를 사용하십시오.
+
+**구문**
+
+```sql
+extractHTMLOne(html, selector)
+```
+
+**인수**
+
+* `html` — HTML 문서 또는 프래그먼트입니다. [`String`](/ko/reference/data-types/string)
+* `selector` — CSS 셀렉터입니다. [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+첫 번째로 일치하는 프래그먼트를 반환하며, 일치하는 항목이 없으면 빈 문자열을 반환합니다. [`String`](/ko/reference/data-types/string)
+
+**예시**
+
+**원소**
+
+```sql title=Query
+SELECT extractHTMLOne('<ul><li>One</li><li class="x">Two</li></ul>', 'li.x')
+```
+
+```response title=Response
+<li class="x">Two</li>
+```
+
+**텍스트**
+
+```sql title=Query
+SELECT extractHTMLOne('<html><head><title>Hello</title></head><body><h1>Title <b>here</b></h1></body></html>', 'h1::text')
+```
+
+```response title=Response
+Title here
+```
+
+**속성**
+
+```sql title=Query
+SELECT extractHTMLOne('<meta property="og:image" content="https://example.com/a.png">', 'meta[property="og:image"]::attr(content)')
+```
+
+```response title=Response
+https://example.com/a.png
+```
+
 ## extractTextFromHTML {#extractTextFromHTML}
 
 도입 버전: v21.3.0
@@ -1321,7 +1582,7 @@ HTML 또는 XHTML의 텍스트 콘텐츠를 추출합니다.
 이 함수는 HTML 태그, 주석, script/style 요소를 제거하고 텍스트 콘텐츠만 남깁니다. 구체적으로 다음을 처리합니다.
 
 * 모든 HTML/XML 태그 제거
-* 주석 제거 (`{/* */}`)
+* 주석 제거 (`<!-- -->`)
 * script 및 style 요소와 해당 콘텐츠 제거
 * CDATA 섹션 처리(원문 그대로 복사)
 * 공백의 적절한 처리 및 정규화
@@ -1989,23 +2250,29 @@ münchen
 
 도입 버전: v26.3.0
 
-이 함수는 자연 정렬에 사용되는 함수입니다.
+자연 정렬(natural sorting)용 키를 반환합니다. 이 키를 기준으로 정렬한 문자열은 자연 순서를 따릅니다. 자연 순서에서는 연속된 숫자를 하나의 수로 비교하므로 `a2`가 `a10`보다 앞에 옵니다.
+
+선택 사항인 인수 `mode`는 숫자가 아닌 문자의 비교 방식을 지정합니다.
+
+* `0` (기본값): 각 문자를 다른 문자열의 같은 위치에 있는 문자 또는 수와 하나씩 비교합니다. 예를 들어 `-`가 수 `2`와 비교되므로 `host-1`이 `host2`보다 앞에 옵니다.
+* `1`: 숫자가 아닌 연속된 문자들을 하나의 단위로 묶어 다른 문자열의 같은 위치에 있는 시퀀스와 비교하며, 수는 그 앞의 시퀀스가 모두 같을 때만 비교합니다. 예를 들어 `host`가 `host-`와 비교되므로 `host2`가 `host-1`보다 앞에 옵니다. 이는 PromQL 함수 `sort_by_label`의 정렬 순서와 같습니다.
 
 **구문**
 
 ```sql
-naturalSortKey(s)
+naturalSortKey(s[, mode])
 ```
 
 **별칭**: `NATURAL_SORT_KEY`
 
 **인수**
 
-* `s` — 자연 정렬 키 문자열로 변환할 문자열입니다. [`String`](/ko/reference/data-types/string)
+* `s` — 자연 정렬 키로 변환할 문자열입니다. [`String`](/ko/reference/data-types/string)
+* `mode` — 선택 사항. 숫자가 아닌 문자의 비교 방식으로, `0`(기본값) 또는 `1`을 지정합니다. [`const UInt*`](/ko/reference/data-types/int-uint)
 
 **반환 값**
 
-`s`에서 생성된 자연 정렬 키 문자열을 반환합니다. [`String`](/ko/reference/data-types/string)
+`s`의 자연 정렬 키 문자열을 반환합니다. [`String`](/ko/reference/data-types/string)
 
 **예시**
 
@@ -2023,6 +2290,20 @@ SELECT s FROM t ORDER BY naturalSortKey(s);
 │ a1  │
 │ a02 │
 └─────┘
+```
+
+**두 가지 모드**
+
+```sql title=Query
+SELECT
+    arraySort(s -> naturalSortKey(s), ['host-1', 'host10', 'host2']) AS default_mode,
+    arraySort(s -> naturalSortKey(s, 1), ['host-1', 'host10', 'host2']) AS mode_1;
+```
+
+```response title=Response
+┌─default_mode────────────────┬─mode_1──────────────────────┐
+│ ['host-1','host2','host10'] │ ['host2','host10','host-1'] │
+└─────────────────────────────┴─────────────────────────────┘
 ```
 
 ## normalizeUTF8NFC {#normalizeUTF8NFC}
@@ -2693,7 +2974,7 @@ SELECT soundex('aksel')
 
 도입 버전: v23.5.0
 
-공백(` `)을 지정한 횟수만큼 반복해 연결합니다.
+공백(` `)을 지정한 횟수만큼 반복해 이어 붙입니다.
 
 **구문**
 
@@ -3163,6 +3444,92 @@ SELECT stringJaccardIndexUTF8('我爱你', '我也爱你') AS jaccard_index
 ┌─jaccard_index─┐
 │          0.75 │
 └───────────────┘
+```
+
+## stringSimilarityRatio {#stringSimilarityRatio}
+
+도입 버전: v26.11.0
+
+두 바이트 문자열 간의 정규화된 indel 유사도를 계산합니다. 이 값은 Python의 `Levenshtein.ratio`와 동일합니다:
+`2 * LCS / (length(s1) + length(s2))`이며, 여기서 `LCS`는 [최장 공통 부분 수열(longest common subsequence)](https://en.wikipedia.org/wiki/Longest_common_subsequence)의 길이입니다.
+이는 `1 - (insertions + deletions) / (length(s1) + length(s2))`와 동등합니다.
+`0`(공통 부분 없음)에서 `1`(동일한 문자열) 사이의 값을 반환합니다. 빈 문자열 두 개는 서로 같은 것으로 간주됩니다.
+
+**구문**
+
+```sql
+stringSimilarityRatio(s1, s2)
+```
+
+**인수**
+
+* `s1` — 첫 번째 입력 문자열입니다. [`String`](/ko/reference/data-types/string)
+* `s2` — 두 번째 입력 문자열입니다. [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+두 문자열 간의 정규화된 indel 유사도를 반환합니다. [`Float64`](/ko/reference/data-types/float)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT stringSimilarityRatio('kitten', 'sitting')
+```
+
+```response title=Response
+┌─stringSimilarityRatio('kitten', 'sitting')─┐
+│                         0.6153846153846154 │
+└────────────────────────────────────────────┘
+```
+
+**이름 유사 일치**
+
+```sql title=Query
+SELECT name FROM (SELECT arrayJoin(['Equinix', 'Equinix Inc.', 'Digital Realty']) AS name) WHERE stringSimilarityRatio(lower(name), 'equinix inc') > 0.7
+```
+
+```response title=Response
+┌─name─────────┐
+│ Equinix      │
+│ Equinix Inc. │
+└──────────────┘
+```
+
+## stringSimilarityRatioUTF8 {#stringSimilarityRatioUTF8}
+
+도입 버전: v26.11.0
+
+[`stringSimilarityRatio`](#stringSimilarityRatio)와 동일하지만 UTF8-encoded 문자열(strings)에 사용하며, 길이를 코드 포인트 단위로 계산합니다.
+
+**구문**
+
+```sql
+stringSimilarityRatioUTF8(s1, s2)
+```
+
+**인수**
+
+* `s1` — 첫 번째 입력 UTF8 문자열입니다. [`String`](/ko/reference/data-types/string)
+* `s2` — 두 번째 입력 UTF8 문자열입니다. [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+두 UTF8 문자열 사이의 정규화된 indel 유사도를 반환합니다. [`Float64`](/ko/reference/data-types/float)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT stringSimilarityRatioUTF8('我是谁', '我是我') AS ratio
+```
+
+```response title=Response
+┌──────────────ratio─┐
+│ 0.6666666666666667 │
+└────────────────────┘
 ```
 
 ## substring {#substring}

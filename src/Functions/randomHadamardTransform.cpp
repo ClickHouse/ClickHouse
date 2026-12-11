@@ -155,7 +155,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "First argument of function {} must be an Array column", getName());
 
         const IColumn & nested = col_array->getData();
-        const ColumnArray::Offsets & offsets = col_array->getOffsets();
+        ColumnArray::OffsetsView offsets = col_array->getOffsets();
         WhichDataType which_nested(checkAndGetDataType<DataTypeArray>(arguments[0].type.get())->getNestedType());
 
         /// Compute in Float32 for Float32/BFloat16 inputs and in Float64 for Float64 inputs;
@@ -170,7 +170,7 @@ public:
 private:
     template <typename In, typename Compute, typename Out>
     static ColumnPtr run(
-        const IColumn & nested, const ColumnArray::Offsets & offsets, size_t rows, UInt64 seed, size_t fixed_out_dims)
+        const IColumn & nested, ColumnArray::OffsetsView offsets, size_t rows, UInt64 seed, size_t fixed_out_dims)
     {
         using Mask = SignMask<Compute>;
 

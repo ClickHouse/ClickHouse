@@ -37,7 +37,18 @@ public:
     using Base = COWHelper<IColumnHelper<ColumnLowCardinality>, ColumnLowCardinality>;
     static Ptr create(const ColumnPtr & column_unique_, const ColumnPtr & indexes_, bool is_shared)
     {
-        return ColumnLowCardinality::create(column_unique_->assumeMutable(), indexes_->assumeMutable(), is_shared);
+        /// Per the doc comment above, callers may keep their own immutable references — the
+        /// underlying `ColumnUnique`/indexes columns may be shared (e.g. with the source dictionary
+        /// in `replicate`). `assumeMutable` would `chassert(use_count() == 1)` and abort, while
+        /// `IColumn::mutate` would deep-clone the dictionary and break sharing semantics expected
+        /// by callers like `ColumnUnique::forEachMutableSubcolumn`. Bypass the assertion via
+        /// `const_cast` + `getPtr` — equivalent to the old `assumeMutable` fast path. The result is
+        /// returned as `Ptr` (immutable), and any mutation must go through `IColumn::mutate`,
+        /// which deep-clones shared sub-columns at the proper time.
+        return ColumnLowCardinality::create(
+            const_cast<IColumn *>(column_unique_.get())->getPtr(),
+            const_cast<IColumn *>(indexes_.get())->getPtr(),
+            is_shared);
     }
 
     static MutablePtr create(MutableColumnPtr && column_unique, MutableColumnPtr && indexes, bool is_shared)
@@ -131,23 +142,23 @@ public:
 
     void updateHashFast(SipHash &) const override;
 
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override
     {
         return ColumnLowCardinality::create(
             dictionary.getColumnUniquePtr(), getIndexes().filter(filt, result_size_hint), isSharedDictionary());
     }
 
-    void filter(const Filter & filt) override
+    void filter(FilterView filt) override
     {
         idx.getIndexesPtr()->filter(filt);
     }
 
-    void expand(const Filter & mask, bool inverted) override
+    void expand(FilterView mask, bool inverted) override
     {
         idx.expand(mask, inverted);
     }
 
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override
+    ColumnPtr permute(PermutationView perm, size_t limit) const override
     {
         return ColumnLowCardinality::create(dictionary.getColumnUniquePtr(), getIndexes().permute(perm, limit), isSharedDictionary());
     }
@@ -165,6 +176,9 @@ public:
 
     int compareAtWithCollation(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint, const Collator &) const override;
 
+    void compareColumn(const IColumn & rhs, size_t rhs_row_num, PaddedPODArray<UInt64> * row_indexes,
+                       PaddedPODArray<Int8> & compare_results, int direction, int nan_direction_hint) const override;
+
     size_t getEqualRangeEndAssumeSorted(size_t begin, size_t end, int nan_direction_hint) const override;
 
     bool hasEqualValues() const override;
@@ -181,14 +195,14 @@ public:
     void updatePermutationWithCollation(const Collator & collator, IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                         size_t limit, int nan_direction_hint, Permutation & res, EqualRanges& equal_ranges) const override;
 
-    size_t estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const override;
+    size_t estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const override;
 
-    ColumnPtr replicate(const Offsets & offsets) const override
+    ColumnPtr replicate(OffsetsView offsets) const override
     {
         return ColumnLowCardinality::create(dictionary.getColumnUniquePtr(), getIndexes().replicate(offsets), isSharedDictionary());
     }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override;
 
     void getExtremes(Field & min, Field & max, size_t start, size_t end) const override
     {
@@ -301,7 +315,7 @@ public:
 
     /// When `offset` is given, only the rows in `[offset, offset + map.size())` are affected and `map`
     /// covers just that range; otherwise it must cover the whole column.
-    void applyNegatedNullMap(const NullMap & map, size_t offset = 0);
+    void applyNegatedNullMap(NullMapView map, size_t offset = 0);
     bool nestedCanBeInsideNullable() const { return dictionary.getColumnUnique().getNestedColumn()->canBeInsideNullable(); }
     void nestedToNullable() { dictionary.getColumnUnique().nestedToNullable(); }
     void nestedRemoveNullable() { dictionary.getColumnUnique().nestedRemoveNullable(); }

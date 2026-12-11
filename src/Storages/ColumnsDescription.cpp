@@ -51,6 +51,7 @@
 #include <Storages/StorageDummy.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 #include <Common/typeid_cast.h>
@@ -398,15 +399,23 @@ void attachQuantizeSerializationIfNeeded(ColumnDescription & column)
 
     /// Idempotent: do not wrap twice if the column is re-added (e.g. when copying a ColumnsDescription).
     const auto * existing = column.type->getCustomSerialization();
-    if (existing && typeid(*existing) == typeid(SerializationQuantizedVector))
+    if (existing && typeidEquals(typeid(*existing), typeid(SerializationQuantizedVector)))
         return;
 
     const auto * array_type = typeid_cast<const DataTypeArray *>(column.type.get());
     WhichDataType nested = array_type ? WhichDataType(array_type->getNestedType()) : WhichDataType(column.type);
-    if (!array_type || !(nested.isFloat32() || nested.isFloat64() || nested.isBFloat16()))
+    const bool is_byte_vector = nested.isInt8() || (nested.isUInt8() && array_type && !isBool(array_type->getNestedType()));
+    if (!array_type || !(nested.isFloat32() || nested.isFloat64() || nested.isBFloat16() || is_byte_vector))
         throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-            "Column {} has a Quantized codec, which is only supported for Array(Float32), Array(Float64) or "
-            "Array(BFloat16) columns, but its type is {}", column.name, column.type->getName());
+            "Column {} has a Quantized codec, which is only supported for Array(Float32), Array(Float64), "
+            "Array(BFloat16), Array(Int8) or Array(UInt8) columns, but its type is {}", column.name, column.type->getName());
+
+    /// Quantizing one-byte elements to one-byte `Int8` codes saves nothing.
+    if (is_byte_vector && (params->method == "int8" || params->method == "prefix_int8"))
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+            "Column {} of type {} has a Quantized codec with method '{}', which is not supported for Array(Int8) and "
+            "Array(UInt8) columns", column.name, column.type->getName(),
+            params->method == "int8" ? "int8" : "prefix' with format 'int8");
 
     auto custom_serialization = std::make_shared<SerializationQuantizedVector>(column.type->getDefaultSerialization(), *params);
     column.type->setCustomization(std::make_unique<DataTypeCustomDesc>(nullptr, std::move(custom_serialization)));
@@ -1360,6 +1369,8 @@ namespace
 /// that the previous shallow check on direct children would miss.
 bool hasSubqueryInTree(const ASTPtr & ast)
 {
+    checkStackSize();
+
     if (!ast)
         return false;
     if (ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSubquery>())
@@ -1372,6 +1383,8 @@ bool hasSubqueryInTree(const ASTPtr & ast)
 
 void assertNoMatcherNodes(const QueryTreeNodePtr & node, const String & context_description)
 {
+    checkStackSize();
+
     if (node->getNodeType() == QueryTreeNodeType::MATCHER)
     {
         throw Exception(
@@ -1478,6 +1491,8 @@ void detectRecursiveDefaultCycles(
 
     std::function<void(const String &)> dfs = [&](const String & vertex)
     {
+        checkStackSize();
+
         auto & color = colors[vertex];
         if (color == Color::Black)
             return;
@@ -1581,6 +1596,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     }
 
     auto execution_context = Context::createCopy(context);
+    /// Column defaults are stored SQL: read table names in them as written.
+    execution_context->setAllowCompoundTableIdentifierQualification(false);
 
     NameSet table_column_names;
     table_column_names.reserve(all_columns.size());

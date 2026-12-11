@@ -30,9 +30,17 @@ Number of ACME certificate orders issued.
 
 Number of two-level buckets whose arena slot the adaptive aggregation's merge released right after the bucket's last unit was converted. The slot holds the merged states of one unit at a time, so the states of every earlier unit are released after its own conversion.
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+How many missed rows a thread of the adaptive aggregation combined into a record it had already staged for their key, instead of staging records of their own.
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 How many merge units of the adaptive aggregation counted their groups first and built the other aggregate states only for the best groups by the count, because the aggregation feeds `ORDER BY count() LIMIT n` and its final conversion keeps only those.
+
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+How many blocks a thread of the adaptive aggregation staged in a loop of its own, without looking their rows up: the thread had stopped probing its frozen local table and stopped looking its missed rows up in the last records of their partitions, and the query groups by fixed-width keys, other than a single `Nullable` or `LowCardinality` key, with no aggregate function or with a lone `count`.
 
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
@@ -81,6 +89,10 @@ How many key bytes the adaptive aggregation staged into its partition buffers.
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 How many delayed records the adaptive aggregation staged into its partition buffers.
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+How many times a thread of the adaptive aggregation stopped looking its missed rows up in the last records of their partitions, because too few of the lookups found a record of their key.
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -213,6 +225,18 @@ Prompt tokens read from the provider cache, as reported by AI chat providers. In
 ### AICacheWriteTokens {#aicachewritetokens}
 
 Prompt tokens written to the provider cache, as reported by AI chat providers. Included in AIInputTokens.
+
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+Number of responses removed from the AI call result cache because it was full or because they were older than `ai_call_result_cache_ttl`.
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+Number of AI function requests answered from the AI call result cache.
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+Number of AI function requests not found in the AI call result cache.
 
 ### AIInputTokens {#aiinputtokens}
 
@@ -448,7 +472,7 @@ Number of times automatic parallel replicas reached the cost model and compared 
 
 ### AutoParallelReplicasNoStatistics {#autoparallelreplicasnostatistics}
 
-Number of times automatic parallel replicas had no statistics yet, so it collected them instead of deciding
+Number of times automatic parallel replicas had no statistics yet, so it collected them instead of deciding. Also counted, beside `AutoParallelReplicasRetryDeferred`, when a recent collection that a step could not take part in, or that measured nothing, is why the plan with parallel replicas is not built again
 
 ### AutoParallelReplicasOptimizationMicroseconds {#autoparallelreplicasoptimizationmicroseconds}
 
@@ -460,11 +484,11 @@ Time spent building the plan with parallel replicas that automatic parallel repl
 
 ### AutoParallelReplicasPlansNotComparable {#autoparallelreplicasplansnotcomparable}
 
-Number of times automatic parallel replicas skipped a query after building the plan with parallel replicas, or at a boundary remembered from building it earlier, because it could not match that plan with the local one well enough to compare or use it: for example, it could not pair their reads, or tell which read the replicas would split. The `AutoParallelReplicas` logger says which case it was
+Number of times automatic parallel replicas skipped a query after building the plan with parallel replicas, or at a boundary remembered from building it earlier, because it could not match that plan with the local one well enough to compare or use it: for example, it could not pair their reads, or tell which read the replicas would split. The `AutoParallelReplicas` logger says which case it was. Also counted, beside `AutoParallelReplicasRetryDeferred`, when such a recent build is why the plan is not built again
 
 ### AutoParallelReplicasPlanWithoutParallelReplicas {#autoparallelreplicasplanwithoutparallelreplicas}
 
-Number of times automatic parallel replicas skipped a query after building the plan with parallel replicas, because the planner did not use parallel replicas in it, for example for too few rows per replica or a correlated subquery. The `Planner` logger says why
+Number of times automatic parallel replicas skipped a query after building the plan with parallel replicas, because the planner did not use parallel replicas in it, for example for too few rows per replica or a correlated subquery. The `Planner` logger says why. Also counted, beside `AutoParallelReplicasRetryDeferred`, when such a recent build is why the plan is not built again
 
 ### AutoParallelReplicasRejectedByCostModel {#autoparallelreplicasrejectedbycostmodel}
 
@@ -477,6 +501,10 @@ Number of times automatic parallel replicas declined although the cost model fav
 ### AutoParallelReplicasRejectedByThreshold {#autoparallelreplicasrejectedbythreshold}
 
 Number of times automatic parallel replicas declined although the cost model favoured parallel replicas, because the read was below `automatic_parallel_replicas_min_bytes_per_replica`
+
+### AutoParallelReplicasRetryDeferred {#autoparallelreplicasretrydeferred}
+
+Number of times automatic parallel replicas did not build the plan with parallel replicas because building it for the same plan recently ended without a decision, and fewer than `automatic_parallel_replicas_undecided_retry_after_executions` executions have skipped it since. The event of that earlier outcome, such as `AutoParallelReplicasPlansNotComparable`, is counted beside it
 
 ### AutoParallelReplicasSkippedDueToQuery {#autoparallelreplicasskippedduetoquery}
 
@@ -618,6 +646,14 @@ Time spent running post tasks after making backup entries
 
 How many times the '.lock' file was read while making backup
 
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+Number of bytes of the pack objects of a packed backup downloaded to the temporary disk while restoring from object storage
+
+### BackupPackDownloads {#backuppackdownloads}
+
+Number of pack objects of a packed backup downloaded whole to the temporary disk while restoring from object storage
+
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
 Time spent preparing file infos for backup entries
@@ -665,6 +701,26 @@ Total time a query was sleeping to conform 'max_backup_bandwidth_for_server' thr
 ### BackupWriteMetadataMicroseconds {#backupwritemetadatamicroseconds}
 
 Time spent writing backup metadata to .backup file
+
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+The size of the data that BigQuery estimated the read sessions of the BigQuery Storage Read API to scan, which is what reading them to the end is billed for. It is known before any row is read, and does not depend on how many rows satisfy the row restriction.
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+Size of the Arrow record batches received from the BigQuery Storage Read API.
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+Number of read sessions created in the BigQuery Storage Read API.
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+Number of times a stream of the BigQuery Storage Read API was reopened at the row it stopped at after the connection broke.
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+Number of streams that BigQuery split the read sessions of the BigQuery Storage Read API into.
 
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
@@ -829,6 +885,10 @@ Amount of data fetched into filesystem cache by dedicated background threads.
 ### CacheWarmerDataPartsDownloaded {#cachewarmerdatapartsdownloaded}
 
 Number of data parts that were fully fetched by CacheWarmer.
+
+### CacheWarmerDataPartsSkippedSameAvailabilityZone {#cachewarmerdatapartsskippedsameavailabilityzone}
+
+Number of data parts `CacheWarmer` did not fetch because the distributed cache was the only cache to warm and the part was produced in the current availability zone, so that cache already holds it.
 
 ### CannotRemoveEphemeralNode {#cannotremoveephemeralnode}
 
@@ -1324,6 +1384,58 @@ Number of reset connections for disk
 
 Number of reused connections for disk
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+Number of GCS API RewriteObject calls for a GCS disk.
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+Number of GCS API DeleteObject calls for a GCS disk.
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+Number of GCS API ReadObject calls for a GCS disk.
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+Number of GCS API GetObjectMetadata calls for a GCS disk.
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+Number of native GCS disk GET requests blocked by throttler.
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+Number of native GCS disk GET requests passed through throttler: blocked and not blocked.
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+Total time a query was sleeping to conform native GCS disk GET request throttling.
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+Number of GCS API single-request upload (InsertObject) calls for a GCS disk.
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+Number of GCS API ListObjects calls for a GCS disk.
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+Number of native GCS disk PUT, POST and PATCH requests (uploads, copies) blocked by throttler.
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+Number of native GCS disk PUT, POST and PATCH requests (uploads, copies) passed through throttler: blocked and not blocked.
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+Total time a query was sleeping to conform native GCS disk PUT, POST and PATCH request throttling.
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+Number of GCS API resumable upload (WriteObject) calls for a GCS disk.
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 Time spent waiting for pending blob removal after committing metadata transaction
@@ -1604,6 +1716,10 @@ Distributed Cache connection event. The number of open connections to distribute
 
 Distributed Cache connection event. The number of open connections to distributed cache bypassing pool
 
+### DistrCachePooledConnectionsDroppedOnSlowDown {#distrcachepooledconnectionsdroppedonslowdown}
+
+Distributed Cache client event. Number of idle pooled connections closed because their server asked this client to slow down
+
 ### DistrCachePrecomputeRangesMicroseconds {#distrcacheprecomputerangesmicroseconds}
 
 Distributed Cache read buffer event. Time spent to precompute read ranges
@@ -1660,6 +1776,10 @@ Distributed Cache read buffer event. The number of read request retries after a 
 
 Distributed Cache read buffer event. Number of times a retriable read error did not succeed within the read request retries limit
 
+### DistrCacheReadsSkippedRegistryNotReady {#distrcachereadsskippedregistrynotready}
+
+Distributed Cache client event. Number of read buffers of object storage disks that asked for the distributed cache but were created without it because the distributed cache registry was not ready (e.g. no cache server was registered)
+
 ### DistrCacheReadThrottlerBytes {#distrcachereadthrottlerbytes}
 
 Bytes passed through 'max_distributed_cache_read_bandwidth_for_server' throttler.
@@ -1690,7 +1810,7 @@ Distributed Cache client event. Total number of received Ok packets received fro
 
 ### DistrCacheReceivedSlowDownPackets {#distrcachereceivedslowdownpackets}
 
-Distributed Cache client event. Total number of received SlowDown packets received from distributed cache (the server rejected a new connection because this client has too many open connections relative to its weight)
+Distributed Cache client event. Total number of SlowDown packets received from distributed cache servers: either a new connection was rejected because this client has too many open connections relative to its weight, or too many of this client's requests are stuck on that server
 
 ### DistrCacheReceivedStopPackets {#distrcachereceivedstoppackets}
 
@@ -1784,17 +1904,29 @@ Distributed Cache server event. The number of bytes written to cache in distribu
 
 Distributed Cache server event. The number of bytes read from object storage in distributed cache while reading from filesystem cache
 
+### DistrCacheServerClientDisconnectedMidRequest {#distrcacheserverclientdisconnectedmidrequest}
+
+Distributed Cache server event. Number of `Read` requests the server stopped serving because the connection reached end of stream mid-request: the client closed it, or the registry shut the socket down
+
+### DistrCacheServerClientSlowDownWindowsOpened {#distrcacheserverclientslowdownwindowsopened}
+
+Distributed Cache server event. Number of times the stuck-request scan opened a client's slow-down window, because that client's stuck in-flight requests reached `distributed_cache_slow_down_min_stuck_requests` and a `distributed_cache_slow_down_stuck_requests_ratio` share
+
 ### DistrCacheServerCommittedTemporaryFilesLockWaitMicroseconds {#distrcacheservercommittedtemporaryfileslockwaitmicroseconds}
 
 Distributed Cache server event. Time spent waiting for the committed temporary-files mutex on contention.
 
 ### DistrCacheServerConnectionRegistryClientLockWaitMicroseconds {#distrcacheserverconnectionregistryclientlockwaitmicroseconds}
 
-Distributed Cache server event. Time spent waiting for a per-client connection bucket mutex on contention (register/unregister/identify/eviction)
+Distributed Cache server event. Time spent waiting for a per-client connection bucket mutex on contention (register/unregister/identify/eviction, the stuck-request scan, temporary-data holds, `system.distributed_cache_server_connections`)
 
 ### DistrCacheServerConnectionRegistryLockWaitMicroseconds {#distrcacheserverconnectionregistrylockwaitmicroseconds}
 
 Distributed Cache server event. Time spent waiting for the global connection registry mutex on contention (identify, setClientWeight, eviction, and unregister when a reindex or bucket removal is due)
+
+### DistrCacheServerConnectionsClosedOnStuckRequest {#distrcacheserverconnectionsclosedonstuckrequest}
+
+Distributed Cache server event. Number of connections shut down by the stuck-request scan because their in-flight request made no progress for at least `distributed_cache_stuck_request_no_progress_timeout_ms`, or ran past `distributed_cache_max_request_processing_time_ms`
 
 ### DistrCacheServerConnectionsDroppedOverLimit {#distrcacheserverconnectionsdroppedoverlimit}
 
@@ -1832,6 +1964,10 @@ Distributed Cache server event. Number of RefreshCredentials client packets in D
 
 Distributed Cache server event. Number of requests whose client closed the connection without sending EndRequest (a killed client, a client whose socket was not writable, or an old client), so the server stopped serving them on EOF. Closes driven by this server (shutdown or connection eviction) are not counted
 
+### DistrCacheServerRequestsEndedOnProcessingTime {#distrcacheserverrequestsendedonprocessingtime}
+
+Distributed Cache server event. The number of in-flight requests ended because the server had been processing them for longer than `distributed_cache_max_request_processing_time_ms`: with an `Error` or a `Stop`, or with a `SlowDown` when the client is also asked to back off
+
 ### DistrCacheServerReusedS3CachedClients {#distrcacheserverreuseds3cachedclients}
 
 Distributed Cache server event. The number of reused cached s3 clients
@@ -1843,6 +1979,10 @@ Distributed Cache server event. Time spent in shutdownAllConnections waiting for
 ### DistrCacheServerSkipped {#distrcacheserverskipped}
 
 Distributed Cache server event. The number of times distributed cache server was skipped because of previous failed connection attempts
+
+### DistrCacheServerSlowDownRequests {#distrcacheserverslowdownrequests}
+
+Distributed Cache server event. The number of requests ended with a SlowDown packet while their client's slow-down window was open: at the start of a read or write request, or because the server had been processing one for longer than `distributed_cache_max_request_processing_time_ms`
 
 ### DistrCacheServerStartRequestPackets {#distrcacheserverstartrequestpackets}
 
@@ -1891,6 +2031,10 @@ Distributed Cache event. The number of server switches during read or write beca
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
 Distributed Cache write buffer event. Number of write buffers that skipped the write-through cache write because no background write slot was free (the limit set by the `distributed_cache_write_pool_size` server setting was reached) or a background write could not be started. The data is still written to object storage
+
+### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
+
+Distributed Cache client event. Number of times a distributed cache server was passed over because it asked this client to slow down
 
 ### DistrCacheStaleReconnections {#distrcachestalereconnections}
 
@@ -2100,6 +2244,18 @@ Total time spent during distributed index analysis
 
 Number of missing parts during distributed index analysis that will be resolved locally
 
+### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
+
+Number of parts a stateless worker analyzed for index analysis
+
+### DistributedIndexAnalysisOnWorkersParts {#distributedindexanalysisonworkersparts}
+
+Number of parts sent to stateless workers for index analysis (on the coordinator)
+
+### DistributedIndexAnalysisOnWorkersTasks {#distributedindexanalysisonworkerstasks}
+
+Number of tasks sent to stateless workers for index analysis (on the coordinator)
+
 ### DistributedIndexAnalysisReplicaFallback {#distributedindexanalysisreplicafallback}
 
 Number of times distributed index analysis failed on one of replicas with fallback to local replica
@@ -2300,6 +2456,30 @@ Amount of data (uncompressed, before compression) written for JOIN in external m
 
 Number of times a temporary file was written to disk for JOIN in external memory.
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+Number of compressed bytes written for LIMIT BY in external memory.
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+Number of times temporary files were merged for LIMIT BY in external memory.
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+Number of buffered rows retained in memory for the final external LIMIT BY merge.
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+Number of buffered rows selected for spilling before the final external LIMIT BY merge.
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+Amount of data (uncompressed, before compression) written for LIMIT BY in external memory.
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+Number of times a temporary file was written to disk for LIMIT BY in external memory.
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 Number of compressed bytes written to temporary files to free the memory taken by the buffered data of packed data parts being written.
@@ -2312,13 +2492,29 @@ Amount of data (uncompressed, before compression) written to temporary files to 
 
 Number of times the buffered data of a packed data part being written was moved to its temporary file to free memory.
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+Number of compressed bytes written by external processing to the volume of `tmp_policy` because the filesystem cache had no space for them
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 Number of compressed bytes written by external processing (sorting/aggregating/joining)
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+Number of files used by external processing that the filesystem cache had no space for, so the rest of the file was written to the volume of `tmp_policy`
+
 ### ExternalProcessingFilesTotal {#externalprocessingfilestotal}
 
 Number of files used by external processing (sorting/aggregating/joining)
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+Number of intermediate merges performed by external sorting, external DISTINCT and LIMIT BY, and partial merge JOIN. An intermediate merge combines several temporary files into one new temporary file when more files remain than the final merge accepts (`max_external_merge_fan_in` or `join_on_disk_max_files_to_merge`). The final merge is not counted.
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+Total number of temporary files read by intermediate merges, summed over all intermediate merges. A file produced by one intermediate merge is counted again if a later intermediate merge reads it. Subtracting ExternalProcessingIntermediateMerge gives the number of files eliminated by intermediate merges.
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -2434,7 +2630,7 @@ Time spent waiting for completion in Fetch executor.
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-Number of bytes allocated for fiber stacks, including guard pages (guard pages are only used in debug and sanitizer builds).
+Number of bytes allocated for fiber stacks, including guard pages.
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2518,7 +2714,7 @@ Number of file segments evicted by background thread
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-Number of invalidated (lazily-removed) priority queue entries purged by the background cleanup thread
+Number of invalidated (lazily-removed) priority queue entries purged by the background maintenance task
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2548,6 +2744,14 @@ Number of bytes evicted from filesystem cache
 
 Number of file segments evicted from filesystem cache
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+Number of bytes evicted from filesystem cache from file segments that the cache did not serve after it cached or loaded them. A file segment loaded on startup counts as not served until its first cache hit. Needs `efficiency_window_sec` > 0
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+Time spent collecting filesystem cache eviction candidates while holding the priority read lock
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 Number of filesystem cache iterator reusing
@@ -2559,6 +2763,10 @@ Number of file segments skipped for eviction because of being in evicting state
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 Number of file segments skipped for eviction because of being in unreleasable state
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+Number of file segments skipped for eviction because their cache key was locked by another thread
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2588,13 +2796,37 @@ Number of times space reservation was skipped due to the cache is being resized
 
 Number of times space reservation was skipped due to a high contention on the cache lock
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+Number of batches of file segments which the background free space keeping job handed to the eviction threads
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 Number of exceptions caught by the background free space keeping job (collection, removal or finalization)
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+Number of file segments which the background eviction threads failed to remove
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+Number of times the background free space keeping job stopped because the cache was above the free space target but no file segment could be evicted
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+Number of times the background free space keeping job found the cache within the free space target and had nothing to evict
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+Number of times the background free space keeping job stopped because the eviction threads did not take a collected batch in time
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 Number of times background thread executed free space keeping job
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+Number of times the background free space keeping job gave up because it could not acquire the cache state lock within `keep_free_space_state_lock_timeout_ms`
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -2636,6 +2868,10 @@ Lock filesystem cache metadata time
 
 Lock filesystem cache shared origin pool time
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+Number of times the background maintenance task of a filesystem cache was started ahead of its schedule, because enough invalidated priority queue entries accumulated or because a setting of the invalidated entries cleanup or of idle client eviction was changed
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 Number of outer iterations the overcommit eviction loop ran beyond its first pass to satisfy a reservation's deficit
@@ -2651,6 +2887,10 @@ Lock filesystem cache time for write to priority queue
 ### FilesystemCachePromotedFileSegments {#filesystemcachepromotedfilesegments}
 
 Number of file segments promoted (moved) from the probationary to the protected queue in SLRU cache policy.
+
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+Time spent removing files of filesystem cache file segments from the filesystem
 
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
@@ -2712,6 +2952,58 @@ Number of columns gathered during the vertical stage of merges.
 
 Total time spent while gathering columns for vertical merge
 
+### GCSCopyObject {#gcscopyobject}
+
+Number of GCS API RewriteObject calls.
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+Number of GCS API DeleteObject calls.
+
+### GCSGetObject {#gcsgetobject}
+
+Number of GCS API ReadObject calls (native google-cloud-cpp backend).
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+Number of GCS API GetObjectMetadata calls.
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+Number of native GCS GET requests blocked by throttler.
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+Number of native GCS GET requests passed through throttler: blocked and not blocked.
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+Total time a query was sleeping to conform native GCS GET request throttling.
+
+### GCSInsertObject {#gcsinsertobject}
+
+Number of GCS API single-request upload (InsertObject) calls, used for objects not larger than `max_single_part_upload_size`.
+
+### GCSListObjects {#gcslistobjects}
+
+Number of GCS API ListObjects calls.
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+Number of native GCS PUT, POST and PATCH requests (uploads, copies) blocked by throttler.
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+Number of native GCS PUT, POST and PATCH requests (uploads, copies) passed through throttler: blocked and not blocked.
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+Total time a query was sleeping to conform native GCS PUT, POST and PATCH request throttling.
+
+### GCSWriteObject {#gcswriteobject}
+
+Number of GCS API resumable upload (WriteObject) calls.
+
 ### GlobalMemoryLimitExceeded {#globalmemorylimitexceeded}
 
 Number of times the global memory limit was exceeded.
@@ -2740,6 +3032,30 @@ Counts the total number of times the global thread pool has shrunk by removing t
 
 Total time spent waiting for new threads to start.
 
+### GPUAggregationBatches {#gpuaggregationbatches}
+
+Number of batches of rows sent to a GPU by the experimental GPU aggregation. One batch is one transfer and one reduction or grouping.
+
+### GPUAggregationMicroseconds {#gpuaggregationmicroseconds}
+
+Total time spent transferring batches of rows to a GPU and aggregating them there.
+
+### GPUAggregationRows {#gpuaggregationrows}
+
+Number of rows aggregated on a GPU by the experimental GPU aggregation.
+
+### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
+
+Number of marks (index granules) excluded from reading a MergeTree table by the partition key and its min-max index during index analysis.
+
+### GranulesDroppedByPrimaryKey {#granulesdroppedbyprimarykey}
+
+Number of marks (index granules) excluded from reading a MergeTree table by the primary key during index analysis.
+
+### GranulesDroppedBySkipIndexes {#granulesdroppedbyskipindexes}
+
+Number of marks (index granules) excluded from reading a MergeTree table by data skipping indexes during index analysis. Indexes applied at read time (`use_skip_indexes_on_data_read`) are not counted.
+
 ### GranulesReadByPrewhereReaders {#granulesreadbyprewherereaders}
 
 Number of granules read by the prewhere readers (the granules on which PREWHERE was evaluated). Each granule is counted once even when it is split across several read blocks.
@@ -2754,11 +3070,11 @@ The number of hard page faults in query execution threads. High values indicate 
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-Number of hash tables built for hash joins as several parts. Up to `max_threads` threads fill the parts at the same time, and with `max_threads = 1` one thread fills them all. The `parallel_hash_join_threshold` setting decides which hash joins are built this way.
+Number of hash tables built for hash joins as several parts. Up to `max_threads` threads fill the parts at the same time, and with `max_threads = 1` one thread fills them all. The `parallel_hash_join_threshold` setting decides which hash joins are built this way. A grace hash join adds one for every bucket that it builds with this layout.
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-Number of hash tables built for hash joins as one part, one insert at a time. Each hash table counts once, so a grace hash join adds one for every bucket that it loads into memory. See HashJoinBuiltWithParallelLayout.
+Number of hash tables built for hash joins as one part, one insert at a time. Each hash table counts once, so a grace hash join adds one for every bucket that it builds with this layout. See HashJoinBuiltWithParallelLayout.
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -2826,11 +3142,11 @@ Number of reused server HTTP connections
 
 ### IcebergCompactionCleanupDeferredByReaders {#icebergcompactioncleanupdeferredbyreaders}
 
-Number of times the removal of data files superseded by Iceberg compaction was postponed because a query on this or another replica was still reading a snapshot that references them.
+Number of outdated snapshots that the cleanup of an Iceberg table kept until a later run, because a query on this or another replica was still reading them.
 
-### IcebergCompactionCleanupDeferredBySnapshotLifetime {#icebergcompactioncleanupdeferredbysnapshotlifetime}
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
 
-Number of times the removal of data files superseded by Iceberg compaction was postponed because the compaction or a snapshot it superseded was fresher than `iceberg_outdated_snapshot_lifetime_seconds`.
+Number of rounds of the background compaction of Iceberg tables that started no merges, because the memory usage of the background tasks was over `merges_mutations_memory_usage_soft_limit`.
 
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
@@ -2900,6 +3216,10 @@ Total time spent reading Iceberg `metadata.json` files from storage, including d
 
 Number of Iceberg `metadata.json` files read from storage (not served from the Iceberg metadata cache).
 
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+Number of times all schemas and snapshots of an Iceberg `metadata.json` were registered in the schema processor of the table.
+
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
 Number of times an Iceberg `metadata.json` was checked for the fields the Iceberg specification requires. A file served from the Iceberg metadata cache is checked once.
@@ -2923,6 +3243,10 @@ Number of skipped files by using MinMax index in Iceberg
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 Total number of accepted data files-position delete file pairs by minmax analysis from pairs suitable by partitioning and sequence number.
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+`min`, `max` and `count` aggregates of an Iceberg table answered from the column statistics in manifest files, without reading data files
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3152,6 +3476,14 @@ Total time spent executing JOIN reordering algorithm.
 
 Total number of rows in the result of a JOIN operation.
 
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+Number of buckets of a hash join's hash tables that were rebuilt in the Robin Hood mode in half their cells when the join reached its spill threshold. See `enable_robin_hood_hash_under_memory_pressure`.
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+Number of times a bucket of a hash join's hash table switched to the Robin Hood mode in place instead of growing, or was sized up front in that mode. It switches when growing would make the join spill or exceed the memory limit, or after the join halved its hash tables. See `enable_robin_hood_hash_under_memory_pressure`.
+
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
 Number of times a HashJoin was switched to GraceHashJoin due to memory limit in SpillingHashJoin.
@@ -3174,7 +3506,7 @@ Number of successful commits of consumed offsets to Kafka (normally should be th
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-Number of errors reported by librdkafka during polls
+Number of errors reported by the Kafka client during polls
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -3186,7 +3518,7 @@ Number of Kafka messages ClickHouse failed to parse
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-Number of Kafka messages polled from librdkafka to ClickHouse
+Number of Kafka messages polled from the brokers to ClickHouse
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -3375,6 +3707,14 @@ Number of times a Keeper changelog read-ahead reader could not be created becaus
 ### KeeperLogsReadAheadTimeoutFallbacks {#keeperlogsreadaheadtimeoutfallbacks}
 
 Number of times a Keeper changelog read-ahead serve request timed out waiting for the fill task and fell back to a direct read of the remaining tail
+
+### KeeperLogStoreAppend {#keeperlogstoreappend}
+
+Number of entries appended to the Keeper log store
+
+### KeeperLogStoreAppendMicroseconds {#keeperlogstoreappendmicroseconds}
+
+Time spent appending entries to the Keeper log store, including the changelog lock wait (the entry is written and fsynced by the background changelog writer, see KeeperChangelogFileSyncMicroseconds)
 
 ### KeeperLSMTCommittedEntryBytes {#keeperlsmtcommittedentrybytes}
 
@@ -3652,6 +3992,10 @@ Number of set requests
 
 Number of set watches requests
 
+### KeeperSnapshotApplyMicroseconds {#keepersnapshotapplymicroseconds}
+
+Time spent applying a Keeper snapshot to the Keeper state machine
+
 ### KeeperSnapshotApplys {#keepersnapshotapplys}
 
 Number of snapshot applying
@@ -3675,6 +4019,10 @@ Time spent in fsync for Keeper snapshot files
 ### KeeperSnapshotRemoteLoaderErrors {#keepersnapshotremoteloadererrors}
 
 Number of remote read errors in RemoteSnapshotLoader while serving a snapshot to a follower
+
+### KeeperSnapshotWriteMicroseconds {#keepersnapshotwritemicroseconds}
+
+Time spent writing a Keeper snapshot file (serialization, compression and sync)
 
 ### KeeperSnapshotWrittenBytes {#keepersnapshotwrittenbytes}
 
@@ -3790,7 +4138,7 @@ Total time threads have spent executing the actual work.
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-Counts the total number of times threads have been borrowed from the global thread pool to expand local thread pools.
+Counts the total number of times local thread pools have expanded with a thread borrowed from the global thread pool or, for the pools serving connections, a new thread.
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3806,11 +4154,11 @@ Total time threads have spent waiting for locks in the local thread pools.
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-Counts the total number of times threads have been returned to the global thread pool from local thread pools.
+Counts the total number of times local thread pools have released a thread, back to the global thread pool or, for the pools serving connections, by ending it.
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-Total time local thread pools have spent waiting to borrow a thread from the global pool.
+Total time local thread pools have spent waiting to borrow a thread from the global pool or, for the pools serving connections, to create one.
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -4708,6 +5056,10 @@ Number of replicas available to execute a query with task-based parallel replica
 
 Time spent collecting segments meant by hash
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+Number of times a replica of plan-based parallel replicas was excluded from a query, because its table had a different schema from the one in the shipped plan.
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 Time spent processing replicas announcements
@@ -4768,9 +5120,13 @@ Number of replicas used to execute a query with task-based parallel replicas
 
 The total number of parquet row groups pruned by bloom filters.
 
+### ParquetColumnChunksPagesLocatedFromHeaders {#parquetcolumnchunkspageslocatedfromheaders}
+
+Number of Parquet column chunks without an offset index whose pages holding the rows read by lazy materialization were located from their page headers, so that only those pages were read
+
 ### ParquetColumnDataReadAheadRowGroups {#parquetcolumndatareadaheadrowgroups}
 
-Row groups whose column data a Parquet reader of a file in object storage or at a URL started reading before their decoding was scheduled, within its share of max_download_threads
+Row groups whose column data a Parquet reader of a file in object storage or at a URL started reading before their decoding was scheduled, within its share of max_download_threads, or one more if decoding uses up that share and the read is small and separate
 
 ### ParquetColumnsFilterExpression {#parquetcolumnsfilterexpression}
 
@@ -4804,6 +5160,10 @@ The number of Parquet files that a read skipped without opening them, because th
 
 Total time spent reading and deserializing parquet file footers (not served from the parquet metadata cache).
 
+### ParquetMetadataCacheColumnIndexHits {#parquetmetadatacachecolumnindexhits}
+
+Number of Parquet column chunks whose column index was taken from the parquet metadata cache instead of being read from the file.
+
 ### ParquetMetadataCacheHits {#parquetmetadatacachehits}
 
 Number of times parquet metadata has been found in the cache.
@@ -4811,6 +5171,10 @@ Number of times parquet metadata has been found in the cache.
 ### ParquetMetadataCacheMisses {#parquetmetadatacachemisses}
 
 Number of times parquet metadata has not been found in the cache and had to be read from disk.
+
+### ParquetMetadataCacheOffsetIndexHits {#parquetmetadatacacheoffsetindexhits}
+
+Number of Parquet column chunks whose offset index was taken from the parquet metadata cache instead of being read from the file.
 
 ### ParquetMetadataCacheWeightLost {#parquetmetadatacacheweightlost}
 
@@ -4860,6 +5224,10 @@ The total number of Parquet data pages read
 
 The total number of row groups read from parquet data
 
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+The number of Parquet row groups read without evaluating PREWHERE, because the min/max statistics showed that all their rows pass (see `input_format_parquet_skip_prewhere_for_matching_row_groups`).
+
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
 Number of rows of Parquet PREWHERE input columns read as dictionary indexes, so that the functions applied to such a column are evaluated once per dictionary value
@@ -4883,6 +5251,10 @@ The number of parquet row groups whose `ORDER BY ... LIMIT` sort column range wa
 ### ParquetTopKSkippedRowGroups {#parquettopkskippedrowgroups}
 
 The number of parquet row groups skipped while reading because their min/max statistics showed that they can't contain rows of the `ORDER BY ... LIMIT` result (see `use_top_k_dynamic_filtering`)
+
+### PartCheckPassedAfterPageCacheReadError {#partcheckpassedafterpagecachereaderror}
+
+Number of times a data part of a ReplicatedMergeTree table that failed to be read passed its check with direct I/O, bypassing the OS page cache. The read error was probably caused by wrong data in the page cache, not by the data on disk.
 
 ### PartsLockHoldMicroseconds {#partslockholdmicroseconds}
 
@@ -5043,6 +5415,18 @@ Number of times an entry has been found in the primary index cache, so we didn't
 ### PrimaryIndexCacheMisses {#primaryindexcachemisses}
 
 Number of times an entry has not been found in the primary index cache, so we had to load an index file in memory, which is a costly operation, adding to query latency.
+
+### PrometheusRemoteWriteDroppedExemplars {#prometheusremotewritedroppedexemplars}
+
+Number of exemplars received through the Prometheus remote-write protocol and dropped because the TimeSeries table does not store exemplars. They are counted only when the write is stored, for an async insert when its flush succeeds.
+
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+Number of native histogram samples received through the Prometheus remote-write protocol and dropped because the TimeSeries table stores no histograms (its version predates them)
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+Number of native histogram samples received through the Prometheus remote-write protocol, including the dropped ones
 
 ### QueriesWithSubqueries {#querieswithsubqueries}
 
@@ -5260,6 +5644,22 @@ Number of bytes read from file descriptors. If the file is compressed, this will
 
 Number of times the read (read/pread) from a file descriptor have failed.
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+Bytes read from GCS.
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+Time spent opening a GCS object read stream, which includes connecting.
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+Time spent on reading from GCS.
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+Number of exceptions while reading from GCS.
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 Bytes read from S3.
@@ -5416,6 +5816,10 @@ How many times refreshable materialized views failed to refresh
 
 How many times refreshable materialized views refreshed
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+How many times a refreshable materialized view failed to persist its refresh schedule state, so the schedule-state transition was not applied and will be retried
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 How many times a SELECT from refreshable materialized view failed and retried an implicit SYNC REPLICA
@@ -5423,6 +5827,10 @@ How many times a SELECT from refreshable materialized view failed and retried an
 ### RefreshableViewSyncReplicaSuccess {#refreshableviewsyncreplicasuccess}
 
 How many times a SELECT from refreshable materialized view did an implicit SYNC REPLICA
+
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+Number of rows that `match` searched with a regular expression compiled to bit streams (setting `compile_regular_expressions_to_bitstreams`).
 
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
@@ -5548,6 +5956,10 @@ Number of times a data part was failed to download from replica of a ReplicatedM
 
 Number of times a data part was downloaded from replica of a ReplicatedMergeTree table.
 
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+Number of times a fetch of a data part could not start because no active replica of a ReplicatedMergeTree table had the part or a covering part (yet). It is usually transient: the part is not published yet, or it was merged into a bigger part that is fetched instead.
+
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 
 Number of times we prefer to download already merged part from replica of ReplicatedMergeTree table instead of performing a merge ourself (usually we prefer doing a merge ourself to save network traffic). This happens when we have not all source parts to perform a merge or when the data part is old enough.
@@ -5595,6 +6007,14 @@ Number of rows read from MergeTree tables (in total) by prewhere readers.
 ### RowsSkippedByPrewhereReaders {#rowsskippedbyprewherereaders}
 
 Number of rows rejected by PREWHERE: rows whose PREWHERE condition evaluated to false. This is a logical filter count and does not imply the main reader avoided reading these rows.
+
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+Number of slots for ranges of compressed blocks that automatic parallel replicas allocated to measure the bytes the query read. It accumulates over the query, while `automatic_parallel_replicas_max_counted_ranges` limits only the slots kept at a time
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+Number of times the ranges that automatic parallel replicas kept to measure the bytes the query read reached `automatic_parallel_replicas_max_counted_ranges`
 
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
@@ -6160,6 +6580,10 @@ How many time does it take to remove parts (executed from multiple threads)
 
 How many times parts killer has been running
 
+### SharedMergeTreePartsUpdateLeaderElectionsSkippedByBudget {#sharedmergetreepartsupdateleaderelectionsskippedbybudget}
+
+Parts update leader elections that did not try to take a lock because this replica already holds its budget of leader locks
+
 ### SharedMergeTreeReplicaSetUpdatesFromZooKeeper {#sharedmergetreereplicasetupdatesfromzookeeper}
 
 How many times we have update replica set from ZooKeeper
@@ -6348,6 +6772,10 @@ Total time spent in create_lease requests to the stateless worker discovery serv
 
 Number of create_lease requests sent to the stateless worker discovery service to acquire workers.
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+Number of requests to the stateless worker discovery service that did not complete by their deadline.
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 Number of create_lease requests the stateless worker discovery service answered with an error.
@@ -6508,6 +6936,10 @@ Number of stateless workers provided to queries for distributed query execution.
 
 Total time queries spent waiting for stateless workers to be provisioned.
 
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+Number of times a query reached `distributed_plan_workers_provisioning_timeout_ms` before it got all the stateless workers it asked for.
+
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
 Number of times a query had to wait for the stateless worker discovery service to provide workers.
@@ -6662,7 +7094,7 @@ Data packets read from streaming exchanges, one per chunk plus one end-of-stream
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-Data packets written whole to the sockets of streaming exchanges, one per chunk plus one end-of-stream packet per stream. A packet is counted when it is written whole; a packet cut short because the receiver needed no more data is not counted.
+Data packets written whole to the sockets of streaming exchanges, one per chunk plus one end-of-stream packet per stream. Packets that leave in one buffer are counted when the last of them is written whole; the packets of a buffer that is not written whole, because the receiver needed no more data, are not counted.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6675,6 +7107,10 @@ Time a streaming exchange source waited for the next bytes from its sender.
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 Bytes written to the sockets of the streaming exchanges of a distributed query plan. `NetworkSendBytes` does not count them.
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+Calls that wrote bytes to the sockets of streaming exchanges. One call can write many small packets.
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -6731,6 +7167,18 @@ Total time spent in processing (queries and other tasks) threads executing CPU i
 ### TableFunctionExecute {#tablefunctionexecute}
 
 Number of table function calls.
+
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+Number of array containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk.
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+Number of bitset containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk.
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+Number of run containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk. A run container stores up to 65536 consecutive row ids as one range.
 
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
@@ -6811,6 +7259,10 @@ Number of segments skipped because the output region was already resolved (all-o
 ### TextIndexPatternBypassCacheHits {#textindexpatternbypasscachehits}
 
 Number of times a text index pattern dictionary scan was skipped because an earlier scan of the same part exceeded the posting-list threshold.
+
+### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
+
+Number of times a text index pattern dictionary scan of a part was skipped because the dictionary blocks to scan take more bytes than the rows still readable after the primary key and prior skip indexes take in the indexed columns.
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 
@@ -6967,6 +7419,14 @@ Time spent getting the data in asynchronous reading
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 Total time a query was sleeping to conform all throttling settings.
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+Number of results of the aggregate function timeSeriesGroupArray over histogram samples built by appending input arrays that do not overlap in time, in the order of their timestamps, without sorting their samples.
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+Number of results of the aggregate function timeSeriesGroupArray over histogram samples built by sorting and deduplicating the samples of the input arrays that overlap in time.
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 
@@ -7140,6 +7600,10 @@ Number of new-row keys that superseded a live row in an existing part on the UNI
 
 Number of new-row keys probed against existing parts on the UNIQUE KEY INSERT write-path.
 
+### UniqueKeyDeleteRows {#uniquekeydeleterows}
+
+Number of rows marked dead by synchronous DELETE on UNIQUE KEY tables.
+
 ### UniqueKeyIndexCacheHits {#uniquekeyindexcachehits}
 
 Number of times an entry has been found in the UNIQUE KEY index cache, so we didn't have to load an SST block.
@@ -7163,6 +7627,18 @@ Total time spent rebuilding `unique_key_index.sst` at load time (sequential read
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 Total wall-clock time the per-partition UNIQUE KEY mutex was held across all acquisitions on this server (sum of hold-time microseconds).
+
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+Number of keys the UNIQUE KEY probe skipped in a part because they lie outside the key range of its SST.
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+Number of times an opened UNIQUE KEY SST reader was found in the reader cache, so the SST didn't have to be reopened.
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+Number of times an opened UNIQUE KEY SST reader was not in the reader cache, so the SST had to be reopened (footer + index + filter blocks loaded).
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 
@@ -7222,7 +7698,7 @@ Total time spent while version collapsing sorted columns
 
 ### VortexConvertMicroseconds {#vortexconvertmicroseconds}
 
-Time spent turning the Arrow arrays a Vortex scan delivers into ClickHouse columns
+Time spent exporting decoded Vortex splits into ClickHouse chunks
 
 ### VortexFilterPushdownConjunctsDropped {#vortexfilterpushdownconjunctsdropped}
 
@@ -7235,6 +7711,10 @@ Number of top-level WHERE conjuncts translated and pushed into a Vortex scan
 ### VortexReadBytes {#vortexreadbytes}
 
 Number of bytes a Vortex scan read through the ClickHouse read buffer
+
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+The number of Vortex files whose `min` / `max` were computed from the file statistics instead of reading the data (see `optimize_min_max_from_files`)
 
 ### VortexReadRequests {#vortexreadrequests}
 
@@ -7251,6 +7731,10 @@ Number of Vortex scan splits whose rows were all dropped by the pushed-down filt
 ### VortexScanSplits {#vortexscansplits}
 
 Number of splits delivered by Vortex scans
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+Number of Vortex scans that compare the running threshold of `ORDER BY ... LIMIT`, skipping the zones and rows beyond it
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 
@@ -7280,6 +7764,10 @@ Time spent executing WebAssembly code
 
 Time spent executing WebAssembly code
 
+### WriteBufferFromAzureBytes {#writebufferfromazurebytes}
+
+Bytes written to Azure.
+
 ### WriteBufferFromFileDescriptorWrite {#writebufferfromfiledescriptorwrite}
 
 Number of writes (write/pwrite) to a file descriptor. Does not include sockets.
@@ -7291,6 +7779,18 @@ Number of bytes written to file descriptors. If the file is compressed, this wil
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 Number of times the write (write/pwrite) to a file descriptor have failed.
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+Bytes written to GCS.
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+Time spent on writing to GCS.
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+Number of exceptions while writing to GCS.
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 

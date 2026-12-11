@@ -41,13 +41,13 @@ struct ArrayFillImpl
         const ColumnUInt8 * column_fill = typeid_cast<const ColumnUInt8 *>(&*mapped);
 
         const IColumn & in_data = array.getData();
-        const IColumn::Offsets & in_offsets = array.getOffsets();
+        IColumn::OffsetsView in_offsets = array.getOffsets();
         auto column_data = in_data.cloneEmpty();
         IColumn & out_data = *column_data.get();
 
         if (column_fill)
         {
-            const IColumn::Filter & fill = column_fill->getData();
+            IColumn::FilterView fill = column_fill->getData();
 
             size_t array_begin = 0;
             size_t array_end = 0;

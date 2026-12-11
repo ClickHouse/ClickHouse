@@ -66,7 +66,7 @@ struct DeserializedSetsRegistry;
 class SettingsChanges;
 
 /// The id of the exchange that each send and receive step writes to or reads from.
-using MapStepToExchangeIds = std::unordered_map<const IQueryPlanStep *, UInt32>;
+using MapStepToExchangeIds = UnorderedMapWithMemoryTracking<const IQueryPlanStep *, UInt32>;
 
 /// Options from EXPLAIN queries based on plan.
 class QueryPlanLogCapture;
@@ -181,6 +181,9 @@ public:
     /// expansion is then left to `convertToDistributed`; a plan that skipped the decision keeps its
     /// `Delayed*` placeholder steps and fails with a logical error when the pipeline is built.
     void optimize(const QueryPlanOptimizationSettings & optimization_settings);
+
+    /// Makes the filter at the root of the plan the `PREWHERE` of the table that the plan reads, if that table can execute it.
+    bool tryMoveRootFilterToPrewhere();
 
     /// Converts the original plan to distributed plan and replaces the original plan with a plan that
     /// contains a step that executes the distributed plan and a step that receives the result.
