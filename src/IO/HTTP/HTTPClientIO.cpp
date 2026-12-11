@@ -253,11 +253,8 @@ size_t HTTPRequestBodyWriteBuffer::sendBody(const char * data, size_t size)
             }
             session.throwHeldSendError();
         }
-        if (sent > 0)
-        {
-            data += sent;
-            size -= static_cast<size_t>(sent);
-        }
+        data += sent;
+        size -= static_cast<size_t>(sent);
     }
     return total;
 }

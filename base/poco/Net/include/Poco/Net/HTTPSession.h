@@ -196,7 +196,7 @@ namespace Net
         /// `SocketImpl::sendNow`, without the send data hooks: a non-blocking send only copies data into
         /// the kernel, so the caller calls the hooks around the whole transfer, the waits included.
 
-        void throwHeldSendError();
+        [[noreturn]] void throwHeldSendError();
         /// Throws the held send error, and stores it in the session as a failed write does.
 
         int buffered() const;

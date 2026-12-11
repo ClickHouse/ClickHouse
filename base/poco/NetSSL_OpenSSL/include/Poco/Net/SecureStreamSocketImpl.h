@@ -120,7 +120,7 @@ namespace Net
         int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
         int sendNow(const void * buffer, int length);
         int receiveNow(void * buffer, int length);
-        void throwHeldSendError();
+        [[noreturn]] void throwHeldSendError();
         Poco::UInt64 bytesSentNow() const;
         /// The non-blocking calls of `SocketImpl` for the TLS stream.
 

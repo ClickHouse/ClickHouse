@@ -235,8 +235,8 @@ namespace Net
         virtual int receiveNow(void * buffer, int length);
         /// Returns the bytes received, 0 when nothing has arrived, or -1 at the end of the stream.
 
-        virtual void throwHeldSendError();
-        /// Throws the held send error, as `sendBytes` would.
+        [[noreturn]] virtual void throwHeldSendError();
+        /// Throws the held send error, as `sendBytes` would; `IllegalStateException` when no error is held.
 
         virtual Poco::UInt64 bytesSentNow() const;
         /// Returns the bytes that the non-blocking sends have given to the kernel. A TLS socket counts

@@ -214,7 +214,7 @@ namespace Net
         int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
         int sendNow(const void * buffer, int length);
         int receiveNow(void * buffer, int length);
-        void throwHeldSendError();
+        [[noreturn]] void throwHeldSendError();
         Poco::UInt64 bytesSentNow() const;
         /// The non-blocking calls of `SocketImpl` after the handshake; the first call installs a
         /// `NonBlockingFilterBIO`. `sendNow` writes one record at a time, only into an empty queue.

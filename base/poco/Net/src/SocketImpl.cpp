@@ -782,6 +782,8 @@ void SocketImpl::throwHeldSendError()
 	if (_heldSendError == POCO_ETIMEDOUT)
 		throw TimeoutException();
 	error(_heldSendError);
+	/// `error` returns only for the code 0, which is checked above.
+	throw IllegalStateException("The held send error did not throw");
 }
 
 void SocketImpl::setSendBufferSize(int size)

@@ -191,8 +191,8 @@ TEST(TLSSendReceiveNow, AnswerIsReadableAfterTheResetThatFailsTheSend)
     /// the reset arrives after the end of the stream, and the send fails with `EPIPE`.
     try
     {
+        /// `[[noreturn]]`: no held error is `IllegalStateException`, which fails the test.
         pair.socket().throwHeldSendError();
-        FAIL() << "No send error is held";
     }
     catch (const Poco::IOException & e)
     {

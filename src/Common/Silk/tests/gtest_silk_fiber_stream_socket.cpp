@@ -482,8 +482,8 @@ TYPED_TEST(SilkFiberSocketTest, AnswerIsReadableAfterTheResetThatFailsTheSend)
 
             try
             {
+                /// `[[noreturn]]`: no held error is `IllegalStateException`, which fails the test.
                 socket.impl()->throwHeldSendError();
-                ADD_FAILURE() << "No send error is held";
             }
             catch (const Poco::IOException & e)
             {
