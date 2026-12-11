@@ -4586,6 +4586,80 @@ def test_rabbitmq_view_acks_a_window_selects_left_unacked(rabbitmq_cluster, db, 
     _attach_view_and_check(rabbitmq_cluster, db, unique, 1, f"SELECT countIf(key = 1) FROM {db}.view")
 
 
+def test_rabbitmq_rejected_messages_do_not_use_up_the_prefetch_window(rabbitmq_cluster, db, unique):
+    # A rejected message is settled. When rejections still counted as unacked, after 65535 of them the prefetch window
+    # looked used up after every message, and each block ended after one row: thousands of inserts.
+    num_broken = 70000
+    _prequeue(rabbitmq_cluster, unique, ["not json"] * num_broken + [json.dumps({"key": 1})])
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_handle_error_mode = 'stream',
+                     reject_unhandled_messages = 1,
+                     rabbitmq_flush_interval_ms = 3000;
+        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key FROM {db}.rabbitmq;
+        """
+    )
+    check_expected_result_polling(num_broken + 1, f"SELECT count() FROM {db}.view")
+    instance.query("SYSTEM FLUSH LOGS")
+    inserts = int(instance.query(
+        f"SELECT count() FROM system.part_log WHERE database = '{db}' AND table = 'view' AND event_type = 'NewPart'"))
+    instance.query(f"DROP TABLE {db}.rabbitmq SYNC", timeout=60)
+    connection = _rabbitmq_connection(rabbitmq_cluster)
+    connection.channel().queue_delete(queue=unique)
+    connection.close()
+    # Blocks end on the flush interval or when 65535 messages are read and not settled yet: a few inserts.
+    assert inserts < 100, f"{inserts} inserts for {num_broken + 1} messages"
+
+
+def test_rabbitmq_empty_commit_does_not_ack_a_rejected_message(rabbitmq_cluster, db, unique):
+    # A direct SELECT leaves the first message unacked, and the view rejects the second one, which does not parse. The next
+    # commit without messages acknowledged the rejected one: the broker closed the channel and delivered the first message
+    # again, into the view. It has to acknowledge the first one instead.
+    _prequeue(rabbitmq_cluster, unique, [json.dumps({"key": 5}), "not json"])
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_handle_error_mode = 'stream',
+                     reject_unhandled_messages = 1,
+                     rabbitmq_flush_interval_ms = 500;
+        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
+        """
+    )
+    _select_until(f"SELECT key FROM {db}.rabbitmq", lambda out, err: out == "5\n")
+    # Counted before the view starts: the log keeps the lines of earlier runs under the same name.
+    acked = f"StorageRabbitMQ ({db}.rabbitmq).*deliveryTags up to 1 on"
+    before = int(instance.count_in_log(acked))
+    instance.query(f"CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key FROM {db}.rabbitmq")
+    check_expected_result_polling(1, f"SELECT count() > 0 FROM {db}.view")
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while int(instance.count_in_log(acked)) == before and time.monotonic() < deadline:
+        time.sleep(0.5)
+    # Only the rejected message, inserted with the default key in `stream` mode.
+    assert instance.query(f"SELECT groupArray(key) FROM {db}.view") == "[0]\n"
+    instance.query(f"DROP TABLE {db}.rabbitmq SYNC", timeout=60)
+    connection = _rabbitmq_connection(rabbitmq_cluster)
+    channel = connection.channel()
+    # The broker requeues unacked messages when it closes the consumer channel; only then is the ready count final.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while channel.queue_declare(queue=unique, passive=True).method.consumer_count and time.monotonic() < deadline:
+        time.sleep(0.5)
+    assert channel.queue_declare(queue=unique, passive=True).method.message_count == 0
+    channel.queue_delete(queue=unique)
+    connection.close()
+
+
 def test_rabbitmq_insert_fails_on_a_message_that_cannot_be_encoded(rabbitmq_cluster, db, unique):
     # A routing key longer than 255 bytes, and headers that do not fit into a frame, cannot be encoded: the INSERT must fail
     # at once with the argument error, instead of reconnecting in a loop or succeeding without publishing anything.
