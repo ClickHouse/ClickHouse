@@ -2,7 +2,6 @@
 
 #include <DataTypes/Serializations/SerializationWrapper.h>
 #include <Compression/CompressionCodecQuantized.h>
-#include <Core/NamesAndTypes.h>
 
 namespace DB
 {
@@ -83,7 +82,7 @@ private:
     std::vector<float> trainCodebook(const IColumn & column, size_t offset, size_t count) const;
 };
 
-/// Throws ILLEGAL_COLUMN if a column, or a type nested in it, has the serialization of a `Quantized` codec.
-void checkNoQuantizedCodec(const NamesAndTypesList & columns, const String & engine_name);
+/// Whether the type, or a type nested in it, has the serialization of a `Quantized` codec.
+bool hasQuantizedCodec(const IDataType & type);
 
 }

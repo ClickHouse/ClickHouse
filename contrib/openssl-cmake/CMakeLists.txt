@@ -43,6 +43,7 @@ add_definitions(-DOPENSSL_NO_KTLS -DOPENSSLDIR="${OPENSSLDIR}" -DENGINESDIR="${O
 # `PLATFORM_DIRECTORY` nor a single one of the AES/BN/SHA/... cores below is set, and the build
 # gets all the way to the final link before failing on undefined `OPENSSL_cleanse` and friends.
 option(OPENSSL_NO_ASM "Build OpenSSL from the portable C sources instead of the hand-written assembly" OFF)
+set(sha256_asm_is_external 0)
 
 if(NOT (ARCH_AMD64 OR ARCH_AARCH64 OR ARCH_PPC64LE OR ARCH_S390X OR ARCH_RISCV64 OR ARCH_LOONGARCH64))
     message(STATUS "OpenSSL: no assembly for ${CMAKE_SYSTEM_PROCESSOR}, building the portable C sources")
@@ -65,9 +66,15 @@ elseif(ARCH_AMD64)
     if(OS_DARWIN)
         set(PLATFORM_DIRECTORY darwin_x86_64)
         add_definitions(-DL_ENDIAN)
+    elseif(OS_WINDOWS)
+        # Built with 'no-asm', like the other non-Linux platforms: the checked-in .s files
+        # under asm/ are ELF and would need to be regenerated for COFF.
+        set(PLATFORM_DIRECTORY windows_x86_64)
+        add_definitions(-DL_ENDIAN)
     else()
         set(PLATFORM_DIRECTORY linux_x86_64)
         add_definitions(-DAES_ASM -DBSAES_ASM -DCMLL_ASM -DECP_NISTZ256_ASM -DGHASH_ASM -DKECCAK1600_ASM -DMD5_ASM -DOPENSSL_BN_ASM_GF2m -DOPENSSL_BN_ASM_MONT -DOPENSSL_BN_ASM_MONT5 -DOPENSSL_CPUID_OBJ -DOPENSSL_IA32_SSE2 -DPOLY1305_ASM -DRC4_ASM -DSHA1_ASM -DSHA256_ASM -DSHA512_ASM -DVPAES_ASM -DWHIRLPOOL_ASM -DX25519_ASM -DL_ENDIAN)
+        set(sha256_asm_is_external 1)
     endif()
 elseif(ARCH_AARCH64)
     if(OS_DARWIN)
@@ -76,6 +83,7 @@ elseif(ARCH_AARCH64)
     else()
         set(PLATFORM_DIRECTORY linux_aarch64)
         add_definitions(-DBSAES_ASM -DECP_NISTZ256_ASM -DECP_SM2P256_ASM -DKECCAK1600_ASM -DMD5_ASM -DOPENSSL_BN_ASM_MONT -DOPENSSL_CPUID_OBJ -DOPENSSL_SM3_ASM -DPOLY1305_ASM -DSHA1_ASM -DSHA256_ASM -DSHA512_ASM -DSM4_ASM -DVPAES_ASM -DVPSM4_ASM -DL_ENDIAN)
+        set(sha256_asm_is_external 1)
     endif()
 elseif(ARCH_PPC64LE)
     set(PLATFORM_DIRECTORY linux_ppc64le)
@@ -90,6 +98,10 @@ elseif(ARCH_LOONGARCH64)
     set(PLATFORM_DIRECTORY linux_loongarch64)
     add_definitions(-DOPENSSL_CPUID_OBJ -DL_ENDIAN)
 endif()
+
+# `SHA256` (src/Functions/FunctionSHA256.cpp) calls `sha256_block_data_order`, and `sha256_multi_block` on x86_64, directly.
+# They have external linkage only where OpenSSL is built from its assembly; the C sources define them `static`.
+set(OPENSSL_SHA256_ASM_IS_EXTERNAL ${sha256_asm_is_external} CACHE INTERNAL "")
 
 file(STRINGS "common/include/openssl/opensslv.h" OPENSSL_VERSION_STR
     REGEX "^#[\t ]*define[\t ]+OPENSSL_VERSION_STR[\t ]+\"([0-9])+\\.([0-9])+\\.([0-9])+\".*")
@@ -1126,7 +1138,7 @@ if(OPENSSL_NO_ASM)
         ${OPENSSL_SOURCE_DIR}/crypto/whrlpool/wp_block.c
     )
 elseif(ARCH_AMD64)
-    if (OS_DARWIN)
+    if (OS_DARWIN OR OS_WINDOWS)
         set(CRYPTO_SRC ${CRYPTO_SRC}
             ${OPENSSL_SOURCE_DIR}/crypto/aes/aes_cbc.c
             ${OPENSSL_SOURCE_DIR}/crypto/aes/aes_core.c
@@ -1471,10 +1483,11 @@ target_include_directories(ssl
 target_link_libraries(ssl crypto)
 
 # OpenSSL calls many functions through pointers whose types differ only in pointer types, e.g. `d2i_X509` through
-# `d2i_of_void` or `RSA_free` through `void (*)(void *)`, which strict CFI (`cfi-icall`) rejects. Upstream is fixing
-# them (stacks, sparse arrays and `decode_der2key` free callbacks in 4.0, the first two backported here), but not all
-# yet. Until then, OpenSSL's indirect calls are checked with all pointer types treated alike: return type, arity and
-# non-pointer arguments are still checked. TODO: backport or fix the rest and drop this.
+# `d2i_of_void`, `RSA_free` through `void (*)(void *)` and every provider function through `OSSL_DISPATCH`, which strict
+# CFI (`cfi-icall`) rejects. Upstream fixed stacks and sparse arrays (backported here) and the `decode_der2key` free
+# callbacks (4.1.0); as of 4.1.0 and master (2026-11), the provider dispatch tables and the `X509V3_EXT_METHOD`
+# callbacks still need it. So OpenSSL's indirect calls are checked with all pointer types treated alike: return type,
+# arity, the constness of pointees and non-pointer arguments are still checked. TODO: drop this once upstream fixes the rest.
 if (ENABLE_CFI)
     foreach (target crypto ssl)
         target_compile_options (${target} PRIVATE $<$<COMPILE_LANGUAGE:C>:-fsanitize-cfi-icall-generalize-pointers>)
@@ -1483,5 +1496,3 @@ endif ()
 
 add_library(OpenSSL::Crypto ALIAS crypto)
 add_library(OpenSSL::SSL ALIAS ssl)
-
-install(FILES openssl.conf fipsmodule.conf DESTINATION "${CLICKHOUSE_ETC_DIR}/clickhouse-server" COMPONENT clickhouse)

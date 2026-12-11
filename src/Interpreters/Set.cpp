@@ -6,9 +6,10 @@
 
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/replaceNegativeZeros.h>
 
 #include <Common/Logger.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
@@ -17,6 +18,7 @@
 #include <fmt/format.h>
 
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeNullable.h>
 
 #include <Parsers/ASTExpressionList.h>
@@ -25,9 +27,9 @@
 
 #include <Interpreters/Set.h>
 #include <Interpreters/SetVariants.h>
-#include <Interpreters/DiskSet.h>
-#include <Interpreters/DiskSetBuilder.h>
-#include <Interpreters/DiskSetKeys.h>
+#include <Interpreters/DiskSet/DiskSet.h>
+#include <Interpreters/DiskSet/Builder.h>
+#include <Interpreters/DiskSet/Keys.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -324,10 +326,10 @@ std::unique_ptr<DiskSetBuilder> Set::createDiskSetBuilderWithKeys(
     return builder;
 }
 
-void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, ConstNullMapPtr null_map) const
+void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const
 {
     const size_t rows = vec_res.size();
-    auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/nullptr);
+    auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/std::nullopt);
 
     disk_set->containsBatch(*keys, {vec_res.data(), rows});
 
@@ -343,37 +345,44 @@ size_t NO_INLINE Set::insertFromBlockImpl(
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    ConstNullMapPtr null_map,
+    std::optional<NullMapView> null_map,
     ColumnUInt8::Container * out_filter,
+    ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
 {
+    auto insert = [&]<bool has_null_map>() -> size_t
+    {
+        if (out_filter)
+            return insertFromBlockImplCase<Method, has_null_map, true, false>(
+                method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
+        else if (out_new_rows)
+            return insertFromBlockImplCase<Method, has_null_map, false, true>(
+                method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
+        else
+            return insertFromBlockImplCase<Method, has_null_map, false, false>(
+                method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
+    };
+
     if (null_map)
-    {
-        if (out_filter)
-            return insertFromBlockImplCase<Method, true, true>(method, key_columns, rows, variants, null_map, out_filter, max_keys);
-        else
-            return insertFromBlockImplCase<Method, true, false>(method, key_columns, rows, variants, null_map, out_filter, max_keys);
-    }
+        return insert.template operator()<true>();
     else
-    {
-        if (out_filter)
-            return insertFromBlockImplCase<Method, false, true>(method, key_columns, rows, variants, null_map, out_filter, max_keys);
-        else
-            return insertFromBlockImplCase<Method, false, false>(method, key_columns, rows, variants, null_map, out_filter, max_keys);
-    }
+        return insert.template operator()<false>();
 }
 
 
-template <typename Method, bool has_null_map, bool build_filter>
+template <typename Method, bool has_null_map, bool build_filter, bool collect_new_rows>
 size_t NO_INLINE Set::insertFromBlockImplCase(
     Method & method,
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    [[maybe_unused]] ConstNullMapPtr null_map,
+    [[maybe_unused]] std::optional<NullMapView> null_map,
     [[maybe_unused]] ColumnUInt8::Container * out_filter,
+    [[maybe_unused]] ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
 {
+    static_assert(!(build_filter && collect_new_rows));
+
     typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
 
     /// For all rows
@@ -395,6 +404,12 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
 
         if constexpr (build_filter)
             (*out_filter)[i] = emplace_result.isInserted();
+
+        if constexpr (collect_new_rows)
+        {
+            if (emplace_result.isInserted())
+                out_new_rows->push_back(i);
+        }
 
         if (emplace_result.isInserted() && method.data.size() > max_keys)
         {
@@ -461,7 +476,7 @@ void Set::setHeader(const ColumnsWithTypeAndName & header)
     }
 
     /// We will insert to the Set only keys, where all components are not NULL.
-    ConstNullMapPtr null_map{};
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
     if (!transform_null_in)
     {
@@ -509,9 +524,16 @@ bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & r
     size_t rows = columns.at(0)->size();
 
     SetKeyColumns holder;
-    /// Filter to extract distinct values from the block.
+    /// The rows whose keys are new to the set, to add them to the explicit elements.
+    size_t keys_before = 0;
     if (fill_set_elements)
-        holder.filter = ColumnUInt8::create(rows);
+    {
+        if (find_new_set_elements_by_filter)
+            holder.filter = ColumnUInt8::create(rows);
+        else
+            holder.new_rows = ColumnUInt64::create();
+        keys_before = data->getTotalRowCount();
+    }
 
     bool inserted = insertFromColumnsImpl(columns, holder, max_keys, rows_taken);
     if (inserted && fill_set_elements)
@@ -523,7 +545,10 @@ bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & r
             set_elements.clear();
         }
         else
+        {
             appendSetElements(holder);
+            find_new_set_elements_by_filter = (data->getTotalRowCount() - keys_before) * 8 >= rows;
+        }
     }
 
     return inserted;
@@ -551,11 +576,14 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
         holder.key_columns.emplace_back(holder.materialized_columns.back().get());
     }
 
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    replaceNegativeZeros(holder.key_columns, holder.materialized_columns);
+
     size_t rows = columns.at(0)->size();
     rows_taken = rows;
 
     /// We will insert to the Set only keys, where all components are not NULL.
-    ConstNullMapPtr null_map{};
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
     if (!transform_null_in)
         null_map_holder = extractNestedColumnsAndNullMap(holder.key_columns, null_map);
@@ -574,7 +602,14 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
     data->callOnMethod([&](auto & method)
     {
         rows_taken = insertFromBlockImpl(
-            method, holder.key_columns, rows, *data, null_map, holder.filter ? &holder.filter->getData() : nullptr, max_keys);
+            method,
+            holder.key_columns,
+            rows,
+            *data,
+            null_map,
+            holder.filter ? &holder.filter->getData() : nullptr,
+            holder.new_rows ? &holder.new_rows->getData() : nullptr,
+            max_keys);
     });
 
     bool within_limits = limits.check(data->getTotalRowCount(), data->getTotalByteCount(), "IN-set", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
@@ -595,7 +630,8 @@ void Set::appendSetElements(SetKeyColumns & holder)
     size_t rows = holder.key_columns.at(0)->size();
     for (size_t i = 0; i < keys_size; ++i)
     {
-        auto filtered_column = holder.key_columns[i]->filter(holder.filter->getData(), rows);
+        auto filtered_column = holder.new_rows ? holder.key_columns[i]->index(*holder.new_rows, 0)
+                                               : holder.key_columns[i]->filter(holder.filter->getData(), rows);
         if (set_elements[i]->empty())
             set_elements[i] = IColumn::mutate(std::move(filtered_column));
         else
@@ -801,7 +837,12 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
         key_columns.emplace_back(materialized_columns.back().get());
     }
 
-    const auto * null_map = non_member_rows ? &assert_cast<const ColumnUInt8 &>(*non_member_rows).getData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (non_member_rows)
+        null_map = assert_cast<const ColumnUInt8 &>(*non_member_rows).getData();
+
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    replaceNegativeZeros(key_columns, materialized_columns);
 
     if (disk_set)
     {
@@ -880,7 +921,7 @@ void NO_INLINE Set::executeImpl(
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    ConstNullMapPtr null_map) const
+    std::optional<NullMapView> null_map) const
 {
     /// `execute` casts most keys with `castColumnAccurateOrNull`, so a probe without NULLs has an all-zero null map.
     if (null_map && !memoryIsZero(null_map->data(), 0, rows))
@@ -897,7 +938,7 @@ void NO_INLINE Set::executeImplCase(
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    ConstNullMapPtr null_map) const
+    std::optional<NullMapView> null_map) const
 {
     Arena pool;
     typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
@@ -1016,6 +1057,20 @@ static std::optional<BoolMask> checkInRangeSingleColumn(
     }
 }
 
+/// Whether a column holding at most one value keeps a small, bounded size however often it is updated.
+/// `LowCardinality` grows its dictionary on every insert; `ColumnTuple` does not report fixed-width values even when its elements do.
+static bool keepsBoundedSizeWhenReused(const IColumn & column)
+{
+    if (column.lowCardinality())
+        return false;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+        return keepsBoundedSizeWhenReused(nullable->getNestedColumn());
+    if (column.valuesHaveFixedSize())
+        return true;
+    const auto * tuple = typeid_cast<const ColumnTuple *>(&column);
+    return tuple && std::ranges::all_of(tuple->getColumns(), [](const auto & element) { return keepsBoundedSizeWhenReused(*element); });
+}
+
 MergeTreeSetIndex::MergeTreeSetIndex(
     const Columns & set_elements, std::vector<KeyTuplePositionMapping> && indexes_mapping_, const Set * source_set)
     : has_all_keys(set_elements.size() == indexes_mapping_.size())
@@ -1063,12 +1118,12 @@ MergeTreeSetIndex::MergeTreeSetIndex(
     else
         ordered_set = sortSetIndexColumns(ordered_set);
 
-    /// Only fixed-width key columns keep the cached ranges buffer small and bounded: their
+    /// Only fixed-width key columns and tuples of them keep the cached ranges buffer small and bounded: their
     /// columns hold at most one value, so reuse cannot grow them. Variable-width columns
     /// (e.g. `ColumnString`) do not release reserved capacity on popBack, so caching them in
     /// thread-local storage could pin arbitrarily large buffers after the query ends.
     cache_ranges = std::all_of(ordered_set.begin(), ordered_set.end(),
-        [](const ColumnPtr & column) { return column->valuesHaveFixedSize(); });
+        [](const ColumnPtr & column) { return keepsBoundedSizeWhenReused(*column); });
 }
 
 MergeTreeSetIndex::FieldValueRanges & MergeTreeSetIndex::getFieldValueRangesBuffer(FieldValueRanges & scratch) const
@@ -1101,7 +1156,7 @@ MergeTreeSetIndex::FieldValueRanges & MergeTreeSetIndex::getFieldValueRangesBuff
     /// The cache outlives the query, so its memory (also freed here on eviction) must not be
     /// charged to whichever query happens to be running on this thread. See FieldValue::update
     /// for the same blocker on reallocations of the cached columns.
-    MemoryTrackerBlockerInThread blocker;
+    ServerOwnedMemoryScope blocker;
 
     FieldValueRanges ranges;
     ranges.reserve(tuple_size);
@@ -1162,20 +1217,26 @@ BoolMask MergeTreeSetIndex::checkInRange(
             continue;
         }
 
-        std::optional<Range> new_range = KeyCondition::applyMonotonicFunctionsChainToRange(
-            sparse_key_ranges[sparse_pos],
-            indexes_mapping[i].functions,
-            mapping_first_function_number,
-            sparse_data_types[sparse_pos],
-            single_point);
+        const Range * key_range = &sparse_key_ranges[sparse_pos];
+        std::optional<Range> new_range;
+        if (!indexes_mapping[i].functions.empty())
+        {
+            new_range = KeyCondition::applyMonotonicFunctionsChainToRange(
+                *key_range,
+                indexes_mapping[i].functions,
+                mapping_first_function_number,
+                sparse_data_types[sparse_pos],
+                single_point);
 
-        if (!new_range)
-            return {true, true};
+            if (!new_range)
+                return {true, true};
+            key_range = &*new_range;
+        }
 
-        range.left.update(new_range->left);
-        range.right.update(new_range->right);
-        range.left_included = new_range->left_included;
-        range.right_included = new_range->right_included;
+        range.left.update(key_range->left);
+        range.right.update(key_range->right);
+        range.left_included = key_range->left_included;
+        range.right_included = key_range->right_included;
     }
 
     if (tuple_size == 1)
@@ -1227,7 +1288,7 @@ BoolMask MergeTreeSetIndex::checkInRange(
             }
             return false;
         }) - indices.begin();
-    size_t end = std::partition_point(indices.begin(), indices.end(), [&](size_t row)
+    auto not_above = [&](size_t row)
         {
             /// Return false if set[row] is above the key range.
             for (size_t i = 0; i < tuple_size; ++i)
@@ -1240,9 +1301,13 @@ BoolMask MergeTreeSetIndex::checkInRange(
                     return true;
             }
             return true;
-        }) - indices.begin();
+        };
 
-    if (begin > end)
+    /// The set is sorted: set[begin] decides whether an element lies in the range, and set[begin - 1], which is below
+    /// the range, can be above it as well only when the range is inverted.
+    bool can_be_true = begin < size() && not_above(begin);
+
+    if (!can_be_true && begin > 0 && !not_above(begin - 1))
     {
         /// No set element can lie in an empty input key range (e.g. the open interval between two adjacent integers).
         for (const auto & mapping : indexes_mapping)
@@ -1262,8 +1327,6 @@ BoolMask MergeTreeSetIndex::checkInRange(
         return {true, true};
 #endif
     }
-
-    bool can_be_true = begin < end;
 
     /// A special case of 1-element KeyRange. It's useful for partition pruning.
     bool at_most_one_element_range = true;
@@ -1314,21 +1377,27 @@ BoolMask MergeTreeSetIndex::checkInRange(const Ranges & key_ranges, const DataTy
         if (indexes_mapping[i].key_index >= key_ranges.size())
             return {true, true};
 
-        std::optional<Range> new_range = KeyCondition::applyMonotonicFunctionsChainToRange(
-            key_ranges[indexes_mapping[i].key_index],
-            indexes_mapping[i].functions,
-            mapping_first_function_number,
-            data_types[indexes_mapping[i].key_index],
-            single_point);
+        const Range * key_range = &key_ranges[indexes_mapping[i].key_index];
+        std::optional<Range> new_range;
+        if (!indexes_mapping[i].functions.empty())
+        {
+            new_range = KeyCondition::applyMonotonicFunctionsChainToRange(
+                *key_range,
+                indexes_mapping[i].functions,
+                mapping_first_function_number,
+                data_types[indexes_mapping[i].key_index],
+                single_point);
 
-        if (!new_range)
-            return {true, true};
+            if (!new_range)
+                return {true, true};
+            key_range = &*new_range;
+        }
 
         FieldValueRange & range = ranges[i];
-        range.left.update(new_range->left);
-        range.right.update(new_range->right);
-        range.left_included = new_range->left_included;
-        range.right_included = new_range->right_included;
+        range.left.update(key_range->left);
+        range.right.update(key_range->right);
+        range.left_included = key_range->left_included;
+        range.right_included = key_range->right_included;
     }
 
     if (tuple_size == 1)
@@ -1380,7 +1449,7 @@ BoolMask MergeTreeSetIndex::checkInRange(const Ranges & key_ranges, const DataTy
             }
             return false;
         }) - indices.begin();
-    size_t end = std::partition_point(indices.begin(), indices.end(), [&](size_t row)
+    auto not_above = [&](size_t row)
         {
             /// Return false if set[row] is above the key range.
             for (size_t i = 0; i < tuple_size; ++i)
@@ -1393,9 +1462,13 @@ BoolMask MergeTreeSetIndex::checkInRange(const Ranges & key_ranges, const DataTy
                     return true;
             }
             return true;
-        }) - indices.begin();
+        };
 
-    if (begin > end)
+    /// The set is sorted: set[begin] decides whether an element lies in the range, and set[begin - 1], which is below
+    /// the range, can be above it as well only when the range is inverted.
+    bool can_be_true = begin < size() && not_above(begin);
+
+    if (!can_be_true && begin > 0 && !not_above(begin - 1))
     {
         /// No set element can lie in an empty input key range (e.g. the open interval between two adjacent integers).
         for (const auto & mapping : indexes_mapping)
@@ -1414,8 +1487,6 @@ BoolMask MergeTreeSetIndex::checkInRange(const Ranges & key_ranges, const DataTy
         return {true, true};
 #endif
     }
-
-    bool can_be_true = begin < end;
 
     /// A special case of 1-element KeyRange. It's useful for partition pruning.
     bool at_most_one_element_range = true;
@@ -1467,7 +1538,7 @@ void MergeTreeSetIndex::FieldValue::update(const Field & x)
     {
         /// When the column belongs to the thread-local buffer of getFieldValueRangesBuffer, which
         /// outlives the query, its reallocations must not be charged to the current query.
-        std::optional<MemoryTrackerBlockerInThread> blocker;
+        std::optional<ServerOwnedMemoryScope> blocker;
         if (block_memory_tracker)
             blocker.emplace();
         /// Keep at most one element in column.
