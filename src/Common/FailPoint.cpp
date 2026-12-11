@@ -219,7 +219,7 @@ namespace DB
     PAUSEABLE_ONCE(kafka2_remove_zk_before_get_children) \
     PAUSEABLE_ONCE(kafka2_remove_zk_before_final_multi) \
     REGULAR(kafka2_throw_after_taking_replica_tmp_lock) \
-    PAUSEABLE_ONCE(nats_pause_before_building_insert_pipeline) \
+    PAUSEABLE(nats_pause_before_building_insert_pipeline) \
     PAUSEABLE_ONCE(nats_pause_before_checking_direct_select_connection) \
     PAUSEABLE_ONCE(keeper_map_delete_pause_before_multi) \
     PAUSEABLE_ONCE(auto_parallel_replicas_pause_before_building_replicas_plan) \

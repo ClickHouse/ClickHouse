@@ -2498,16 +2498,17 @@ def test_nats_jet_stream_memory_limit_after_other_messages_ends_the_block(nats_c
     # which is read again as the first one of the next block. Only then, as it does not fit alone, it becomes an
     # error row. It declares a 15 GiB string, under the hard limit of 16 GiB once `format_binary_max_string_size`
     # is disabled, and over the server memory limit.
+    # The second cycle is held to check that H is not acknowledged before it is read again.
     server_memory_limit = int(
         instance.query("SELECT value FROM system.server_settings WHERE name = 'max_server_memory_usage'")
     )
     if server_memory_limit >= 15 * 1024**3:
         pytest.skip("the server memory limit fits the unreadable message")
 
-    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
+    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer", ack_wait_sec = 600))
     good = [row_binary_message(key, b"v") for key in range(1, 15)]
     unreadable = row_binary_message(0, b"", declared_size=15 * 1024**3)
-    asyncio.run(publish_messages(cluster, "test_stream", "test_subject", good[:2] + [unreadable] + good[2:]))
+    asyncio.run(publish_messages(cluster, "test_stream", "test_subject", good[:2] + [unreadable]))
 
     def memory_limit_errors():
         return int(
@@ -2515,48 +2516,65 @@ def test_nats_jet_stream_memory_limit_after_other_messages_ends_the_block(nats_c
         )
 
     memory_errors_before = memory_limit_errors()
-    instance.query(
-        """
-        CREATE TABLE test.view (key UInt64, value String, error Nullable(String))
-            ENGINE = MergeTree
-            ORDER BY key;
-        SYSTEM STOP MERGES test.view;
-        CREATE TABLE test.consume (key UInt64, value String)
-            ENGINE = NATS
-            SETTINGS nats_url = 'nats1:4444',
-                     nats_stream = 'test_stream',
-                     nats_consumer_name = 'test_consumer',
-                     nats_subjects = 'test_subject',
-                     nats_format = 'RowBinary',
-                     nats_max_block_size = 4,
-                     nats_handle_error_mode = 'stream',
-                     nats_flush_interval_ms = 3000,
-                     nats_wait_for_flush_interval = 1,
-                     format_binary_max_string_size = 0;
-        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
-            SELECT key, value, _error AS error FROM test.consume;
-        """
-    )
+    instance.query("SYSTEM ENABLE FAILPOINT nats_pause_before_building_insert_pipeline")
+    try:
+        instance.query(
+            """
+            CREATE TABLE test.view (key UInt64, value String, error Nullable(String))
+                ENGINE = MergeTree
+                ORDER BY key;
+            SYSTEM STOP MERGES test.view;
+            CREATE TABLE test.consume (key UInt64, value String)
+                ENGINE = NATS
+                SETTINGS nats_url = 'nats1:4444',
+                         nats_stream = 'test_stream',
+                         nats_consumer_name = 'test_consumer',
+                         nats_subjects = 'test_subject',
+                         nats_format = 'RowBinary',
+                         nats_max_block_size = 4,
+                         nats_handle_error_mode = 'stream',
+                         nats_flush_interval_ms = 3000,
+                         nats_wait_for_flush_interval = 1,
+                         format_binary_max_string_size = 0;
+            CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+                SELECT key, value, _error AS error FROM test.consume;
+            """
+        )
 
-    result = instance.query_with_retry(
-        "SELECT count() FROM test.view WHERE value = 'v'",
-        retry_count=120,
-        sleep_time=1,
-        check_callback=lambda res: int(res) == 14,
-    )
-    assert int(result) == 14
-    assert instance.query("SELECT key FROM test.view WHERE value = 'v' ORDER BY key") == "".join(
-        f"{key}\n" for key in range(1, 15)
-    )
+        # The first cycle is held before it reads; it then reads g1 and g2 and puts H back. The second cycle is held
+        # before it reads H again: H is not acknowledged before then.
+        instance.query("SYSTEM WAIT FAILPOINT nats_pause_before_building_insert_pipeline PAUSE")
+        instance.query("SYSTEM NOTIFY FAILPOINT nats_pause_before_building_insert_pipeline")
+        instance.query("SYSTEM WAIT FAILPOINT nats_pause_before_building_insert_pipeline PAUSE")
+        assert int(instance.query("SELECT count() FROM test.view")) == 2
+        _wait_for_ack_pending(1)
+        # Nothing runs while the cycle is held, so the count stays.
+        time.sleep(1)
+        assert asyncio.run(get_num_ack_pending(cluster, "test_stream", "test_consumer")) == 1
+        instance.query("SYSTEM DISABLE FAILPOINT nats_pause_before_building_insert_pipeline")
+        asyncio.run(publish_messages(cluster, "test_stream", "test_subject", good[2:]))
 
-    errors = instance.query("SELECT error FROM test.view WHERE error IS NOT NULL").strip().splitlines()
-    assert len(errors) == 1 and "memory limit exceeded" in errors[0], errors
+        result = instance.query_with_retry(
+            "SELECT count() FROM test.view WHERE value = 'v'",
+            retry_count=120,
+            sleep_time=1,
+            check_callback=lambda res: int(res) == 14,
+        )
+        assert int(result) == 14
+        assert instance.query("SELECT key FROM test.view WHERE value = 'v' ORDER BY key") == "".join(
+            f"{key}\n" for key in range(1, 15)
+        )
 
-    # The first block ends before the unreadable message: it holds only the two messages before it.
-    first_part = "SELECT count() FROM test.view WHERE _part = (SELECT _part FROM test.view WHERE key = 1)"
-    assert int(instance.query(first_part)) == 2
-    # Once after the other messages of the block, once more when the message is read alone.
-    assert memory_limit_errors() - memory_errors_before >= 2
+        errors = instance.query("SELECT error FROM test.view WHERE error IS NOT NULL").strip().splitlines()
+        assert len(errors) == 1 and "memory limit exceeded" in errors[0], errors
+
+        # The first block ends before the unreadable message: it holds only the two messages before it.
+        first_part = "SELECT count() FROM test.view WHERE _part = (SELECT _part FROM test.view WHERE key = 1)"
+        assert int(instance.query(first_part)) == 2
+        # Once after the other messages of the block, once more when the message is read alone.
+        assert memory_limit_errors() - memory_errors_before >= 2
+    finally:
+        instance.query("SYSTEM DISABLE FAILPOINT nats_pause_before_building_insert_pipeline")
 
 
 def test_nats_jet_stream_resumes_consuming_after_two_broker_restarts(nats_cluster):
