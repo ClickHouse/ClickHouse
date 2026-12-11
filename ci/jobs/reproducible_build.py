@@ -83,8 +83,9 @@ def build_type():
 
 
 def cmake_options(source_dir):
-    """The cmake options of the official release build of CI, without the compiler cache, the ThinLTO cache and the
-    heavy build check.
+    """The cmake options of the official release build of CI, without the compiler cache, the ThinLTO cache, the
+    heavy build check and the tracing of the startup symbol order: the order that a trace gives is not deterministic
+    (the threads of the server interleave), so it would differ between the two builds.
 
     The heavy build check (`ENABLE_CHECK_HEAVY_BUILDS`) runs the compiler launcher under `prlimit`. In the build of CI
     the launcher is the client of sccache, and the compiler is started by the server of sccache, outside of the limits.
@@ -99,6 +100,8 @@ def cmake_options(source_dir):
             option = "-DCOMPILER_CACHE=disabled"
         elif option.startswith("-DENABLE_CHECK_HEAVY_BUILDS="):
             option = "-DENABLE_CHECK_HEAVY_BUILDS=0"
+        elif option.startswith("-DENABLE_STARTUP_SYMBOL_ORDER_TRACING="):
+            option = "-DENABLE_STARTUP_SYMBOL_ORDER_TRACING=0"
         options.append(option.replace(f"{repo_path_normalized}/", f"{source_dir}/"))
     options.append("-DENABLE_THINLTO_CACHE=0")
     return options
