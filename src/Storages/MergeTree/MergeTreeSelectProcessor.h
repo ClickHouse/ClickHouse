@@ -10,7 +10,6 @@
 #include <Interpreters/SetSpillable.h>
 
 #include <mutex>
-#include <optional>
 #include <unordered_set>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
@@ -112,14 +111,15 @@ struct MergeTreeIndexBuildContext
     size_t min_marks_to_evaluate_skip_indexes_per_task = 0;
 
     /// With `min_marks_to_evaluate_skip_indexes_per_task`, for each part: the marks the tasks that evaluated the indexes
-    /// themselves have taken. The first smaller task of the part sets `rest` to the marks of the part no task has taken,
-    /// and the result of the part is built over them, once; every later task of the part takes that result. So no mark
-    /// is evaluated twice, and a part whose first task is small is evaluated as a whole, as without this.
+    /// themselves have taken. The first smaller task of the part sets `rest` to the input over the marks of the part no
+    /// task has taken, and the result of the part is built over them, once; every later task of the part takes that
+    /// result. So no mark is evaluated twice, and a part whose first task is small is evaluated as a whole, as without
+    /// this. `rest` is shared, not copied, by the tasks: it can hold many ranges.
     struct PartEvaluatedPerTask
     {
         std::mutex mutex;
         MarkRanges taken;
-        std::optional<MarkRanges> rest;
+        std::shared_ptr<const SkipIndexReadInput> rest;
     };
     UnorderedMapWithMemoryTracking<size_t, std::unique_ptr<PartEvaluatedPerTask>> parts_evaluated_per_task;
 

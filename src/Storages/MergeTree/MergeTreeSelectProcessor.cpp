@@ -210,7 +210,7 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
     };
 
     /// The input of the result of the part, if it is built over the marks no task has evaluated the indexes for.
-    std::optional<SkipIndexReadInput> rest_input;
+    std::shared_ptr<const SkipIndexReadInput> rest_input;
     if (evaluate_skip_indexes_per_task)
     {
         bool evaluate_for_task = true;
@@ -225,8 +225,9 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
             else
             {
                 if (!part.rest)
-                    part.rest = subtractMarkRanges(skip_input.ranges, part.taken);
-                rest_input.emplace(SkipIndexReadInput{*part.rest, skip_input.read_hints, skip_input.part_starting_offset_in_query});
+                    part.rest = std::make_shared<const SkipIndexReadInput>(SkipIndexReadInput{
+                        subtractMarkRanges(skip_input.ranges, part.taken), skip_input.read_hints, skip_input.part_starting_offset_in_query});
+                rest_input = part.rest;
                 evaluate_for_task = false;
             }
         }
