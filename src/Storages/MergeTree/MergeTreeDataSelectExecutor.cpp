@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <optional>
-#include <numeric>
 #include <ranges>
 #include <DataTypes/DataTypeString.h>
 #include <Common/CurrentThread.h>
@@ -22,6 +21,7 @@
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
+#include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -77,6 +77,7 @@
 #include <base/sleep.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
@@ -498,9 +499,16 @@ QueryPlanPtr MergeTreeDataSelectExecutor::read(
     PartitionIdToMaxBlockPtr max_block_numbers_to_read,
     bool enable_parallel_reading) const
 {
-    if (query_info.isStream() && enable_parallel_reading)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "STREAM is not supported with parallel replicas");
+    if (query_info.isStream())
+    {
+        if (enable_parallel_reading)
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "STREAM is not supported with parallel replicas");
+
+        auto plan = std::make_unique<QueryPlan>();
+        plan->addStep(std::make_unique<StreamFromMergeTree>(data, column_names_to_return, query_info, storage_snapshot, context, max_block_size, num_streams));
+        return plan;
+    }
 
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
 
@@ -1436,7 +1444,7 @@ SkipIndexOrder MergeTreeDataSelectExecutor::computeSkipIndexOrder(
     std::vector<size_t> & index_sizes_scratch)
 {
     auto index_order = std::make_shared<VectorWithMemoryTracking<size_t>>(useful_indices.size());
-    std::iota(index_order->begin(), index_order->end(), 0);
+    iota(index_order->data(), index_order->size(), size_t{0});
 
     index_sizes_scratch.clear();
 
@@ -2690,17 +2698,12 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     /// If merge_tree_select_result_ptr != nullptr, we use analyzed result so parts will always be empty.
     if (merge_tree_select_result_ptr)
     {
-        if (!query_info.isStream() && merge_tree_select_result_ptr->parts_with_ranges.empty())
+        if (merge_tree_select_result_ptr->parts_with_ranges.empty())
             return {};
     }
     else if (!parts)
-    {
-        if (!query_info.isStream())
-            return {};
-
-        parts = std::make_shared<const RangesInDataParts>();
-    }
-    else if (parts->empty() && !query_info.isStream())
+        return {};
+    else if (parts->empty())
         return {};
 
     std::optional<MergeTreeAllRangesCallback> all_ranges_callback;
