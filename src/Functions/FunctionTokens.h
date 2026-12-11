@@ -105,7 +105,7 @@ public:
         return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         Generator generator{};
         /// Only generators that opt in (currently `ExtractAllImpl`) take the JIT compile-count threshold.
@@ -178,7 +178,6 @@ public:
         if (col_str_const)
         {
             String src = col_str_const->getValue<String>();
-            Array dst;
 
             generator.set(src.data(), src.data() + src.size());
             Pos token_begin = nullptr;
@@ -186,11 +185,13 @@ public:
 
             while (generator.get(token_begin, token_end))
             {
-                dst.push_back(String(token_begin, token_end - token_begin));
+                res_strings.insertData(token_begin, token_end - token_begin);
                 budget.charge(token_end - token_begin);
             }
+            res_offsets.push_back(res_strings.size());
 
-            return result_type->createColumnConst(col_str_const->size(), dst);
+            return ColumnConst::create(
+                ColumnArray::create(std::move(res_strings_column), std::move(res_offsets_column)), col_str_const->size());
         }
         throw Exception(
             ErrorCodes::ILLEGAL_COLUMN,
