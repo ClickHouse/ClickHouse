@@ -2882,7 +2882,7 @@ See also:
 - [`EXPLAIN PIPELINE`](/reference/statements/explain#explain-pipeline)
 )", 0, \
         {"24.3", false, true, "Enable by default"}) \
-    DECLARE(Bool, log_query_plans, false, R"(
+    DECLARE(Bool, log_query_plans, true, R"(
 Write the query plan that was executed, together with its per-step runtime statistics, to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log). The column is a typed `Tuple` whose fields are the parts of the plan, so the statistics are stored as numbers and can be filtered on and aggregated by a query rather than only read, for example `arrayExists(n -> n.Statistics.Join.Probe.WallClockTimeNs > 1e9, query_plan.Nodes)`.
 
 The plan carries the same information [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze) shows — the tree of steps, what each step does, and per-step rows, bytes, wall-clock time and parallelism.
@@ -2904,6 +2904,7 @@ See also:
 - [`log_query_plans_time`](/reference/settings/session-settings/log-query#log_query_plans_time)
 - [`log_query_plans_join_matches`](/reference/settings/session-settings/log-query#log_query_plans_join_matches)
 )", EXPERIMENTAL, \
+        {"26.12", false, true, "Capture the query plan by default."}, \
         {"26.11", false, false, "New setting to capture the query plan actually executed, together with per-step runtime statistics."}) \
     DECLARE(Float, log_query_plans_probability, 1., R"(
 Captures the query plan, as enabled by [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), only for a sample of queries selected randomly with the specified probability. A query that is not selected does not pay the profiling cost of [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), and its `system.query_log` rows are still written, with an empty `query_plan` column.
