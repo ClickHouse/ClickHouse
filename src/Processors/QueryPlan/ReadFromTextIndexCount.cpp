@@ -55,6 +55,14 @@ UInt64 countInRange(const PostingList & postings, const RowsRange & range)
     return up_to_end - before_begin;
 }
 
+/// The postings in the rows of `range`, without copying the other postings.
+PostingList clipToRange(const PostingList & postings, const RowsRange & range)
+{
+    PostingList range_postings;
+    range_postings.addRange(range.begin, static_cast<UInt64>(range.end) + 1);
+    return range_postings & postings;
+}
+
 /// The rows of the selected ranges of a part in the rows of `range`.
 size_t countSelectedRows(const RangesInDataPart & part, const RowsRange & range)
 {
@@ -451,9 +459,15 @@ UInt64 computeCountForPart(
         granule->getIndexIdForCaches(),
         check_cancelled);
 
+    /// The postings folded by the analysis cover the whole part, and the parts are split into slices by the codec of
+    /// the index definition, not by the codec of the part, so a part written without a codec can be sliced too.
+    /// The postings are clipped to `slice`, so that each slice does only the work of its rows.
     if (search_mode != TextSearchMode::All)
     {
-        std::optional<PostingList> merged_postings = query_builder.postings;
+        std::optional<PostingList> merged_postings;
+        if (query_builder.postings)
+            merged_postings = clipToRange(*query_builder.postings, slice);
+
         for (const auto * token_info : tokens_to_read)
         {
             check_cancelled();
@@ -472,12 +486,18 @@ UInt64 computeCountForPart(
     std::sort(tokens_to_read.begin(), tokens_to_read.end(),
         [](const auto * lhs, const auto * rhs) { return lhs->cardinality < rhs->cardinality; });
 
-    std::optional<PostingList> candidates = query_builder.postings;
+    std::optional<PostingList> candidates;
     size_t next = 0;
 
-    if (!candidates)
+    if (query_builder.postings)
     {
+        candidates = clipToRange(*query_builder.postings, slice);
+    }
+    else
+    {
+        /// The blocks overlapping `slice` can hold the rows of the neighbouring slices.
         candidates = posting_reader.read(*tokens_to_read.front(), slice, nullptr);
+        candidates->mask(slice.begin, static_cast<UInt64>(slice.end) + 1);
         next = 1;
     }
 
@@ -489,7 +509,7 @@ UInt64 computeCountForPart(
         ++next;
     }
 
-    return candidates ? countInRange(*candidates, slice) : 0;
+    return candidates->cardinality();
 }
 
 /// Emits one chunk with a single `count()` aggregate state per slice of rows of a part, claiming slices from a shared queue.

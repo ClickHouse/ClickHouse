@@ -19,6 +19,7 @@ SET max_rows_to_read = 0;
 SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS tab;
+DROP TABLE IF EXISTS tab_codec;
 
 CREATE TABLE tab
 (
@@ -113,3 +114,31 @@ SELECT countDistinct(read_rows), count() FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05401_selected_ranges', '05401_selected_ranges_off');
 
 DROP TABLE tab;
+
+-- After the codec setting changes, the parts are split into slices by the codec of the index definition, but a part
+-- written without a codec is counted by the non-lazy path, which must count only the rows of each slice. `rare` is
+-- folded by the analysis for the whole part.
+CREATE TABLE tab_codec
+(
+    id UInt64,
+    text String,
+    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, posting_list_block_size = 1000) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', text_index_posting_list_codec = 'none';
+
+INSERT INTO tab_codec SELECT number, concat('every', if(number % 2 = 0, ' half', ''), if(number % 3 = 0, ' third', ''), if(number < 100, ' rare', ''))
+FROM numbers(600000);
+
+OPTIMIZE TABLE tab_codec FINAL;
+SYSTEM STOP MERGES tab_codec;
+ALTER TABLE tab_codec MODIFY SETTING text_index_posting_list_codec = 'pfor';
+
+SELECT 'codec changed';
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_codec WHERE hasAllTokens(text, ['rare', 'half']) SETTINGS max_threads = 4)
+WHERE explain LIKE '%TextIndexCount%';
+SELECT 'all rare', count() FROM tab_codec WHERE hasAllTokens(text, ['rare', 'half']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'all', count() FROM tab_codec WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'any rare', count() FROM tab_codec WHERE hasAnyTokens(text, ['rare', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+
+DROP TABLE tab_codec;
