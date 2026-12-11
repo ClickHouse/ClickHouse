@@ -29,7 +29,7 @@ spec:
 ```
 
 On scale up the operator creates the new per-replica StatefulSets, synchronizes the schema to the new replicas (see [Automatic schema sync](#automatic-schema-sync)), and only then lets each new pod become ready for client traffic.
-On scale down it removes the surplus StatefulSets and cleans up the stale replicated-database replica registrations the removed replicas left behind, except when [scaling to zero](#scaling-to-zero).
+On scale down it removes the surplus StatefulSets and deletes the removed replicas' Keeper registrations — the `Replicated` database entries and the entries of the `ReplicatedMergeTree` tables in those databases — so a later scale up can reuse the same replica names, except when [scaling to zero](#scaling-to-zero). For a removed shard only the database entries are deleted.
 
 ## Scaling shards {#scaling-shards}
 
@@ -60,7 +60,10 @@ When `spec.settings.enableDatabaseSync` is `true` (the default), the operator ke
 
 - **On scale up** — the operator replicates the database definitions of the replicas already serving client traffic to the newly created replicas, so a fresh replica joins with the same `Replicated` and integration databases as the rest of the cluster. Before any replica serves traffic, for example on cluster creation, the definitions of all reachable replicas are merged. Replicas that already serve traffic are never changed, so create databases with `ON CLUSTER` to have them on every replica.
 While replicas that served traffic exist but none of them is reachable, new replicas wait.
-- **On scale down** — once a replica is gone, the operator drops its registration from each `Replicated` database with `SYSTEM DROP DATABASE REPLICA`, so the shrunk cluster does not wait on a `Replicated` database replica that no longer exists. [Scaling to zero](#scaling-to-zero) keeps the registrations for the resume.
+A joining replica is held out of client traffic until it has caught up on the replicated schema; table data keeps replicating afterwards. A replica that rejoins with its previous volume is re-registered through `SYSTEM RESTORE DATABASE REPLICA` and `SYSTEM RESTORE REPLICA`, reusing the data it already holds, unless the database or table was dropped from the cluster meanwhile. Such leftovers stay read-only on the replica, which still serves client traffic, and the operator logs a warning naming them; drop them there, since they fail the shard sync that precedes a scale down.
+Its local parts that the other replicas no longer have, for example merged, deleted, or never replicated ones, stay in the table's `detached` directory. The operator never deletes them, since they may hold the only copy of rows that were never replicated; inspect them in `system.detached_parts` and remove them with `ALTER TABLE ... DROP DETACHED PART` once they are no longer needed.
+- **On scale down** — once a replica is gone, the operator drops its registration from each `Replicated` database and from the `ReplicatedMergeTree` tables in it with `SYSTEM DROP DATABASE REPLICA ... WITH TABLES`, so the shrunk cluster does not wait on a replica that no longer exists and nothing stale blocks that name from registering again. [Scaling to zero](#scaling-to-zero) keeps the registrations for the resume.
+`ReplicatedMergeTree` tables in other databases, such as `Atomic` ones, keep the removed replica's Keeper entries; drop them with `SYSTEM DROP REPLICA` if needed.
 
 This covers `Replicated` databases and integration database engines. It does not move table data — row data lives in `ReplicatedMergeTree` tables and replicates through Keeper independently of this schema sync. With a single replica there is nothing to replicate.
 
@@ -82,6 +85,7 @@ kubectl get clickhousecluster sample -o yaml | sed -n '/conditions:/,/^[^ ]/p'
 | `SchemaInSync` | `ReplicasInSync` | Databases exist on all replicas and stale metadata is cleaned up |
 | `SchemaInSync` | `DatabasesNotCreated` | The operator has not finished creating databases on the new replicas |
 | `SchemaInSync` | `ReplicasNotCleanedUp` | Stale replica metadata from a scale down is not yet removed |
+| `SchemaInSync` | `ReplicaRestorePending` | A joining replica is being re-registered in Keeper or is catching up on the replicated schema; the message names the error of a failing restore |
 | `SchemaInSync` | `SchemaSyncDisabled` | `enableDatabaseSync` is `false` |
 | `Ready` | `AllShardsReady` | Every shard has a ready replica |
 | `Ready` | `SomeShardsNotReady` | At least one shard has no ready replica |
