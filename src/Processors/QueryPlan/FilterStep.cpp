@@ -429,7 +429,7 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
 /// Combining the remaining filters can evaluate their expressions on rows an earlier filter would discard.
 static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
 {
-    return std::ranges::all_of(dag.getNodes(), [](const ActionsDAG::Node & node)
+    for (const auto & node : dag.getNodes())
     {
         if (node.type == ActionsDAG::ActionType::ARRAY_JOIN || node.type == ActionsDAG::ActionType::PLACEHOLDER)
             return false;
@@ -437,25 +437,36 @@ static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
         if (node.result_type && WhichDataType(node.result_type).isFunction())
             return false;
         if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
-            return true;
+            continue;
 
         const auto & function = *node.function_base;
         if (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery())
             return false;
 
         /// The built-in `and` cannot throw for statically typed numeric arguments. Its operands are checked separately.
-        if (function.getName() == FunctionAnd::name && std::ranges::all_of(node.children, [](const ActionsDAG::Node * child)
+        if (function.getName() == FunctionAnd::name)
         {
-            return isNativeNumber(removeNullable(child->result_type));
-        }))
-            return true;
+            bool all_arguments_are_numeric = true;
+            for (const auto * child : node.children)
+            {
+                if (!isNativeNumber(removeNullable(child->result_type)))
+                {
+                    all_arguments_are_numeric = false;
+                    break;
+                }
+            }
+            if (all_arguments_are_numeric)
+                continue;
+        }
 
         DataTypesWithConstInfo arguments;
         arguments.reserve(node.children.size());
         for (const auto * child : node.children)
             arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
-        return !function.canThrow(arguments);
-    });
+        if (function.canThrow(arguments))
+            return false;
+    }
+    return true;
 }
 
 static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
