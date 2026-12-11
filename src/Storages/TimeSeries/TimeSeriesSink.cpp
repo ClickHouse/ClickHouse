@@ -201,7 +201,7 @@ namespace
     /// `offsets[i]` is the end of the range of row `i` in `timestamps`.
     struct TimestampsArray
     {
-        const ColumnArray::Offsets & offsets;
+        ColumnArray::OffsetsView offsets;
         const IColumn & timestamps;
     };
 
@@ -1505,7 +1505,7 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     if (!tags_map_column)
         throw Exception(ErrorCodes::ILLEGAL_TIME_SERIES_TAGS, "Expected ColumnMap for tags column, got {}", tags_col.column->getName());
     const auto & tags_map_nested = tags_map_column->getNestedColumn();
-    const ColumnArray::Offsets & tags_offsets = tags_map_nested.getOffsets();
+    ColumnArray::OffsetsView tags_offsets = tags_map_nested.getOffsets();
 
     const auto * ts_arrays = typeid_cast<const ColumnArray *>(time_series_col.column.get());
     if (!ts_arrays)
@@ -1515,7 +1515,7 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected ColumnTuple for the data of the column `{}`, got {}", time_series_col.name, ts_arrays->getData().getName());
     if (ts_tuples->tupleSize() != 2)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected ColumnTuple with 2 elements for the data of the column `{}`, got {}", time_series_col.name, ts_tuples->tupleSize());
-    const ColumnArray::Offsets & ts_offsets = ts_arrays->getOffsets();
+    ColumnArray::OffsetsView ts_offsets = ts_arrays->getOffsets();
     size_t total_samples = getTotalSamples(ts_offsets);
 
     /// The histogram samples of the rows are in the outer column `histograms`, whose tuples the view checks against the registry
