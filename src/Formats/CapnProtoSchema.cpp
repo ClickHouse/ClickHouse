@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Formats/CapnProtoSchemaCompiler.h>
 #include <Formats/FormatSchemaInfo.h>
@@ -91,8 +92,36 @@ bool checkIfStructIsNamedUnion(const CapnProto::StructSchema & struct_schema)
     return struct_schema.getNonUnionFields().empty();
 }
 
-/// Get full name of type for better exception messages.
-String getCapnProtoFullTypeName(const CapnProto::Type & type)
+namespace
+{
+
+/// The name of a type is for exception messages. The name of a struct lists its fields with their types,
+/// so a struct that is the type of several fields is repeated in each of them: the full name can be
+/// much longer than the schema, and it has no end for a generic struct that refers to itself with other parameters.
+constexpr size_t max_type_name_size = 1000;
+
+void appendCapnProtoTypeName(String & name, const CapnProto::Type & type);
+
+void appendCapnProtoFieldNames(String & name, const VectorWithMemoryTracking<const CapnProto::Field *> & fields)
+{
+    bool first = true;
+    for (const auto * field : fields)
+    {
+        if (name.size() > max_type_name_size)
+            return;
+
+        if (!first)
+            name += ", ";
+        first = false;
+
+        name += field->name;
+        name += ' ';
+        appendCapnProtoTypeName(name, field->type);
+    }
+}
+
+/// Stops when the name is longer than `max_type_name_size`.
+void appendCapnProtoTypeName(String & name, const CapnProto::Type & type)
 {
     checkStackSize();
 
@@ -100,77 +129,115 @@ String getCapnProtoFullTypeName(const CapnProto::Type & type)
     switch (type.kind)
     {
         case TypeKind::Bool:
-            return "Bool";
+            name += "Bool";
+            return;
         case TypeKind::Void:
-            return "Void";
+            name += "Void";
+            return;
         case TypeKind::Int8:
-            return "Int8";
+            name += "Int8";
+            return;
         case TypeKind::Int16:
-            return "Int16";
+            name += "Int16";
+            return;
         case TypeKind::Int32:
-            return "Int32";
+            name += "Int32";
+            return;
         case TypeKind::Int64:
-            return "Int64";
+            name += "Int64";
+            return;
         case TypeKind::UInt8:
-            return "UInt8";
+            name += "UInt8";
+            return;
         case TypeKind::UInt16:
-            return "UInt16";
+            name += "UInt16";
+            return;
         case TypeKind::UInt32:
-            return "UInt32";
+            name += "UInt32";
+            return;
         case TypeKind::UInt64:
-            return "UInt64";
+            name += "UInt64";
+            return;
         case TypeKind::Float32:
-            return "Float32";
+            name += "Float32";
+            return;
         case TypeKind::Float64:
-            return "Float64";
+            name += "Float64";
+            return;
         case TypeKind::Text:
-            return "Text";
+            name += "Text";
+            return;
         case TypeKind::Data:
-            return "Data";
+            name += "Data";
+            return;
         case TypeKind::Interface:
-            return "Interface";
+            name += "Interface";
+            return;
         case TypeKind::AnyPointer:
-            return "AnyPointer";
+            name += "AnyPointer";
+            return;
         case TypeKind::Struct:
         {
             const auto & struct_schema = *type.struct_schema;
+            const auto & non_union_fields = struct_schema.getNonUnionFields();
+            const auto & union_fields = struct_schema.getUnionFields();
 
-            VectorWithMemoryTracking<String> non_union_field_names;
-            for (const auto * nested_field : struct_schema.getNonUnionFields())
-                non_union_field_names.push_back(nested_field->name + " " + getCapnProtoFullTypeName(nested_field->type));
+            /// A struct without other fields than the ones of its union is a named union.
+            bool is_named_union = non_union_fields.empty();
+            if (!is_named_union)
+            {
+                name += "Struct(";
+                appendCapnProtoFieldNames(name, non_union_fields);
+            }
 
-            VectorWithMemoryTracking<String> union_field_names;
-            for (const auto * nested_field : struct_schema.getUnionFields())
-                union_field_names.push_back(nested_field->name + " " + getCapnProtoFullTypeName(nested_field->type));
+            if (is_named_union || !union_fields.empty())
+            {
+                if (!is_named_union)
+                    name += ", ";
+                name += "Union(";
+                appendCapnProtoFieldNames(name, union_fields);
+                name += ')';
+            }
 
-            String union_name = "Union(" + boost::algorithm::join(union_field_names, ", ") + ")";
-            /// Check if the struct is a named union.
-            if (non_union_field_names.empty())
-                return union_name;
-
-            String type_name = "Struct(" + boost::algorithm::join(non_union_field_names, ", ");
-            /// Check if the struct contains unnamed union.
-            if (!union_field_names.empty())
-                type_name += ", " + union_name;
-            type_name += ")";
-            return type_name;
+            if (!is_named_union)
+                name += ')';
+            return;
         }
         case TypeKind::List:
-            return "List(" + getCapnProtoFullTypeName(*type.element_type) + ")";
+            name += "List(";
+            appendCapnProtoTypeName(name, *type.element_type);
+            name += ')';
+            return;
         case TypeKind::Enum:
         {
             const auto & enumerants = type.enum_schema->enumerants;
-            String enum_name = "Enum(";
-            for (size_t i = 0; i != enumerants.size(); ++i)
+            name += "Enum(";
+            for (size_t i = 0; i != enumerants.size() && name.size() <= max_type_name_size; ++i)
             {
-                enum_name += enumerants[i] + " = " + std::to_string(i);
-                if (i + 1 != enumerants.size())
-                    enum_name += ", ";
+                if (i != 0)
+                    name += ", ";
+                name += enumerants[i];
+                name += " = ";
+                name += std::to_string(i);
             }
-            enum_name += ")";
-            return enum_name;
+            name += ')';
+            return;
         }
     }
+}
+
+}
+
+String getCapnProtoFullTypeName(const CapnProto::Type & type)
+{
+    String name;
+    appendCapnProtoTypeName(name, type);
+    if (name.size() > max_type_name_size)
+    {
+        name.resize(max_type_name_size);
+        name += "...";
+    }
+    return name;
 }
 
 namespace
@@ -196,109 +263,161 @@ namespace
         throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "ClickHouse supports only 8 and 16-bit Enums");
     }
 
-    DataTypePtr getDataTypeFromCapnProtoType(const CapnProto::Type & capnp_type, bool skip_unsupported_fields)
+    /// The structure of a table repeats the fields of a struct in every field that has the type of the struct,
+    /// so it can be much larger than the schema: with `struct S1 { a @0 :S0; b @1 :S0; }`,
+    /// `struct S2 { a @0 :S1; b @1 :S1; }` and so on, every struct doubles it.
+    constexpr size_t max_elements_in_table_structure = 1'000'000;
+
+    void addElementsOfTableStructure(size_t & elements, size_t added)
     {
-        checkStackSize();
+        /// Both numbers are within the limit, so the sum does not overflow.
+        elements += added;
+        if (elements > max_elements_in_table_structure)
+            throw Exception(
+                ErrorCodes::CAPN_PROTO_BAD_TYPE,
+                "The table structure for the CapnProto schema has more than {} elements: "
+                "the fields of a struct are repeated in every field that has the type of the struct",
+                max_elements_in_table_structure);
+    }
 
-        using CapnProto::TypeKind;
-        switch (capnp_type.kind)
+    struct DataTypeWithSize
+    {
+        /// It is nullptr for a type that is not supported, when the fields of such types are skipped.
+        DataTypePtr type;
+        /// The number of data types in the tree of the type. A data type that is used in several places is counted in each of them.
+        size_t elements = 0;
+    };
+
+    /// Creates the data types for the types of a schema.
+    /// The data type of a struct is created once, however many times the struct is used, and all the places share it.
+    /// So it takes time and memory in proportion to the schema, and the size of the structure is known without creating it.
+    class DataTypesOfSchema
+    {
+    public:
+        explicit DataTypesOfSchema(bool skip_unsupported_fields_) : skip_unsupported_fields(skip_unsupported_fields_) {}
+
+        DataTypeWithSize get(const CapnProto::Type & capnp_type)
         {
-            case TypeKind::Int8:
-                return make_intrusive<DataTypeInt8>();
-            case TypeKind::Int16:
-                return make_intrusive<DataTypeInt16>();
-            case TypeKind::Int32:
-                return make_intrusive<DataTypeInt32>();
-            case TypeKind::Int64:
-                return make_intrusive<DataTypeInt64>();
-            case TypeKind::Bool: [[fallthrough]];
-            case TypeKind::UInt8:
-                return make_intrusive<DataTypeUInt8>();
-            case TypeKind::UInt16:
-                return make_intrusive<DataTypeUInt16>();
-            case TypeKind::UInt32:
-                return make_intrusive<DataTypeUInt32>();
-            case TypeKind::UInt64:
-                return make_intrusive<DataTypeUInt64>();
-            case TypeKind::Float32:
-                return make_intrusive<DataTypeFloat32>();
-            case TypeKind::Float64:
-                return make_intrusive<DataTypeFloat64>();
-            case TypeKind::Data: [[fallthrough]];
-            case TypeKind::Text:
-                return make_intrusive<DataTypeString>();
-            case TypeKind::Enum:
-                return getEnumDataTypeFromEnumSchema(*capnp_type.enum_schema);
-            case TypeKind::List:
-            {
-                auto nested_type = getDataTypeFromCapnProtoType(*capnp_type.element_type, skip_unsupported_fields);
-                if (!nested_type)
-                    return nullptr;
-                return make_intrusive<DataTypeArray>(nested_type);
-            }
-            case TypeKind::Struct:
-            {
-                const auto & struct_schema = *capnp_type.struct_schema;
+            checkStackSize();
 
-                if (struct_schema.getFields().empty())
+            using CapnProto::TypeKind;
+            switch (capnp_type.kind)
+            {
+                case TypeKind::Int8:
+                    return {make_intrusive<DataTypeInt8>(), 1};
+                case TypeKind::Int16:
+                    return {make_intrusive<DataTypeInt16>(), 1};
+                case TypeKind::Int32:
+                    return {make_intrusive<DataTypeInt32>(), 1};
+                case TypeKind::Int64:
+                    return {make_intrusive<DataTypeInt64>(), 1};
+                case TypeKind::Bool: [[fallthrough]];
+                case TypeKind::UInt8:
+                    return {make_intrusive<DataTypeUInt8>(), 1};
+                case TypeKind::UInt16:
+                    return {make_intrusive<DataTypeUInt16>(), 1};
+                case TypeKind::UInt32:
+                    return {make_intrusive<DataTypeUInt32>(), 1};
+                case TypeKind::UInt64:
+                    return {make_intrusive<DataTypeUInt64>(), 1};
+                case TypeKind::Float32:
+                    return {make_intrusive<DataTypeFloat32>(), 1};
+                case TypeKind::Float64:
+                    return {make_intrusive<DataTypeFloat64>(), 1};
+                case TypeKind::Data: [[fallthrough]];
+                case TypeKind::Text:
+                    return {make_intrusive<DataTypeString>(), 1};
+                case TypeKind::Enum:
+                    return {getEnumDataTypeFromEnumSchema(*capnp_type.enum_schema), 1};
+                case TypeKind::List:
+                {
+                    auto nested = get(*capnp_type.element_type);
+                    if (!nested.type)
+                        return {};
+                    addElementsOfTableStructure(nested.elements, 1);
+                    return {make_intrusive<DataTypeArray>(nested.type), nested.elements};
+                }
+                case TypeKind::Struct:
+                {
+                    const auto & struct_schema = *capnp_type.struct_schema;
+                    if (auto it = data_types_of_structs.find(&struct_schema); it != data_types_of_structs.end())
+                        return it->second;
+
+                    /// A struct that contains itself has no data type: creating one ends when the stack does.
+                    auto data_type = getForStruct(struct_schema);
+                    data_types_of_structs.emplace(&struct_schema, data_type);
+                    return data_type;
+                }
+                case TypeKind::Void:
+                case TypeKind::Interface:
+                case TypeKind::AnyPointer:
                 {
                     if (skip_unsupported_fields)
-                        return nullptr;
-                    throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Empty messages are not supported");
+                        return {};
+                    throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Unsupported CapnProtoType: {}", getCapnProtoFullTypeName(capnp_type));
                 }
-
-                /// Check if it can be Nullable.
-                if (checkIfStructIsNamedUnion(struct_schema))
-                {
-                    const auto & fields = struct_schema.getUnionFields();
-                    if (fields.size() != 2 || (!fields[0]->type.isVoid() && !fields[1]->type.isVoid()))
-                    {
-                        if (skip_unsupported_fields)
-                            return nullptr;
-                        throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Unions are not supported");
-                    }
-                    const auto & value_type = fields[0]->type.isVoid() ? fields[1]->type : fields[0]->type;
-                    if (value_type.isStruct() || value_type.isList())
-                    {
-                        if (skip_unsupported_fields)
-                            return nullptr;
-                        throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Tuples and Lists cannot be inside Nullable");
-                    }
-
-                    auto nested_type = getDataTypeFromCapnProtoType(value_type, skip_unsupported_fields);
-                    if (!nested_type)
-                        return nullptr;
-                    return make_intrusive<DataTypeNullable>(nested_type);
-                }
-
-                if (checkIfStructContainsUnnamedUnion(struct_schema))
-                    throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Unnamed union is not supported");
-
-                /// Treat Struct as Tuple.
-                DataTypes nested_types;
-                Names nested_names;
-                for (const auto * field : struct_schema.getNonUnionFields())
-                {
-                    auto nested_type = getDataTypeFromCapnProtoType(field->type, skip_unsupported_fields);
-                    if (!nested_type)
-                        continue;
-                    nested_names.push_back(field->name);
-                    nested_types.push_back(nested_type);
-                }
-                if (nested_types.empty())
-                    return nullptr;
-                return make_intrusive<DataTypeTuple>(std::move(nested_types), std::move(nested_names));
-            }
-            case TypeKind::Void:
-            case TypeKind::Interface:
-            case TypeKind::AnyPointer:
-            {
-                if (skip_unsupported_fields)
-                    return nullptr;
-                throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Unsupported CapnProtoType: {}", getCapnProtoFullTypeName(capnp_type));
             }
         }
-}
+
+    private:
+        DataTypeWithSize getForStruct(const CapnProto::StructSchema & struct_schema)
+        {
+            if (struct_schema.getFields().empty())
+            {
+                if (skip_unsupported_fields)
+                    return {};
+                throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Empty messages are not supported");
+            }
+
+            /// Check if it can be Nullable.
+            if (checkIfStructIsNamedUnion(struct_schema))
+            {
+                const auto & fields = struct_schema.getUnionFields();
+                if (fields.size() != 2 || (!fields[0]->type.isVoid() && !fields[1]->type.isVoid()))
+                {
+                    if (skip_unsupported_fields)
+                        return {};
+                    throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Unions are not supported");
+                }
+                const auto & value_type = fields[0]->type.isVoid() ? fields[1]->type : fields[0]->type;
+                if (value_type.isStruct() || value_type.isList())
+                {
+                    if (skip_unsupported_fields)
+                        return {};
+                    throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Tuples and Lists cannot be inside Nullable");
+                }
+
+                auto nested = get(value_type);
+                if (!nested.type)
+                    return {};
+                addElementsOfTableStructure(nested.elements, 1);
+                return {make_intrusive<DataTypeNullable>(nested.type), nested.elements};
+            }
+
+            if (checkIfStructContainsUnnamedUnion(struct_schema))
+                throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Unnamed union is not supported");
+
+            /// Treat Struct as Tuple.
+            DataTypes nested_types;
+            Names nested_names;
+            size_t elements = 1;
+            for (const auto * field : struct_schema.getNonUnionFields())
+            {
+                auto nested = get(field->type);
+                if (!nested.type)
+                    continue;
+                addElementsOfTableStructure(elements, nested.elements);
+                nested_names.push_back(field->name);
+                nested_types.push_back(nested.type);
+            }
+            if (nested_types.empty())
+                return {};
+            return {make_intrusive<DataTypeTuple>(std::move(nested_types), std::move(nested_names)), elements};
+        }
+
+        const bool skip_unsupported_fields;
+        UnorderedMapWithMemoryTracking<const CapnProto::StructSchema *, DataTypeWithSize> data_types_of_structs;
+    };
 
 }
 
@@ -307,12 +426,16 @@ NamesAndTypesList capnProtoSchemaToCHSchema(const CapnProto::StructSchema & sche
     if (checkIfStructContainsUnnamedUnion(schema))
         throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Unnamed union is not supported");
 
+    DataTypesOfSchema data_types(skip_unsupported_fields);
     NamesAndTypesList names_and_types;
+    size_t elements = 0;
     for (const auto * field : schema.getNonUnionFields())
     {
-        auto type = getDataTypeFromCapnProtoType(field->type, skip_unsupported_fields);
-        if (type)
-            names_and_types.emplace_back(field->name, type);
+        auto data_type = data_types.get(field->type);
+        if (!data_type.type)
+            continue;
+        addElementsOfTableStructure(elements, data_type.elements);
+        names_and_types.emplace_back(field->name, data_type.type);
     }
     if (names_and_types.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
