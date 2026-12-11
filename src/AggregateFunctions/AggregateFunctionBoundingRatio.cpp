@@ -143,7 +143,7 @@ public:
     }
 
     explicit AggregateFunctionBoundingRatio(const DataTypes & arguments)
-        : IAggregateFunctionDataHelper<AggregateFunctionBoundingRatioData, AggregateFunctionBoundingRatio>(arguments, {}, std::make_shared<DataTypeFloat64>())
+        : IAggregateFunctionDataHelper<AggregateFunctionBoundingRatioData, AggregateFunctionBoundingRatio>(arguments, {}, make_intrusive<DataTypeFloat64>())
     {
         const auto * x_arg = arguments.at(0).get();
         const auto * y_arg = arguments.at(1).get();

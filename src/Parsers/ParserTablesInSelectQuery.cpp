@@ -14,6 +14,7 @@
 #include <Parsers/ParserStreamSettings.h>
 #include <Parsers/ParserTablesInSelectQuery.h>
 #include <Core/Joins.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -413,9 +414,9 @@ bool ParserTablesInSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     return true;
 }
 
-std::map<String, Documentation> ParserTablesInSelectQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserTablesInSelectQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["FROM"] =
     {
