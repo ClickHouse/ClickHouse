@@ -24,12 +24,12 @@ public:
     void updateConstraints(double new_max_speed, double new_max_burst);
 
     /// Introspection
-    double getTokens() const;
-    std::chrono::nanoseconds getThrottlingDuration() const;
-    std::pair<double, double> getParams() const;
+    [[nodiscard]] double getTokens() const;
+    [[nodiscard]] std::chrono::nanoseconds getThrottlingDuration() const;
+    [[nodiscard]] std::pair<double, double> getParams() const;
 
     // ISchedulerNode
-    std::string_view getTypeName() const override;
+    [[nodiscard]] std::string_view getTypeName() const override;
     void attachChild(const std::shared_ptr<ISchedulerNode> & child_) override;
     void removeChild(ISchedulerNode * child_) override;
     ISchedulerNode * getChild(const String & child_name) override;
@@ -54,7 +54,7 @@ private:
     void postponeIfNeeded();
     void onPostponed();
 
-    bool satisfied() const { return tokens >= 0.0; }
+    [[nodiscard]] bool satisfied() const { return tokens >= 0.0; }
 
     /// Converts a delay in nanoseconds to a duration, saturating at `max_delay`.
     /// A tiny `max_speed` may lead to a delay that does not fit into `Int64` nanoseconds.
