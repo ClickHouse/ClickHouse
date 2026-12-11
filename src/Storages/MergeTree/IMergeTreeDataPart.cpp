@@ -4081,7 +4081,9 @@ void IMergeTreeDataPart::addSkipIndexWriteStats(const String & index_name, const
 DataSkippingIndexWriteStatsByName IMergeTreeDataPart::extractSkipIndexWriteStats() const
 {
     std::lock_guard lock(skip_index_write_stats_mutex);
-    return std::exchange(skip_index_write_stats, {});
+    DataSkippingIndexWriteStatsByName result(skip_index_write_stats.begin(), skip_index_write_stats.end());
+    skip_index_write_stats.clear();
+    return result;
 }
 
 IMergeTreeDataPart::IndexSizeByNameConstPtr IMergeTreeDataPart::getSecondaryIndexSizes() const

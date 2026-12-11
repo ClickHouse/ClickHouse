@@ -1,7 +1,10 @@
 #pragma once
 
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/ServerOwnedMemory.h>
 #include <base/types.h>
+
+#include <map>
 
 namespace DB
 {
@@ -47,6 +50,14 @@ struct DataSkippingIndexWriteStats
 };
 
 using DataSkippingIndexWriteStatsByName = MapWithMemoryTracking<String, DataSkippingIndexWriteStats>;
+
+/// The stats that a new part keeps until they go to `system.part_log`. They are the server's memory, like the other metadata
+/// of the part: the part can outlive the query that wrote it, and nothing takes the stats when `system.part_log` is disabled.
+using DataSkippingIndexWriteStatsOfPart = std::map<
+    String,
+    DataSkippingIndexWriteStats,
+    std::less<>,
+    ServerOwnedObjectAllocator<std::pair<const String, DataSkippingIndexWriteStats>>>;
 
 /// The work and the result of one data skipping index in the index analysis of a query, for `system.query_log`.
 struct DataSkippingIndexReadStats

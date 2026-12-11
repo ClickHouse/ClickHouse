@@ -199,7 +199,7 @@ public:
 
     /// Adds the cost of writing the data skipping index `index_name` by the operation that creates this part, for `system.part_log`.
     void addSkipIndexWriteStats(const String & index_name, const DataSkippingIndexWriteStats & stats) const;
-    /// Returns the costs added by `addSkipIndexWriteStats` and forgets them.
+    /// Returns the costs added by `addSkipIndexWriteStats`, in the memory of the caller, and forgets them.
     DataSkippingIndexWriteStatsByName extractSkipIndexWriteStats() const;
 
     /// Returns true if there is materialized index with specified name in part.
@@ -923,7 +923,7 @@ private:
 
     /// See `addSkipIndexWriteStats`.
     mutable std::mutex skip_index_write_stats_mutex;
-    mutable DataSkippingIndexWriteStatsByName skip_index_write_stats TSA_GUARDED_BY(skip_index_write_stats_mutex);
+    mutable DataSkippingIndexWriteStatsOfPart skip_index_write_stats TSA_GUARDED_BY(skip_index_write_stats_mutex);
 
     /// PackedFilesReader for statistics archive.
     /// Lazily loaded on first access to loadStatistics when packed format is used.
