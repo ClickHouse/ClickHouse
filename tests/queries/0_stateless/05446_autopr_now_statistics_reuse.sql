@@ -4,9 +4,13 @@
 -- Each case uses its own window, so that it collects its own statistics.
 
 DROP TABLE IF EXISTS t_autopr_now;
+DROP TABLE IF EXISTS t_autopr_now_dim;
 
 CREATE TABLE t_autopr_now (k UInt64, ts DateTime64(3)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_autopr_now SELECT number, now64(3) - toIntervalSecond(number) FROM numbers(100000);
+
+CREATE TABLE t_autopr_now_dim (k UInt64, valid_from DateTime64(3), valid_to DateTime64(3)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_autopr_now_dim SELECT number, now64(3) - INTERVAL 1 DAY, now64(3) + INTERVAL 1 DAY FROM numbers(1000);
 
 SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
@@ -76,6 +80,15 @@ FORMAT Null SETTINGS log_comment = 'now_operands_prewhere_2';
 SELECT k % 10, count() FROM t_autopr_now PREWHERE arrayExists(x -> x < k, [toUInt64(3000)]) GROUP BY k % 10
 FORMAT Null SETTINGS log_comment = 'now_operands_prewhere_3';
 
+-- A condition on the current time in `JOIN ON` is pushed down to the side it reads. A random join order would make the
+-- two plans of automatic parallel replicas differ.
+SELECT count() FROM t_autopr_now AS f INNER JOIN t_autopr_now_dim AS d
+    ON f.k = d.k AND d.valid_from <= now64(3) AND now64(3) < d.valid_to
+FORMAT Null SETTINGS query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = false, log_comment = 'now_join_on_1';
+SELECT count() FROM t_autopr_now AS f INNER JOIN t_autopr_now_dim AS d
+    ON f.k = d.k AND d.valid_from <= now64(3) AND now64(3) < d.valid_to
+FORMAT Null SETTINGS query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = false, log_comment = 'now_join_on_2';
+
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
 SYSTEM FLUSH LOGS query_log;
@@ -95,3 +108,4 @@ WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
 ORDER BY log_comment;
 
 DROP TABLE t_autopr_now;
+DROP TABLE t_autopr_now_dim;
