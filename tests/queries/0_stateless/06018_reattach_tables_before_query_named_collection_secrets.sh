@@ -29,7 +29,7 @@ function was_reattached()
 {
     $CLICKHOUSE_CLIENT -q "
         SYSTEM FLUSH LOGS text_log;
-        SELECT count() > 0 FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR
+        SELECT count() > 0 FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
             AND message = 'Waiting for detached table $uuid to be no longer in use'"
 }
 
