@@ -37,10 +37,10 @@ public:
     [[nodiscard]] const TopicPartition & topicPartition() const { return statistics.partition; }
     /// High watermark observed by the most recent fetch, -1 before the first.
     [[nodiscard]] Int64 highWatermark() const { return statistics.high_watermark; }
-    const PartitionStatistics & getStatistics() const { return statistics; }
+    [[nodiscard]] const PartitionStatistics & getStatistics() const { return statistics; }
     void setCommittedOffset(Int64 offset) { statistics.committed_offset = offset; }
-    UInt64 fetchRequests() const { return fetch_requests; }
-    UInt64 fetchErrors() const { return fetch_errors; }
+    [[nodiscard]] UInt64 fetchRequests() const { return fetch_requests; }
+    [[nodiscard]] UInt64 fetchErrors() const { return fetch_errors; }
     /// The partition has records after the position that a poll gets without waiting for them: the ones
     /// that are fetched already, or, as far as the most recent fetch saw, the ones that the next fetch
     /// brings at once. It is a hint: the end of the partition that it compares the position with is
