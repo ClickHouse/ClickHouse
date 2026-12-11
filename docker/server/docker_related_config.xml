@@ -1,7 +1,15 @@
 <clickhouse>
-     <!-- Listen wildcard address to allow accepting connections from other containers and host network. -->
-    <listen_host>::</listen_host>
-    <listen_host>0.0.0.0</listen_host>
+    <!-- The wildcard addresses, to accept connections from other containers and from the host network.
+
+         The variables are set by the entrypoint of the image, and only if the access is protected:
+         a password is set with `CLICKHOUSE_PASSWORD` or `CLICKHOUSE_PASSWORD_FILE`, or the users are managed
+         by your configuration (see the description of the image).
+
+         Otherwise the variables are not set and these elements are removed. The server then listens only on
+         the loopback interface (`::1` and `127.0.0.1`), as it does by default outside of Docker, unless your
+         configuration specifies `listen_host`. The same happens if the server is started without the entrypoint. -->
+    <listen_host from_env="CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6" optional="true"/>
+    <listen_host from_env="CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4" optional="true"/>
     <listen_try>1</listen_try>
 
     <!--

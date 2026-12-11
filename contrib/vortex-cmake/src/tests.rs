@@ -548,6 +548,13 @@ unsafe fn open_reader(
 }
 
 unsafe fn write_file(batches: Vec<RecordBatch>) -> Vec<u8> {
+    unsafe { write_file_with_options(batches, ptr::null()) }
+}
+
+unsafe fn write_file_with_options(
+    batches: Vec<RecordBatch>,
+    options: *const FFI_VortexWriterOptions,
+) -> Vec<u8> {
     let mut file = Vec::<u8>::new();
     let mut error: *mut c_char = std::ptr::null_mut();
     unsafe {
@@ -557,6 +564,7 @@ unsafe fn write_file(batches: Vec<RecordBatch>) -> Vec<u8> {
             &mut file as *mut Vec<u8> as *mut c_void,
             write_to_vec,
             &mut ffi_schema,
+            options,
             &mut error,
         );
         std::mem::forget(ffi_schema);
@@ -779,6 +787,57 @@ fn ffi_roundtrip() {
         assert!(reader.is_null());
         assert!(!error.is_null());
         vortex_ffi_free_string(error);
+    }
+}
+
+#[test]
+fn ffi_writer_compact() {
+    use arrow_array::Float64Array;
+    let values: Vec<f64> = (0..20000).map(|i| (i as f64 * 0.37).sin() * 1e6).collect();
+    let batch = RecordBatch::try_from_iter(vec![(
+        "f",
+        Arc::new(Float64Array::from(values.clone())) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    let write = |compression| unsafe {
+        write_file_with_options(
+            vec![batch.clone()],
+            &FFI_VortexWriterOptions {
+                compression,
+                ..Default::default()
+            },
+        )
+    };
+    let (default, compact) = (
+        write(FFI_VortexCompression::Default),
+        write(FFI_VortexCompression::Compact),
+    );
+    assert!(
+        compact.len() < default.len(),
+        "compact: {} bytes, default: {} bytes",
+        compact.len(),
+        default.len()
+    );
+
+    let mut file = TestFile::new(compact);
+    let host = TestHost::new(2);
+    unsafe {
+        let reader = open_reader(host.runtime(), &mut file, &reader_options(1, None));
+        let consumer = run_scan(reader, &scan_options(), None, true);
+        vortex_ffi_reader_free(reader);
+        let mut chunks = consumer.chunks.lock().unwrap();
+        chunks.sort_by_key(|(offset, _)| *offset);
+        let data: Vec<u8> = chunks
+            .iter()
+            .flat_map(|(_, batch)| batch.columns[0].data.iter().copied())
+            .collect();
+        assert_eq!(
+            data,
+            values
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect::<Vec<_>>()
+        );
     }
 }
 
