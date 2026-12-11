@@ -15,6 +15,9 @@ SET cross_to_inner_join_rewrite = 0;
 SET max_threads = 1;
 SET max_block_size = 100000;
 SET enable_lazy_columns_replication = 0;
+-- Every row of a table below has the same long string. Deduplicated on read, a block holds it once,
+-- so the rows are not a kilobyte wide and the byte limit is not reached.
+SET deduplicate_strings_on_read = 0;
 
 DROP TABLE IF EXISTS bnl_bs_probe;
 DROP TABLE IF EXISTS bnl_bs_build;

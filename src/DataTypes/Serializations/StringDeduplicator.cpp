@@ -173,7 +173,7 @@ size_t StringDeduplicator::deserializeBatch(ColumnReplicated & column, ReadBuffe
             /// Make room for the value even if it is not going to be stored: a value that is not
             /// entirely in the buffer is read into its future place and is dropped from there if it repeats.
             if (unlikely(offset + size > chars.size()))
-                chars.resize_exact(roundUpToPowerOfTwoOrZero(std::max(offset + size, chars.size() * 2)));
+                chars.resize_exact(roundUpToPowerOfTwoOrZero(std::max<size_t>(offset + size, chars.size() * 2)));
 
             char * const place = reinterpret_cast<char *>(chars.data()) + offset;
 
