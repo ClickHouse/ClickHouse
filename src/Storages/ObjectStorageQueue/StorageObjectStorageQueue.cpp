@@ -2030,29 +2030,19 @@ void StorageObjectStorageQueue::alter(
         /// The number of streaming tasks changes, so they are re-created once the running ones finish.
         const bool recreate_streaming_tasks = parallel_inserts_changed || (processing_threads_num_changed && new_parallel_inserts);
         const bool restart_streaming = requires_detached_mv || recreate_streaming_tasks;
+
+        /// Deactivation waits for the running insert, so do it without `streaming_tasks_mutex`,
+        /// which is needed by `SYSTEM START`/`SYSTEM REFRESH`. The tasks are replaced only by `ALTER`.
+        VectorWithMemoryTracking<StreamingTask *> tasks_to_deactivate;
         if (restart_streaming)
         {
-            /// Let each task commit its current insert, but do not start another batch from the backlog.
-            /// Cancelling mid-insert could replay rows already written to a non-deduplicating target.
-            restarting_streaming_tasks = recreate_streaming_tasks;
-            SCOPE_EXIT({ restarting_streaming_tasks = false; });
-
-            /// Deactivation waits for the running insert, so do it without `streaming_tasks_mutex`,
-            /// which is needed by `SYSTEM START`/`SYSTEM REFRESH`. The tasks are replaced only by `ALTER`.
-            VectorWithMemoryTracking<StreamingTask *> tasks_to_deactivate;
-            {
-                std::lock_guard lock(streaming_tasks_mutex);
-                tasks_to_deactivate.reserve(streaming_tasks.size());
-                for (auto & task : streaming_tasks)
-                    tasks_to_deactivate.push_back(task.get());
-            }
-            LOG_TRACE(log, "Deactivating {} streaming tasks", tasks_to_deactivate.size());
-
-            for (auto * task : tasks_to_deactivate)
-                task->holder->deactivate();
-
-            LOG_TRACE(log, "Deactivated streaming tasks");
+            std::lock_guard lock(streaming_tasks_mutex);
+            tasks_to_deactivate.reserve(streaming_tasks.size());
+            for (auto & task : streaming_tasks)
+                tasks_to_deactivate.push_back(task.get());
         }
+        /// Declared before `restarting_streaming_tasks` is set: a task which returned early because of it
+        /// is not rescheduled, so it must be scheduled here whatever fails afterwards.
         SCOPE_EXIT({
             if (restart_streaming)
             {
@@ -2063,6 +2053,20 @@ void StorageObjectStorageQueue::alter(
                 LOG_TRACE(log, "Re-activated streaming tasks");
             }
         });
+        if (restart_streaming)
+        {
+            /// Let each task commit its current insert, but do not start another batch from the backlog.
+            /// Cancelling mid-insert could replay rows already written to a non-deduplicating target.
+            restarting_streaming_tasks = recreate_streaming_tasks;
+            SCOPE_EXIT({ restarting_streaming_tasks = false; });
+
+            LOG_TRACE(log, "Deactivating {} streaming tasks", tasks_to_deactivate.size());
+
+            for (auto * task : tasks_to_deactivate)
+                task->holder->deactivate();
+
+            LOG_TRACE(log, "Deactivated streaming tasks");
+        }
 
         LOG_TRACE(
             log, "New settings changes: {} (requires_detached_mv: {}, changed settings ({}): {})",
