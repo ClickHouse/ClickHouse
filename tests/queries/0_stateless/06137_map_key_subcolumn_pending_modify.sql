@@ -12,6 +12,8 @@ DROP TABLE IF EXISTS t_tuple;
 DROP TABLE IF EXISTS t_array;
 DROP TABLE IF EXISTS t_json;
 DROP TABLE IF EXISTS t_patch;
+DROP TABLE IF EXISTS t_nested_wide;
+DROP TABLE IF EXISTS t_nested_compact;
 DROP TABLE IF EXISTS t_sibling;
 DROP TABLE IF EXISTS t_memory_sibling;
 DROP TABLE IF EXISTS t_on_fly;
@@ -151,6 +153,29 @@ SELECT id, m.key_k FROM t_patch ORDER BY id;
 SELECT id, m['k'] FROM t_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
 SELECT id, m['k'] FROM t_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
 
+-- A `Map` member of a `Nested` column, updated before the ALTER.
+
+CREATE TABLE t_nested_wide (id UInt64, n Nested(m Map(String, UInt8), v UInt8)) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+CREATE TABLE t_nested_compact (id UInt64, n Nested(m Map(String, UInt8), v UInt8)) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1,
+    min_bytes_for_wide_part = 10000000000, min_rows_for_wide_part = 1000000000;
+INSERT INTO t_nested_wide VALUES (1, [{}], [1]), (2, [{'k': 5}], [2]), (3, [{'k': 6}], [3]);
+INSERT INTO t_nested_compact VALUES (1, [{}], [1]), (2, [{'k': 5}], [2]), (3, [{'k': 6}], [3]);
+SYSTEM STOP MERGES t_nested_wide;
+SYSTEM STOP MERGES t_nested_compact;
+UPDATE t_nested_wide SET `n.m` = [map('k', 9)] WHERE id = 3;
+UPDATE t_nested_compact SET `n.m` = [map('k', 9)] WHERE id = 3;
+ALTER TABLE t_nested_wide MODIFY COLUMN `n.m` Array(Map(String, String)) SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t_nested_compact MODIFY COLUMN `n.m` Array(Map(String, String)) SETTINGS alter_sync = 0, mutations_sync = 0;
+
+SELECT 'nested';
+SELECT id, n.m.key_k FROM t_nested_wide ORDER BY id;
+SELECT id, n.m, n.m.key_k, n.v FROM t_nested_wide ORDER BY id;
+SELECT id FROM t_nested_wide WHERE n.m.key_k = ['9'] ORDER BY id;
+SELECT id, n.m.key_k FROM t_nested_compact ORDER BY id;
+SELECT id FROM t_nested_compact WHERE n.m.key_k = ['9'] ORDER BY id;
+
 -- Only another element of the column changes, and its conversion cannot finish: the unchanged `Map` is read as stored.
 
 CREATE TABLE t_sibling (id UInt64, t Tuple(m Map(String, UInt8), s String)) ENGINE = MergeTree ORDER BY id
@@ -221,6 +246,8 @@ DROP TABLE t_tuple;
 DROP TABLE t_array;
 DROP TABLE t_json;
 DROP TABLE t_patch;
+DROP TABLE t_nested_wide;
+DROP TABLE t_nested_compact;
 DROP TABLE t_sibling;
 DROP TABLE t_memory_sibling;
 DROP TABLE t_on_fly;

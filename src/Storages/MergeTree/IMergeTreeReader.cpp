@@ -93,17 +93,21 @@ IMergeTreeReader::IMergeTreeReader(
     serializations.reserve(getColumns().size());
 
     const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+    auto requested_column = original_requested_columns.begin();
     for (const auto & column : getColumns())
     {
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
 
+        /// Decided on the requested name, as the parent injection and the patch readers do, not on a remapped Nested leaf.
+        const auto & original_column = *requested_column++;
         bool from_converted_column = false;
-        if (column.isSubcolumn() && !data_part_info_for_read->getPartInfo().isPatch())
+        if (original_column.isSubcolumn() && !data_part_info_for_read->getPartInfo().isPatch())
         {
             auto parent_in_part = data_part_info_for_read->getColumnsDescription().tryGetPhysical(
-                getStorageAndSubcolumnNameInPart(column).first);
-            from_converted_column = parent_in_part && isSubcolumnReadFromConvertedColumn(storage_snapshot, column, parent_in_part->type);
+                getStorageAndSubcolumnNameInPart(original_column).first);
+            from_converted_column
+                = parent_in_part && isSubcolumnReadFromConvertedColumn(storage_snapshot, original_column, parent_in_part->type);
         }
         subcolumns_from_converted_columns.push_back(from_converted_column);
 
