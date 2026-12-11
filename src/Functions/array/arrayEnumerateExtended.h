@@ -252,7 +252,6 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
         {
             indices.clear();
             UInt32 null_count = 0;
-            /// A whole array is processed inside one call, so the query is checked between chunks of its elements, not inside the loop over them.
             for (size_t chunk_begin = prev_off; chunk_begin < off;)
             {
                 const size_t chunk_end = std::min<size_t>(off, chunk_begin + elements_per_chunk);

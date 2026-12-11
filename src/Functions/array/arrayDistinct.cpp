@@ -185,7 +185,6 @@ void FunctionArrayDistinct::executeNumberImpl(
     {
         set.clear();
 
-        /// A whole array is processed inside one call, so the query is checked between chunks of its elements, not inside the loop over them.
         for (ColumnArray::Offset chunk_begin = prev_src_offset; chunk_begin < curr_src_offset;)
         {
             const ColumnArray::Offset chunk_end = std::min<ColumnArray::Offset>(curr_src_offset, chunk_begin + elements_per_chunk);
