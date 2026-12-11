@@ -633,7 +633,8 @@ InputFormatPtr FormatFactory::getInputImpl(
     // Add ParallelReadBuffer and decompression if needed.
 
     auto owned_buf = wrapReadBufferIfNeeded(_buf, compression, creators, format_settings, settings, is_remote_fs, parser_shared_resources);
-    if (shouldDetectUTFBOM(name, format_settings))
+    const bool detect_utf_bom = creators.is_text_input && format_settings.detect_utf_bom;
+    if (detect_utf_bom)
     {
         if (owned_buf)
             owned_buf = std::make_unique<UTFConvertingReadBuffer>(std::move(owned_buf), format_settings.utf_replace_invalid_sequences);
@@ -733,7 +734,7 @@ InputFormatPtr FormatFactory::getInputImpl(
             format->setColumnMapper(format_filter_info->column_mapper);
     }
 
-    if (shouldDetectUTFBOM(name, format_settings))
+    if (detect_utf_bom)
         format->setNeedUTFBOMDetection(true, format_settings.utf_replace_invalid_sequences);
 
     if (owned_buf)
@@ -1039,13 +1040,14 @@ SchemaReaderPtr FormatFactory::getSchemaReader(
     const ContextPtr & context,
     const std::optional<FormatSettings> & _format_settings) const
 {
-    const auto & schema_reader_creator = getCreators(name).schema_reader_creator;
+    const auto & creators = getCreators(name);
+    const auto & schema_reader_creator = creators.schema_reader_creator;
     if (!schema_reader_creator)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} doesn't support schema inference.", name);
 
     auto format_settings = _format_settings ? *_format_settings : getFormatSettings(context);
 
-    if (shouldDetectUTFBOM(name, format_settings))
+    if (creators.is_text_input && format_settings.detect_utf_bom)
     {
         auto owned_buf = std::make_unique<UTFConvertingReadBuffer>(buf, format_settings.utf_replace_invalid_sequences);
         auto schema_reader = schema_reader_creator(*owned_buf, format_settings);
@@ -1364,6 +1366,19 @@ void FormatFactory::registerSubsetOfColumnsSupportChecker(const String & name, S
     target = std::move(subset_of_columns_support_checker);
 }
 
+void FormatFactory::markInputFormatIsText(const String & name)
+{
+    auto & target = getOrCreateCreators(name).is_text_input;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Input format {} is already marked as text", name);
+    target = true;
+}
+
+bool FormatFactory::checkIfInputFormatIsText(const String & name) const
+{
+    return getCreators(name).is_text_input;
+}
+
 void FormatFactory::markOutputFormatPrefersLargeBlocks(const String & name)
 {
     auto & target = getOrCreateCreators(name).prefers_large_blocks;
@@ -1459,11 +1474,12 @@ void FormatFactory::registerAdditionalInfoForSchemaCacheGetter(
 
 String FormatFactory::getAdditionalInfoForSchemaCache(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_)
 {
-    const auto & additional_info_getter = getCreators(name).additional_info_for_schema_cache_getter;
+    const auto & creators = getCreators(name);
+    const auto & additional_info_getter = creators.additional_info_for_schema_cache_getter;
     auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
     String result = additional_info_getter ? additional_info_getter(format_settings) : "";
 
-    if (shouldDetectUTFBOM(name))
+    if (creators.is_text_input)
     {
         if (!format_settings.detect_utf_bom)
         {
@@ -1480,22 +1496,6 @@ String FormatFactory::getAdditionalInfoForSchemaCache(const String & name, const
     }
 
     return result;
-}
-
-bool FormatFactory::shouldDetectUTFBOM(const String & format_name, const FormatSettings & format_settings) const
-{
-    if (!format_settings.detect_utf_bom)
-        return false;
-
-    return shouldDetectUTFBOM(format_name);
-}
-
-bool FormatFactory::shouldDetectUTFBOM(const String & format_name) const
-{
-    String format_lower = boost::to_lower_copy(format_name);
-    return format_lower.starts_with("csv") || format_lower.starts_with("tsv") || format_lower.starts_with("tabseparated")
-        || format_lower == "raw" || format_lower.starts_with("rawwith")
-        || format_lower.starts_with("customseparated") || format_lower.starts_with("json") || format_lower.starts_with("ndjson");
 }
 
 bool FormatFactory::isInputFormat(const String & name) const

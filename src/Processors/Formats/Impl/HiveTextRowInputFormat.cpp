@@ -66,6 +66,7 @@ void registerInputFormatHiveText(FormatFactory & factory)
         {
             return std::make_shared<HiveTextRowInputFormat>(std::make_unique<const Block>(sample), buf, params, settings);
         }, /*supports_reset_parser=*/ true);
+    factory.markInputFormatIsText("HiveText");
 
     /// The structured documentation for `HiveText` is registered unconditionally alongside the
     /// output format (see `registerOutputFormatHiveText`), because the output format is compiled

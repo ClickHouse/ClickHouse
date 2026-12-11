@@ -113,6 +113,7 @@ void registerInputFormatJSON(FormatFactory & factory)
     {
         return std::make_shared<JSONRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings);
     });
+    factory.markInputFormatIsText("JSON");
 
     factory.markFormatSupportsSubsetOfColumns("JSON");
 

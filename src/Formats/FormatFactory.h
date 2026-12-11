@@ -210,6 +210,10 @@ private:
         ExternalSchemaReaderCreator external_schema_reader_creator;
         bool supports_parallel_formatting{false};
         bool supports_reset_parser{false};
+        /// If true, the input of the format is text. Text input encoded in UTF-16 or UTF-32 with a byte order mark
+        /// is converted to UTF-8 on the fly (see `input_format_detect_utf_bom`). Binary formats must not be marked,
+        /// because their data can start with the bytes of a byte order mark.
+        bool is_text_input{false};
         bool prefers_large_blocks{false};
         bool is_tty_friendly{true}; /// If false, client will ask before output in the terminal.
         /// If true, the format honors `FormatSettings::sanitize_data_for_terminal`: with it, nothing of
@@ -409,8 +413,8 @@ public:
     void registerPrewhereSupportChecker(const String & name, PrewhereSupportChecker prewhere_support_checker);
     [[nodiscard]] bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
-    [[nodiscard]] bool shouldDetectUTFBOM(const String & format_name, const FormatSettings & format_settings) const;
-    [[nodiscard]] bool shouldDetectUTFBOM(const String & format_name) const;
+    void markInputFormatIsText(const String & name);
+    [[nodiscard]] bool checkIfInputFormatIsText(const String & name) const;
 
     [[nodiscard]] bool checkIfFormatHasSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasExternalSchemaReader(const String & name) const;

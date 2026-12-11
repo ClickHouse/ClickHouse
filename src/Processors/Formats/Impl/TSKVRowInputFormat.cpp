@@ -322,6 +322,7 @@ void registerInputFormatTSKV(FormatFactory & factory)
     {
         return std::make_shared<TSKVRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings);
     }, /*supports_reset_parser=*/ true);
+    factory.markInputFormatIsText("TSKV");
 
     factory.markFormatSupportsSubsetOfColumns("TSKV");
 

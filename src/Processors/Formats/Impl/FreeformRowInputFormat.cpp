@@ -701,9 +701,9 @@ void FreeformRowInputFormat::setReadBuffer(ReadBuffer & in_)
     /// format is inferred from the data, and this is another piece of data.
     matcher.reset();
     header_positions.clear();
-    buf = std::make_unique<PeekableReadBuffer>(in_);
+    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
     matcher = std::make_unique<FreeformFieldMatcher>(*buf, format_settings);
-    IRowInputFormat::setReadBuffer(*buf);
+    setReadBufferWithoutBOMWrapping(*buf);
 }
 
 void FreeformRowInputFormat::resetReadBuffer()
@@ -918,6 +918,7 @@ void registerInputFormatFreeform(FormatFactory & factory)
         [](ReadBuffer & buf, const Block & header, const RowInputFormatParams & params, const FormatSettings & settings)
         { return std::make_shared<FreeformRowInputFormat>(buf, std::make_shared<const Block>(header), params, settings); },
         /*supports_reset_parser=*/ true);
+    factory.markInputFormatIsText("Freeform");
 
     factory.setDocumentation("Freeform", Documentation{
         .description = R"DOCS_MD(
