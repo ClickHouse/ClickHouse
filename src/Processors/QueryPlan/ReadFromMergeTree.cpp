@@ -46,6 +46,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/PredicateStatisticsLog.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -84,6 +85,7 @@
 #include <Storages/MergeTree/MergeTreeReadPoolInOrder.h>
 #include <Storages/MergeTree/MergeTreeReadPoolParallelReplicas.h>
 #include <Storages/MergeTree/MergeTreeReadPoolParallelReplicasInOrder.h>
+#include <Storages/MergeTree/BernoulliGranuleFilter.h>
 #include <Storages/MergeTree/MergeTreeReadPoolProjectionIndex.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeSource.h>
@@ -100,6 +102,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
 #include <Common/SipHash.h>
@@ -2607,6 +2610,9 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
                     part.part_starting_offset_in_query,
                     std::move(ranges_to_get_from_part),
                     part.read_hints);
+                /// The Bernoulli sampling filter is per-part read state (like `read_hints`) and must
+                /// survive splitting a part across streams, otherwise the sample is silently dropped.
+                new_parts.back().bernoulli_filter = part.bernoulli_filter;
             }
 
             split_parts_and_ranges.emplace_back(std::move(new_parts));
@@ -3163,6 +3169,9 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
                     part_it->part_starting_offset_in_query,
                     part_it->ranges,
                     part_it->read_hints);
+                /// Carry the per-part Bernoulli sampling filter through the FINAL reconstruction,
+                /// otherwise `FINAL SAMPLE` reaches the readers without it and returns unsampled rows.
+                new_parts.back().bernoulli_filter = part_it->bernoulli_filter;
                 current_ranges_marks += part_it->getMarksCount();
             }
 
@@ -4350,7 +4359,6 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         metadata_snapshot->getColumns().getAllPhysical(),
         res_parts,
         indexes->key_condition,
-        data,
         metadata_snapshot,
         context_,
         log);
@@ -4454,7 +4462,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
                 vector_search_parameters,
                 top_k_filter_info,
                 allow_top_k_prewhere_query_condition_cache_,
-                result.sampling.use_sampling,
+                /*use_sampling=*/ result.sampling.use_sampling || result.sampling.use_bernoulli_sampling,
                 mutations_snapshot,
                 *indexes,
                 context_,
@@ -4634,8 +4642,9 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         std::optional<size_t> condition_hash;
         if (reader_settings.use_query_condition_cache && query_info_.filter_actions_dag && !query_info_.isFinal()
                 && !vector_search_parameters.has_value() /// Vector search filters through the ORDER BY, so excluded ranges are not described by the WHERE DAG hash alone.
-                && !result.sampling.use_sampling)        /// SAMPLE-ing narrows the marks too, but the query condition cache cache key encodes only the WHERE predicate.
+                && !result.sampling.use_sampling         /// SAMPLE-ing narrows the marks too, but the query condition cache cache key encodes only the WHERE predicate.
                                                          /// Avoid that SAMPLE-narrowed entries poison the cache (later non-SAMPLE-ing queries would return wrong results).
+                && !result.sampling.use_bernoulli_sampling) /// Same for Bernoulli sampling: keep sampled reads out of the cache entirely.
         {
             const auto & outputs = query_info_.filter_actions_dag->getOutputs();
             /// The query condition cache for `ORDER BY ... LIMIT N` (TopK) reads is gated behind the
@@ -5392,7 +5401,7 @@ ReadFromMergeTree::AnalysisResult & ReadFromMergeTree::getAnalysisResultImpl() c
 
 bool ReadFromMergeTree::isQueryWithSampling() const
 {
-    if (context->getSettingsRef()[Setting::parallel_replicas_count] > 1 && data.supportsSampling())
+    if (context->getSettingsRef()[Setting::parallel_replicas_count] > 1 && storage_snapshot->metadata->hasSamplingKey())
         return true;
 
     return query_info.getSampleSizeRatio().has_value();
@@ -6512,7 +6521,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     /// SAMPLE-ing narrows the marks too, but the query condition cache cache key encodes only the WHERE predicate.
     /// Avoid that SAMPLE-narrowed entries poison the cache (later non-SAMPLE-ing queries would return wrong results).
-    if (result.sampling.use_sampling)
+    /// Bernoulli sampling must be excluded the same way: it drops rows inside the reader before the WHERE
+    /// `FilterTransform` runs, so a mark could be cached as non-matching after only its sampled subset was
+    /// inspected, making a later non-SAMPLE query with the same predicate skip rows it should return.
+    /// (Consulting the cache stays sound for sampled reads: entries are written only by unsampled reads and
+    /// assert "no row of this mark matches the predicate", which holds for any sampled subset as well.)
+    if (result.sampling.use_sampling || result.sampling.use_bernoulli_sampling)
         reader_settings.use_query_condition_cache = false;
 
     if (filterDependsOnNonDeterministicVirtuals(storage_snapshot->metadata->virtuals, query_info))
@@ -7009,6 +7023,57 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     const size_t parts_to_read = result.parts_with_ranges.size();
     query_condition_cache_read_ranges = result.query_condition_cache_read_ranges;
+
+    /// Pre-compute per-part Bernoulli filters before distributing work to threads.
+    /// This ensures thread-count-independent determinism: the same seed always
+    /// produces the same sampled rows regardless of max_threads.
+    if (result.sampling.use_bernoulli_sampling)
+    {
+        UInt64 base_seed = *result.sampling.bernoulli_seed;
+
+        /// Building the filters walks every selected part serially before any source starts, so it has to
+        /// observe the cancellation of the query itself.
+        std::function<void()> check_cancelled;
+        if (QueryStatusPtr process_list_element = context->getProcessListElement())
+            check_cancelled = [process_list_element] { process_list_element->checkTimeLimit(); };
+
+        for (auto & part_with_ranges : result.parts_with_ranges)
+        {
+            UInt64 part_seed = intHash64(base_seed ^ part_with_ranges.part_index_in_query);
+            part_with_ranges.bernoulli_filter = BernoulliGranuleFilter::build(
+                *part_with_ranges.data_part->index_granularity,
+                part_with_ranges.data_part->rows_count,
+                result.sampling.bernoulli_probability,
+                part_seed,
+                check_cancelled);
+        }
+
+        /// `optimizeWindowByLayers` and `optimizeReadInOrder` may have pre-split the ranges into
+        /// `split_parts.layers` from copies of `parts_with_ranges` made before the filters existed, and
+        /// `readByLayers` reads those copies instead of `parts_with_ranges`. Attach the same per-part filter
+        /// to every layer copy, otherwise the layered read bypasses sampling and returns unsampled rows.
+        if (!result.split_parts.layers.empty())
+        {
+            UnorderedMapWithMemoryTracking<size_t, BernoulliGranuleFilterPtr> filter_by_part_index;
+            for (const auto & part_with_ranges : result.parts_with_ranges)
+                filter_by_part_index.emplace(part_with_ranges.part_index_in_query, part_with_ranges.bernoulli_filter);
+
+            for (auto & layer : result.split_parts.layers)
+            {
+                for (auto & part_in_layer : layer)
+                {
+                    auto it = filter_by_part_index.find(part_in_layer.part_index_in_query);
+                    if (it == filter_by_part_index.end())
+                        throw Exception(
+                            ErrorCodes::LOGICAL_ERROR,
+                            "Part {} with index {} of a layer is not among the parts to read, cannot attach its Bernoulli sampling filter",
+                            part_in_layer.data_part->name,
+                            part_in_layer.part_index_in_query);
+                    part_in_layer.bernoulli_filter = it->second;
+                }
+            }
+        }
+    }
 
     Pipe pipe;
     if (output_each_partition_through_separate_port)
