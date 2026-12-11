@@ -30,7 +30,9 @@ FROM t_if_constant_condition;
 SELECT uniqExactIf(s, 0), uniqExactIf(s, NULL), uniqExactIf(s, k = 1) FROM t_if_constant_condition;
 SELECT first_value_respect_nullsIf(n, 1), first_value_respect_nulls(n) FROM (SELECT n FROM t_if_constant_condition ORDER BY n NULLS FIRST);
 SELECT k, maxIf(k, 1) FROM t_if_constant_condition GROUP BY k ORDER BY k;
--- The shards resolve `countDistinct` with `count_distinct_implementation`, as the initiator does.
+-- `countDistinct` is `count_distinct_implementation`, which `countDistinctIf` is not with this setting disabled.
+SELECT countDistinctIf(number, 1) FROM numbers(1000)
+SETTINGS count_distinct_implementation = 'uniqHLL12', rewrite_count_distinct_if_with_count_distinct_implementation = 0;
 SELECT countDistinctIf(number, 1) FROM remote('127.0.0.{1,2}', numbers(3))
 SETTINGS serialize_query_plan = 0, rewrite_count_distinct_if_with_count_distinct_implementation = 0;
 

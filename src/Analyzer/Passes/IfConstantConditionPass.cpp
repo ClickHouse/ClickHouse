@@ -175,13 +175,12 @@ public:
 
         const auto & if_function = function_node->getAggregateFunction();
         const auto & parameters = if_function->getParameters();
-        /// The name that the shards of a distributed query resolve the function to: `countDistinct` is `uniqExact`.
-        const auto name = QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
-            function_name.substr(0, function_name.size() - combinator->getName().size()),
-            NullsAction::EMPTY,
-            argument_types,
-            parameters,
-            getContext());
+        const auto name = function_name.substr(0, function_name.size() - combinator->getName().size());
+        /// The shards of a distributed query resolve the name again, and a renamed function is another one:
+        /// `countDistinct` is `count_distinct_implementation`, but `countDistinctIf` may be the exact `count` with -Distinct.
+        if (QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(name, NullsAction::EMPTY, argument_types, parameters, getContext()) != name)
+            return;
+
         AggregateFunctionProperties properties;
         auto function = AggregateFunctionFactory::instance().get(name, NullsAction::EMPTY, argument_types, parameters, properties);
 
