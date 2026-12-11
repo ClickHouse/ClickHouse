@@ -8,6 +8,7 @@
 #include <IO/WriteIntText.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/StackTrace.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
@@ -283,6 +284,12 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
             if (structured_exception)
                 response.setContentType("application/json; charset=UTF-8");
 
+            /// Without a usable compression buffer (e.g. it has been canceled by a compression
+            /// failure before producing any output) the exception message below is written raw, so
+            /// the pending Content-Encoding must not be sent, or the body would be mislabeled.
+            if (!use_compression_buffer)
+                compression_method = CompressionMethod::None;
+
             auto & out = use_compression_buffer ? *compression_buffer : *this;
             writeString(message, out);
             if (!message.ends_with('\n'))
@@ -426,6 +433,8 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
     }
     catch (...)
     {
+        /// The handler allocates only a bounded amount, so a memory limit must not refuse it.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         tryLogCurrentException(__PRETTY_FUNCTION__, "Failed to send exception to the response write buffer.");
 
         if (use_compression_buffer)

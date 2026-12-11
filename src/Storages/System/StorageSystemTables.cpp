@@ -27,6 +27,9 @@
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedDatabaseCatalog.h>
+#endif
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -41,6 +44,7 @@
 #include <Storages/System/extractTablesFilter.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/tryGetOwnerTable.h>
 #include <Storages/StorageProxy.h>
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -299,7 +303,14 @@ StorageSystemTables::StorageSystemTables(const StorageID & table_id_)
             "For a materialized view, the name of the destination table the view writes to "
             "(the `TO` target, or the implicit `.inner.*` table). Empty for other engines."
         },
+        {"owner_table", std::make_shared<DataTypeString>(),
+            "For an inner table of a materialized view or a `TimeSeries` table, the name of that view or table "
+            "(always in the same database). Empty for other tables."
+        },
         {"definer", std::make_shared<DataTypeString>(), "SQL security definer's name used for the table."},
+#if CLICKHOUSE_CLOUD
+        {"local_group_settings", std::make_shared<DataTypeString>(), "Table settings changed for the replica group of this server with `MODIFY SETTING ... ON LOCAL GROUP`, for example `parts_to_throw_insert = 1000`."},
+#endif
     };
 
     description.setAliases({
@@ -335,13 +346,15 @@ public:
         , max_block_size(max_block_size_)
         , databases_cursor(std::move(databases_))
         , context(Context::createCopy(context_))
-        , context_without_sequential_consistency(Context::createCopy(context_))
+        , totals_context(Context::createCopy(context_))
         , tables_filter(std::move(tables_filter_))
     {
-        /// Table sizes are reported approximately, so there is no need to pay for a Keeper round trip per table.
+        /// Table sizes are reported approximately, so there is no need to pay for a Keeper round trip
+        /// or a data lake metadata read per table.
         Settings settings = context_->getSettingsCopy();
         settings[Setting::select_sequential_consistency] = 0;
-        context_without_sequential_consistency->setSettings(settings);
+        totals_context->setSettings(settings);
+        totals_context->setTotalsWithoutStorageAccess(true);
 
         size_t size = tables_->size();
         tables.reserve(size);
@@ -555,8 +568,6 @@ protected:
                         if (columns_mask[src_index++])
                             res_columns[res_index++]->insert(table.second->getName());
 
-                        const bool is_data_lake = table.second->isDataLake();
-
                         while (src_index < columns_mask.size())
                         {
                             // total_rows
@@ -578,7 +589,7 @@ protected:
                             {
                                 try
                                 {
-                                    if (auto total_rows = is_data_lake ? std::nullopt : table.second->totalRows(context))
+                                    if (auto total_rows = table.second->totalRows(totals_context))
                                         res_columns[res_index]->insert(*total_rows);
                                     else
                                         res_columns[res_index]->insertDefault();
@@ -596,7 +607,7 @@ protected:
                             {
                                 try
                                 {
-                                    if (auto total_bytes = is_data_lake ? std::nullopt : table.second->totalBytes(context))
+                                    if (auto total_bytes = table.second->totalBytes(totals_context))
                                         res_columns[res_index]->insert(*total_bytes);
                                     else
                                         res_columns[res_index]->insertDefault();
@@ -869,13 +880,11 @@ protected:
                         res_columns[res_index++]->insertDefault();
                 }
 
-                const bool is_data_lake = table && table->isDataLake();
-
                 if (columns_mask[src_index++])
                 {
                     try
                     {
-                        auto total_rows = table && !is_data_lake ? table->totalRows(context_without_sequential_consistency) : std::nullopt;
+                        auto total_rows = table ? table->totalRows(totals_context) : std::nullopt;
                         if (total_rows)
                             res_columns[res_index]->insert(*total_rows);
                         else
@@ -894,7 +903,7 @@ protected:
                 {
                     try
                     {
-                        auto total_bytes = table && !is_data_lake ? table->totalBytes(context_without_sequential_consistency) : std::nullopt;
+                        auto total_bytes = table ? table->totalBytes(totals_context) : std::nullopt;
                         if (total_bytes)
                             res_columns[res_index]->insert(*total_bytes);
                         else
@@ -914,7 +923,7 @@ protected:
                     try
                     {
                         auto total_bytes_uncompressed = can_expose_metadata
-                            ? table->totalBytesUncompressed(context_without_sequential_consistency->getSettingsRef())
+                            ? table->totalBytesUncompressed(totals_context->getSettingsRef())
                             : std::nullopt;
                         if (total_bytes_uncompressed)
                             res_columns[res_index]->insert(*total_bytes_uncompressed);
@@ -1089,11 +1098,43 @@ protected:
 
                 if (columns_mask[src_index++])
                 {
+                    const String owner_table = tryGetOwnerTable(database, table_name, context);
+                    if (!owner_table.empty() && is_dependency_visible(StorageID{database_name, owner_table}))
+                        res_columns[res_index++]->insert(owner_table);
+                    else
+                        res_columns[res_index++]->insertDefault();
+                }
+
+                if (columns_mask[src_index++])
+                {
                     if (metadata_snapshot && metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
                         res_columns[res_index++]->insert(*metadata_snapshot->definer);
                     else
                         res_columns[res_index++]->insertDefault();
                 }
+
+#if CLICKHOUSE_CLOUD
+                if (columns_mask[src_index++])
+                {
+                    /// Settings can name columns, so like `engine_full` the overrides need `SHOW COLUMNS`.
+                    SettingsChanges overrides;
+                    if (can_show_columns && table && table->supportsLocalGroupSettings() && SharedDatabaseCatalog::initialized())
+                        overrides = SharedDatabaseCatalog::instance().getLocalGroupSettings(tables_it.uuid());
+
+                    if (overrides.empty())
+                    {
+                        res_columns[res_index++]->insertDefault();
+                    }
+                    else
+                    {
+                        /// The stored string keeps secrets as is, so re-format it through the secret-hiding path.
+                        auto set_query = make_intrusive<ASTSetQuery>();
+                        set_query->is_standalone = false;
+                        set_query->changes = std::move(overrides);
+                        res_columns[res_index++]->insert(format({context, *set_query}));
+                    }
+                }
+#endif
             }
         }
         UInt64 num_rows = res_columns.at(0)->size();
@@ -1105,7 +1146,7 @@ private:
     DatabaseTablesCursor databases_cursor;
     NameSet tables;
     ContextPtr context;
-    ContextMutablePtr context_without_sequential_consistency;
+    ContextMutablePtr totals_context;
     bool done = false;
     TablesFilter tables_filter;
 };
@@ -1113,7 +1154,7 @@ private:
 class ReadFromSystemTables : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromSystemTables"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromSystemTables"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     ReadFromSystemTables(

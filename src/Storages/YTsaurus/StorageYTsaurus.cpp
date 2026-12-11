@@ -165,7 +165,7 @@ void registerStorageYTsaurus(StorageFactory & factory)
 {
     factory.registerStorage("YTsaurus", [](const StorageFactory::Arguments & args)
     {
-        if (args.mode <= LoadingStrictnessLevel::CREATE && !args.getLocalContext()->getSettingsRef()[Setting::enable_ytsaurus_table_engine])
+        if (isFreshDefinition(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_ytsaurus_table_engine])
             throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Table engine YTsaurus is experimental. "
                 "Set `enable_ytsaurus_table_engine` setting to enable it");
         auto configuration = StorageYTsaurus::getConfiguration(
@@ -186,13 +186,11 @@ void registerStorageYTsaurus(StorageFactory & factory)
     {
         .supports_settings = true,
         .source_access_type = AccessTypeObjects::Source::YTSAURUS,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = YTsaurusSettings::hasBuiltin
     },
     Documentation{
         .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-import ExperimentalBadge from '@theme/badges/ExperimentalBadge';
-
 # YTsaurus table engine
 
 <ExperimentalBadge/>

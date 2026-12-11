@@ -3,6 +3,7 @@
 #include <stack>
 #include <cmath>
 
+#include <Columns/ColumnConst.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -14,11 +15,14 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/misc.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/RPNBuilder.h>
+#include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Formats/ParseError.h>
 #include <Functions/IFunction.h>
 
@@ -46,7 +50,7 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfile(const Sto
 {
     if (filter == nullptr && prewhere == nullptr)
     {
-        return estimateRelationProfile();
+        return estimateRelationProfile(metadata);
     }
     else if (filter == nullptr)
     {
@@ -85,7 +89,7 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfile(
     const std::vector<RPNBuilderTreeNode> & nodes) const
 {
     if (nodes.empty())
-        return estimateRelationProfile();
+        return estimateRelationProfile(metadata);
 
     /// Build a combined RPN sequence by concatenating per-node RPNs and inserting an
     /// FUNCTION_AND token after every node past the first (standard postfix AND for
@@ -126,19 +130,38 @@ static bool isCompatibleStatistics(const StorageMetadataPtr & metadata, const Co
 }
 
 /// NDV is clamped by the caller to the estimated row count; the value range and NULL fraction
-/// describe the whole relation regardless of the filter.
-static ColumnStats makeColumnStats(UInt64 num_distinct_values, const ColumnStatisticsPtr & stats)
+/// describe the selected parts regardless of the filter. `described_rows` are the rows the statistics
+/// have to count to cover the relation, deleted rows included.
+static ColumnStats makeColumnStats(UInt64 num_distinct_values, const ColumnStatisticsPtr & stats, UInt64 described_rows)
 {
     ColumnStats result;
     result.num_distinct_values = num_distinct_values;
     if (!stats)
         return result;
 
+    result.ndv_provenance.origin = stats->hasCardinality() ? ColumnStatsOrigin::MeasuredStatistics : ColumnStatsOrigin::SyntheticFallback;
     auto estimate = stats->getEstimate();
     result.min_value = std::move(estimate.estimated_min);
     result.max_value = std::move(estimate.estimated_max);
-    if (estimate.estimated_null_count && estimate.rows_count)
+    if (result.min_value && result.max_value)
+        result.range_provenance.origin = ColumnStatsOrigin::MeasuredStatistics;
+    /// A NULL count merged with a summary that has none (e.g. of a data lake file with bounds alone) misses the NULLs of
+    /// its rows, so the NULL fraction is unknown, while the bounds still cover the values.
+    if (estimate.estimated_null_count && estimate.null_count_covers_all_rows && estimate.rows_count)
         result.null_fraction = std::min(1.0, static_cast<Float64>(*estimate.estimated_null_count) / static_cast<Float64>(estimate.rows_count));
+    if (auto avg_string_bytes = stats->getAvgStringBytes())
+        result.avg_bytes = *avg_string_bytes;
+
+    /// Bounds merged with a summary that has none (e.g. of a data lake file) miss the values of its rows. The distinct
+    /// count of such statistics is set from data lake metadata, possibly from the bounds (see `ManifestColumnStatistics`),
+    /// so it is marked as well.
+    if (!estimate.min_max_covers_all_values)
+        result.addTransformation(PartialStatisticsCoverage);
+
+    /// Compared with the rows before deletes: the statistics still count the deleted rows, so the live rows can be
+    /// as few as the counted ones although a part or file has no statistic.
+    if (stats->getNumRows() < described_rows)
+        result.addTransformation(PartialStatisticsCoverage);
     return result;
 }
 
@@ -231,25 +254,38 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
         final_rows = 0;
     else if (final_rows > static_cast<Float64>(total_rows))
         final_rows = static_cast<Float64>(total_rows);
+    /// Round instead of truncating, and keep at least one row while the selectivity is positive: an equality
+    /// on a column with as many distinct values as rows gives `rows * (1 / rows)`, a hair below 1 in floating
+    /// point, and an estimate of 0 rows tells the join order optimizer that the relation is empty. Every join
+    /// with it then looks free, and the order of the rest of the joins is decided by ties.
+    if (final_rows > 0)
+        final_rows = std::max(1.0, std::round(final_rows));
     result.rows = static_cast<UInt64>(final_rows);
     for (const auto & [column_name, estimator] : column_estimators)
     {
         if (!isCompatibleStatistics(metadata, estimator.stats, column_name))
             continue;
 
-        UInt64 cardinality = std::min(result.rows, estimator.estimateCardinality());
-        result.column_stats.emplace(column_name, makeColumnStats(cardinality, estimator.stats));
+        const UInt64 estimated_cardinality = estimator.estimateCardinality();
+        UInt64 cardinality = std::min(result.rows, estimated_cardinality);
+        auto column_stats = makeColumnStats(cardinality, estimator.stats, described_rows);
+        column_stats.addTransformation(RowSubset);
+        if (result.rows < estimated_cardinality)
+            column_stats.ndv_provenance.add(EstimatedRowCountClamp);
+        result.column_stats.emplace(column_name, std::move(column_stats));
     }
     return result;
 }
 
-RelationProfile ConditionSelectivityEstimator::estimateRelationProfile() const
+RelationProfile ConditionSelectivityEstimator::estimateRelationProfile(const StorageMetadataPtr & metadata) const
 {
     RelationProfile result;
     result.rows = total_rows;
     for (const auto & [column_name, estimator] : column_estimators)
     {
-        result.column_stats.emplace(column_name, makeColumnStats(estimator.estimateCardinality(), estimator.stats));
+        if (!isCompatibleStatistics(metadata, estimator.stats, column_name))
+            continue;
+        result.column_stats.emplace(column_name, makeColumnStats(estimator.estimateCardinality(), estimator.stats, described_rows));
     }
     return result;
 }
@@ -306,6 +342,28 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
     SetPtr set_for_ranges;
     DataTypePtr column_type;
 
+    /// A constant conjunct, e.g. `x IS NOT NULL` folded to `1` for a non-`Nullable` column, passes every row or none.
+    /// Left as an unknown condition, it would scale the estimate by `default_unknown_cond_factor`. NULL stays undecided,
+    /// as below.
+    if (!node.isFunction() && node.tryGetConstant(const_value, const_type) && const_type->canBeUsedInBooleanContext())
+    {
+        std::optional<bool> value;
+        switch (const_value.getType())
+        {
+            case Field::Types::UInt64: value = const_value.safeGet<UInt64>() != 0; break;
+            case Field::Types::Int64: value = const_value.safeGet<Int64>() != 0; break;
+            case Field::Types::Float64: value = const_value.safeGet<Float64>() != 0.0; break;
+            case Field::Types::Bool: value = const_value.safeGet<bool>(); break;
+            default: break;
+        }
+        if (value)
+        {
+            out.function = *value ? RPNElement::ALWAYS_TRUE : RPNElement::ALWAYS_FALSE;
+            return true;
+        }
+        return false;
+    }
+
     if (node.isFunction())
     {
         auto func = node.toFunctionNode();
@@ -332,6 +390,13 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
 
             out.finalized = true;
             return false;
+        }
+
+        /// NULL stays undecided: `ALWAYS_FALSE` would become `ALWAYS_TRUE` under `NOT`.
+        if (auto folded = ActionsDAG::tryFoldPredicateThroughMaterialize(func.getDAGNode()); folded && !folded->isNullAt(0))
+        {
+            out.function = folded->getBool(0) ? RPNElement::ALWAYS_TRUE : RPNElement::ALWAYS_FALSE;
+            return true;
         }
 
         if (num_args == 1)
@@ -449,6 +514,10 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
             }
             else
                 return false;
+
+            /// Not for a set: `KeyCondition` would copy and sort all its elements.
+            if (!set_for_ranges && decideByColumnBounds(metadata, node, column_name, out))
+                return true;
 
             /// `<col>.null != 0` is a truthiness test of the stored NULL map, so it selects exactly
             /// the rows `IS NULL` does, and `= 0` the rows `IS NOT NULL` does. Recognising them keeps
@@ -635,6 +704,13 @@ ConditionSelectivityEstimatorBuilder::ConditionSelectivityEstimatorBuilder(Conte
 void ConditionSelectivityEstimatorBuilder::incrementRowCount(UInt64 rows)
 {
     estimator->total_rows += rows;
+    estimator->described_rows += rows;
+}
+
+void ConditionSelectivityEstimatorBuilder::subtractDeletedRows(UInt64 rows)
+{
+    chassert(rows <= estimator->total_rows);
+    estimator->total_rows -= std::min(rows, estimator->total_rows);
 }
 
 void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_name, const ColumnStatisticsPtr & column_stats)
@@ -777,6 +853,61 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
             = std::min(selectivity.true_sel, static_cast<Float64>(set_size) / static_cast<Float64>(cardinality));
 
     return negative ? selectivity.applyNot() : selectivity;
+}
+
+bool ConditionSelectivityEstimator::decideByColumnBounds(
+    const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, const String & compared_name, RPNElement & out) const
+{
+    const auto * predicate = node.getDAGNode();
+    if (!predicate)
+        return false;
+
+    /// Not a boolean context: the estimate of the atom is negated by `NOT`, so NULL and FALSE must stay apart.
+    ActionsDAGWithInversionPushDown filter_dag(predicate, node.getContext(), /*boolean_context=*/ false);
+    if (!filter_dag.dag)
+        return false;
+
+    const NamesAndTypesList inputs = filter_dag.dag->getRequiredColumns();
+    if (inputs.size() != 1 || inputs.front().name == compared_name)
+        return false;
+    const String & column_name = inputs.front().name;
+
+    auto it = column_estimators.find(column_name);
+    if (it == column_estimators.end() || !isCompatibleStatistics(metadata, it->second.stats, column_name))
+        return false;
+
+    const ColumnStatisticsPtr & stats = it->second.stats;
+    const Estimate estimate = stats->getEstimate();
+    if (!estimate.min_max_covers_all_values || !estimate.null_count_covers_all_rows || stats->getNumRows() < described_rows)
+        return false;
+
+    /// Statistics of another type predate an ALTER. `equals` ignores the time zone, so `KeyCondition` gets the input's type.
+    const DataTypePtr type = inputs.front().type;
+    if (!type->equals(*stats->getDataType()))
+        return false;
+    const auto range = createRangeFromEstimate(estimate, isNullableOrLowCardinalityNullable(type));
+    if (!range)
+        return false;
+
+    KeyCondition condition(
+        filter_dag, node.getContext(), Names{column_name},
+        std::make_shared<ExpressionActions>(ActionsDAG(NamesAndTypesList{{column_name, type}})),
+        /*single_point_=*/ false, /*skip_analysis_=*/ false, /*require_ready_sets_=*/ true);
+    const BoolMask mask = condition.checkInHyperrectangle(Hyperrectangle(1, *range), DataTypes{type});
+
+    std::optional<PlainRanges> ranges;
+    if (!mask.can_be_false && !condition.isRelaxed())
+        ranges = PlainRanges::makeUniverse();
+    /// The bounds skip NaN, which a function can map to a matching value. Counting NaN as matching is what the bare
+    /// column's estimate does too, so only the claim that no row matches needs a type without NaN.
+    else if (!mask.can_be_true && !KeyCondition::typeMayHideNaN(type))
+        ranges = PlainRanges::makeBlank();
+    else
+        return false;
+
+    out.function = RPNElement::FUNCTION_IN_RANGE;
+    out.column_ranges.emplace(column_name, std::move(*ranges));
+    return true;
 }
 
 const ConditionSelectivityEstimator::AtomMap ConditionSelectivityEstimator::atom_map

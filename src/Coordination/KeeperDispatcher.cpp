@@ -150,12 +150,12 @@ void KeeperDispatcher::initialize(const Poco::Util::AbstractConfiguration & conf
         snapshots_queue,
         keeper_context,
         snapshot_s3,
-        [this](uint64_t /*log_idx*/, const KeeperRequestForSession & request_for_session)
+        [this](uint64_t /*log_idx*/, const KeeperRequestForSession & request_for_session, int32_t dispatcher_server_id)
         {
             if (dispatcher_old)
                 dispatcher_old->onCommit(request_for_session);
             else
-                dispatcher->onCommit(request_for_session);
+                dispatcher->onCommit(request_for_session, dispatcher_server_id);
         });
 
     bool new_dispatcher_response_thread_started = false;
@@ -767,22 +767,31 @@ void KeeperDispatcher::clusterUpdateThread()
             return;
         const auto & action = update.action;
 
-        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change); res == Accepted)
+        try
         {
-            LOG_DEBUG(log, "Processing config update {}: accepted", action);
-            if (update.accepted)
-                update.accepted->store(true);
-        }
-        else
-        {
+            const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
             last_command_was_leader_change = res == WaitBeforeChangingLeader;
 
-            (void)cluster_update_queue.pushFront(update);
-            LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
+            if (res == Accepted)
+            {
+                LOG_DEBUG(log, "Processing config update {}: accepted", action);
+                if (update.accepted)
+                    update.accepted->store(true);
+            }
+            else
+            {
+                (void)cluster_update_queue.pushFront(update);
+                LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
 
-            std::this_thread::sleep_for(last_command_was_leader_change
-                ? std::chrono::milliseconds(keeper_context->getCoordinationSettings()[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds())
-                : 50ms);
+                std::this_thread::sleep_for(last_command_was_leader_change
+                    ? std::chrono::milliseconds(keeper_context->getCoordinationSettings()[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds())
+                    : 50ms);
+            }
+        }
+        catch (...)
+        {
+            last_command_was_leader_change = false;
+            tryLogCurrentException(log, fmt::format("Dropping config update {}", action));
         }
     }
 }
@@ -880,8 +889,9 @@ uint64_t KeeperDispatcher::getSnapDirSize() const
 Keeper4LWInfo KeeperDispatcher::getKeeper4LWInfo() const
 {
     Keeper4LWInfo result = server->getPartiallyFilled4LWInfo();
+    /// The metric is incremented after the request is pushed, so it may briefly be negative if the request is popped first.
     result.outstanding_requests_count
-        = CurrentMetrics::values[CurrentMetrics::KeeperOutstandingRequests].load(std::memory_order_relaxed);
+        = std::max<Int64>(0, CurrentMetrics::values[CurrentMetrics::KeeperOutstandingRequests].load(std::memory_order_relaxed));
     result.alive_connections_count
         = CurrentMetrics::values[CurrentMetrics::KeeperAliveConnections].load(std::memory_order_relaxed);
     return result;
