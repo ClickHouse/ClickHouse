@@ -528,9 +528,9 @@ void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePt
         }
     }
 
-    /// Every place that sets one of the flags of `staticIf` checks them, but the exception can be thrown inside
-    /// an expression that handles exceptions of its analysis. The flags stay, so the restrictions hold for the whole analysis.
-    checkRestrictionsOfStaticIf(scope);
+    /// Every place that sets one of the two flags of `staticIf` checks them, but the exception can be thrown inside
+    /// an expression that handles exceptions of its analysis. The flags stay, so the restriction holds for the whole analysis.
+    checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
 
     restoreReplacedTableStoragesIfNeeded(node);
     validateCorrelatedSubqueries(node, scope.context);

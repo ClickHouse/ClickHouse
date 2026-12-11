@@ -91,16 +91,20 @@ which is replaced by one of its branches only if the other branch is invalid, an
 
 The condition is evaluated every time the query is analyzed.
 If the query is analyzed without execution, to find the structure of a view or of a table created by `CREATE TABLE ... AS SELECT`,
-it is analyzed again when it is executed, and the choice has to be the same.
-So there are two restrictions in such a query, and each of them is an exception.
-The function cannot be used along with a scalar subquery or `EXISTS`: they are not executed there, and the condition could depend on a result that is not known.
-The condition cannot be a constant from a function that is not deterministic, such as `randConstant` or `now`: every analysis calculates it anew.
-The functions that read the environment of the query, such as `hasColumnInTable`, `currentDatabase` or `getSetting`, are not deterministic in this sense as well.
-A query that is executed has no such restrictions.
+its scalar subqueries and `EXISTS` are not executed, and the condition could depend on a result that is not known.
+So the function cannot be used along with a scalar subquery or `EXISTS` in such a query: it is an exception.
+A query that is executed has no such restriction.
+
+A view keeps the structure that its query had when the view was created, and its query is analyzed again by every `SELECT` from it.
+`CREATE TABLE ... AS SELECT` also analyzes its query once more to execute it.
+If the condition gives another value there, the other expression is chosen, and its result is converted to the structure that was found before,
+as for any expression whose type depends on a constant.
+It can happen if the condition is calculated by a function that is not deterministic, such as `now` or `randConstant`,
+or, in a view, if it depends on what has changed since the view was created: a setting, or the columns of a table that `hasColumnInTable` checks.
 
 The function is useful in a query that is generated for a table with unknown column types,
-in combination with functions like [`toTypeName`](/reference/functions/regular-functions/other-functions#toTypeName),
-or, in a query that is executed, [`hasColumnInTable`](/reference/functions/regular-functions/other-functions#hasColumnInTable).
+in combination with functions like [`toTypeName`](/reference/functions/regular-functions/other-functions#toTypeName)
+or [`hasColumnInTable`](/reference/functions/regular-functions/other-functions#hasColumnInTable).
     )";
     FunctionDocumentation::Syntax syntax = "staticIf(condition, then, else)";
     FunctionDocumentation::Arguments arguments = {
