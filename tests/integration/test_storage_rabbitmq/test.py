@@ -1,8 +1,11 @@
+import datetime
+import decimal
 import json
 import logging
 import os
 import re
 import random
+import struct
 import subprocess
 import threading
 import time
@@ -1892,6 +1895,131 @@ def test_rabbitmq_virtual_columns_with_materialized_view(rabbitmq_cluster, db, u
 
     assert TSV(result) == TSV(expected)
     assert table_name_result == "rabbitmq_virtuals_mv\t10\n"
+
+
+class RawHeadersProperties(pika.BasicProperties):
+    """Sends an encoded field table as the headers, for the value types that pika cannot encode."""
+
+    def __init__(self, table):
+        super().__init__()
+        self.table = table
+
+    def encode(self):
+        return [
+            struct.pack(">H", pika.BasicProperties.FLAG_HEADERS),
+            struct.pack(">I", len(self.table)),
+            self.table,
+        ]
+
+
+def test_rabbitmq_headers_virtual_column(rabbitmq_cluster, db, unique):
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq_headers (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{unique}_headers',
+                     rabbitmq_flush_interval_ms = 1000,
+                     rabbitmq_max_block_size = 100,
+                     rabbitmq_format = 'JSONEachRow';
+        CREATE TABLE {db}.rabbitmq_headers_column (key UInt64, _headers String)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{unique}_headers_column',
+                     rabbitmq_flush_interval_ms = 1000,
+                     rabbitmq_max_block_size = 100,
+                     rabbitmq_format = 'JSONEachRow';
+        CREATE TABLE {db}.destination (key UInt64, headers Map(String, String), column String)
+            ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.view TO {db}.destination AS
+            SELECT key, _headers AS headers FROM {db}.rabbitmq_headers;
+        CREATE MATERIALIZED VIEW {db}.view_column TO {db}.destination AS
+            SELECT key, _headers AS column FROM {db}.rabbitmq_headers_column;
+    """
+    )
+
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+
+    channel.basic_publish(exchange=f"{unique}_headers", routing_key="", body=json.dumps({"key": 0}))
+
+    headers = {
+        "str": "value",
+        "Arbitrary-Name2": "value2",
+        "int": 42,
+        "big": 2**40,
+        "neg": -7,
+        "bool": True,
+        "bytes": b"raw",
+        "decimal": decimal.Decimal("-123.45"),
+        "timestamp": datetime.datetime(2020, 1, 2, 3, 4, 5),
+        "void": None,
+        "nested": {"a": "b", "list": [1, None, True]},
+    }
+    channel.basic_publish(
+        exchange=f"{unique}_headers",
+        routing_key="",
+        properties=pika.BasicProperties(headers=headers),
+        body=json.dumps({"key": 1}),
+    )
+
+    def field(name, type_code, value_format, value):
+        return struct.pack(">B", len(name)) + name.encode() + type_code + struct.pack(value_format, value)
+
+    raw_table = b"".join(
+        [
+            field("b", b"b", ">b", -1),
+            field("B", b"B", ">B", 255),
+            field("s", b"s", ">h", -2),
+            field("u", b"u", ">H", 65535),
+            field("i", b"i", ">I", 4294967295),
+            field("f", b"f", ">f", 1.5),
+            field("d", b"d", ">d", -0.25),
+        ]
+    )
+    channel.basic_publish(
+        exchange=f"{unique}_headers",
+        routing_key="",
+        properties=RawHeadersProperties(raw_table),
+        body=json.dumps({"key": 2}),
+    )
+
+    channel.basic_publish(
+        exchange=f"{unique}_headers_column",
+        routing_key="",
+        properties=pika.BasicProperties(headers={"h": "v"}),
+        body=json.dumps({"key": 3, "_headers": "from-body"}),
+    )
+
+    connection.close()
+
+    check_expected_result_polling(4, f"SELECT count() FROM {db}.destination")
+
+    result = instance.query(f"SELECT key, mapSort(headers), column FROM {db}.destination ORDER BY key")
+    expected = (
+        "0\t{}\t\n"
+        "1\t{'Arbitrary-Name2':'value2','big':'1099511627776','bool':'true','bytes':'raw','decimal':'-123.45',"
+        "'int':'42','neg':'-7','nested':'{\"a\":\"b\",\"list\":[1,null,true]}','str':'value','timestamp':'1577934245',"
+        "'void':''}\t\n"
+        "2\t{'B':'255','b':'-1','d':'-0.25','f':'1.5','i':'4294967295','s':'-2','u':'65535'}\t\n"
+        "3\t{}\tfrom-body\n"
+    )
+
+    instance.query(
+        f"""
+        DROP TABLE {db}.view;
+        DROP TABLE {db}.view_column;
+        DROP TABLE {db}.rabbitmq_headers;
+        DROP TABLE {db}.rabbitmq_headers_column;
+        DROP TABLE {db}.destination;
+    """
+    )
+
+    assert TSV(result) == TSV(expected)
 
 
 def test_rabbitmq_many_consumers_to_each_queue(rabbitmq_cluster, db, unique):

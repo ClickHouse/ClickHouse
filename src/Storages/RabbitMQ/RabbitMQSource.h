@@ -60,6 +60,8 @@ private:
     bool wait_on_worker = false;
     const Block non_virtual_header;
     const Block virtual_header;
+    /// Absent if the table has its own column `_headers`.
+    const std::optional<size_t> headers_position;
     const UInt64 cancel_epoch;
 
     LoggerPtr log;
