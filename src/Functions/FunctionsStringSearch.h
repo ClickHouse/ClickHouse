@@ -27,6 +27,7 @@ namespace Setting
     extern const SettingsBool function_locate_has_mysql_compatible_argument_order;
     extern const SettingsBool compile_regular_expressions;
     extern const SettingsUInt64 min_count_to_compile_regular_expression;
+    extern const SettingsBool compile_regular_expressions_to_bitstreams;
 }
 
 /** Search and replace functions in strings:
@@ -73,8 +74,6 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
 enum class ExecutionErrorPolicy : uint8_t
@@ -89,7 +88,7 @@ enum class HaystackNeedleOrderIsConfigurable : uint8_t
     Yes     /// depending on a setting, the function arguments are (haystack, needle[, position]) or (needle, haystack[, position])
 };
 
-/// Detects whether `Impl` is a LIKE-style search implementation that supports the ESCAPE clause.
+/// Detects whether `Impl` is a LIKE-style search implementation.
 /// Uses a trait detection on `Impl::is_like` rather than a partial specialization on `MatchImpl`,
 /// so this header does not need to pull in the heavy `MatchImpl` machinery.
 template <typename T, typename = void>
@@ -97,6 +96,78 @@ struct ImplIsLike : std::false_type {};
 
 template <typename T>
 struct ImplIsLike<T, std::void_t<decltype(T::is_like)>> : std::bool_constant<T::is_like> {};
+
+/// Detects whether `Impl` is a SIMILAR TO-style search implementation (same trait-detection approach).
+template <typename T, typename = void>
+struct ImplIsSimilarTo : std::false_type {};
+
+template <typename T>
+struct ImplIsSimilarTo<T, std::void_t<decltype(T::is_similar_to)>> : std::bool_constant<T::is_similar_to> {};
+
+/// Both LIKE and SIMILAR TO accept an optional trailing ESCAPE character argument.
+template <typename T>
+struct ImplSupportsEscape : std::bool_constant<ImplIsLike<T>::value || ImplIsSimilarTo<T>::value> {};
+
+/// Maps the results of a search over the distinct names of an `Enum` back to the rows of the column
+/// (see `buildEnumHaystackDictionary`): row `i` gets the result for the name of `enum_data[i]`, and the flag of that
+/// result too, if there are null maps. The stored codes are valid, they are checked when the dictionary is built.
+///
+/// It is a function of its own that is not inlined, and what it reads is passed by value. As a part of `executeImpl`,
+/// which is large, the loop had its counter of rows in a stack slot, with a load and a store for every row, each
+/// waiting for the previous one: `iLIKE` over an `Enum8` was one and a half times slower on AArch64.
+template <typename EnumValue, typename Result>
+NO_INLINE void expandResultsOfEnumHaystack(
+    const EnumValue * enum_data,
+    size_t rows,
+    const UInt32 * value_to_index,
+    Int64 min_value,
+    const Result * distinct_res,
+    Result * res,
+    const UInt8 * distinct_null_map,
+    UInt8 * null_map)
+{
+    if (null_map)
+    {
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const UInt32 idx = value_to_index[static_cast<size_t>(static_cast<Int64>(enum_data[i]) - min_value)];
+            res[i] = distinct_res[idx];
+            null_map[i] = distinct_null_map[idx];
+        }
+    }
+    else
+    {
+        for (size_t i = 0; i < rows; ++i)
+            res[i] = distinct_res[value_to_index[static_cast<size_t>(static_cast<Int64>(enum_data[i]) - min_value)]];
+    }
+}
+
+/// Returns the number of the first row whose stored code of an `Enum` has no name: the code is outside of
+/// `value_to_index` or its slot holds `undefined_index` (see `buildEnumHaystackDictionary`).
+/// Returns `rows` if every code has a name.
+///
+/// It is a function of its own that is not inlined, and what it reads is passed by value, for the same reason as
+/// `expandResultsOfEnumHaystack`. As a part of `executeImpl`, next to the call that reports the code, the loop had
+/// the pointer to the codes and the number of rows in stack slots, with two loads for every row: `NOT LIKE` over
+/// an `Enum8` was 15% slower on x86-64.
+template <typename EnumValue>
+NO_INLINE size_t findEnumCodeWithoutName(
+    const EnumValue * enum_data,
+    size_t rows,
+    const UInt32 * value_to_index,
+    size_t value_to_index_size,
+    Int64 min_value,
+    UInt32 undefined_index)
+{
+    for (size_t i = 0; i < rows; ++i)
+    {
+        /// A code below `min_value` gives a large number, so one comparison checks both bounds.
+        const size_t shifted = static_cast<size_t>(static_cast<Int64>(enum_data[i]) - min_value);
+        if (shifted >= value_to_index_size || value_to_index[shifted] == undefined_index)
+            return i;
+    }
+    return rows;
+}
 
 template <typename Impl,
          ExecutionErrorPolicy execution_error_policy = ExecutionErrorPolicy::Throw,
@@ -114,6 +185,8 @@ private:
 
     /// Compile-count threshold for JIT-compiling regular expressions, or `size_t(-1)` to disable.
     size_t regexp_jit_min_count = std::numeric_limits<size_t>::max();
+    /// Whether `match` may use the bit stream matcher, see `getRegexpBitstreamMatcher`.
+    bool regexp_jit_bitstream = false;
 
 public:
     static constexpr auto name = Impl::name;
@@ -131,83 +204,68 @@ public:
         /// When JIT compilation of simple regular expressions is enabled, the impl receives the
         /// compile-count threshold; otherwise it gets a sentinel that disables the JIT path.
         if (context && context->getSettingsRef()[Setting::compile_regular_expressions])
+        {
             regexp_jit_min_count = context->getSettingsRef()[Setting::min_count_to_compile_regular_expression];
+            regexp_jit_bitstream = context->getSettingsRef()[Setting::compile_regular_expressions_to_bitstreams];
+        }
     }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return Impl::supports_start_pos || ImplIsLike<Impl>::value; }
+    [[nodiscard]] bool isVariadic() const override { return Impl::supports_start_pos || ImplSupportsEscape<Impl>::value; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    size_t getNumberOfArguments() const override
+    [[nodiscard]] bool isBooleanValued() const override
     {
-        if (Impl::supports_start_pos || ImplIsLike<Impl>::value)
+        if constexpr (requires { Impl::is_boolean_valued; })
+            return Impl::is_boolean_valued;
+        return false;
+    }
+
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if constexpr (requires(const DataTypesWithConstInfo & a) { Impl::canThrowIfKnown(a); })
+            return Impl::canThrowIfKnown(arguments);
+        return {};
+    }
+
+    [[nodiscard]] size_t getNumberOfArguments() const override
+    {
+        if (Impl::supports_start_pos || ImplSupportsEscape<Impl>::value)
             return 0;
         return 2;
     }
 
-    bool useDefaultImplementationForConstants() const override { return Impl::use_default_implementation_for_constants; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return Impl::use_default_implementation_for_constants; }
 
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
     {
         return Impl::getArgumentsThatAreAlwaysConstant();
     }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        if (arguments.size() < 2 || 3 < arguments.size())
-            throw Exception(
-                ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                "Number of arguments for function {} doesn't match: passed {}, should be 2 or 3",
-                getName(), arguments.size());
-
-        const auto & haystack_type = (argument_order == ArgumentOrder::HaystackNeedle) ? arguments[0] : arguments[1];
-        const auto & needle_type = (argument_order == ArgumentOrder::HaystackNeedle) ? arguments[1] : arguments[0];
-
-        if (!(isStringOrFixedString(haystack_type) || isEnum(haystack_type)))
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of argument of function {}",
-                haystack_type->getName(), getName());
-
-        if (!isString(needle_type))
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of argument of function {}",
-                needle_type->getName(), getName());
-
-        if (arguments.size() >= 3)
-        {
-            if constexpr (ImplIsLike<Impl>::value)
-            {
-                /// 3rd argument for LIKE is the ESCAPE character (String)
-                if (!isString(arguments[2]))
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "Illegal type {} of the ESCAPE argument of function {}",
-                        arguments[2]->getName(), getName());
-            }
-            else
-            {
-                if (!isUInt(arguments[2]))
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "Illegal type {} of argument of function {}",
-                        arguments[2]->getName(), getName());
-            }
-        }
-
-        auto return_type = std::make_shared<DataTypeNumber<typename Impl::ResultType>>();
-        if constexpr (execution_error_policy == ExecutionErrorPolicy::Null)
-            return makeNullable(return_type);
-
-        return return_type;
+        const String elem = DataTypeNumber<typename Impl::ResultType>{}.getName();
+        const String ret = (execution_error_policy == ExecutionErrorPolicy::Null)
+            ? ("Nullable(" + elem + ")")
+            : elem;
+        const String haystack = (argument_order == ArgumentOrder::HaystackNeedle)
+            ? "StringOrFixedString | Enum, String"
+            : "String, StringOrFixedString | Enum";
+        if constexpr (ImplSupportsEscape<Impl>::value)
+            /// The optional 3rd argument for LIKE / SIMILAR TO is the ESCAPE character. `executeImpl`
+            /// requires it to be a `ColumnConst`, so it is a constant option.
+            return "(" + haystack + ", [const String]) -> " + ret;
+        else if constexpr (Impl::supports_start_pos)
+            return "(" + haystack + ", [UInt]) -> " + ret;
+        else
+            return "(" + haystack + ") -> " + ret;
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeNumber<typename Impl::ResultType>>();
+        return make_intrusive<DataTypeNumber<typename Impl::ResultType>>();
     }
 
     /// A value in `value_to_index` (see `buildEnumHaystackDictionary`) that marks a slot which does
@@ -247,14 +305,16 @@ public:
         return distinct_names;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         auto & haystack_argument = (argument_order == ArgumentOrder::HaystackNeedle) ? arguments[0] : arguments[1];
         ColumnPtr column_haystack = haystack_argument.column;
         const ColumnPtr & column_needle = (argument_order == ArgumentOrder::HaystackNeedle) ? arguments[1].column : arguments[0].column;
 
         ColumnPtr column_start_pos = nullptr;
-        if constexpr (!ImplIsLike<Impl>::value)
+        /// For the implementations that accept an ESCAPE character, the third argument is that character,
+        /// not a start position - it is consumed by the needle rewrite below.
+        if constexpr (!ImplSupportsEscape<Impl>::value)
         {
             if (arguments.size() >= 3)
                 column_start_pos = arguments[2].column;
@@ -313,16 +373,13 @@ public:
                     /// Validate the stored codes eagerly, exactly where `castColumn(..., String)` would
                     /// have validated them (undefined codes can arrive through binary deserialization,
                     /// see `enum_undefined_index`).
-                    const Int64 enum_max_shifted = static_cast<Int64>(enum_value_to_index.size()) - 1;
-                    for (size_t i = 0; i < enum_data.size(); ++i)
+                    const size_t first_without_name = findEnumCodeWithoutName(
+                        enum_data.data(), enum_data.size(), enum_value_to_index.data(), enum_value_to_index.size(),
+                        enum_min_value, enum_undefined_index);
+                    if (first_without_name != enum_data.size())
                     {
-                        const Int64 shifted = static_cast<Int64>(enum_data[i]) - enum_min_value;
-                        if (shifted < 0 || shifted > enum_max_shifted
-                            || enum_value_to_index[static_cast<size_t>(shifted)] == enum_undefined_index)
-                        {
-                            /// Throws `UNKNOWN_ELEMENT_OF_ENUM`, matching the `castColumn` behavior.
-                            enum_type.getNameForValue(enum_data[i]);
-                        }
+                        /// Throws `UNKNOWN_ELEMENT_OF_ENUM`, matching the `castColumn` behavior.
+                        (void)enum_type.getNameForValue(enum_data[first_without_name]);
                     }
 
                     enum_source_column = column_haystack;
@@ -344,13 +401,23 @@ public:
             }
 
             if (!enum_needs_transform)
-                column_haystack = castColumn(haystack_argument, std::make_shared<DataTypeString>());
+                column_haystack = castColumn(haystack_argument, make_intrusive<DataTypeString>());
         }
 
         ColumnPtr column_needle_rewritten;
 
-        if constexpr (ImplIsLike<Impl>::value)
+        if constexpr (ImplSupportsEscape<Impl>::value)
         {
+            /// Rewrite the needle from its custom escape character to the standard backslash escape,
+            /// so the downstream translator (LIKE or SIMILAR TO) only ever sees the standard escape.
+            const auto rewrite_needle = [](std::string_view needle, char escape_char) -> String
+            {
+                if constexpr (ImplIsSimilarTo<Impl>::value)
+                    return similarToPatternWithCustomEscapeToSimilarToPattern(needle, escape_char);
+                else
+                    return likePatternWithCustomEscapeToLikePattern(needle, escape_char);
+            };
+
             /// Is there an ESCAPE argument? Rewrite the needle with escape character into one without escape character.
             if (arguments.size() >= 3)
             {
@@ -372,7 +439,7 @@ public:
                 /// Rewrite the needle from custom escape to standard backslash escape
                 if (const auto * col_needle_const = typeid_cast<const ColumnConst *>(column_needle.get()))
                 {
-                    String rewritten_needle = likePatternWithCustomEscapeToLikePattern(col_needle_const->getValue<String>(), escape_char);
+                    String rewritten_needle = rewrite_needle(col_needle_const->getValue<String>(), escape_char);
                     auto rewritten_needle_col = ColumnString::create();
                     rewritten_needle_col->insertData(rewritten_needle.data(), rewritten_needle.size());
                     column_needle_rewritten = ColumnConst::create(std::move(rewritten_needle_col), col_needle_const->size());
@@ -383,7 +450,7 @@ public:
                     for (size_t i = 0; i < col_needle_nonconst->size(); ++i)
                     {
                         auto needle = col_needle_nonconst->getDataAt(i);
-                        String rewritten = likePatternWithCustomEscapeToLikePattern({needle.data(), needle.size()}, escape_char);
+                        String rewritten = rewrite_needle({needle.data(), needle.size()}, escape_char);
                         rewritten_needle_col->insertData(rewritten.data(), rewritten.size());
                     }
                     column_needle_rewritten = std::move(rewritten_needle_col);
@@ -465,7 +532,11 @@ public:
             const auto & haystack_offsets = col_haystack_vector->getOffsets();
             /// Only impls that opt in (currently `MatchImpl`) take the JIT compile-count threshold;
             /// all others keep their original signature.
-            if constexpr (requires { Impl::vectorConstant(haystack_chars, haystack_offsets, needle, column_start_pos, vec_res, null_map.get(), input_rows_count, regexp_jit_min_count); })
+            if constexpr (requires { Impl::vectorConstant(haystack_chars, haystack_offsets, needle, column_start_pos, vec_res, null_map.get(), input_rows_count, regexp_jit_min_count, regexp_jit_bitstream); })
+                Impl::vectorConstant(
+                    haystack_chars, haystack_offsets, needle, column_start_pos,
+                    vec_res, null_map.get(), input_rows_count, regexp_jit_min_count, regexp_jit_bitstream);
+            else if constexpr (requires { Impl::vectorConstant(haystack_chars, haystack_offsets, needle, column_start_pos, vec_res, null_map.get(), input_rows_count, regexp_jit_min_count); })
                 Impl::vectorConstant(
                     haystack_chars, haystack_offsets, needle, column_start_pos,
                     vec_res, null_map.get(), input_rows_count, regexp_jit_min_count);
@@ -522,15 +593,19 @@ public:
 
             /// All stored codes were validated eagerly when the dictionary was built,
             /// so plain indexing is safe here.
-            const auto expand = [&](const auto & enum_data)
+            const auto expand = [&](auto enum_data)
             {
-                for (size_t i = 0; i < origin_input_rows_count; ++i)
+                const UInt8 * distinct_null_map_data = nullptr;
+                UInt8 * final_null_map_data = nullptr;
+                if constexpr (execution_error_policy == ExecutionErrorPolicy::Null)
                 {
-                    const UInt32 idx = enum_value_to_index[static_cast<size_t>(static_cast<Int64>(enum_data[i]) - enum_min_value)];
-                    final_vec_res[i] = vec_res[idx];
-                    if constexpr (execution_error_policy == ExecutionErrorPolicy::Null)
-                        final_null_map->getData()[i] = null_map->getData()[idx];
+                    distinct_null_map_data = null_map->getData().data();
+                    final_null_map_data = final_null_map->getData().data();
                 }
+
+                expandResultsOfEnumHaystack(
+                    enum_data.data(), origin_input_rows_count, enum_value_to_index.data(), enum_min_value,
+                    vec_res.data(), final_vec_res.data(), distinct_null_map_data, final_null_map_data);
             };
 
             if (const auto * col_enum8 = typeid_cast<const ColumnVector<Int8> *>(enum_source_column.get()))

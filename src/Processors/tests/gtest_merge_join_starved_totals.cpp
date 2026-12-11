@@ -23,7 +23,7 @@ namespace
 
 SharedHeader keyHeader(const String & name)
 {
-    Block header{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), name)};
+    Block header{ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), name)};
     return std::make_shared<const Block>(std::move(header));
 }
 
@@ -63,7 +63,7 @@ std::vector<std::pair<UInt64, UInt64>> runFullJoinWithStarvedTotals(
     auto right_source = keySource("rk", right_keys);
     auto totals_source = std::make_shared<NullSource>(right_header);
     auto filling = std::make_shared<FillingRightJoinSideTransform>(
-        right_header, join, std::make_shared<FinishCounter>(1));
+        right_header, join, std::make_shared<FinishCounter>(1), JoinBuildContext::serial());
     auto * totals_port = filling->addTotalsPort();
     connect(right_source->getPort(), filling->getInputs().front());
     connect(totals_source->getPort(), *totals_port);

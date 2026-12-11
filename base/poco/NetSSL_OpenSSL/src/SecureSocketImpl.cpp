@@ -13,6 +13,7 @@
 
 
 #include "Poco/Net/SecureSocketImpl.h"
+#include "Poco/Net/NonBlockingFilterBIO.h"
 #include "Poco/Net/SSLException.h"
 #include "Poco/Net/Context.h"
 #include "Poco/Net/Utility.h"
@@ -25,10 +26,12 @@
 #include "Poco/NumberFormatter.h"
 #include "Poco/NumberParser.h"
 #include "Poco/Format.h"
+#include <algorithm>
 #include <cerrno>
 #include <openssl/x509v3.h>
 #include <openssl/err.h>
 
+#include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 
@@ -219,6 +222,7 @@ void SecureSocketImpl::acceptSSL()
 	ScopedLock lock(*_mutex);
 	poco_assert (!_pSSL);
 	_fatalError = false;
+	_pendingWrite = false;
 
 	BIO* pBIO = BIO_new(getBioMethod());
 	if (!pBIO) throw SSLException("Cannot create BIO object");
@@ -289,6 +293,7 @@ void SecureSocketImpl::connectSSL(bool performHandshake)
 	poco_assert (!_pSSL);
 	poco_assert (_pSocket->initialized());
 	_fatalError = false;
+	_pendingWrite = false;
 
 	BIO* pBIO = BIO_new(getBioMethod());
 	if (!pBIO) throw SSLException("Cannot create SSL BIO object");
@@ -361,8 +366,13 @@ void SecureSocketImpl::shutdown()
 	ScopedLock lock(*_mutex);
 	if (_pSSL)
 	{
-		if (_fatalError)
+		/// A `close_notify` behind queued bytes or a send error would wait for the send timeout.
+		const bool brokenByNonBlockingSend = _nonBlockingFilter && (_nonBlockingFilter->hasQueued() || holdsSendError());
+		if (_fatalError || brokenByNonBlockingSend)
 		{
+			/// For good: the close clears the held error, and a later shutdown, as in the destructor,
+			/// would send `close_notify` through the old descriptor number.
+			_fatalError = true;
 			/// OpenSSL forbids `SSL_shutdown` after a fatal TLS or syscall error.
 			/// https://docs.openssl.org/3.5/man3/SSL_shutdown/
 			/// Close the underlying transport without attempting an orderly TLS shutdown.
@@ -395,7 +405,10 @@ void SecureSocketImpl::shutdown()
 					return SSL_shutdown(_pSSL);
 				}, false);
 			}
-			while (result.rc < 0 && mustRetry(result.rc, result.sslError, result.socketError, remaining_time));
+			/// OpenSSL does not dispatch the `close_notify` alert while a record write from an
+			/// earlier `SSL_write` is still pending, so retrying cannot make progress then.
+			while (!_pendingWrite && result.rc < 0
+				&& mustRetry(result.rc, result.sslError, result.socketError, remaining_time));
 			if (result.rc < 0)
 				handleError(result.rc, result.sslError, result.socketError, result.errorCode);
 			if (_pSocket->getBlocking())
@@ -448,6 +461,7 @@ int SecureSocketImpl::sendBytes(const void* buffer, int length, int flags)
 		{
 			return SSL_write(_pSSL, buffer, length);
 		});
+		_pendingWrite = result.sslError == SSL_ERROR_WANT_WRITE;
 	}
 	while (mustRetry(result.rc, result.sslError, result.socketError, remaining_time));
 	rc = result.rc;
@@ -460,6 +474,9 @@ int SecureSocketImpl::sendBytes(const void* buffer, int length, int flags)
 	}
 
 	_pSocket->useSendThrottlerBudget(rc);
+	/// A pending write of `sendNow` is done, if there was one.
+	if (rc > 0)
+		_nowWriteLength = 0;
 
 	return rc;
 }
@@ -487,6 +504,25 @@ int SecureSocketImpl::receiveBytes(void* buffer, int length, int flags)
 
 	SSLOperationResult result;
 	Poco::Timespan remaining_time = getMaxTimeoutOrLimit();
+
+	/// While a non-blocking send has left queued bytes, the receive uses the non-blocking calls, and
+	/// the wait sends the bytes outside OpenSSL: OpenSSL must not see their failed write, and a peer
+	/// that has answered is read even if it does not read any more.
+	if (_pSocket->getBlocking() && (flags & MSG_DONTWAIT) == 0)
+	{
+		while (_nonBlockingFilter && _nonBlockingFilter->hasQueued())
+		{
+			/// The budget of this receive is booked above.
+			const int received = readNow(*_nonBlockingFilter, buffer, length);
+			if (received > 0)
+				_pSocket->useRecvThrottlerBudget(received);
+			if (received != 0)
+				return received > 0 ? received : 0;
+			if (waitForSendOrReceive(remaining_time, SocketImpl::SELECT_READ) == 0)
+				throw Poco::TimeoutException("SSL_read timed out");
+		}
+	}
+
 	do
 	{
 		/// SSL record may consist of several TCP packets,
@@ -523,9 +559,221 @@ int SecureSocketImpl::available() const
 }
 
 
+NonBlockingFilterBIO& SecureSocketImpl::nonBlockingFilter()
+{
+	if (!_pSSL || _needHandshake)
+		throw Poco::IllegalStateException("The non-blocking calls of a TLS socket need a complete handshake");
+	if (_fatalError)
+		throw SSLException("The TLS connection is broken after a fatal error");
+	if (!_nonBlockingFilter)
+		_nonBlockingFilter = &NonBlockingFilterBIO::install(_pSSL, *_pSocket);
+	return *_nonBlockingFilter;
+}
+
+
+bool SecureSocketImpl::holdsSendError() const
+{
+	return _pSocket->_heldSendError != 0;
+}
+
+
+int SecureSocketImpl::waitForSendOrReceive(Poco::Timespan& timeout, int mode)
+{
+	if ((mode & (SocketImpl::SELECT_READ | SocketImpl::SELECT_WRITE)) == 0)
+		throw InvalidArgumentException("waitForSendOrReceive needs SELECT_READ, SELECT_WRITE or both");
+	ScopedLock lock(*_mutex);
+	NonBlockingFilterBIO& filter = nonBlockingFilter();
+
+	const bool wantReceive = (mode & SocketImpl::SELECT_READ) != 0;
+	const bool wantSend = (mode & SocketImpl::SELECT_WRITE) != 0;
+	/// A write that wants to read needs data from the peer while the handshake runs. A read can end the
+	/// handshake first: then the write can go on, and only its length is still kept for the repeat.
+	const int sendWaitsFor = _nowWriteLength != 0 && SSL_in_init(_pSSL) ? SocketImpl::SELECT_READ : SocketImpl::SELECT_WRITE;
+
+	while (true)
+	{
+		/// The queued bytes leave also while the caller waits only for data: the peer can wait for them.
+		const bool queued = !filter.sendQueued();
+
+		/// Not `SSL_has_pending`: it is true for a part of a record too, and the caller would spin.
+		if (wantReceive && SSL_pending(_pSSL) > 0)
+		{
+			if (!wantSend)
+				return SocketImpl::SELECT_READ;
+			Poco::Timespan noWait(0);
+			return SocketImpl::SELECT_READ | (_pSocket->waitForSendOrReceive(noWait, sendWaitsFor) ? SocketImpl::SELECT_WRITE : 0);
+		}
+
+		const int socketMode = (wantReceive ? SocketImpl::SELECT_READ : 0) | (wantSend ? sendWaitsFor : 0)
+			| (queued ? SocketImpl::SELECT_WRITE : 0);
+		const int socketReady = _pSocket->waitForSendOrReceive(timeout, socketMode);
+		if (socketReady == 0)
+			return 0;
+
+		int ready = 0;
+		if (wantReceive && (socketReady & SocketImpl::SELECT_READ))
+			ready |= SocketImpl::SELECT_READ;
+		if (wantSend && (socketReady & sendWaitsFor))
+			ready |= SocketImpl::SELECT_WRITE;
+		if (ready != 0)
+			return ready;
+		/// Only the queue can move: send it, and wait again for the rest of the timeout.
+	}
+}
+
+
+int SecureSocketImpl::sendNow(const void* buffer, int length)
+{
+	if (length <= 0)
+		throw InvalidArgumentException("sendNow needs a positive length");
+	ScopedLock lock(*_mutex);
+	NonBlockingFilterBIO& filter = nonBlockingFilter();
+	if (holdsSendError())
+		return -1;
+
+	NonBlockingFilterBIO::NonBlockingScope scope(filter);
+	if (!filter.sendQueued())
+		return 0;
+	if (holdsSendError())
+		return -1;
+
+	const int writeLength = _nowWriteLength != 0 ? _nowWriteLength : std::min(length, SSL3_RT_MAX_PLAIN_LENGTH);
+	if (writeLength > length)
+		throw Poco::IllegalStateException("sendNow must repeat a write that wants to read with at least the same length");
+
+	/// Outside the OpenSSL call: the wait can suspend a fiber, which can resume on another thread.
+	_pSocket->throttleSend(static_cast<size_t>(writeLength), true);
+
+	SSLOperationResult result = performSSLOperation(_pSSL, [this, buffer, writeLength]
+	{
+		return SSL_write(_pSSL, buffer, writeLength);
+	});
+	try
+	{
+		filter.rethrowCaught();
+	}
+	catch (...)
+	{
+		_fatalError = true;
+		throw;
+	}
+
+	if (result.rc > 0)
+	{
+		_nowWriteLength = 0;
+		/// The filter dropped the bytes after a transport error.
+		if (holdsSendError())
+			return -1;
+		_pSocket->useSendThrottlerBudget(result.rc);
+		return result.rc;
+	}
+	if (result.sslError == SSL_ERROR_WANT_READ)
+	{
+		_nowWriteLength = writeLength;
+		return 0;
+	}
+	const int rc = handleError(result.rc, result.sslError, result.socketError, result.errorCode);
+	if (rc == 0)
+		throw SSLConnectionUnexpectedlyClosedException();
+	/// The filter never asks OpenSSL to repeat a write in the non-blocking mode.
+	throw Poco::IllegalStateException("SSL_write of sendNow wants to write again");
+}
+
+
+int SecureSocketImpl::receiveNow(void* buffer, int length)
+{
+	if (length <= 0)
+		throw InvalidArgumentException("receiveNow needs a positive length");
+	ScopedLock lock(*_mutex);
+	NonBlockingFilterBIO& filter = nonBlockingFilter();
+
+	/// Outside the OpenSSL call, and counted in plaintext, as `receiveBytes` does.
+	_pSocket->throttleRecv(static_cast<size_t>(length), false);
+	const int rc = readNow(filter, buffer, length);
+	if (rc > 0)
+		_pSocket->useRecvThrottlerBudget(rc);
+	return rc;
+}
+
+
+int SecureSocketImpl::readNow(NonBlockingFilterBIO& filter, void* buffer, int length)
+{
+	if (_nowReceiveEnded)
+		return -1;
+
+	NonBlockingFilterBIO::NonBlockingScope scope(filter);
+	SSLOperationResult result = performSSLOperation(_pSSL, [this, buffer, length]
+	{
+		return SSL_read(_pSSL, buffer, length);
+	});
+	try
+	{
+		filter.rethrowCaught();
+	}
+	catch (...)
+	{
+		_fatalError = true;
+		throw;
+	}
+
+	if (result.rc > 0)
+		return result.rc;
+	switch (result.sslError)
+	{
+	case SSL_ERROR_WANT_READ:
+	case SSL_ERROR_WANT_WRITE:
+		return 0;
+	case SSL_ERROR_ZERO_RETURN:
+		/// `close_notify`, or the end of the stream: the context sets `SSL_OP_IGNORE_UNEXPECTED_EOF`.
+		_nowReceiveEnded = true;
+		return -1;
+	default:
+		/// Throws, except for a server that ignores a peer that closed without `close_notify`.
+		handleError(result.rc, result.sslError, result.socketError, result.errorCode);
+		_nowReceiveEnded = true;
+		return -1;
+	}
+}
+
+
+void SecureSocketImpl::throwHeldSendError()
+{
+	ScopedLock lock(*_mutex);
+	_pSocket->throwHeldSendError();
+}
+
+
 int SecureSocketImpl::completeHandshake()
 {
 	return completeHandshakeImpl(false);
+}
+
+
+SecureSocketImpl::HandshakeDriver::HandshakeDriver(SecureSocketImpl & impl_)
+	: impl(impl_), drives(impl_._pSocket->getBlocking() && impl_._pSocket->supportsNonBlocking())
+{
+	if (drives)
+	{
+		impl._pSocket->setBlocking(false);
+		impl._drivingHandshake = true;
+	}
+}
+
+
+SecureSocketImpl::HandshakeDriver::~HandshakeDriver()
+{
+	if (!drives)
+		return;
+
+	impl._drivingHandshake = false;
+	try
+	{
+		impl._pSocket->setBlocking(true);
+	}
+	catch (...)
+	{
+		DB::tryLogCurrentException("SecureSocketImpl", "Cannot restore the blocking mode after the handshake");
+	}
 }
 
 
@@ -538,6 +786,10 @@ int SecureSocketImpl::completeHandshakeImpl(bool verifyPeer)
 	HandshakeProfileEventCounter handshakeCounter(SSL_is_server(_pSSL) != 0);
 
 	int rc;
+	/// Non-blocking, so that OpenSSL hands control back with WANT_READ/WANT_WRITE instead of
+	/// reading in its own loop, where only SO_RCVTIMEO applies and only per read.
+	HandshakeDriver handshake_driver(*this);
+
 	try
 	{
 		SSLOperationResult result;
@@ -550,13 +802,13 @@ int SecureSocketImpl::completeHandshakeImpl(bool verifyPeer)
 				return SSL_do_handshake(_pSSL);
 			});
 		}
-		/// `mustRetry` itself throws `Poco::TimeoutException` when a blocking socket runs out of time.
+		/// `mustRetry` itself throws `Poco::TimeoutException` when the budget runs out.
 		while (mustRetry(result.rc, result.sslError, result.socketError, remaining_time));
 		rc = result.rc;
 		if (rc <= 0)
 		{
 			rc = handleError(rc, result.sslError, result.socketError, result.errorCode);
-			if (rc < 0 && _pSocket->getBlocking())
+			if (rc < 0 && waitHere())
 				throw Poco::TimeoutException("SSL handshake timed out");
 			/// A negative `rc` on a non-blocking socket means the handshake wants more data and will be
 			/// resumed by the next read or write, so it has neither succeeded nor failed yet. Zero means
@@ -570,6 +822,12 @@ int SecureSocketImpl::completeHandshakeImpl(bool verifyPeer)
 		/// certificate is accounted as a handshake error rather than as a successful handshake.
 		if (verifyPeer)
 			verifyPeerCertificate();
+	}
+	catch (const Poco::TimeoutException &)
+	{
+		/// `mustRetry` is shared with ordinary reads and writes, so it cannot say this itself.
+		handshakeCounter.failed();
+		throw Poco::TimeoutException("SSL handshake timed out");
 	}
 	catch (...)
 	{
@@ -607,8 +865,7 @@ long SecureSocketImpl::verifyPeerCertificateImpl(const std::string& hostName)
 {
 	ScopedLock lock(*_mutex);
 	Context::VerificationMode mode = _pContext->verificationMode();
-	if (mode == Context::VERIFY_NONE || !_pContext->extendedCertificateVerificationEnabled() ||
-	    (mode != Context::VERIFY_STRICT && isLocalHost(hostName)))
+	if (mode == Context::VERIFY_NONE || !_pContext->extendedCertificateVerificationEnabled())
 		return X509_V_OK;
 
 	// SSL_get1_peer_certificate returns a certificate whose reference count has
@@ -631,6 +888,9 @@ long SecureSocketImpl::verifyPeerCertificateImpl(const std::string& hostName)
             }
         }
         X509_free(pCert);
+        /// `isLocalHost` resolves a host name, so the loopback exemption is checked only when the certificate does not name the host.
+        if (result != X509_V_OK && mode != Context::VERIFY_STRICT && isLocalHost(hostName))
+            result = X509_V_OK;
         return result;
 	}
 	else return X509_V_OK;
@@ -689,8 +949,11 @@ bool SecureSocketImpl::mustRetry(int rc, int sslError, int socketError, Poco::Ti
 		switch (sslError)
 		{
 		case SSL_ERROR_WANT_READ:
-			if (_pSocket->getBlocking())
+			if (waitHere())
 			{
+				/// Charge the wait too, or a peer sending a byte before every timeout never
+				/// depletes the budget.
+				RemainingTimeCounter counter(remaining_time);
 				if (_pSocket->pollImpl(remaining_time, Poco::Net::Socket::SELECT_READ))
 					return true;
 				else
@@ -698,8 +961,9 @@ bool SecureSocketImpl::mustRetry(int rc, int sslError, int socketError, Poco::Ti
 			}
 			break;
 		case SSL_ERROR_WANT_WRITE:
-			if (_pSocket->getBlocking())
+			if (waitHere())
 			{
+				RemainingTimeCounter counter(remaining_time);
 				if (_pSocket->pollImpl(remaining_time, Poco::Net::Socket::SELECT_WRITE))
 					return true;
 				else
@@ -792,6 +1056,17 @@ void SecureSocketImpl::setPeerHostName(const std::string& peerHostName)
 }
 
 
+std::string SecureSocketImpl::getServerNameIndication() const
+{
+	ScopedLock lock(*_mutex);
+	if (!_pSSL)
+		return {};
+
+	const char * serverName = SSL_get_servername(_pSSL, TLSEXT_NAMETYPE_host_name);
+	return serverName ? std::string(serverName) : std::string();
+}
+
+
 void SecureSocketImpl::reset()
 {
 	ScopedLock lock(*_mutex);
@@ -801,6 +1076,10 @@ void SecureSocketImpl::reset()
 		SSL_free(_pSSL);
 		_pSSL = nullptr;
 	}
+	/// The filter was freed with the BIO of `_pSSL`.
+	_nonBlockingFilter = nullptr;
+	_nowWriteLength = 0;
+	_nowReceiveEnded = false;
 	_fatalError = false;
 }
 

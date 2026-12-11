@@ -57,15 +57,18 @@ SETTINGS
     [kafka_compression_codec = '',]
     [kafka_compression_level = -1,]
     [kafka_partition_shard_num = '',]
-    [kafka_shard_count = 0];
+    [kafka_shard_count = 0]
+[DEFINER = user SQL SECURITY DEFINER];
 ```
 
 Required parameters:
 
 - `kafka_broker_list` — A comma-separated list of brokers (for example, `localhost:9092`).
 - `kafka_topic_list` — A list of Kafka topics.
-- `kafka_group_name` — A group of Kafka consumers. Reading margins are tracked for each group separately. If you do not want messages to be duplicated in the cluster, use the same group name everywhere.
+- `kafka_group_name` — A group of Kafka consumers. Reading margins are tracked for each group separately. If you do not want messages to be duplicated in the cluster, use the same group name everywhere. Supports macro expansion (e.g., `'consumers_{replica}'`), which lets each replica use its own consumer group and read all messages.
 - `kafka_format` — Message format. Uses the same notation as the SQL `FORMAT` function, such as `JSONEachRow`. For more information, see the [Formats](/reference/formats/index) section.
+
+The values of `kafka_broker_list`, `kafka_topic_list`, `kafka_group_name`, `kafka_client_id` and `kafka_schema` support macro expansion: `{database}` and `{table}` are replaced with the table's database and name, and other macros such as `{shard}` and `{replica}` are taken from the server's `macros` configuration.
 
 Optional parameters:
 
@@ -90,7 +93,7 @@ Optional parameters:
 - `kafka_commit_on_select` —  Commit messages when select query is made. Default: `false`.
 - `kafka_consumer_acquire_timeout_ms` — Timeout in milliseconds for acquiring a Kafka consumer during direct `SELECT` queries on a `Kafka2` table (with Keeper-based offset storage). When multiple concurrent direct `SELECT` queries run on the same table, each must wait for consumers to become available. The timeout prevents deadlocks when queries hold different subsets of consumers. Default: `30000`.
 - `kafka_max_rows_per_message` — The maximum number of rows written in one kafka message for row-based formats. Default : `1`.
-- `kafka_autodetect_client_rack` — Automatically sets the `client.rack` parameter for `librdkafka` to prefer the nearest Kafka replicas.
+- `kafka_autodetect_client_rack` — Automatically sets the `client.rack` property of the Kafka client to prefer the nearest Kafka replicas.
 Supported sources:
 `AWS_ZONE_ID` for the AWS IMDSv2 availability zone ID, for example `euc1-az1`;
 `AWS_ZONE_NAME` for the AWS IMDSv2 availability zone name, for example `eu-central-1a`;
@@ -100,11 +103,124 @@ Supported sources:
 Default: empty string, disabled.
 Tip: different environments use different availability zone formats. Amazon MSK typically uses zone IDs, so prefer `AWS_ZONE_ID`. Confluent Cloud typically uses zone names, so prefer `AWS_ZONE_NAME`. If unsure, use `AWS_ZONE_NAME_THEN_GCP_ZONE` or check the `broker.rack` value on your cluster.
 Note: Kafka brokers must be configured with `broker.rack` and `replica.selector.class=org.apache.kafka.common.replica.RackAwareReplicaSelector`.
-- `kafka_compression_codec` — Compression codec used for producing messages. Supported: empty string, `none`, `gzip`, `snappy`, `lz4`, `zstd`. In case of empty string the compression codec is not set by the table, thus values from the config files or default value from `librdkafka` will be used. Default: empty string.
+- `kafka_compression_codec` — Compression codec used for producing messages. Supported: empty string, `none`, `gzip`, `snappy`, `lz4`, `zstd`. In case of empty string the compression codec is not set by the table, thus the value from the config files is used, and without it the messages are not compressed. Default: empty string.
 - `kafka_compression_level` — Compression level parameter for algorithm selected by kafka_compression_codec. Higher values will result in better compression at the cost of more CPU usage. Usable range is algorithm-dependent: `[0-9]` for `gzip`; `[0-12]` for `lz4`; only `0` for `snappy`; `[0-12]` for `zstd`; `-1` = codec-dependent default compression level. Default: `-1`.
 - `kafka_map_virtual_columns_on_write` — If enabled, columns with special names `_key`, `_timestamp`, `_headers.name` and `_headers.value` in the table schema are mapped to the corresponding Kafka message metadata on `INSERT` and are excluded from the message payload. See [Mapping columns to Kafka message metadata](#mapping-columns-to-kafka-message-metadata). Default: `false`.
 - `kafka_partition_shard_num` — The current shard number for static partition-to-shard affinity. Must be between 1 and `kafka_shard_count` inclusive. Partitions are assigned by the formula `partition_id % kafka_shard_count == kafka_partition_shard_num - 1`. Supports macro expansion (e.g., `'{shard}'`). Must be used together with `kafka_shard_count`. Only supported with StorageKafka2 (requires `kafka_keeper_path` and `kafka_replica_name`). Default: `''` (disabled).
 - `kafka_shard_count` — Total number of shards participating in consumption. Used together with `kafka_partition_shard_num` to statically assign partitions. Must be used together with `kafka_partition_shard_num`. Only supported with StorageKafka2. Default: `0` (disabled).
+
+## SQL security {#sql-security}
+
+With [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) set to `query`, the schema of a format like `Protobuf` or `CapnProto` comes from a query.
+That query runs on behalf of a user, and the background consumer that pushes messages to materialized views has none.
+`DEFINER` names the user that runs it:
+
+```sql
+CREATE TABLE queue (id Int64, name String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group',
+         kafka_format = 'ProtobufSingle',
+         format_schema_source = 'query',
+         format_schema = 'SELECT schema FROM db.schemas WHERE name = ''Message''',
+         format_schema_message_name = 'Message'
+DEFINER = alice SQL SECURITY DEFINER;
+```
+
+- Only the schema query of the background consumer runs as the definer. Materialized views reading the table and `INSERT`s into it run as before.
+- A query run by a user, such as `INSERT` or a direct `SELECT`, runs the schema query as that user.
+- The definer needs `SELECT` on what the schema query reads. Naming another user requires the `SET DEFINER` privilege.
+- Qualify the tables of the schema query with their database: the consumer looks up a table without one in the server's default database.
+- To set the definer of an existing table, use `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`. `MODIFY SQL SECURITY INVOKER` removes it.
+- A `format_schema` wins over a `kafka_schema`, and a value in the table definition wins over its named collection.
+- A definer is refused when the schema comes from the named collection and the consumer's `format_schema_source` is `query`. The consumer takes it from the table, its named collection or the server's `system_profile`, which defaults to `default_profile`. After the schema moves to the collection, the definer is not used once the table is loaded again.
+- `SQL SECURITY NONE` is not supported.
+
+## TLS and SASL with named collections {#kafka-tls-sasl-named-collections}
+
+The Kafka table engine exposes only a subset of the [properties of the Kafka client](#configuration) as table-level `kafka_*` parameters (for example `kafka_security_protocol`, `kafka_sasl_mechanism`, `kafka_sasl_username`, and `kafka_sasl_password`). **TLS certificate paths, private keys, and key passwords are not table settings**; configure them as properties of the Kafka client.
+
+For `ENGINE = Kafka(named_collection)`:
+
+- Top-level `kafka_*` keys in the named collection are Kafka table-engine settings (brokers, topic, format, and the protocol/SASL settings listed above).
+- Keys with the `kafka.` prefix in `CREATE NAMED COLLECTION`, or nested under `<kafka>` in XML, are properties of the Kafka client. Underscores in the key name are converted to dots (for example `kafka.ssl_ca_location` → `ssl.ca.location`, or `<ssl_ca_location>` under `<kafka>` → `ssl.ca.location`).
+
+When a named collection is used, **the global server `<kafka>` block in `config.xml` is not merged**. Each collection must include every extended property the table needs (including TLS files and `security.protocol` when it is not set via non-empty table `SETTINGS`).
+
+A named collection created with `CREATE NAMED COLLECTION` accepts only the properties on the [allowlist](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp). The allowlist has all properties of the Kafka client except the ones that use a resource of the ClickHouse server:
+
+- Paths of files, libraries, and commands, such as `ssl.ca.location`, `sasl.kerberos.keytab`, `sasl.oauthbearer.assertion.file`, and `plugin.library.paths`.
+- `offset.store.method`, which selects a local file to store offsets.
+- `sasl.oauthbearer.metadata.authentication.type`, which sends the token of the cloud instance of the server to the broker.
+- `internal.termination.signal` and `log.queue`.
+
+If a table uses a collection with one of these properties, ClickHouse returns `BAD_ARGUMENTS`. To use them, define the collection in the server configuration file. This restriction also applies to properties added with `ALTER NAMED COLLECTION` after the table was created.
+
+The host of `sasl.oauthbearer.token.endpoint.url` in a named collection created with SQL must be allowed by [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts), like the brokers.
+
+In a named collection created with SQL, pass the contents of the file instead of its path: `ssl.key.pem`, `ssl.certificate.pem`, `ssl.ca.pem`, `https.ca.pem`, and `sasl.oauthbearer.assertion.private.key.pem`. The value `probe` of `ssl.ca.location` and `https.ca.location` is also accepted, because it is not a path.
+
+A common layout for `SASL_SSL` with client certificates: store the certificates, the private key, and `ssl.key.password` in the named collection; set `kafka_broker_list`, `kafka_topic_list`, `kafka_group_name`, `kafka_format`, and optionally `kafka_sasl_username` / `kafka_sasl_password` in the table `SETTINGS` clause. Both `kafka.security_protocol` and `kafka_security_protocol` set `security.protocol`, and the non-empty table setting wins. If the collection already stores that property, the table setting is a named collection override: it requires `SHOW NAMED COLLECTIONS SECRETS` on the collection, and it fails with `Override not allowed` if the key is `NOT OVERRIDABLE`. The same applies to `kafka_sasl_mechanism`, `kafka_sasl_username`, and `kafka_sasl_password`.
+
+Example with a named collection created with SQL, which contains the certificates and the private key in the PEM format:
+
+```sql
+CREATE NAMED COLLECTION kafka_mtls AS
+    kafka.security_protocol = 'SASL_SSL',
+    kafka.sasl_mechanism = 'PLAIN',
+    kafka.ssl_ca_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_certificate_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_key_pem = '-----BEGIN ENCRYPTED PRIVATE KEY-----
+...
+-----END ENCRYPTED PRIVATE KEY-----',
+    kafka.ssl_key_password = 'secret';
+
+CREATE TABLE queue (
+    id UInt64,
+    payload String
+) ENGINE = Kafka(kafka_mtls)
+SETTINGS
+    kafka_broker_list = 'broker:9092',
+    kafka_topic_list = 'topic',
+    kafka_group_name = 'group',
+    kafka_format = 'JSONEachRow',
+    kafka_sasl_username = 'user',
+    kafka_sasl_password = 'password';
+```
+
+The same extended settings in an XML-defined collection, which can refer to the files instead (the files must exist on every ClickHouse server that runs consumers for the table):
+
+```xml
+<clickhouse>
+    <named_collections>
+        <kafka_mtls>
+            <kafka>
+                <security_protocol>SASL_SSL</security_protocol>
+                <sasl_mechanism>PLAIN</sasl_mechanism>
+                <ssl_ca_location>/etc/clickhouse/certs/ca.pem</ssl_ca_location>
+                <ssl_certificate_location>/etc/clickhouse/certs/client.pem</ssl_certificate_location>
+                <ssl_key_location>/etc/clickhouse/certs/client.key</ssl_key_location>
+                <ssl_key_password>secret</ssl_key_password>
+            </kafka>
+        </kafka_mtls>
+    </named_collections>
+</clickhouse>
+```
+
+For all TLS-related properties and for server-wide defaults without named collections, see [Configuration](#configuration) below.
+
+## OAUTHBEARER/OIDC authentication {#oauthbearer-oidc-authentication}
+
+`OAUTHBEARER` authentication is configured with the [properties of the Kafka client](#configuration). Configure `sasl.oauthbearer.method`, `sasl.oauthbearer.client.id`, `sasl.oauthbearer.client.secret`, `sasl.oauthbearer.token.endpoint.url`, and `sasl.oauthbearer.scope` for the OIDC client credentials flow.
+
+When defining these properties in ClickHouse XML, replace periods with underscores. For example, use `<sasl_oauthbearer_client_id>` for `sasl.oauthbearer.client.id`.
+
+For `ENGINE = Kafka(named_collection)`, the properties of the Kafka client (including OIDC) use the same `kafka.` / `<kafka>` namespace described in [TLS and SASL with named collections](#kafka-tls-sasl-named-collections). The global server `<kafka>` configuration is not merged when a named collection is used, so each collection must include all required OIDC properties. See [Kafka named collections](/concepts/features/configuration/server-config/named-collections#oauthbearer-oidc-authentication) for a complete example.
 
 Examples:
 
@@ -203,6 +319,24 @@ Example, using [named collections](/concepts/features/configuration/server-confi
 ```
 To improve performance, received messages are grouped into blocks the size of [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size). If the block wasn't formed within [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms) milliseconds, the data will be flushed to the table regardless of the completeness of the block.
 
+The following table settings control how often the consumed data is written to the materialized views:
+
+- `kafka_max_block_size` — a block is flushed as soon as it has this many rows. Default: `max_insert_block_size` divided by `kafka_num_consumers`.
+- `kafka_flush_interval_ms` — a block is flushed after this time even if it is not full. Default: [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms) (7500 ms). Decrease it to reduce the delay between producing a message and seeing it in the target table.
+- `kafka_consumer_reschedule_ms` — when there are no new messages, the engine waits this long before polling again. Default: `500` ms.
+
+These are settings of the Kafka table, set in its `SETTINGS` clause. They cannot be set in the `<kafka>` section of the server configuration file: every key there is a property of the Kafka client (see [Configuration](#configuration)), so for example `<flush_interval_ms>` is not a ClickHouse setting there.
+
+```sql
+CREATE TABLE queue (timestamp UInt64, level String, message String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group1',
+         kafka_format = 'JSONEachRow',
+         kafka_flush_interval_ms = 1000;
+```
+
 To stop receiving topic data or to change the conversion logic, detach the materialized view:
 
 ```sql
@@ -256,7 +390,17 @@ Similar to GraphiteMergeTree, the Kafka engine supports extended configuration u
 </kafka>
 ```
 
-For a list of possible configuration options, see the [librdkafka configuration reference](https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md). Use the underscore (`_`) instead of a dot in the ClickHouse configuration. For example, `check.crcs=true` will be `<check_crcs>true</check_crcs>`.
+ClickHouse uses its own implementation of the Kafka client. Its configuration options have the names and the meaning of the [configuration properties of librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md), the library that ClickHouse used before, so that the existing configurations keep working. Use the underscore (`_`) instead of a dot in the ClickHouse configuration. For example, `check.crcs=true` will be `<check_crcs>true</check_crcs>`.
+
+Every property is one of:
+
+- Supported. These are the properties of the connections (including TLS and SASL), of the consumer groups, of fetching, and of producing.
+- Accepted and not used. Such a property tunes an internal mechanism of librdkafka that the client does not have, for example its queues and sockets (`queued.min.messages`, `socket.keepalive.enable`) or its debug contexts (`debug`). The value is checked, and the names of such properties are written to the server log.
+- Refused with an exception. Such a property asks for something that the client cannot do: transactions and the idempotent producer (`transactional.id`, `enable.idempotence`), the `cooperative-sticky` assignment strategy, the `consumer` group protocol, a keystore (`ssl.keystore.location`), a choice of cipher suites (`ssl.cipher.suites`), and the `OAUTHBEARER` methods other than `oidc`. Unknown properties and invalid values are refused as well.
+
+An `INSERT` into a Kafka table does not fail at once when the brokers are not reachable: its messages wait for the brokers for `message.timeout.ms` (5 minutes by default), and for a topic that the brokers do not know, for `topic.metadata.propagation.max.ms` (30 seconds by default). The producer does not keep a queue of messages: when the brokers do not take the messages as fast as the `INSERT` produces them, the `INSERT` waits. Hence `queue.buffering.max.messages` and `queue.buffering.max.kbytes` are accepted and not used.
+
+The client works with the brokers of Kafka 0.11 and newer. A subscription to the topics that match a regular expression is not supported.
 
 ### AWS MSK IAM Authentication {#kafka-aws-msk-iam}
 
@@ -291,7 +435,7 @@ The AWS region is automatically extracted from the broker endpoint using pattern
 
 **AWS Credentials:**
 
-Credentials are always loaded from `~/.aws/credentials` and `~/.aws/config` (AWS profile files) when present. To also enable EC2 instance profiles, environment variables (`AWS_ACCESS_KEY_ID`, etc.), ECS task roles, and other automatic credential sources, add to your server configuration:
+By default, the server does not resolve any AWS credentials for `AWS_MSK_IAM`, and authentication fails with `AWS credentials are empty or expired`. To let the server authenticate with its ambient AWS identity, add to your server configuration:
 
 ```xml
 <kafka>
@@ -299,7 +443,15 @@ Credentials are always loaded from `~/.aws/credentials` and `~/.aws/config` (AWS
 </kafka>
 ```
 
+The ambient credential sources are: environment variables (`AWS_ACCESS_KEY_ID`, etc.), EC2 instance profiles (IMDS), IAM roles for service accounts (IRSA), ECS task roles, SSO, and the `~/.aws/credentials` and `~/.aws/config` profile files.
+
 This setting can only be configured by server administrators. Default: `false`.
+
+<Warning>
+This setting is unsafe. When it is enabled, every user with the `KAFKA` source grant and `CREATE TABLE` can select the `AWS_MSK_IAM` mechanism, the broker list, and the AWS region in table settings. The server then signs a `kafka-cluster:Connect` token with its own AWS identity and sends the token to the user-chosen broker. The token contains the AWS access key ID and the full STS session token, and the receiving host can replay it against MSK clusters in that region as the server.
+
+Enable this setting only if you trust every user who can create Kafka tables with the server's AWS identity. Restrict the hosts that Kafka tables can connect to with [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts), which is empty (allow all hosts) by default.
+</Warning>
 
 **PrivateLink and Custom DNS:**
 

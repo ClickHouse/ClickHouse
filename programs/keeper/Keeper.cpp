@@ -27,7 +27,6 @@
 #include <base/Numa.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/Net/TCPServerParams.h>
-#include <Poco/Net/TCPServer.h>
 #include <Poco/Util/HelpFormatter.h>
 #include <Poco/Environment.h>
 #include <sys/stat.h>
@@ -249,47 +248,47 @@ struct KeeperHTTPContext : public IHTTPContext
         : context(std::move(context_))
     {}
 
-    uint64_t getMaxHstsAge() const override
+    [[nodiscard]] uint64_t getMaxHstsAge() const override
     {
         return context->getConfigRef().getUInt64("keeper_server.hsts_max_age", 0);
     }
 
-    uint64_t getMaxUriSize() const override
+    [[nodiscard]] uint64_t getMaxUriSize() const override
     {
         return context->getConfigRef().getUInt64("keeper_server.http_max_uri_size", 1048576);
     }
 
-    uint64_t getMaxFields() const override
+    [[nodiscard]] uint64_t getMaxFields() const override
     {
         return context->getConfigRef().getUInt64("keeper_server.http_max_fields", 1000000);
     }
 
-    uint64_t getMaxFieldNameSize() const override
+    [[nodiscard]] uint64_t getMaxFieldNameSize() const override
     {
         return context->getConfigRef().getUInt64("keeper_server.http_max_field_name_size", 128 * 1024);
     }
 
-    uint64_t getMaxFieldValueSize() const override
+    [[nodiscard]] uint64_t getMaxFieldValueSize() const override
     {
         return context->getConfigRef().getUInt64("keeper_server.http_max_field_value_size", 128 * 1024);
     }
 
-    uint64_t getMaxRequestHeaderSize() const override
+    [[nodiscard]] uint64_t getMaxRequestHeaderSize() const override
     {
         return context->getConfigRef().getUInt64("keeper_server.http_max_request_header_size", 0);
     }
 
-    Poco::Timespan getHeadersReadTimeout() const override
+    [[nodiscard]] Poco::Timespan getHeadersReadTimeout() const override
     {
         return {context->getConfigRef().getInt64("keeper_server.http_headers_read_timeout", 0), 0};
     }
 
-    Poco::Timespan getReceiveTimeout() const override
+    [[nodiscard]] Poco::Timespan getReceiveTimeout() const override
     {
         return {context->getConfigRef().getInt64("keeper_server.http_receive_timeout", DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC), 0};
     }
 
-    Poco::Timespan getSendTimeout() const override
+    [[nodiscard]] Poco::Timespan getSendTimeout() const override
     {
         return {context->getConfigRef().getInt64("keeper_server.http_send_timeout", DBMS_DEFAULT_SEND_TIMEOUT_SEC), 0};
     }
@@ -423,7 +422,7 @@ try
     /// Don't want to use DNS cache
     DNSResolver::instance().setDisableCacheFlag();
 
-    Poco::ThreadPool server_pool(3, config().getUInt("max_connections", 1024));
+    TCPServerThreadPool server_pool(config().getUInt("max_connections", 1024));
     std::mutex servers_lock;
     auto servers = std::make_shared<std::vector<ProtocolServerAdapter>>();
 
@@ -451,7 +450,8 @@ try
             std::lock_guard lock(servers_lock);
             metrics.reserve(servers->size());
             for (const auto & server : *servers)
-                metrics.emplace_back(ProtocolServerMetrics{server.getPortName(), server.currentThreads(), server.refusedConnections()});
+                metrics.emplace_back(ProtocolServerMetrics{
+                    server.getPortName(), server.getProtocolType(), server.currentThreads(), server.refusedConnections()});
             return metrics;
         },
         /*update_jemalloc_epoch_=*/memory_worker.getSource() != MemoryWorker::MemoryUsageSource::Jemalloc,
@@ -498,10 +498,12 @@ try
 
             Poco::Net::TCPServerParams::Ptr tcp_params = new Poco::Net::TCPServerParams;
             tcp_params->setNoDelay(tcp_nodelay);
+            tcp_params->setMaxQueued(config().getUInt("listen_backlog", 64));
 
             servers->emplace_back(
                 listen_host,
                 port_name,
+                ServerType::Type::END,
                 "Keeper (tcp): " + address.toString(),
                 std::make_unique<TCPServer>(
                     new KeeperTCPHandlerFactory(
@@ -520,10 +522,12 @@ try
 
             Poco::Net::TCPServerParams::Ptr tcp_params = new Poco::Net::TCPServerParams;
             tcp_params->setNoDelay(tcp_nodelay);
+            tcp_params->setMaxQueued(config().getUInt("listen_backlog", 64));
 
             servers->emplace_back(
                 listen_host,
                 secure_port_name,
+                ServerType::Type::END,
                 "Keeper with secure protocol (tcp_secure): " + address.toString(),
                 std::make_unique<TCPServer>(
                     new KeeperTCPHandlerFactory(
@@ -541,6 +545,7 @@ try
         Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
         http_params->setTimeout(http_context->getReceiveTimeout());
         http_params->setKeepAliveTimeout(keep_alive_timeout);
+        http_params->setMaxQueued(config.getUInt("listen_backlog", 64));
 
         /// Prometheus (if defined and not setup yet with http_port)
         port_name = "prometheus.port";
@@ -563,6 +568,7 @@ try
                     servers->emplace_back(
                         listen_host,
                         port_name,
+                        ServerType::Type::PROMETHEUS,
                         "Prometheus: http://" + address.toString(),
                         std::make_unique<HTTPServer>(
                             std::move(my_http_context), handler_factory, server_pool, socket, http_params));
@@ -586,6 +592,7 @@ try
                 servers->emplace_back(
                     listen_host,
                     port_name,
+                    ServerType::Type::END,
                     "HTTP Control: http://" + address.toString(),
                     std::make_unique<HTTPServer>(
                         std::move(my_http_context),
@@ -616,6 +623,7 @@ try
                 servers->emplace_back(
                     listen_host,
                     port_name,
+                    ServerType::Type::END,
                     "HTTPS Control: https://" + address.toString(),
                     std::make_unique<HTTPServer>(
                         std::move(my_http_context),
@@ -630,14 +638,6 @@ try
             });
         }
     }
-
-    for (auto & server : *servers)
-    {
-        server.start();
-        LOG_INFO(log, "Listening for {}", server.getDescription());
-    }
-
-    async_metrics.start();
 
     Coordination::EventPtr unused_event = std::make_shared<Poco::Event>();
 
@@ -741,7 +741,7 @@ try
         global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
 
         /// Wait server pool to avoid use-after-free of destroyed context in the handlers
-        server_pool.joinAll();
+        server_pool.wait();
 
         LOG_DEBUG(log, "Destroyed global context.");
 
@@ -752,8 +752,18 @@ try
         }
     });
 
+    for (auto & server : *servers)
+    {
+        server.start();
+        LOG_INFO(log, "Listening for {}", server.getDescription());
+    }
 
     buildLoggers(config(), logger());
+
+    /// Start the metrics only after the loggers are rebuilt: `buildLoggers` replaces the log channel and registers its
+    /// queues, and the metrics read them.
+    async_metrics.start();
+
     main_config_reloader->start();
 
     std::optional<CgroupsMemoryUsageObserver> cgroups_memory_usage_observer;

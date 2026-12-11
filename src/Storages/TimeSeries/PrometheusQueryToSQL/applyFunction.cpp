@@ -4,17 +4,22 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyClampFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyDateTimeFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionAbsent.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionDoubleExponentialSmoothing.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionPredictLinear.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionQuantileOverTime.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionScalar.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionSort.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionTimestamp.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionVector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyHistogramQuantile.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyLabelManipulationFunction.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyMinMaxOfFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentMathFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyRoundFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromFunctionPi.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromFunctionTime.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/fromQueryContextFunction.h>
 
 
 namespace DB::ErrorCodes
@@ -37,6 +42,9 @@ SQLQueryPiece applyFunction(
     if (isFunctionScalar(function_name))
         return applyFunctionScalar(function_node, std::move(arguments), context);
 
+    if (isQueryContextFunction(function_name))
+        return fromQueryContextFunction(function_node, std::move(arguments), context);
+
     if (isFunctionTime(function_name))
         return fromFunctionTime(function_node, std::move(arguments), context);
 
@@ -51,6 +59,9 @@ SQLQueryPiece applyFunction(
 
     if (isClampFunction(function_name))
         return applyClampFunction(function_node, std::move(arguments), context);
+
+    if (isMinMaxOfFunction(function_name))
+        return applyMinMaxOfFunction(function_node, std::move(arguments), context);
 
     if (isRoundFunction(function_name))
         return applyRoundFunction(function_node, std::move(arguments), context);
@@ -67,13 +78,22 @@ SQLQueryPiece applyFunction(
     if (isFunctionQuantileOverTime(function_name))
         return applyFunctionQuantileOverTime(function_node, std::move(arguments), context);
 
+    if (isFunctionTimestamp(function_name))
+        return applyFunctionTimestamp(function_node, std::move(arguments), context);
+
     if (isFunctionOverRange(function_name))
         return applyFunctionOverRange(function_node, std::move(arguments), context);
 
     if (isHistogramQuantile(function_name))
         return applyHistogramQuantile(function_node, std::move(arguments), context);
 
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Function {} is not implemented", function_name);
+    if (isFunctionDoubleExponentialSmoothing(function_name))
+        return applyFunctionDoubleExponentialSmoothing(function_node, std::move(arguments), context);
+
+    if (isFunctionSort(function_name))
+        return applyFunctionSort(function_node, std::move(arguments), context);
+
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{} is not implemented", function_node->getTypeAndName());
 }
 
 }

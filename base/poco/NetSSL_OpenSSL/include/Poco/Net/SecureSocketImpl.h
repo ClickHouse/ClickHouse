@@ -35,6 +35,9 @@ namespace Net
 {
 
 
+    class NonBlockingFilterBIO;
+
+
     class HostEntry;
 
 
@@ -174,6 +177,16 @@ namespace Net
         const std::string & getPeerHostName() const;
         /// Returns the peer host name.
 
+        std::string getServerNameIndication() const;
+        /// Returns the host name of the Server Name Indication (SNI) extension of this connection.
+        ///
+        /// On a server-side socket this is the name that the client asked for in its ClientHello,
+        /// or an empty string if the client sent none. It is known once the SSL handshake has been
+        /// performed; before that an empty string is returned.
+        ///
+        /// A connection that resumes a session of TLS 1.2 or older reports the name of the handshake
+        /// that established the session: OpenSSL does not take the name from a resuming ClientHello.
+
         Session::Ptr currentSession();
         /// Returns the SSL session of the current connection,
         /// for reuse in a future connection (if session caching
@@ -203,6 +216,19 @@ namespace Net
         /// Returns the blocking mode of the socket.
         /// This method will only work if the blocking modes of
         /// the socket are changed via the setBlocking method!
+
+        bool needHandshake() const { return _needHandshake; }
+        /// Returns true while the handshake is still owed, so that a caller
+        /// can tell that any I/O it starts would run the handshake first.
+
+        int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
+        int sendNow(const void * buffer, int length);
+        int receiveNow(void * buffer, int length);
+        void throwHeldSendError();
+        /// The non-blocking calls of `SocketImpl` after the handshake; the first call installs a
+        /// `NonBlockingFilterBIO`. `sendNow` writes one record at a time, only into an empty queue.
+        /// The wait also reports data that OpenSSL has decrypted (`SSL_pending`). The wait and a
+        /// blocking receive send the queued bytes while they wait for data.
 
 
         void setBioMethod(const BIO_METHOD * method);
@@ -256,6 +282,23 @@ namespace Net
         /// not become readable or writable within the sockets
         /// receive or send timeout.
 
+        /// Whether waiting for the peer is this class's job rather than the caller's.
+        bool waitHere() const { return _drivingHandshake || _pSocket->getBlocking(); }
+
+        /// Makes the socket non-blocking for one handshake, so that OpenSSL yields instead of
+        /// reading in its own loop, and restores the mode afterwards. A socket that does its
+        /// own waiting is left alone.
+        class HandshakeDriver
+        {
+        public:
+            explicit HandshakeDriver(SecureSocketImpl & impl_);
+            ~HandshakeDriver();
+
+        private:
+            SecureSocketImpl & impl;
+            const bool drives;
+        };
+
         int handleError(int rc, int sslError, int socketError, unsigned long errorCode);
         /// Handles an SSL error by throwing an appropriate exception.
 
@@ -291,6 +334,12 @@ namespace Net
         Context::Ptr _pContext;
         bool _needHandshake;
         bool _fatalError;
+        bool _pendingWrite = false;
+        /// Whether the last `SSL_write` returned `SSL_ERROR_WANT_WRITE`. OpenSSL keeps that record pending
+        /// until `SSL_write` is retried, even after other operations change what `SSL_get_error` reports.
+        bool _drivingHandshake = false;
+        /// Set while completeHandshakeImpl runs the handshake on a socket it made non-blocking, so
+        /// that waiting for the peer stays this class's job rather than the caller's.
         std::string _peerHostName;
         Session::Ptr _pSession;
         const BIO_METHOD * _bioMethod = nullptr;
@@ -300,6 +349,21 @@ namespace Net
 
         Poco::Timespan getMaxTimeoutOrLimit();
         //// Return max(send, receive) if non zero, otherwise maximum timeout
+
+        NonBlockingFilterBIO & nonBlockingFilter();
+        /// Installs the filter on the first call.
+
+        bool holdsSendError() const;
+
+        int readNow(NonBlockingFilterBIO & filter, void * buffer, int length);
+        /// `SSL_read` through the filter in the non-blocking mode, without the throttler.
+
+        NonBlockingFilterBIO * _nonBlockingFilter = nullptr;
+        /// Owned by the BIO of `_pSSL`.
+        int _nowWriteLength = 0;
+        /// The length of an `SSL_write` of `sendNow` that wants to read: OpenSSL needs it repeated.
+        /// Whether the write still needs data is `SSL_in_init`, not this length.
+        bool _nowReceiveEnded = false;
     };
 
 

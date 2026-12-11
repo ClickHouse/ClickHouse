@@ -192,18 +192,12 @@ void ConstantJoin::updatePeakAllocatedSizeIfNeeded()
     peak_allocated_size = std::max(peak_allocated_size, allocated_size + selected_right_row_size);
 }
 
-bool ConstantJoin::addBlockToJoin(const Block & source_block, bool check_limits)
-{
-    return addBlockToJoin(source_block, source_block.rows(), check_limits);
-}
-
-bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, bool check_limits)
+bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, JoinBuildContext context)
 {
     const bool select_right_row_mode = plan.right_rows_to_join == OutputPlan::RightRowsToJoin::SelectedRowOnly;
 
-    size_t rows = source_block.rows();
-    if (rows == 0 && num_rows != 0 && !source_block.columns())
-        rows = num_rows;
+    chassert(!source_block.columns() || num_rows == source_block.rows());
+    const size_t rows = num_rows;
 
     total_rows_to_join += rows;
 
@@ -262,7 +256,7 @@ bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, b
 
     storeRightBlock(std::move(block_to_save), rows);
 
-    if (!check_limits)
+    if (!context.joinChecksLimits())
         return true;
 
     return table_join->sizeLimits().check(getTotalRowCount(), getTotalByteCount(), "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
@@ -367,22 +361,19 @@ void ConstantJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join)
 
     Int64 current_memory_usage = JoinCommon::getCurrentQueryMemoryUsage();
     Int64 query_memory_usage_delta = current_memory_usage - memory_usage_before_adding_blocks;
-    Int64 max_total_bytes_for_query = memory_usage_before_adding_blocks ? table_join->getMaxMemoryUsage() : 0;
 
     auto max_total_bytes_in_join = table_join->sizeLimits().max_bytes;
 
-    shrink_blocks = (max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2)
-        || (max_total_bytes_for_query && query_memory_usage_delta > max_total_bytes_for_query / 2);
+    shrink_blocks = max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2;
     if (!shrink_blocks)
         return;
 
     LOG_DEBUG(
         log,
-        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} {} by memory tracker",
+        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} by memory tracker",
         ReadableSize(total_bytes_in_join),
         max_total_bytes_in_join ? fmt::format("/ {}", ReadableSize(max_total_bytes_in_join)) : "",
-        ReadableSize(query_memory_usage_delta),
-        max_total_bytes_for_query ? fmt::format("/ {}", ReadableSize(max_total_bytes_for_query)) : "");
+        ReadableSize(query_memory_usage_delta));
 
     for (auto & stored_block : right_blocks)
     {
@@ -537,7 +528,7 @@ protected:
         bytes_added = 0;
     }
 
-    bool outputBlockIsFull() const
+    [[nodiscard]] bool outputBlockIsFull() const
     {
         return (join.max_joined_block_rows && rows_added > join.max_joined_block_rows)
             || (join.max_joined_block_bytes && bytes_added > join.max_joined_block_bytes);

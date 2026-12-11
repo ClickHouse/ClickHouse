@@ -10,6 +10,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Optional
 
@@ -22,15 +23,16 @@ FLOAT_FRACTION = 0.00001
 FLOAT_MARGIN = 0.0001
 
 _DURATION_TOKEN = re.compile(r"([0-9]*\.?[0-9]+)(ms|s|m|h|d|w|y)")
-_UNITS = {
-    "ms": 0.001,
-    "s": 1.0,
-    "m": 60.0,
-    "h": 3600.0,
-    "d": 86400.0,
-    "w": 604800.0,
-    "y": 365 * 86400.0,
+_UNITS_NS = {
+    "ms": 1_000_000,
+    "s": 1_000_000_000,
+    "m": 60 * 1_000_000_000,
+    "h": 3600 * 1_000_000_000,
+    "d": 86400 * 1_000_000_000,
+    "w": 604800 * 1_000_000_000,
+    "y": 365 * 86400 * 1_000_000_000,
 }
+NS_PER_SECOND = 1_000_000_000
 _LABEL_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
 _MATCHER_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|!=|=)\s*"((?:[^"\\]|\\.)*)"')
 _METRIC_NAME_RE = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
@@ -40,9 +42,10 @@ _EXPAND_RE = re.compile(
     re.IGNORECASE,
 )
 _REPEAT_RE = re.compile(rf"^({_NUMBER_RE})x([0-9]+)$", re.IGNORECASE)
+_OMITTED_REPEAT_RE = re.compile(r"^_x([0-9]+)$")
 _DURATION_VALUE_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?)(?:ms|s|m|h|d|w|y)")
 _COMMAND_START = re.compile(
-    r"^(load(?:_with_nhcb)?|clear|eval_fail|eval)\b", re.IGNORECASE
+    r"^(load(?:_with_nhcb)?|clear|eval(?:_(?:fail|warn|info|ordered))?)\b", re.IGNORECASE
 )
 
 
@@ -118,9 +121,13 @@ class EvalCase:
         if self.annotation_asserts:
             return "annotation_assertion"
         query_names = set(_METRIC_NAME_RE.findall(self.expr))
+        try:
+            selectors = parse_selectors(self.expr)
+        except PromqltestParseError:
+            selectors = []  # an invalid escape, so the query fails and selects nothing
         if any(
             selector_matches(matchers, labels)
-            for matchers in parse_selectors(self.expr)
+            for matchers in selectors
             for labels in self.native_hist_series
         ):
             return "query_uses_native_histogram_metric"
@@ -134,7 +141,7 @@ class EvalCase:
 
 @dataclass
 class LoadBlock:
-    interval_s: float
+    interval_ns: int
     series: list[SeriesSpec]
     with_nhcb: bool = False
     line: int = 0
@@ -169,26 +176,69 @@ def snapshot_test_files(snapshot_dir: Path = SNAPSHOT_DIR) -> list[Path]:
     return [testdata / name for name in meta["included_files"]]
 
 
-def parse_duration(text: str) -> float:
+def parse_duration_ns(text: str) -> int:
+    """Parse a promqltest duration into whole nanoseconds.
+
+    The decimal digits of the text are kept exact, so a load interval such as
+    ``1ms`` or ``10s53ms`` multiplies into exact sample timestamps.
+    """
     s = text.strip()
     if not s:
         raise PromqltestParseError("empty duration")
     if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", s):
-        return float(s)
-    total = 0.0
+        return int(Decimal(s) * NS_PER_SECOND)
+    total = Decimal(0)
     pos = 0
     for m in _DURATION_TOKEN.finditer(s):
         if m.start() != pos:
             raise PromqltestParseError(f"invalid duration {text!r}")
-        total += float(m.group(1)) * _UNITS[m.group(2)]
+        total += Decimal(m.group(1)) * _UNITS_NS[m.group(2)]
         pos = m.end()
     if pos != len(s):
         raise PromqltestParseError(f"invalid duration {text!r}")
-    return total
+    return int(total)
+
+
+def parse_duration(text: str) -> float:
+    return parse_duration_ns(text) / NS_PER_SECOND
+
+
+_LABEL_ESCAPE_RE = re.compile(r"\\(x[0-9a-fA-F]{2}|[0-7]{3}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.?)")
+_LABEL_ESCAPES = {
+    "a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\", '"': '"'
+}
+
+
+def _unescape_label_escape(m: re.Match) -> bytes:
+    esc = m.group(1)
+    if esc in _LABEL_ESCAPES:
+        return _LABEL_ESCAPES[esc].encode()
+    if len(esc) < 3:
+        raise PromqltestParseError(f"invalid escape sequence {m.group(0)!r}")
+    code = int(esc, 8) if esc[0].isdigit() else int(esc[1:], 16)
+    if esc[0] not in "uU":
+        # \x and octal escapes are raw bytes, which together must form valid UTF-8.
+        if code > 0xFF:
+            raise PromqltestParseError(f"invalid escape sequence {m.group(0)!r}")
+        return bytes([code])
+    if code > 0x10FFFF or 0xD800 <= code < 0xE000:
+        raise PromqltestParseError(f"invalid escape sequence {m.group(0)!r}")
+    return chr(code).encode()
 
 
 def _unescape_label(value: str) -> str:
-    return value.replace(r"\\", "\\").replace(r"\"", '"').replace(r"\n", "\n")
+    # Decode a double-quoted PromQL string in one pass, as Prometheus does (strutil.Unquote).
+    out = bytearray()
+    pos = 0
+    for m in _LABEL_ESCAPE_RE.finditer(value):
+        out += value[pos:m.start()].encode()
+        out += _unescape_label_escape(m)
+        pos = m.end()
+    out += value[pos:].encode()
+    try:
+        return out.decode()
+    except UnicodeDecodeError as e:
+        raise PromqltestParseError(f"invalid UTF-8 in label {value!r}") from e
 
 
 def _skip_quoted_braces(s: str, start: int) -> int:
@@ -350,6 +400,11 @@ def tokenize_samples(raw: str) -> list[str]:
 def expand_sample_token(token: str) -> list[Sample]:
     if token == "_":
         return [Sample(offset_index=0, value=None, missing=True, raw=token)]
+    m = _OMITTED_REPEAT_RE.match(token)
+    if m:
+        # Unlike `axN`, which expands to N+1 values, `_xN` expands to exactly N omitted samples.
+        count = int(m.group(1))
+        return [Sample(offset_index=i, value=None, missing=True, raw=token) for i in range(count)]
     if token.lower() == "stale":
         return [Sample(offset_index=0, value=float("nan"), stale=True, raw=token)]
     if token.startswith("{{") or "{{" in token:
@@ -371,8 +426,12 @@ def expand_sample_token(token: str) -> list[Sample]:
         step = _parse_number(m.group(3)) * sign
         extra = int(m.group(4))
         out = []
+        # The step is added repeatedly, as Prometheus does, not multiplied: `0+99.01x100` then ends at
+        # 9901.000000000016, so a following 9901 is a counter reset.
+        value = start
         for i in range(extra + 1):
-            out.append(Sample(offset_index=i, value=start + step * i, raw=token))
+            out.append(Sample(offset_index=i, value=value, raw=token))
+            value += step
         return out
     m = _REPEAT_RE.match(token)
     if m:
@@ -508,9 +567,9 @@ def parse_test_file(path: Path) -> list[Scenario]:
             name = cmd.group(1).lower()
             if name in ("load", "load_with_nhcb"):
                 tokens = stripped.split()
-                interval = parse_duration(tokens[1]) if len(tokens) > 1 else 0.0
+                interval = parse_duration_ns(tokens[1]) if len(tokens) > 1 else 0
                 with_nhcb = name == "load_with_nhcb" or "with_nhcb" in tokens
-                block = LoadBlock(interval_s=interval, series=[], with_nhcb=with_nhcb, line=line_no)
+                block = LoadBlock(interval_ns=interval, series=[], with_nhcb=with_nhcb, line=line_no)
                 i += 1
                 while i < len(lines):
                     nxt = _strip_comment(lines[i]).strip()
@@ -521,23 +580,49 @@ def parse_test_file(path: Path) -> list[Scenario]:
                         break
                     try:
                         series = parse_series_line(nxt)
-                    except (PromqltestParseError, ValueError):
+                    except (PromqltestParseError, ValueError) as e:
+                        # Evals that query a metric with start timestamps are excluded, so only `@st`
+                        # lines may use syntax the loader can't parse; on any other line the lost
+                        # samples would change the input of a scored eval.
+                        if "@st" not in nxt:
+                            raise PromqltestParseError(f"{file_name}:{i + 1}: cannot parse series {nxt!r}") from e
                         series = SeriesSpec(
                             metric="",
                             labels={},
                             samples=[],
                             native_histogram="{{" in nxt,
-                            start_timestamp="@st" in nxt or _DURATION_VALUE_RE.search(nxt) is not None,
+                            start_timestamp=True,
                         )
                         name_m = _METRIC_NAME_RE.match(nxt)
                         if name_m:
                             series.metric = name_m.group(0)
-                    block.series.append(series)
-                    if series.native_histogram:
-                        current.native_hist_series.append(series.label_map())
+
+                    # The upstream loader keeps the series of one `load` block in a map keyed by their labels, so a repeated
+                    # series line overwrites the earlier one. A line with start timestamps has the same labels as the line with
+                    # its values and is not a repetition of it, so such lines neither overwrite nor get overwritten.
+                    repeated_index = None
+                    if not series.start_timestamp:
+                        labels = series.label_map()
+                        repeated_index = next(
+                            (
+                                index
+                                for index, earlier in enumerate(block.series)
+                                if not earlier.start_timestamp and earlier.label_map() == labels
+                            ),
+                            None,
+                        )
+                    if repeated_index is None:
+                        block.series.append(series)
+                    else:
+                        block.series[repeated_index] = series
+
                     if series.start_timestamp:
                         current.start_ts_metric_names.add(series.metric)
                     i += 1
+                # Collected after the block is read, so that an overwritten line does not mark its series.
+                for series in block.series:
+                    if series.native_histogram:
+                        current.native_hist_series.append(series.label_map())
                 current.commands.append(block)
                 if with_nhcb:
                     current.load_with_nhcb = True
@@ -547,7 +632,8 @@ def parse_test_file(path: Path) -> list[Scenario]:
                 current.line = line_no
                 i += 1
                 continue
-            fail = name == "eval_fail"
+            # `eval_<modifier>` is the legacy spelling of `expect <modifier>` after a plain `eval`.
+            modifier = name.partition("_")[2]
             rest = stripped.split(None, 1)[1]
             kind, expr, times = _split_eval_header(rest)
             eval_index += 1
@@ -561,7 +647,9 @@ def parse_test_file(path: Path) -> list[Scenario]:
                 start_s=times.get("start_s", 0.0),
                 end_s=times.get("end_s", 0.0),
                 step_s=times.get("step_s", 0.0),
-                expect_fail=fail,
+                expect_fail=modifier == "fail",
+                expect_ordered=modifier == "ordered",
+                annotation_asserts=[modifier] if modifier in ("warn", "info") else [],
             )
             i += 1
             continue
@@ -641,7 +729,7 @@ def assert_manifest_complete(scenarios: list[Scenario], snapshot_dir: Path = SNA
     ids = manifest_eval_ids(scenarios)
     if len(ids) != len(set(ids)):
         raise PromqltestParseError("duplicate eval ids in manifest")
-    eval_header = re.compile(r"^\s*eval(?:_fail)?\b")
+    eval_header = re.compile(r"^\s*eval\w*\b")
     expected = []
     for path in snapshot_test_files(snapshot_dir):
         for i, line in enumerate(path.read_text().splitlines(), 1):
@@ -656,14 +744,14 @@ def assert_manifest_complete(scenarios: list[Scenario], snapshot_dir: Path = SNA
         )
 
 
-def series_insert_values(interval_s: float, series: SeriesSpec) -> Optional[str]:
+def series_insert_values(interval_ns: int, series: SeriesSpec) -> Optional[str]:
     if series.native_histogram or series.start_timestamp:
         return None
     points = []
     for sample in series.samples:
         if sample.missing or sample.native_histogram:
             continue
-        ts = sample.offset_index * interval_s
+        ts = sample.offset_index * interval_ns
         if sample.stale or (sample.value is not None and math.isnan(sample.value)):
             val = "nan"
         elif sample.value is None:
@@ -672,38 +760,41 @@ def series_insert_values(interval_s: float, series: SeriesSpec) -> Optional[str]
             val = "inf" if sample.value > 0 else "-inf"
         else:
             val = repr(float(sample.value))
-        points.append(f"(toDateTime64({ts}, 9), {val})")
+        points.append(f"(fromUnixTimestamp64Nano({ts}), {val})")
     if not points:
         return None
     labels = dict(series.labels)
     labels.pop("__name__", None)
     metric = series.metric or labels.pop("__name__", "")
     tag_items = ", ".join(
-        f"'{k}': '{v.replace(chr(39), chr(39)+chr(39))}'" for k, v in labels.items()
+        f"{sql_literal(k)}: {sql_literal(v)}" for k, v in labels.items()
     )
-    metric_sql = metric.replace("'", "''")
-    return f"('{metric_sql}', {{{tag_items}}}, [{', '.join(points)}])"
+    return f"({sql_literal(metric)}, {{{tag_items}}}, [{', '.join(points)}])"
 
 
-def series_insert_sql(table: str, interval_s: float, series: SeriesSpec) -> Optional[str]:
-    values = series_insert_values(interval_s, series)
+def series_insert_sql(table: str, interval_ns: int, series: SeriesSpec) -> Optional[str]:
+    values = series_insert_values(interval_ns, series)
     if values is None:
         return None
     return f"INSERT INTO {table} (metric_name, tags, samples) VALUES {values}"
 
 
 def sql_literal(expr: str) -> str:
-    return "'" + expr.replace("'", "''") + "'"
+    return "'" + expr.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def eval_sql(table: str, case: EvalCase) -> str:
     expr = sql_literal(case.expr)
+    # The cases with native histograms are excluded (see `EvalCase.exclusion_reason`), so the `histogram` column of a vector is always
+    # NULL and the `histograms` column of a matrix always empty; `parse_sql_result` expects the columns without them. An instant query
+    # can return either kind of vector, a range query only a matrix. `EXCEPT` without `STRICT` also accepts the results without such a
+    # column (a vector has no `histograms`, a matrix no `histogram`, scalars have neither).
     if case.kind == "range":
         return (
-            f"SELECT * FROM prometheusQueryRange({table}, {expr}, "
+            f"SELECT * EXCEPT (histograms) FROM prometheusQueryRange({table}, {expr}, "
             f"{case.start_s}, {case.end_s}, {case.step_s})"
         )
-    return f"SELECT * FROM prometheusQuery({table}, {expr}, {case.time_s})"
+    return f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery({table}, {expr}, {case.time_s})"
 
 
 def values_approx_equal(a: float, b: float) -> bool:
@@ -729,31 +820,51 @@ def normalize_labels(metric: str, labels: dict[str, str]) -> dict[str, str]:
     return out
 
 
+_SQL_QUOTED = r"'((?:[^'\\]|\\.)*)'"
+_SQL_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "0": "\0"}
+
+
+def _unescape_sql_quoted(value: str) -> str:
+    # Undo the escaping of ClickHouse quoted strings (writeAnyEscapedString).
+    return re.sub(
+        r"\\(.)", lambda m: _SQL_ESCAPES.get(m.group(1), m.group(1)), value, flags=re.DOTALL
+    )
+
+
 def parse_sql_labels(cell: str) -> dict[str, str]:
-    pairs = re.findall(r"\('(?:\\'|[^'])*','(?:\\'|[^'])*'\)", cell.replace('"', "'"))
-    if not pairs:
-        pairs = re.findall(r"\('([^']*)','([^']*)'\)", cell)
-        return {k: v for k, v in pairs}
-    out = {}
-    for item in re.findall(r"\('((?:\\'|[^'])*)','((?:\\'|[^'])*)'\)", cell):
-        out[item[0]] = item[1]
-    return out
+    # The cell is a `Map(String, String)` in the text format: {'name':'value',...}
+    return {
+        _unescape_sql_quoted(k): _unescape_sql_quoted(v)
+        for k, v in re.findall(rf"{_SQL_QUOTED}:{_SQL_QUOTED}", cell)
+    }
 
 
 def parse_sql_result(tsv: str) -> list[dict[str, Any]]:
     rows = []
-    for line in tsv.splitlines():
+    for line in tsv.split("\n"):
         if not line.strip():
             continue
         parts = line.split("\t")
         if len(parts) == 2:
-            labels = parse_sql_labels(parts[0])
-            for ts, val in re.findall(
-                rf"\('([^']+)',({_NUMBER_RE})\)", parts[1], re.IGNORECASE
-            ):
-                rows.append(
-                    {"metric": labels, "timestamp": ts, "value": _parse_number(val)}
-                )
+            if parts[0].lstrip().startswith("{"):
+                labels = parse_sql_labels(parts[0])
+                for ts, val in re.findall(
+                    rf"\('([^']+)',({_NUMBER_RE})\)", parts[1], re.IGNORECASE
+                ):
+                    rows.append(
+                        {"metric": labels, "timestamp": ts, "value": _parse_number(val)}
+                    )
+            else:
+                value = re.fullmatch(_NUMBER_RE, parts[1].strip(), re.IGNORECASE)
+                if value and _sql_ts_to_seconds(parts[0]) is not None:
+                    rows.append(
+                        {
+                            "metric": {},
+                            "timestamp": parts[0],
+                            "value": _parse_number(value.group()),
+                            "scalar": True,
+                        }
+                    )
             continue
         if len(parts) < 3:
             continue
@@ -815,9 +926,13 @@ def compare_eval(case: EvalCase, tsv: str, error: Optional[str]) -> tuple[str, s
             return "failed", f"scalar expected, got {len(rows)} rows"
         if rows[0]["metric"]:
             return "failed", f"scalar expected, got labels {rows[0]['metric']}"
+        if not rows[0].get("scalar"):
+            return "failed", "scalar expected, got vector row"
         if not values_approx_equal(float(rows[0]["value"]), float(case.expected_scalar)):
             return "failed", f"scalar mismatch: {rows[0]['value']} vs {case.expected_scalar}"
         return "passed", ""
+    if any(row.get("scalar") for row in rows):
+        return "failed", "vector expected, got scalar row"
 
     actual_series: dict[tuple, list] = {}
     actual_order = []
