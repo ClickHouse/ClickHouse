@@ -15,4 +15,7 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
 SELECT value FROM prometheusQuery(ts, 'increase(counter[4000000000s])', 120);
 SELECT arrayMap(s -> (toUnixTimestamp64Nano(s.1), s.2), samples) FROM prometheusQueryRange(ts, 'counter', 120, 120, 4000000000);
 
+SELECT value FROM prometheusQuery(ts, 'increase(counter[4000000000])', 120);
+SELECT arrayMap(s -> (toUnixTimestamp64Nano(s.1), s.2), samples) FROM prometheusQueryRange(ts, 'counter', 120, 120, '4000000000');
+
 DROP TABLE ts;

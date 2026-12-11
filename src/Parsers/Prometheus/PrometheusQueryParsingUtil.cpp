@@ -479,15 +479,19 @@ namespace
             ReadBufferFromString buf(str);
 
             UInt32 target_scale = scale;
-            if (!tryReadDecimalText(buf, result, DecimalUtils::max_precision<T>, target_scale))
+            if (!tryReadDecimalText(buf, result, DecimalUtils::max_precision<T> + 1 + scale, target_scale))
             {
                 setErrorMessage(error_message, "Cannot parse {} {}", getTypeName<T>(), quoteString(str));
                 setErrorPos(error_pos, 0);
                 return false;
             }
 
-            /// tryReadDecimalText() has already checked for overflow.
-            result *= DecimalUtils::scaleMultiplier<Decimal64>(target_scale);
+            if (common::mulOverflow(result.value, DecimalUtils::scaleMultiplier<T>(target_scale), result.value))
+            {
+                setErrorMessage(error_message, "Cannot parse {} {}: Overflow, the number is too big", getTypeName<T>(), quoteString(str));
+                setErrorPos(error_pos, 0);
+                return false;
+            }
         }
         else
         {
