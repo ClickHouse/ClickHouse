@@ -4,8 +4,6 @@
 
 #include <string_view>
 #include <unordered_set>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 // On illumos, <sys/regset.h> defines SS as a macro (x86 segment register).
 // Undef it to allow use of SS as a parser keyword name below.
@@ -249,7 +247,6 @@ namespace DB
     MR_MACROS(FULL, "FULL") \
     MR_MACROS(FULLTEXT, "FULLTEXT") \
     MR_MACROS(FUNCTION, "FUNCTION") \
-    MR_MACROS(GCS, "GCS") \
     MR_MACROS(GLOBAL_IN, "GLOBAL IN") \
     MR_MACROS(GLOBAL_NOT_IN, "GLOBAL NOT IN") \
     MR_MACROS(GLOBAL, "GLOBAL") \
@@ -417,7 +414,6 @@ namespace DB
     MR_MACROS(NULLS, "NULLS") \
     MR_MACROS(OFFSET, "OFFSET") \
     MR_MACROS(ON_DELETE, "ON DELETE") \
-    MR_MACROS(ON_LOCAL_GROUP, "ON LOCAL GROUP") \
     MR_MACROS(ON_UPDATE, "ON UPDATE") \
     MR_MACROS(ON_VOLUME, "ON VOLUME") \
     MR_MACROS(ON, "ON") \
@@ -705,9 +701,9 @@ enum class Keyword : size_t
 
 std::string_view toStringView(Keyword type);
 
-const VectorWithMemoryTracking<String> & getAllKeyWords();
+const std::vector<String> & getAllKeyWords();
 
-const UnorderedSetWithMemoryTracking<std::string> & getKeyWordSet();
+const std::unordered_set<std::string> & getKeyWordSet();
 
 
 /** Parse specified keyword such as SELECT or compound keyword such as ORDER BY.
@@ -769,9 +765,9 @@ protected:
 class ParserTokenSequence : public IParserBase
 {
 private:
-    VectorWithMemoryTracking<TokenType> token_types;
+    std::vector<TokenType> token_types;
 public:
-    ParserTokenSequence(const VectorWithMemoryTracking<TokenType> & token_types_) : token_types(token_types_) {} /// NOLINT
+    ParserTokenSequence(const std::vector<TokenType> & token_types_) : token_types(token_types_) {} /// NOLINT
 
 protected:
     [[nodiscard]] const char * getName() const override { return "token sequence"; }

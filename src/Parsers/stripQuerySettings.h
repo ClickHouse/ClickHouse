@@ -26,10 +26,11 @@ void stripNamesFromSetQuery(ASTSetQuery & set_query, std::span<const std::string
 ///
 /// The carriers handled are exactly those applySettingsFromQuery re-applies: the SELECT clause, the
 /// INSERT clause, the trailing query clause of any ASTQueryWithOutput (SELECT-UNION, EXPLAIN, SHOW,
-/// CREATE ... AS SELECT, ...), the CREATE storage clause, and the BACKUP/RESTORE clause. The storage
-/// clause needs the same empty-node pruning as the others. SETTINGS in positions that do not feed the
-/// query context (refresh strategy, dictionary layout, column declarations, standalone SET) are
-/// deliberately left untouched.
+/// CREATE ... AS SELECT, ...), the CREATE storage clause, and the BACKUP/RESTORE clause. Two of these
+/// are not reachable by a plain `children` walk or were left half-handled before: BACKUP/RESTORE keep
+/// their settings outside `children`, and the storage clause needs the same empty-node pruning as the
+/// others. SETTINGS in positions that do not feed the query context (refresh strategy, dictionary
+/// layout, column declarations, standalone SET) are deliberately left untouched.
 ///
 /// Pruning matters because ASTSelectQuery, ASTInsertQuery, ASTQueryWithOutput, ASTStorage and
 /// ASTBackupQuery formatters all print `SETTINGS ` whenever their slot is non-null, so a clause that

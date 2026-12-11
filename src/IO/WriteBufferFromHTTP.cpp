@@ -30,7 +30,10 @@ WriteBufferFromHTTPRequestSender::WriteBufferFromHTTPRequestSender(
     : http_session{makeHTTPSession(connection_group, uri, timeouts, proxy_configuration)}
     , request{method, uri.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1}
 {
-    request.setHost(uri);
+    if (uri.getPort())
+        request.setHost(uri.getHost(), uri.getPort());
+    else
+        request.setHost(uri.getHost());
     request.setChunkedTransferEncoding(true);
 
     if (!content_encoding.empty())

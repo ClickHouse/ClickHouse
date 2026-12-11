@@ -10,8 +10,6 @@
 #include <Storages/ColumnDependency.h>
 #include <Storages/ColumnSize.h>
 #include <Storages/IStorage_fwd.h>
-#include <Storages/IStorageWriteSession.h>
-#include <Storages/MinMaxCountStatistics.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Storages/TableLockHolder.h>
@@ -24,7 +22,7 @@
 #include <expected>
 #include <functional>
 #include <optional>
-#include <Processors/IProcessor_fwd.h>
+#include <list>
 #include <Poco/Timespan.h>
 
 
@@ -45,13 +43,16 @@ class ASTInsertQuery;
 struct Settings;
 
 class AlterCommands;
-class SettingsChanges;
 class MutationCommands;
 struct PartitionCommand;
 using PartitionCommands = std::vector<PartitionCommand>;
 
 class DDLGuard;
 using DDLGuardPtr = std::unique_ptr<DDLGuard>;
+
+class IProcessor;
+using ProcessorPtr = std::shared_ptr<IProcessor>;
+using Processors = std::list<ProcessorPtr>;
 
 class Pipe;
 class QueryPlan;
@@ -201,10 +202,6 @@ public:
     /// Returns true if the storage replicates SELECT, INSERT and ALTER commands among replicas.
     virtual bool supportsReplication() const { return false; }
 
-    /// Returns true if the storage supports `ALTER ... MODIFY/RESET SETTING ... ON LOCAL GROUP`
-    /// (per-replica-group settings overrides in Shared Catalog).
-    virtual bool supportsLocalGroupSettings() const { return false; }
-
     /// Returns true if the storage supports parallel insert.
     /// If false, each INSERT query will call write() only once.
     /// Different INSERT queries may write in parallel regardless of this value.
@@ -236,14 +233,6 @@ public:
     virtual bool supportsOptimizationToTupleElementSubcolumns() const { return supportsOptimizationToSubcolumns(); }
     /// Same, for the functions of a `Map` that read only its keys or only its values (`mapKeys(m)` -> reading `m.keys`).
     virtual bool supportsOptimizationToMapKeysAndValuesSubcolumns() const { return supportsOptimizationToSubcolumns(); }
-
-    /// True when a subcolumn read under FINAL equals the function computed on the merged column.
-    /// Safe for engines whose FINAL merge selects whole rows (Replacing/Collapsing/VersionedCollapsing);
-    /// unsafe for value-combining engines (Summing/Graphite/Coalescing) that recompute column values.
-    /// Wrappers that resolve the table they read by name (`Merge`, `Buffer`, `Alias`, materialized views) keep the
-    /// default: that table may change between this check and the read, and may have other column types.
-    virtual bool supportsSubcolumnOptimizationWithFinal() const { return false; }
-
     /// Returns true if the storage writes `Map` columns with the bucketed serialization, where a single key
     /// can be read without reading the whole column. Gates the `m['key']` -> `m.key_<key>` rewrite.
     virtual bool hasBucketedMapSerialization() const { return false; }
@@ -255,9 +244,6 @@ public:
 
     /// Returns true if the storage supports columns with dynamic structure (like JSON or Dynamic types).
     virtual bool supportsColumnsWithDynamicStructure() const { return false; }
-
-    /// Returns true if a column with the `Quantized` codec is allowed: the storage stores its codes, or no data of its own.
-    virtual bool supportsQuantizedCodec() const { return false; }
 
     /// Returns true if a storage snapshot captured now can be read later and is guaranteed to return
     /// exactly the data that existed at capture time, even if the table is concurrently written or merged.
@@ -303,10 +289,6 @@ public:
     /// and covers only the data visible to the user of `query_context`.
     virtual std::optional<ColumnSizeByName> tryGetColumnSizes(const ContextPtr & /*query_context*/) const { return getColumnSizes(); }
 
-    /// The physical columns that `read` with `query_context` cannot read, e.g. of a type the read path chosen by the
-    /// settings of the query does not support. A query that needs no column reads another column to count its rows.
-    virtual NameSet getUnreadableColumns(const ContextPtr & /*query_context*/) const { return {}; }
-
     /// Optional size information of each secondary index.
     /// Valid only for MergeTree family.
     using IndexSizeByName = std::unordered_map<std::string, IndexSize>;
@@ -324,9 +306,6 @@ public:
 
     /// Whether this table has a unique-key constraint.
     virtual bool hasUniqueKey() const;
-
-    /// A synchronous `DELETE FROM` on a unique-key table; the base throws.
-    virtual void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context);
 
     /// Update storage metadata. Used in ALTER or initialization of Storage.
     /// Metadata object is multiversion, so this method can be called without
@@ -395,20 +374,11 @@ public:
         return false;
     }
 
-    /// Returns hints for serialization of columns according to statistics accumulated by storage.
-    /// The hints are returned only for the columns whose types in `metadata_snapshot` are the same as in the current metadata,
-    /// because a concurrent `ALTER` may have changed the types after the caller took the snapshot,
-    /// and a hint built for another type must not be applied to the type from the snapshot.
-    virtual SerializationInfoByName getSerializationHints(const StorageInMemoryMetadata & /*metadata_snapshot*/) const
-    {
-        return SerializationInfoByName{{}};
-    }
+    /// Returns hints for serialization of columns accorsing to statistics accumulated by storage.
+    virtual SerializationInfoByName getSerializationHints() const { return SerializationInfoByName{{}}; }
 
-    /// Same as `getSerializationHints` but may return nullopt in some specific engines like Alias
-    virtual std::optional<SerializationInfoByName> tryGetSerializationHints(const StorageInMemoryMetadata & metadata_snapshot) const
-    {
-        return getSerializationHints(metadata_snapshot);
-    }
+    /// Same as getSerializationHints() but may return nullopt in some specific engines like Alias
+    virtual std::optional<SerializationInfoByName> tryGetSerializationHints() const { return getSerializationHints(); }
 
     /// Add engine args that were inferred during storage creation to create query to avoid the same
     /// inference on server restart. For example - data format inference in File/URL/S3/etc engines.
@@ -593,17 +563,6 @@ public:
         ContextPtr /*context*/,
         bool /*async_insert*/);
 
-    /** Starts one `INSERT` into the table. The arguments are the same as in `write`.
-      * The session creates a sink for every stream of the insert, and its `commit` is called once
-      * after all of them finished, e.g. to commit everything the sinks wrote at once.
-      * By default, the sinks are the ones from `write`, which finish their part of the insert themselves, and `commit` does nothing.
-      */
-    virtual StorageWriteSessionPtr beginWrite(
-        const ASTPtr & query,
-        const StorageMetadataPtr & metadata_snapshot,
-        ContextPtr context,
-        bool async_insert);
-
     /** Checks on the initiator that the current user is allowed to insert into this table, in
       * addition to the `INSERT` privilege on the table name checked by the interpreter.
       *
@@ -681,14 +640,6 @@ public:
         ContextPtr context,
         AlterLockHolder & alter_lock_holder,
         DDLGuardPtr & ddl_guard);
-
-    /// Computes the runtime-only settings overrides of this replica's group after `commands` from `current`,
-    /// and checks them like a settings ALTER, see `supportsLocalGroupSettings`.
-    virtual SettingsChanges prepareLocalGroupSettings(const SettingsChanges & current, const AlterCommands & commands, ContextPtr context) const;
-
-    /// Replaces the runtime-only settings overrides of this replica's group. With `apply = false` only stores
-    /// them, so that a following settings change applies them. Executes under alter lock.
-    virtual void setLocalGroupSettings(SettingsChanges overrides, AlterLockHolder & alter_lock_holder, bool apply);
 
     /// Updates metadata that can be changed by other processes
     /// Return true if external metadata exists and was updated.
@@ -932,11 +883,6 @@ public:
     };
     virtual std::optional<ColumnDefaultnessStats>
     getColumnDefaultnessStats(const String & /*column_name*/, ContextPtr) const { return {}; }
-
-    /// Exact `min`, `max` (both `Null` if there are no non-NULL values) and number of non-NULL values of each column,
-    /// together with the number of rows, taken from the table metadata without reading the data.
-    virtual std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const MinMaxCountColumns & /*columns*/, const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr) const { return {}; }
 
     /// If it is possible to quickly determine exact number of bytes for the table on storage:
     /// - memory (approximated, resident)

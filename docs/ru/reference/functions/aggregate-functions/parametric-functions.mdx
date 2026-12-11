@@ -609,7 +609,7 @@ CREATE TABLE sum_map
     `timeslot` DateTime,
     `statusMap` Nested(status UInt16, requests UInt64)
 )
-ENGINE = Log;
+ENGINE = Log
 
 INSERT INTO sum_map VALUES
     ('2000-01-01', '2000-01-01 00:00:00', [1, 2, 3], [10, 10, 10]),
@@ -657,7 +657,7 @@ CREATE TABLE sum_map
     `timeslot` DateTime,
     `statusMap` Nested(status UInt8, requests UInt8)
 )
-ENGINE = Log;
+ENGINE = Log
 
 INSERT INTO sum_map VALUES
     ('2000-01-01', '2000-01-01 00:00:00', [1, 2, 3], [10, 10, 10]),
@@ -690,11 +690,7 @@ SELECT sumMapFiltered([1, 4, 8])(statusMap.status, statusMap.requests) as summap
 
 Возвращает значение следующего события, совпавшего с цепочкой событий.
 
-*Экспериментальная функция. Чтобы включить её, задайте `SET enable_funnel_functions = 1`.*
-
-<Note>
-  В версиях с 21.7 по 26.8 функция `sequenceNextNode` включается с помощью `SET allow_experimental_funnel_functions = 1;`.
-</Note>
+*Экспериментальная функция. Чтобы включить её, задайте `SET allow_experimental_funnel_functions = 1`.*
 
 **Синтаксис**
 

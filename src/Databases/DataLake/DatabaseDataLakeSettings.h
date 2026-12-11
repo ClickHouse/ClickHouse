@@ -44,7 +44,6 @@ class SettingsChanges;
     M(CLASS_NAME, InputFormatColumnMatchingCaseSensitivity) \
     M(CLASS_NAME, Int64) \
     M(CLASS_NAME, IntervalOutputFormat) \
-    M(CLASS_NAME, Map) \
     M(CLASS_NAME, MsgPackUUIDRepresentation) \
     M(CLASS_NAME, NonZeroUInt64) \
     M(CLASS_NAME, ObjectStorageQueueAction) \
@@ -61,8 +60,7 @@ class SettingsChanges;
     M(CLASS_NAME, UInt32) \
     M(CLASS_NAME, UInt64) \
     M(CLASS_NAME, UInt64Auto) \
-    M(CLASS_NAME, URI) \
-    M(CLASS_NAME, VortexCompression)
+    M(CLASS_NAME, URI)
 
 LIST_OF_DATABASE_ICEBERG_SETTINGS_SUPPORTED_TYPES(DatabaseDataLakeSettings, DECLARE_SETTING_TRAIT)
 
@@ -75,9 +73,7 @@ struct DatabaseDataLakeSettings
 
     DATABASE_ICEBERG_SETTINGS_SUPPORTED_TYPES(DatabaseDataLakeSettings, DECLARE_SETTING_SUBSCRIPT_OPERATOR)
 
-    /// `is_existing_definition` is for a definition that was accepted before, maybe by an older version: attached,
-    /// recovered from the stored metadata or restored from a backup. The settings of such a definition are not checked.
-    void loadFromQuery(const ASTStorage & storage_def, bool is_existing_definition);
+    void loadFromQuery(const ASTStorage & storage_def, bool is_attach);
 
     void applyChanges(const SettingsChanges & changes);
 
@@ -90,17 +86,6 @@ struct DatabaseDataLakeSettings
     static const String & getSettingName(DatabaseDataLakeSettingsBool setting);
 
     static bool hasBuiltin(std::string_view name);
-
-    /// Whether `name` is one of the settings of the Iceberg table engine that can be set for the database, which applies
-    /// them to all its Iceberg tables: the ones marked with `DATABASE_AND_TABLE_SETTING` in
-    /// `DATA_LAKE_STORAGE_RELATED_SETTINGS`.
-    /// The database handles them itself, so `ALTER DATABASE ... MODIFY SETTING` can change them for any catalog type,
-    /// except `disk`, see `DatabaseDataLake::applySettingsChanges`.
-    static bool isDatabaseAndTableSetting(std::string_view name);
-
-    /// Throws if `name` is a setting of the data lake table engines in `DATA_LAKE_STORAGE_RELATED_SETTINGS` that is not
-    /// marked with `DATABASE_AND_TABLE_SETTING`, so it cannot be set for the database.
-    static void checkCanBeSetForDatabase(std::string_view name);
 
 private:
     std::unique_ptr<DatabaseDataLakeSettingsImpl> impl;

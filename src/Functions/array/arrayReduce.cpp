@@ -1,5 +1,3 @@
-#include <Core/Settings.h>
-#include <Interpreters/Context.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionState.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -273,11 +271,7 @@ private:
 
         auto action = NullsAction::EMPTY;
         AggregateFunctionProperties properties;
-        auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
-        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
-        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
-            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
-        return aggregate_function;
+        return AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
     }
 };
 

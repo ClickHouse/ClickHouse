@@ -103,8 +103,6 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
             maximize(max_bits_of_unsigned_integer, 128);
         else if (type == TypeIndex::UInt256)
             maximize(max_bits_of_unsigned_integer, 256);
-        else if (type == TypeIndex::UInt512)
-            maximize(max_bits_of_unsigned_integer, 512);
         else if (type == TypeIndex::Int8 || type == TypeIndex::Enum8)
             maximize(max_bits_of_signed_integer, 8);
         else if (type == TypeIndex::Int16 || type == TypeIndex::Enum16)
@@ -117,8 +115,6 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
             maximize(max_bits_of_signed_integer, 128);
         else if (type == TypeIndex::Int256)
             maximize(max_bits_of_signed_integer, 256);
-        else if (type == TypeIndex::Int512)
-            maximize(max_bits_of_signed_integer, 512);
         else if (type == TypeIndex::BFloat16)
             maximize(max_mantissa_bits_of_floating, 8);
         else if (type == TypeIndex::Float32)
@@ -138,10 +134,6 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
         /// Example, common of Int32, UInt32 = Int64.
 
         size_t min_bit_width_of_integer = std::max(max_bits_of_signed_integer, max_bits_of_unsigned_integer);
-
-        /// The 512-bit integers are a common type only of themselves and of narrower integers, and never a promotion
-        /// of the 256-bit ones: `Int256` and `UInt256` have no common type, as it was before the 512-bit integers existed.
-        const bool has_512_bit_integer = min_bit_width_of_integer == 512;
 
         /// If unsigned is not covered by signed.
         if (max_bits_of_signed_integer && max_bits_of_unsigned_integer >= max_bits_of_signed_integer)
@@ -189,8 +181,6 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
                 return std::make_shared<DataTypeInt128>();
             if (min_bit_width_of_integer <= 256)
                 return std::make_shared<DataTypeInt256>();
-            if (min_bit_width_of_integer <= 512 && has_512_bit_integer)
-                return std::make_shared<DataTypeInt512>();
             return throwOrReturn<on_error>(
                 types,
                 " because some of them are signed integers and some are unsigned integers,"
@@ -212,8 +202,6 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
                 return std::make_shared<DataTypeUInt128>();
             if (min_bit_width_of_integer <= 256)
                 return std::make_shared<DataTypeUInt256>();
-            if (min_bit_width_of_integer <= 512 && has_512_bit_integer)
-                return std::make_shared<DataTypeUInt512>();
             return throwOrReturn<on_error>(
                 types,
                 " but as all data types are unsigned integers, we must have found maximum unsigned integer type",
@@ -858,11 +846,10 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
         size_t have_decimal64 = type_ids.count(TypeIndex::Decimal64);
         size_t have_decimal128 = type_ids.count(TypeIndex::Decimal128);
         size_t have_decimal256 = type_ids.count(TypeIndex::Decimal256);
-        size_t have_decimal512 = type_ids.count(TypeIndex::Decimal512);
 
-        if (have_decimal32 || have_decimal64 || have_decimal128 || have_decimal256 || have_decimal512)
+        if (have_decimal32 || have_decimal64 || have_decimal128 || have_decimal256)
         {
-            size_t num_supported = have_decimal32 + have_decimal64 + have_decimal128 + have_decimal256 + have_decimal512;
+            size_t num_supported = have_decimal32 + have_decimal64 + have_decimal128 + have_decimal256;
 
             std::array<TypeIndex, 8> int_ids = {TypeIndex::Int8, TypeIndex::UInt8, TypeIndex::Int16, TypeIndex::UInt16,
                                                 TypeIndex::Int32, TypeIndex::UInt32, TypeIndex::Int64, TypeIndex::UInt64};
@@ -886,8 +873,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                 if (type_id != TypeIndex::Decimal32
                     && type_id != TypeIndex::Decimal64
                     && type_id != TypeIndex::Decimal128
-                    && type_id != TypeIndex::Decimal256
-                    && type_id != TypeIndex::Decimal512)
+                    && type_id != TypeIndex::Decimal256)
                 {
                     continue;
                 }
@@ -906,19 +892,11 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                     min_precision = DataTypeDecimal<Decimal64>::maxPrecision();
             }
 
-            /// `Decimal512` is a common type only when it is among the types: narrower decimals are not promoted to it,
-            /// so that their common type stays what it was before `Decimal512` existed.
-            const size_t max_precision = have_decimal512
-                ? DataTypeDecimal<Decimal512>::maxPrecision()
-                : DataTypeDecimal<Decimal256>::maxPrecision();
-
-            if (min_precision > max_precision)
+            if (min_precision > DataTypeDecimal<Decimal256>::maxPrecision())
                 return throwOrReturn<on_error>(types, "because the least supertype is Decimal("
                                 + toString(min_precision) + ',' + toString(max_scale) + ')',
                                 ErrorCodes::NO_COMMON_TYPE);
 
-            if (have_decimal512)
-                return std::make_shared<DataTypeDecimal<Decimal512>>(DataTypeDecimal<Decimal512>::maxPrecision(), max_scale);
             if (have_decimal256 || min_precision > DataTypeDecimal<Decimal128>::maxPrecision())
                 return std::make_shared<DataTypeDecimal<Decimal256>>(DataTypeDecimal<Decimal256>::maxPrecision(), max_scale);
             if (have_decimal128 || min_precision > DataTypeDecimal<Decimal64>::maxPrecision())
@@ -1055,11 +1033,6 @@ DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy
         if (auto lossy_type = tryGetLossyNumericSupertype(types))
             return lossy_type;
     return getLeastSupertype<LeastSupertypeOnError::Variant>(types);
-}
-
-bool usesLossyNumericSupertype(const DataTypes & types)
-{
-    return !getLeastSupertype<LeastSupertypeOnError::Null>(types) && tryGetLossyNumericSupertype(types);
 }
 
 String getNumericVariantSupertypeHint(const DataTypePtr & type)

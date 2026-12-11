@@ -2,7 +2,6 @@
 
 #include <Core/Names.h>
 #include <Formats/MarkInCompressedFile.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -26,7 +25,7 @@ struct IndexOfOneColumnForNativeFormat
 /** The index for the data block. */
 struct IndexOfBlockForNativeFormat
 {
-    using Columns = VectorWithMemoryTracking<IndexOfOneColumnForNativeFormat>;
+    using Columns = std::vector<IndexOfOneColumnForNativeFormat>;
 
     size_t num_columns{};
     size_t num_rows{};
@@ -45,7 +44,7 @@ struct IndexOfBlockForNativeFormat
 /** The whole index. */
 struct IndexForNativeFormat
 {
-    using Blocks = VectorWithMemoryTracking<IndexOfBlockForNativeFormat>;
+    using Blocks = std::vector<IndexOfBlockForNativeFormat>;
     Blocks blocks;
 
     [[nodiscard]] bool empty() const { return blocks.empty(); }

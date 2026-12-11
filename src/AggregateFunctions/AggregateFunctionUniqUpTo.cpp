@@ -190,34 +190,6 @@ struct AggregateFunctionUniqUpToData<Int256> : AggregateFunctionUniqUpToData<UIn
     }
 };
 
-template <>
-struct AggregateFunctionUniqUpToData<UInt512> : AggregateFunctionUniqUpToData<UInt64>
-{
-    /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
-    void ALWAYS_INLINE add(const IColumn & column, size_t row_num, UInt8 threshold)
-    {
-        if (count > threshold)
-            return;
-
-        UInt512 value = assert_cast<const ColumnVector<UInt512> &>(column).getData()[row_num];
-        insert(sipHash64(value), threshold);
-    }
-};
-
-template <>
-struct AggregateFunctionUniqUpToData<Int512> : AggregateFunctionUniqUpToData<UInt64>
-{
-    /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
-    void ALWAYS_INLINE add(const IColumn & column, size_t row_num, UInt8 threshold)
-    {
-        if (count > threshold)
-            return;
-
-        Int512 value = assert_cast<const ColumnVector<Int512> &>(column).getData()[row_num];
-        insert(sipHash64(value), threshold);
-    }
-};
-
 
 template <typename T>
 class AggregateFunctionUniqUpTo final : public IAggregateFunctionDataHelper<AggregateFunctionUniqUpToData<T>, AggregateFunctionUniqUpTo<T>>
@@ -397,7 +369,7 @@ AggregateFunctionPtr createAggregateFunctionUniqUpTo(const std::string & name, c
 void registerAggregateFunctionUniqUpTo(AggregateFunctionFactory & factory);
 void registerAggregateFunctionUniqUpTo(AggregateFunctionFactory & factory)
 {
-    factory.registerFunction("uniqUpTo", {createAggregateFunctionUniqUpTo, {.description = R"DOC(Calculates the number of distinct values of the argument, but only up to the specified threshold; if the number of distinct values exceeds the threshold, it returns threshold + 1.)DOC", .category = FunctionDocumentation::Category::AggregateFunction}, {.returns_default_when_only_null = true}});
+    factory.registerFunction("uniqUpTo", {createAggregateFunctionUniqUpTo, {.description = R"DOC(Calculates the number of distinct values of the argument, but only up to the specified threshold; if the number of distinct values exceeds the threshold, it returns threshold + 1.)DOC", .category = FunctionDocumentation::Category::AggregateFunction}, {true}});
 }
 
 }
