@@ -1,0 +1,17 @@
+rewritten
+SELECT\n    uniqExact(__table1.s) AS `uniqExactIf(s, 1)`,\n    uniqExact(__table1.s) AS `uniqExactIf(s, true)`,\n    uniqExact(__table1.s) AS `uniqExactIf(s, equals(1, 1))`,\n    count() AS `countIf(1)`,\n    count() AS `sumIf(1, 1)`,\n    uniqExact(__table1.s) AS `countIfDistinct(s, 1)`,\n    sum(__table1.n) AS `sumIf(n, 1)`,\n    any_respect_nulls(__table1.n) AS `first_value_respect_nullsIf(n, 1)`\nFROM default.t_if_constant_condition AS __table1
+SELECT\n    __table1.k AS k,\n    __table1.k AS `maxIf(k, 1)`\nFROM default.t_if_constant_condition AS __table1\nGROUP BY __table1.k
+not rewritten
+SELECT\n    uniqExactIf(__table1.s, 0) AS `uniqExactIf(s, 0)`,\n    uniqExactIf(__table1.s, _CAST(NULL, \'Nullable(Nothing)\')) AS `uniqExactIf(s, NULL)`,\n    uniqExactIf(__table1.s, equals(__table1.k, 1)) AS `uniqExactIf(s, equals(k, 1))`\nFROM default.t_if_constant_condition AS __table1
+SELECT simpleLinearRegressionIf(__table1.n, __table1.k, 1) AS `simpleLinearRegressionIf(n, k, 1)`\nFROM default.t_if_constant_condition AS __table1
+results
+5	5	5	20	20	5	90
+0	0	5
+\N	\N
+0	0
+1	1
+2	2
+projection
+0	135
+1	145
+2	155

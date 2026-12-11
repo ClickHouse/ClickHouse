@@ -306,6 +306,8 @@ void addQueryTreePasses(
 
     manager.addPass(std::make_unique<DictGetTupleElementPass>());
     manager.addPass(std::make_unique<ConvertEmptyStringComparisonToFunctionPass>());
+    /// Before the passes that match the aggregate functions by name.
+    manager.addPass(std::make_unique<AggregateFunctionIfConstantConditionPass>());
     manager.addPass(std::make_unique<FunctionToSubcolumnsPass>());
 
     manager.addPass(std::make_unique<ConvertLogicalExpressionToCNFPass>());

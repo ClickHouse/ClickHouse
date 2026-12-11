@@ -1,0 +1,38 @@
+-- An aggregate function with the -If combinator and a constant true condition is rewritten into the function without it,
+-- so the rewrites of the function without -If apply too.
+
+SET enable_analyzer = 1;
+SET max_threads = 1;
+
+DROP TABLE IF EXISTS t_if_constant_condition;
+CREATE TABLE t_if_constant_condition (k UInt64, s LowCardinality(String), n Nullable(Int64)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_if_constant_condition SELECT number % 3, toString(number % 5), if(number % 2, NULL, number) FROM numbers(20);
+
+SELECT 'rewritten';
+EXPLAIN SYNTAX run_query_tree_passes = 1
+SELECT uniqExactIf(s, 1), uniqExactIf(s, true), uniqExactIf(s, 1 = 1), countIf(1), sumIf(1, 1), countIfDistinct(s, 1), sumIf(n, 1),
+    first_value_respect_nullsIf(n, 1)
+FROM t_if_constant_condition;
+EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT k, maxIf(k, 1) FROM t_if_constant_condition GROUP BY k;
+
+SELECT 'not rewritten';
+EXPLAIN SYNTAX run_query_tree_passes = 1
+SELECT uniqExactIf(s, 0), uniqExactIf(s, NULL), uniqExactIf(s, k = 1) FROM t_if_constant_condition;
+-- The result type of the function without -If is different.
+EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT simpleLinearRegressionIf(n, k, 1) FROM t_if_constant_condition;
+
+SELECT 'results';
+SELECT uniqExactIf(s, 1), uniqExactIf(s, true), uniqExactIf(s, 1 = 1), countIf(1), sumIf(1, 1), countIfDistinct(s, 1), sumIf(n, 1)
+FROM t_if_constant_condition;
+SELECT uniqExactIf(s, 0), uniqExactIf(s, NULL), uniqExactIf(s, k = 1) FROM t_if_constant_condition;
+SELECT first_value_respect_nullsIf(n, 1), first_value_respect_nulls(n) FROM (SELECT n FROM t_if_constant_condition ORDER BY n NULLS FIRST);
+SELECT k, maxIf(k, 1) FROM t_if_constant_condition GROUP BY k ORDER BY k;
+
+DROP TABLE t_if_constant_condition;
+
+SELECT 'projection';
+DROP TABLE IF EXISTS t_if_constant_condition_projection;
+CREATE TABLE t_if_constant_condition_projection (k UInt64, x UInt64, PROJECTION p (SELECT k, sum(x) GROUP BY k)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_if_constant_condition_projection SELECT number % 3, number FROM numbers(30);
+SELECT k, sumIf(x, 1) FROM t_if_constant_condition_projection GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+DROP TABLE t_if_constant_condition_projection;

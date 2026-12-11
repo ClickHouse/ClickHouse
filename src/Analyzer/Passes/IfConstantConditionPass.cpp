@@ -1,5 +1,7 @@
 #include <Analyzer/Passes/IfConstantConditionPass.h>
 
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <Functions/FunctionFactory.h>
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
@@ -52,6 +54,22 @@ QueryTreeNodePtr cloneForComparison(const QueryTreeNodePtr & node)
     return result;
 }
 
+std::optional<bool> tryGetConstantCondition(const ConstantNode & constant_node)
+{
+    const auto & value = constant_node.getValue();
+    switch (value.getType())
+    {
+        case Field::Types::Int64:
+            return value.safeGet<Int64>() != 0;
+        case Field::Types::UInt64:
+            return value.safeGet<UInt64>() != 0;
+        case Field::Types::Bool:
+            return value.safeGet<bool>();
+        default:
+            return {};
+    }
+}
+
 class IfConstantConditionVisitor : public InDepthQueryTreeVisitorWithContext<IfConstantConditionVisitor>
 {
 public:
@@ -88,16 +106,10 @@ public:
         if (!first_argument_constant_node)
             return;
 
-        const auto & condition_value = first_argument_constant_node->getValue();
-
-        bool condition_boolean_value = false;
-
-        if (condition_value.getType() == Field::Types::Int64)
-            condition_boolean_value = static_cast<bool>(condition_value.safeGet<Int64>());
-        else if (condition_value.getType() == Field::Types::UInt64)
-            condition_boolean_value = static_cast<bool>(condition_value.safeGet<UInt64>());
-        else
+        const auto condition = tryGetConstantCondition(*first_argument_constant_node);
+        if (!condition)
             return;
+        const bool condition_boolean_value = *condition;
 
         const auto & arguments = function_node->getArguments().getNodes();
         QueryTreeNodePtr argument_node = arguments[condition_boolean_value ? 1 : 2];
@@ -128,6 +140,54 @@ public:
 private:
     /// Whether folding is skipped in the expressions of each enclosing query; nested queries decide for themselves.
     std::vector<bool> skip_query_folding;
+};
+
+class AggregateFunctionIfConstantConditionVisitor : public InDepthQueryTreeVisitorWithContext<AggregateFunctionIfConstantConditionVisitor>
+{
+public:
+    using Base = InDepthQueryTreeVisitorWithContext<AggregateFunctionIfConstantConditionVisitor>;
+    using Base::Base;
+
+    void enterImpl(QueryTreeNodePtr & node)
+    {
+        auto * function_node = node->as<FunctionNode>();
+        if (!function_node || !function_node->isAggregationCall())
+            return;
+
+        auto & arguments = function_node->getArguments().getNodes();
+        if (arguments.empty())
+            return;
+
+        const auto * condition_node = arguments.back()->as<ConstantNode>();
+        if (!condition_node || tryGetConstantCondition(*condition_node) != true)
+            return;
+
+        /// Only the outermost combinator takes the condition as the last argument.
+        const auto & function_name = function_node->getFunctionName();
+        auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(function_name);
+        if (!combinator || combinator->getName() != "If")
+            return;
+
+        DataTypes argument_types;
+        for (size_t i = 0; i + 1 < arguments.size(); ++i)
+            argument_types.push_back(arguments[i]->getResultType());
+
+        const auto & if_function = function_node->getAggregateFunction();
+        AggregateFunctionProperties properties;
+        auto function = AggregateFunctionFactory::instance().get(
+            function_name.substr(0, function_name.size() - combinator->getName().size()),
+            NullsAction::EMPTY,
+            argument_types,
+            if_function->getParameters(),
+            properties);
+
+        /// Not the same for a few functions with `Nullable` arguments, for example returning a `Tuple`.
+        if (!function->getResultType()->equals(*if_function->getResultType()))
+            return;
+
+        arguments.pop_back();
+        function_node->resolveAsAggregateFunction(std::move(function));
+    }
 };
 
 }
@@ -177,6 +237,12 @@ bool ifConstantConditionFoldingMergesGroupingKeys(const QueryNode & query_node, 
 void IfConstantConditionPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {
     IfConstantConditionVisitor visitor(std::move(context));
+    visitor.visit(query_tree_node);
+}
+
+void AggregateFunctionIfConstantConditionPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
+{
+    AggregateFunctionIfConstantConditionVisitor visitor(std::move(context));
     visitor.visit(query_tree_node);
 }
 
