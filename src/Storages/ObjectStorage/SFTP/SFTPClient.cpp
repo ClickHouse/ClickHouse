@@ -1395,7 +1395,7 @@ std::optional<UInt64> SFTPFile::tryGetSize()
     return file_size;
 }
 
-size_t SFTPFile::readAt(char * to, size_t size, UInt64 offset)
+size_t SFTPFile::readAt(char * to, size_t size, UInt64 offset, const std::function<bool(size_t)> & progress_callback)
 {
     /// If the server has not told the size, the file is read until the server tells that it has ended.
     const std::optional<UInt64> total_size = tryGetSize();
@@ -1431,6 +1431,9 @@ size_t SFTPFile::readAt(char * to, size_t size, UInt64 offset)
 
         if (!bytes_read_at_once)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Nothing was read from '{}' at offset {} and it is not the end of the file", path, offset + bytes_read);
+
+        if (bytes_read < size && progress_callback && progress_callback(bytes_read))
+            break;
     }
 
     return bytes_read;

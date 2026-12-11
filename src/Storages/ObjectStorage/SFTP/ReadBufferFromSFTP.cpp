@@ -136,12 +136,15 @@ std::optional<size_t> ReadBufferFromSFTP::tryGetFileSize()
 size_t ReadBufferFromSFTP::readBigAt(char * to, size_t n, size_t range_begin, const std::function<bool(size_t)> & progress_callback) const
 {
     ResourceGuard rlock(ResourceGuard::Metrics::getIORead(), read_settings.io_scheduling.read_resource_link, n);
-    const size_t bytes_read = file->readAt(to, n, range_begin);
+    /// The callback is called between the batches of requests of a large read: the reader stops the read with it
+    /// when the query is cancelled, instead of waiting for the whole range to be downloaded.
+    const size_t bytes_read = file->readAt(to, n, range_begin, progress_callback);
     rlock.unlock(bytes_read);
 
     if (bytes_read && read_settings.remote_throttler)
         read_settings.remote_throttler->throttle(bytes_read);
 
+    /// The progress of the last batch, which `readAt` does not report.
     if (bytes_read && progress_callback)
         progress_callback(bytes_read);
 

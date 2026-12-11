@@ -213,8 +213,10 @@ public:
     /// It is empty if the server does not tell the size: then the file is read until the server tells that it has ended.
     std::optional<UInt64> tryGetSize();
 
-    /// Reads up to `size` bytes at `offset`. Returns less than `size` only at the end of the file.
-    size_t readAt(char * to, size_t size, UInt64 offset);
+    /// Reads up to `size` bytes at `offset`. Returns less than `size` only at the end of the file, or when `progress_callback`
+    /// stops the read. A large read is made with many requests: `progress_callback` is called after every batch of them with
+    /// the number of bytes read so far, and the read stops when it returns true, for example when the query is cancelled.
+    size_t readAt(char * to, size_t size, UInt64 offset, const std::function<bool(size_t)> & progress_callback = {});
 
 private:
     const SFTPClientPtr client;
