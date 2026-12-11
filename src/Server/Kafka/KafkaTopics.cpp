@@ -16,6 +16,7 @@
 #include <Common/quoteString.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -47,6 +48,7 @@
 #include <Processors/Formats/IRowOutputFormat.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -1185,7 +1187,15 @@ void createTopic(
     {
         /// The other checks of the real creation that do not create anything: the grants and the database.
         context->checkAccess(AccessType::CREATE_TABLE, table_id.database_name, table_id.table_name);
-        DatabaseCatalog::instance().assertDatabaseExists(table_id.database_name);
+        auto database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
+
+        /// The arguments of a `Replicated*MergeTree` engine (the path in Keeper and the replica name, from the engine
+        /// or from `default_replica_path` and `default_replica_name`) are resolved with the macros as by the real creation,
+        /// so that e.g. a missing macro fails the request. The real creation assigns a UUID to a table in a database with UUIDs.
+        StorageID resolved_table_id = table_id;
+        if (database->getUUID() != UUIDHelpers::Nil)
+            resolved_table_id.uuid = UUIDHelpers::generateV4();
+        extractZnodeInfoFromReplicatedTableDef(create, resolved_table_id, LoadingStrictnessLevel::CREATE, context);
         return;
     }
 
