@@ -1715,6 +1715,10 @@ bool HTTPHandler::trySendExceptionToClient(
     int exception_code, const std::string & message, HTTPServerRequest & request, HTTPServerResponse & response, Output & used_output)
 try
 {
+    /// With structured exceptions, `message` is the plain formatted message, and the JSON object is built from it here
+    /// and in `cancelWithException` (which fits it into the exception block if the transmission has started).
+    const ExceptionQueryInfo * structured_exception = used_output.structured_exception ? &used_output.exception_query_info : nullptr;
+
     if (!used_output.out_holder && !used_output.exception_is_written)
     {
         /// If nothing was sent yet and we don't even know if we must compress the response.
@@ -1724,7 +1728,7 @@ try
         if (response.getKeepAlive() && request.getVersion() == HTTPServerRequest::HTTP_1_1 && !response.hasContentLength())
             response.setChunkedTransferEncoding(true);
         auto wb = WriteBufferFromHTTPServerResponse(response, request.getMethod() == HTTPRequest::HTTP_HEAD);
-        return wb.cancelWithException(request, exception_code, message, nullptr, used_output.structured_exception);
+        return wb.cancelWithException(request, exception_code, message, nullptr, structured_exception);
     }
 
     /// A framed response fails closed once its transmission has started. That covers a failure in
@@ -1797,7 +1801,10 @@ try
     /// We might have special formatter for exception message.
     if (used_output.exception_writer)
     {
-        used_output.exception_writer(*used_output.out_maybe_compressed, exception_code, message);
+        used_output.exception_writer(
+            *used_output.out_maybe_compressed,
+            exception_code,
+            structured_exception ? formatExceptionJSON(exception_code, "DB::Exception", *structured_exception, message) : message);
         return true;
     }
 
@@ -1809,7 +1816,7 @@ try
     /// Note that the error message will possibly be sent after some data.
     /// Also HTTP code 200 could have already been sent.
     return used_output.out_holder->cancelWithException(
-        request, exception_code, message, used_output.out_maybe_compressed.get(), used_output.structured_exception);
+        request, exception_code, message, used_output.out_maybe_compressed.get(), structured_exception);
 }
 catch (...)
 {
@@ -1965,14 +1972,9 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
           */
         const bool include_version = session && session->sessionContext();
         const ExecutionStatus status = ExecutionStatus::fromCurrentException("", with_stacktrace, include_version);
-        String exception_message;
         if (used_output.structured_exception)
-        {
             used_output.exception_query_info.code_name = ErrorCodes::getName(status.code);
-            exception_message = formatExceptionJSON(status.code, "DB::Exception", used_output.exception_query_info, status.message);
-        }
-        auto error_sent = trySendExceptionToClient(
-            status.code, used_output.structured_exception ? exception_message : status.message, request, response, used_output);
+        auto error_sent = trySendExceptionToClient(status.code, status.message, request, response, used_output);
 
         used_output.cancel();
 

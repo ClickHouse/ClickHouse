@@ -115,7 +115,7 @@ assert 'stack_trace' not in obj
 print('HTTP output format and stack trace: OK')
 
 for framing in ('JSONEachPacketString', 'JSONEachPacketBase64', 'EventStream'):
-    _, body, _ = http(query, {'framing_output_format': framing, 'wait_end_of_query': 1})
+    _, body, _ = http(query, {'framing_output_format': framing, 'http_wait_end_of_query': 1})
     if framing.startswith('JSONEachPacket'):
         packets = [json.loads(line) for line in body.splitlines()]
         obj = next(p['exception'] for p in packets if p['packet'] == 'exception')
@@ -127,20 +127,31 @@ print('HTTP framed errors: OK')
 
 query = "SELECT number, throwIf(number = 10, 'structured error') FROM numbers(20)"
 settings = {'max_threads': 1, 'max_block_size': 1, 'http_response_buffer_size': 1,
-            'output_format_parallel_formatting': 0, 'wait_end_of_query': 0}
+            'output_format_parallel_formatting': 0, 'http_wait_end_of_query': 0}
 _, body, status = http(query, settings)
 assert status == 18, (status, body)
 parts = body.split(b'__exception__\r\n')
 assert len(parts) == 3, body
 obj = parts[1].split(b'\r\n', 1)[1].split(b'\n', 1)[0]
 check(obj, query, 395)
-settings['wait_end_of_query'] = 1
+settings['http_wait_end_of_query'] = 1
 _, body, status = http(query, settings)
 check(body, query, 395)
 assert status == 0
-settings['wait_end_of_query'] = 0
-_, body, status = http(query + ' /* ' + 'x' * 20000 + ' */', settings)
-assert status == 18 and b'__exception__' not in body, (status, body)
+settings['http_wait_end_of_query'] = 0
+# A JSON exception larger than the 16 KiB exception block is fitted into it by shortening `query`.
+long_query = query + ' /* ' + 'x' * 20000 + ' */'
+_, body, status = http(long_query, settings)
+assert status == 18, (status, body)
+parts = body.split(b'__exception__\r\n')
+assert len(parts) == 3, body
+message = parts[1].split(b'\r\n', 1)[1].split(b'\n', 1)[0]
+assert len(message) <= 16 * 1024, len(message)
+obj = json.loads(message)
+assert set(obj) == fields and obj['code'] == 395 and obj['query_id'] == query_id, obj
+assert obj['formatted_message'].startswith('Code: 395.'), obj
+assert obj['query'].endswith('... (truncated)'), obj['query'][-100:]
+assert long_query.startswith(obj['query'].removesuffix('... (truncated)')), obj['query'][:100]
 _, body, status = http('SELECT 42')
 assert body.strip() == b'42' and status == 0, body
 print('HTTP late and buffered execution errors: OK')

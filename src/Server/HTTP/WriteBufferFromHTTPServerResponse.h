@@ -71,7 +71,7 @@ public:
         int exception_code_,
         const std::string & message,
         WriteBuffer * compression_buffer,
-        bool structured_exception = false) noexcept;
+        const ExceptionQueryInfo * structured_exception = nullptr) noexcept;
 
 private:
     /// Send at least HTTP headers if no data has been sent yet.

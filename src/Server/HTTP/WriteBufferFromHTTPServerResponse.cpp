@@ -247,7 +247,7 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
     int exception_code_,
     const std::string & message,
     WriteBuffer * compression_buffer,
-    bool structured_exception) noexcept
+    const ExceptionQueryInfo * structured_exception) noexcept
 {
     bool use_compression_buffer = compression_buffer && !compression_buffer->isCanceled() && !compression_buffer->isFinalized();
 
@@ -291,8 +291,10 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
                 compression_method = CompressionMethod::None;
 
             auto & out = use_compression_buffer ? *compression_buffer : *this;
-            writeString(message, out);
-            if (!message.ends_with('\n'))
+            const std::string body
+                = structured_exception ? formatExceptionJSON(exception_code_, "DB::Exception", *structured_exception, message) : message;
+            writeString(body, out);
+            if (!body.ends_with('\n'))
                 writeChar('\n', out);
 
             if (use_compression_buffer)
@@ -305,14 +307,9 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
                 " Proper HTTP error code and headers have been send to the client."
                 " HTTP code: {}, message: <{}>, error code: {}, message: <{}>,"
                 " use compression: {}, data has been send through buffers: {}, compression discarded data: {}, discarded data: {}",
-                response.getStatus(),
-                response.getReason(),
-                exception_code_,
-                structured_exception ? "JSON exception" : message,
-                use_compression_buffer,
-                data_sent,
-                compression_discarded_data,
-                discarded_data);
+            response.getStatus(), response.getReason(), exception_code_, message,
+            use_compression_buffer,
+            data_sent, compression_discarded_data, discarded_data);
         }
         else
         {
@@ -378,9 +375,6 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
             size_t size_message_excluded = 2 + EXCEPTION_MARKER.size() + 2 + EXCEPTION_TAG_LENGTH + 2 + 8 + 1 + EXCEPTION_TAG_LENGTH + 2 + EXCEPTION_MARKER.size() + 2;
 
             size_t max_exception_message_size = MAX_EXCEPTION_SIZE - size_message_excluded;
-            /// Truncating JSON would produce an invalid object. Abort the stream instead.
-            if (structured_exception && message.size() > max_exception_message_size)
-                throw Exception(ErrorCodes::ABORTED, "JSON exception exceeds the HTTP exception block size limit");
 
             writeCString("\r\n", out);
             writeString(EXCEPTION_MARKER, out);
@@ -388,7 +382,11 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
             writeString(exception_tag, out);
             writeCString("\r\n", out);
 
-            std::string limited_message = message;
+            /// A JSON exception is fitted into the block by shortening its longest fields, so that it stays a valid object.
+            /// If that is not enough, it is cut like a plain text message: the tag and the length still delimit it.
+            std::string limited_message = structured_exception
+                ? formatExceptionJSON(exception_code_, "DB::Exception", *structured_exception, message, max_exception_message_size)
+                : message;
             if (limited_message.size() > max_exception_message_size)
                 limited_message = limited_message.substr(0, max_exception_message_size);
 
@@ -413,14 +411,9 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
                 "Error has been sent at the end of the response. HTTP protocol has been broken by server."
                 " HTTP code: {}, message: <{}>, error code: {}, message: <{}>."
                 " use compression: {}, data has been send through buffers: {}, compression discarded data: {}, discarded data: {}",
-                response.getStatus(),
-                response.getReason(),
-                exception_code_,
-                structured_exception ? "JSON exception" : message,
-                use_compression_buffer,
-                data_sent,
-                compression_discarded_data,
-                discarded_data);
+            response.getStatus(), response.getReason(), exception_code_, message,
+            use_compression_buffer,
+            data_sent, compression_discarded_data, discarded_data);
 
             // this prevent sending final empty chunk in case of Transfer-Encoding: chunked
             // the aim is to break HTTP
