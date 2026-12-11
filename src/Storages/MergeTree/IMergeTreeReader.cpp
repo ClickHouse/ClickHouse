@@ -1038,7 +1038,25 @@ bool IMergeTreeReader::isDistinctPathsSubcolumn(const NameAndTypePair & column)
 
 bool IMergeTreeReader::isOncePerBlockSubcolumn(const NameAndTypePair & column)
 {
-    return isDistinctPathsSubcolumn(column);
+    if (!isDistinctPathsSubcolumn(column))
+        return false;
+
+    /// The name alone does not identify the special subcolumn: a field of a `Tuple` or a typed path of a `JSON` can be
+    /// spelled the same way, and they hold a value in every row. It is the special subcolumn only when its parent is a
+    /// `JSON` without a typed path of this name, as `DataTypeObject::getSubcolumnData` resolves it.
+    const auto & subcolumn_name = column.getSubcolumnName();
+    const std::string_view special_name = DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION;
+    DataTypePtr parent_type = column.getTypeInStorage();
+    if (subcolumn_name.size() > special_name.size())
+    {
+        /// Strip the dot before the special name as well.
+        parent_type = parent_type->tryGetSubcolumnType(subcolumn_name.substr(0, subcolumn_name.size() - special_name.size() - 1));
+        if (!parent_type)
+            return false;
+    }
+
+    const auto * object_type = typeid_cast<const DataTypeObject *>(removeNullable(parent_type).get());
+    return object_type && !object_type->getTypedPaths().contains(String(special_name));
 }
 
 bool IMergeTreeReader::isColumnNotCacheable(const NameAndTypePair & column)

@@ -301,6 +301,7 @@ protected:
 
     /// Whether the subcolumn holds the value of a block in its first row and nothing in the other rows, as the
     /// distinct-paths subcolumn does: a frozen default of it is padded with empty rows instead of being replicated.
+    /// Unlike `isDistinctPathsSubcolumn`, it checks the parent type, so a `Tuple` field or a typed path of the same name is excluded.
     static bool isOncePerBlockSubcolumn(const NameAndTypePair & column);
 
     bool columns_cache_reads_possible = false;
