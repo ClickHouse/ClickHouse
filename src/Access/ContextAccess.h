@@ -73,6 +73,9 @@ public:
     /// Returns the current access rights.
     std::shared_ptr<const AccessRights> getAccessRights() const;
     std::shared_ptr<const AccessRights> getAccessRightsWithImplicit() const;
+    /// The rights that may be granted. Full access may grant everything, also a replay that has only some of the rights on
+    /// named collections (`ContextAccessParams::replay_named_collection_rights`), as its checks of the grant option do.
+    AccessRights getGrantableRights() const;
 
     /// Checks if a specified access is granted, and throws an exception if not.
     /// Empty database means the current database.
@@ -322,6 +325,7 @@ public:
     /// Returns the current access rights.
     ALWAYS_INLINE std::shared_ptr<const AccessRights> getAccessRights() const { return access->getAccessRights(); }
     ALWAYS_INLINE std::shared_ptr<const AccessRights> getAccessRightsWithImplicit() const { return access->getAccessRightsWithImplicit(); }
+    ALWAYS_INLINE AccessRights getGrantableRights() const { return access->getGrantableRights(); }
 
     /// Checks if a specified access is granted, and throws an exception if not.
     /// Empty database means the current database.

@@ -16,6 +16,8 @@
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Parsers/ASTPartition.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTViewTargets.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/stripQuerySettings.h>
@@ -351,6 +353,7 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
                 create.storage->engine->name, /*is_database_engine=*/ true, /*required_before=*/ {}, getContext());
             getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
         }
+        getContext()->addReplayNamedCollectionRights(getNamedCollectionsOfDefinition(create).getRights());
     }
     else if (!create.storage || !create.storage->engine)
     {
@@ -660,7 +663,7 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
     if (!col_type)
     {
         /// we're creating dummy DataTypeUInt8 in order to prevent the NullPointerException in ExpressionActions
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     DataTypePtr column_type = DataTypeFactory::instance().get(col_type);
@@ -700,7 +703,7 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         {
             const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(column_type.get());
             chassert(low_cardinality_type);
-            column_type = std::make_shared<DataTypeLowCardinality>(makeNullable(low_cardinality_type->getDictionaryType()));
+            column_type = make_intrusive<DataTypeLowCardinality>(makeNullable(low_cardinality_type->getDictionaryType()));
         }
         else
             column_type = makeNullable(column_type);
@@ -2754,6 +2757,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         create.attach = true;
         create.attach_short_syntax = true;
         create.if_not_exists = if_not_exists;
+        getContext()->addReplayNamedCollectionRights(getNamedCollectionsOfDefinition(create).getRights());
 
         /// Compatibility setting which should be enabled by default on attach
         /// Otherwise server will be unable to start for some old-format of IPv6/IPv4 types
@@ -4729,11 +4733,6 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     else if (create.is_dictionary)
     {
         required_access.emplace_back(AccessType::CREATE_DICTIONARY, create.getDatabase(), create.getTable());
-
-        /// The dictionary is loaded with the global context, which has access to every named collection.
-        /// So the privilege to use the collection of its source, required by table engines and table functions, is required here.
-        if (auto collection_name = getNamedCollectionOfDictionarySource(create))
-            required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
     }
     else if (create.isView())
     {
@@ -4814,6 +4813,12 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     required_access.append_range(StorageFactory::instance().getExportAccess(create));
     required_access.append_range(StorageFactory::instance().getCreateAccess(create));
 
+    /// Required here, not where the collections are read: `ON CLUSTER`, `Replicated` databases and the loading of a dictionary
+    /// read them with full access.
+    /// A dictionary is loaded with the global context, so the grant on the collection of its source is required here. The
+    /// rest of the definition is built with this context, which checks its collections.
+    if (auto collection_name = getNamedCollectionOfDictionarySource(create); collection_name && !collection_name->empty())
+        required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
     if (!create.cluster.empty() && DiskFromAST::usesCustomDisk(query_ptr, getContext()))
         required_access.emplace_back(AccessType::READ | AccessType::WRITE);
 
