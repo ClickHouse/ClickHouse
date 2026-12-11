@@ -2,7 +2,9 @@ source
 1
 source inside an array
 1
-source of a nested value
+object that differs from its source
+1
+object parsed with other settings
 1
 typed date and time values
 1

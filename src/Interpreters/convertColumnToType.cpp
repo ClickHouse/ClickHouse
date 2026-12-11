@@ -444,9 +444,11 @@ bool dateTimeValueFitsStorage(const Field & field, const IDataType & type)
     }
     if (const auto * object_type = typeid_cast<const DataTypeObject *>(&type))
     {
-        if (field.getType() != Field::Types::Object)
+        /// A value with the source is `Tuple(object, text)`, see `ColumnObject::operator[]`.
+        const Field & object_field = object_type->hasSource() && field.getType() == Field::Types::Tuple ? field.safeGet<Tuple>().at(0) : field;
+        if (object_field.getType() != Field::Types::Object)
             return true;
-        const auto & object = field.safeGet<Object>();
+        const auto & object = object_field.safeGet<Object>();
         for (const auto & [path, path_type] : object_type->getTypedPaths())
         {
             auto it = object.find(path);

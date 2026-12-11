@@ -137,6 +137,8 @@ public:
     size_t getMaxDynamicPaths() const { return max_dynamic_paths; }
 
     bool hasSource() const { return with_source; }
+    /// The same type with or without the source.
+    DataTypePtr getTypeWithSource(bool with_source_) const;
 
     DataTypePtr getTypeOfNestedObjects() const;
     DataTypePtr getDynamicType() const;

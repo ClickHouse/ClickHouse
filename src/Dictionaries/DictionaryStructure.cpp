@@ -11,6 +11,7 @@
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
@@ -313,6 +314,11 @@ VectorWithMemoryTracking<DictionaryAttribute> DictionaryStructure::getAttributes
         if (!underlying_type_opt)
             throw Exception(ErrorCodes::UNKNOWN_TYPE,
                 "Unknown type {} for dictionary attribute", non_nullable_type->getName());
+
+        /// Attributes keep objects, which have no text.
+        if (const auto * object_type = typeid_cast<const DataTypeObject *>(non_nullable_type.get()); object_type && object_type->hasSource())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Type {} with 'with_source=1' is not supported for dictionary attributes", non_nullable_type->getName());
 
         const auto expression = config.getString(prefix + "expression", "");
         if (!expression.empty())

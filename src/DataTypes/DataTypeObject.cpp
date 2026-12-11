@@ -112,6 +112,14 @@ DataTypeObject::DataTypeObject(
     {
         if (paths_to_skip->shouldSkip(typed_path, /*partial_match_regexps=*/ false, /*check_parents=*/ false))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' is specified with the data type ('{}') and is skipped by the SKIP or SKIP REGEXP clauses", typed_path, type->getName());
+
+        /// Only the whole value has its text, a part of an object has none.
+        if (anyInTypeTree(*type, [](const IDataType & nested)
+            {
+                const auto * nested_object = typeid_cast<const DataTypeObject *>(&nested);
+                return nested_object && nested_object->hasSource();
+            }))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' cannot have the data type '{}', because JSON types with 'with_source=1' are not allowed inside JSON types", typed_path, type->getName());
     }
 
     /// The parser marks a typed path as SHARED, so only a programmatic construction can break this.
@@ -228,11 +236,25 @@ void DataTypeObject::insertDefaultInto(IColumn & column) const
 
 Field DataTypeObject::getDefault() const
 {
+    /// A value with the source is the object together with its text, see `ColumnObject::operator[]`.
+    if (with_source)
+    {
+        auto column = createColumn();
+        insertDefaultInto(*column);
+        return (*column)[0];
+    }
+
     /// An object of the type has all its typed paths (see `ColumnObject::insert`).
     Object object;
     for (const auto & [path, type] : typed_paths)
         object[path] = type->getDefault();
     return object;
+}
+
+DataTypePtr DataTypeObject::getTypeWithSource(bool with_source_) const
+{
+    return std::make_shared<DataTypeObject>(
+        schema_format, typed_paths, paths_to_skip, max_dynamic_paths, max_dynamic_types, shared_typed_paths, with_source_);
 }
 
 bool DataTypeObject::isDefaultInsertTrivial() const
@@ -1650,11 +1672,8 @@ the object instead of the input, and then it has the canonical formatting of the
 (no extra spaces, keys sorted, values formatted according to their inferred types). It happens when the
 original text is not available:
 
-- values of nested `JSON(with_source=1)` type hints (for example `JSON(with_source=1, a JSON(with_source=1))`):
-  only the top level column receives the original text, `json.a.__source` is constructed from the
-  sub-object,
-- results of functions that create JSON objects, such as `mergedJSONPatch`,
-- values that were converted through the `Field` representation, for example during constant folding.
+- values converted from a `JSON` type without the source, for example with `CAST` or `ALTER TABLE ... MODIFY COLUMN`,
+- results of functions that create JSON objects, such as `mergedJSONPatch`.
 
 The created text is written without the settings that were used during parsing, so with
 [json_type_escape_dots_in_keys](/reference/settings/formats/other#json_type_escape_dots_in_keys) enabled
@@ -1683,6 +1702,10 @@ The stored text is not a JSON path: it's not returned by [introspection function
 like `JSONAllPaths`.
 </Note>
 
+Only a whole value has its stored text, so `JSON` types with `with_source=1` cannot be used inside `JSON` types,
+neither as type hints nor inside them (like `JSON(a Array(JSON(with_source=1)))`). They are also not supported as
+dictionary attributes.
+
 ### The stored text is a part of the value {#json-source-sub-column-is-part-of-value}
 
 For a type with `with_source=1` the stored text is a part of the value: two values with the same paths and
@@ -1701,10 +1724,21 @@ SELECT '{"a":1}'::JSON(with_source=1) = '{ "a" : 1 }'::JSON(with_source=1) AS wi
 └─────────────┴────────────────┘
 ```
 
-The object is always what parsing the stored text under the type gives, so converting a value with the source
-to another `JSON` type (for example with `CAST` or `ALTER TABLE ... MODIFY COLUMN`) parses the stored text again
-under the new type. For example, a path skipped by a `SKIP` clause of the old type appears in the result if the
-new type doesn't skip it.
+The object is what parsing the text gave when the value was inserted. Converting a value with the source to
+another `JSON` type with the source (for example with `CAST` or `ALTER TABLE ... MODIFY COLUMN`) converts the
+object as for a `JSON` type without the source and keeps the stored text, so after a change of the type the text
+can differ from the object. For example, a path skipped by a `SKIP` clause of the old type stays absent in the
+object if the new type doesn't skip it, while the text still contains it:
+
+```sql title="Query"
+SELECT CAST('{"a" : 1, "b" : 2}'::JSON(with_source=1, SKIP b) AS JSON(with_source=1)) AS json, json.__source;
+```
+
+```text title="Response"
+┌─json────┬─json.__source──────┐
+│ {"a":1} │ {"a" : 1, "b" : 2} │
+└─────────┴────────────────────┘
+```
 
 The binary encoding of a value with the source is its stored text, written as a `String`, followed by the binary
 encoding of the object. It's used by the `RowBinary` formats, aggregate function states (for example of `any` and
@@ -1714,13 +1748,6 @@ only the text is written, and with
 [input_format_binary_read_json_as_string](/reference/settings/formats/input-format#input_format_binary_read_json_as_string)
 the text is read and parsed. To read `RowBinary` data written by a `JSON` type without the source into a type with
 the source, write it with `output_format_binary_write_json_as_string = 1`.
-
-A constant value with the source that is sent to remote servers in a distributed query (for example the result of
-a scalar subquery) is sent as its stored text and parsed there again under the settings of the query. If the value
-was parsed with other settings, for example with
-[type_json_skip_invalid_typed_paths](/reference/settings/formats/type-json#type_json_skip_invalid_typed_paths) or
-[input_format_json_try_infer_numbers_from_strings](/reference/settings/formats/input-format#input_format_json_try_infer_numbers_from_strings),
-a remote server can get a different object than the initiator or fail to parse the text.
 
 <Note>
 Adding or removing the `with_source` parameter with `ALTER TABLE ... MODIFY COLUMN` always rewrites the
@@ -2461,6 +2488,9 @@ When you add or modify type hints on a JSON column using `ALTER TABLE ... MODIFY
 - **Merges**: Type hints are materialized when parts are merged
 
 This means you can add type hints instantly, and the data will be gradually converted as normal background merges occur.
+
+For a column declared with `with_source=1` the stored text in the `__source` sub-column is not changed by type hints,
+see [the stored text is a part of the value](#json-source-sub-column-is-part-of-value).
 
 ### Enabling Lazy Type Hints {#enabling-lazy-type-hints}
 

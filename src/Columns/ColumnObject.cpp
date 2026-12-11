@@ -394,6 +394,10 @@ Field ColumnObject::operator[](size_t n) const
         object[path] = value;
     }
 
+    /// The text is a part of the value, so a value with the source is the object together with its text.
+    if (hasSource())
+        return Tuple{std::move(object), String(getSourceColumn().getDataAt(n))};
+
     return object;
 }
 
@@ -750,9 +754,34 @@ void ColumnObject::setDynamicPaths(const VectorWithMemoryTracking<std::pair<Stri
         statistics.reset();
 }
 
+namespace
+{
+
+/// A value with the source is `Tuple(object, text)`, see `ColumnObject::operator[]`. An object alone has no text, it
+/// is created when the object is inserted into a column with the source. Returns nullptr if the field is neither.
+std::pair<const Object *, const String *> tryGetObjectAndSource(const Field & x, bool has_source)
+{
+    if (x.getType() == Field::Types::Object)
+        return {&x.safeGet<Object>(), nullptr};
+
+    if (has_source && x.getType() == Field::Types::Tuple)
+    {
+        const auto & tuple = x.safeGet<Tuple>();
+        if (tuple.size() == 2 && tuple[0].getType() == Field::Types::Object && tuple[1].getType() == Field::Types::String)
+            return {&tuple[0].safeGet<Object>(), &tuple[1].safeGet<String>()};
+    }
+
+    return {nullptr, nullptr};
+}
+
+}
+
 void ColumnObject::insert(const Field & x)
 {
-    const auto & object = x.safeGet<Object>();
+    const auto [object_ptr, source_text] = tryGetObjectAndSource(x, hasSource());
+    if (!object_ptr)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot insert field {} into column {}", x.getTypeName(), getName());
+    const auto & object = *object_ptr;
     /// Inserted field should be already converted to the type, so all typed paths should've been filled.
     for (const auto & [path, _] : typed_paths)
     {
@@ -814,17 +843,19 @@ void ColumnObject::insert(const Field & x)
             column->insertDefault();
     }
 
-    /// The Field representation has no JSON text, create it from the inserted object.
-    if (hasSource())
+    if (source_text)
+        insertSource(*source_text);
+    else if (hasSource())
         materializeSourceForLastRow();
 }
 
 bool ColumnObject::tryInsert(const Field & x)
 {
-    if (x.getType() != Field::Types::Which::Object)
+    const auto [object_ptr, source_text] = tryGetObjectAndSource(x, hasSource());
+    if (!object_ptr)
         return false;
 
-    const auto & object = x.safeGet<Object>();
+    const auto & object = *object_ptr;
     /// An object without some typed path is not of this type: its default is unknown here. Then `Variant`
     /// converts the object to the type of the variant (see `convertFieldToType`), and `Dynamic` adds a new variant.
     for (const auto & [path, _] : typed_paths)
@@ -930,8 +961,9 @@ bool ColumnObject::tryInsert(const Field & x)
             column->insertDefault();
     }
 
-    /// The Field representation has no JSON text, create it from the inserted object.
-    if (hasSource())
+    if (source_text)
+        insertSource(*source_text);
+    else if (hasSource())
         materializeSourceForLastRow();
 
     return true;
@@ -1186,10 +1218,8 @@ void ColumnObject::materializeSourceForLastRow()
     if (!object_serialization)
         object_serialization = object_type->getDefaultSerialization();
 
-    /// The source of this row is not written yet, so it cannot be used during serialization.
-    /// The text is parsed back by conversions, so it must be lossless.
+    /// Lossless, so that parsing the text gives the same object.
     FormatSettings format_settings = getJSONRoundTripFormatSettings(getDefaultFormatSettings());
-    format_settings.json.json_type_use_source = false;
 
     auto & source_column = getSourceColumn();
     WriteBufferFromVector<ColumnString::Chars> buf(source_column.getChars(), AppendModeTag());
@@ -1234,7 +1264,6 @@ String ColumnObject::createDefaultSourceText() const
     object_type->insertDefaultInto(*default_row);
 
     FormatSettings format_settings = getJSONRoundTripFormatSettings(getDefaultFormatSettings());
-    format_settings.json.json_type_use_source = false;
     WriteBufferFromOwnString buf;
     if (object_serialization)
         object_serialization->serializeText(*default_row, 0, buf, format_settings);
@@ -2304,6 +2333,17 @@ void ColumnObject::getExtremes(Field & min, Field & max, size_t start, size_t en
             column->getExtremes(path_min, path_max, start, end);
             object[path] = std::move(path_min);
         }
+
+        /// A value with the source also has the text, created from the object.
+        if (hasSource())
+        {
+            auto column = cloneEmpty();
+            column->insert(object);
+            min = (*column)[0];
+            max = min;
+            return;
+        }
+
         min = object;
         max = std::move(object);
         return;

@@ -23,3 +23,15 @@ SELECT count() FROM system.mutations WHERE database = currentDatabase() AND tabl
 SELECT id, json, json.a FROM t_json_with_source_alter ORDER BY id;
 
 DROP TABLE t_json_with_source_alter;
+
+-- Changing a type hint of a type with the source is metadata-only: the stored object is converted and the text is
+-- kept, so the whole value and its subcolumns agree before and after the merge.
+DROP TABLE IF EXISTS t_json_with_source_lazy;
+CREATE TABLE t_json_with_source_lazy (id UInt64, json JSON(with_source=1, a UInt32)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_json_with_source_lazy VALUES (1, '{"a" : "01"}');
+ALTER TABLE t_json_with_source_lazy MODIFY COLUMN json JSON(with_source=1, a String) SETTINGS mutations_sync = 2;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_json_with_source_lazy';
+SELECT json, json.a, json.__source FROM t_json_with_source_lazy;
+OPTIMIZE TABLE t_json_with_source_lazy FINAL;
+SELECT json, json.a, json.__source FROM t_json_with_source_lazy;
+DROP TABLE t_json_with_source_lazy;

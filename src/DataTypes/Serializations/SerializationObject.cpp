@@ -1327,9 +1327,20 @@ MutableColumnPtr SerializationObject::createColumnWithoutSource() const
 void SerializationObject::serializeBinary(const Field & field, WriteBuffer & ostr, const DB::FormatSettings & settings) const
 {
     /// The same encoding as `serializeBinary` of a column: a value with the source is its source followed by the
-    /// object, and as a string only the text. A `Field` has no source, so the text is created from the object, as
-    /// `ColumnObject` does for an inserted `Field`.
-    if (source_serialization || settings.binary.write_json_as_string)
+    /// object, and as a string only the text. A value with the source is `Tuple(object, text)`, an object alone gets
+    /// the text created from it, as `ColumnObject::insert` does.
+    const Field * object_field = &field;
+    if (source_serialization && field.getType() == Field::Types::Tuple)
+    {
+        const auto & tuple = field.safeGet<Tuple>();
+        if (tuple.size() != 2)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a tuple of an object and its source, got {} elements", tuple.size());
+        writeStringBinary(tuple[1].safeGet<String>(), ostr);
+        if (settings.binary.write_json_as_string)
+            return;
+        object_field = &tuple[0];
+    }
+    else if (source_serialization || settings.binary.write_json_as_string)
     {
         auto column = createColumnWithoutSource();
         column->insert(field);
@@ -1340,7 +1351,7 @@ void SerializationObject::serializeBinary(const Field & field, WriteBuffer & ost
             return;
     }
 
-    const auto & object = field.safeGet<Object>();
+    const auto & object = object_field->safeGet<Object>();
     /// Serialize number of paths and then pairs (path, value).
     writeVarUInt(object.size(), ostr);
     for (const auto & [path, value] : object)
@@ -1355,9 +1366,9 @@ void SerializationObject::serializeBinary(const Field & field, WriteBuffer & ost
 
 void SerializationObject::serializeBinary(const IColumn & col, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    /// A value with the source is encoded as its source followed by the object, because parsing the source again
-    /// may not give the same object: it depends on the parsing settings, and a source created from an object
-    /// does not keep the types of dynamic values. As a string it is only the source.
+    /// A value with the source is its source followed by the object, as parsing the source does not always give the
+    /// object (it depends on the parsing settings, and the object may have been converted since). As a string it is
+    /// only the source.
     if (source_serialization)
     {
         writeStringBinary(assert_cast<const ColumnObject &>(col).getSourceColumn().getDataAt(row_num), ostr);
@@ -1413,20 +1424,19 @@ void SerializationObject::serializeBinary(const IColumn & col, size_t row_num, W
 
 void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings & settings) const
 {
+    /// A value with the source is `Tuple(object, text)`, see `serializeBinary`.
+    String source;
     if (settings.binary.read_json_as_string)
     {
+        readStringBinaryGrowing(source, istr);
         auto column = createColumnWithoutSource();
-        deserializeBinary(*column, istr, settings);
-        field = (*column)[0];
+        deserializeObject(*column, source, settings);
+        field = source_serialization ? Field(Tuple{(*column)[0], std::move(source)}) : (*column)[0];
         return;
     }
 
-    /// A `Field` has no source, so the source of a value with the source is skipped, see `serializeBinary`.
     if (source_serialization)
-    {
-        String source;
         readStringBinaryGrowing(source, istr);
-    }
 
     Object object;
     size_t number_of_paths = 0;
@@ -1467,7 +1477,10 @@ void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, co
     for (const auto & [path, type] : typed_paths_types)
         object.try_emplace(path, type->getDefault());
 
-    field = std::move(object);
+    if (source_serialization)
+        field = Tuple{std::move(object), std::move(source)};
+    else
+        field = std::move(object);
 }
 
 void SerializationObject::serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const

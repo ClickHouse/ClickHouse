@@ -329,8 +329,8 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
 
 /// True if a value of this type needs the exact serialization provided by `columnConstantToExactLiteralAST`:
 /// it may contain a decimal-backed leaf (`Decimal`/`Time64`, or a `Dynamic` that can hold one), a
-/// `Variant`, whose literal does not keep the active member type, or a `QBit`, whose `Field` is its
-/// internal tuple of bit planes.
+/// `Variant`, whose literal does not keep the active member type, a `QBit`, whose `Field` is its
+/// internal tuple of bit planes, or a `JSON` with the source, whose text is sent apart.
 bool typeNeedsExactLiteralSerialization(const IDataType & type);
 
 /// Build a literal AST for a constant column value, serializing decimal-backed leaves (Decimal,

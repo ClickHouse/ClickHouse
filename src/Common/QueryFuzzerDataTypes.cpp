@@ -16,6 +16,7 @@
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTime64.h>
@@ -507,6 +508,19 @@ DataTypePtr QueryFuzzer::makeRandomObject(
         std::erase_if(shared_typed_paths, [](const auto & path) { return DataTypeObject::isSourceSubcolumnPath(path); });
         std::erase_if(paths_to_skip, [](const auto & path) { return DataTypeObject::isSourceSubcolumnPath(path); });
     }
+
+    /// JSON types with the source are not allowed inside JSON types.
+    std::erase_if(typed_paths, [&](const auto & typed_path)
+    {
+        const bool has_source_inside = anyInTypeTree(*typed_path.second, [](const IDataType & nested)
+        {
+            const auto * nested_object = typeid_cast<const DataTypeObject *>(&nested);
+            return nested_object && nested_object->hasSource();
+        });
+        if (has_source_inside)
+            shared_typed_paths.erase(typed_path.first);
+        return has_source_inside;
+    });
 
     return std::make_shared<DataTypeObject>(
         DataTypeObject::SchemaFormat::JSON,

@@ -10,7 +10,6 @@
 #include <base/unit.h>
 
 #include <limits>
-#include <optional>
 #include <string_view>
 
 class DateLUTImpl;
@@ -103,9 +102,6 @@ struct JSONFormatSettings
     bool json_type_escape_dots_in_keys = false;
     size_t max_row_size_for_json_each_row = 0;
     bool json_type_use_source = false;
-    /// Internal: if set, values of `Variant` and `Dynamic` in JSON text are written with this date and time format instead
-    /// of `date_time_output_format`, because a reader of the text chooses the type of such a value by its JSON token.
-    std::optional<FormatSettingsEnums::DateTimeOutputFormat> date_time_output_format_in_variant_and_dynamic = std::nullopt;
 };
 
 /**

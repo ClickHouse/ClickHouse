@@ -1642,19 +1642,40 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     }
     else if (const auto * type_object = typeid_cast<const DataTypeObject *>(&type))
     {
-        if (src.getType() == Field::Types::Object)
+        /// A value with the source is `Tuple(object, text)` (see `ColumnObject::operator[]`). Its object is converted, and
+        /// the text is kept if the type has the source. An object alone gets the text when it's inserted into a column.
+        /// There is no other conversion from `Tuple` to a JSON type, so such a `Tuple` is always a value with the source.
+        const Field * object_field = &src;
+        const Field * source_field = nullptr;
+        if (src.getType() == Field::Types::Tuple)
+        {
+            const auto & tuple = src.safeGet<Tuple>();
+            if (tuple.size() == 2 && tuple[0].getType() == Field::Types::Object && tuple[1].getType() == Field::Types::String)
+            {
+                object_field = &tuple[0];
+                source_field = &tuple[1];
+            }
+        }
+
+        if (object_field->getType() == Field::Types::Object)
         {
             const auto & paths_to_skip = *type_object->getPathsToSkip();
+            Field object;
             if (type_object->getTypedPaths().empty() && paths_to_skip.getPaths().empty() && paths_to_skip.getRegexps().empty()
                 && !type_object->hasSource())
-                return src;
-            return convertObjectToType(
-                src.safeGet<Object>(),
-                *type_object,
-                getCompositeTypeHint<DataTypeObject>(from_type_hint),
-                format_settings,
-                strict,
-                convert_inexact_floats);
+                object = *object_field;
+            else
+                object = convertObjectToType(
+                    object_field->safeGet<Object>(),
+                    *type_object,
+                    getCompositeTypeHint<DataTypeObject>(from_type_hint),
+                    format_settings,
+                    strict,
+                    convert_inexact_floats);
+
+            if (object.isNull() || !source_field || !type_object->hasSource())
+                return object;
+            return Tuple{std::move(object), *source_field};
         }
 
         /// TODO: add conversion from Map/Tuple to Object.

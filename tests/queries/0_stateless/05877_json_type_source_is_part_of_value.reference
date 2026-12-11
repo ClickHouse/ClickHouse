@@ -27,10 +27,10 @@ JOIN
 insert deduplication
 { "a" : 1 }
 {"a":1}
-nested values keep their source in conversions
-{"a":{"z":1,"b":2}}	{"z":1,"b":2}
-{"a":{"z":1,"b":2}}	{"z":1,"b":2}
-{"z":1,"b":2}
+the Field of a value keeps its source
+{ "a" : 1 }
+{ "a" : 1 }
+{ "a" : 1 }
 a default has the JSON text of the default
 { }
 {"a":1}
@@ -41,3 +41,7 @@ constants of UNION branches that differ only in the source are different values
 { "a" : 1 }
 {"a":1}
 2
+2
+2
+{ "a" : 1 }
+{"a":1}

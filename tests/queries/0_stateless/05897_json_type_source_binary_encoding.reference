@@ -14,5 +14,5 @@ Float64	{"a":1}
 shared variant of Dynamic
 {"a":1}	{ "a" : 1 }	true
 Field
-{"a":1}	{"a":1}
+{"a":1}	{ "a" : 1 }
 {"a":1}

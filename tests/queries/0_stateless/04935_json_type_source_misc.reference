@@ -40,11 +40,11 @@ CAST between the types with the source keeps the stored text
 {"a":1}	{"a" : 1, "b" : 2}
 {"a":1}	{"a" :  1}
 {"a":1}	{"a" :  1}
-a conversion parses the source, under either output setting
-['secret']
-['secret']
-{}
-['secret']
+a conversion converts the object, under either output setting
+[]
+[]
+{"a":0}
+[]
 skip indexes on paths and values are not used for the source
 1
 1
@@ -66,8 +66,17 @@ constants that differ only in the source keep their own source
 {"a":1}	{ "a" : 1 }
 {"a":1}	{ "a" : 1 }
 {"a":1}	{ "a" : 1 }
-a value with the source is converted by parsing the source
-{"a":1,"b":2}	['a','b']	{"a" : 1, "b" : 2}
-{"a":1,"b":2}	['a','b']
-300	{"a" : 300}
-2020-01-01 00:00:00.123
+a conversion of a value with the source converts the object and keeps the text
+{"a":1}	['a']	{"a" : 1, "b" : 2}
+{"a":1}	['a']
+0	{"a" : 300}
+2020-01-01 00:00:00.000	{"a" : "2020-01-01 00:00:00.123"}
+{"a":1}	['a']	{"a" : 1, "b" : 2}
+{"a":"1"}	{"a" : "01"}
+{"a":"1"}	{"a" : "01"}
+Int64	{"a" : 1.0}
+Int64
+__jsonWithSource
+{"a":1}	{ "a" : "1" }	JSON(with_source=1, a UInt32)
+{"a":1}	{ "a" : 1 }
+dictionary attributes cannot have the source

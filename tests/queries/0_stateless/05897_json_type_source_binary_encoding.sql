@@ -52,7 +52,7 @@ SELECT 'shared variant of Dynamic';
 SELECT d, d.`JSON(with_source=1)`.__source, isDynamicElementInSharedData(d)
 FROM (SELECT materialize('{ "a" : 1 }'::JSON(with_source=1))::Dynamic(max_types=0) AS d);
 
--- A `Field` has no source, so the text is created from the object.
+-- A `Field` keeps the source.
 SELECT 'Field';
 SELECT v[1], v[1].__source FROM
 (

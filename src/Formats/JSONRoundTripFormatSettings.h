@@ -28,6 +28,8 @@ inline FormatSettings getJSONRoundTripFormatSettings(const FormatSettings & form
     result.json.write_map_as_array_of_tuples = false;
     /// The text holds stored values, not user input, so a date/time is read back in its type's zone.
     result.session_time_zone = nullptr;
+    /// The object is written, as the stored text of a value is not always what parsing it gives.
+    result.json.json_type_use_source = false;
     return result;
 }
 

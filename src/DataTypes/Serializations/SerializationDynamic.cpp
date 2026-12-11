@@ -20,7 +20,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromString.h>
 #include <Formats/EscapingRuleUtils.h>
-#include <Formats/FormatSettings.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -1216,18 +1215,9 @@ bool SerializationDynamic::tryDeserializeTextQuoted(DB::IColumn & column, DB::Re
 
 void SerializationDynamic::serializeTextJSON(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    /// A reader of JSON text infers the type of the value from its token, see `date_time_output_format_in_variant_and_dynamic`.
-    std::optional<FormatSettings> adjusted_settings;
-    const auto & date_time_format = settings.json.date_time_output_format_in_variant_and_dynamic;
-    if (date_time_format && *date_time_format != settings.date_time_output_format)
+    auto nested_serialize = [&settings](const ISerialization & serialization, const IColumn & col, size_t row, WriteBuffer & buf)
     {
-        adjusted_settings.emplace(settings);
-        adjusted_settings->date_time_output_format = *date_time_format;
-    }
-    const auto & value_settings = adjusted_settings ? *adjusted_settings : settings;
-    auto nested_serialize = [&value_settings](const ISerialization & serialization, const IColumn & col, size_t row, WriteBuffer & buf)
-    {
-        serialization.serializeTextJSON(col, row, buf, value_settings);
+        serialization.serializeTextJSON(col, row, buf, settings);
     };
 
     auto serialize_null = [](WriteBuffer & buf)
@@ -1240,17 +1230,9 @@ void SerializationDynamic::serializeTextJSON(const IColumn & column, size_t row_
 
 void SerializationDynamic::serializeTextJSONPretty(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, size_t indent) const
 {
-    std::optional<FormatSettings> adjusted_settings;
-    const auto & date_time_format = settings.json.date_time_output_format_in_variant_and_dynamic;
-    if (date_time_format && *date_time_format != settings.date_time_output_format)
+    auto nested_serialize = [&settings, indent](const ISerialization & serialization, const IColumn & col, size_t row, WriteBuffer & buf)
     {
-        adjusted_settings.emplace(settings);
-        adjusted_settings->date_time_output_format = *date_time_format;
-    }
-    const auto & value_settings = adjusted_settings ? *adjusted_settings : settings;
-    auto nested_serialize = [&value_settings, indent](const ISerialization & serialization, const IColumn & col, size_t row, WriteBuffer & buf)
-    {
-        serialization.serializeTextJSONPretty(col, row, buf, value_settings, indent);
+        serialization.serializeTextJSONPretty(col, row, buf, settings, indent);
     };
 
     auto serialize_null = [](WriteBuffer & buf)
@@ -1265,21 +1247,12 @@ void SerializationDynamic::serializeBinaryEncodedValueTextJSON(std::string_view 
 {
     checkStackSize();
     auto serialize_null = [](WriteBuffer & buf) { SerializationNullable::serializeNullJSON(buf); };
-    /// A binary encoded value is a value of `Dynamic`, see `serializeTextJSON`.
-    std::optional<FormatSettings> adjusted_settings;
-    const auto & date_time_format = settings.json.date_time_output_format_in_variant_and_dynamic;
-    if (date_time_format && *date_time_format != settings.date_time_output_format)
-    {
-        adjusted_settings.emplace(settings);
-        adjusted_settings->date_time_output_format = *date_time_format;
-    }
-    const auto & value_settings = adjusted_settings ? *adjusted_settings : settings;
     if (pretty)
         serializeBinaryEncodedValue(value, ostr, [&](const ISerialization & serialization, const IColumn & col, size_t row, WriteBuffer & buf)
-            { serialization.serializeTextJSONPretty(col, row, buf, value_settings, indent); }, serialize_null);
+            { serialization.serializeTextJSONPretty(col, row, buf, settings, indent); }, serialize_null);
     else
         serializeBinaryEncodedValue(value, ostr, [&](const ISerialization & serialization, const IColumn & col, size_t row, WriteBuffer & buf)
-            { serialization.serializeTextJSON(col, row, buf, value_settings); }, serialize_null);
+            { serialization.serializeTextJSON(col, row, buf, settings); }, serialize_null);
 }
 
 void SerializationDynamic::deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const

@@ -74,7 +74,7 @@ SELECT x, x.__source FROM (SELECT materialize('{"a" : 1, "b" : 2}')::JSON(with_s
 SELECT x, x.__source FROM (SELECT materialize('{"a" :  1}')::JSON(with_source=1)::JSON(with_source=1, a UInt32) AS x) SETTINGS json_use_optimized_type_conversion = 0;
 SELECT x, x.__source FROM (SELECT accurateCastOrNull(materialize('{"a" :  1}')::JSON(with_source=1), 'JSON(with_source=1, a UInt32)') AS x);
 
-SELECT 'a conversion parses the source, under either output setting';
+SELECT 'a conversion converts the object, under either output setting';
 SELECT JSONAllPaths(CAST(CAST(materialize('{"secret":1}') AS JSON(with_source=1, SKIP secret)) AS JSON)) SETTINGS output_format_json_type_use_source = 0;
 SELECT JSONAllPaths(CAST(CAST(materialize('{"secret":1}') AS JSON(with_source=1, SKIP secret)) AS JSON)) SETTINGS output_format_json_type_use_source = 1;
 SELECT CAST(materialize('{}')::JSON(with_source=1, a UInt32) AS JSON) SETTINGS output_format_json_type_use_source = 1;
@@ -138,10 +138,26 @@ SELECT materialize(['{"a":1}'::JSON(with_source=1)])[1].__source, materialize(['
 -- The same holds when the constant's action name is hashed instead of spelled out.
 SELECT materialize('{"a":1}'::JSON(with_source=1)).__source, materialize('{ "a" : 1 }'::JSON(with_source=1)).__source SETTINGS optimize_const_name_size = 0;
 
-SELECT 'a value with the source is converted by parsing the source';
--- A removed SKIP rule brings the skipped path back, with and without the source in the destination.
+SELECT 'a conversion of a value with the source converts the object and keeps the text';
+-- A removed SKIP rule does not bring the skipped path back, with and without the source in the destination.
 SELECT j, JSONAllPaths(j), j.__source FROM (SELECT CAST('{"a" : 1, "b" : 2}'::JSON(with_source=1, SKIP b) AS JSON(with_source=1)) AS j);
 SELECT j, JSONAllPaths(j) FROM (SELECT CAST('{"a" : 1, "b" : 2}'::JSON(with_source=1, SKIP b) AS JSON) AS j);
--- A value the source type could not hold is read again under the destination type.
+-- A value the source type could not hold stays the default.
 SELECT j.a, j.__source FROM (SELECT CAST('{"a" : 300}'::JSON(with_source=1, a UInt8) AS JSON(with_source=1, a UInt32)) AS j) SETTINGS type_json_skip_invalid_typed_paths = 1;
-SELECT j.a FROM (SELECT CAST('{"a" : "2020-01-01 00:00:00.123"}'::JSON(with_source=1, a DateTime('UTC')) AS JSON(with_source=1, a DateTime64(3, 'UTC'))) AS j);
+SELECT j.a, j.__source FROM (SELECT CAST('{"a" : "2020-01-01 00:00:00.123"}'::JSON(with_source=1, a DateTime('UTC')) AS JSON(with_source=1, a DateTime64(3, 'UTC'))) AS j);
+-- The same through the format+parse conversion and accurateCastOrNull.
+SELECT j, JSONAllPaths(j), j.__source FROM (SELECT CAST(materialize('{"a" : 1, "b" : 2}'::JSON(with_source=1, SKIP b)) AS JSON(with_source=1, max_dynamic_paths=1)) AS j);
+SELECT j, j.__source FROM (SELECT CAST(materialize('{"a" : "01"}'::JSON(with_source=1, a UInt32)) AS JSON(with_source=1, a String)) AS j) SETTINGS json_use_optimized_type_conversion = 0;
+SELECT j, j.__source FROM (SELECT accurateCastOrNull(materialize('{"a" : "01"}'::JSON(with_source=1, a UInt32)), 'JSON(with_source=1, a String)') AS j);
+-- A change of the limits gives the same object as for a `JSON` without the source.
+SELECT dynamicType(j.a), j.__source FROM (SELECT CAST(materialize('{"a" : 1.0}'::JSON(with_source=1)) AS JSON(with_source=1, max_dynamic_paths=1)) AS j);
+SELECT dynamicType(j.a) FROM (SELECT CAST(materialize('{"a" : 1.0}'::JSON) AS JSON(max_dynamic_paths=1)) AS j);
+
+SELECT '__jsonWithSource';
+SELECT j, j.__source, toTypeName(j) FROM (SELECT __jsonWithSource('{"a" : 1}'::JSON(a UInt32), '{ "a" : "1" }') AS j);
+SELECT j, j.__source FROM (SELECT __jsonWithSource(materialize('{"a" : 1}'::JSON), materialize('{ "a" : 1 }')) AS j);
+SELECT __jsonWithSource('{}'::JSON(with_source=1), '{}'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT __jsonWithSource('{}'::JSON, 1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+SELECT 'dictionary attributes cannot have the source';
+CREATE DICTIONARY d_json_source (id UInt64, json JSON(with_source=1)) PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0); -- { serverError BAD_ARGUMENTS }

@@ -37,14 +37,10 @@ INSERT INTO t_json_source_dedup VALUES ('{"a":1}');
 SELECT json.__source FROM t_json_source_dedup ORDER BY json.__source;
 DROP TABLE t_json_source_dedup;
 
-SELECT 'nested values keep their source in conversions';
--- A value that gains the source gets the text of its object with the text of the nested values in it.
-WITH CAST(materialize('{"a":{"z":1,"b":2}}'::JSON(a JSON(with_source=1))) AS JSON(with_source=1, a JSON(with_source=1))) AS j
-SELECT j.__source, j.a.__source;
-WITH CAST(CAST(materialize('{"a":{"z":1,"b":2}}'::JSON(a JSON(with_source=1))) AS JSON(with_source=1, a JSON(with_source=1))) AS JSON(with_source=1, max_dynamic_paths=1, a JSON(with_source=1))) AS j
-SELECT j.__source, j.a.__source;
-WITH CAST(materialize('{"a":{"z":1,"b":2}}'::JSON(a JSON(with_source=1))) AS JSON(a JSON(with_source=1), c UInt32)) AS j
-SELECT j.a.__source SETTINGS json_use_optimized_type_conversion = 0;
+SELECT 'the Field of a value keeps its source';
+SELECT (SELECT '{ "a" : 1 }'::JSON(with_source=1)).__source;
+SELECT (SELECT materialize('{ "a" : 1 }'::JSON(with_source=1))).__source;
+SELECT (SELECT [materialize('{ "a" : 1 }'::JSON(with_source=1))])[1].__source;
 
 SELECT 'a default has the JSON text of the default';
 SELECT firstNonDefault(materialize('{ }'::JSON(with_source=1)), '{"a":1}'::JSON(with_source=1)).__source;
@@ -56,3 +52,6 @@ SELECT 'constants of UNION branches that differ only in the source are different
 SELECT count() FROM (SELECT '{"a":1}'::JSON(with_source=1) AS j UNION DISTINCT SELECT '{ "a" : 1 }'::JSON(with_source=1) AS j);
 SELECT j.__source FROM (SELECT '{"a":1}'::JSON(with_source=1) AS j UNION ALL SELECT '{ "a" : 1 }'::JSON(with_source=1) AS j) ORDER BY j.__source;
 SELECT count() FROM (SELECT ['{"a":1}'::JSON(with_source=1)] AS j UNION DISTINCT SELECT ['{ "a" : 1 }'::JSON(with_source=1)] AS j);
+SELECT count() FROM (SELECT CAST('{"a":1}'::JSON(with_source=1) AS Dynamic(max_types=0)) AS d UNION DISTINCT SELECT CAST('{ "a" : 1 }'::JSON(with_source=1) AS Dynamic(max_types=0)) AS d);
+SELECT count() FROM (SELECT CAST('{"a":1}'::JSON(with_source=1) AS Dynamic) AS d UNION DISTINCT SELECT CAST('{ "a" : 1 }'::JSON(with_source=1) AS Dynamic) AS d);
+SELECT d.`JSON(with_source=1)`.__source FROM (SELECT CAST('{"a":1}'::JSON(with_source=1) AS Dynamic(max_types=0)) AS d UNION ALL SELECT CAST('{ "a" : 1 }'::JSON(with_source=1) AS Dynamic(max_types=0)) AS d) ORDER BY 1;

@@ -1439,22 +1439,9 @@ void SerializationVariant::serializeTextJSON(const IColumn & column, size_t row_
     const ColumnVariant & col = assert_cast<const ColumnVariant &>(column);
     auto global_discr = col.globalDiscriminatorAt(row_num);
     if (global_discr == ColumnVariant::NULL_DISCRIMINATOR)
-    {
         SerializationNullable::serializeNullJSON(ostr);
-    }
     else
-    {
-        /// A reader of JSON text chooses the variant by the value's token, see `date_time_output_format_in_variant_and_dynamic`.
-        std::optional<FormatSettings> value_settings;
-        const auto & date_time_format = settings.json.date_time_output_format_in_variant_and_dynamic;
-        if (date_time_format && *date_time_format != settings.date_time_output_format)
-        {
-            value_settings.emplace(settings);
-            value_settings->date_time_output_format = *date_time_format;
-        }
-        variant_serializations[global_discr]->serializeTextJSON(
-            col.getVariantByGlobalDiscriminator(global_discr), col.offsetAt(row_num), ostr, value_settings ? *value_settings : settings);
-    }
+        variant_serializations[global_discr]->serializeTextJSON(col.getVariantByGlobalDiscriminator(global_discr), col.offsetAt(row_num), ostr, settings);
 }
 
 void SerializationVariant::serializeTextJSONPretty(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, size_t indent) const
@@ -1462,21 +1449,9 @@ void SerializationVariant::serializeTextJSONPretty(const IColumn & column, size_
     const ColumnVariant & col = assert_cast<const ColumnVariant &>(column);
     auto global_discr = col.globalDiscriminatorAt(row_num);
     if (global_discr == ColumnVariant::NULL_DISCRIMINATOR)
-    {
         SerializationNullable::serializeNullJSON(ostr);
-    }
     else
-    {
-        std::optional<FormatSettings> value_settings;
-        const auto & date_time_format = settings.json.date_time_output_format_in_variant_and_dynamic;
-        if (date_time_format && *date_time_format != settings.date_time_output_format)
-        {
-            value_settings.emplace(settings);
-            value_settings->date_time_output_format = *date_time_format;
-        }
-        variant_serializations[global_discr]->serializeTextJSONPretty(
-            col.getVariantByGlobalDiscriminator(global_discr), col.offsetAt(row_num), ostr, value_settings ? *value_settings : settings, indent);
-    }
+        variant_serializations[global_discr]->serializeTextJSONPretty(col.getVariantByGlobalDiscriminator(global_discr), col.offsetAt(row_num), ostr, settings, indent);
 }
 
 bool SerializationVariant::tryDeserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const

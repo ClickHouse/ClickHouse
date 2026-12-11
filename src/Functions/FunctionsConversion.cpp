@@ -3305,8 +3305,6 @@ ColumnPtr createSourceFromObject(const ColumnObject & column, const DataTypeObje
     ColumnStringHelpers::WriteHelper<ColumnString> write_helper(*source, column.size());
     auto & write_buffer = write_helper.getWriteBuffer();
     FormatSettings settings = getJSONRoundTripFormatSettings(format_settings);
-    /// The converted value has no source of its own, and nested values with the source keep their text in it.
-    settings.json.json_type_use_source = true;
     auto serialization = type.getDefaultSerialization();
     for (size_t i = 0; i != column.size(); ++i)
     {
@@ -3810,9 +3808,10 @@ ColumnPtr convertObjectColumns(
     if (!dst_type.hasSource())
         return result;
 
-    /// A type that gains the source gets the text of the converted object. Values that already have the source are
-    /// converted by `convertObjectViaSourceParse` instead.
-    ColumnPtr source = createSourceFromObject(assert_cast<const ColumnObject &>(*result), dst_type, format_settings);
+    /// The text is kept, and a type that gains the source gets the text of the converted object.
+    ColumnPtr source = src.hasSource()
+        ? src.getSourcePtr()
+        : createSourceFromObject(assert_cast<const ColumnObject &>(*result), dst_type, format_settings);
     return ColumnObject::create(
         dst_typed_columns,
         dst_dynamic_columns,
@@ -3840,9 +3839,6 @@ ColumnPtr convertObjectViaFormatParse(
     ColumnStringHelpers::WriteHelper<ColumnString> write_helper(assert_cast<ColumnString &>(*json_string), input_rows_count);
     auto & write_buffer = write_helper.getWriteBuffer();
     FormatSettings format_settings = getJSONRoundTripFormatSettings(cast_settings.format_settings);
-    /// The value has no source of its own (a value with the source is converted by parsing it), and the text of
-    /// nested values with the source is written as is, so that they keep it.
-    format_settings.json.json_type_use_source = true;
     auto serialization = arguments[0].type->getDefaultSerialization();
     for (size_t i = 0; i < input_rows_count; ++i)
     {
@@ -3856,29 +3852,25 @@ ColumnPtr convertObjectViaFormatParse(
     parse_settings.format_settings.session_time_zone = nullptr;
 
     ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), std::make_shared<DataTypeString>(), "")};
+    ColumnPtr result;
     if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
-        return ConvertImplGenericFromString<false>::execute(args_with_json_string, makeNullable(result_type), nullable_source, input_rows_count, parse_settings);
+        result = ConvertImplGenericFromString<false>::execute(args_with_json_string, makeNullable(result_type), nullable_source, input_rows_count, parse_settings);
+    else
+        result = ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
 
-    return ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
-}
+    /// The text is kept, as in `convertObjectColumns`: the parser stored the text of the object instead.
+    const auto * src_object = typeid_cast<const ColumnObject *>(arguments[0].column.get());
+    if (!src_object || !src_object->hasSource())
+        return result;
 
-/// The object of a JSON value with the source is what parsing the source gives, so such a value is converted by parsing
-/// its source as a String is: a destination with the source then stores the same text.
-ColumnPtr convertObjectViaSourceParse(
-    ColumnsWithTypeAndName & arguments,
-    const DataTypePtr & result_type,
-    const ColumnNullable * nullable_source,
-    size_t input_rows_count,
-    const FunctionConvertSettings & cast_settings,
-    bool requested_result_is_nullable,
-    CastType cast_type)
-{
-    const auto & src_object = assert_cast<const ColumnObject &>(*arguments[0].column);
-    ColumnsWithTypeAndName args_with_source = {ColumnWithTypeAndName(src_object.getSourcePtr(), std::make_shared<DataTypeString>(), "")};
-    if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
-        return ConvertImplGenericFromString<false>::execute(args_with_source, makeNullable(result_type), nullable_source, input_rows_count, cast_settings);
-
-    return ConvertImplGenericFromString<true>::execute(args_with_source, result_type, nullable_source, input_rows_count, cast_settings);
+    auto mutable_result = IColumn::mutate(std::move(result));
+    IColumn * result_column = mutable_result.get();
+    if (auto * result_nullable = typeid_cast<ColumnNullable *>(result_column))
+        result_column = &result_nullable->getNestedColumn();
+    auto & result_object = assert_cast<ColumnObject &>(*result_column);
+    if (result_object.hasSource())
+        result_object.getSourcePtr() = src_object->getSourcePtr();
+    return mutable_result;
 }
 
 } /// anonymous namespace
@@ -3908,19 +3900,6 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
         };
     }
 
-    /// A value with the source is converted by parsing the source, so that the object of a type with the source is
-    /// always what its parser gives for the source (for example, a removed SKIP rule brings the skipped paths back).
-    /// TODO: convert without parsing when the change of the type cannot expose more of the source.
-    if (const auto * from_object = checkAndGetDataType<DataTypeObject>(from_type.get()); from_object && from_object->hasSource())
-    {
-        return [this, requested_result_is_nullable](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count)
-        {
-            return convertObjectViaSourceParse(
-                arguments, result_type, nullable_source, input_rows_count,
-                settings, requested_result_is_nullable, cast_type);
-        };
-    }
-
     /// Optimized Object(JSON) -> Object(JSON) conversion: avoid full serialize+parse when
     /// only a subset of paths are affected by parameter changes (typed paths, skip rules).
     if (const auto * from_object = checkAndGetDataType<DataTypeObject>(from_type.get());
@@ -3930,8 +3909,8 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
         auto plan = buildObjectConversionPlan(*from_object, *to_object);
 
         /// Identity: only metadata changes (e.g. removing skip rules) — return source column directly.
-        /// Adding `with_source` adds the source column, so it is not an identity.
-        if (plan.isIdentity() && !to_object->hasSource())
+        /// Adding or removing `with_source` adds or removes the source column, so it is not an identity.
+        if (plan.isIdentity() && from_object->hasSource() == to_object->hasSource())
         {
             return [](ColumnsWithTypeAndName & arguments, const DataTypePtr &, const ColumnNullable *, size_t)
             {
