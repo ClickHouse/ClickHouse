@@ -33,9 +33,9 @@ TEST(ParquetDictionary, ResetDoesNotAllocate)
         dictionary.reset();
     }
 
-    EXPECT_TRUE(dictionary.offsets.empty());
-    EXPECT_TRUE(dictionary.decompressed_buf.empty());
-    EXPECT_TRUE(dictionary.string_value_filter_mask.empty());
+    EXPECT_EQ(dictionary.offsets.capacity(), 0);
+    EXPECT_EQ(dictionary.decompressed_buf.capacity(), 0);
+    EXPECT_EQ(dictionary.string_value_filter_mask.capacity(), 0);
     EXPECT_FALSE(dictionary.col);
 }
 
