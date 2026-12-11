@@ -337,7 +337,7 @@ def test_table_function_column_uuid(started_cluster):
     )
 
     node_1.query("DROP TABLE IF EXISTS uuid_function_filesystem")
-    node_1.query("CREATE TABLE uuid_function_filesystem AS filesystem('/')")
+    node_1.query("CREATE TABLE uuid_function_filesystem AS filesystem()")
     result = node_1.query(
         "SELECT uuid FROM system.columns WHERE table = 'uuid_function_filesystem'"
     )
