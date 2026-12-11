@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-parallel, no-fasttest, no-shared-merge-tree, no-ordinary-database
-# no-parallel: the fail point is global, and a `TRUNCATE`, `DROP PARTITION` or `MOVE PARTITION` of another test could hit it.
+# no-parallel: the fail point is global, and another test that removes or merges parts written in a transaction could hit it.
 # no-fasttest: tests that arm a fail point must not run in the fast test, where they would run alone.
 # no-shared-merge-tree: the fail point is on the path of `StorageMergeTree`.
 # no-ordinary-database: the parts are written in a transaction.
@@ -23,7 +23,8 @@ $CLICKHOUSE_CLIENT -q "
     SYSTEM STOP MERGES dst;
 "
 
-# The parts are written in a transaction: such parts keep their version on disk, so their removal is written there too.
+# The parts are written in a transaction: such parts keep their version on disk, so their removal is written there too,
+# and the fail point is only for such parts (the merges of the system tables would take it otherwise).
 # An asynchronous insert is refused in a transaction.
 $CLICKHOUSE_CLIENT -q "
     SET async_insert = 0;

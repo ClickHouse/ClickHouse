@@ -215,8 +215,11 @@ void NonTransactionalRemovalLocks::store()
         locked.part->version->setAndStoreRemovalTID(Tx::NonTransactionalTID);
 
         /// Test hook for a write that fails in the middle of the batch: the removal of one part
-        /// is stored, the removal of the others is not.
-        if (!locked_parts.empty())
+        /// is stored, the removal of the others is not. Only after a part that a transaction was
+        /// involved in: such a part keeps its version on disk, so its removal is still there after
+        /// a restart. And the parts of the system tables are not such, while their merges come here
+        /// all the time and would take the fault from the statement of a test.
+        if (!locked_parts.empty() && locked.part->version->getInfo().wasInvolvedInTransaction())
         {
             fiu_do_on(FailPoints::mt_throw_in_the_middle_of_storing_removal_of_parts,
             {
