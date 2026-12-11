@@ -873,6 +873,7 @@ void registerStorageBigQuery(StorageFactory & factory)
             .supports_schema_inference = true,
             .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::BIGQUERY,
+            .named_collection_argument = true,
         },
         Documentation{
             .description = R"DOCS_MD(

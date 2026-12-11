@@ -3183,6 +3183,7 @@ void registerStorageRemote(StorageFactory & factory)
         /// The same identifier is a cluster name when no collection with that name exists.
         .named_collection_argument_is_ambiguous = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
         .supports_quantized_codec = true,
     };

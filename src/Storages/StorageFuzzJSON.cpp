@@ -755,6 +755,7 @@ void registerStorageFuzzJSON(StorageFactory & factory)
         SecretArgumentsSpec{},
         StorageFactory::StorageFeatures{
             .supports_named_collections = true,
+            .named_collection_argument = true,
         },
         Documentation{
             .description = "Generates random JSON strings by mutating a supplied JSON template. Useful for producing fuzzed JSON input for testing. The table must consist solely of columns of type `String`.",

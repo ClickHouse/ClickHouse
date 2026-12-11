@@ -113,6 +113,9 @@ public:
         /// unknown collection or does not accept an identifier positionally.
         bool named_collection_argument_is_ambiguous = false;
         std::optional<AccessTypeObjects::Source> source_access_type = std::nullopt;
+        /// The first argument of the engine, if it is an identifier, names a named collection.
+        /// The hosts of a replay may use it, see `getNamedCollectionsOfQuery`.
+        bool named_collection_argument = false;
 
         HasBuiltinSettingFn * has_builtin_setting_fn = nullptr;
         GetExportAccessFn * get_export_access_fn = nullptr;
@@ -169,6 +172,7 @@ public:
         .supports_named_collections = false,
         .named_collection_argument_is_ambiguous = false,
         .source_access_type = std::nullopt,
+        .named_collection_argument = false,
         .has_builtin_setting_fn = nullptr,
         .get_export_access_fn = nullptr,
         .get_create_access_fn = nullptr,

@@ -586,6 +586,7 @@ SELECT * FROM odbc_t
         {
             .supports_named_collections = true,
             .source_access_type = BridgeHelperMixin::getSourceAccessObject(),
+            .named_collection_argument = true,
         },
         documentation);
     }

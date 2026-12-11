@@ -1283,6 +1283,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
             .supports_settings = true,
             .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = RabbitMQSettings::hasBuiltin,
         },
         Documentation{

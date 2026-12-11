@@ -284,7 +284,8 @@ SELECT * FROM bigquery(my_bigquery, table = 'my_table');
 )DOCS_MD",
         .category = FunctionDocumentation::Category::TableFunction
     },
-    bigQuerySecretArguments());
+    bigQuerySecretArguments(),
+    {.named_collection_argument = 0});
 }
 
 }

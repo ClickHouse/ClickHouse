@@ -8,6 +8,7 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/UUID.h>
+#include <Access/ContextAccess.h>
 #include <algorithm>
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
@@ -29,6 +30,7 @@ namespace ErrorCodes
     extern const int TOO_MANY_NAMED_COLLECTIONS;
     extern const int DATA_ENCRYPTION_ERROR;
     extern const int FAULT_INJECTED;
+    extern const int BAD_ARGUMENTS;
 }
 
 namespace FailPoints
@@ -110,6 +112,45 @@ NamedCollectionsMap NamedCollectionFactory::getAll() const
 {
     std::lock_guard lock(mutex);
     return loaded_named_collections;
+}
+
+void NamedCollectionFactory::checkAccess(const std::string & collection_name, const ContextPtr & context)
+{
+    /// The grant on an empty name is the grant on every collection.
+    if (collection_name.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection is empty");
+    context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
+}
+
+NamedCollectionPtr NamedCollectionFactory::get(const std::string & collection_name, const ContextPtr & context)
+{
+    checkAccess(collection_name, context);
+    loadIfNot();
+    return get(collection_name);
+}
+
+NamedCollectionPtr NamedCollectionFactory::tryGet(const std::string & collection_name, const ContextPtr & context)
+{
+    checkAccess(collection_name, context);
+    loadIfNot();
+    return tryGet(collection_name);
+}
+
+NamedCollectionsMap NamedCollectionFactory::getAllVisible(const ContextPtr & context)
+{
+    loadIfNot();
+    auto collections = getAll();
+    const auto access = context->getAccess();
+    std::erase_if(collections, [&](const auto & entry) { return !access->isGranted(AccessType::SHOW_NAMED_COLLECTIONS, entry.first); });
+    return collections;
+}
+
+std::optional<NamedCollection::SourceId> NamedCollectionFactory::tryGetSourceId(const std::string & collection_name)
+{
+    loadIfNot();
+    if (auto collection = tryGet(collection_name))
+        return collection->getSourceId();
+    return std::nullopt;
 }
 
 bool NamedCollectionFactory::exists(const std::string & collection_name, std::lock_guard<std::mutex> &) const

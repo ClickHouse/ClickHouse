@@ -723,6 +723,7 @@ void registerStorageRedis(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_named_collections = true,
         .source_access_type = AccessTypeObjects::Source::REDIS,
+        .named_collection_argument = true,
     };
 
     /// Redis('host:port', 'db_index', 'password', 'pool_size')

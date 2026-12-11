@@ -825,6 +825,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
             .supports_sort_order = true,
             .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::POSTGRES,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = MaterializedPostgreSQLSettings::hasBuiltin,
         },
         Documentation{

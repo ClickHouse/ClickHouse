@@ -954,6 +954,7 @@ void registerStoragePostgreSQL(StorageFactory & factory)
         .supports_schema_inference = true,
         .supports_named_collections = true,
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = PostgreSQLSettings::hasBuiltin,
     },
     Documentation{

@@ -41,18 +41,6 @@ namespace ErrorCodes
 
 namespace
 {
-    std::optional<std::string> getCollectionName(ASTs asts)
-    {
-        if (asts.empty())
-            return std::nullopt;
-
-        const auto * identifier = asts[0]->as<ASTIdentifier>();
-        if (!identifier)
-            return std::nullopt;
-
-        return identifier->name();
-    }
-
     std::optional<std::pair<std::string, std::variant<Field, ASTPtr>>>
     getKeyValueFromASTImpl(ASTPtr ast, bool fallback_to_ast_value, ContextPtr context)
     {
@@ -236,6 +224,18 @@ namespace
     }
 }
 
+std::optional<std::string> getNamedCollectionName(const ASTs & asts)
+{
+    if (asts.empty())
+        return std::nullopt;
+
+    const auto * identifier = asts[0]->as<ASTIdentifier>();
+    if (!identifier)
+        return std::nullopt;
+
+    return identifier->name();
+}
+
 void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key)
 {
     checkOverrideLockAndFindStoredKey(collection, key, /* is_replayed_definition= */ false);
@@ -256,10 +256,8 @@ void checkNamedCollectionOverridesInDictionarySource(
     if (collection_name.empty())
         return;
 
-    NamedCollectionFactory::instance().loadIfNot();
-
     /// A missing collection is reported when the dictionary source is created.
-    auto collection = NamedCollectionFactory::instance().tryGet(collection_name);
+    auto collection = NamedCollectionFactory::instance().tryGet(collection_name, context);
     if (!collection)
         return;
 
@@ -335,21 +333,22 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     if (asts.empty())
         return nullptr;
 
-    NamedCollectionFactory::instance().loadIfNot();
-
-    auto collection_name = getCollectionName(asts);
+    auto collection_name = getNamedCollectionName(asts);
     if (!collection_name.has_value())
         return nullptr;
 
-    context->checkAccess(AccessType::NAMED_COLLECTION, *collection_name);
-
     NamedCollectionPtr collection;
     if (dependent_table_id)
+    {
+        /// `getAndAddDependency` reads the collection without the check of the checked accessors.
+        NamedCollectionFactory::checkAccess(*collection_name, context);
+        NamedCollectionFactory::instance().loadIfNot();
         collection = NamedCollectionFactory::instance().getAndAddDependency(*collection_name, throw_unknown_collection, *dependent_table_id);
+    }
     else if (throw_unknown_collection)
-        collection = NamedCollectionFactory::instance().get(*collection_name);
+        collection = NamedCollectionFactory::instance().get(*collection_name, context);
     else
-        collection = NamedCollectionFactory::instance().tryGet(*collection_name);
+        collection = NamedCollectionFactory::instance().tryGet(*collection_name, context);
 
     if (!collection)
         return nullptr;
@@ -426,7 +425,7 @@ std::optional<std::string> tryGetUsedNamedCollectionName(const String & engine_n
     /// is stable across restarts, and a dependency on a collection that is missing right now protects
     /// the table when the collection is created (or recreated after an unchecked drop) later. A
     /// dependency on a collection that never appears is harmless.
-    auto collection_name = getCollectionName(asts);
+    auto collection_name = getNamedCollectionName(asts);
     if (!collection_name)
         return std::nullopt;
 
@@ -576,9 +575,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     if (collection_name.empty())
         return nullptr;
 
-    context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
-
-    const auto & collection = NamedCollectionFactory::instance().get(collection_name);
+    const auto & collection = NamedCollectionFactory::instance().get(collection_name, context);
     auto collection_copy = collection->duplicate();
 
     Poco::Util::AbstractConfiguration::Keys keys;

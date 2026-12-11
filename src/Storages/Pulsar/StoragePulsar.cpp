@@ -1272,6 +1272,7 @@ void registerStoragePulsar(StorageFactory & factory)
             .supports_settings = true,
             .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::PULSAR,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = PulsarSettings::hasBuiltin,
         },
         Documentation{
