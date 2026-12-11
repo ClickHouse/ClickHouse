@@ -40,6 +40,10 @@ ADD COLUMN IF NOT EXISTS on an existing column
 ACCESS_DENIED
 Unprivileged functions
 OK
+Table override
+ACCESS_DENIED
+ON CLUSTER table override
+ACCESS_DENIED
 Unprivileged ALTER ON CLUSTER
 OK
 Replicated database CREATE

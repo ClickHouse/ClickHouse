@@ -4635,6 +4635,10 @@ BlockIO InterpreterCreateQuery::execute()
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
     }
 
+    /// Check the functions of the table overrides of `CREATE DATABASE` before the handoff to `ON CLUSTER`.
+    if (is_create_database && create.table_overrides && !internal)
+        checkDefinitionFunctionsAccess(create, getContext());
+
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {
         if (create.attach_as_replicated.has_value())

@@ -20,6 +20,7 @@ $CLICKHOUSE_CLIENT -q "
     GRANT CREATE TABLE, CREATE VIEW, DROP TABLE, DROP VIEW, ALTER, SELECT, INSERT ON $db.* TO $user;
     GRANT CLUSTER, REMOTE ON *.* TO $user;
     GRANT TABLE ENGINE ON * TO $user;
+    GRANT CREATE DATABASE ON ${db}_pg.* TO $user;
     CREATE TABLE $db.src (s String) ENGINE = MergeTree ORDER BY demangle(s);
     CREATE TABLE $db.dst (s String, d DateTime) ENGINE = MergeTree ORDER BY s;
     CREATE MATERIALIZED VIEW $db.mv_dst ENGINE = MergeTree ORDER BY s AS SELECT s FROM $db.dst;
@@ -33,7 +34,7 @@ function run()
 {
     echo "$1"
     local output
-    if output=$($CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 -q "$2" 2>&1)
+    if output=$($CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 --enable_database_materialized_postgresql 1 -q "$2" 2>&1)
     then
         echo 'OK'
     elif grep -q -E 'necessary to have the grant (demangle|dictGet|SELECT)(\([^)]*\))? ON' <<< "$output"
@@ -70,6 +71,9 @@ run "Local MODIFY QUERY" "ALTER TABLE $db.mv_dst MODIFY QUERY SELECT demangle(s)
 # Checked also when `IF NOT EXISTS` makes the command a no-op.
 run "ADD COLUMN IF NOT EXISTS on an existing column" "ALTER TABLE $db.dst ADD COLUMN IF NOT EXISTS s String DEFAULT demangle(s)"
 run "Unprivileged functions" "CREATE TABLE $db.t (s String) ENGINE = MergeTree ORDER BY cityHash64(s) PARTITION BY length(s)"
+# The tables of a `MaterializedPostgreSQL` database are created from its table overrides with the global context.
+run "Table override" "CREATE DATABASE ${db}_pg ENGINE = MaterializedPostgreSQL('localhost:1', 'db', 'u', 'p') TABLE OVERRIDE t (PARTITION BY demangle(s))"
+run "ON CLUSTER table override" "CREATE DATABASE ${db}_pg ON CLUSTER test_shard_localhost ENGINE = MaterializedPostgreSQL('localhost:1', 'db', 'u', 'p') TABLE OVERRIDE t (PARTITION BY demangle(s))"
 run "Unprivileged ALTER ON CLUSTER" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD INDEX i length(s) TYPE minmax"
 
 # A `Replicated` database executes the query from its queue without the user.

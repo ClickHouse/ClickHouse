@@ -10,6 +10,7 @@
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTTTLElement.h>
+#include <Parsers/ASTTableOverrides.h>
 #include <Parsers/ASTViewTargets.h>
 
 namespace DB
@@ -131,6 +132,19 @@ void checkDefinitionFunctionsAccess(const ASTCreateQuery & create, const Context
         {
             checkColumns(target.inner_columns ? target.inner_columns->as<ASTColumns>() : nullptr, context);
             checkStorage(target.inner_engine ? target.inner_engine->as<ASTStorage>() : nullptr, context);
+        }
+    }
+
+    /// Check the table overrides of `CREATE DATABASE`: the database creates its tables from them with the global context.
+    if (create.table_overrides)
+    {
+        for (const auto & child : create.table_overrides->children)
+        {
+            if (const auto * table_override = child->as<ASTTableOverride>())
+            {
+                checkColumns(table_override->columns, context);
+                checkStorage(table_override->storage, context);
+            }
         }
     }
 }
