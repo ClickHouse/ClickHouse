@@ -5,6 +5,8 @@
 #include <optional>
 #include <string_view>
 #include <Access/AccessControl.h>
+#include <Access/AccessRights.h>
+#include <Access/ContextAccess.h>
 #include <Access/Credentials.h>
 #include <Access/User.h>
 #include <Client/SecondaryQuerySettings.h>
@@ -2955,16 +2957,6 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     else if (client_info.interface == ClientInfo::Interface::TCP_INTERSERVER)
         client_info.interface = ClientInfo::Interface::TCP;
 
-    /// The addresses of the clients of the previous hops mean something only if the previous hops were
-    /// at this server. Another sender is not followed: it is either another server, whose address the
-    /// user of the connection was already checked against, or a client, which could send anything.
-    if (client_info.sender_server_uuid == UUIDHelpers::Nil || client_info.sender_server_uuid != ServerUUID::tryGet())
-        client_info.self_connection_client_addresses.clear();
-
-    /// With a cluster secret the user is the initial one, and it was authenticated above.
-    if (!is_interserver_mode)
-        checkClientAddressesOfSelfConnection(client_info);
-
     /// `client_info` is what the upstream sent us about itself; the parallel-replicas protocol
     /// version, however, is negotiated at hello time per-connection — not over the wire as part of
     /// `ClientInfo`. Stamp it locally so downstream code (e.g. `ReadFromMergeTree`) can recognise
@@ -2980,6 +2972,8 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     state->query_context = state->run_query_in_background
         ? session->makeDetachedQueryContext(client_info)
         : session->makeQueryContext(client_info);
+
+    limitAccessOfQueryFromThisServer(state->query_context->getClientInfo(), state->query_context);
 
     std::weak_ptr<QueryState> state_wptr = state;
 
@@ -3782,33 +3776,40 @@ bool TCPHandler::connectionLimitReached()
 }
 
 
-void TCPHandler::checkClientAddressesOfSelfConnection(const ClientInfo & client_info)
+void TCPHandler::limitAccessOfQueryFromThisServer(const ClientInfo & client_info, const ContextMutablePtr & query_context)
 {
-    if (client_info.self_connection_client_addresses.empty())
+    /// With a cluster secret the user of the query is the initial one already.
+    if (is_interserver_mode)
         return;
 
-    const auto user_id = session->getUserID();
-    if (!user_id)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A query is received over a connection that is not authenticated");
+    if (client_info.sender_server_uuid == UUIDHelpers::Nil || client_info.sender_server_uuid != ServerUUID::tryGet())
+        return;
 
-    const auto user = server.context()->getAccessControl().read<User>(*user_id);
+    /// The server sends queries to other servers, and so to itself, as secondary ones.
+    /// The initial user is empty if the query is not run for a user (a background task, for example).
+    if (client_info.query_kind != ClientInfo::QueryKind::SECONDARY_QUERY || client_info.initial_user.empty()
+        || client_info.initial_user == client_info.current_user)
+        return;
 
-    for (const auto & address : client_info.self_connection_client_addresses)
-    {
-        if (user->allowed_client_hosts.contains(address))
-            continue;
+    /// This server has sent the query to itself, as the user that the query named (in `remote`, for example),
+    /// on behalf of the initial user. The connection comes from an address of this server, usually the loopback one,
+    /// so the allowed hosts of its user tell nothing about the initial user, who might be unable to connect as that
+    /// user directly. So the query is allowed only what both users are allowed.
+    const auto & access_control = server.context()->getAccessControl();
+    const auto initial_user_id = access_control.getID<User>(client_info.initial_user);
 
-        LOG_INFO(log,
-            "The server is connected to by itself as user {} on behalf of a client at {}, "
-            "and connections from this address are not allowed for the user",
-            user->getName(), address.toString());
+    auto initial_user_context = Context::createCopy(server.context());
+    initial_user_context->setUser(initial_user_id);
+    AccessRights access_rights = *initial_user_context->getAccess()->getAccessRights();
 
-        /// The same message as for a failed authentication, to tell no more than a direct connection of that client would.
-        auto exception = Exception(ErrorCodes::AUTHENTICATION_FAILED,
-            "{}: Authentication failed: password is incorrect, or there is no user with such name", user->getName());
-        session->onAuthenticationFailure(user->getName(), Poco::Net::SocketAddress(address, 0), exception);
-        throw exception; /// NOLINT
-    }
+    /// The user of the connection can have a limit of its own, from the `GRANTS` clause of its authentication method.
+    if (const auto authentication_grants = query_context->getAuthenticationGrants())
+        access_rights.makeIntersection(AccessRights{*authentication_grants});
+
+    LOG_DEBUG(log, "The query is sent by this server to itself as user {} on behalf of user {}, so its access rights are limited to those of both users",
+        client_info.current_user, client_info.initial_user);
+
+    query_context->setAuthenticationGrants(std::make_shared<const AccessRightsElements>(access_rights.getElements()));
 }
 
 Poco::Net::SocketAddress TCPHandler::getClientAddress(const ClientInfo & client_info)
