@@ -1,12 +1,13 @@
 #include <Processors/Port.h>
 #include <DataTypes/DataTypeString.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
-#include <Parsers/ExpressionElementParsers.h>
 #include <Compression/CompressionFactory.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
-#include <Parsers/parseQuery.h>
+#include <Common/iota.h>
+#include <Common/typeid_cast.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
@@ -19,11 +20,16 @@
 #include <Storages/MergeTree/ParallelSyncFiles.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
-#include <Storages/MergeTree/MergeTreeIndexReader.h>
+#include <Storages/MergeTree/PostingListBlockCodec.h>
+#include <IO/ReadBufferFromMemory.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <deque>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <utility>
 
 namespace ProfileEvents
@@ -41,6 +47,11 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int CORRUPTED_DATA;
+}
+
+namespace FailPoints
+{
+    extern const char merge_text_indexes_task_pause_before_reading_headers[];
 }
 
 namespace MergeTreeSetting
@@ -61,51 +72,10 @@ Int64 getCurrentThreadMemoryUsage()
 
 CompressionCodecPtr makeMarksCompressionCodec(const String & marks_compression_codec)
 {
-    ParserCodec codec_parser;
-    auto ast = parseQuery(codec_parser, "(" + Poco::toUpper(marks_compression_codec) + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-    return CompressionCodecFactory::instance().get(ast, nullptr);
+    return CompressionCodecFactory::instance().get(marks_compression_codec);
 }
 
-/// Merge-path decode of blocked positions: the stream stores per-posting-rank position lists with
-/// no document ids, so it is paired with the token's posting lists (its rank space, in pre-remap
-/// doc order) to rebuild roaringish entries the merge can remap and re-encode.
-void decodeBlockedPositions(
-    ReadBuffer & in,
-    std::span<const UInt32> doc_ids,
-    UInt64 expected_num_docs,
-    size_t available_bytes,
-    TextIndexBlockedPositionsCodec::DecodeScratch & scratch,
-    PODArray<RoaringishEntry> & entries)
-{
-    PaddedPODArray<UInt32> doc_offsets;
-    PaddedPODArray<UInt32> positions;
-    TextIndexBlockedPositionsCodec::decodeAll(in, expected_num_docs, available_bytes, doc_offsets, positions, scratch);
-
-    entries.reserve(entries.size() + positions.size());
-
-    size_t rank = 0;
-    for (const UInt32 doc : doc_ids)
-    {
-        if (rank + 1 >= doc_offsets.size())
-            throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "Corrupt text index positions: more posting documents than position lists ({})", rank);
-
-        for (UInt32 i = doc_offsets[rank]; i < doc_offsets[rank + 1]; ++i)
-        {
-            const auto entry = RoaringishEntry::make(doc, positions[i]);
-            if (!entries.empty() && entries.back().sameBucket(entry))
-                entries.back().mergeBitmap(entry);
-            else
-                entries.push_back(entry);
-        }
-        ++rank;
-    }
-
-    if (rank + 1 != doc_offsets.size())
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupt text index positions: {} posting documents but {} position lists", rank, doc_offsets.size() - 1);
-}
-
+/// Long stream names are replaced with hashes, as the part writer does.
 std::pair<MergeTreeIndexOutputStreams, std::vector<std::unique_ptr<MergeTreeIndexWriterStream>>>
 makeOutputStreams(
     const MergeTreeIndexSubstreams & index_substreams,
@@ -113,7 +83,8 @@ makeOutputStreams(
     const MutableDataPartStoragePtr & data_part_storage,
     const CompressionCodecPtr & default_codec,
     const String & marks_file_extension,
-    const MergeTreeWriterSettings & settings)
+    const MergeTreeWriterSettings & settings,
+    const MergeTreeSettings & storage_settings)
 {
     auto marks_compression_codec = makeMarksCompressionCodec(settings.marks_compression_codec);
     MergeTreeIndexOutputStreams streams;
@@ -121,7 +92,7 @@ makeOutputStreams(
 
     for (const auto & index_substream : index_substreams)
     {
-        auto stream_name = index_name + index_substream.suffix;
+        auto stream_name = replaceFileNameToHashIfNeeded(index_name + index_substream.suffix, storage_settings, data_part_storage.get());
 
         auto stream = std::make_unique<MergeTreeIndexWriterStream>(
             stream_name,
@@ -166,7 +137,7 @@ BuildTextIndexTransform::BuildTextIndexTransform(
     MergeTreeWriterSettings writer_settings_,
     CompressionCodecPtr default_codec_,
     String marks_file_extension_,
-    const MergeTreeSettings & storage_settings)
+    MergeTreeSettingsPtr storage_settings_)
     : ISimpleTransform(header, header, false)
     , index_file_prefix(std::move(index_file_prefix_))
     , indexes(std::move(indexes_))
@@ -174,10 +145,11 @@ BuildTextIndexTransform::BuildTextIndexTransform(
     , writer_settings(std::move(writer_settings_))
     , default_codec(std::move(default_codec_))
     , marks_file_extension(std::move(marks_file_extension_))
+    , storage_settings(std::move(storage_settings_))
     , segment_numbers(indexes.size(), 0)
     , estimated_allocated_bytes(indexes.size(), 0)
-    , max_processed_tokens(storage_settings[MergeTreeSetting::text_index_max_processed_tokens_before_flush])
-    , max_allocated_bytes(storage_settings[MergeTreeSetting::text_index_max_memory_usage_before_flush])
+    , max_processed_tokens((*storage_settings)[MergeTreeSetting::text_index_max_processed_tokens_before_flush])
+    , max_allocated_bytes((*storage_settings)[MergeTreeSetting::text_index_max_memory_usage_before_flush])
 {
 
     for (size_t i = 0; i < indexes.size(); ++i)
@@ -268,7 +240,8 @@ void BuildTextIndexTransform::writeTemporarySegment(size_t i)
         temporary_storage,
         default_codec,
         marks_file_extension,
-        writer_settings);
+        writer_settings,
+        *storage_settings);
 
     writeMarks(streams, writer_settings.can_use_adaptive_granularity);
     granule->serializeBinaryWithMultipleStreams(streams);
@@ -289,10 +262,8 @@ static PostingsSerialization createPostingsSerialization(const IMergeTreeIndex &
     return PostingsSerialization(std::move(codec_copy), text_index.getParams().serialization_version);
 }
 
-static ALWAYS_INLINE UInt32 adjustPartOffset(const MergedPartOffsets & merged_part_offsets, size_t part_index, UInt32 row_id)
+static ALWAYS_INLINE UInt32 checkMergedRowId(UInt64 new_offset)
 {
-    UInt64 new_offset = merged_part_offsets[part_index, row_id];
-
     if (new_offset > std::numeric_limits<UInt32>::max())
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -303,19 +274,28 @@ static ALWAYS_INLINE UInt32 adjustPartOffset(const MergedPartOffsets & merged_pa
     return static_cast<UInt32>(new_offset);
 }
 
+static ALWAYS_INLINE UInt32 adjustPartOffset(const MergedPartOffsets & merged_part_offsets, size_t part_index, UInt32 row_id)
+{
+    return checkMergedRowId(merged_part_offsets[part_index, row_id]);
+}
+
 struct MergeTextIndexesTask::PostingsMergeCursor
 {
     const TokenSource * source = nullptr;
+    size_t source_idx = 0;
     /// Position of the current row id in the row_ids array.
     size_t pos = 0;
     /// Next entry of info.offsets to decode.
     size_t next_segment = 0;
-    /// Decoded and remapped row ids of the current segment, or of the whole source.
+    /// Number of the source's row ids decoded so far, including the ones of rows dropped by the merge.
+    /// It is the rank of the next decoded row id in the source posting list.
+    size_t num_decoded = 0;
+    /// Decoded and remapped row ids of the current segment, or the embedded postings.
     PaddedPODArray<UInt32> row_ids;
 
-    UInt32 current() const { return row_ids[pos]; }
-    bool isValid() const { return pos < row_ids.size(); }
-    std::span<const UInt32> remaining() const { return {row_ids.data() + pos, row_ids.size() - pos}; }
+    [[nodiscard]] UInt32 current() const { return row_ids[pos]; }
+    [[nodiscard]] bool isValid() const { return pos < row_ids.size(); }
+    [[nodiscard]] std::span<const UInt32> remaining() const { return {row_ids.data() + pos, row_ids.size() - pos}; }
 };
 
 /// Merges the row ids of several postings cursors in the globally sorted order.
@@ -339,11 +319,12 @@ public:
     }
 
     void push(const TokenSource & source);
-    bool isValid() const { return !active_cursors.empty(); }
+    [[nodiscard]] bool isValid() const { return !active_cursors.empty(); }
 
     /// Passes the row ids of the active cursors to the sink in the globally sorted order.
     /// Aligned runs of a single source are passed through without copying, the rest is buffered.
-    template <typename Sink> void merge(Sink && sink);
+    /// If `positions_` is set, it receives the source of every row id in the same order.
+    template <typename Sink> void merge(Sink && sink, PositionsMerge * positions_);
 
 private:
     static constexpr size_t WINDOW_ROWS = 4096;
@@ -360,11 +341,11 @@ private:
         UInt64 end;
 
         /// Only the smallest source has row ids in the window.
-        bool hasOneSource() const { return second_head >= end; }
+        [[nodiscard]] bool hasOneSource() const { return second_head >= end; }
     };
 
     /// Selects the window of the smallest head from active cursors.
-    Window selectWindow() const;
+    [[nodiscard]] Window selectWindow() const;
 
     /// Sets a bit in window_bits for every row id of every cursor inside the window.
     /// Returns the number of consumed row ids and the mask of non-empty words of window_bits.
@@ -377,7 +358,7 @@ private:
     template <typename Sink>
     void flushRun(Window window, Sink && sink);
 
-    /// Flushes the row ids to the sink directly if they are a aligned with append_granularity, otherwise buffers them.
+    /// Flushes the row ids to the sink directly if they are aligned with append_granularity, otherwise buffers them.
     template <typename Sink>
     void flushDirect(std::span<const UInt32> row_ids, Sink && sink);
 
@@ -395,16 +376,179 @@ private:
     std::vector<PostingsMergeCursor *> active_cursors;
     /// Bitset of the current window.
     std::array<UInt64, WINDOW_ROWS / 64> window_bits{};
+    /// Source of each set bit, allocated and tracked only with positions.
+    std::vector<UInt32> window_sources;
+    PositionsMerge * positions = nullptr;
     /// Row ids buffered for the sink.
     PaddedPODArray<UInt32> buffer;
 };
+
+class MergeTextIndexesTask::PositionsMerge
+{
+public:
+    explicit PositionsMerge(MergeTextIndexesTask & task_) : task(task_) {}
+
+    /// Opens the positions of the current token's sources.
+    void start();
+    /// Whether the positions of the current token are merged.
+    [[nodiscard]] bool isActive() const { return encoder.has_value(); }
+    /// Marks the position list with the given rank in the source as belonging to a row dropped by the merge.
+    /// Ranks of a source are added in increasing order, before the position lists around them are appended.
+    void addDroppedRank(size_t source_idx, size_t rank);
+    /// Appends the next `count` position lists of the source, skipping the ones of dropped rows.
+    void append(size_t source_idx, size_t count);
+    /// Writes the merged position lists; every source must be consumed.
+    void finish(TokenPostingsInfo & token_info);
+
+private:
+    struct Reader
+    {
+        ReadBuffer * in = nullptr;
+        std::unique_ptr<ReadBufferFromMemory> embedded_in;
+        TextIndexBlockedPositionsCodec::Directory directory;
+        size_t next_rank = 0;
+        /// Decoded block of `next_rank`, split by `offsets`.
+        PaddedPODArray<UInt32> offsets;
+        PaddedPODArray<UInt32> positions;
+        /// Runs [begin, end) of ranks of the position lists of rows dropped by the merge that are not skipped yet.
+        std::deque<std::pair<UInt32, UInt32>> dropped_runs;
+    };
+
+    MergeTextIndexesTask & task;
+    std::vector<Reader> readers;
+    /// Set only while a token with positions is merged.
+    std::optional<TextIndexBlockedPositionsCodec::Encoder> encoder;
+    TextIndexBlockedPositionsCodec::DecodeScratch scratch;
+    std::vector<UInt32> block_ranks;
+};
+
+void MergeTextIndexesTask::PositionsMerge::start()
+{
+    const auto & sources = task.current_token_sources;
+    readers.resize(sources.size());
+    encoder.emplace();
+
+    for (size_t i = 0; i < sources.size(); ++i)
+    {
+        auto & reader = readers[i];
+        reader.in = nullptr;
+        reader.next_rank = 0;
+        reader.dropped_runs.clear();
+
+        const auto & info = sources[i].info;
+        if (info.cardinality == 0)
+            continue;
+
+        if (info.header & PostingsSerialization::Flags::EmbeddedPositions)
+        {
+            reader.embedded_in = std::make_unique<ReadBufferFromMemory>(info.embedded_positions.data(), info.position_bytes);
+            reader.directory = TextIndexBlockedPositionsCodec::readDirectory(*reader.embedded_in, 0, info.cardinality, info.position_bytes);
+            reader.in = reader.embedded_in.get();
+            continue;
+        }
+
+        auto * stream = task.input_streams[sources[i].source_num].at(MergeTreeIndexSubstream::Type::TextIndexPositions);
+        auto * data_buffer = stream->getDataBuffer();
+
+        validateTokenPositions(info, stream->getFileSize());
+        stream->seekToMark({info.position_offset, 0});
+        reader.directory = TextIndexBlockedPositionsCodec::readDirectory(*data_buffer, info.position_offset, info.cardinality, info.position_bytes);
+        reader.in = data_buffer;
+    }
+}
+
+void MergeTextIndexesTask::PositionsMerge::addDroppedRank(size_t source_idx, size_t rank)
+{
+    auto & runs = readers[source_idx].dropped_runs;
+    chassert(runs.empty() || runs.back().second <= rank);
+
+    if (!runs.empty() && runs.back().second == rank)
+        ++runs.back().second;
+    else
+        runs.emplace_back(static_cast<UInt32>(rank), static_cast<UInt32>(rank + 1));
+}
+
+void MergeTextIndexesTask::PositionsMerge::append(size_t source_idx, size_t count)
+{
+    constexpr size_t block_size = TextIndexBlockedPositionsCodec::BLOCK_SIZE;
+    auto & reader = readers[source_idx];
+
+    if (!reader.in || reader.next_rank + count > reader.directory.num_docs)
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupt text index positions: more posting documents than position lists ({})", reader.directory.num_docs);
+
+    for (; count > 0; ++reader.next_rank)
+    {
+        /// The position lists of dropped rows are skipped, so the check above does not cover them.
+        if (reader.next_rank >= reader.directory.num_docs)
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupt text index positions: more posting documents than position lists ({})", reader.directory.num_docs);
+
+        const size_t local_rank = reader.next_rank % block_size;
+
+        /// Blocks follow the directory back to back, so the stream is at the next block.
+        if (local_rank == 0)
+        {
+            const size_t block_idx = reader.next_rank / block_size;
+            block_ranks.resize(reader.directory.docsInBlock(block_idx));
+            iota(block_ranks.data(), block_ranks.size(), UInt32{0});
+
+            reader.offsets.resize(1);
+            reader.offsets[0] = 0;
+            reader.positions.clear();
+            TextIndexBlockedPositionsCodec::decodeBlock(
+                *reader.in, reader.directory, block_idx, block_ranks, reader.offsets, reader.positions, scratch);
+        }
+
+        /// The row of this position list was dropped by the merge.
+        if (!reader.dropped_runs.empty() && reader.dropped_runs.front().first == reader.next_rank)
+        {
+            auto & run = reader.dropped_runs.front();
+            if (++run.first == run.second)
+                reader.dropped_runs.pop_front();
+            continue;
+        }
+
+        const UInt32 begin = reader.offsets[local_rank];
+        encoder->addDocument(std::span<const UInt32>(reader.positions.data() + begin, reader.offsets[local_rank + 1] - begin));
+        --count;
+    }
+}
+
+void MergeTextIndexesTask::PositionsMerge::finish(TokenPostingsInfo & token_info)
+{
+    if (!encoder)
+        return;
+
+    for (const auto & reader : readers)
+    {
+        /// The position lists of rows dropped after the last merged one are not read.
+        size_t num_docs_consumed = reader.next_rank;
+        for (const auto & [begin, end] : reader.dropped_runs)
+            num_docs_consumed += end - begin;
+
+        if (reader.in && num_docs_consumed != reader.directory.num_docs)
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupt text index positions: {} posting documents but {} position lists", num_docs_consumed, reader.directory.num_docs);
+    }
+
+    if (encoder->numDocuments() == 0)
+    {
+        encoder.reset();
+        return;
+    }
+
+    auto * positions_stream = task.output_streams.at(MergeTreeIndexSubstream::Type::TextIndexPositions);
+    TextIndexSerialization::serializePositions(token_info, positions_stream->plain_hashing, [&](WriteBuffer & out) { encoder->finalize(out); });
+    encoder.reset();
+}
 
 MergeTextIndexesTask::MergeTextIndexesTask(
     std::vector<TextIndexSegment> segments_,
     MergeTreeMutableDataPartPtr new_data_part_,
     size_t num_rows_,
     MergeTreeIndexPtr index_ptr_,
-    std::shared_ptr<MergedPartOffsets> merged_part_offsets_,
+    MergedPartOffsetsPtr merged_part_offsets_,
     const MergeTreeReaderSettings & reader_settings_,
     const MergeTreeWriterSettings & writer_settings_,
     bool need_fsync_)
@@ -417,6 +561,7 @@ MergeTextIndexesTask::MergeTextIndexesTask(
     , need_fsync(need_fsync_)
     , step_time_ms((*new_data_part->storage.getSettings())[MergeTreeSetting::background_task_preferred_step_execution_time_ms].totalMilliseconds())
     , postings_queue(std::make_unique<PostingsMergeQueue>(*this, segments.size()))
+    , positions_merge(std::make_unique<PositionsMerge>(*this))
     , postings_serialization(createPostingsSerialization(*index_ptr))
 {
     tokens_cursors.resize(segments.size());
@@ -429,40 +574,64 @@ MergeTextIndexesTask::MergeTextIndexesTask(
     sparse_index_tokens = ColumnString::create();
     sparse_index_offsets = ColumnUInt64::create();
 
+    const auto storage_settings = new_data_part->storage.getSettings();
+
+    /// Registered here rather than inside `makeOutputStreams`: the other caller writes temporary
+    /// segments into a different directory and must claim nothing in this part.
+    if (writer_settings.stream_base_manifest)
+    {
+        const String index_file_name = index_ptr->getFileName();
+        for (const auto & substream : index_ptr->getSubstreams())
+            writer_settings.stream_base_manifest->registerStreamBase(
+                replaceFileNameToHashIfNeeded(index_file_name + substream.suffix, *storage_settings, &new_data_part->getDataPartStorage()),
+                {StreamBaseManifest::Kind::SkipIndex, index_ptr->index.name});
+    }
+
     std::tie(output_streams, output_streams_holders) = makeOutputStreams(
         index_ptr->getSubstreams(),
         index_ptr->getFileName(),
         new_data_part->getDataPartStoragePtr(),
         new_data_part->default_codec,
         new_data_part->getMarksFileExtension(),
-        writer_settings);
+        writer_settings,
+        *storage_settings);
 
     auto substreams = index_ptr->getSubstreams();
 
     for (size_t i = 0; i < segments.size(); ++i)
     {
+        CurrentThread::checkIfNotCancelled();
+
         for (const auto & substream : substreams)
         {
+            /// The merge reads the dictionary and the postings of a source part sequentially,
+            /// so their streams take the regular read buffer size and keep the page cache lookahead.
             auto stream = makeTextIndexInputStream(
                 segments[i].part_storage,
-                segments[i].index_file_name + substream.suffix,
-                substream.extension,
-                MergeTreeIndexReader::patchSettings(reader_settings_, substream.type));
+                segments[i].index_file_name,
+                substream,
+                reader_settings_,
+                /*expected_buffer_size=*/ std::nullopt);
 
             input_streams[i][substream.type] = stream.get();
             input_streams_holders.emplace_back(std::move(stream));
         }
     }
 
+    FailPointInjection::pauseFailPoint(FailPoints::merge_text_indexes_task_pause_before_reading_headers);
+
     /// Resolve each source part's codecs (postings + positions) from its own header.
     source_postings_serializations.reserve(segments.size());
 
     for (size_t i = 0; i < segments.size(); ++i)
     {
+        CurrentThread::checkIfNotCancelled();
+
         auto * stream = input_streams[i].at(MergeTreeIndexSubstream::Type::Regular);
         stream->seekToStart();
         /// Only the version and codecs are needed here, so skip deserializing the sparse index.
         auto header = TextIndexSerialization::deserializeHeaderPrefix(*stream->getDataBuffer());
+        TextIndexSerialization::checkPositionIncrementGap(header, params);
         source_postings_serializations.emplace_back(PostingListCodecFactory::createPostingListCodec(header.codec_type), header.version);
     }
 }
@@ -489,18 +658,101 @@ void MergeTextIndexesTask::initializeTokensQueue()
     }
 }
 
+/// Whether all row ids of the token belong to rows dropped by the merge, decided from the embedded row ids
+/// or from the row ranges of the posting list segments, without decoding a posting list.
+/// A row id outside of the part is left to the checks of the merge, which report the corruption.
+static bool isTokenOfDroppedRows(const TokenPostingsInfo & info, const MergedPartOffsetsWithDrops & merged_part_offsets, size_t part_index)
+{
+    if (info.cardinality == 0)
+        return false;
+
+    const size_t part_rows = merged_part_offsets.getPartRowsCount(part_index);
+
+    if (info.header & PostingsSerialization::Flags::EmbeddedPostings)
+    {
+        if (info.embedded_postings.empty())
+            return false;
+
+        for (UInt32 row_id : info.embedded_postings)
+        {
+            if (row_id >= part_rows || merged_part_offsets.tryGetNewOffset(part_index, row_id))
+                return false;
+        }
+
+        return true;
+    }
+
+    if (info.ranges.empty())
+        return false;
+
+    for (const auto & range : info.ranges)
+    {
+        if (range.begin > range.end || range.end >= part_rows || !merged_part_offsets.areRowsDropped(part_index, range.begin, range.end))
+            return false;
+    }
+
+    return true;
+}
+
+/// Removes the tokens whose row ids all belong to rows dropped by the merge, so that they do not enter the merge queue.
+/// Such tokens are not written to the merged dictionary anyway (see flushPostingList).
+static void removeTokensOfDroppedRows(DictionaryBlock & block, const MergedPartOffsetsWithDrops & merged_part_offsets, size_t part_index)
+{
+    const size_t num_tokens = block.token_infos.size();
+    IColumn::Filter filter(num_tokens);
+    size_t num_kept = 0;
+
+    for (size_t i = 0; i < num_tokens; ++i)
+    {
+        filter[i] = !isTokenOfDroppedRows(block.token_infos[i], merged_part_offsets, part_index);
+        num_kept += filter[i];
+    }
+
+    if (num_kept == num_tokens)
+        return;
+
+    block.tokens = block.tokens->filter(filter, num_kept);
+
+    size_t pos = 0;
+    for (size_t i = 0; i < num_tokens; ++i)
+    {
+        if (!filter[i])
+            continue;
+
+        if (pos != i)
+            block.token_infos[pos] = std::move(block.token_infos[i]);
+        ++pos;
+    }
+
+    block.token_infos.erase(block.token_infos.begin() + num_kept, block.token_infos.end());
+}
+
 void MergeTextIndexesTask::readDictionaryBlock(size_t source_num)
 {
+    CurrentThread::checkIfNotCancelled();
+
     auto * stream = input_streams[source_num].at(MergeTreeIndexSubstream::Type::TextIndexDictionary);
     auto * data_buffer = stream->getDataBuffer();
 
-    if (data_buffer->eof())
-        return;
+    while (!data_buffer->eof())
+    {
+        inputs[source_num] = TextIndexSerialization::deserializeDictionaryBlock(*data_buffer, /*with_postings=*/ true);
 
-    inputs[source_num] = TextIndexSerialization::deserializeDictionaryBlock(*data_buffer);
-    const auto & tokens = inputs[source_num].tokens;
-    tokens_cursors[source_num].reset({tokens}, getHeader(), tokens->size());
-    tokens_queue.push(tokens_cursors[source_num]);
+        /// Only a part that lost rows can have tokens of dropped rows. A block left without tokens is skipped.
+        const size_t part_index = segments[source_num].part_index;
+        const auto * offsets_with_drops = typeid_cast<const MergedPartOffsetsWithDrops *>(merged_part_offsets.get());
+        if (offsets_with_drops && offsets_with_drops->getPartSurvivingRowsCount(part_index) < offsets_with_drops->getPartRowsCount(part_index))
+        {
+            removeTokensOfDroppedRows(inputs[source_num], *offsets_with_drops, part_index);
+            if (inputs[source_num].tokens->empty())
+                continue;
+        }
+
+        const auto & tokens = inputs[source_num].tokens;
+        tokens_cursors[source_num].reset({tokens}, getHeader(), tokens->size());
+        tokens_queue.push(tokens_cursors[source_num]);
+        return;
+    }
 }
 
 void MergeTextIndexesTask::checkRowIdsInPart(std::span<const UInt32> row_ids, size_t part_index) const
@@ -520,60 +772,74 @@ void MergeTextIndexesTask::checkRowIdsInPart(std::span<const UInt32> row_ids, si
     }
 }
 
-void MergeTextIndexesTask::adjustPartOffsets(std::span<UInt32> row_ids, size_t part_index) const
+void MergeTextIndexesTask::adjustPartOffsets(PostingsMergeCursor & cursor)
 {
+    auto & row_ids = cursor.row_ids;
+    size_t first_rank = cursor.num_decoded;
+    cursor.num_decoded += row_ids.size();
+
     if (!merged_part_offsets)
         return;
 
+    size_t part_index = segments[cursor.source->source_num].part_index;
     checkRowIdsInPart(row_ids, part_index);
 
-    for (UInt32 & row_id : row_ids)
-        row_id = adjustPartOffset(*merged_part_offsets, part_index, row_id);
+    const auto * offsets_with_drops = typeid_cast<const MergedPartOffsetsWithDrops *>(merged_part_offsets.get());
+    if (!offsets_with_drops)
+    {
+        const auto & offsets = assert_cast<const MergedPartOffsets &>(*merged_part_offsets);
+        for (UInt32 & row_id : row_ids)
+            row_id = adjustPartOffset(offsets, part_index, row_id);
+        return;
+    }
+
+    /// Row ids of the rows dropped by the merge are removed together with their position lists.
+    size_t num_kept = 0;
+    for (size_t i = 0; i < row_ids.size(); ++i)
+    {
+        auto new_offset = offsets_with_drops->tryGetNewOffset(part_index, row_ids[i]);
+
+        if (!new_offset)
+        {
+            if (positions_merge->isActive())
+                positions_merge->addDroppedRank(cursor.source_idx, first_rank + i);
+            continue;
+        }
+
+        row_ids[num_kept++] = checkMergedRowId(*new_offset);
+    }
+
+    num_dropped_row_ids += row_ids.size() - num_kept;
+    row_ids.resize(num_kept);
 }
 
 void MergeTextIndexesTask::initPostingsCursor(PostingsMergeCursor & cursor, const TokenSource & source)
 {
     /// The cursor is reused across tokens: drop the state of the previous one before anything can fail.
     cursor.source = &source;
+    cursor.source_idx = static_cast<size_t>(&source - current_token_sources.data());
     cursor.next_segment = 0;
+    cursor.num_decoded = 0;
     cursor.pos = 0;
     cursor.row_ids.clear();
 
     const auto & info = source.info;
-    bool has_positions = params.positions && (info.header & PostingsSerialization::Flags::HasPositions);
 
-    if (info.embedded_postings.empty() && !has_positions)
+    if (info.embedded_postings.empty())
     {
-        if (!advancePostingsCursor(cursor))
+        if (info.offsets.empty())
         {
             throw Exception(ErrorCodes::CORRUPTED_DATA,
                 "Corrupted data in text index: token with {} row ids has no posting list segments", info.cardinality);
         }
+
+        /// If all rows of the source were dropped by the merge, the cursor stays invalid.
+        advancePostingsCursor(cursor);
         return;
     }
 
-    /// Embedded postings are already in memory. Positions are addressed by posting rank and need
-    /// all row ids of the source in pre-remap order, so such a source is decoded at once as well
-    if (!info.embedded_postings.empty())
-    {
-        cursor.row_ids.assign(info.embedded_postings.begin(), info.embedded_postings.end());
-    }
-    else
-    {
-        for (size_t i = 0; i < info.offsets.size(); ++i)
-            readPostingsSegment(source, i, cursor.row_ids);
-    }
-
-    size_t part_index = segments[source.source_num].part_index;
-
-    if (has_positions)
-    {
-        /// Positions are remapped by the row ids they are paired with, so the bound is checked before that.
-        checkRowIdsInPart(cursor.row_ids, part_index);
-        readAndAppendPositions(source, cursor.row_ids);
-    }
-
-    adjustPartOffsets(cursor.row_ids, part_index);
+    cursor.row_ids.assign(info.embedded_postings.begin(), info.embedded_postings.end());
+    adjustPartOffsets(cursor);
     cursor.next_segment = info.offsets.size();
     cursor.pos = 0;
 }
@@ -589,20 +855,28 @@ void MergeTextIndexesTask::readPostingsSegment(const TokenSource & source, size_
 bool MergeTextIndexesTask::advancePostingsCursor(PostingsMergeCursor & cursor)
 {
     const auto & source = *cursor.source;
-    if (cursor.next_segment == source.info.offsets.size())
-        return false;
 
-    cursor.row_ids.clear();
-    readPostingsSegment(source, cursor.next_segment, cursor.row_ids);
-    adjustPartOffsets(cursor.row_ids, segments[source.source_num].part_index);
+    /// A segment loses all its row ids if all its rows were dropped by the merge, then the next one is decoded.
+    while (cursor.next_segment != source.info.offsets.size())
+    {
+        cursor.row_ids.clear();
+        readPostingsSegment(source, cursor.next_segment, cursor.row_ids);
 
-    ++cursor.next_segment;
-    cursor.pos = 0;
+        /// Deserialization rejects an empty segment and a segment outside its row range; the order inside is not verified.
+        chassert(!cursor.row_ids.empty());
+        adjustPartOffsets(cursor);
 
-    /// Deserialization rejects an empty segment and a segment outside its row range; the order inside is not verified.
-    chassert(!cursor.row_ids.empty());
-    chassert(std::is_sorted(cursor.row_ids.begin(), cursor.row_ids.end()));
-    return true;
+        ++cursor.next_segment;
+        cursor.pos = 0;
+
+        if (!cursor.row_ids.empty())
+        {
+            chassert(std::is_sorted(cursor.row_ids.begin(), cursor.row_ids.end()));
+            return true;
+        }
+    }
+
+    return false;
 }
 
 MergeTextIndexesTask::PostingsMergeQueue::Window MergeTextIndexesTask::PostingsMergeQueue::selectWindow() const
@@ -653,6 +927,8 @@ std::pair<UInt64, UInt64> MergeTextIndexesTask::PostingsMergeQueue::consumeWindo
 
             window_bits[bit / 64] |= 1ULL << (bit % 64);
             bits_summary |= 1ULL << (bit / 64);
+            if (positions)
+                window_sources[bit] = static_cast<UInt32>(cursor.source_idx);
             ++pos;
         }
 
@@ -687,20 +963,38 @@ void MergeTextIndexesTask::PostingsMergeQueue::processWindow(Window window)
     buffer.resize(old_size + num_consumed);
     UInt32 * out = buffer.data() + old_size;
 
+    /// Consecutive row ids of one source are passed at once.
+    size_t run_source = 0;
+    size_t run_length = 0;
+
     while (bits_summary)
     {
         size_t word_idx = std::countr_zero(bits_summary);
         bits_summary &= bits_summary - 1;
 
         UInt64 word = std::exchange(window_bits[word_idx], 0);
-        UInt64 word_begin = window.begin + word_idx * 64;
 
         while (word)
         {
-            *out++ = static_cast<UInt32>(word_begin + std::countr_zero(word));
+            size_t bit = word_idx * 64 + std::countr_zero(word);
+            *out++ = static_cast<UInt32>(window.begin + bit);
             word &= word - 1;
+
+            if (positions)
+            {
+                if (run_length != 0 && window_sources[bit] != run_source)
+                {
+                    positions->append(run_source, run_length);
+                    run_length = 0;
+                }
+                run_source = window_sources[bit];
+                ++run_length;
+            }
         }
     }
+
+    if (positions && run_length != 0)
+        positions->append(run_source, run_length);
 
     size_t num_distinct = out - (buffer.data() + old_size);
 
@@ -724,6 +1018,8 @@ void MergeTextIndexesTask::PostingsMergeQueue::flushRun(Window window, Sink && s
         ? remaining.size()
         : std::lower_bound(remaining.begin(), remaining.end(), window.second_head) - remaining.begin();
 
+    if (positions)
+        positions->append(cursor.source_idx, run_length);
     flushDirect(remaining.first(run_length), sink);
     cursor.pos += run_length;
 
@@ -800,13 +1096,19 @@ void MergeTextIndexesTask::PostingsMergeQueue::push(const TokenSource & source)
     chassert(active_cursors.size() < cursors.size());
     auto & cursor = cursors[active_cursors.size()];
     task.initPostingsCursor(cursor, source);
-    active_cursors.push_back(&cursor);
+
+    /// All rows of the source may be dropped by the merge.
+    if (cursor.isValid())
+        active_cursors.push_back(&cursor);
 }
 
 template <typename Sink>
-void MergeTextIndexesTask::PostingsMergeQueue::merge(Sink && sink)
+void MergeTextIndexesTask::PostingsMergeQueue::merge(Sink && sink, PositionsMerge * positions_)
 {
     chassert(buffer.empty());
+    positions = positions_;
+    if (positions && window_sources.empty())
+        window_sources.resize(WINDOW_ROWS);
 
     if (active_cursors.size() == 1)
     {
@@ -814,6 +1116,8 @@ void MergeTextIndexesTask::PostingsMergeQueue::merge(Sink && sink)
 
         do
         {
+            if (positions)
+                positions->append(cursor.source_idx, cursor.remaining().size());
             flushDirect(cursor.remaining(), sink);
         }
         while (task.advancePostingsCursor(cursor));
@@ -844,21 +1148,53 @@ void MergeTextIndexesTask::mergePostings(Sink && sink)
 {
     chassert(!postings_queue->isValid());
 
+    const bool has_positions = params.enable_positions && std::ranges::any_of(current_token_sources,
+        [](const auto & source) { return source.info.header & PostingsSerialization::Flags::HasPositions; });
+
+    /// Positions are started first, because the cursors record the position lists of dropped rows as they decode postings.
+    if (has_positions)
+        positions_merge->start();
+
     for (const auto & source : current_token_sources)
     {
         if (source.info.cardinality != 0)
             postings_queue->push(source);
     }
 
-    postings_queue->merge(sink);
+    postings_queue->merge(sink, has_positions ? positions_merge.get() : nullptr);
 }
 
-TokenPostingsInfo MergeTextIndexesTask::flushRawPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality)
+/// Fills the info of a posting list with at most MAX_CARDINALITY_FOR_RAW_POSTINGS row ids, which are stored without a codec.
+static void serializeRawPostingList(std::span<const UInt32> row_ids, MergeTreeIndexWriterStream & postings_stream, TokenPostingsInfo & token_info)
 {
     using enum PostingsSerialization::Flags;
+    token_info.cardinality = static_cast<UInt32>(row_ids.size());
+
+    /// Embedded postings are serialized into the dictionary block by flushDictionaryBlock.
+    if (row_ids.size() <= MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS)
+    {
+        token_info.header = RawPostings | EmbeddedPostings;
+        token_info.embedded_postings.assign(row_ids.begin(), row_ids.end());
+    }
+    else
+    {
+        token_info.header = RawPostings | SingleBlock;
+        token_info.offsets.emplace_back(postings_stream.plain_hashing.count());
+        token_info.ranges.emplace_back(row_ids.front(), row_ids.back());
+        TextIndexSerialization::serializeRawPostings(row_ids, postings_stream.plain_hashing);
+    }
+}
+
+TokenPostingsInfo MergeTextIndexesTask::flushPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality)
+{
+    /// The format of a posting list depends on its cardinality, which is known only after the row ids of the dropped rows are removed.
+    /// Every chunk but the last holds at least append_granularity row ids, so a chunk that fits raw postings is the only one.
+    static_assert(IPostingListEncoder::append_granularity > MAX_CARDINALITY_FOR_RAW_POSTINGS);
+
+    const auto * codec = postings_serialization.getPostingListCodec();
+    decltype(codec->createEncoder(params.posting_list_block_size)) encoder;
     TokenPostingsInfo token_info;
 
-    /// Raw postings are fewer than the encoder granularity, so the queue passes all of them in one chunk.
     mergePostings([&](std::span<const UInt32> row_ids)
     {
         if (token_info.cardinality != 0)
@@ -868,93 +1204,34 @@ TokenPostingsInfo MergeTextIndexesTask::flushRawPostings(MergeTreeIndexWriterStr
                 row_ids.size(), token_info.cardinality);
         }
 
-        token_info.cardinality = static_cast<UInt32>(row_ids.size());
-
-        /// Embedded postings are serialized into the dictionary block by flushDictionaryBlock.
-        if (row_ids.size() <= MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS)
+        if (!encoder && row_ids.size() <= MAX_CARDINALITY_FOR_RAW_POSTINGS)
         {
-            token_info.header = RawPostings | EmbeddedPostings;
-            token_info.embedded_postings.assign(row_ids.begin(), row_ids.end());
+            serializeRawPostingList(row_ids, postings_stream, token_info);
+            return;
         }
-        else
-        {
-            token_info.header = RawPostings | SingleBlock;
-            token_info.offsets.emplace_back(postings_stream.plain_hashing.count());
-            token_info.ranges.emplace_back(row_ids.front(), row_ids.back());
-            TextIndexSerialization::serializeRawPostings(row_ids, postings_stream.plain_hashing);
-        }
-    });
 
-    /// Sources own disjoint row sets, so the merged cardinality must equal the sum of source cardinalities.
-    if (token_info.cardinality != total_cardinality)
-    {
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Merged posting list has {} row ids while source posting lists have {} in total",
-            token_info.cardinality, total_cardinality);
-    }
+        if (!encoder)
+            encoder = codec->createEncoder(params.posting_list_block_size);
 
-    return token_info;
-}
-
-TokenPostingsInfo MergeTextIndexesTask::flushEncodedPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality)
-{
-    const auto * codec = postings_serialization.getPostingListCodec();
-    auto encoder = codec->createEncoder(params.posting_list_block_size);
-
-    mergePostings([&](std::span<const UInt32> row_ids)
-    {
         encoder->append(row_ids);
     });
 
-    /// Sources own disjoint row sets, so the merged cardinality must equal the sum of source cardinalities.
-    if (encoder->cardinality() != total_cardinality)
+    /// Sources own disjoint row sets, so the merged cardinality must equal the sum of source cardinalities without the dropped row ids.
+    size_t cardinality = encoder ? encoder->cardinality() : token_info.cardinality;
+    if (cardinality + num_dropped_row_ids != total_cardinality)
     {
         throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Merged posting list has {} row ids while source posting lists have {} in total",
-            encoder->cardinality(), total_cardinality);
+            "Merged posting list has {} row ids and {} row ids of dropped rows while source posting lists have {} in total",
+            cardinality, num_dropped_row_ids, total_cardinality);
     }
 
-    TokenPostingsInfo token_info;
-    token_info.cardinality = static_cast<UInt32>(total_cardinality);
-    encoder->finalize(postings_stream.plain_hashing, token_info);
+    if (encoder)
+    {
+        token_info.cardinality = static_cast<UInt32>(cardinality);
+        encoder->finalize(postings_stream.plain_hashing, token_info);
+    }
+
     return token_info;
-}
-
-void MergeTextIndexesTask::readAndAppendPositions(const TokenSource & source, std::span<const UInt32> row_ids)
-{
-    const auto & token_info = source.info;
-    auto * stream = input_streams[source.source_num].at(MergeTreeIndexSubstream::Type::TextIndexPositions);
-    auto * data_buffer = stream->getDataBuffer();
-
-    /// Checked before seeking: an offset outside the stream would leave the buffer out of range.
-    const size_t file_size = stream->getFileSize();
-    if ((token_info.position_bytes == 0)
-        || (token_info.position_offset > file_size)
-        || (token_info.position_bytes > file_size - token_info.position_offset))
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupt text index positions: blob of {} bytes at offset {} is outside the {}-byte stream",
-            token_info.position_bytes, token_info.position_offset, file_size);
-    }
-
-    stream->seekToMark({token_info.position_offset, 0});
-
-    /// The stream stores position lists per posting rank with no document ids,
-    /// so it is paired with the row ids of the source in pre-remap order.
-    position_entries_buffer.clear();
-    decodeBlockedPositions(
-        *data_buffer, row_ids, token_info.cardinality, token_info.position_bytes,
-        blocked_decode_scratch, position_entries_buffer);
-
-    /// Adjust doc_ids if merging parts with offset remapping.
-    if (merged_part_offsets)
-    {
-        size_t part_index = segments[source.source_num].part_index;
-        for (auto & entry : position_entries_buffer)
-            entry = entry.withDocId(adjustPartOffset(*merged_part_offsets, part_index, entry.doc_id));
-    }
-
-    output_positions.insert(output_positions.end(), position_entries_buffer.begin(), position_entries_buffer.end());
 }
 
 void MergeTextIndexesTask::flushPostingList()
@@ -962,49 +1239,26 @@ void MergeTextIndexesTask::flushPostingList()
     chassert(!current_token_sources.empty());
 
     auto * postings_stream = output_streams.at(MergeTreeIndexSubstream::Type::TextIndexPostings);
-    TokenPostingsInfo token_info;
 
     /// Sources own disjoint row sets, so the cardinality of the merged posting is sum of source cardinalities.
     size_t total_cardinality = 0;
     for (const auto & source : current_token_sources)
         total_cardinality += source.info.cardinality;
 
-    if (total_cardinality <= MAX_CARDINALITY_FOR_RAW_POSTINGS)
-        token_info = flushRawPostings(*postings_stream, total_cardinality);
-    else
-        token_info = flushEncodedPostings(*postings_stream, total_cardinality);
+    num_dropped_row_ids = 0;
+    auto token_info = flushPostings(*postings_stream, total_cardinality);
 
-    /// Serialize position data if positions are enabled.
-    if (params.positions && !output_positions.empty())
-        flushPositions(token_info);
-
-    output_infos.push_back(token_info);
+    positions_merge->finish(token_info);
     current_token_sources.clear();
-    output_positions.clear();
-}
 
-void MergeTextIndexesTask::flushPositions(TokenPostingsInfo & token_info)
-{
-    auto * positions_stream = output_streams.at(MergeTreeIndexSubstream::Type::TextIndexPositions);
-
-    /// Entries from multiple source parts may interleave after doc_id remapping.
-    std::sort(output_positions.begin(), output_positions.end());
-
-    size_t out = 0;
-    for (size_t i = 1; i < output_positions.size(); ++i)
+    /// A token whose row ids all belong to rows dropped by the merge is omitted from the dictionary.
+    if (token_info.cardinality == 0 && num_dropped_row_ids != 0)
     {
-        if (output_positions[out].sameBucket(output_positions[i]))
-            output_positions[out].mergeBitmap(output_positions[i]);
-        else
-            output_positions[++out] = output_positions[i];
+        output_tokens->popBack(1);
+        return;
     }
 
-    output_positions.resize(out + 1);
-
-    token_info.header |= PostingsSerialization::Flags::HasPositions;
-    token_info.position_offset = positions_stream->plain_hashing.count();
-    TextIndexBlockedPositionsCodec::encode(output_positions, positions_stream->plain_hashing);
-    token_info.position_bytes = positions_stream->plain_hashing.count() - token_info.position_offset;
+    output_infos.push_back(token_info);
 }
 
 void MergeTextIndexesTask::flushDictionaryBlock()
@@ -1140,8 +1394,9 @@ void MergeTextIndexesTask::finalize()
     {
         .version = params.serialization_version,
         .codec_type = postings_serialization.getPostingListCodec()->getType(),
-        .has_positions = params.positions != 0,
+        .has_positions = params.enable_positions,
         .positions_codec = params.positions_codec,
+        .position_increment_gap = params.position_increment_gap,
         .sparse_index = DictionarySparseIndex(std::move(sparse_index_tokens), std::move(sparse_index_offsets)),
     };
 
@@ -1195,6 +1450,71 @@ MutableDataPartStoragePtr createTemporaryTextIndexStorage(const DiskPtr & disk, 
     return storage;
 }
 
+size_t estimatePostingListBufferSize(const TokenPostingsInfo & token_info)
+{
+    const size_t num_segments = token_info.offsets.size();
+    if (num_segments == 0)
+        return 0;
+
+    /// Small lists are read in one piece anyway, so do not go below the default buffer size for postings.
+    constexpr size_t min_buffer_size = 16 * 1024;
+    size_t largest_segment_bytes = 0;
+
+    if (num_segments == 1)
+    {
+        /// A single segment holds the whole list.
+        /// Its row-id deltas are bit-packed to the bit width of the gaps:
+        /// take twice the bit width of the average gap per posting to cover larger gaps and block headers.
+        const auto & range = token_info.ranges.front();
+        const size_t cardinality = std::max<size_t>(1, token_info.cardinality);
+        const size_t average_gap = (range.end - range.begin + 1) / cardinality;
+        const size_t bits_per_posting = 2 * static_cast<size_t>(std::bit_width(average_gap));
+        largest_segment_bytes = cardinality * bits_per_posting / 8;
+    }
+    else
+    {
+        /// With several segments all but the last are full.
+        /// Estimate the largest segment by the largest gap between offsets.
+        for (size_t i = 1; i < num_segments; ++i)
+            largest_segment_bytes = std::max(largest_segment_bytes, static_cast<size_t>(token_info.offsets[i] - token_info.offsets[i - 1]));
+    }
+
+    return std::max(largest_segment_bytes, min_buffer_size);
+}
+
+static MergeTreeReaderSettings makeTextIndexReaderSettings(
+    const MergeTreeReaderSettings & reader_settings,
+    MergeTreeIndexSubstream::Type substream_type,
+    std::optional<size_t> expected_buffer_size,
+    bool use_page_cache_lookahead)
+{
+    using enum MergeTreeIndexSubstream::Type;
+
+    auto settings = reader_settings;
+    settings.is_compressed = MergeTreeIndexSubstream::isCompressed(substream_type);
+
+    /// An out-of-order stream's seeks never read the lookahead blocks a cache miss would otherwise
+    /// request: the abandoned request leaves data in flight, so the connection (distributed cache,
+    /// or S3 HTTP, see `HTTPConnectionPool::EndpointConnectionPool::atConnectionDestroy`) is dropped.
+    if (!use_page_cache_lookahead && !reader_settings.use_page_cache_lookahead_for_text_index)
+        settings.read_settings.page_cache_settings.lookahead_blocks = 1;
+
+    if (expected_buffer_size && (substream_type == TextIndexDictionary || substream_type == TextIndexPostings))
+    {
+        constexpr size_t min_buffer_size = 16 * 1024;
+
+        auto adjust = [&](size_t & buffer_size)
+        {
+            buffer_size = std::clamp(*expected_buffer_size, std::min(min_buffer_size, buffer_size), std::max(min_buffer_size, buffer_size));
+        };
+
+        adjust(settings.read_settings.local_fs_settings.buffer_size);
+        adjust(settings.read_settings.remote_fs_settings.buffer_size);
+    }
+
+    return settings;
+}
+
 static std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStreamImpl(
     DataPartStoragePtr data_part_storage,
     const String & actual_stream_name,
@@ -1222,15 +1542,19 @@ static std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStreamImpl(
 
 std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStream(
     const IMergeTreeDataPartInfoForReader & data_part_info,
-    const String & stream_name,
-    const String & extension,
-    const MergeTreeReaderSettings & reader_settings)
+    const String & index_file_name,
+    const MergeTreeIndexSubstream & substream,
+    const MergeTreeReaderSettings & reader_settings,
+    std::optional<size_t> expected_buffer_size,
+    bool use_page_cache_lookahead)
 {
+    const auto stream_name = index_file_name + substream.suffix;
+    const auto & extension = substream.extension;
+
     /// Mirrors IMergeTreeDataPart::getFileSizeOrZeroResolved: the on-disk name (original or hashed)
     /// comes from checksums, and a stream with no checksums entry is resolved and sized via the storage.
     auto data_part_storage = data_part_info.getDataPartStorage();
-    std::optional<String> actual_stream_name
-        = IMergeTreeDataPart::getStreamNameOrHash(stream_name, extension, data_part_info.getChecksums());
+    std::optional<String> actual_stream_name = IMergeTreeDataPart::getStreamNameOrHash(stream_name, extension, data_part_info.getChecksums());
     size_t data_file_size = 0;
 
     if (actual_stream_name)
@@ -1248,15 +1572,24 @@ std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStream(
         throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "File for text index stream {} does not exist", stream_name + extension);
 
     return makeTextIndexInputStreamImpl(
-        std::move(data_part_storage), *actual_stream_name, extension, data_file_size, reader_settings);
+        std::move(data_part_storage),
+        *actual_stream_name,
+        extension,
+        data_file_size,
+        makeTextIndexReaderSettings(reader_settings, substream.type, expected_buffer_size, use_page_cache_lookahead));
 }
 
 std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStream(
     DataPartStoragePtr data_part_storage,
-    const String & stream_name,
-    const String & extension,
-    const MergeTreeReaderSettings & reader_settings)
+    const String & index_file_name,
+    const MergeTreeIndexSubstream & substream,
+    const MergeTreeReaderSettings & reader_settings,
+    std::optional<size_t> expected_buffer_size,
+    bool use_page_cache_lookahead)
 {
+    const auto stream_name = index_file_name + substream.suffix;
+    const auto & extension = substream.extension;
+
     /// Check for both original and hashed filenames (hashed if the index name is too long)
     auto actual_stream_name = IMergeTreeDataPart::getStreamNameOrHash(stream_name, extension, *data_part_storage);
     if (!actual_stream_name)
@@ -1267,7 +1600,7 @@ std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStream(
         *actual_stream_name,
         extension,
         data_part_storage->getFileSize(*actual_stream_name + extension),
-        reader_settings);
+        makeTextIndexReaderSettings(reader_settings, substream.type, expected_buffer_size, use_page_cache_lookahead));
 }
 
 }

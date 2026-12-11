@@ -15,7 +15,7 @@
 #include <Columns/ColumnTuple.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <AggregateFunctions/TimeSeries/timeseriesMaxValueForDuplicateTimestamp.h>
+#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 
 
 namespace DB
@@ -40,7 +40,7 @@ public:
     using TimestampColumnType = ColumnVectorOrDecimal<TimestampType>;
     using ValueColumnType = ColumnVectorOrDecimal<ValueType>;
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return "timeSeriesLastTwoSamples";
     }
@@ -78,7 +78,7 @@ public:
                 else if (timestamp == timestamps[0])
                 {
                     /// Replace the value with the bigger one
-                    values[0] = timeseriesMaxValueForDuplicateTimestamp(values[0], value);
+                    values[0] = TimeSeriesDuplicateTimestampRule::floatSampleWinner(values[0], value);
                 }
                 else
                 {
@@ -108,7 +108,7 @@ public:
                 else if (timestamp == timestamps[0])
                 {
                     /// Replace first sample value with the bigger one
-                    values[0] = timeseriesMaxValueForDuplicateTimestamp(values[0], value);
+                    values[0] = TimeSeriesDuplicateTimestampRule::floatSampleWinner(values[0], value);
                 }
                 else if (timestamp > timestamps[1])
                 {
@@ -119,7 +119,7 @@ public:
                 else if (timestamp == timestamps[1])
                 {
                     /// Replace second sample value with the bigger one
-                    values[1] = timeseriesMaxValueForDuplicateTimestamp(values[1], value);
+                    values[1] = TimeSeriesDuplicateTimestampRule::floatSampleWinner(values[1], value);
                 }
             }
         }
@@ -188,19 +188,19 @@ public:
                 make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
-    bool hasTrivialDestructor() const override
+    [[nodiscard]] bool hasTrivialDestructor() const override
     {
         return std::is_trivially_destructible_v<Data>;
     }
 
-    size_t alignOfData() const override
+    [[nodiscard]] size_t alignOfData() const override
     {
         return alignof(Data);
     }
 
-    size_t sizeOfData() const override
+    [[nodiscard]] size_t sizeOfData() const override
     {
         return sizeof(Data);
     }
@@ -294,12 +294,13 @@ public:
         {
             /// Merge the 2 sets of flags (null and if) into a single one. This allows us to use parallelizable sums when available
             const auto * if_flags = typeid_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
-            /// Default-init: the loop below fills [row_begin, row_end) and nothing reads the rest.
-            auto final_flags = std::make_unique_for_overwrite<UInt8[]>(row_end);
+            const size_t span = row_end - row_begin;
+            auto final_flags = std::make_unique_for_overwrite<UInt8[]>(span);
             for (size_t i = row_begin; i < row_end; ++i)
-                final_flags[i] = (!null_map[i]) & !!if_flags[i];
+                final_flags[i - row_begin] = (!null_map[i]) & !!if_flags[i];
 
-            addManyConditional(place, timestamp_column.getData().data(), value_column.getData().data(), final_flags.get(), row_begin, row_end);
+            addManyConditional(
+                place, timestamp_column.getData().data() + row_begin, value_column.getData().data() + row_begin, final_flags.get(), 0, span);
         }
         else
         {

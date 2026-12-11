@@ -6,6 +6,8 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/AlterConversions.h>
+#include <IO/Progress.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -19,6 +21,9 @@ class QueryPlan;
 class QueryPipelineBuilder;
 using QueryPipelineBuilderPtr = std::unique_ptr<QueryPipelineBuilder>;
 
+class AffectedRowsCounter;
+using AffectedRowsCounterPtr = std::shared_ptr<AffectedRowsCounter>;
+
 struct IsStorageTouched
 {
     bool any_rows_affected = false;
@@ -30,21 +35,45 @@ ASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, co
 /// Evaluate the AST size of mutation commands without constructing a full MutationsInterpreter.
 size_t evaluateMutationCommandsSize(const std::vector<MutationCommand> & commands, const StoragePtr & storage, ContextPtr context);
 
+/// Transitive closure of `getColumnDependencies` over @updated_columns: a dependency that is not
+/// read-only is itself updated, so it pulls in its own dependencies. TTL targets are included.
+ColumnDependencies getAllColumnDependencies(
+    const StorageMetadataPtr & metadata_snapshot,
+    const NameSet & updated_columns,
+    const StorageInMemoryMetadata::HasDependencyCallback & has_dependency);
+
 /// Return false if the data isn't going to be changed by mutations.
+/// `on_exception` runs when reading the part fails, before the reads still in flight are waited for.
 IsStorageTouched isStorageTouchedByMutations(
     MergeTreeData::DataPartPtr source_part,
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
     const StorageMetadataPtr & metadata_snapshot,
     const std::vector<MutationCommand> & commands,
     ContextPtr context,
-    std::function<void(const Progress & value)> check_operation_is_not_cancelled
+    std::function<void(const Progress & value)> check_operation_is_not_cancelled,
+    std::function<void()> on_exception
 );
+
+/// Counts the rows deleted by each command, for a part whose rows are all deleted. A row is counted for the first command
+/// that deletes it. Returns nothing if the rows cannot be counted: a condition is nondeterministic, or the count fails
+/// (the exception is logged). A cancellation and a logical error are still thrown.
+std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsOfFullyDeletedPart(
+    MergeTreeData::DataPartPtr source_part,
+    MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
+    const AlterConversions & alter_conversions,
+    const std::vector<MutationCommand> & commands,
+    ContextPtr context,
+    const std::function<void(const Progress & value)> & check_operation_is_not_cancelled);
 
 /// Build the WHERE-style filter for a mutation command. The parsed
 /// `ASTAlterCommand` is passed in so the caller can reuse the same parse for
 /// other accesses; the function does not call `MutationCommand::ast` itself.
+/// `resolved_partition_ids` is `MutationCommand::partition_ids` - the partitions of a scoped command as
+/// they were resolved when the mutation entry was created or loaded. When it is set, it is the source of
+/// truth for the `IN PARTITION` part of the filter and the partition expression is not evaluated at all.
 ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
     const ASTAlterCommand * alter,
+    const std::optional<NameSet> & resolved_partition_ids,
     const StoragePtr & storage,
     ContextPtr context
 );
@@ -55,6 +84,14 @@ ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
 /// explicit its text was, and every consumer that feeds it to the analyzer (`buildQueryTree`) must call this
 /// first; otherwise the analyzer rejects the set operation with "UNION mode UNION_DEFAULT must be normalized".
 void normalizeSetOperations(ASTPtr & ast, const ContextPtr & context);
+
+/// Reject mutation expressions whose `IN` operand is a `Set` with an applicable row policy.
+/// This must run with the submitting context before the mutation is handed to a background context.
+void checkNoRowPolicyForSetOperands(
+    const ASTPtr & mutation_ast,
+    const String & default_database,
+    const ContextPtr & context,
+    bool throw_if_unresolved = false);
 
 /// Create an input stream that will read data from storage and apply mutation commands (UPDATEs, DELETEs, MATERIALIZEs)
 /// to this data.
@@ -77,6 +114,9 @@ public:
         bool apply_deleted_mask = true;
         /// Whether we should recalculate skip indexes, TTL expressions, etc. that depend on updated columns.
         bool recalculate_dependencies_of_updated_columns = true;
+        /// Snapshotted MergeTree settings from the mutation task. When set, TTL-related
+        /// settings are read from here instead of the live table settings.
+        MergeTreeSettingsPtr merge_tree_settings;
         /// Whether the actions only apply pending mutations while reading a part. Such an interpreter
         /// writes nothing, so diagnostics about what a mutation leaves on disk do not apply to it.
         bool apply_on_fly_for_read = false;
@@ -115,25 +155,35 @@ public:
 
     void validate();
 
-    /// Throws if the mutation contains non-deterministic functions or subqueries on a Replicated*
-    /// storage and `allow_nondeterministic_mutations` is disabled.  Static so it can be called
-    /// without constructing a full `MutationsInterpreter` (which would require the predicate
-    /// to be analyzable — see `validate_mutation_query`).
+    /// Throws if the mutation contains non-deterministic functions, subqueries or virtual columns on a
+    /// Replicated* storage and `allow_nondeterministic_mutations` is disabled.  Static so it can be called
+    /// without constructing a full `MutationsInterpreter`. Functions and subqueries are checked first,
+    /// so they are reported even when the predicate is not analyzable.
     static void validateNonDeterministicMutationsForStorage(
         const StoragePtr & storage,
         const MutationCommands & commands,
         ContextPtr context);
 
+    /// Returns the name of a virtual column whose value may differ between replicas (`_table`, `_database`,
+    /// `_disk_name`, ...), if the `UPDATE` or `DELETE` commands read it, directly or through `ALIAS` columns,
+    /// or if a projection that the mutation may rebuild reads it. The mutation is checked against
+    /// `metadata_snapshot`, the metadata it will be executed with, or the current metadata of `storage` if it is null.
+    static std::optional<String> findNonDeterministicVirtualColumn(
+        const StoragePtr & storage,
+        const MutationCommands & commands,
+        ContextPtr context,
+        StorageMetadataHandle metadata_snapshot = nullptr);
+
     /// The resulting stream will return blocks containing only changed columns and columns, that we need to recalculate indices.
     QueryPipelineBuilder execute();
 
     /// Only changed columns.
-    Block getUpdatedHeader() const;
+    [[nodiscard]] Block getUpdatedHeader() const;
 
-    const ColumnDependencies & getColumnDependencies() const;
+    [[nodiscard]] const ColumnDependencies & getColumnDependencies() const;
 
     /// Latest mutation stage affects all columns in storage
-    bool isAffectingAllColumns() const;
+    [[nodiscard]] bool isAffectingAllColumns() const;
 
     NameSet grabMaterializedIndices() { return std::move(materialized_indices); }
 
@@ -155,11 +205,15 @@ public:
         void set(const MutationKindEnum & kind);
     };
 
-    MutationKind::MutationKindEnum getMutationKind() const { return mutation_kind.mutation_kind; }
+    [[nodiscard]] MutationKind::MutationKindEnum getMutationKind() const { return mutation_kind.mutation_kind; }
 
     /// Returns a chain of actions that can be
     /// applied to block to execute mutation commands.
-    std::vector<MutationActions> getMutationActions() const;
+    [[nodiscard]] std::vector<MutationActions> getMutationActions() const;
+
+    /// The number of rows affected by each delete and update command. A row is counted for the
+    /// first command that deletes it, and for each command that updates it.
+    [[nodiscard]] AffectedRowsByMutationCommandsMap getAffectedRows() const;
 
     /// Internal class which represents a data part for MergeTree
     /// or just storage for other storages.
@@ -167,20 +221,21 @@ public:
     /// Additionally we propagate some storage properties.
     struct Source
     {
-        StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & snapshot_, const ContextPtr & context_, bool with_data) const;
+        [[nodiscard]] StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & snapshot_, const ContextPtr & context_, bool with_data) const;
 
-        StoragePtr getStorage() const;
-        const MergeTreeData * getMergeTreeData() const;
-        AlterConversionsPtr getAlterConversions() const { return alter_conversions; }
-        MergeTreeData::DataPartPtr getMergeTreeDataPart() const;
-        bool isMutatingDataPart() const;
+        [[nodiscard]] StoragePtr getStorage() const;
+        [[nodiscard]] const MergeTreeData * getMergeTreeData() const;
+        [[nodiscard]] AlterConversionsPtr getAlterConversions() const { return alter_conversions; }
+        [[nodiscard]] MergeTreeData::DataPartPtr getMergeTreeDataPart() const;
+        [[nodiscard]] bool isMutatingDataPart() const;
 
-        bool supportsLightweightDelete() const;
-        bool materializeTTLRecalculateOnly() const;
-        bool hasSecondaryIndex(const String & name, StorageMetadataPtr metadata) const;
-        bool hasProjection(const String & name) const;
-        bool hasBrokenProjection(const String & name) const;
-        bool isCompactPart() const;
+        [[nodiscard]] bool supportsLightweightDelete() const;
+        [[nodiscard]] bool materializeTTLRecalculateOnly() const;
+        [[nodiscard]] bool hasSecondaryIndex(const String & name, StorageMetadataPtr metadata) const;
+        [[nodiscard]] bool hasProjection(const String & name) const;
+        [[nodiscard]] bool hasBrokenProjection(const String & name) const;
+        [[nodiscard]] bool hasUnloadedProjection(const String & name) const;
+        [[nodiscard]] bool isCompactPart() const;
 
         void read(
             Stage & first_stage,
@@ -216,10 +271,15 @@ private:
     void initQueryPlan(Stage & first_stage, QueryPlan & query_plan);
     void prepareMutationStages(std::vector<Stage> &prepared_stages, bool dry_run);
     QueryPipelineBuilder addStreamsForLaterStages(const std::vector<Stage> & prepared_stages, QueryPlan & plan) const;
-    std::optional<SortDescription> getStorageSortDescriptionIfPossible(const Block & header) const;
+    [[nodiscard]] std::optional<SortDescription> getStorageSortDescriptionIfPossible(const Block & header) const;
     static std::optional<ActionsDAG> createFilterDAGForStage(const Stage & stage);
 
-    ASTPtr getPartitionAndPredicateExpressionForMutationCommand(const ASTAlterCommand * alter) const;
+    /// The condition of the rows counted as updated by the update command of the stage: the condition of the command,
+    /// without the rows already deleted by a lightweight delete. Returns null if the stage counts no update command.
+    [[nodiscard]] ASTPtr getCountedUpdateCondition(const Stage & stage) const;
+
+    ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
+        const ASTAlterCommand * alter, const std::optional<NameSet> & resolved_partition_ids) const;
 
     Source source;
     StorageMetadataPtr metadata_snapshot;
@@ -274,6 +334,57 @@ private:
 
         Names filter_column_names;
 
+        /// Counting of the rows affected by the commands of the stage (see `affected_rows` in `system.mutations`).
+        /// The counted commands get 1-based indexes, and the stage is executed as:
+        ///
+        ///   ExpressionStep          deleting_command_index = multiIf(NOT filter_1, 1, NOT filter_2, 2, ..., 0)
+        ///         |
+        ///   CountAffectedRowsStep   ++rows[deleting_command_index]
+        ///         |
+        ///   FilterStep              deleting_command_index = 0
+        ///         |
+        ///   ExpressionStep          the update command and updating_command_index = if(condition, N, 0)
+        ///         |
+        ///   CountAffectedRowsStep   ++rows[updating_command_index]
+        struct AffectedRowsCounting
+        {
+            /// The counted commands of the stage: any number of delete commands, then at most one update command.
+            VectorWithMemoryTracking<MutationCommandIdentifier> command_identifiers;
+
+            /// The condition of the counted update command: the rows that satisfy it are counted as updated.
+            ASTPtr update_condition;
+
+            /// The names of the temporary columns with the indexes of the diagram above.
+            String deleting_command_index_column_name;
+            String updating_command_index_column_name;
+
+            /// The rows counted for each command, shared by the counting steps of the stage.
+            AffectedRowsCounterPtr counter;
+
+            void addDeleteCommand(const MutationCommandIdentifier & command_identifier)
+            {
+                chassert(!update_condition, "A stage has no DELETE command after its UPDATE command");
+                command_identifiers.push_back(command_identifier);
+            }
+
+            void addUpdateCommand(const MutationCommandIdentifier & command_identifier, ASTPtr condition)
+            {
+                chassert(condition && !update_condition, "A stage has at most one UPDATE command, and it has a condition");
+                command_identifiers.push_back(command_identifier);
+                update_condition = std::move(condition);
+            }
+
+            [[nodiscard]] bool needToCount() const { return !command_identifiers.empty(); }
+            [[nodiscard]] bool needToCountUpdatedRows() const { return update_condition != nullptr; }
+            [[nodiscard]] size_t getNumDeleteCommands() const { return command_identifiers.size() - (needToCountUpdatedRows() ? 1 : 0); }
+            [[nodiscard]] bool needToCountDeletedRows() const { return getNumDeleteCommands() > 0; }
+
+            /// Adds the rows counted for each command of the stage to the given totals.
+            void addAffectedRowsTo(AffectedRowsByMutationCommandsMap & affected_rows) const;
+        };
+
+        AffectedRowsCounting affected_rows_counting;
+
         bool affects_all_columns = false;
         std::optional<UInt64> mutation_version;
 
@@ -282,7 +393,7 @@ private:
         bool is_readonly = false;
 
         /// Check that stage affects all storage columns
-        bool isAffectingAllColumns(const Names & storage_columns) const;
+        [[nodiscard]] bool isAffectingAllColumns(const Names & storage_columns) const;
     };
 
     /// The columns this mutation writes into the new part. Assigned at the end of `execute` and

@@ -1,3 +1,5 @@
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
@@ -8,6 +10,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionState.h>
@@ -17,6 +20,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Common/scope_guard_safe.h>
+
+#include <optional>
 
 
 namespace DB
@@ -47,20 +52,41 @@ public:
     explicit FunctionArrayReduceInRanges(AggregateFunctionPtr aggregate_function_)
         : aggregate_function(std::move(aggregate_function_)) {}
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// With a non-deterministic aggregate this must stay off: the default implementation executes the
     /// function on a single row and replicates the result to the whole block, which turns per-row draws
     /// into one draw for the query. `executeImpl` materializes a constant array argument itself.
-    bool useDefaultImplementationForConstants() const override { return aggregate_function->isDeterministic(); }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return aggregate_function->isDeterministic(); }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
+    /// Documentation-only — the result is `Array(<agg>::ResultType)` where
+    /// `<agg>` is resolved at query time from the const-string first argument.
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(const String, Array(Tuple(Integer, Integer)), Array, ...) -> Array";
+    }
+
+    /// The declarative signature above is documentation-only — the exact result type isn't
+    /// expressible in the DSL, so the `ColumnsWithTypeAndName` override below is authoritative.
+    /// Route the types-only path to it too, so the base `IFunction::getReturnTypeImpl(DataTypes)`
+    /// fallback never evaluates the bare container return type (which would yield a wrong type or
+    /// an internal error).
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        ColumnsWithTypeAndName columns;
+        columns.reserve(arguments.size());
+        for (const auto & type : arguments)
+            columns.emplace_back(nullptr, type, String{});
+        return getReturnTypeImpl(columns);
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
         return std::make_shared<DataTypeArray>(aggregate_function->getResultType());
     }
@@ -68,11 +94,11 @@ public:
     /// The aggregate that the string argument names decides this: a `groupArraySample` without a seed
     /// makes the expression non-deterministic, and both the filter push-down and constant folding have
     /// to see that. A deterministic aggregate - the overwhelmingly common case - is unaffected.
-    bool isDeterministic() const override { return aggregate_function->isDeterministic(); }
-    bool isDeterministicInScopeOfQuery() const override { return aggregate_function->isDeterministic(); }
-    bool isSuitableForConstantFolding() const override { return aggregate_function->isDeterministic(); }
+    [[nodiscard]] bool isDeterministic() const override { return aggregate_function->isDeterministic(); }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return aggregate_function->isDeterministic(); }
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return aggregate_function->isDeterministic(); }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
 private:
     AggregateFunctionPtr aggregate_function;
@@ -96,24 +122,25 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
 
     const IColumn * ranges_col_array = arguments[1].column.get();
     const IColumn * ranges_col_tuple = nullptr;
-    const ColumnArray::Offsets * ranges_offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> ranges_offsets;
     if (const ColumnArray * arr = checkAndGetColumn<ColumnArray>(ranges_col_array))
     {
         ranges_col_tuple = &arr->getData();
-        ranges_offsets = &arr->getOffsets();
+        ranges_offsets = arr->getOffsets();
     }
     else if (const ColumnConst * const_arr = checkAndGetColumnConst<ColumnArray>(ranges_col_array))
     {
         materialized_columns.emplace_back(const_arr->convertToFullColumn());
         const auto & materialized_arr = typeid_cast<const ColumnArray &>(*materialized_columns.back());
         ranges_col_tuple = &materialized_arr.getData();
-        ranges_offsets = &materialized_arr.getOffsets();
+        ranges_offsets = materialized_arr.getOffsets();
     }
     else
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function {}", ranges_col_array->getName(), getName());
 
     const IColumn & indices_col = static_cast<const ColumnTuple *>(ranges_col_tuple)->getColumn(0);
     const IColumn & lengths_col = static_cast<const ColumnTuple *>(ranges_col_tuple)->getColumn(1);
+    const bool is_index_uint64 = typeid_cast<const ColumnUInt64 *>(&indices_col) != nullptr;
 
     /// Handling arguments
     /// The code is mostly copied from `arrayReduce`. Maybe create a utility header?
@@ -121,24 +148,24 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
     const size_t num_arguments_columns = arguments.size() - 2;
 
     VectorWithMemoryTracking<const IColumn *> aggregate_arguments_vec(num_arguments_columns);
-    const ColumnArray::Offsets * offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> offsets;
 
     for (size_t i = 0; i < num_arguments_columns; ++i)
     {
         const IColumn * col = arguments[i + 2].column.get();
 
-        const ColumnArray::Offsets * offsets_i = nullptr;
+        std::optional<ColumnArray::OffsetsView> offsets_i;
         if (const ColumnArray * arr = checkAndGetColumn<ColumnArray>(col))
         {
             aggregate_arguments_vec[i] = &arr->getData();
-            offsets_i = &arr->getOffsets();
+            offsets_i = arr->getOffsets();
         }
         else if (const ColumnConst * const_arr = checkAndGetColumnConst<ColumnArray>(col))
         {
             materialized_columns.emplace_back(const_arr->convertToFullColumn());
             const auto & materialized_arr = typeid_cast<const ColumnArray &>(*materialized_columns.back());
             aggregate_arguments_vec[i] = &materialized_arr.getData();
-            offsets_i = &materialized_arr.getOffsets();
+            offsets_i = materialized_arr.getOffsets();
         }
         else
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function {}", col->getName(), getName());
@@ -255,27 +282,40 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
                 Int64 index = indices_col.getInt(j);
                 UInt64 length = lengths_col.getUInt(j);
 
-                /// Keep the same as in arraySlice
+                /// `getInt` reads a UInt64 index of 2^63 or more as negative, but it is after the end of the array.
+                if (is_index_uint64 && index < 0)
+                    index = std::numeric_limits<Int64>::max();
+
+                /// Keep the same as in arraySlice: the range is clipped to the array.
+                /// The bounds are compared with the remaining size instead of being added to the user-controlled
+                /// `index` and `length`, which could wrap around.
+                const size_t size = end - begin;
 
                 if (index > 0)
                 {
-                    local_begin = index - 1;
-                    if (local_begin + length < end - begin)
-                        local_end = local_begin + length;
-                    else
-                        local_end = end - begin;
+                    const UInt64 offset = static_cast<UInt64>(index) - 1;
+                    if (offset < size)
+                    {
+                        local_begin = offset;
+                        local_end = local_begin + std::min<UInt64>(length, size - local_begin);
+                    }
                 }
                 else if (index < 0)
                 {
-                    if (end - begin + index > 0)
-                        local_begin = end - begin + index;
+                    /// Written this way to not overflow for the minimum `Int64`.
+                    const UInt64 offset_from_end = static_cast<UInt64>(-(index + 1)) + 1;
+                    if (offset_from_end <= size)
+                    {
+                        local_begin = size - offset_from_end;
+                        local_end = local_begin + std::min<UInt64>(length, size - local_begin);
+                    }
                     else
-                        local_begin = 0;
-
-                    if (local_begin + length < end - begin)
-                        local_end = local_begin + length;
-                    else
-                        local_end = end - begin;
+                    {
+                        /// The range starts before the array: skip the part of it that is before the start.
+                        const UInt64 before_start = offset_from_end - size;
+                        if (length > before_start)
+                            local_end = std::min<UInt64>(length - before_start, size);
+                    }
                 }
             }
 
@@ -311,7 +351,7 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
 
                         size_t place_offset = 0;
                         if (level)
-                            place_offset = place_offsets[level - 1];
+                            place_offset = place_offsets[static_cast<ssize_t>(level) - 1];
 
                         true_func->merge(place, places[place_offset + (place_curr >> level)], arena.get());
                         place_curr += 1 << level;
@@ -353,6 +393,14 @@ public:
     bool isVariadic() const override { return true; }
     size_t getNumberOfArguments() const override { return 0; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
+
+    /// Declarative signature — like `arrayReduce` but per-range; the result
+    /// is `Array(R)` where `R` is the named aggregator's finalised return
+    /// type computed over the array element types.
+    String getSignatureString() const override
+    {
+        return "(const a String, Array(Tuple(UInt, UInt)), Array(T1 : Any), ...) -> Array(aggregateFunctionReturnType(AggregateFunction(a, T1, ...)))";
+    }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
@@ -432,7 +480,11 @@ private:
 
         AggregateFunctionProperties properties;
         auto action = NullsAction::EMPTY;
-        return AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
+        auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
+        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
+        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
+            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
+        return aggregate_function;
     }
 };
 
@@ -444,6 +496,9 @@ REGISTER_FUNCTION(ArrayReduceInRanges)
     FunctionDocumentation::Description description = R"(
 Applies an aggregate function to array elements in the given ranges and returns an array containing the result corresponding to each range.
 The function will return the same result as multiple `arrayReduce(agg_func, arraySlice(arr1, index, length), ...)`.
+The only difference is that the length is unsigned: a length greater than the maximum `Int64` value selects the rest of the array,
+while `arraySlice` interprets such a value as a negative length. Likewise, a `UInt64` index greater than the maximum `Int64` value
+is after the end of the array.
 )";
     FunctionDocumentation::Syntax syntax = "arrayReduceInRanges(agg_f, ranges, arr1[, arr2, ... ,arrN])";
     FunctionDocumentation::Arguments arguments = {

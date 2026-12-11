@@ -4,6 +4,7 @@
 
 #include <Interpreters/Streaming/Utils.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace DB
@@ -21,17 +22,16 @@ void ReadState::startReadRound(const ClassifiedPartitions & partitions)
     emitted_source_idle = false;
     reported_idle_partitions = partitions.idle_partitions;
 
-    for (const auto & partition_id : partitions.changed_partitions)
+    for (const auto & partition_id : partitions.pending_partitions)
         partition_last_read_time[partition_id] = now;
 }
 
-void ReadState::finishReadRound(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers)
+void ReadState::finishReadRound(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & end_block_numbers)
 {
-    for (const auto & partition_id : partitions.changed_partitions)
+    for (const auto & partition_id : partitions.pending_partitions)
     {
         auto & position = partition_cursors[partition_id];
-        position.block_number = safe_block_numbers.at(partition_id) + 1;
-        position.block_offset = -1;
+        position = std::max(position, PartitionCursor{end_block_numbers.at(partition_id) + 1, -1});
     }
 }
 
@@ -44,23 +44,19 @@ void ReadState::updatePartitionCursor(const std::string & partition, PartitionCu
 void ReadState::updatePartitionWatermark(const std::string & partition, Field watermark)
 {
     partition_last_read_time[partition] = std::chrono::steady_clock::now();
-
-    auto & current = partition_watermarks[partition];
-    if (watermark > current)
-        current = std::move(watermark);
+    partition_watermarks[partition] = std::move(watermark);
 }
 
 void ReadState::updateGlobalWatermark(const Field & watermark)
 {
-    if (watermark > last_emitted_watermark)
-        last_emitted_watermark = watermark;
+    last_emitted_watermark = watermark;
 }
 
 void ReadState::updatePartitionSet(const ClassifiedPartitions & partitions)
 {
     std::set<std::string> table_partitions;
-    table_partitions.insert_range(partitions.changed_partitions);
-    table_partitions.insert_range(partitions.unchanged_partitions);
+    table_partitions.insert_range(partitions.pending_partitions);
+    table_partitions.insert_range(partitions.caught_up_partitions);
     table_partitions.insert_range(partitions.idle_partitions);
 
     std::erase_if(partition_cursors, [&](const auto & entry) { return !table_partitions.contains(entry.first); });
@@ -87,7 +83,7 @@ void ReadState::markSourceIdle()
 
 bool ReadState::hasWork(const ClassifiedPartitions & partitions) const
 {
-    if (!partitions.changed_partitions.empty())
+    if (!partitions.pending_partitions.empty())
         return true;
 
     /// An idle partition being excluded from the watermark calculation - so global watermark may be extended.
@@ -143,6 +139,11 @@ Field ReadState::getPartitionWatermark(const std::string & partition) const
 {
     auto it = partition_watermarks.find(partition);
     return it == partition_watermarks.end() ? Field{} : it->second;
+}
+
+Field ReadState::getGlobalWatermark() const
+{
+    return last_emitted_watermark;
 }
 
 bool ReadState::isPartitionIdle(const std::string & partition, const StreamSettings & stream_settings) const

@@ -541,6 +541,21 @@ def test_session_temp_tables():
     assert query("SELECT * FROM my_temp_table", session_id=session_a) == "10\n"
 
 
+def test_session_execute_as():
+    query("CREATE USER OR REPLACE ea_gw IDENTIFIED BY 'qwe123'")
+    query("CREATE USER OR REPLACE ea_t")
+    query("GRANT IMPERSONATE ON ea_t TO ea_gw")
+    try:
+        auth = {"user_name": "ea_gw", "password": "qwe123"}
+        session = "session execute as"
+        query("EXECUTE AS ea_t", session_id=session, **auth)
+        assert query("SELECT currentUser()", session_id=session, **auth) == "ea_t\n"
+        other = "session without execute as"
+        assert query("SELECT currentUser()", session_id=other, **auth) == "ea_gw\n"
+    finally:
+        query("DROP USER IF EXISTS ea_gw, ea_t")
+
+
 def test_no_session():
     e = query_and_get_error("SET custom_x=1")
     assert "There is no session" in e.display_text
@@ -609,6 +624,53 @@ def test_external_table():
         == "7\tFred\n"
         "6\tGeorge\n"
     )
+
+
+def test_settings_profile_constraints():
+    profile = "grpc_profile_constraints"
+    query(f"DROP SETTINGS PROFILE IF EXISTS {profile}")
+    query(
+        f"CREATE SETTINGS PROFILE {profile} SETTINGS max_execution_time = 10 CONST, max_result_rows = 12345, format_csv_delimiter = '|'"
+    )
+    try:
+        # `settings` is a protobuf map with no order: the profile goes first, so its constraints bind the
+        # other settings and they override the values it sets.
+        e = query_and_get_error(
+            "SELECT 1", settings={"profile": profile, "max_execution_time": "999"}
+        )
+        assert "Setting max_execution_time should not be changed" in e.display_text
+        assert (
+            query(
+                "SELECT getSetting('max_result_rows')",
+                settings={"profile": profile, "max_result_rows": "7"},
+            )
+            == "7\n"
+        )
+
+        columns = [
+            clickhouse_grpc_pb2.NameAndType(name="UserID", type="UInt64"),
+            clickhouse_grpc_pb2.NameAndType(name="UserName", type="String"),
+        ]
+
+        def ext(settings):
+            return clickhouse_grpc_pb2.ExternalTable(
+                name="ext1", columns=columns, data=b"1;Alex\n", format="CSV", settings=settings
+            )
+
+        e = query_and_get_error(
+            "SELECT * FROM ext1",
+            external_tables=[ext({"profile": profile, "max_execution_time": "999"})],
+        )
+        assert "Setting max_execution_time should not be changed" in e.display_text
+        assert (
+            query(
+                "SELECT * FROM ext1",
+                external_tables=[ext({"profile": profile, "format_csv_delimiter": ";"})],
+            )
+            == "1\tAlex\n"
+        )
+    finally:
+        query(f"DROP SETTINGS PROFILE {profile}")
 
 
 def test_external_table_streaming():
