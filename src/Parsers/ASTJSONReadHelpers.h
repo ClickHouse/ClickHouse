@@ -11,6 +11,7 @@
 #include <Poco/JSON/Array.h>
 
 #include <algorithm>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -304,9 +305,9 @@ public:
     /// valid AST. Each element must be a JSON string; otherwise a `BAD_ARGUMENTS`
     /// exception is thrown (Poco's `getElement<String>` would otherwise silently
     /// stringify numbers, bools, etc.).
-    std::vector<String> readStringArray(const char * key) const
+    Strings readStringArray(const char * key) const
     {
-        std::vector<String> result;
+        Strings result;
         if (!obj.has(key))
             return result;
         auto arr = obj.getArray(key);

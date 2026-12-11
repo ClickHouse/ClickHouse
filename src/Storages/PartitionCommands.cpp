@@ -184,23 +184,23 @@ std::string PartitionCommand::typeToString() const
 Pipe convertCommandsResultToSource(const PartitionCommandsResultInfo & commands_result)
 {
     Block header {
-         ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "command_type"),
-         ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "partition_id"),
-         ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "part_name"),
+         ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "command_type"),
+         ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "partition_id"),
+         ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "part_name"),
     };
 
     for (const auto & command_result : commands_result)
     {
         if (!command_result.old_part_name.empty() && !header.has("old_part_name"))
-            header.insert(ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "old_part_name"));
+            header.insert(ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "old_part_name"));
 
         if (!command_result.backup_name.empty() && !header.has("backup_name"))
-            header.insert(ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "backup_name"));
+            header.insert(ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "backup_name"));
 
         if (!command_result.backup_path.empty() && !header.has("backup_path"))
-            header.insert(ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "backup_path"));
+            header.insert(ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "backup_path"));
         if (!command_result.backup_path.empty() && !header.has("part_backup_path"))
-            header.insert(ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "part_backup_path"));
+            header.insert(ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "part_backup_path"));
     }
 
     MutableColumns res_columns = header.cloneEmptyColumns();

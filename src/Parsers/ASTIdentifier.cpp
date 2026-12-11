@@ -61,7 +61,7 @@ ASTIdentifier::ASTIdentifier(const String & short_name, ASTPtr && name_param)
         children.push_back(std::move(name_param));
 }
 
-ASTIdentifier::ASTIdentifier(std::vector<String> && name_parts_, bool special, ASTs && name_params)
+ASTIdentifier::ASTIdentifier(Strings && name_parts_, bool special, ASTs && name_params)
     : ASTIdentifier(IdentifierName(name_parts_), special, std::move(name_params))
 {
 }
@@ -391,7 +391,7 @@ ASTTableIdentifier::ASTTableIdentifier(const String & database_name, const Strin
 {
 }
 
-ASTTableIdentifier::ASTTableIdentifier(std::vector<String> && name_parts_, ASTs && name_params)
+ASTTableIdentifier::ASTTableIdentifier(Strings && name_parts_, ASTs && name_params)
     : ASTIdentifier(std::move(name_parts_), true, std::move(name_params))
 {
 }

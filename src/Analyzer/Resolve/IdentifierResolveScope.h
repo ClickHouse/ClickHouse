@@ -224,7 +224,7 @@ struct IdentifierResolveScope
       * However, the column in the projection still refers to the table as its source.
       * This map is used to revert these columns back to their original columns in the source table.
       */
-    QueryTreeNodePtrWithHashMap<QueryTreeNodePtr> join_columns_with_changed_types;
+    QueryTreeNodePtrWithLocalHashMap<QueryTreeNodePtr> join_columns_with_changed_types;
 
     /// Apply nullability to aggregation keys
     bool group_by_use_nulls = false;
@@ -235,13 +235,6 @@ struct IdentifierResolveScope
     /// or to the ARRAY JOIN node whose expressions are being resolved (where its input should be accessible).
     /// nullptr when not resolving any JOIN ON or ARRAY JOIN expression
     const IQueryTreeNode * resolving_join_on_expression = nullptr;
-
-    /** True while the `PREWHERE` expression of this query is being resolved.
-      * `PREWHERE` is evaluated by the reading step and cannot contain a correlated subquery,
-      * so the `rewrite_in_to_join` rewrite of `x IN (subquery)` into `exists(...)` must not be
-      * applied there - the plain `IN` is kept instead.
-      */
-    bool in_prewhere = false;
 
     /// JOINs count
     size_t joins_count = 0;

@@ -210,6 +210,8 @@ public:
 
     bool first = false;         /// option for ADD_COLUMN, MODIFY_COLUMN
 
+    bool on_local_group = false; /// for `MODIFY SETTING ... ON LOCAL GROUP`
+
     DataDestinationType move_destination_type{}; /// option for MOVE PART/PARTITION
 
     String move_destination_name;             /// option for MOVE PART/PARTITION
