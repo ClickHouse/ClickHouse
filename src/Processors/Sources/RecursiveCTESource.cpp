@@ -17,11 +17,16 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/QueryExecutionCounters.h>
 
+#include <Analyzer/AggregationUtils.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/SortNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -72,6 +77,23 @@ VectorWithMemoryTracking<TableNode *> collectTableNodesWithTemporaryTableName(co
     return result;
 }
 
+/// An aggregate over empty input or an `ORDER BY ... WITH FILL` can still produce rows.
+bool isEmptyRecursiveMember(const QueryTreeNodePtr & member)
+{
+    const auto * query = member->as<QueryNode>();
+    if (!query || tryExtractConstantFromConditionNode(query->getWhere()) != false)
+        return false;
+
+    if (query->hasGroupBy() || query->isGroupByWithGroupingSets() || hasAggregateFunctionNodes(member))
+        return false;
+
+    const auto & order_by = query->getOrderBy().getNodes();
+    return std::ranges::none_of(order_by, [](const QueryTreeNodePtr & sort_node)
+    {
+        return sort_node->as<SortNode &>().withFill();
+    });
+}
+
 }
 
 class RecursiveCTEChunkGenerator
@@ -87,16 +109,22 @@ public:
 
         auto & recursive_cte_table = recursive_cte_union_node_typed.getRecursiveCTETable();
 
+        const auto & queries = recursive_cte_union_node_typed.getQueries().getNodes();
+        size_t recursive_cte_union_node_queries_size = queries.size();
+        chassert(recursive_cte_union_node_queries_size > 1);
+
         const auto & cte_name = recursive_cte_union_node_typed.getCTEName();
         recursive_table_nodes = collectTableNodesWithTemporaryTableName(cte_name, recursive_cte_union_node.get());
         if (recursive_table_nodes.empty())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "UNION query {} is not recursive", recursive_cte_union_node->formatASTForErrorMessage());
+        {
+            /// Folding a recursive member's filter to false can remove its only reference to the working table.
+            anchor_only = std::all_of(queries.begin() + 1, queries.end(), isEmptyRecursiveMember);
+            if (!anchor_only)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "UNION query {} is not recursive", recursive_cte_union_node->formatASTForErrorMessage());
+        }
 
-        size_t recursive_cte_union_node_queries_size = recursive_cte_union_node_typed.getQueries().getNodes().size();
-        chassert(recursive_cte_union_node_queries_size > 1);
-
-        non_recursive_query = recursive_cte_union_node_typed.getQueries().getNodes()[0];
-        recursive_query = recursive_cte_union_node_typed.getQueries().getNodes()[1];
+        non_recursive_query = queries[0];
+        recursive_query = queries[1];
 
         if (recursive_cte_union_node_queries_size > 2)
         {
@@ -105,7 +133,7 @@ public:
             auto & working_union_query_subqueries = working_union_query->getQueries().getNodes();
 
             for (size_t i = 1; i < recursive_cte_union_node_queries_size; ++i)
-                working_union_query_subqueries.push_back(recursive_cte_union_node_typed.getQueries().getNodes()[i]);
+                working_union_query_subqueries.push_back(queries[i]);
 
             recursive_query = std::move(working_union_query);
         }
@@ -153,7 +181,7 @@ public:
 
             executor.reset();
 
-            if (read_rows_during_recursive_step == 0)
+            if (anchor_only || read_rows_during_recursive_step == 0)
             {
                 finished = true;
                 truncateTemporaryTable(intermediate_temporary_table_storage);
@@ -307,6 +335,7 @@ private:
 
     size_t recursive_step = 0;
     size_t read_rows_during_recursive_step = 0;
+    bool anchor_only = false;
     bool finished = false;
 };
 
