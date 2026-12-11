@@ -1,6 +1,7 @@
 #include <Analyzer/ListNode.h>
 
 #include <Common/SipHash.h>
+#include <Common/checkStackSize.h>
 
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
@@ -23,6 +24,8 @@ ListNode::ListNode(QueryTreeNodes nodes)
 
 void ListNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const
 {
+    checkStackSize();
+
     buffer << std::string(indent, ' ') << "LIST id: " << format_state.getNodeId(this);
 
     size_t children_size = children.size();
