@@ -1,0 +1,201 @@
+---
+title: 'Неожиданное значение в enum (UNKNOWN_ELEMENT_OF_ENUM) после изменения значений Enum с помощью ALTER'
+sidebarTitle: 'Неожиданное значение в enum после ALTER'
+slug: /resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum
+description: 'Почему чтение столбца Enum завершается ошибкой 691 после того, как ALTER изменил номер существующего значения, как снова сделать данные доступными для чтения и как безопасно перенумеровать значения.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions', 'Data Modelling']
+keywords: ['Enum', 'UNKNOWN_ELEMENT_OF_ENUM', 'Unexpected value in enum', 'ALTER TABLE MODIFY COLUMN', 'ADD ENUM VALUES']
+---
+
+Ошибка `Unexpected value N in enum` (код 691, `UNKNOWN_ELEMENT_OF_ENUM`) означает, что столбец содержит число `N`, для которого в текущем определении `Enum` нет имени. Как правило, причина в запросе `ALTER TABLE ... MODIFY COLUMN`, который изменил номер существующего элемента или удалил используемый элемент. Столбец `Enum` хранит числа, а такой `ALTER` меняет определение, не преобразуя сохранённые числа. Данные при этом не теряются: достаточно снова назначить имя каждому сохранённому числу, и столбец снова будет читаться.
+
+## Пример {#example}
+
+```sql
+CREATE TABLE orders
+(
+    id UInt32,
+    status Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO orders VALUES (1, 'new'), (2, 'shipped'), (3, 'cancelled');
+
+ALTER TABLE orders MODIFY COLUMN status Enum8('new' = 9, 'shipped' = 2, 'cancelled' = 3);
+```
+
+Запрос `ALTER` выполняется успешно, но строку, сохранённую со значением 1, больше невозможно отобразить:
+
+```sql
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+Code: 691. DB::Exception: Unexpected value 1 in enum. (UNKNOWN_ELEMENT_OF_ENUM)
+```
+
+Некоторые проверки по-прежнему выглядят успешными, поэтому проблема может остаться незамеченной:
+
+```sql
+SELECT count() FROM orders;
+
+SELECT command, is_done, latest_fail_reason
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'orders';
+```
+
+```text
+   ┌─count()─┐
+1. │       3 │
+   └─────────┘
+   ┌─command───────────────────────────────────────────────────────────────────┬─is_done─┬─latest_fail_reason─┐
+1. │ (MODIFY COLUMN `status` Enum8('new' = 9, 'shipped' = 2, 'cancelled' = 3)) │       1 │                    │
+   └───────────────────────────────────────────────────────────────────────────┴─────────┴────────────────────┘
+```
+
+Запросы, которые не читают этот столбец, выполняются успешно, мутация, запущенная командой `ALTER`, отображается как завершённая, а фильтр по перенумерованному имени не завершается ошибкой, а просто не возвращает ни одной строки: `SELECT id FROM orders WHERE status = 'new'` в данном случае возвращает пустой результат.
+
+<Note>
+  ClickHouse отклоняет некоторые из этих операторов с ошибкой `CANNOT_CONVERT_TYPE` и сообщением вида `Enum conversion changes value for element 'shipped' from 2 to 20`, однако, как видно из примера, проверка выявляет не все случаи. Эта проблема отслеживается в [задаче #116182](https://github.com/ClickHouse/ClickHouse/issues/116182). Не полагайтесь на эту проверку.
+</Note>
+
+## Как узнать, какие числа хранятся {#find-out-which-numbers-are-stored}
+
+Приведение столбца к его числовому типу работает, даже если имена не удаётся разрешить. Используйте `toInt8` для `Enum8` и `toInt16` для `Enum16`:
+
+```sql
+SELECT
+    toInt8(status) AS stored_value,
+    count() AS rows
+FROM orders
+GROUP BY stored_value
+ORDER BY stored_value;
+
+SELECT type
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'orders' AND name = 'status';
+```
+
+```text
+   ┌─stored_value─┬─rows─┐
+1. │            1 │    1 │
+2. │            2 │    1 │
+3. │            3 │    1 │
+   └──────────────┴──────┘
+   ┌─type─────────────────────────────────────────────┐
+1. │ Enum8('shipped' = 2, 'cancelled' = 3, 'new' = 9) │
+   └──────────────────────────────────────────────────┘
+```
+
+Каждое сохранённое число, отсутствующее в типе, вызовет ошибку при чтении.
+
+## Восстановление доступа к столбцу на чтение {#make-the-column-readable-again}
+
+Если после изменения не было вставлено ни одной строки, восстановите прежнее определение:
+
+```sql
+ALTER TABLE orders MODIFY COLUMN status Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3);
+
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status────┐
+1. │  1 │ new       │
+2. │  2 │ shipped   │
+3. │  3 │ cancelled │
+   └────┴───────────┘
+```
+
+Строки, вставленные после изменения, сохраняются с новым числовым значением, поэтому при прежнем определении эти строки стали бы нечитаемыми. В этом случае приведённый выше запрос покажет оба значения (в этом примере — 1 и 9). Используйте определение, в котором указаны оба значения, а затем выполните их слияние:
+
+```sql
+ALTER TABLE orders
+    MODIFY COLUMN status Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3, 'new_renumbered' = 9);
+
+ALTER TABLE orders UPDATE status = 'new' WHERE status = 'new_renumbered';
+```
+
+Когда мутация `UPDATE` завершится и ни одна строка больше не будет использовать временное имя, его можно удалить из определения.
+
+Как и исходное изменение, каждый из этих операторов `ALTER TABLE ... MODIFY COLUMN` запускает мутацию, которая выполняет переписывание столбца в существующих частях.
+
+Если такой `ALTER` отклоняется с ошибкой `CANNOT_CONVERT_TYPE`, данные всё равно можно прочитать по числовым значениям и скопировать в новую таблицу. В `SELECT` работает приведение сохранённого числа к определению, в котором каждому числу задано имя:
+
+```sql
+SELECT
+    id,
+    toInt8(status)::Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3, 'new_renumbered' = 9) AS status
+FROM orders;
+```
+
+## Безопасное изменение числового значения элемента {#change-the-number-of-a-member-safely}
+
+Выполняйте преобразование через имя, а не через число. Например, можно изменить тип столбца на `String`, а затем вернуть исходный. Оба шага — мутации, которые выполняют переписывание столбца:
+
+```sql
+ALTER TABLE orders MODIFY COLUMN status String;
+ALTER TABLE orders MODIFY COLUMN status Enum8('new' = 9, 'shipped' = 2, 'cancelled' = 3);
+
+SELECT
+    id,
+    status,
+    toInt8(status) AS stored_value
+FROM orders
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status────┬─stored_value─┐
+1. │  1 │ new       │            9 │
+2. │  2 │ shipped   │            2 │
+3. │  3 │ cancelled │            3 │
+   └────┴───────────┴──────────────┘
+```
+
+Другой способ — скопировать данные в новую таблицу и выполнить обмен таблиц. Функция `toString` возвращает имя значения `Enum`, и это имя разрешается по определению целевого столбца. Это единственный вариант, если столбец входит в ключ сортировки, поскольку такой столбец нельзя преобразовать в `String` на месте (`ALTER` завершается с ошибкой `ALTER_OF_COLUMN_IS_FORBIDDEN`):
+
+```sql
+CREATE TABLE orders_new
+(
+    id UInt32,
+    status Enum8('new' = 1, 'shipped' = 20, 'cancelled' = 3)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO orders_new
+SELECT
+    id,
+    toString(status)
+FROM orders;
+
+EXCHANGE TABLES orders AND orders_new;
+```
+
+Остановите операции записи в таблицу перед копированием и возобновите их после `EXCHANGE TABLES`. Копирование видит только те строки, которые существовали на момент его начала, а обмен не переносит строки, добавленные позже: строка, вставленная в этот промежуток, окажется только в старой таблице, которая теперь называется `orders_new`.
+
+## Какие изменения безопасны {#which-changes-are-safe}
+
+| Изменение столбца `Enum`                            | Результат                                                                                        |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Добавление нового элемента                          | Безопасно. Меняется только определение таблицы, переписывание частей не выполняется.                         |
+| Удаление элемента, который никогда не был записан   | Безопасно. Выполняется мутация.                                                                  |
+| Удаление элемента, который присутствует в данных    | Изменение принимается, но затем чтение этих строк завершается ошибкой `UNKNOWN_ELEMENT_OF_ENUM`. |
+| Изменение числового значения существующего элемента | Отклоняется с ошибкой `CANNOT_CONVERT_TYPE` или принимается с последствиями, описанными выше.    |
+| `Enum8` в `Enum16` или обратно с теми же числами    | Безопасно. Выполняется мутация, которая выполняет переписывание столбца.                                    |
+
+Практическое правило: в `Enum` таблицы, которая уже содержит данные, элементы можно только добавлять. Начиная с ClickHouse 26.6 элементы можно добавлять, не повторяя всё определение. Числовое значение указывать необязательно: по умолчанию используется следующее свободное, поэтому здесь `'returned'` получает число 22:
+
+```sql
+ALTER TABLE orders MODIFY COLUMN status ADD ENUM VALUES ('refunded' = 21, 'returned');
+```
+
+## Связанные страницы {#related-pages}
+
+* [Тип данных `Enum`](/ru/reference/data-types/enum)
+* [`MODIFY COLUMN ADD ENUM VALUES`](/ru/reference/statements/alter/column#modify-column-add-enum-values)
+* [`system.mutations`](/ru/reference/system-tables/mutations)
