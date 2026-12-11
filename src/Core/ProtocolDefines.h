@@ -161,6 +161,10 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// memory use and the last digits of floating-point results.
 /// Version 22 also registers the `adaptive_aggregator_combine_arg_min_max` plan setting, written only towards a peer
 /// at this version or above. A peer below it stages every missed row, which changes only the speed and the memory.
+/// Version 22 also registers the `max_streams_per_hierarchical_merge_for_validation` plan setting. The
+/// hierarchical-merge fan-in remains local and is reset to `0` after deserialization; only the original
+/// value is carried so a worker that actually builds a full sort can reject the invalid value `1`.
+/// Serializing such a value to an older version fails closed because that version cannot carry it.
 /// Version 22 also introduces version 1 of the `Window` step, which carries the `IntervalKind` of INTERVAL window frame
 /// offsets. A change to the bytes of a step does not need this version by itself, but release 26.11 shipped at
 /// version 21 with only version 0 of `Window`, so its version 1 needs a value that 26.11 does not have.
@@ -275,6 +279,8 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_STEP_VERSIO
 /// `max_bytes_before_external_distinct` and `max_bytes_ratio_before_external_distinct` plan settings
 /// and the input-order flag. Gates writing the settings in `DistinctStep::serializeSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_DISTINCT = 19;
+/// First query-plan serialization version that knows the validation-only hierarchical-merge setting.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HIERARCHICAL_MERGE_VALIDATION = 22;
 /// First global query-plan version that writes version 2 of `Distinct` and `PreDistinct`, adding the limit hint.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT = 21;
 /// First global query-plan version that writes version 1 of `ReadFromMergeTree`, which carries the

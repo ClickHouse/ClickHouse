@@ -234,20 +234,22 @@ ExpressionTransform
     (Expression)
     ExpressionTransform
       (Sorting)
-      MergingSortedTransform 24 → 1
-        LimitBySortedStreamTransform × 24
-          MergeSortingTransform × 24
-            LimitsCheckingTransform × 24
-              PartialSortingTransform × 24
-                (Union)
-                  (Expression)
-                  ExpressionTransform × 12
-                    (ReadFromSystemNumbers)
-                    NumbersRange × 12 0 → 1
-                  (Expression)
-                  ExpressionTransform × 12
-                    (ReadFromSystemNumbers)
-                    NumbersRange × 12 0 → 1
+      MergingSortedTransform 2 → 1
+        MergingSortedTransform 8 → 1
+          MergingSortedTransform 16 → 1
+            LimitBySortedStreamTransform × 24
+              MergeSortingTransform × 24
+                LimitsCheckingTransform × 24
+                  PartialSortingTransform × 24
+                    (Union)
+                      (Expression)
+                      ExpressionTransform × 12
+                        (ReadFromSystemNumbers)
+                        NumbersRange × 12 0 → 1
+                      (Expression)
+                      ExpressionTransform × 12
+                        (ReadFromSystemNumbers)
+                        NumbersRange × 12 0 → 1
 -- A `LIMIT BY` inside one `UNION ALL` branch is optimized only inside that branch.
 EXPLAIN PIPELINE
 SELECT k, v FROM (

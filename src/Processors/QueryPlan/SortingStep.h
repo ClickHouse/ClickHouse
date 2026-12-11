@@ -57,12 +57,15 @@ public:
         size_t read_in_order_use_buffering = 0;
         bool read_in_order_use_virtual_row_per_block = false;
         size_t temporary_files_buffer_size = 0;
+        size_t max_streams_per_hierarchical_merge = 16;
+        size_t max_streams_per_hierarchical_merge_for_validation = 0;
         String temporary_files_codec = {};
 
         explicit Settings(const DB::Settings & settings);
         explicit Settings(size_t max_block_size_);
         explicit Settings(const QueryPlanSerializationSettings & settings);
 
+        void checkMaxStreamsPerHierarchicalMerge() const;
         void updatePlanSettings(QueryPlanSerializationSettings & settings, UInt64 version) const;
 
         bool operator==(const Settings & other) const = default;
@@ -231,6 +234,15 @@ private:
         const SortDescription & result_sort_desc,
         UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals);
 
+    static void addHierarchicalMergingSorted(
+        QueryPipelineBuilder & pipeline,
+        const SortDescription & sort_desc,
+        size_t max_streams_per_layer,
+        size_t max_block_size,
+        UInt64 limit,
+        bool always_read_till_end,
+        TopKThresholdTrackerPtr threshold_tracker);
+
     void mergingSorted(
         QueryPipelineBuilder & pipeline,
         const SortDescription & result_sort_desc,
@@ -293,6 +305,7 @@ private:
     Processors merge_streams;
     Processors finalizing;
 
+    static void describeMergeStreams(const Processors & merge_streams_, FormatSettings & settings);
 };
 
 }
