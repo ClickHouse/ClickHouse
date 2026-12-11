@@ -1774,7 +1774,6 @@ dependencies = [
  "derive_more",
  "futures",
  "libc",
- "percent-encoding",
  "serde_json",
  "tokio",
  "tracing",

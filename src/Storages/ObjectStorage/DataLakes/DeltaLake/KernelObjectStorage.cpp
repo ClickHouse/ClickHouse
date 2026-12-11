@@ -93,8 +93,6 @@ struct ObjectStorageContext
 
 std::string withTrailingSlash(std::string path)
 {
-    while (path.starts_with('/'))
-        path.erase(0, 1);
     while (path.ends_with('/'))
         path.pop_back();
     if (!path.empty())
@@ -110,6 +108,8 @@ std::string tablePathOfLocation(const std::string & table_location)
     const auto path_begin = table_location.find('/', scheme_end + 3);
     std::string path = path_begin == std::string::npos ? "" : table_location.substr(path_begin);
     boost::replace_all(path, "%23", "#");
+    while (path.starts_with('/'))
+        path.erase(0, 1);
     return withTrailingSlash(std::move(path));
 }
 
@@ -293,8 +293,6 @@ void freeContext(void * context)
         .cache = {},
         .cache_log = {},
     });
-    if (table_directory_key.starts_with('/'))
-        context->table_key.insert(0, "/");
 
     const auto & cache_name = settings_context->getSettingsRef()[DB::Setting::filesystem_cache_name].value;
     const auto type = context->object_storage->getType();
