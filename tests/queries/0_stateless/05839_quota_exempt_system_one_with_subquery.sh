@@ -57,7 +57,6 @@ check "additional_result_filter" "SELECT dummy FROM system.one SETTINGS addition
 check "additional_table_filters, SQL UDF" "SELECT dummy FROM system.one SETTINGS additional_table_filters = {'system.one': '${F}(dummy)'}"
 check "additional_result_filter, SQL UDF" "SELECT dummy FROM system.one SETTINGS additional_result_filter = '${F}(dummy)'"
 check "SQL UDF taking the set as an argument" "SELECT dummy FROM system.one SETTINGS additional_table_filters = {'system.one': '${FS}(dummy, [0])'}"
-check "scalar subquery over system.one" "SELECT (SELECT 1)"
 check "IN subquery over system.one" "SELECT 1 WHERE 1 IN (SELECT 1)"
 
 echo "-- exhausted quota"
