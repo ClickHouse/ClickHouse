@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -39,6 +40,7 @@
 
 #include <Poco/Event.h>
 #include <Poco/Net/HTTPResponse.h>
+#include <Poco/StreamChannel.h>
 #include <Poco/URI.h>
 
 #include <aws/core/auth/AWSCredentialsProvider.h>
@@ -54,6 +56,7 @@
 #include <Common/ProxyConfiguration.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
+#include <Common/logger_useful.h>
 #include <IO/ReadBufferFromS3.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadSettings.h>
@@ -3355,6 +3358,51 @@ bool isSSOCredentialsRequest(const Poco::Net::HTTPServerRequest & request)
         && has_parameter("role_name", "fiber-role") && request.get("x-amz-sso_bearer_token", "") == "sso_access_token";
 }
 
+/// Makes the `default` profile of `environment` a legacy SSO profile, without `sso_session`, with the same region, account,
+/// role and cached token as `writeSSOSessionProfile`.
+void writeLegacySSOProfile(const ProfileFileOnlyEnvironment & environment)
+{
+    const Aws::String start_url = "https://legacy.awsapps.com/start";
+    std::ofstream(environment.config_file)
+        << "[default]\nsso_start_url = " << start_url
+        << "\nsso_region = us-east-2\nsso_account_id = 123456789012\nsso_role_name = fiber-role\n";
+    Aws::Config::ReloadCachedConfigFile();
+
+    /// For a legacy profile the token file is named after the SHA-1 of the start URL.
+    const auto cache_directory = environment.directory / "sso" / "cache";
+    std::filesystem::create_directories(cache_directory);
+    const auto token_file_name = Aws::Utils::HashingUtils::HexEncode(Aws::Utils::HashingUtils::CalculateSHA1(start_url));
+    std::ofstream(cache_directory / (token_file_name + ".json"))
+        << R"({"accessToken": "sso_access_token", "expiresAt": "2100-01-01T00:00:00Z"})";
+}
+
+/// Captures the log records of a logger at the `test` level, as `ScopedAWSClientLoggerRecording` in `gtest_aws_logger.cpp`.
+struct ScopedLoggerRecording
+{
+    LoggerPtr logger;
+    std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    Poco::AutoPtr<Poco::StreamChannel> channel = new Poco::StreamChannel(stream);
+    Poco::Channel * old_channel = nullptr;
+    int old_level = 0;
+
+    explicit ScopedLoggerRecording(const std::string & name)
+        : logger(getLogger(name))
+    {
+        old_channel = logger->getChannel();
+        old_level = logger->getLevel();
+        logger->setChannel(channel.get());
+        logger->setLevel("test");
+    }
+
+    ~ScopedLoggerRecording()
+    {
+        logger->setChannel(old_channel);
+        logger->setLevel(old_level);
+    }
+
+    std::string captured() const { return stream.str(); }
+};
+
 }
 
 /// Concurrent fibers wait for one SSO refresh, which reads the cached token of the SSO session and asks the SSO portal
@@ -3456,6 +3504,36 @@ TEST(IOTestAwsS3Client, SSOInvalidationDuringRefreshIsKept)
     const size_t credentials_requests_before = credentials_requests;
     EXPECT_EQ(provider->GetAWSCredentials().GetAWSAccessKeyId(), "sso_access_key");
     EXPECT_EQ(credentials_requests, credentials_requests_before + 1);
+}
+
+/// The provider of a legacy SSO profile, without `sso_session`, uses the cached access token but does not log it:
+/// `send_logs_level` lets any user receive the log records of the provider.
+TEST(IOTestAwsS3Client, SSOLegacyProfileDoesNotLogAccessToken)
+{
+    initializeFiberSchedulerForTests();
+    const ProfileFileOnlyEnvironment environment;
+    writeLegacySSOProfile(environment);
+
+    std::atomic<size_t> credentials_requests = 0;
+    FunctionHTTPServer portal([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    {
+        if (!isSSOCredentialsRequest(request))
+        {
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, "");
+            return;
+        }
+        ++credentials_requests;
+        sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, SSO_TEST_CREDENTIALS_JSON);
+    });
+    auto provider = createSSOTestProvider(portal);
+
+    const ScopedLoggerRecording recording("SSOCredentialsProvider");
+    EXPECT_EQ(provider->GetAWSCredentials().GetAWSAccessKeyId(), "sso_access_key");
+    EXPECT_EQ(credentials_requests, 1);
+
+    const auto logs = recording.captured();
+    EXPECT_NE(logs.find("Reading content from token file"), std::string::npos) << logs;
+    EXPECT_EQ(logs.find("sso_access_token"), std::string::npos) << logs;
 }
 
 /// A failed IMDS load in a fiber gives no credentials instead of an error, because IMDS is a member of the credentials
