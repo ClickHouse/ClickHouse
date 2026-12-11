@@ -38,6 +38,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
+#include <Common/quoteString.h>
 
 #include <base/range.h>
 
@@ -103,6 +104,7 @@ namespace ErrorCodes
     extern const int CANNOT_DECLARE_RABBITMQ_EXCHANGE;
     extern const int CANNOT_CREATE_RABBITMQ_QUEUE_BINDING;
     extern const int QUERY_NOT_ALLOWED;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace ExchangeType
@@ -275,6 +277,7 @@ StorageRabbitMQ::StorageRabbitMQ(
          * for the names of later declared queues
          */
         queue_base = getTableBasedName("", table_id_);
+        queue_names_source = table_id_.getQualifiedName();
     }
     else
     {
@@ -902,6 +905,43 @@ void StorageRabbitMQ::renameInMemory(const StorageID & new_table_id)
     StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
 }
 
+void StorageRabbitMQ::checkTableCanBeRenamed(const StorageID & new_name) const
+{
+    if (!queue_names_source)
+        return;
+
+    if (new_name.database_name == queue_names_source->database && new_name.table_name == queue_names_source->table)
+        return;
+
+    /// Converting an `Ordinary` database to `Atomic` on server startup moves all tables to a temporary
+    /// database and renames it back, so the names stay the same in the end (like for `ReplicatedMergeTree`).
+    const bool is_server_startup = Context::getGlobalContextInstance()->getApplicationType() == Context::ApplicationType::SERVER
+        && !Context::getGlobalContextInstance()->isServerCompletelyStarted();
+    const bool move_to_atomic = getStorageID().uuid == UUIDHelpers::Nil && new_name.uuid != UUIDHelpers::Nil;
+    if (is_server_startup && move_to_atomic && new_name.table_name == queue_names_source->table)
+        return;
+
+    throw Exception(
+        ErrorCodes::NOT_IMPLEMENTED,
+        "Cannot rename RabbitMQ table {}, because the names of its RabbitMQ queues and exchanges are derived from the names "
+        "of the database and the table: after a restart the table would read other queues, while the current ones would keep "
+        "receiving messages. A table with the setting `rabbitmq_queue_base = {}` uses the same queues and can be renamed",
+        getStorageID().getNameForLogs(), quoteString(queue_base));
+}
+
+void StorageRabbitMQ::checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const
+{
+    auto new_name = getStorageID();
+    new_name.database_name = new_database_name;
+    checkTableCanBeRenamed(new_name);
+}
+
+void StorageRabbitMQ::rename(const String & /*new_path_to_table_data*/, const StorageID & new_table_id)
+{
+    checkTableCanBeRenamed(new_table_id);
+    renameInMemory(new_table_id);
+}
+
 
 /// The only thing publishers are supposed to be aware of is _exchanges_ and queues are a responsibility of a consumer.
 /// Therefore, if a table is dropped, a clean up is needed.
@@ -1430,6 +1470,7 @@ Setting `rabbitmq_queue_base` may be used for the following cases:
 - to let different tables share queues, so that multiple consumers could be registered for the same queues, which makes a better performance. If using `rabbitmq_num_consumers` and/or `rabbitmq_num_queues` settings, the exact match of queues is achieved in case these parameters are the same.
 - to be able to restore reading from certain durable queues when not all messages were successfully consumed. To resume consumption from one specific queue - set its name in `rabbitmq_queue_base` setting and do not specify `rabbitmq_num_consumers` and `rabbitmq_num_queues` (defaults to 1). To resume consumption from all queues, which were declared for a specific table - just specify the same settings: `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`. By default, queue names will be unique to tables.
 - to reuse queues as they are declared durable and not auto-deleted. (Can be deleted via any of RabbitMQ CLI tools.)
+- to be able to rename the table or its database. Since version 26.12, a table without `rabbitmq_queue_base` cannot be renamed, because the names of its queues and exchanges are derived from the names of the database and the table. This includes `EXCHANGE TABLES`, `RENAME DATABASE` and `CREATE OR REPLACE TABLE`.
 
 To improve performance, received messages are grouped into blocks the size of [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size). If the block wasn't formed within [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms) milliseconds, the data will be flushed to the table regardless of the completeness of the block. A block can also end early when the broker's prefetch window is exhausted.
 
