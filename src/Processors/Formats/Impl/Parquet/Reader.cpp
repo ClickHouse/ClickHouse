@@ -2470,10 +2470,8 @@ void Reader::preparePrewhere()
         || output_info.primitive_start + 1 != output_info.primitive_end)
         return;
     PrimitiveColumnInfo & pc = primitive_columns.at(output_info.primitive_start);
-    /// A column that can be written to the columns cache is decoded as a full column,
-    /// so that the cache does not get a `ColumnReplicated`.
-    if (columns_cache_writes_possible && columns_cache_identities.at(pc.idx_in_output_block) != 0)
-        return;
+    /// Also a column that can be written to the columns cache: a chunk decoded this way is not written,
+    /// see `addToColumnsCacheWrite`.
     if (pc.first_step_to_calculate == steps.size() && !pc.output_nullable && !pc.group_nullable && pc.levels.back().rep == 0
         && isLazyReplicationUseful(pc.decoded_type->createColumn()))
     {
@@ -5483,15 +5481,6 @@ void Reader::initColumnsCache()
     const UInt64 defaults_hash = format_filter_info && format_filter_info->column_mapper
         ? format_filter_info->column_mapper->getIcebergInitialDefaultsHash()
         : 0;
-    /// The only column that `PREWHERE` reads, if any: see `isFilteredOverDictionary`.
-    String only_prewhere_input;
-    if (format_filter_info && format_filter_info->prewhere_info
-        && !QueryPlanOptimizations::isSensitiveToEvaluationCount(format_filter_info->prewhere_info->prewhere_actions))
-    {
-        Names prewhere_inputs = format_filter_info->prewhere_info->prewhere_actions.getRequiredColumnsNames();
-        if (prewhere_inputs.size() == 1)
-            only_prewhere_input = std::move(prewhere_inputs.front());
-    }
     for (size_t idx = 0; idx < extended_sample_block.columns(); ++idx)
     {
         const auto & output_idx = sample_block_to_output_columns_idx.at(idx);
@@ -5499,8 +5488,6 @@ void Reader::initColumnsCache()
             continue;
         const OutputColumnInfo & info = output_columns.at(*output_idx);
         if (info.is_missing_column || info.report_as_missing || info.primitive_start == info.primitive_end)
-            continue;
-        if (extended_sample_block.getByPosition(idx).name == only_prewhere_input && isFilteredOverDictionary(info))
             continue;
 
         SipHash hash;
@@ -5630,33 +5617,6 @@ void Reader::initColumnsCache()
     }
 }
 
-bool Reader::isFilteredOverDictionary(const OutputColumnInfo & info) const
-{
-    /// A dictionary-encoded column that is the only input of `PREWHERE` is decoded as its dictionary and the indexes
-    /// into it, and `PREWHERE` runs once per distinct value: see `decode_dictionary_as_replicated`. An entry of the
-    /// columns cache holds the value of every row, so a column that is served from the cache or written to it is
-    /// filtered row by row instead, which costs more than decoding it again: by times, for a dictionary of a few
-    /// values. Such a column does not use the cache.
-    /// This is decided before the steps of `PREWHERE` are built (see `preparePrewhere`), so by the same conditions on
-    /// the column, but not on the steps: a column of this shape that ends up decoded in full (e.g. another step reads
-    /// it too) is decoded without the cache, as it is when the cache is off.
-    /// A column that is not dictionary-encoded stays in the cache: a condition evaluated over the cached values is
-    /// cheaper than decoding them, also with the substring conditions pushed down into the decoder.
-    if (!info.is_primitive || info.needs_cast || info.nullable_group || info.primitive_start + 1 != info.primitive_end)
-        return false;
-    const PrimitiveColumnInfo & primitive = primitive_columns.at(info.primitive_start);
-    if (primitive.output_nullable || primitive.group_nullable || primitive.levels.back().rep != 0
-        || !isLazyReplicationUseful(primitive.decoded_type->createColumn()))
-        return false;
-
-    /// The dictionary is small and holds all the values of the column chunk: the same condition as for filtering
-    /// a row group by its dictionary.
-    for (const RowGroup & row_group : row_groups)
-        if (row_group.need_to_process && columnChunkCanUseDictionaryFilter(*row_group.columns.at(info.primitive_start).meta))
-            return true;
-    return false;
-}
-
 bool Reader::canWriteToColumnsCache() const
 {
     const ColumnsCacheOptions & cache_options = *options.columns_cache;
@@ -5678,6 +5638,17 @@ void Reader::addToColumnsCacheWrite(
     auto & write = row_group.columns_cache_writes.at(idx_in_output_block);
     if (!write.active)
         return;
+
+    /// A chunk that the last step of `PREWHERE` reads as its dictionary and the indexes into it (see
+    /// `decode_dictionary_as_replicated`) is not written: the step runs once per distinct value, while an entry of
+    /// the cache holds the value of every row, and the step over the cached values costs more than decoding the
+    /// chunk this way again - by times, for a dictionary of a few values. A chunk whose dictionary does not pay
+    /// (e.g. of distinct values) is decoded in full, and written.
+    if (column->isReplicated())
+    {
+        withdrawColumnsCacheWrite(write);
+        return;
+    }
 
     /// Only a whole chunk is kept, see `COLUMNS_CACHE_CHUNK_ROWS`: the row subgroups of a row group written to
     /// the cache are its chunks, and one filtered by PREWHERE before this column was decoded, or cut short by the

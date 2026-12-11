@@ -866,9 +866,6 @@ struct Reader
     /// see `ColumnsCache::hasRoomForEntry`: all the writes, if such a column would be decoded in whole chunks only
     /// for the other columns (`rows_per_subgroup` is the block size that the settings ask for).
     void dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows_per_subgroup) const;
-    /// Whether `PREWHERE` is evaluated over the dictionary of the output column that is its only input, once per
-    /// distinct value, so the column does not use the columns cache.
-    bool isFilteredOverDictionary(const OutputColumnInfo & info) const;
     /// Bound for memory estimates charged to the read scheduler: the larger memory watermark plus one,
     /// capped far below overflow.
     size_t memoryEstimateLimit() const;
