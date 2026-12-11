@@ -1018,6 +1018,9 @@ struct ContextSharedPart : boost::noncopyable
     mutable std::shared_ptr<KeeperDispatcher> keeper_dispatcher;
 #endif
 
+    mutable std::mutex distributed_query_temporary_files_storage_mutex;
+    mutable ObjectStoragePtr distributed_query_temporary_files_storage TSA_GUARDED_BY(distributed_query_temporary_files_storage_mutex);
+
     mutable std::mutex stateless_worker_provider_mutex;
     mutable StatelessWorkersProviderRegistryPtr stateless_workers_registry TSA_GUARDED_BY(stateless_worker_provider_mutex);
 
@@ -2312,6 +2315,20 @@ void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t 
         shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), file_cache.get());
     }
     shared->temporary_volume_legacy = volume;
+}
+
+ObjectStoragePtr Context::getOrCreateDistributedQueryTemporaryFilesStorage(const std::function<ObjectStoragePtr()> & creator) const
+{
+    std::lock_guard lock(shared->distributed_query_temporary_files_storage_mutex);
+    if (!shared->distributed_query_temporary_files_storage)
+        shared->distributed_query_temporary_files_storage = creator();
+    return shared->distributed_query_temporary_files_storage;
+}
+
+void Context::resetDistributedQueryTemporaryFilesStorage() const
+{
+    std::lock_guard lock(shared->distributed_query_temporary_files_storage_mutex);
+    shared->distributed_query_temporary_files_storage.reset();
 }
 
 void Context::setFlagsPath(const String & path)
