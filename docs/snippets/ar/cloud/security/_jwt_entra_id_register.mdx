@@ -1,0 +1,133 @@
+---
+title: تسجيل JWT في Entra ID
+---
+
+## تسجيل ClickHouse في Entra ID {#register-in-entra-id}
+
+<Steps>
+  <Step title="إنشاء تسجيل للتطبيق" id="create-app-registration">
+    في مركز إدارة Microsoft Entra، افتح **App registrations** ثم اختر **New registration**:
+
+    * **Name**: اسم للعرض، مثل `clickhouse-production`.
+    * **Supported account types**: مستأجر واحد. يظهر هذا الخيار باسم **Single tenant only** أو **Accounts in this organizational directory only** بحسب إصدار البوابة.
+    * **Redirect URI**: اتركه فارغًا. يسجّل المستخدمون الدخول عبر تدفق رمز الجهاز (device code flow)، وهو لا يستخدم عنوان URI لإعادة التوجيه.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![نموذج تسجيل تطبيق في مركز إدارة Microsoft Entra بنوع حساب لمستأجر واحد ومن دون عنوان URI لإعادة التوجيه](/images/cloud/security/jwt/entra-register-application.webp)
+      </Frame>
+    </div>
+
+    اختر **Register**. ثم انسخ القيم التالية من صفحة **Overview**:
+
+    * **Application (client) ID**، ونشير إليه فيما يلي بـ `<client-id>`. يُستخدم هذا المعرّف قيمةً لمطالبة `aud` في الرموز المميزة.
+    * **Directory (tenant) ID**، ونشير إليه فيما يلي بـ `<tenant-id>`. وهو جزء من الجهة المُصدِرة ومن عنوان URL لمجموعة JWKS.
+  </Step>
+
+  <Step title="طلب رموز الوصول للإصدار v2.0" id="request-v2-tokens">
+    يُصدر Entra ID افتراضيًا رموز وصول بالإصدار v1.0، وتكون الجهة المُصدِرة لها `https://sts.windows.net/<tenant-id>/`. لذا هيّئ التطبيق ليتلقى بدلًا منها رموزًا بالإصدار v2.0، تكون الجهة المُصدِرة لها `https://login.microsoftonline.com/<tenant-id>/v2.0`، وتكون قيمة المطالبة `aud` فيها دائمًا معرّف العميل (client ID).
+
+    في صفحة تسجيل التطبيق، افتح **Manifest**، واضبط إصدار رمز الوصول على `2`، ثم اختر **Save**. يختلف اسم الخاصية باختلاف صيغة ملف البيان التي يعرضها المحرر:
+
+    * صيغة Microsoft Graph: الخاصية `requestedAccessTokenVersion` ضمن القسم `api`.
+    * صيغة Azure AD Graph: الخاصية `accessTokenAcceptedVersion` في المستوى الأعلى (top-level)، كما في لقطة الشاشة أدناه.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![محرر ملف بيان التطبيق مع ضبط accessTokenAcceptedVersion على 2](/images/cloud/security/jwt/entra-manifest-token-version.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="إتاحة واجهة برمجة تطبيقات" id="expose-an-api">
+    افتح **Expose an API**:
+
+    1. بجوار **Application ID URI**، اختر **Add**، واقبل القيمة الافتراضية `api://<client-id>`، ثم احفظ. تستخدم التطبيقات العميلة عنوان URI هذا لطلب الرموز المميزة الخاصة بـ ClickHouse. ولا يغيّر ذلك المطالبة `aud` في رموز v2.0، إذ تظل قيمتها معرّف العميل.
+
+       <div className="ch-image-lg">
+         <Frame>
+           ![صفحة Expose an API وتظهر فيها لوحة Application ID URI بالقيمة الافتراضية api://](/images/cloud/security/jwt/entra-application-id-uri.webp)
+         </Frame>
+       </div>
+
+    2. اختر **Add a scope** واملأ النموذج. يطلب المستخدمون هذا النطاق عند تسجيل الدخول، أما التطبيقات التي تتحقق من هويتها بنفسها فلا تستخدمه.
+
+       | الحقل                          | القيمة                                                     |
+       | ------------------------------ | ---------------------------------------------------------- |
+       | **Scope name**                 | `access_as_application`                                    |
+       | **Who can consent?**           | **Admins only**                                            |
+       | **Admin consent display name** | على سبيل المثال، `Access ClickHouse as the signed-in user` |
+       | **Admin consent description**  | أي وصف                                                     |
+       | **State**                      | **Enabled**                                                |
+
+       <div className="ch-image-lg">
+         <Frame>
+           ![لوحة Add a scope وفيها النطاق access\_as\_application، مع قصر الموافقة على المسؤولين وضبط الحالة على Enabled](/images/cloud/security/jwt/entra-add-scope.webp)
+         </Frame>
+       </div>
+  </Step>
+
+  <Step title="امنح تطبيق العميل صلاحية تسجيل دخول المستخدمين" id="authorize-client-application">
+    يحصل المستخدمون على الرموز عبر تطبيق عميل عام. وبالتفويض المسبق لهذا التطبيق على النطاق `access_as_application`، لن يُطلب من المستخدمين منح موافقتهم. يستخدم هذا الدليل Azure CLI، ومعرّف العميل الخاص به هو `04b07795-8ddb-461a-bbee-02f9e1bf7b46`، وذلك مع كلٍّ من `az` و`clickhouse-client --login`.
+
+    في **Expose an API**، ضمن **Authorized client applications**، اختر **Add a client application**. أدخل `04b07795-8ddb-461a-bbee-02f9e1bf7b46`، واختر النطاق `api://<client-id>/access_as_application`، ثم اختر **Add application**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![لوحة إضافة تطبيق عميل مع تحديد معرّف عميل Azure CLI والنطاق access\_as\_application](/images/cloud/security/jwt/entra-authorize-client-application.webp)
+      </Frame>
+    </div>
+
+    <Note>
+      لاستخدام تطبيق عميل خاص بك بدلًا من Azure CLI، سجّل تطبيقًا منفصلًا، واضبط **Allow public client flows** على **Yes** ضمن **Authentication**، ثم فوّض معرّف العميل الخاص به مسبقًا هنا. بعد ذلك، مرّر معرّف العميل هذا عبر `--oauth-client-id` عند [تسجيل الدخول باستخدام clickhouse-client](#sign-in-with-clickhouse-client). وإذا كان المستأجر لديك لا يسمح بموافقة المستخدمين، فيتعيّن أيضًا على أحد المسؤولين منح الموافقة على الصلاحيات `openid` و`profile` و`offline_access` لذلك التطبيق.
+    </Note>
+  </Step>
+
+  <Step title="إنشاء أدوار التطبيق" id="create-app-roles">
+    يقابل كل دور تطبيق دورًا واحدًا في ClickHouse. وتمثّل **Value** الخاصة بدور التطبيق ما يظهر في المطالبة `roles` ضمن الرمز المميز، ويجب أن تطابق اسم دور ClickHouse تمامًا، بما في ذلك حالة الأحرف.
+
+    افتح **App roles** واختر **Create app role** لكل دور من أدوار ClickHouse:
+
+    | الحقل                                    | القيمة                                                                                                                                                |
+    | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | **Display name**                         | اسم واضح، مثل `ClickHouse analyst`                                                                                                                    |
+    | **Allowed member types**                 | **Both (Users/Groups + Applications)**. اختر **Users/Groups** إذا كان الاتصال مقتصرًا على الأشخاص، أو **Applications** إذا كان مقتصرًا على التطبيقات. |
+    | **Value**                                | اسم دور ClickHouse، مثل `ch_analyst`                                                                                                                  |
+    | **Description**                          | أي وصف                                                                                                                                                |
+    | **Do you want to enable this app role?** | محدد                                                                                                                                                  |
+
+    يعرّف المثال التالي ثلاثة أدوار تطبيق تمثّل قيمُها أسماءَ أدوار في ClickHouse:
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![صفحة App roles تعرض ClickHouse Admin وClickHouse Analyst DB وClickHouse Read Only بالقيم ch\_admin وch\_analyst وch\_readonly](/images/cloud/security/jwt/entra-app-roles.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="اشتراط التعيين" id="require-assignment">
+    بشكل افتراضي، يمكن لأي مستخدم في المستأجر الخاص بك الحصول على رمز مميز للتطبيق. ولقصر الرموز المميزة على المستخدمين والمجموعات والتطبيقات التي تعيّنها لدور تطبيق، افتح **Enterprise applications**، ثم اختر التطبيق الذي يحمل اسم تسجيل التطبيق نفسه، وافتح **Properties**، واضبط **Assignment required?** على **Yes**، ثم اختر **Save**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![خصائص تطبيق المؤسسة مع ضبط Assignment required على Yes](/images/cloud/security/jwt/entra-assignment-required.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="تعيين المستخدمين والمجموعات لأدوار التطبيق" id="assign-users-and-groups">
+    في تطبيق المؤسسة نفسه، افتح **Users and groups** وحدّد **Add user/group**. حدّد مستخدمًا أو مجموعة، ثم حدّد دور تطبيق، ثم انقر على **Assign**. كرّر ذلك لكل مستخدم أو مجموعة.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![صفحة Users and groups في تطبيق المؤسسة تعرض مستخدمًا مُسنَدًا إليه دور التطبيق ClickHouse Read Only](/images/cloud/security/jwt/entra-assign-users-and-groups.webp)
+      </Frame>
+    </div>
+
+    إذا أُسنِدت إلى المستخدم عدة أدوار تطبيق، سواء مباشرةً أو عبر المجموعات، فإنه يحصل عليها جميعًا في المطالبة `roles`.
+
+    <Note>
+      يتطلب إسناد المجموعات إلى أدوار التطبيق ترخيص Microsoft Entra ID P1 أو P2. المجموعات المتداخلة غير مدعومة، إذ لا يحصل على دور التطبيق إلا الأعضاء المباشرون في المجموعة المُسنَد إليها.
+    </Note>
+  </Step>
+</Steps>

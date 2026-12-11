@@ -566,7 +566,7 @@ TEST(ColumnObject, HashSharedDataNothingEntry)
     auto & shared_data_values_chars = shared_data_values->getChars();
     {
         WriteBufferFromVector<ColumnString::Chars> value_buf(shared_data_values_chars, AppendModeTag());
-        encodeDataType(std::make_shared<DataTypeNothing>(), value_buf);
+        encodeDataType(DB::make_intrusive<DataTypeNothing>(), value_buf);
     }
     shared_data_values->getOffsets().push_back(shared_data_values_chars.size());
     object.getSharedDataOffsets().push_back(shared_data_paths->size());
@@ -577,13 +577,15 @@ TEST(ColumnObject, HashSharedDataNothingEntry)
     SipHash actual;
     ASSERT_NO_THROW(object.updateHashWithValue(0, actual));
 
-    /// The hash must match hashing the path together with ColumnVariant::NULL_DISCRIMINATOR directly,
+    /// The hash must match hashing the number of paths, the path with its size and ColumnVariant::NULL_DISCRIMINATOR directly,
     /// i.e. the same null handling ColumnDynamic::updateHashWithValue performs for a NULL value,
     /// rather than hashing a type name and attempting to deserialize a value that doesn't exist.
     /// SipHash::get128 finalizes and mutates internal state, so it must only be called once per
     /// instance (see the ATTENTION note on SipHash::get128) - capture the result instead of calling
     /// it again below.
     SipHash expected;
+    expected.update(size_t(1)); /// number of paths
+    expected.update(size_t(1)); /// size of "g"
     expected.update(std::string_view("g"));
     expected.update(ColumnVariant::NULL_DISCRIMINATOR);
     auto actual_hash = actual.get128();
