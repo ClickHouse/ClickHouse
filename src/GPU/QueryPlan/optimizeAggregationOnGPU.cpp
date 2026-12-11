@@ -478,6 +478,29 @@ void pushGroupFilterToDevice(const FilterStep & filter, QueryPlan::Node & to_hos
 
 }
 
+/// Merges the chain of expressions that begins at `node` into one step of `node`, as `tryMergeExpressions` does, but
+/// for an `arrayJoin` in any of them, which the caller refuses.
+static void mergeExpressionsAbove(QueryPlan::Node & node, const QueryPlanOptimizationSettings & settings)
+{
+    while (node.children.size() == 1)
+    {
+        auto * upper = typeid_cast<ExpressionStep *>(node.step.get());
+        QueryPlan::Node * lower_node = node.children.front();
+        auto * lower = typeid_cast<ExpressionStep *>(lower_node->step.get());
+        if (!upper || !lower || upper->getExpression().hasArrayJoin() || lower->getExpression().hasArrayJoin())
+            return;
+
+        const String upper_description(upper->getStepDescription());
+        const String lower_description(lower->getStepDescription());
+        auto merged = ActionsDAG::merge(std::move(lower->getExpression()), std::move(upper->getExpression()));
+        auto step = std::make_unique<ExpressionStep>(lower->getInputHeaders().front(), std::move(merged));
+        if (!upper_description.empty() || !lower_description.empty())
+            step->setStepDescription(fmt::format("({} + {})", upper_description, lower_description), settings.max_step_description_length);
+        node.step = std::move(step);
+        node.children.swap(lower_node->children);
+    }
+}
+
 bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings)
 {
     /// The plan is optimized from the top down, so the aggregation below a `HAVING` is made into steps on the GPU here.
@@ -506,6 +529,9 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
 
     /// The read, and the expression between it and the aggregation, if there is one.
     QueryPlan::Node * below = node.children.front();
+    /// A `WHERE` moved to `PREWHERE` leaves an expression of its own above the read, which the pass that merges
+    /// expressions has not yet merged into the one before the aggregation: merge them here, as that pass would.
+    mergeExpressionsAbove(*below, settings);
     const auto * expression = typeid_cast<const ExpressionStep *>(below->step.get());
     if (expression)
     {
