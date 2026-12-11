@@ -424,11 +424,11 @@ QValue extremum(Call & call, bool minimum)
     bool folded = arg.kind == QValueKind::Column || (arg.kind == QValueKind::Scalar && arg.depth > 0);
     String function = minimum ? "min" : "max";
     ASTPtr identity = folded ? extremumIdentity(arg, minimum) : nullptr;
-    if (!identity)
-        return simpleAggregate(call, function);
-    QValue result = simpleAggregate(call, function + "OrNull");
-    if (result.depth == 0)
+    QValue result = simpleAggregate(call, identity ? function + "OrNull" : function);
+    if (identity && result.depth == 0)
         result.ast = fn("ifNull", result.ast, std::move(identity));
+    /// The extremum of a list has the q type of its items: exact for a list of literals. A column has no exact q type.
+    result.qtype_is_exact = arg.kind != QValueKind::Column && arg.qtype_is_exact && result.qtype;
     return result;
 }
 
@@ -860,6 +860,7 @@ QValue castValue(Call & call, const String & type_name, QValue value)
         QValue result = call.compiler.atomic(call.name, {value}, [&](const ASTs & asts) { return parse(asts[0]); }, call.scope);
         result.is_string = false;
         result.qtype = castQType(String(1, code));
+        result.qtype_is_exact = result.qtype.has_value();
         return result;
     }
 
@@ -904,6 +905,8 @@ QValue castValue(Call & call, const String & type_name, QValue value)
     QValue result = call.compiler.atomic(call.name, {value}, [&](const ASTs & asts) { return convert(asts[0]); }, call.scope);
     result.is_string = false;
     result.qtype = target_type;
+    /// A cast gives exactly the type of ClickHouse of its target, whatever the source is.
+    result.qtype_is_exact = target_type.has_value();
     return result;
 }
 
@@ -1365,6 +1368,8 @@ QValue firstOrLast(Call & call, bool first)
             return fn(null_if_empty ? "arrayElementOrNull" : "arrayElement", std::move(list), lit(Field(static_cast<Int64>(first ? 1 : -1))));
         });
     result.is_string = value.is_string;
+    /// An item of a list has the q type of the list: exact for a list of literals. A column has no exact q type.
+    result.qtype_is_exact = value.kind != QValueKind::Column && value.qtype_is_exact && result.qtype;
     return result;
 }
 
@@ -2709,6 +2714,7 @@ const std::unordered_map<String, Handler> & handlers()
                 QValue result = QCompiler::scalar(fn("groupArrayArray", c.compiler.columnForAggregation(value, c.scope)), 1);
                 result.aggregated = true;
                 result.qtype = value.qtype;
+                result.is_string = value.is_string;
                 return result;
             }
             if (value.depth < 2)
@@ -3173,6 +3179,8 @@ const std::unordered_map<String, Handler> & handlers()
                     fn("arrayMap", makeLambda({a}, fn("arrayMap", makeLambda({b}, fn("array", ident(a), ident(b))), right.ast)), left.ast));
                 QValue result = QCompiler::scalar(pairs, left.depth + 1);
                 result.qtype = left.qtype;
+                /// The pairs are lists of strings when both lists are.
+                result.is_string = left.is_string && right.is_string;
                 return result;
             }
             const QTable & left = c.tableArg(0);
