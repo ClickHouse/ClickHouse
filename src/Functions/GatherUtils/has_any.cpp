@@ -138,7 +138,7 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
             hasAnyStringByComparison(*haystack, first.offsets, *needle_column, needles, result, from_row + 1, size);
             return;
         }
-        HashSet<std::string_view> needle_set;
+        HashSet<std::string_view> needle_set(ConstArrayLookup::hashTableReserve<HashSet<std::string_view>>(needles.size));
         for (size_t i = needles.begin; i < needles_end; ++i)
             needle_set.insert(needle_column->getDataAt(i));
 
