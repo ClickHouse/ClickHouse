@@ -106,6 +106,7 @@ struct MappedFunction
     bool negate_result = false; /// For negated ClickHouse functions with no negated Substrait form, as in notLike -> not(like(...)).
     bool safe_constant_divisor_only = false; /// We throw for the smallest integer modulo -1, which Substrait `modulus` cannot express.
     bool compares_order = false; /// The argument type must order the same in every engine.
+    bool constant_pattern_without_backslash_only = false; /// ClickHouse `like` escapes with a backslash, Substrait `like` cannot escape.
     VectorWithMemoryTracking<FunctionOverload> overloads;
 };
 
@@ -202,6 +203,8 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedFunction> buildFunctionTa
     add_function("ilike", "like", like_insensitive);
     add_function("notLike", "like", like_sensitive).negate_result = true;
     add_function("notILike", "like", like_insensitive).negate_result = true;
+    for (std::string_view like : {"like", "ilike", "notLike", "notILike"})
+        table.at(like).constant_pattern_without_backslash_only = true;
 
     add_function(
         "concat",
@@ -763,6 +766,13 @@ SubstraitExpressionConverter::convertFunction(const ActionsDAG::Node & node)
         const auto value = isConstantNode(divisor) ? tryGetIntegerField((*divisor.column)[0]) : std::nullopt;
         if (!value || *value == -1)
             return blocked(fmt::format("function {} is mapped only with a constant divisor other than -1", name));
+    }
+
+    if (mapping.constant_pattern_without_backslash_only)
+    {
+        const auto & pattern = *args[1].node;
+        if (!isConstantNode(pattern) || (!pattern.column->isNullAt(0) && pattern.column->getDataAt(0).contains('\\')))
+            return blocked(fmt::format("function {} is mapped only with a constant pattern without a backslash", name));
     }
 
     auto ch_result_type = convertTypeToSubstrait(node.result_type);
