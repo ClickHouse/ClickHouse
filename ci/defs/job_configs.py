@@ -461,6 +461,8 @@ class JobConfigs:
         # level on an infrastructure error (`do_not_block_pipeline_on_failure` in
         # `codex_review_job.py`), so the build/test matrix keeps running.
         enable_gh_auth=True,
+        # needs permissions to resolve review comments
+        gh_auth_lambda_name="clickhouse-gh-token",
     )
     fast_test = Job.Config(
         name=JobNames.FAST_TEST,

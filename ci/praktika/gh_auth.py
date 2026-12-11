@@ -205,12 +205,13 @@ class GHAuth:
         )
 
     @classmethod
-    def auth(cls, workflow=None, force=False, no_strict: bool = False) -> bool:
+    def auth(cls, workflow=None, job=None, force=False, no_strict: bool = False) -> bool:
         """
         Authenticate `gh` for GitHub API calls and return whether `gh` is usable.
 
-        A token is minted from the AWS Lambda configured for the workflow
-        (Workflow.Config.gh_auth_lambda_name) or globally
+        A token is minted from the AWS Lambda configured for the job
+        (Job.Config.gh_auth_lambda_name), falling back to the workflow
+        (Workflow.Config.gh_auth_lambda_name) and then the global
         (Settings.GH_AUTH_LAMBDA_NAME). When no lambda is configured, the
         ambient `gh` token is assumed and this is a no-op.
 
@@ -225,8 +226,10 @@ class GHAuth:
             return True
 
         lambda_name = (
-            workflow.gh_auth_lambda_name if workflow else ""
-        ) or Settings.GH_AUTH_LAMBDA_NAME
+            (job.gh_auth_lambda_name if job else "")
+            or (workflow.gh_auth_lambda_name if workflow else "")
+            or Settings.GH_AUTH_LAMBDA_NAME
+        )
 
         if not lambda_name:
             # No lambda configured - rely on the ambient gh token.

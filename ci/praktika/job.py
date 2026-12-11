@@ -98,6 +98,14 @@ class Job:
 
         enable_gh_auth: bool = False
 
+        # If set, `GHAuth` mints this job's GitHub token by invoking this AWS
+        # Lambda, overriding both `Workflow.Config.gh_auth_lambda_name` and the
+        # global `Settings.GH_AUTH_LAMBDA_NAME`. Lets a single job opt into a
+        # different (e.g. more privileged) token scope than the rest of its
+        # workflow. The runner role must be granted `lambda:InvokeFunction` on
+        # the named Lambda.
+        gh_auth_lambda_name: str = ""
+
         # If False, `actions/checkout` is generated with
         # `persist-credentials: false`, so the workflow token is not written
         # into the local git config (`http.<server>/.extraheader`). Set it for
