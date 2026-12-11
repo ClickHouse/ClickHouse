@@ -490,21 +490,15 @@ namespace
         }
     }
 
-    UserPtr parseUser(
+    /// The authentication methods of the user at `user_config`: the one given by the fields of the user itself, or
+    /// the ones under `auth_methods`, each with the one-time password of the user, if it has one.
+    std::vector<AuthenticationData> parseUserAuthMethods(
         const Poco::Util::AbstractConfiguration & config,
-        String user_name,
-        const std::unordered_set<UUID> & allowed_profile_ids,
-        const std::unordered_set<UUID> & role_ids_from_users_config,
-        const AccessControl & access_control,
+        const String & user_name,
+        const String & user_config,
         bool allow_no_password,
-        bool allow_plaintext_password,
-        LoggerPtr log)
+        bool allow_plaintext_password)
     {
-        auto user = std::make_shared<User>();
-        String user_config = "users." + user_name;
-
-        user->setName(getNameFromConfigKey(user_name));
-
         const auto auth_methods_config = user_config + ".auth_methods";
         bool has_auth_methods = config.has(auth_methods_config);
 
@@ -528,6 +522,7 @@ namespace
             otp_secret.emplace(otp_secret_key, OneTimePasswordParams(num_digits, period, algorithm_name));
         }
 
+        std::vector<AuthenticationData> authentication_methods;
         if (has_auth_methods)
         {
             validateNoFlatAuthFields(config, user_config, user_name);
@@ -541,10 +536,10 @@ namespace
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "'time_based_one_time_password' cannot be specified inside an individual authentication method for user {}. "
                         "It must be configured at the user level, outside of 'auth_methods'.", user_name);
-                user->authentication_methods.emplace_back(parseUserAuthMethod(config, user_name, auth_method_path, otp_secret));
+                authentication_methods.emplace_back(parseUserAuthMethod(config, user_name, auth_method_path, otp_secret));
             }
 
-            if (user->authentication_methods.empty())
+            if (authentication_methods.empty())
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "'auth_methods' must contain at least one authentication method for user {}.", user_name);
@@ -552,12 +547,31 @@ namespace
         }
         else
         {
-            user->authentication_methods.emplace_back(parseUserAuthMethod(config, user_name, user_config, otp_secret));
+            authentication_methods.emplace_back(parseUserAuthMethod(config, user_name, user_config, otp_secret));
         }
 
-        chassert(!user->authentication_methods.empty());
+        chassert(!authentication_methods.empty());
 
-        validateUserAuthenticationMethods(user->authentication_methods, user_name, allow_no_password, allow_plaintext_password, otp_secret);
+        validateUserAuthenticationMethods(authentication_methods, user_name, allow_no_password, allow_plaintext_password, otp_secret);
+        return authentication_methods;
+    }
+
+    UserPtr parseUser(
+        const Poco::Util::AbstractConfiguration & config,
+        String user_name,
+        const std::unordered_set<UUID> & allowed_profile_ids,
+        const std::unordered_set<UUID> & role_ids_from_users_config,
+        const AccessControl & access_control,
+        bool allow_no_password,
+        bool allow_plaintext_password,
+        LoggerPtr log)
+    {
+        auto user = std::make_shared<User>();
+        String user_config = "users." + user_name;
+
+        user->setName(getNameFromConfigKey(user_name));
+
+        user->authentication_methods = parseUserAuthMethods(config, user_name, user_config, allow_no_password, allow_plaintext_password);
 
         const auto profile_name_config = user_config + ".profile";
         if (config.has(profile_name_config))
@@ -1002,6 +1016,16 @@ std::optional<String> UsersConfigParser::tryGetNameFromLegacyName(const String &
     return name;
 }
 
+
+std::vector<AuthenticationData> UsersConfigParser::parseUserAuthenticationMethods(
+    const Poco::Util::AbstractConfiguration & config, const String & user_name)
+{
+    /// The name of an element is escaped in the key (see `getNameFromConfigKey`).
+    const String user_config = "users." + Poco::Util::XMLConfiguration::escapeKey(user_name);
+    if (!config.has(user_config))
+        return {};
+    return parseUserAuthMethods(config, user_name, user_config, /* allow_no_password = */ true, /* allow_plaintext_password = */ true);
+}
 
 std::vector<AccessEntityPtr> UsersConfigParser::parseUsers(
     const Poco::Util::AbstractConfiguration & config,

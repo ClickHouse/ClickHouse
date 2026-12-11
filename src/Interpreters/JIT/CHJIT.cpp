@@ -544,7 +544,7 @@ CHJIT::CHJIT()
 
 CHJIT::~CHJIT() = default;
 
-CHJIT::CompiledModule CHJIT::compileModule(std::function<void (llvm::Module &)> compile_function)
+CHJIT::CompiledModule CHJIT::compileModule(std::function<void (llvm::Module &)> compile_function, bool slp_vectorization)
 {
     /// Building, optimizing and generating the code of the module take no lock: they touch only the module, its context
     /// and this machine. Declared first, so it is destroyed last. If the compilation throws, the machine is destroyed
@@ -572,7 +572,7 @@ CHJIT::CompiledModule CHJIT::compileModule(std::function<void (llvm::Module &)> 
         return new_module;
     });
 
-    auto module_info = compileModule(std::move(module), *machine, module_key);
+    auto module_info = compileModule(std::move(module), *machine, module_key, slp_vectorization);
 
     releaseTargetMachine(std::move(machine));
     return module_info;
@@ -611,7 +611,7 @@ std::unique_ptr<llvm::Module> CHJIT::createModuleForCompilation(llvm::LLVMContex
     return module;
 }
 
-CHJIT::CompiledModule CHJIT::compileModule(std::unique_ptr<llvm::Module> module, llvm::TargetMachine & machine, uint64_t module_key)
+CHJIT::CompiledModule CHJIT::compileModule(std::unique_ptr<llvm::Module> module, llvm::TargetMachine & machine, uint64_t module_key, bool slp_vectorization)
 {
     /// Single scope around the back-to-back pure-LLVM calls (optimization passes → assembly print
     /// → codegen → object parsing). `buffer` is declared at function scope because the parsed
@@ -620,7 +620,7 @@ CHJIT::CompiledModule CHJIT::compileModule(std::unique_ptr<llvm::Module> module,
     std::unique_ptr<llvm::MemoryBuffer> buffer;
     auto object = JITAllocationScope::run([&]
     {
-        runOptimizationPassesOnModule(*module, machine);
+        runOptimizationPassesOnModule(*module, machine, slp_vectorization);
         setStackProtectionAttributes(*module);
         setBranchProtectionAttributes(*module);
 
@@ -722,7 +722,7 @@ std::string CHJIT::getMangledName(const std::string & name_to_mangle) const
     return mangled_name;
 }
 
-void CHJIT::runOptimizationPassesOnModule(llvm::Module & module, llvm::TargetMachine & machine)
+void CHJIT::runOptimizationPassesOnModule(llvm::Module & module, llvm::TargetMachine & machine, bool slp_vectorization)
 {
     llvm::LoopAnalysisManager lam;
     llvm::FunctionAnalysisManager fam;
@@ -730,7 +730,7 @@ void CHJIT::runOptimizationPassesOnModule(llvm::Module & module, llvm::TargetMac
     llvm::ModuleAnalysisManager mam;
 
     llvm::PipelineTuningOptions pto;
-    pto.SLPVectorization = true;
+    pto.SLPVectorization = slp_vectorization;
 
     /// Pass the actual TargetMachine so that all optimization passes
     /// (including target-specific ones) have proper target information.

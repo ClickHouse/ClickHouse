@@ -4,19 +4,25 @@
 
 #if USE_EMBEDDED_COMPILER
 
+#include <bit>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
 
 #include <Common/Exception.h>
+#include <Common/OptimizedRegularExpression.h>
+#include <Common/PODArray.h>
 #include <Common/ProfileEvents.h>
+#include <Common/RegexpJIT/BitstreamProgram.h>
 #include <Common/RegexpJIT/RegexpProgram.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <base/types.h>
 
 #include <Interpreters/JIT/CHJIT.h>
+#include <Interpreters/JIT/CompileRegexpBitstream.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 
 #include <llvm/IR/BasicBlock.h>
@@ -31,6 +37,7 @@
 namespace ProfileEvents
 {
     extern const Event CompileRegexpFunction;
+    extern const Event RegexpBitstreamRows;
 }
 
 namespace DB
@@ -91,11 +98,14 @@ namespace
 class CompiledRegexpHolder : public CompiledExpressionCacheEntry
 {
 public:
-    CompiledRegexpHolder(CHJIT::CompiledModule module_, std::shared_ptr<CHJIT> jit_, JITRegexpMatcherFunc func_, int num_captures_)
+    CompiledRegexpHolder(
+        CHJIT::CompiledModule module_, std::shared_ptr<CHJIT> jit_, JITRegexpMatcherFunc func_, JITRegexpMatcherFunc code_points_func_,
+        int num_captures_)
         : CompiledExpressionCacheEntry(module_.size)
         , module(module_)
         , jit(std::move(jit_))
         , func(func_)
+        , code_points_func(code_points_func_)
         , num_captures(num_captures_)
     {
     }
@@ -115,7 +125,47 @@ public:
     CHJIT::CompiledModule module;
     std::shared_ptr<CHJIT> jit;
     JITRegexpMatcherFunc func = nullptr;
+    JITRegexpMatcherFunc code_points_func = nullptr;
     int num_captures = 1;
+};
+
+/// Holds a compiled bit stream matcher, see `CompiledRegexpHolder`.
+class CompiledRegexpBitstreamHolder : public CompiledExpressionCacheEntry
+{
+public:
+    CompiledRegexpBitstreamHolder(
+        CHJIT::CompiledModule module_, std::shared_ptr<CHJIT> jit_, JITRegexpBitstreamFunc func_, const BitstreamProgram & program,
+        std::string program_required_substring)
+        : CompiledExpressionCacheEntry(module_.size)
+        , module(module_)
+        , jit(std::move(jit_))
+        , func(func_)
+        , initial_carries(program.initial_carries)
+        , matches_empty(program.matches_empty)
+        , anchored_start(program.anchored_start)
+        , required_substring(program_required_substring)
+    {
+    }
+
+    ~CompiledRegexpBitstreamHolder() override
+    {
+        try
+        {
+            jit->deleteCompiledModule(module);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
+    }
+
+    CHJIT::CompiledModule module;
+    std::shared_ptr<CHJIT> jit;
+    JITRegexpBitstreamFunc func = nullptr;
+    VectorWithMemoryTracking<uint64_t> initial_carries;
+    bool matches_empty = false;
+    bool anchored_start = false;
+    std::string required_substring;
 };
 
 /// True if `op` can never advance the cursor, so it is transparent when locating the first
@@ -149,23 +199,25 @@ bool isZeroWidthOp(const Op & op)
 /// Variable-length operations (`CharQuant`, `Optional`) introduce backtracking points - a greedy
 /// "give-back" loop for quantifiers and a body/skip fork for optionals - which keeps the matcher
 /// equivalent to RE2 on the supported subset without an explicit backtracking stack.
+/// With `code_point_mode`, a set with bytes >= 0x80 matches code points, else bytes: see `RegexpJITMatcher`.
 class RegexpEmitter
 {
 public:
-    RegexpEmitter(llvm::Module & module_, const RegexpProgram & program_)
+    RegexpEmitter(llvm::Module & module_, const RegexpProgram & program_, bool code_point_mode_)
         : module(module_)
         , context(module_.getContext())
         , b(context)
         , program(program_)
+        , code_point_mode(code_point_mode_)
     {
     }
 
-    void emit()
+    void emit(const char * name)
     {
         auto * i8_ptr = bytePtrTy();
         auto * i8_ptr_ptr = i8_ptr->getPointerTo();
         auto * func_type = llvm::FunctionType::get(b.getInt8Ty(), {i8_ptr, i8_ptr, i8_ptr, i8_ptr_ptr, i8_ptr_ptr}, false);
-        function = llvm::Function::Create(func_type, llvm::Function::ExternalLinkage, "regexp_match", module);
+        function = llvm::Function::Create(func_type, llvm::Function::ExternalLinkage, name, module);
         setJITFunctionType<JITRegexpMatcherFunc>(*function);
 
         begin_arg = function->getArg(0);
@@ -176,6 +228,11 @@ public:
 
         auto * entry = newBB("entry");
         b.SetInsertPoint(entry);
+        if (!code_point_mode && program.matches_code_points)
+        {
+            non_ascii_slot = b.CreateAlloca(b.getInt32Ty(), nullptr, "non_ascii");
+            b.CreateStore(b.getInt32(0), non_ascii_slot);
+        }
 
         /// `$` is handled as a trailing operation so that it participates in normal backtracking.
         top_ops = program.ops;
@@ -257,7 +314,7 @@ public:
         }
 
         b.SetInsertPoint(ret0);
-        b.CreateRet(b.getInt8(0));
+        emitReturn(0);
 
         std::string verify_error;
         llvm::raw_string_ostream os(verify_error);
@@ -278,6 +335,7 @@ private:
     llvm::LLVMContext & context;
     llvm::IRBuilder<> b;
     const RegexpProgram & program;
+    const bool code_point_mode;
 
     llvm::Function * function = nullptr;
     llvm::Value * begin_arg = nullptr;
@@ -294,6 +352,29 @@ private:
     const Op * leading_quant_op = nullptr;
     llvm::Value * leading_run_end = nullptr;
 
+    /// Without `code_point_mode`, an `i32`: not zero if a byte >= 0x80 was read, see `RegexpJITMatcher::READ_NON_ASCII`.
+    llvm::AllocaInst * non_ascii_slot = nullptr;
+
+    /// Ors `bits`, an `i32` or an `i1`, into `non_ascii_slot`.
+    void recordNonAscii(llvm::Value * bits)
+    {
+        if (bits->getType() != b.getInt32Ty())
+            bits = b.CreateZExt(bits, b.getInt32Ty());
+        b.CreateStore(b.CreateOr(b.CreateLoad(b.getInt32Ty(), non_ascii_slot), bits), non_ascii_slot);
+    }
+
+    void emitReturn(uint8_t result)
+    {
+        if (!non_ascii_slot)
+        {
+            b.CreateRet(b.getInt8(result));
+            return;
+        }
+        b.CreateRet(b.CreateSelect(
+            b.CreateICmpNE(b.CreateLoad(b.getInt32Ty(), non_ascii_slot), b.getInt32(0)),
+            b.getInt8(result | RegexpJITMatcher::READ_NON_ASCII), b.getInt8(result)));
+    }
+
     llvm::PointerType * bytePtrTy() { return b.getInt8Ty()->getPointerTo(); }
     llvm::BasicBlock * newBB(const char * name) { return llvm::BasicBlock::Create(context, name, function); }
     llvm::Value * loadByte(llvm::Value * p) { return b.CreateLoad(b.getInt8Ty(), p); }
@@ -305,6 +386,16 @@ private:
         return b.CreateGEP(b.getInt8Ty(), p, llvm::ConstantInt::getSigned(b.getInt64Ty(), off));
     }
     llvm::Value * ptrDiff(llvm::Value * hi, llvm::Value * lo) { return b.CreatePtrDiff(b.getInt8Ty(), hi, lo); }
+
+    /// A vector of `i1` as an integer with element `i` at bit `i`, which a `bitcast` gives only on a little-endian target.
+    llvm::Value * maskBits(llvm::Value * mask)
+    {
+        const auto num_elements = llvm::cast<llvm::FixedVectorType>(mask->getType())->getNumElements();
+        llvm::Value * bits = b.CreateBitCast(mask, b.getIntNTy(num_elements));
+        if (module.getDataLayout().isBigEndian())
+            bits = b.CreateUnaryIntrinsic(llvm::Intrinsic::bitreverse, bits);
+        return bits;
+    }
 
     void storeCapture(llvm::Value * array_arg, int index, llvm::Value * value)
     {
@@ -345,18 +436,24 @@ private:
         return b.CreateICmpEQ(loaded, b.getInt8(literal_byte));
     }
 
-    llvm::GlobalVariable * bakeSetTable(const CharSet & set)
+    /// With `code_points`, the length of the sequence a byte starts: 1 if ASCII member, 2-4 for C2-F4, else 0.
+    llvm::GlobalVariable * bakeSetTable(const CharSet & set, bool code_points = false)
     {
         auto * arr_type = llvm::ArrayType::get(b.getInt8Ty(), 256);
         std::vector<llvm::Constant *> values(256);
         for (unsigned c = 0; c < 256; ++c)
-            values[c] = b.getInt8(set.contains(static_cast<uint8_t>(c)) ? 1 : 0);
+        {
+            uint8_t value = set.contains(static_cast<uint8_t>(c)) ? 1 : 0;
+            if (code_points && c >= 0x80)
+                value = c < 0xC2 ? 0 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : (c < 0xF5 ? 4 : 0)));
+            values[c] = b.getInt8(value);
+        }
         auto * init = llvm::ConstantArray::get(arr_type, values);
         return new llvm::GlobalVariable(
             module, arr_type, /* isConstant */ true, llvm::GlobalValue::PrivateLinkage, init, "regexp_set");
     }
 
-    /// Whether the byte at `p` is in the set of `set_table` (see `bakeSetTable`).
+    /// Whether the byte at `p` is in the set of `set_table`, or starts a code point of it, see `bakeSetTable`.
     llvm::Value * emitIsInSet(llvm::Value * p, llvm::GlobalVariable * set_table)
     {
         auto * table_elem = b.CreateInBoundsGEP(
@@ -377,14 +474,26 @@ private:
     /// stopping at the first byte not in `set` or at `scan_limit` (which callers set to `end` for an
     /// unbounded quantifier, or to `cursor + max` for a bounded one so the scan does no more work than
     /// the cap allows). Leaves the insert point at a fresh block where the returned value (a pointer to
-    /// the stop position) is available.
-    llvm::Value * emitConsumeRun(llvm::Value * cursor, const CharSet & set, llvm::Value * scan_limit)
+    /// the stop position) is available. With `code_points`, see `emitConsumeCodePointRun`.
+    llvm::Value * emitConsumeRun(llvm::Value * cursor, const CharSet & set, llvm::Value * scan_limit, bool code_points = false)
     {
+        if (code_points)
+            return emitConsumeCodePointRun(cursor, set, scan_limit);
+        /// Whether to record that the run goes over a byte >= 0x80, see `non_ascii_slot`.
+        const bool record = non_ascii_slot && !set.isAsciiOnly();
+
         size_t in_count = set.count();
         if (in_count == 0)
             return cursor;
         if (in_count == 256)
-            return scan_limit; /// Every byte is in the set, so the run extends all the way to `scan_limit`.
+        {
+            /// Every byte is in the set: the run extends to `scan_limit` without reading the bytes.
+            if (record)
+                recordNonAscii(b.CreateICmpNE(cursor, scan_limit));
+            return scan_limit;
+        }
+        if (record && 256 - in_count <= SIMD_MEMBERS_MAX)
+            return emitConsumeNonAsciiByteRun(cursor, set, scan_limit);
 
         /// Pick the cheaper set to test with SIMD: the members themselves, or the stop set (complement).
         bool stop_when_member = false;
@@ -407,6 +516,7 @@ private:
 
         auto * set_table = bakeSetTable(set);
         auto * vec_type = llvm::FixedVectorType::get(b.getInt8Ty(), 16);
+        auto * i32 = b.getInt32Ty();
 
         auto * pre = b.GetInsertBlock();
         auto * loop = newBB("scan_loop");
@@ -429,10 +539,19 @@ private:
         b.SetInsertPoint(loop);
         auto * p = b.CreatePHI(bytePtrTy(), 3);
         p->addIncoming(cursor, pre);
+        /// With `record` (then the loop is scalar), not zero if a byte before `p` is >= 0x80.
+        llvm::PHINode * high = nullptr;
+        if (record)
+        {
+            chassert(!use_simd);
+            high = b.CreatePHI(i32, 2);
+            high->addIncoming(b.getInt32(0), pre);
+        }
 
         auto * done_phi_block = done;
         b.SetInsertPoint(done);
         auto * run_end = b.CreatePHI(bytePtrTy(), use_simd ? 3 : 2);
+        llvm::PHINode * high_end = record ? b.CreatePHI(i32, 2) : nullptr;
         b.SetInsertPoint(loop);
 
         if (use_simd)
@@ -450,7 +569,7 @@ private:
                 auto * eq = b.CreateICmpEQ(vec, splat);
                 match_vec = match_vec ? b.CreateOr(match_vec, eq) : eq;
             }
-            auto * match_mask = b.CreateBitCast(match_vec, b.getInt16Ty());
+            auto * match_mask = maskBits(match_vec);
             auto * stop_mask = stop_when_member ? match_mask : b.CreateNot(match_mask);
             auto * any_stop = b.CreateICmpNE(stop_mask, b.getInt16(0));
             b.CreateCondBr(any_stop, simd_hit, advance16);
@@ -475,20 +594,352 @@ private:
         b.SetInsertPoint(scalar_step);
         auto * at_end = b.CreateICmpEQ(p, scan_limit);
         run_end->addIncoming(p, scalar_step);
+        if (record)
+            high_end->addIncoming(high, scalar_step);
         b.CreateCondBr(at_end, done, scalar_test);
 
         b.SetInsertPoint(scalar_test);
         auto * in_set = emitIsInSet(p, set_table);
         run_end->addIncoming(p, scalar_test);
+        llvm::Value * byte_high = nullptr;
+        if (record)
+        {
+            high_end->addIncoming(high, scalar_test);
+            byte_high = b.CreateZExt(b.CreateICmpSLT(loadByte(p), b.getInt8(0)), i32);
+        }
         b.CreateCondBr(in_set, advance1, done);
 
         b.SetInsertPoint(advance1);
         auto * p1 = gepByte(p, 1);
+        if (record)
+            high->addIncoming(b.CreateOr(high, byte_high), advance1);
         b.CreateBr(loop);
         p->addIncoming(p1, advance1);
 
         b.SetInsertPoint(done_phi_block);
+        if (record)
+            recordNonAscii(high_end);
         return run_end;
+    }
+
+    /// `emitConsumeRun` of a set with bytes >= 0x80 and few stops, with the tail of `emitConsumeCodePointRun`.
+    /// Records the bytes >= 0x80 of every vector it loads, see `non_ascii_slot`.
+    llvm::Value * emitConsumeNonAsciiByteRun(llvm::Value * cursor, const CharSet & set, llvm::Value * scan_limit)
+    {
+        const std::vector<uint8_t> stops = listMembers(set, /* complement */ true);
+        auto * set_table = bakeSetTable(set);
+        auto * vec_type = llvm::FixedVectorType::get(b.getInt8Ty(), 16);
+        auto * i32 = b.getInt32Ty();
+
+        auto * pre = b.GetInsertBlock();
+        auto * loop = newBB("nb_loop");
+        auto * full = newBB("nb_full");
+        auto * full_next = newBB("nb_full_next");
+        auto * tail_check = newBB("nb_tail_check");
+        auto * tail = newBB("nb_tail");
+        auto * stopped = newBB("nb_stopped");
+        auto * scalar_step = newBB("nb_scalar");
+        auto * scalar_test = newBB("nb_test");
+        auto * advance1 = newBB("nb_adv1");
+        auto * done = newBB("nb_done");
+
+        b.SetInsertPoint(done);
+        auto * run_end = b.CreatePHI(bytePtrTy(), 4);
+        b.SetInsertPoint(stopped);
+        /// The bytes from `p` that stop the run, one bit per byte.
+        auto * stop_mask = b.CreatePHI(i32, 2);
+
+        b.SetInsertPoint(pre);
+        b.CreateBr(loop);
+        b.SetInsertPoint(loop);
+        auto * p = b.CreatePHI(bytePtrTy(), 3);
+        p->addIncoming(cursor, pre);
+        auto * remaining = ptrDiff(scan_limit, p);
+        b.CreateCondBr(b.CreateICmpUGE(remaining, b.getInt64(16)), full, tail_check);
+
+        auto to_mask = [&](llvm::Value * bytes) { return b.CreateZExt(maskBits(bytes), i32); };
+        auto stop_bytes = [&](llvm::Value * vec)
+        {
+            llvm::Value * stop_vec = nullptr;
+            for (uint8_t m : stops)
+            {
+                auto * eq = b.CreateICmpEQ(vec, b.CreateVectorSplat(16, b.getInt8(m)));
+                stop_vec = stop_vec ? b.CreateOr(stop_vec, eq) : eq;
+            }
+            return to_mask(stop_vec);
+        };
+        auto record_high_bytes = [&](llvm::Value * vec)
+        {
+            recordNonAscii(to_mask(b.CreateICmpSLT(vec, llvm::Constant::getNullValue(vec_type))));
+        };
+
+        b.SetInsertPoint(full);
+        auto * full_vec = b.CreateAlignedLoad(vec_type, p, llvm::Align(1));
+        record_high_bytes(full_vec);
+        auto * full_stop = stop_bytes(full_vec);
+        stop_mask->addIncoming(full_stop, b.GetInsertBlock());
+        b.CreateCondBr(b.CreateICmpEQ(full_stop, b.getInt32(0)), full_next, stopped);
+
+        b.SetInsertPoint(full_next);
+        p->addIncoming(gepByte(p, 16), full_next);
+        b.CreateBr(loop);
+
+        /// Fewer than 16 bytes are left: test the 16 that end at `scan_limit`, without the first `shift`.
+        b.SetInsertPoint(tail_check);
+        auto * has_tail = b.CreateAnd(
+            b.CreateICmpNE(remaining, b.getInt64(0)), b.CreateICmpSGE(ptrDiff(scan_limit, begin_arg), b.getInt64(16)));
+        b.CreateCondBr(has_tail, tail, scalar_step);
+
+        b.SetInsertPoint(tail);
+        auto * shift = b.CreateTrunc(b.CreateSub(b.getInt64(16), remaining), i32);
+        auto * tail_vec = b.CreateAlignedLoad(vec_type, gepByte(scan_limit, -16), llvm::Align(1));
+        record_high_bytes(tail_vec);
+        auto * tail_stop = b.CreateLShr(stop_bytes(tail_vec), shift);
+        stop_mask->addIncoming(tail_stop, b.GetInsertBlock());
+        run_end->addIncoming(scan_limit, b.GetInsertBlock());
+        b.CreateCondBr(b.CreateICmpEQ(tail_stop, b.getInt32(0)), done, stopped);
+
+        b.SetInsertPoint(stopped);
+        auto * cttz = llvm::Intrinsic::getOrInsertDeclaration(&module, llvm::Intrinsic::cttz, {i32});
+        auto * first = b.CreateCall(cttz, {stop_mask, b.getTrue()});
+        run_end->addIncoming(b.CreateInBoundsGEP(b.getInt8Ty(), p, b.CreateZExt(first, b.getInt64Ty())), stopped);
+        b.CreateBr(done);
+
+        /// The row has fewer than 16 bytes.
+        b.SetInsertPoint(scalar_step);
+        run_end->addIncoming(p, scalar_step);
+        b.CreateCondBr(b.CreateICmpEQ(p, scan_limit), done, scalar_test);
+
+        b.SetInsertPoint(scalar_test);
+        auto * in_set = emitIsInSet(p, set_table);
+        recordNonAscii(b.CreateICmpSLT(loadByte(p), b.getInt8(0)));
+        run_end->addIncoming(p, b.GetInsertBlock());
+        b.CreateCondBr(in_set, advance1, done);
+
+        b.SetInsertPoint(advance1);
+        p->addIncoming(gepByte(p, 1), advance1);
+        b.CreateBr(loop);
+
+        b.SetInsertPoint(done);
+        return run_end;
+    }
+
+    /// Code-point run of `set` (see `Op::set`): also stops at a byte >= 0x80 that starts no sequence.
+    /// A 16-byte step checks UTF-8 with masks; the scalar test takes the first byte that stops it.
+    llvm::Value * emitConsumeCodePointRun(llvm::Value * cursor, const CharSet & set, llvm::Value * scan_limit)
+    {
+        /// The ASCII bytes that are not in `set`: it has all the others.
+        const std::vector<uint8_t> stops = listMembers(set, /* complement */ true);
+        const bool use_simd = stops.size() <= SIMD_MEMBERS_MAX;
+        auto * set_table = bakeSetTable(set, /* code_points */ true);
+        auto * vec_type = llvm::FixedVectorType::get(b.getInt8Ty(), 16);
+        auto * i32 = b.getInt32Ty();
+
+        auto * pre = b.GetInsertBlock();
+        auto * loop = newBB("cp_loop");
+        auto * scalar_step = newBB("cp_scalar");
+        auto * scalar_test = newBB("cp_test");
+        auto * advance1 = newBB("cp_adv1");
+        auto * sequence = newBB("cp_sequence");
+        auto * done = newBB("cp_done");
+
+        b.SetInsertPoint(done);
+        auto * run_end = b.CreatePHI(bytePtrTy(), 8);
+        b.SetInsertPoint(scalar_test);
+        auto * q = b.CreatePHI(bytePtrTy(), 2);
+
+        b.SetInsertPoint(pre);
+        b.CreateBr(loop);
+        b.SetInsertPoint(loop);
+        auto * p = b.CreatePHI(bytePtrTy(), 5);
+        p->addIncoming(cursor, pre);
+        auto * remaining = ptrDiff(scan_limit, p);
+
+        if (use_simd)
+        {
+            auto * full = newBB("cp_full");
+            auto * full_next = newBB("cp_full_next");
+            auto * tail_check = newBB("cp_tail_check");
+            auto * tail = newBB("cp_tail");
+            auto * full_stopped = newBB("cp_full_stopped");
+            auto * tail_stopped = newBB("cp_tail_stopped");
+            auto * ascii_stop = newBB("cp_ascii_stop");
+            auto * non_ascii = newBB("cp_non_ascii");
+            auto * first_problem = newBB("cp_first_problem");
+            auto * next_block = newBB("cp_next_block");
+
+            auto splat = [&](uint8_t byte) { return b.CreateVectorSplat(16, b.getInt8(byte)); };
+            auto to_mask = [&](llvm::Value * bytes) { return b.CreateZExt(maskBits(bytes), i32); };
+            /// The ASCII bytes that stop the run: none for `.` with `dot_all`.
+            auto stop_bytes = [&](llvm::Value * vec) -> llvm::Value *
+            {
+                llvm::Value * stop_vec = nullptr;
+                for (uint8_t m : stops)
+                {
+                    auto * eq = b.CreateICmpEQ(vec, splat(m));
+                    stop_vec = stop_vec ? b.CreateOr(stop_vec, eq) : eq;
+                }
+                return stop_vec;
+            };
+            auto non_ascii_bytes = [&](llvm::Value * vec) { return b.CreateICmpSLT(vec, llvm::Constant::getNullValue(vec_type)); };
+            /// The bytes that stop the run or are not ASCII, one bit per byte.
+            auto stopped_or_non_ascii = [&](llvm::Value * vec)
+            {
+                llvm::Value * bytes = non_ascii_bytes(vec);
+                if (auto * stop_vec = stop_bytes(vec))
+                    bytes = b.CreateOr(stop_vec, bytes);
+                return to_mask(bytes);
+            };
+
+            b.CreateCondBr(b.CreateICmpUGE(remaining, b.getInt64(16)), full, tail_check);
+
+            /// The 16 bytes from `p`: a run of ASCII bytes of the set costs one branch per step.
+            b.SetInsertPoint(full);
+            auto * full_vec = b.CreateAlignedLoad(vec_type, p, llvm::Align(1));
+            auto * full_mask = stopped_or_non_ascii(full_vec);
+            b.CreateCondBr(b.CreateICmpEQ(full_mask, b.getInt32(0)), full_next, full_stopped);
+
+            b.SetInsertPoint(full_next);
+            p->addIncoming(gepByte(p, 16), full_next);
+            b.CreateBr(loop);
+
+            /// Fewer than 16 bytes are left: test the 16 that end at `scan_limit`, without the first `shift`.
+            b.SetInsertPoint(tail_check);
+            auto * has_tail = b.CreateAnd(
+                b.CreateICmpNE(remaining, b.getInt64(0)), b.CreateICmpSGE(ptrDiff(scan_limit, begin_arg), b.getInt64(16)));
+            b.CreateCondBr(has_tail, tail, scalar_step);
+
+            b.SetInsertPoint(tail);
+            auto * tail_shift = b.CreateTrunc(b.CreateSub(b.getInt64(16), remaining), i32);
+            auto * tail_vec = b.CreateAlignedLoad(vec_type, gepByte(scan_limit, -16), llvm::Align(1));
+            auto * tail_mask = b.CreateLShr(stopped_or_non_ascii(tail_vec), tail_shift);
+            run_end->addIncoming(scan_limit, tail);
+            b.CreateCondBr(b.CreateICmpEQ(tail_mask, b.getInt32(0)), done, tail_stopped);
+
+            /// If the first byte that stops the step is ASCII, the run ends at it.
+            b.SetInsertPoint(ascii_stop);
+            auto * first = b.CreatePHI(i32, 2);
+            run_end->addIncoming(b.CreateInBoundsGEP(b.getInt8Ty(), p, b.CreateZExt(first, b.getInt64Ty())), ascii_stop);
+            b.CreateBr(done);
+
+            b.SetInsertPoint(non_ascii);
+            auto * vec = b.CreatePHI(vec_type, 2);
+            auto * shift = b.CreatePHI(i32, 2);
+            auto * high_mask = b.CreatePHI(i32, 2);
+
+            auto * cttz = llvm::Intrinsic::getOrInsertDeclaration(&module, llvm::Intrinsic::cttz, {i32});
+            auto classify = [&](llvm::BasicBlock * block, llvm::Value * block_vec, llvm::Value * block_shift, llvm::Value * block_mask)
+            {
+                b.SetInsertPoint(block);
+                auto * block_first = b.CreateCall(cttz, {block_mask, b.getTrue()});
+                llvm::Value * block_high = to_mask(non_ascii_bytes(block_vec));
+                if (block_shift)
+                    block_high = b.CreateLShr(block_high, block_shift);
+                first->addIncoming(block_first, block);
+                vec->addIncoming(block_vec, block);
+                shift->addIncoming(block_shift ? block_shift : b.getInt32(0), block);
+                high_mask->addIncoming(block_high, block);
+                b.CreateCondBr(b.CreateTrunc(b.CreateLShr(block_high, block_first), b.getInt1Ty()), non_ascii, ascii_stop);
+            };
+            classify(full_stopped, full_vec, nullptr, full_mask);
+            classify(tail_stopped, tail_vec, tail_shift, tail_mask);
+
+            /// Leads of sequences of 2-4 bytes, continuation bytes, and where the leads expect them.
+            b.SetInsertPoint(non_ascii);
+            auto mask = [&](llvm::Value * bytes) { return b.CreateLShr(to_mask(bytes), shift); };
+            auto * stop_vec = stop_bytes(vec);
+            llvm::Value * stop_mask = stop_vec ? mask(stop_vec) : b.getInt32(0);
+            auto in_range = [&](uint8_t lo, uint8_t hi) { return b.CreateAnd(b.CreateICmpUGE(vec, splat(lo)), b.CreateICmpULE(vec, splat(hi))); };
+            auto * leads = mask(in_range(0xC2, 0xF4));
+            auto * leads_3_4 = mask(in_range(0xE0, 0xF4));
+            auto * leads_4 = mask(in_range(0xF0, 0xF4));
+            auto * continuations = mask(in_range(0x80, 0xBF));
+            auto * expected = b.CreateOr(b.CreateOr(b.CreateShl(leads, 1), b.CreateShl(leads_3_4, 2)), b.CreateShl(leads_4, 3));
+            auto * other_high = b.CreateAnd(high_mask, b.CreateNot(b.CreateOr(leads, continuations)));
+            auto * stray = b.CreateAnd(continuations, b.CreateNot(expected));
+            auto * has_1 = b.CreateLShr(continuations, 1);
+            auto * has_2 = b.CreateAnd(has_1, b.CreateLShr(continuations, 2));
+            auto * has_3 = b.CreateAnd(has_2, b.CreateLShr(continuations, 3));
+            auto * cut = b.CreateOr(
+                b.CreateOr(b.CreateAnd(leads, b.CreateNot(has_1)), b.CreateAnd(leads_3_4, b.CreateNot(has_2))),
+                b.CreateAnd(leads_4, b.CreateNot(has_3)));
+            auto * problems = b.CreateOr(b.CreateOr(stop_mask, other_high), b.CreateOr(stray, cut));
+            b.CreateCondBr(b.CreateICmpEQ(problems, b.getInt32(0)), next_block, first_problem);
+
+            /// The bytes before the first problem are ASCII bytes of the set and whole sequences.
+            b.SetInsertPoint(first_problem);
+            q->addIncoming(b.CreateInBoundsGEP(b.getInt8Ty(), p, b.CreateZExt(b.CreateCall(cttz, {problems, b.getTrue()}), b.getInt64Ty())), first_problem);
+            b.CreateBr(scalar_test);
+
+            b.SetInsertPoint(next_block);
+            p->addIncoming(b.CreateGEP(b.getInt8Ty(), p, b.CreateZExt(b.CreateSub(b.getInt32(16), shift), b.getInt64Ty())), next_block);
+            b.CreateBr(loop);
+        }
+        else
+        {
+            b.CreateBr(scalar_step);
+        }
+
+        b.SetInsertPoint(scalar_step);
+        run_end->addIncoming(p, scalar_step);
+        b.CreateCondBr(b.CreateICmpEQ(p, scan_limit), done, scalar_test);
+        q->addIncoming(p, scalar_step);
+
+        /// The length of the sequence that the byte starts, see `bakeSetTable`.
+        b.SetInsertPoint(scalar_test);
+        auto * table_elem = b.CreateInBoundsGEP(
+            set_table->getValueType(), set_table, {b.getInt64(0), b.CreateZExt(loadByte(q), b.getInt64Ty())});
+        auto * sequence_length = b.CreateLoad(b.getInt8Ty(), table_elem);
+        auto * sequence_length_64 = b.CreateZExt(sequence_length, b.getInt64Ty());
+        run_end->addIncoming(q, scalar_test);
+        auto * length_switch = b.CreateSwitch(sequence_length, sequence, 2);
+        length_switch->addCase(b.getInt8(0), done);
+        length_switch->addCase(b.getInt8(1), advance1);
+
+        b.SetInsertPoint(advance1);
+        p->addIncoming(gepByte(q, 1), advance1);
+        b.CreateBr(loop);
+
+        emitSequence(q, sequence_length_64, scan_limit, sequence, p, done, run_end);
+
+        b.SetInsertPoint(done);
+        return run_end;
+    }
+
+    /// In `sequence`: to `next` after the `length` bytes from the lead `q` if they are a sequence, else `done`.
+    void emitSequence(
+        llvm::Value * q, llvm::Value * length, llvm::Value * scan_limit, llvm::BasicBlock * sequence, llvm::PHINode * next,
+        llvm::BasicBlock * done, llvm::PHINode * run_end)
+    {
+        auto * complete = newBB("cp_sequence_ok");
+
+        b.SetInsertPoint(sequence);
+        auto * check = newBB("cp_continuation");
+        run_end->addIncoming(q, sequence);
+        b.CreateCondBr(b.CreateICmpUGE(ptrDiff(scan_limit, q), length), check, done);
+
+        for (int64_t i = 1; i < 4; ++i)
+        {
+            b.SetInsertPoint(check);
+            auto * is_continuation = b.CreateICmpEQ(
+                b.CreateAnd(loadByte(gepByte(q, i)), b.getInt8(0xC0)), b.getInt8(0x80));
+            run_end->addIncoming(q, check);
+            if (i == 3)
+            {
+                b.CreateCondBr(is_continuation, complete, done);
+                break;
+            }
+            auto * more = newBB("cp_continuation_more");
+            b.CreateCondBr(is_continuation, more, done);
+
+            b.SetInsertPoint(more);
+            check = newBB("cp_continuation");
+            b.CreateCondBr(b.CreateICmpEQ(length, b.getInt64(i + 1)), complete, check);
+        }
+
+        b.SetInsertPoint(complete);
+        next->addIncoming(b.CreateGEP(b.getInt8Ty(), q, length), complete);
+        b.CreateBr(next->getParent());
     }
 
     /// The end of the run of `set` from `cursor` up to `scan_limit`, reusing what this code location scanned before.
@@ -500,11 +951,14 @@ private:
     /// next. So the location keeps the range `[run_lo, run_hi)` of bytes of `set` that it scanned last and
     /// whether the run stops at `run_hi`, and scans only bytes past `run_hi`: besides the first byte of an attempt,
     /// it reads each byte at most once.
-    llvm::Value * emitKnownRunEnd(llvm::Value * cursor, const CharSet & set, llvm::Value * scan_limit, bool bounded)
+    /// With `code_points`, a byte of the range that can start a code point does, and its run ends at `run_hi`.
+    llvm::Value * emitKnownRunEnd(llvm::Value * cursor, const CharSet & set, llvm::Value * scan_limit, bool bounded, bool code_points)
     {
         /// The run of an empty or a full set (`.` with `dot_all`) is found without a scan: nothing to reuse.
-        if (size_t in_count = set.count(); in_count == 0 || in_count == 256)
+        if (size_t in_count = set.count(); in_count == 0 || (in_count == 256 && !code_points))
             return emitConsumeRun(cursor, set, scan_limit);
+        /// See `applyQuantifier`.
+        chassert(!bounded || !code_points);
 
         auto & entry = function->getEntryBlock();
         llvm::IRBuilder<> entry_builder(&entry, entry.begin());
@@ -537,7 +991,11 @@ private:
 
         b.SetInsertPoint(first_test);
         run_end->addIncoming(cursor, first_test);
-        b.CreateCondBr(emitIsInSet(cursor, bakeSetTable(set)), check_block, done);
+        auto * first_in_set = emitIsInSet(cursor, bakeSetTable(set, code_points));
+        /// The scan below starts after this byte, see `emitConsumeRun`.
+        if (non_ascii_slot && !set.isAsciiOnly())
+            recordNonAscii(b.CreateICmpSLT(loadByte(cursor), b.getInt8(0)));
+        b.CreateCondBr(first_in_set, check_block, done);
 
         b.SetInsertPoint(check_block);
         auto * known_hi = b.CreateLoad(bytePtrTy(), hi_slot);
@@ -546,7 +1004,7 @@ private:
 
         auto scan_and_store = [&](llvm::Value * from, bool new_run)
         {
-            auto * scanned = emitConsumeRun(from, set, scan_limit);
+            auto * scanned = emitConsumeRun(from, set, scan_limit, code_points);
             if (new_run)
                 b.CreateStore(cursor, lo_slot);
             b.CreateStore(scanned, hi_slot);
@@ -579,9 +1037,9 @@ private:
             scan_and_store(known_hi, /* new_run */ false);
         }
 
-        /// The byte at `cursor` is in `set`, see above.
+        /// The byte at `cursor` is in `set`, see above. With `code_points`, its sequence is not checked yet.
         b.SetInsertPoint(fresh);
-        scan_and_store(gepByte(cursor, 1), /* new_run */ true);
+        scan_and_store(code_points ? cursor : gepByte(cursor, 1), /* new_run */ true);
 
         b.SetInsertPoint(done);
         return run_end;
@@ -623,9 +1081,10 @@ private:
 
         /// The leading unbounded quantifier needs no known run: a failed attempt resumes past its run.
         const bool use_known_run = !program.anchored_start && &op != leading_quant_op && op.max > MAX_REPEATS_WITHOUT_KNOWN_RUN;
+        const bool code_points = code_point_mode && !op.set.isAsciiOnly();
         llvm::Value * run_end = use_known_run
-            ? emitKnownRunEnd(cursor, op.set, scan_limit, /* bounded */ op.max != UNBOUNDED)
-            : emitConsumeRun(cursor, op.set, scan_limit);
+            ? emitKnownRunEnd(cursor, op.set, scan_limit, /* bounded */ op.max != UNBOUNDED, code_points)
+            : emitConsumeRun(cursor, op.set, scan_limit, code_points);
 
         /// A leading unbounded quantifier lets a failed unanchored attempt skip its whole consumed run
         /// at once (see `emit`); record where that run ends at this start position.
@@ -653,6 +1112,7 @@ private:
         }
 
         /// Greedy give-back: try the rest of the program at `hi`, then at `hi - 1`, ... down to `cursor + min`.
+        chassert(op.set.isAsciiOnly());
         auto * lower = gepByte(cursor, static_cast<int64_t>(op.min));
         auto * pre = b.GetInsertBlock();
         auto * try_bb = newBB("gb_try");
@@ -699,7 +1159,7 @@ private:
     {
         storeCapture(capture_starts_arg, 0, match_start);
         storeCapture(capture_ends_arg, 0, cursor);
-        b.CreateRet(b.getInt8(1));
+        emitReturn(RegexpJITMatcher::MATCHED);
     }
 
     void matchAt(const Cont * cont, llvm::Value * cursor, llvm::BasicBlock * fail)
@@ -759,13 +1219,51 @@ private:
     }
 };
 
-UInt128 computeKey(const std::string & pattern, bool case_insensitive, bool dot_all)
+UInt128 computeKey(const std::string & pattern, bool case_insensitive, bool dot_all, bool bitstream = false)
 {
     SipHash hash;
     hash.update(pattern.data(), pattern.size());
     hash.update(case_insensitive);
     hash.update(dot_all);
+    /// The two engines share the compiled expression cache.
+    if (bitstream)
+        hash.update(std::string_view("bitstream"));
     return hash.get128();
+}
+
+/// Whether `key` has been seen at least `min_count_to_compile` times, counting this one.
+bool isSeenEnough(const UInt128 & key, size_t min_count_to_compile)
+{
+    std::lock_guard lock(regexp_seen_counter_mutex);
+    /// Keep the map bounded: if it is full and this is a new key, drop everything and start over.
+    /// Resetting the counts only delays compilation of the patterns in flight, which is harmless.
+    if (regexp_seen_counter.size() >= MAX_SEEN_COUNTER_ENTRIES && !regexp_seen_counter.contains(key))
+        regexp_seen_counter.clear();
+    return regexp_seen_counter[key]++ >= min_count_to_compile;
+}
+
+std::shared_ptr<CompiledRegexpBitstreamHolder> compileBitstreamMatcher(const BitstreamProgram & program, std::string required_substring)
+{
+    auto jit = getRegexpJITInstancePtr();
+    /// The emitter writes its vectors itself: SLP gains nothing there, but takes most of the compile time of a large pattern.
+    auto compiled_module = jit->compileModule(
+        [&](llvm::Module & module) { emitRegexpBitstreamFunction(module, program); }, /* slp_vectorization */ false);
+
+    /// Until the holder owns the module, delete it on an exception. `jit` is copied, not moved: the instance can be reset meanwhile.
+    try
+    {
+        auto it = compiled_module.function_name_to_symbol.find("regexp_bitstream");
+        if (it == compiled_module.function_name_to_symbol.end())
+            throw Exception(ErrorCodes::CANNOT_COMPILE_CODE, "Compiled regexp module has no `regexp_bitstream` symbol");
+
+        auto func = reinterpret_cast<JITRegexpBitstreamFunc>(it->second);
+        return std::make_shared<CompiledRegexpBitstreamHolder>(compiled_module, jit, func, program, std::move(required_substring));
+    }
+    catch (...)
+    {
+        jit->deleteCompiledModule(compiled_module);
+        throw;
+    }
 }
 
 std::shared_ptr<CompiledRegexpHolder> compileMatcher(const RegexpProgram & program)
@@ -773,34 +1271,35 @@ std::shared_ptr<CompiledRegexpHolder> compileMatcher(const RegexpProgram & progr
     auto jit = getRegexpJITInstancePtr();
     auto compiled_module = jit->compileModule([&](llvm::Module & module)
     {
-        RegexpEmitter emitter(module, program);
-        emitter.emit();
+        RegexpEmitter(module, program, /* code_point_mode */ false).emit("regexp_match");
+        if (program.matches_code_points)
+            RegexpEmitter(module, program, /* code_point_mode */ true).emit("regexp_code_points");
     });
 
-    auto it = compiled_module.function_name_to_symbol.find("regexp_match");
-    if (it == compiled_module.function_name_to_symbol.end())
+    auto get_function = [&](const std::string & name)
     {
-        jit->deleteCompiledModule(compiled_module);
-        throw Exception(ErrorCodes::CANNOT_COMPILE_CODE, "Compiled regexp module has no `regexp_match` symbol");
-    }
-
-    auto func = reinterpret_cast<JITRegexpMatcherFunc>(it->second);
+        auto it = compiled_module.function_name_to_symbol.find(name);
+        if (it == compiled_module.function_name_to_symbol.end())
+            throw Exception(ErrorCodes::CANNOT_COMPILE_CODE, "Compiled regexp module has no `{}` symbol", name);
+        return reinterpret_cast<JITRegexpMatcherFunc>(it->second);
+    };
 
     /// `compileModule` has already registered the module in the JIT instance; it is released only by
     /// `deleteCompiledModule` (called from `~CompiledRegexpHolder`). Until the holder is constructed and
-    /// takes ownership, there is an unmanaged gap: if `make_shared` throws (e.g. `bad_alloc`), the module
-    /// would stay mapped until a full reset of the regexp JIT instance. Delete it explicitly on that path.
-    /// The raw pointer stays valid even after `jit` is moved from, because `regexp_jit_instance` keeps the
-    /// `CHJIT` alive.
-    CHJIT * jit_ptr = jit.get();
+    /// takes ownership, there is an unmanaged gap: if a symbol is missing or `make_shared` throws (e.g.
+    /// `bad_alloc`), the module would stay mapped until a full reset of the regexp JIT instance. Delete it
+    /// explicitly on that path. `jit` is copied into the holder, not moved: the instance can be reset meanwhile,
+    /// and unwinding destroys the holder's copy, so `jit` must keep the `CHJIT` alive until the module is deleted.
     std::shared_ptr<CompiledRegexpHolder> holder;
     try
     {
-        holder = std::make_shared<CompiledRegexpHolder>(compiled_module, std::move(jit), func, program.num_captures);
+        auto func = get_function("regexp_match");
+        auto code_points_func = program.matches_code_points ? get_function("regexp_code_points") : nullptr;
+        holder = std::make_shared<CompiledRegexpHolder>(compiled_module, jit, func, code_points_func, program.num_captures);
     }
     catch (...)
     {
-        jit_ptr->deleteCompiledModule(compiled_module);
+        jit->deleteCompiledModule(compiled_module);
         throw;
     }
 
@@ -834,15 +1333,8 @@ RegexpJITMatcher getRegexpJITMatcher(
 
     const UInt128 key = computeKey(pattern, case_insensitive, dot_all);
 
-    {
-        std::lock_guard lock(regexp_seen_counter_mutex);
-        /// Keep the map bounded: if it is full and this is a new key, drop everything and start over.
-        /// Resetting the counts only delays compilation of the patterns in flight, which is harmless.
-        if (regexp_seen_counter.size() >= MAX_SEEN_COUNTER_ENTRIES && !regexp_seen_counter.contains(key))
-            regexp_seen_counter.clear();
-        if (regexp_seen_counter[key]++ < min_count_to_compile)
-            return {};
-    }
+    if (!isSeenEnough(key, min_count_to_compile))
+        return {};
 
     /// Set inside the loader, so it stays false on a cache hit, where nothing is compiled.
     bool compiled_here = false;
@@ -870,9 +1362,144 @@ RegexpJITMatcher getRegexpJITMatcher(
 
     RegexpJITMatcher result;
     result.func = holder->func;
+    result.code_points_func = holder->code_points_func;
     result.num_captures = holder->num_captures;
     result.keep_alive = std::move(holder);
     return result;
+}
+
+RegexpBitstreamMatcher getRegexpBitstreamMatcher(
+    const std::string & pattern, bool case_insensitive, bool dot_all, size_t min_count_to_compile)
+{
+    /// See `getRegexpJITMatcher`.
+    if (min_count_to_compile == std::numeric_limits<size_t>::max())
+        return {};
+    auto * compiled_expression_cache = CompiledExpressionCacheFactory::instance().tryGetCache();
+    if (!compiled_expression_cache)
+        return {};
+
+    const UInt128 key = computeKey(pattern, case_insensitive, dot_all, /* bitstream */ true);
+    auto make_result = [](std::shared_ptr<CompiledRegexpBitstreamHolder> holder)
+    {
+        RegexpBitstreamMatcher result;
+        result.func = holder->func;
+        result.initial_carries = &holder->initial_carries;
+        result.matches_empty = holder->matches_empty;
+        result.anchored_start = holder->anchored_start;
+        result.required_substring = holder->required_substring;
+        result.keep_alive = std::move(holder);
+        return result;
+    };
+
+    /// The matcher is called for every block, so a compiled pattern is not parsed again.
+    if (auto entry = compiled_expression_cache->get(key))
+        return make_result(std::static_pointer_cast<CompiledRegexpBitstreamHolder>(entry));
+
+    auto program = tryCompileToBitstreamProgram(pattern, case_insensitive, dot_all);
+    if (!program)
+        return {};
+    if (!isSeenEnough(key, min_count_to_compile))
+        return {};
+
+    bool compiled_here = false;
+    auto [entry, _] = compiled_expression_cache->getOrSet(key, [&]() -> std::shared_ptr<CompiledExpressionCacheEntry>
+    {
+        /// Only for the choice of the engine (see `MatchImpl`), so a case-insensitive pattern has none.
+        std::string required_substring;
+        if (!case_insensitive)
+            required_substring = OptimizedRegularExpression::analyze(pattern).required_substring;
+        auto compiled = compileBitstreamMatcher(*program, std::move(required_substring));
+        compiled_here = true;
+        return compiled;
+    });
+
+    if (compiled_here)
+        ProfileEvents::increment(ProfileEvents::CompileRegexpFunction);
+    return make_result(std::static_pointer_cast<CompiledRegexpBitstreamHolder>(entry));
+}
+
+void matchRegexpBitstream(
+    const RegexpBitstreamMatcher & matcher, const UInt8 * chars, const UInt64 * offsets, size_t num_rows, UInt8 * res, bool negate)
+{
+    ProfileEvents::increment(ProfileEvents::RegexpBitstreamRows, num_rows);
+    if (num_rows == 0)
+        return;
+
+    const size_t chars_size = offsets[num_rows - 1];
+    const size_t num_words = (chars_size + 63) / 64;
+    const UInt8 no_match = negate;
+    const UInt8 empty_result = negate != matcher.matches_empty;
+
+    PODArray<UInt64> last_bytes;
+    last_bytes.resize_fill(num_words, 0);
+    uint64_t prev_offset = 0;
+    for (size_t i = 0; i < num_rows; ++i)
+    {
+        const uint64_t offset = offsets[i];
+        if (offset == prev_offset)
+        {
+            res[i] = empty_result;
+        }
+        else
+        {
+            last_bytes[(offset - 1) / 64] |= 1ULL << ((offset - 1) % 64);
+            res[i] = no_match;
+        }
+        prev_offset = offset;
+    }
+    if (chars_size == 0)
+        return;
+
+    PODArray<UInt64> matches;
+    matches.resize(num_words);
+    PODArray<UInt64> carries;
+    carries.resize(matcher.initial_carries->size());
+    for (size_t i = 0; i < carries.size(); ++i)
+        carries[i] = (*matcher.initial_carries)[i];
+
+    /// The matcher reads whole blocks and 63 bytes before each: the first and last are copied with those.
+    const auto * data = reinterpret_cast<const uint8_t *>(chars);
+    const size_t full_blocks = chars_size / 64;
+    alignas(64) uint8_t buffer[128] = {};
+    if (full_blocks)
+    {
+        memcpy(buffer + 64, data, 64);
+        callJITFunction(matcher.func, buffer + 64, 1, last_bytes.data(), matches.data(), carries.data());
+        if (full_blocks > 1)
+            callJITFunction(matcher.func, data + 64, full_blocks - 1, last_bytes.data() + 1, matches.data() + 1, carries.data());
+    }
+    if (const size_t tail = chars_size % 64)
+    {
+        memset(buffer, 0, sizeof(buffer));
+        if (full_blocks)
+            memcpy(buffer, data + (full_blocks - 1) * 64, 64);
+        memcpy(buffer + 64, data + full_blocks * 64, tail);
+        callJITFunction(matcher.func, buffer + 64, 1, last_bytes.data() + full_blocks, matches.data() + full_blocks, carries.data());
+    }
+
+    /// Mark the row of the first match in it, and continue at the next row.
+    size_t row = 0;
+    size_t pos = 0;
+    while (pos < chars_size)
+    {
+        size_t word = pos / 64;
+        uint64_t bits = matches[word] & (~0ULL << (pos % 64));
+        while (!bits)
+        {
+            ++word;
+            if (word == num_words)
+                return;
+            bits = matches[word];
+        }
+        pos = word * 64 + static_cast<size_t>(std::countr_zero(bits));
+        if (pos >= chars_size)
+            return;
+        while (offsets[row] <= pos)
+            ++row;
+        res[row] = !negate;
+        pos = offsets[row];
+        ++row;
+    }
 }
 
 }
@@ -885,6 +1512,15 @@ namespace DB
 RegexpJITMatcher getRegexpJITMatcher(const std::string &, bool, bool, size_t)
 {
     return {};
+}
+
+RegexpBitstreamMatcher getRegexpBitstreamMatcher(const std::string &, bool, bool, size_t)
+{
+    return {};
+}
+
+void matchRegexpBitstream(const RegexpBitstreamMatcher &, const UInt8 *, const UInt64 *, size_t, UInt8 *, bool)
+{
 }
 
 void resetRegexpJITInstance()
