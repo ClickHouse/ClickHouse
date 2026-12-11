@@ -659,7 +659,9 @@ bool offsetsTableExists(const BrokerSettings & settings, ContextPtr context)
 
 /// Returns the version of a committed offset: the current time in microseconds, strictly increasing within the server,
 /// so that two commits of the same partition in the same microsecond are still ordered as they were made.
-Int64 nextCommitTime()
+/// The version is also greater than `min_commit_time`, the latest version already stored for the group, which may come
+/// from another server (with a clock ahead of this one) if the table is shared, e.g. `ReplicatedReplacingMergeTree`.
+Int64 nextCommitTime(Int64 min_commit_time)
 {
     static std::atomic<Int64> last_commit_time{0};
     Int64 now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -667,9 +669,32 @@ Int64 nextCommitTime()
     Int64 next = 0;
     do
     {
-        next = std::max(now, prev + 1);
+        next = std::max({now, prev + 1, min_commit_time});
     } while (!last_commit_time.compare_exchange_weak(prev, next, std::memory_order_relaxed));
     return next;
+}
+
+/// Returns the latest version of the committed offsets of the group in the table plus one microsecond.
+/// It is read by the server rather than by the user, who needs only `INSERT` on the table to commit.
+Int64 minNextCommitTime(const String & group_id, const BrokerSettings & settings, ContextPtr context)
+{
+    auto internal_context = Context::createCopy(context->getGlobalContext());
+    internal_context->makeQueryContext();
+    internal_context->setCurrentQueryId({});
+
+    Int64 res = 0;
+    runSelect(
+        fmt::format(
+            "SELECT toUnixTimestamp64Micro(max(commit_time)) + 1 FROM {} WHERE group_id = {}",
+            offsetsTableName(settings), quoteString(group_id)),
+        internal_context,
+        [&](const Block & block)
+        {
+            res = block.getByPosition(0).column->getInt(0);
+            return false;
+        },
+        /* internal = */ true);
+    return res;
 }
 
 }
@@ -693,13 +718,17 @@ void commitOffsets(const String & group_id, const std::vector<CommittedOffset> &
             offsetsTableName(settings)), internal_context);
     }
 
+    /// The previous commits of the group may have been made through another server sharing the table, so the new versions
+    /// must be greater than the stored ones, whatever the clocks of the servers are.
+    Int64 min_commit_time = minNextCommitTime(group_id, settings, context);
+
     String query = fmt::format("INSERT INTO {} (group_id, topic, partition, committed_offset, metadata, commit_time) VALUES ", offsetsTableName(settings));
     for (size_t i = 0; i < offsets.size(); ++i)
     {
         const auto & offset = offsets[i];
         query += fmt::format("{}({}, {}, {}, {}, {}, fromUnixTimestamp64Micro({}))",
             i ? ", " : "", quoteString(group_id), quoteString(offset.topic), offset.partition, offset.offset, quoteString(offset.metadata),
-            nextCommitTime());
+            nextCommitTime(min_commit_time));
     }
 
     runQueryWithData(query, make_context());
