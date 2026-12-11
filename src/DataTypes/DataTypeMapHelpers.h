@@ -2,10 +2,12 @@
 
 #include <Columns/IColumn.h>
 #include <Core/Names.h>
+#include <DataTypes/IDataType_fwd.h>
 #include <base/types.h>
 
 #include <functional>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 namespace DB
@@ -35,5 +37,10 @@ using IsShadowingColumn = std::function<bool(const String &)>;
 /// true for such names and the shape is refused. It is asked only about names of that shape.
 std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
     const String & column_name, const IsShadowingColumn & is_shadowing_column);
+
+/// Whether `subcolumn_name` of `type` is a key subcolumn (`m.key_<k>`) whose type changed: rows without the key hold the default of
+/// `subcolumn_type_from`, not of `subcolumn_type_to`. `subcolumn_type_from` is null when the old key type cannot hold the key.
+bool isKeyValueSubcolumnWithChangedType(
+    const IDataType & type, std::string_view subcolumn_name, const IDataType * subcolumn_type_from, const IDataType & subcolumn_type_to);
 
 }

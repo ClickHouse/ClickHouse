@@ -89,13 +89,29 @@ IMergeTreeReader::IMergeTreeReader(
     CurrentMemoryTracker::check();
 
     columns_to_read.reserve(getColumns().size());
+    subcolumns_from_converted_columns.reserve(getColumns().size());
     serializations.reserve(getColumns().size());
 
     const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+    auto requested_column = original_requested_columns.begin();
     for (const auto & column : getColumns())
     {
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
+
+        /// Decided on the requested name, as the parent injection and the patch readers do, not on a remapped Nested leaf.
+        const auto & original_column = *requested_column++;
+        bool from_converted_column = false;
+        if (original_column.isSubcolumn() && !data_part_info_for_read->getPartInfo().isPatch())
+        {
+            auto parent_in_part = data_part_info_for_read->getColumnsDescription().tryGetPhysical(
+                getStorageAndSubcolumnNameInPart(original_column).first);
+            DataTypePtr subcolumn_type_in_part = column_and_serialization_in_part.in_part ? column_to_read.type : nullptr;
+            from_converted_column = parent_in_part
+                && isSubcolumnReadFromConvertedColumn(storage_snapshot, original_column, parent_in_part->type, subcolumn_type_in_part);
+        }
+        subcolumns_from_converted_columns.push_back(from_converted_column);
+
         auto & serialization = column_and_serialization_in_part.serialization;
 
         /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
@@ -225,6 +241,11 @@ bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
 bool IMergeTreeReader::isSystemColumnInvalidated(size_t pos) const
 {
     return data_part_info_for_read->isSystemColumnInvalidated(columns_to_read[pos].getNameInStorage());
+}
+
+bool IMergeTreeReader::isSubcolumnFromConvertedColumn(size_t pos) const
+{
+    return subcolumns_from_converted_columns[pos];
 }
 
 void IMergeTreeReader::fillVirtualColumns(Columns & columns, size_t rows) const
@@ -632,7 +653,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         }
 
         NameAndTypePair missed_column{name_pair.first, name_pair.second, type_in_part, requested_type_in_part};
-        return {missed_column, IDataType::getSerialization(missed_column), frozen};
+        return {missed_column, IDataType::getSerialization(missed_column), frozen, /*in_part=*/ false};
     }
 
     /// The `Quantize` codec attaches a custom serialization that exposes companion subcolumns (`quantized`,
