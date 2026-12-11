@@ -1,16 +1,11 @@
 #include <gtest/gtest.h>
 
-#include <Common/PODArray.h>
+#include <IO/ConcatReadBuffer.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
-#include <Storages/MergeTree/MergeTreeIndexTextPostingListCodec.h>
-
-#include <roaring/roaring.hh>
-
-#include <limits>
-#include <random>
 
 using namespace DB;
 
@@ -34,47 +29,29 @@ String serializePostings(const PostingList & postings)
     return payload;
 }
 
-PostingList decodePostings(const String & encoded)
+PostingsSerialization makeSerialization()
 {
-    PostingListCodecNone codec;
+    /// A posting list without the `IsCompressed` flag never consults the codec.
+    return PostingsSerialization(nullptr);
+}
+
+/// The whole payload is in the buffer, so `deserialize` deserializes it in place.
+PostingList decodePostingsInPlace(const String & encoded)
+{
+    auto serialization = makeSerialization();
     ReadBufferFromString in(encoded);
-    PostingList postings;
-    PaddedPODArray<char> buffer;
-    codec.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer);
-    return postings;
+    return *serialization.deserialize(in, /*header=*/ 0, /*cardinality=*/ 0);
 }
 
-using RowIds = std::vector<UInt32>;
-
-/// One segment of a block-compressed posting list, as the index writer serializes it.
-String encodeSegment(IPostingListCodec::Type type, const RowIds & row_ids)
+/// The payload spans two buffers, so `deserialize` copies it out before deserializing.
+PostingList decodePostingsAcrossBuffers(const String & encoded)
 {
-    SegmentedPostingListCodec codec(type, 1 << 20);
-    codec.append(row_ids);
-    TokenPostingsInfo info;
-    WriteBufferFromOwnString out;
-    codec.serializeTo(out, info);
-    return out.str();
-}
-
-PostingList decodeSegment(IPostingListCodec::Type type, const String & encoded)
-{
-    ReadBufferFromString in(encoded);
-    PostingList postings;
-    PaddedPODArray<char> buffer;
-    if (type == IPostingListCodec::Type::PFor)
-        PostingListCodecPFor{}.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer);
-    else
-        PostingListCodecBitpacking{}.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer);
-    return postings;
-}
-
-RowIds makeRowIds(UInt32 begin, UInt32 count, UInt32 step)
-{
-    RowIds row_ids(count);
-    for (UInt32 i = 0; i < count; ++i)
-        row_ids[i] = begin + i * step;
-    return row_ids;
+    auto serialization = makeSerialization();
+    size_t split_at = encoded.size() / 2;
+    ReadBufferFromMemory head(encoded.data(), split_at);
+    ReadBufferFromMemory tail(encoded.data() + split_at, encoded.size() - split_at);
+    ConcatReadBuffer in(head, tail);
+    return *serialization.deserialize(in, /*header=*/ 0, /*cardinality=*/ 0);
 }
 
 }
@@ -99,9 +76,15 @@ TEST(TextIndexPostingsDeserializationTest, RoundTrip)
 
     for (const auto & postings : {empty, array_container, bitset_container, run_container})
     {
-        auto decoded = decodePostings(encodePostingsPayload(serializePostings(postings)));
-        EXPECT_EQ(decoded.cardinality(), postings.cardinality());
-        EXPECT_TRUE(decoded == postings);
+        const String encoded = encodePostingsPayload(serializePostings(postings));
+
+        auto decoded_in_place = decodePostingsInPlace(encoded);
+        EXPECT_EQ(decoded_in_place.cardinality(), postings.cardinality());
+        EXPECT_TRUE(decoded_in_place == postings);
+
+        auto decoded_across_buffers = decodePostingsAcrossBuffers(encoded);
+        EXPECT_EQ(decoded_across_buffers.cardinality(), postings.cardinality());
+        EXPECT_TRUE(decoded_across_buffers == postings);
     }
 }
 
@@ -121,80 +104,8 @@ TEST(TextIndexPostingsDeserializationTest, TruncatedPayloadRejected)
     /// `std::runtime_error`, so assert on the common base rather than on the concrete exception type.
     for (size_t size : {payload.size() / 2, payload.size() - 1})
     {
-        const String truncated = payload.substr(0, size);
-        EXPECT_THROW(decodePostings(encodePostingsPayload(truncated)), std::exception) << "size = " << size;
-    }
-}
-
-/// A decoded segment must be the same bitmap as `addMany` of its row ids, with the same containers.
-TEST(TextIndexPostingsDeserializationTest, SegmentedCodecBuildsSameBitmapAsAddMany)
-{
-    std::vector<std::pair<String, RowIds>> cases = {
-        {"13 values", makeRowIds(1000, 13, 3)},
-        {"4096 values in one container", makeRowIds(0, 4096, 1)},
-        {"4097 values in one container", makeRowIds(0, 4097, 1)},
-        {"full container", makeRowIds(0, 65536, 1)},
-        {"block across containers", makeRowIds(65500, 201, 1)},
-        {"one value per container", makeRowIds(7, 40, 65536 + 7)},
-        {"1M consecutive", makeRowIds(5, 1000000, 1)},
-        {"1M every other", makeRowIds(0, 1000000, 2)},
-    };
-
-    RowIds random_row_ids;
-    std::mt19937 rng(42); /// NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) a reproducible sequence
-    for (UInt32 row_id = 0; row_id < (1 << 20); ++row_id)
-        if (rng() % 4 == 0)
-            random_row_ids.push_back(row_id);
-    cases.emplace_back("random 25%", random_row_ids);
-
-    for (UInt32 tail = 1; tail < 128; ++tail)
-        cases.emplace_back("tail " + std::to_string(tail), makeRowIds(65000, 128 + tail, 5));
-
-    for (const auto type : {IPostingListCodec::Type::Bitpacking, IPostingListCodec::Type::PFor})
-    {
-        for (const auto & [name, row_ids] : cases)
-        {
-            SCOPED_TRACE("codec " + std::to_string(static_cast<int>(type)) + ", " + name);
-
-            PostingList reference;
-            reference.addMany(row_ids.size(), row_ids.data());
-
-            const PostingList decoded = decodeSegment(type, encodeSegment(type, row_ids));
-            EXPECT_TRUE(decoded == reference);
-            EXPECT_EQ(serializePostings(decoded), serializePostings(reference));
-
-            const char * reason = nullptr;
-            EXPECT_TRUE(roaring::api::roaring_bitmap_internal_validate(&decoded.roaring, &reason)) << (reason ? reason : "");
-        }
-    }
-}
-
-/// Row ids that are not strictly increasing cannot be written by the index writer, and the decoder must not build an invalid bitmap from them.
-TEST(TextIndexPostingsDeserializationTest, SegmentedCodecRejectsNonIncreasingRowIds)
-{
-    RowIds repeated_inside_block = makeRowIds(101, 200, 1);
-    repeated_inside_block.insert(repeated_inside_block.begin(), 100);
-    repeated_inside_block.insert(repeated_inside_block.begin(), 100);
-
-    /// The first row id of the second block repeats the last row id of the first one.
-    RowIds repeated_across_blocks = makeRowIds(0, 128, 1);
-    for (UInt32 row_id = 127; row_id < 300; ++row_id)
-        repeated_across_blocks.push_back(row_id);
-
-    for (const auto type : {IPostingListCodec::Type::Bitpacking, IPostingListCodec::Type::PFor})
-    {
-        for (const auto & row_ids : {repeated_inside_block, repeated_across_blocks})
-        {
-            const String encoded = encodeSegment(type, row_ids);
-            try
-            {
-                decodeSegment(type, encoded);
-                ADD_FAILURE() << "Expected an exception for codec " << static_cast<int>(type);
-            }
-            catch (const Exception & e)
-            {
-                EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA) << e.message();
-            }
-        }
+        const String encoded = encodePostingsPayload(payload.substr(0, size));
+        EXPECT_THROW(decodePostingsInPlace(encoded), std::exception) << "size = " << size;
+        EXPECT_THROW(decodePostingsAcrossBuffers(encoded), std::exception) << "size = " << size;
     }
 }

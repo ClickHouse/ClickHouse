@@ -11,8 +11,6 @@
 #include <sparsehash/sparse_hash_set>
 
 #include <type_traits>
-#include <variant>
-
 
 namespace DB::HashedDictionaryImpl
 {
@@ -35,7 +33,7 @@ constexpr bool isPodLayout()
         return false;
     if constexpr (std::is_same_v<V, DateTime64>)
         return false;
-    if constexpr (std::is_same_v<V, Decimal32> || std::is_same_v<V, Decimal64> || std::is_same_v<V, Decimal128> || std::is_same_v<V, Decimal256> || std::is_same_v<V, Decimal512>)
+    if constexpr (std::is_same_v<V, Decimal32> || std::is_same_v<V, Decimal64> || std::is_same_v<V, Decimal128> || std::is_same_v<V, Decimal256>)
         return false;
     if constexpr (std::is_same_v<V, std::string_view>)
         return false;
@@ -107,26 +105,26 @@ public:
         increaseSizeDegree(0);
     }
 
-    [[nodiscard]] UInt8 sizeDegree() const { return size_degree; }
+    UInt8 sizeDegree() const { return size_degree; }
 
     void increaseSizeDegree(UInt8 delta)
     {
         size_degree += delta;
         precalculated_mask = (1ULL << size_degree) - 1;
-        precalculated_max_fill = static_cast<size_t>(static_cast<double>(1ULL << size_degree) * static_cast<double>(max_load_factor));
+        precalculated_max_fill = static_cast<size_t>(static_cast<double>(1ULL << size_degree) * max_load_factor);
     }
 
     /// The size of the hash table in the cells.
-    [[nodiscard]] size_t bufSize() const { return 1ULL << size_degree; }
+    size_t bufSize() const { return 1ULL << size_degree; }
 
     /// From the hash value, get the cell number in the hash table.
-    [[nodiscard]] size_t place(size_t x) const { return x & precalculated_mask; }
+    size_t place(size_t x) const { return x & precalculated_mask; }
 
     /// The next cell in the collision resolution chain.
-    [[nodiscard]] size_t next(size_t pos) const { return (pos + 1) & precalculated_mask; }
+    size_t next(size_t pos) const { return (pos + 1) & precalculated_mask; }
 
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
-    [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
+    bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
 
     /// Increase the size of the hash table.
     void increaseSize() { increaseSizeDegree(size_degree >= max_size_degree_quadratic ? 1 : 2); }
@@ -143,7 +141,7 @@ public:
             /// Slightly more optimal than HashTableGrowerWithPrecalculation
             /// and takes into account max_load_factor.
             size_degree = static_cast<UInt8>(static_cast<size_t>(log2(num_elems - 1)) + 1);
-            if (static_cast<double>(1ULL << size_degree) * static_cast<double>(max_load_factor) < static_cast<double>(num_elems))
+            if (static_cast<double>(1ULL << size_degree) * max_load_factor < static_cast<double>(num_elems))
                 ++size_degree;
         }
         increaseSizeDegree(0);
@@ -175,19 +173,17 @@ HashTableGrowerWithPrecalculationAndMaxLoadFactor() -> HashTableGrowerWithPrecal
 ///
 
 /// Type of the hash table for the dictionary.
-/// `Value` is the type of the values of the attribute, and the kind of the hash table is chosen by it.
-/// `Stored` is the type by which the hash table keeps the values, see `HashedDictionary::StoredType`.
-template <DictionaryKeyType dictionary_key_type, bool sparse, typename Key, typename Value, typename Stored = Value>
+template <DictionaryKeyType dictionary_key_type, bool sparse, typename Key, typename Value>
 struct HashedDictionaryMapType;
 
 /// Default implementation using builtin HashMap (for HASHED layout).
-template <DictionaryKeyType dictionary_key_type, typename Key, typename Value, typename Stored>
-struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ false, Key, Value, Stored>
+template <DictionaryKeyType dictionary_key_type, typename Key, typename Value>
+struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ false, Key, Value>
 {
     using Type = std::conditional_t<
         dictionary_key_type == DictionaryKeyType::Simple,
-        HashMap<UInt64, Stored, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>,
-        HashMapWithSavedHash<std::string_view, Stored, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
+        HashMap<UInt64, Value, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>,
+        HashMapWithSavedHash<std::string_view, Value, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
 };
 
 /// Implementations for SPARSE_HASHED layout.
@@ -224,45 +220,12 @@ struct HashedDictionarySparseMapType<dictionary_key_type, Key, Value, /* use_spa
         PackedHashMap<UInt64, Value, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>,
         PackedHashMap<std::string_view, Value, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
 };
-template <DictionaryKeyType dictionary_key_type, typename Key, typename Value, typename Stored>
-struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ true, Key, Value, Stored>
+template <DictionaryKeyType dictionary_key_type, typename Key, typename Value>
+struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ true, Key, Value>
     : public HashedDictionarySparseMapType<
-        dictionary_key_type, Key, Stored,
+        dictionary_key_type, Key, Value,
         /* use_sparse_hash= */ useSparseHashForHashedDictionary<Key, Value>()>
 {};
-
-/// Unsigned integer of the given size in bytes.
-template <size_t size>
-struct UnsignedIntegerOfSize;
-
-template <> struct UnsignedIntegerOfSize<1> { using Type = UInt8; };
-template <> struct UnsignedIntegerOfSize<2> { using Type = UInt16; };
-template <> struct UnsignedIntegerOfSize<4> { using Type = UInt32; };
-template <> struct UnsignedIntegerOfSize<8> { using Type = UInt64; };
-template <> struct UnsignedIntegerOfSize<16> { using Type = UInt128; };
-template <> struct UnsignedIntegerOfSize<32> { using Type = UInt256; };
-template <> struct UnsignedIntegerOfSize<64> { using Type = UInt512; };
-
-/// `std::variant` of the types, each of them once.
-template <typename Variant, typename... Types>
-struct UniqueVariantImpl;
-
-template <typename... Unique>
-struct UniqueVariantImpl<std::variant<Unique...>>
-{
-    using Type = std::variant<Unique...>;
-};
-
-template <typename... Unique, typename T, typename... Rest>
-struct UniqueVariantImpl<std::variant<Unique...>, T, Rest...>
-    : std::conditional_t<
-        (std::is_same_v<Unique, T> || ...),
-        UniqueVariantImpl<std::variant<Unique...>, Rest...>,
-        UniqueVariantImpl<std::variant<Unique..., T>, Rest...>>
-{};
-
-template <typename... Types>
-using UniqueVariant = typename UniqueVariantImpl<std::variant<>, Types...>::Type;
 
 ///
 /// Set (dictionary with attributes)
