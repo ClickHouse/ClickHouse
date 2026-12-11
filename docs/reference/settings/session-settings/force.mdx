@@ -34,7 +34,11 @@ The setting is used by the server itself to support distributed queries. Do not 
 
 Force per-partition pre-deduplication for `IN (subquery)` set building when it is applicable, but the partition-skew check (largest partition more than twice the average) decided not to use it. Only bypasses the skew check of [allow_creating_set_partitions_independently](/reference/settings/session-settings/allow#allow_creating_set_partitions_independently); the remaining conditions still apply.
 
-## force_data_skipping_indices {#force_data_skipping_indices}
+## force_data_skipping_indexes {#force_data_skipping_indexes}
+
+**Aliases**: `force_data_skipping_indices`
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": ""},{"label": "Added an alias for setting `force_data_skipping_indices`."}]}]}/>
 
 Disables query execution if passed data skipping indices wasn't used.
 
@@ -96,6 +100,25 @@ Disables query execution if indexing by the primary key is not possible.
 Works with tables in the MergeTree family.
 
 If `force_primary_key=1`, ClickHouse checks to see if the query has a primary key condition that can be used for restricting data ranges. If there is no suitable condition, it throws an exception. However, it does not check whether the condition reduces the amount of data to read. For more information about data ranges in MergeTree tables, see [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree).
+
+The check applies to the primary key of the table itself. A projection serves the query only when the query also restricts data ranges by that projection's own key; otherwise the projection is skipped and the table is read instead. A projection forced with [force_optimize_projection](/reference/settings/session-settings/force-optimize#force_optimize_projection) whose key is not used makes the query throw an exception.
+
+## force_primary_key_reverse_order {#force_primary_key_reverse_order}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New testing setting that forces all ORDER BY columns to DESC for stress-testing reverse key functionality"}]}]}/>
+
+Automatically force all ORDER BY columns in CREATE TABLE to DESC for testing purposes.
+When enabled, every column in ORDER BY will be set to DESC regardless of original direction.
+This is useful for stress-testing the reverse key functionality across all functional tests.
+The rewrite is skipped for `CREATE TABLE ... CLONE AS ...` and for restoring from a backup, because
+those attach existing data parts that are physically sorted in the original order.
+Tables created with the deprecated `MergeTree` syntax, where the sorting key is an engine argument
+(e.g. `MergeTree(date, key, 8192)`), are not affected, because that syntax does not support `DESC` keys.
+The inner tables of the hidden `TimeSeries` table behind a materialized view with `ENGINE = TimeSeries` always keep
+the original key, because their definitions are not persisted in the definition of the view and are regenerated
+on restore from a backup.
 
 ## force_read_through_distributed_cache {#force_read_through_distributed_cache}
 

@@ -24,8 +24,8 @@ namespace
 struct ReverseUTF8Impl
 {
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -38,7 +38,7 @@ struct ReverseUTF8Impl
         }
 
         res_data.resize(data.size());
-        res_offsets.assign(offsets);
+        res_offsets.assign(offsets.begin(), offsets.end());
 
         ColumnString::Offset prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -77,7 +77,7 @@ struct ReverseUTF8Impl
         }
     }
 
-    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot apply function reverseUTF8 to fixed string.");
     }
@@ -87,7 +87,12 @@ struct NameReverseUTF8
 {
     static constexpr auto name = "reverseUTF8";
 };
-using FunctionReverseUTF8 = FunctionStringToString<ReverseUTF8Impl, NameReverseUTF8, true>;
+/// Not injective: a byte that announces a multi-byte sequence with fewer bytes remaining than the
+/// sequence needs is reversed as a single byte, so `reverseUTF8('a\xC2')` and `reverseUTF8('\xC2a')`
+/// are the same two bytes. Claiming injectivity let `optimize_injective_functions_in_group_by` and
+/// `optimize_injective_functions_inside_uniq` group and count by the argument, returning one group
+/// per argument instead of one per result value.
+using FunctionReverseUTF8 = FunctionStringToString<ReverseUTF8Impl, NameReverseUTF8, false>;
 
 }
 

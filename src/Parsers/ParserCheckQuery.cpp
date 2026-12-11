@@ -6,8 +6,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ParserPartition.h>
 #include <Parsers/parseDatabaseAndTableName.h>
-#include <Parsers/StatementFactory.h>
-#include <Parsers/registerStatements.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -62,6 +61,8 @@ bool ParserCheckQuery::parseCheckTable(Pos & pos, ASTPtr & node, Expected & expe
         if (!ast_literal || ast_literal->value.getType() != Field::Types::String)
             return false;
         query->part_name = ast_literal->value.safeGet<String>();
+        if (query->part_name.empty())
+            return false;
     }
 
     if (query->database)
@@ -69,6 +70,9 @@ bool ParserCheckQuery::parseCheckTable(Pos & pos, ASTPtr & node, Expected & expe
 
     if (query->table)
         query->children.push_back(query->table);
+
+    if (query->partition)
+        query->children.push_back(query->partition);
 
     node = query;
     return true;
@@ -93,14 +97,11 @@ bool ParserCheckQuery::parseCheckDatabase(Pos & pos, ASTPtr & node, Expected & e
     return true;
 }
 
-}
-
-namespace DB
+MapWithMemoryTracking<String, Documentation> ParserCheckQuery::getDocumentation() const
 {
+    MapWithMemoryTracking<String, Documentation> documentation;
 
-void registerStatementCheck(StatementFactory & factory)
-{
-    factory.registerStatement("CHECK TABLE",
+    documentation["CHECK TABLE"] =
     {
         .description = R"DOCS_MD(
 The `CHECK TABLE` query in ClickHouse is used to perform a validation check on a specific table or its partitions. It ensures the integrity of the data by verifying the checksums and other internal data structures.
@@ -230,7 +231,7 @@ SETTINGS check_query_single_value_result = 0
 
 If the checksums.txt file is missing, it can be restored. It will be recalculated and rewritten during the execution of the CHECK TABLE command for the specific partition, and the status will still be reported as 'is_passed = 1'.
 
-You can check all existing `(Replicated)MergeTree` tables at once by using the `CHECK ALL TABLES` query.
+You can check all existing `(Replicated)MergeTree` tables at once by using the `CHECK ALL TABLES` query. Tables the user has no `CHECK` privilege on are skipped.
 
 ```sql
 CHECK ALL TABLES
@@ -268,9 +269,9 @@ If the table is corrupted, you can copy the non-corrupted data to another table.
 CHECK TABLE table_name [PARTITION partition_expression | PART part_name] [FORMAT format] [SETTINGS check_query_single_value_result = (0|1) [, other_settings]]
 )",
         .related = {"CHECK DATABASE", "SYSTEM", "OPTIMIZE"},
-    });
+    };
 
-    factory.registerStatement("CHECK DATABASE",
+    documentation["CHECK DATABASE"] =
     {
         .description = R"DOCS_MD(
 The `CHECK DATABASE` query verifies the health of a database.
@@ -322,7 +323,9 @@ If the catalog cannot be reached, the query throws an exception instead. The exa
 CHECK DATABASE database_name
 )",
         .related = {"CHECK TABLE", "CREATE DATABASE"},
-    });
+    };
+
+    return documentation;
 }
 
 }

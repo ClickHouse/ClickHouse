@@ -1,12 +1,9 @@
 #include <Interpreters/Streaming/Utils.h>
-#include <Core/Block.h>
-#include <Core/ColumnWithTypeAndName.h>
-
-#include <Parsers/IAST.h>
-
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/StorageID.h>
+
+#include <Parsers/IAST.h>
 
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/QueryTreeBuilder.h>
@@ -17,6 +14,9 @@
 #include <Planner/Utils.h>
 
 #include <Storages/StorageDummy.h>
+
+#include <Core/Block.h>
+#include <Core/ColumnWithTypeAndName.h>
 
 namespace DB
 {
@@ -53,6 +53,7 @@ ActionsDAG buildWatermarkActionsDAG(
     collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/false);
 
     auto [dag, _] = buildActionsDAGFromExpressionNode(expression, header.getColumnsWithTypeAndName(), planner_context, {});
+    dag.removeUnusedActions();
     return std::move(dag);
 }
 
@@ -67,6 +68,5 @@ Names collectWatermarkSourceColumns(
 
     return buildWatermarkActionsDAG(watermark_expression, header, context).getRequiredColumnsNames();
 }
-
 
 }

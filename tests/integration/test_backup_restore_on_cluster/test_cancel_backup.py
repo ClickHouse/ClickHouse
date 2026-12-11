@@ -20,6 +20,7 @@ main_configs = [
     "configs/lesser_timeouts.xml",  # Default timeouts are quite big (a few minutes), the tests don't need them to be that big.
     "configs/slow_backups.xml",
     "configs/shutdown_cancel_backups.xml",
+    "configs/allow_concurrent_backups.xml",
 ]
 
 user_configs = [
@@ -410,8 +411,16 @@ class NoTrashChecker:
                         + "')"
                     )
                 )
+            acceptable_errors = set(self.expect_errors) | set(self.allow_errors)
+            if "QUERY_WAS_CANCELLED" in acceptable_errors:
+                # Killing a query tears down its reading pipeline; a not-yet-started asynchronous
+                # marks-loading task then throws ASYNC_LOAD_CANCELED ("Background task for loading
+                # marks was canceled") inside the load_marks_threadpool. The exception never reaches
+                # the client but is still counted in system.errors, so it is a normal side effect
+                # of the cancellation the scenario expects, not trash.
+                acceptable_errors.add("ASYNC_LOAD_CANCELED")
             for error in errors:
-                assert (error in self.expect_errors) or (error in self.allow_errors)
+                assert error in acceptable_errors
                 all_errors.update(errors)
 
         not_found_expected_errors = set(self.expect_errors).difference(all_errors)
@@ -637,7 +646,10 @@ def test_shutdown_cancels_backup():
             "NO_REPLICA_HAS_PART",
         ]
 
-        create_and_fill_table(random_node())
+        # restart_clickhouse() sends SIGTERM through docker exec calls, which can stall for more than
+        # 10 seconds on a busy runner, so the backup must last much longer than that on both nodes.
+        create_and_fill_table(random_node(), num_parts=100)
+        node1.query("SYSTEM SYNC REPLICA ON CLUSTER 'cluster' tbl")
 
         initiator = random_node()
         print(f"Using {get_node_name(initiator)} as initiator")
@@ -654,7 +666,10 @@ def test_shutdown_cancels_backup():
         random_sleep(3)
 
         node_to_restart = random.choice([node1, node2])
-        wait_num_system_processes(node_to_restart, "1+", backup_id=backup_id)
+        # On the initiator, wait for its own part of the backup, not only for the ON CLUSTER query.
+        wait_num_system_processes(
+            node_to_restart, "1+", backup_id=backup_id, is_initial_query=False
+        )
 
         print(f"{get_node_name(node_to_restart)}: Restarting...")
         node_to_restart.restart_clickhouse()  # Must cancel the backup.

@@ -11,12 +11,12 @@ SerializationPtr DataTypeInterval::doGetSerialization(const SerializationInfoSet
 
 bool DataTypeInterval::equals(const IDataType & rhs) const
 {
-    return typeid(rhs) == typeid(*this) && kind == static_cast<const DataTypeInterval &>(rhs).kind;
+    return typeidEquals(typeid(rhs), typeid(*this)) && kind == static_cast<const DataTypeInterval &>(rhs).kind;
 }
 
 void DataTypeInterval::updateHashImpl(SipHash & hash) const
 {
-    hash.update(static_cast<uint8_t>(IntervalKind::Kind(kind)));
+    hash.update(kind.toBinary());
 }
 
 void registerDataTypeInterval(DataTypeFactory & factory)

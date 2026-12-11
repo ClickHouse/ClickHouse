@@ -6,6 +6,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <Processors/QueryPlan/ISourceStep.h>
+#include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/Pipe.h>
 #include <Interpreters/Context.h>
@@ -24,6 +25,7 @@
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Common/FailPoint.h>
 #include <Common/ThrottlerArray.h>
+#include <Common/typeid_cast.h>
 #include <base/sleep.h>
 
 namespace DB
@@ -31,22 +33,27 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
 }
 
 namespace FailPoints
 {
     extern const char merge_tree_sequential_source_sleep_before_read[];
+    extern const char merge_tree_sequential_source_throw_in_constructor[];
 }
 
 namespace Setting
 {
     extern const SettingsNonZeroUInt64 merge_tree_min_read_task_size;
     extern const SettingsNonZeroUInt64 apply_patch_parts_join_cache_buckets;
+    extern const SettingsNonZeroUInt64 filesystem_prefetch_max_memory_usage;
+    extern const SettingsUInt64 filesystem_prefetches_limit;
 }
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool cache_temporarily_for_merges;
     extern const MergeTreeSettingsBool force_read_through_cache_for_merges;
 }
 
@@ -66,14 +73,17 @@ public:
         StorageSnapshotPtr storage_snapshot_,
         MergeTreeReadTaskInfoPtr read_task_info_,
         std::optional<MarkRanges> mark_ranges_,
+        std::shared_ptr<std::atomic<size_t>> filtered_rows_count_,
         bool read_with_direct_io_,
-        bool prefetch);
+        bool allow_remote_fs_prefetch);
 
     ~MergeTreeSequentialSource() override;
 
     String getName() const override { return "MergeTreeSequentialSource"; }
 
     size_t getCurrentMark() const { return current_mark; }
+
+    void prefetchBeginOfRange();
 
 protected:
     Chunk generate() override;
@@ -95,6 +105,10 @@ private:
     MergeTreeReadersChain readers_chain;
     PatchJoinCachePtr patch_join_cache;
 
+    /// Counter of rows filtered out by this source (rows of a projection part
+    /// whose parent rows were dropped by the merge).
+    std::shared_ptr<std::atomic<size_t>> filtered_rows_count;
+
     /// Should read using direct IO
     bool read_with_direct_io;
 
@@ -115,14 +129,16 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
     StorageSnapshotPtr storage_snapshot_,
     MergeTreeReadTaskInfoPtr read_task_info_,
     std::optional<MarkRanges> mark_ranges_,
+    std::shared_ptr<std::atomic<size_t>> filtered_rows_count_,
     bool read_with_direct_io_,
-    bool prefetch)
+    bool allow_remote_fs_prefetch)
     : ISource(std::move(result_header))
     , storage(storage_)
     , storage_snapshot(std::move(storage_snapshot_))
     , read_task_info(std::move(read_task_info_))
     , mark_ranges(std::move(mark_ranges_).value_or(MarkRanges{MarkRange(0, read_task_info->data_part_info->getMarksCount())}))
     , mark_cache(storage.getContext()->getMarkCache())
+    , filtered_rows_count(std::move(filtered_rows_count_))
     , read_with_direct_io(read_with_direct_io_)
 {
     const auto data_part = read_task_info->data_part_info->getDataPart();
@@ -162,9 +178,14 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
     const bool read_if_exists_otherwise_bypass
         = !(*storage.getSettings())[MergeTreeSetting::force_read_through_cache_for_merges];
     read_settings.filesystem_cache_settings.read_if_exists_otherwise_bypass = read_if_exists_otherwise_bypass;
+    read_settings.filesystem_cache_settings.cache_temporarily
+        = read_if_exists_otherwise_bypass && (*storage.getSettings())[MergeTreeSetting::cache_temporarily_for_merges];
 #if ENABLE_DISTRIBUTED_CACHE
     read_settings.distributed_cache_settings.read_if_exists_otherwise_bypass = read_if_exists_otherwise_bypass;
 #endif
+
+    if (!allow_remote_fs_prefetch)
+        read_settings.remote_fs_settings.prefetch = false;
 
     /// It does not make sense to use pthread_threadpool for background merges/mutations
     /// And also to preserve backward compatibility
@@ -185,6 +206,16 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
             break;
     }
 
+    /// One set of readers reads all ranges of this source.
+    MarkRangesPtr read_request_map;
+    std::vector<MarkRangesPtr> patch_read_request_maps;
+    if (read_settings.reader_executor.enabled)
+    {
+        read_request_map = std::make_shared<const MarkRanges>(mark_ranges);
+        for (const auto & ranges : patch_ranges)
+            patch_read_request_maps.push_back(std::make_shared<const MarkRanges>(ranges));
+    }
+
     MergeTreeReadTask::Extras extras =
     {
         .mark_cache = mark_cache.get(),
@@ -193,13 +224,10 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
         .storage_snapshot = storage_snapshot,
     };
 
-    readers = MergeTreeReadTask::createReaders(read_task_info, extras, mark_ranges, patch_ranges);
+    readers = MergeTreeReadTask::createReaders(read_task_info, extras, mark_ranges, patch_ranges, read_request_map, patch_read_request_maps);
 
     if (!readers.prewhere.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Sequential source doesn't support PREWHERE");
-
-    if (prefetch && !data_part->isEmpty())
-        readers.main->prefetchBeginOfRange(Priority{});
 
     auto counters = std::make_shared<ReadStepPerformanceCounters>();
 
@@ -210,6 +238,19 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
     if (!mark_ranges.empty())
         current_mark = mark_ranges.front().begin;
     updateRowsToRead(current_mark);
+
+    /// Used in tests to fail building a pipeline that reads several parts after its first source was created.
+    fiu_do_on(FailPoints::merge_tree_sequential_source_throw_in_constructor,
+    {
+        if (read_task_info->part_index_in_query > 0)
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure in the constructor of the source of part {}", data_part->name);
+    });
+}
+
+void MergeTreeSequentialSource::prefetchBeginOfRange()
+{
+    if (!read_task_info->data_part_info->getDataPart()->isEmpty())
+        readers.main->prefetchBeginOfRange(Priority{});
 }
 
 void MergeTreeSequentialSource::updateRowsToRead(size_t mark_number)
@@ -236,6 +277,13 @@ try
     /// (e.g. applying huge patch parts), to check that shutdown does not wait for it.
     fiu_do_on(FailPoints::merge_tree_sequential_source_sleep_before_read, { sleepForSeconds(10); });
 
+    /// past a gap between ranges the reader resumes at the next range, not at the next mark
+    if (readers_chain.isCurrentRangeFinished() && !mark_ranges.empty() && current_mark < mark_ranges.front().begin)
+    {
+        current_mark = mark_ranges.front().begin;
+        updateRowsToRead(current_mark);
+    }
+
     auto read_result = readers_chain.read(current_rows_to_read, mark_ranges, patch_ranges);
     if (!read_result.num_rows)
         return {};
@@ -254,6 +302,12 @@ try
     const auto & result_header = getPort().getHeader();
     const auto & reader_header = readers_chain.getSampleBlock();
 
+    size_t num_result_rows = read_result.num_rows;
+
+    /// Rows of a projection part whose parent rows were dropped by the merge are filtered out.
+    /// Empty filter means that all rows survive.
+    IColumn::Filter parent_rows_filter;
+
     Columns result_columns;
     result_columns.reserve(result_header.columns());
 
@@ -263,25 +317,54 @@ try
         auto pos = reader_header.getPositionByName(name);
         auto & result_column = result_columns.emplace_back(std::move(read_result.columns[pos]));
 
-        /// When read_task_info->merged_part_offsets we need to adjust parent part offset in projection because it will
-        /// be different when parent has order by column and merge will change order of rows.
+        /// `_parent_part_offset` of projection parts of different parent parts has to point to the merged parent part.
+        /// If the parent merge concatenates the parent parts, the offset is shifted by the part's starting offset,
+        /// otherwise it is translated by `merged_part_offsets`. A merge of the temporary parts of one rebuilt projection
+        /// has no `merged_part_offsets`: their offsets already point to the new parent part.
         if (read_task_info->merged_part_offsets && read_task_info->data_part_info->isProjectionPart() && name == "_parent_part_offset")
         {
             chassert(read_task_info->merged_part_offsets->isFinalized());
 
-            /// Use `IColumn::mutate` instead of `assumeMutableRef` so the column is cloned
-            /// when it is shared. Mutating a shared column in place is a copy-on-write violation.
+            /// `convertToFullColumnIfSparse` on a non-sparse column returns `getPtr()`, which shares
+            /// the same column. We then need unique ownership to mutate the offset data below, so
+            /// route through `IColumn::mutate`, which clones when shared and is a no-op otherwise.
+            /// Hold the mutable pointer locally so the `assert_cast` below can produce a non-const reference.
             auto mutable_column = IColumn::mutate(result_column->convertToFullColumnIfSparse());
             auto & offset_data = assert_cast<ColumnUInt64 &>(*mutable_column).getData();
-            if (read_task_info->merged_part_offsets->isMappingEnabled())
-            {
-                for (auto & offset : offset_data)
-                    offset = (*read_task_info->merged_part_offsets)[read_task_info->part_index_in_query, offset];
-            }
-            else
+            if (isConcatenatedPartOffsets(read_task_info->merged_part_offsets))
             {
                 for (auto & offset : offset_data)
                     offset += read_task_info->part_starting_offset_in_query;
+            }
+            else if (const auto * offsets_with_drops = typeid_cast<const MergedPartOffsetsWithDrops *>(read_task_info->merged_part_offsets.get()))
+            {
+                size_t num_filtered = 0;
+                parent_rows_filter.assign(offset_data.size(), static_cast<UInt8>(1));
+
+                for (size_t row = 0; row < offset_data.size(); ++row)
+                {
+                    auto new_offset = offsets_with_drops->tryGetNewOffset(read_task_info->part_index_in_query, offset_data[row]);
+                    if (new_offset)
+                    {
+                        offset_data[row] = *new_offset;
+                    }
+                    else
+                    {
+                        parent_rows_filter[row] = 0;
+                        ++num_filtered;
+                    }
+                }
+
+                if (num_filtered == 0)
+                    parent_rows_filter.clear();
+                else
+                    num_result_rows -= num_filtered;
+            }
+            else
+            {
+                const auto & offsets = assert_cast<const MergedPartOffsets &>(*read_task_info->merged_part_offsets);
+                for (auto & offset : offset_data)
+                    offset = offsets[read_task_info->part_index_in_query, offset];
             }
             result_column = std::move(mutable_column);
         }
@@ -293,7 +376,18 @@ try
         result_column = std::move(mutable_column);
     }
 
-    auto result = Chunk(std::move(result_columns), read_result.num_rows);
+    if (!parent_rows_filter.empty())
+    {
+        for (auto & result_column : result_columns)
+            result_column = result_column->filter(parent_rows_filter, num_result_rows);
+
+        if (filtered_rows_count)
+            *filtered_rows_count += read_result.num_rows - num_result_rows;
+    }
+
+    /// NOTE: this chunk may have zero rows if all rows were filtered out,
+    /// but it must be returned anyway because an empty chunk finishes the source.
+    auto result = Chunk(std::move(result_columns), num_result_rows);
     /// Part level is useful for next step for merging non-merge tree table
     bool add_part_level = storage.merging_params.mode != MergeTreeData::MergingParams::Ordinary;
 
@@ -305,7 +399,7 @@ try
 catch (...)
 {
     /// Suspicion of the broken part. A part is added to the queue for verification.
-    if (!isRetryableException(std::current_exception()))
+    if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
         read_task_info->data_part_info->reportBroken();
     throw;
 }
@@ -335,7 +429,7 @@ Pipe createMergeTreeSequentialSource(
     std::shared_ptr<std::atomic<size_t>> filtered_rows_count,
     bool apply_deleted_mask,
     bool read_with_direct_io,
-    bool prefetch)
+    bool allow_remote_fs_prefetch)
 {
     auto info = std::make_shared<MergeTreeReadTaskInfo>();
     info->alter_conversions = std::move(alter_conversions);
@@ -348,6 +442,9 @@ Pipe createMergeTreeSequentialSource(
     /// No `SAMPLE` clause reaches this path, so the sample factor is 1 - the same value
     /// `ReadFromMergeTree` publishes for a query without `SAMPLE`.
     info->const_virtual_fields.emplace("_sample_factor", 1.0);
+    /// `_table` and `_database` are constant per table, the same way `ReadFromMergeTree` publishes them.
+    info->const_virtual_fields.emplace("_table", storage.getStorageID().getTableName());
+    info->const_virtual_fields.emplace("_database", storage.getStorageID().getDatabaseName());
 
     /// The part might have some rows masked by lightweight deletes
     bool has_lightweight_delete = info->data_part_info->hasLightweightDelete() || info->alter_conversions->hasLightweightDelete();
@@ -391,8 +488,9 @@ Pipe createMergeTreeSequentialSource(
         storage_snapshot,
         std::move(info),
         std::move(mark_ranges),
+        filtered_rows_count,
         read_with_direct_io,
-        prefetch);
+        allow_remote_fs_prefetch);
 
     Pipe pipe(std::move(column_part_source));
 
@@ -429,7 +527,7 @@ public:
         bool apply_deleted_mask_,
         std::optional<ActionsDAG> filter_,
         bool read_with_direct_io_,
-        bool prefetch_,
+        bool allow_remote_fs_prefetch_,
         ContextPtr context_,
         LoggerPtr log_)
         : ISourceStep(std::make_shared<const Block>(storage_snapshot_->getSampleBlockForColumns(columns_to_read_)))
@@ -444,13 +542,13 @@ public:
         , apply_deleted_mask(apply_deleted_mask_)
         , filter(std::move(filter_))
         , read_with_direct_io(read_with_direct_io_)
-        , prefetch(prefetch_)
+        , allow_remote_fs_prefetch(allow_remote_fs_prefetch_)
         , context(std::move(context_))
         , log(log_)
     {
     }
 
-    String getName() const override { return fmt::format("ReadFromPart({})", data_part.data_part->name); }
+    [[nodiscard]] String getName() const override { return fmt::format("ReadFromPart({})", data_part.data_part->name); }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
@@ -494,12 +592,12 @@ public:
             filtered_rows_count,
             apply_deleted_mask,
             read_with_direct_io,
-            prefetch);
+            allow_remote_fs_prefetch);
 
         pipeline.init(Pipe(std::move(source)));
     }
 
-    QueryPlanStepPtr clone() const override
+    [[nodiscard]] QueryPlanStepPtr clone() const override
     {
         return std::make_unique<ReadFromPart>(
             type,
@@ -513,7 +611,7 @@ public:
             apply_deleted_mask,
             filter.has_value() ? std::make_optional(filter->clone()) : std::nullopt,
             read_with_direct_io,
-            prefetch,
+            allow_remote_fs_prefetch,
             context,
             log);
     }
@@ -530,7 +628,7 @@ private:
     const bool apply_deleted_mask;
     const std::optional<ActionsDAG> filter;
     const bool read_with_direct_io;
-    const bool prefetch;
+    const bool allow_remote_fs_prefetch;
     const ContextPtr context;
     const LoggerPtr log;
 };
@@ -548,7 +646,7 @@ void createReadFromPartStep(
     bool apply_deleted_mask,
     std::optional<ActionsDAG> filter,
     bool read_with_direct_io,
-    bool prefetch,
+    bool allow_remote_fs_prefetch,
     ContextPtr context,
     LoggerPtr log)
 {
@@ -564,11 +662,45 @@ void createReadFromPartStep(
         apply_deleted_mask,
         std::move(filter),
         read_with_direct_io,
-        prefetch,
+        allow_remote_fs_prefetch,
         std::move(context),
         log);
 
     plan.addStep(std::move(reading));
+}
+
+void prefetchMergeTreeSequentialSources(const QueryPipeline & pipeline)
+{
+    for (const auto & processor : pipeline.getProcessors())
+        if (auto * source = typeid_cast<MergeTreeSequentialSource *>(processor.get()))
+            source->prefetchBeginOfRange();
+}
+
+bool canPrefetchInMergeOrMutation(
+    const MergeTreeData & storage,
+    const MergeTreeData::DataPartsVector & parts,
+    const Names & columns_to_read,
+    const ContextPtr & task_context)
+{
+    const auto & settings = task_context->getSettingsRef();
+
+    const size_t prefetches_limit = settings[Setting::filesystem_prefetches_limit];
+    if (prefetches_limit && parts.size() * columns_to_read.size() > prefetches_limit)
+        return false;
+
+    const size_t buffer_size = storage.getContext()->getReadSettings().remote_fs_settings.buffer_size;
+    size_t estimated_memory = 0;
+    for (const auto & part : parts)
+    {
+        for (const auto & column : columns_to_read)
+        {
+            /// 0 if unknown, e.g. in a Compact part.
+            const size_t column_size = part->getColumnSize(column).data_compressed;
+            estimated_memory += 2 * (column_size ? std::min<size_t>(column_size, buffer_size) : buffer_size);
+        }
+    }
+
+    return estimated_memory <= settings[Setting::filesystem_prefetch_max_memory_usage];
 }
 
 }

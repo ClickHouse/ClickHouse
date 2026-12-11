@@ -15,6 +15,14 @@ namespace ErrorCodes
 template <bool reverse>
 struct ArraySplitImpl
 {
+    /// Declarative signature — splits the source array into sub-arrays at
+    /// every position where the lambda returns true (or every position to
+    /// the right of a true, for the reverse variant); the source element
+    /// type becomes the element type of the inner array. Lambda return type
+    /// follows the boolean-predicate convention used by `arrayFilter`.
+    static constexpr auto signature =
+        "(Function((Any, ...), MaybeNullable(UInt8) | NULL | IsNothing), Array(T : Any), ...) -> Array(Array(T))";
+
     static bool needBoolean() { return true; }
     static bool needExpression() { return true; }
     static bool needOneArray() { return false; }
@@ -30,7 +38,7 @@ struct ArraySplitImpl
     {
         const ColumnUInt8 * column_cut = typeid_cast<const ColumnUInt8 *>(&*mapped);
 
-        const IColumn::Offsets & in_offsets = array.getOffsets();
+        IColumn::OffsetsView in_offsets = array.getOffsets();
         auto column_offsets_2 = ColumnArray::ColumnOffsets::create();
         auto column_offsets_1 = ColumnArray::ColumnOffsets::create();
         IColumn::Offsets & out_offsets_2 = column_offsets_2->getData();
@@ -38,7 +46,7 @@ struct ArraySplitImpl
 
         if (column_cut)
         {
-            const IColumn::Filter & cut = column_cut->getData();
+            IColumn::FilterView cut = column_cut->getData();
 
             size_t pos = 0;
 

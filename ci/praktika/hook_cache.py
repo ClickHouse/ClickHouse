@@ -181,7 +181,7 @@ class CacheRunnerHooks:
             # schedule, dispatch, merge_queue) must not reuse a record it
             # produced - otherwise a PR's green result could satisfy e.g. the
             # merge queue's lookup and skip a job the queue must run on the merge
-            # group state (the drift guard). A pull_request run itself may reuse
+            # group state (e.g. the targeted checks). A pull_request run itself may reuse
             # any record. Correctness is unaffected either way: a digest match
             # means identical inputs, so the producing event only encodes how
             # much we trust the result.
@@ -238,7 +238,10 @@ class CacheRunnerHooks:
                 print(f"Reuse artifact [{artifact.name}] from [{record}]")
                 path_prefixes.append(
                     env.get_s3_prefix_static(
-                        record.pr_number, record.branch, record.sha
+                        record.pr_number,
+                        record.branch,
+                        record.sha,
+                        record.workflow,
                     )
                 )
             else:

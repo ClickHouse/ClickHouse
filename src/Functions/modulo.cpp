@@ -4,6 +4,8 @@
 #include <libdivide-config.h>
 #include <libdivide.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -27,7 +29,7 @@ struct ModuloByConstantImpl
     static const constexpr bool allow_string_integer = false;
 
     template <OpCase op_case>
-    static void NO_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, const NullMap * right_nullmap)
+    static void NO_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, std::optional<NullMapView> right_nullmap)
     {
         if constexpr (op_case == OpCase::RightConstant)
         {
@@ -98,11 +100,15 @@ struct ModuloByConstantImpl
         if (static_cast<A>(b) == 0) [[unlikely]]
             throw Exception(ErrorCodes::ILLEGAL_DIVISION, "Division by zero");
 
-        /// Division by min negative value.
+        /// The minimum signed divisor cannot be negated, so use the generic modulo implementation.
         if constexpr (std::is_signed_v<B>)
         {
             if (b == std::numeric_limits<B>::lowest()) [[unlikely]]
-                throw Exception(ErrorCodes::ILLEGAL_DIVISION, "Division by the most negative number");
+            {
+                for (size_t i = 0; i < size; ++i)
+                    dst[i] = Op::template apply<ResultType>(src[i], b);
+                return;
+            }
         }
 
         /// Modulo of division by negative number is the same as the positive number.

@@ -12,6 +12,8 @@
 #include <Interpreters/Context.h>
 #include <Common/assert_cast.h>
 
+#include <optional>
+
 namespace DB
 {
 namespace Setting
@@ -51,7 +53,7 @@ private:
     /// It is possible to track value from previous columns, to calculate continuously across all columns. Not implemented.
 
     template <typename Src, typename Dst>
-    static NO_SANITIZE_UNDEFINED void process(const PaddedPODArray<Src> & src, PaddedPODArray<Dst> & dst, const NullMap * null_map)
+    static NO_SANITIZE_UNDEFINED void process(PaddedSpan<const Src> src, PaddedPODArray<Dst> & dst, std::optional<NullMapView> null_map)
     {
         size_t size = src.size();
         dst.resize(size);
@@ -135,6 +137,8 @@ private:
             f(UInt128());
         else if (which.isUInt256())
             f(UInt256());
+        else if (which.isUInt512())
+            f(UInt512());
         else if (which.isInt8())
             f(Int8());
         else if (which.isInt16())
@@ -147,6 +151,8 @@ private:
             f(Int128());
         else if (which.isInt256())
             f(Int256());
+        else if (which.isInt512())
+            f(Int512());
         else if (which.isFloat32())
             f(Float32());
         else if (which.isFloat64())
@@ -169,43 +175,59 @@ public:
         if (!context->getSettingsRef()[Setting::allow_deprecated_error_prone_window_functions])
             throw Exception(
                 ErrorCodes::DEPRECATED_FUNCTION,
-                "Function {} is deprecated since its usage is error-prone (see docs)."
+                "Function {} is deprecated since its usage is error-prone (see docs). "
                 "Please use proper window function or set `allow_deprecated_error_prone_window_functions` setting to enable it",
                 name);
 
         return std::make_shared<FunctionRunningDifferenceImpl<is_first_line_zero>>();
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    bool isStateful() const override
+    [[nodiscard]] bool isStateful() const override
     {
         return true;
     }
 
-    size_t getNumberOfArguments() const override
+    [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    bool isDeterministic() const override
+    [[nodiscard]] bool isDeterministic() const override
     {
         return false;
     }
 
-    bool isDeterministicInScopeOfQuery() const override
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override
     {
         return false;
     }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    /// Documentation-only — pairwise difference of consecutive rows; result
+    /// widens to fit a signed difference (`UInt8` → `Int16`, `Date` → `Int32`,
+    /// `Float*` → `Float64`, …). The widening rule isn't expressible in the DSL.
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(MaybeNullable(Number | Date | DateTime)) -> MaybeNullable(Number)";
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        DataTypes data_types(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+            data_types[i] = arguments[i].type;
+        return getReturnTypeImpl(data_types);
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         DataTypePtr res;
         dispatchForSourceType(*removeNullable(arguments[0]), [&](auto field_type_tag)
@@ -219,7 +241,7 @@ public:
         return res;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const auto & src = arguments.at(0);
 
@@ -230,12 +252,12 @@ public:
         auto res_column = removeNullable(result_type)->createColumn();
         const auto * src_column = src.column.get();
         ColumnPtr null_map_column = nullptr;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(src_column))
         {
             src_column = &nullable_column->getNestedColumn();
             null_map_column = nullable_column->getNullMapColumnPtr();
-            null_map = &nullable_column->getNullMapData();
+            null_map = nullable_column->getNullMapData();
         }
 
         dispatchForSourceType(*removeNullable(src.type), [&](auto field_type_tag)

@@ -408,7 +408,7 @@ void DictionaryStructure::parseRangeConfiguration(const Poco::Util::AbstractConf
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Dictionary structure 'range_min' and 'range_max' should have same type, "
-            "'range_min' type: {},"
+            "'range_min' type: {}, "
             "'range_max' type: {}",
             range_min_type->getName(),
             range_max_type->getName());
@@ -419,14 +419,16 @@ void DictionaryStructure::parseRangeConfiguration(const Poco::Util::AbstractConf
 
     WhichDataType range_type(range_min->type);
 
-    bool valid_range = range_type.isInt() || range_type.isUInt() || range_type.isDecimal() || range_type.isFloat() || range_type.isEnum()
-        || range_type.isDate() || range_type.isDate32() || range_type.isDateTime() || range_type.isDateTime64();
+    /// The bounds of a range are stored as values of at most 256 bits, see `RangeStorageValues` in `RangeHashedDictionary.h`.
+    bool valid_range = (range_type.isInt() || range_type.isUInt() || range_type.isDecimal() || range_type.isFloat() || range_type.isEnum()
+        || range_type.isDate() || range_type.isDate32() || range_type.isDateTime() || range_type.isDateTime64())
+        && !range_type.isInt512() && !range_type.isUInt512() && !range_type.isDecimal512();
 
     if (!valid_range)
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Dictionary structure type of 'range_min' and 'range_max' should "
-                        "be an Integer, Float, Decimal, Date, Date32, DateTime DateTime64, or Enum."
+                        "be an Integer, Float, Decimal, Date, Date32, DateTime DateTime64, or Enum, of at most 256 bits."
                         " Actual 'range_min' and 'range_max' type is {}",
                         range_min->type->getName());
     }

@@ -22,11 +22,16 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<ArrayFlatten>(); }
 
-    size_t getNumberOfArguments() const override { return 1; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(T : Array) -> Array(innermostArrayElement(T))";
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (!isArray(arguments[0]))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}, expected Array",
@@ -39,7 +44,7 @@ public:
         return std::make_shared<DataTypeArray>(nested_type);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         /** We create an array column with array elements as the most deep elements of nested arrays,
           * and construct offsets by selecting elements of most deep offsets by values of ancestor offsets.
@@ -85,10 +90,10 @@ result: Row 1: [1, 2, 3], Row2: [4]
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} in argument of function 'arrayFlatten'",
                 arguments[0].column->getName());
 
-        const IColumn::Offsets & src_offsets = src_col->getOffsets();
+        IColumn::OffsetsView src_offsets = src_col->getOffsets();
 
         ColumnArray::ColumnOffsets::MutablePtr result_offsets_column;
-        const IColumn::Offsets * prev_offsets = &src_offsets;
+        IColumn::OffsetsView prev_offsets = src_offsets;
         const IColumn * prev_data = &src_col->getData();
 
         while (const ColumnArray * next_col = checkAndGetColumn<ColumnArray>(prev_data))
@@ -98,12 +103,12 @@ result: Row 1: [1, 2, 3], Row2: [4]
 
             IColumn::Offsets & result_offsets = result_offsets_column->getData();
 
-            const IColumn::Offsets * next_offsets = &next_col->getOffsets();
+            IColumn::OffsetsView next_offsets = next_col->getOffsets();
 
             for (size_t i = 0; i < input_rows_count; ++i)
-                result_offsets[i] = (*next_offsets)[(*prev_offsets)[i] - 1];    /// -1 array subscript is Ok, see PaddedPODArray
+                result_offsets[i] = next_offsets[static_cast<ssize_t>(prev_offsets[i]) - 1];    /// -1 array subscript is Ok, see PaddedPODArray
 
-            prev_offsets = &result_offsets;
+            prev_offsets = result_offsets;
             prev_data = &next_col->getData();
         }
 
@@ -113,7 +118,7 @@ result: Row 1: [1, 2, 3], Row2: [4]
     }
 
 private:
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
