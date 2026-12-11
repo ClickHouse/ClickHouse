@@ -4,6 +4,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Core/SortCursor.h>
 #include <Columns/ColumnAggregateFunction.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
@@ -133,6 +134,11 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             key_columns_raw[i] = materialized_columns.back().get();
     }
 
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    /// Only the hashed keys are replaced; `key_columns` keep the original values for finding the sorted ranges.
+    if (group_by_key)
+        replaceNegativeZeros(key_columns_raw, materialized_columns);
+
     Aggregator::NestedColumnsHolder nested_columns_holder;
     Aggregator::AggregateFunctionInstructions aggregate_function_instructions;
     if (!params->params.only_merge)
@@ -169,14 +175,15 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
 
     Int64 current_memory_usage = 0;
 
-    Aggregator::AggregateColumnsConstData aggregate_columns_data(params->params.aggregates_size);
+    Aggregator::AggregateColumnsConstData aggregate_columns_data;
     if (params->params.only_merge)
     {
-        for (size_t i = 0, j = 0; i < columns.size(); ++i)
+        aggregate_columns_data.reserve(params->params.aggregates_size);
+        for (size_t i = 0; i < columns.size(); ++i)
         {
             if (!aggregates_mask[i])
                 continue;
-            aggregate_columns_data[j++] = &typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData();
+            aggregate_columns_data.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData());
         }
     }
 

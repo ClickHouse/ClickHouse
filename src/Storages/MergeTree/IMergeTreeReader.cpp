@@ -8,6 +8,7 @@
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #if CLICKHOUSE_CLOUD
 #include <Storages/MergeTree/BorrowedMergeTreeDataPartInfoForReader.h>
 #endif
@@ -23,7 +24,8 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeObject.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
+#include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/getColumnFromBlock.h>
@@ -618,7 +620,9 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         DataTypePtr type_in_part = required_column.getTypeInStorage();
         DataTypePtr requested_type_in_part = required_column.type;
         bool frozen = false;
-        if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty())
+        /// A subcolumn the marker type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
+        if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty()
+            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second))
         {
             type_in_part = DataTypeFactory::instance().get(missing->type_name);
             requested_type_in_part = name_pair.second.empty()
@@ -640,7 +644,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     /// column is always dense) so it does not interfere with the Default/Sparse kind stack of ordinary columns.
     const auto & type_in_storage = required_column.getTypeInStorage();
     if (const auto * custom = type_in_storage->getCustomSerialization();
-        custom && typeid(*custom) == typeid(SerializationQuantizedVector))
+        custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector)))
     {
         auto serialization = type_in_storage->getDefaultSerialization();
         if (required_column.isSubcolumn())
@@ -681,6 +685,13 @@ bool IMergeTreeReader::hasSubcolumnInPart(const String & name_in_part, const IDa
         return type_in_part.tryGetSubcolumnType(subcolumn_name, serialization_in_part) != nullptr;
 
     return type_in_part.hasSubcolumn(subcolumn_name);
+}
+
+UInt64 IMergeTreeReader::getReadRangesPartHash()
+{
+    if (!read_ranges_part_hash)
+        read_ranges_part_hash = sipHash64(data_part_info_for_read->getDataPartStorage()->getFullPath());
+    return *read_ranges_part_hash;
 }
 
 void IMergeTreeReader::initColumnsCache(bool can_read)
@@ -759,7 +770,7 @@ void IMergeTreeReader::addPendingColumnsCacheEntry(size_t pos, size_t first_mark
 {
     auto entry = makeColumnsCacheEntry();
     {
-        MemoryTrackerBlockerInThread not_charged_to_query_or_user;
+        ServerOwnedMemoryScope not_charged_to_query_or_user;
         entry->part_name = columns_cache_part_name;
         entry->column_name = requested_column_names[pos];
     }

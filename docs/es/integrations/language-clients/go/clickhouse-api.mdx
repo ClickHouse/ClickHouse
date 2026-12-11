@@ -233,44 +233,105 @@ Al igual que en la inserción, el método Scan requiere que las variables de des
 
 Por último, tenga en cuenta la posibilidad de pasar un `Context` a los métodos `Query` y `QueryRow`. Esto puede usarse para configuraciones a nivel de consulta; consulte [Using Context](#using-context) para obtener más detalles.
 
-## Insert asíncrono {#async-insert}
+## Inserción asíncrona {#async-insert}
 
-Las inserciones asíncronas son compatibles mediante el método Async. Esto permite al usuario especificar si el cliente debe esperar a que el servidor complete la inserción o si debe responder una vez recibidos los datos. Esto controla de forma efectiva el parámetro [wait&#95;for&#95;async&#95;insert](/es/reference/settings/session-settings#wait_for_async_insert).
+Con la [inserción asíncrona](https://clickhouse.com/docs/concepts/features/operations/insert/asyncinserts), el servidor acumula en un búfer los datos de muchas inserciones pequeñas y los escribe de una sola vez. Dos ajustes del servidor la controlan:
+
+* [`async_insert`](/es/reference/settings/session-settings#async_insert): `1` habilita la inserción asíncrona. `0` la deshabilita.
+* [`wait_for_async_insert`](/es/reference/settings/session-settings#wait_for_async_insert): con `1`, el servidor envía la respuesta después de escribir los datos. Con `0`, el servidor envía la respuesta en cuanto recibe los datos.
+
+Configure estos ajustes con `WithSettings`. Se aplican a `Exec` y a los lotes de `PrepareBatch`, tanto en el protocolo Native como en el HTTP.
 
 ```go
-conn, err := GetNativeConnection(nil, nil, nil)
-if err != nil {
-    return err
-}
-ctx := context.Background()
-if err := clickhouse_tests.CheckMinServerServerVersion(conn, 21, 12, 0); err != nil {
-    return nil
-}
-defer func() {
-    conn.Exec(ctx, "DROP TABLE example")
-}()
-conn.Exec(ctx, `DROP TABLE IF EXISTS example`)
-const ddl = `
-    CREATE TABLE example (
-            Col1 UInt64
-        , Col2 String
-        , Col3 Array(UInt8)
-        , Col4 DateTime
-    ) ENGINE = Memory
-`
-if err := conn.Exec(ctx, ddl); err != nil {
-    return err
-}
+ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
+    "async_insert":          1,
+    "wait_for_async_insert": 1,
+}))
 for i := 0; i < 100; i++ {
-    if err := conn.AsyncInsert(ctx, fmt.Sprintf(`INSERT INTO example VALUES (
-        %d, '%s', [1, 2, 3, 4, 5, 6, 7, 8, 9], now()
-    )`, i, "Golang SQL database driver"), false); err != nil {
+    if err := conn.Exec(ctx, `INSERT INTO example VALUES (?, ?, [1, 2, 3, 4, 5, 6, 7, 8, 9], now())`,
+        i, "Golang SQL database driver"); err != nil {
         return err
     }
 }
 ```
 
-[Ejemplo completo](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async.go)
+[Ejemplo completo](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async_native.go)
+
+Si `wait_for_async_insert` es `0`, la inserción es rápida, pero el Client no recibe los errores de inserción. Consulte los errores en `system.asynchronous_insert_log`.
+
+### Inserción asíncrona con un lote {#async-insert-batch}
+
+Un lote utiliza únicamente el contexto que se pasa a `PrepareBatch`. `Send` envía el lote con los ajustes de ese contexto.
+
+```go
+ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
+    "async_insert":          1,
+    "wait_for_async_insert": 1,
+}))
+batch, err := conn.PrepareBatch(ctx, "INSERT INTO example") // the settings must be on this context
+if err != nil {
+    return err
+}
+for i := 0; i < 100; i++ {
+    if err := batch.Append(uint64(i), "Golang SQL database driver", []uint8{1, 2, 3, 4, 5, 6, 7, 8, 9}, time.Now()); err != nil {
+        return err
+    }
+}
+return batch.Send()
+```
+
+[Ejemplo completo](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async_native.go)
+
+### La inserción asíncrona es el comportamiento predeterminado en ClickHouse 26.2 y versiones posteriores {#async-insert-default}
+
+ClickHouse 26.2 y versiones posteriores establecen `async_insert=1` y `wait_for_async_insert=1` de forma predeterminada. Por lo tanto, el servidor no escribe un `INSERT` de inmediato, sino que mantiene los datos en un búfer durante al menos `async_insert_busy_timeout_min_ms` (50 ms de forma predeterminada). Si las inserciones llegan con frecuencia, el servidor aumenta este tiempo hasta `async_insert_busy_timeout_max_ms` (200 ms de forma predeterminada). Después, escribe el búfer y envía la respuesta.
+
+Con una tasa de inserción baja, cada `INSERT` tarda 50 ms o más. Esto ocurre con los protocolos Native y HTTP y con todos los Clients. El retraso se produce una vez por cada `INSERT`, no por cada fila.
+
+Si envía una fila en cada llamada a `Exec`, una goroutine solo puede realizar aproximadamente entre 5 y 20 inserciones por segundo. Para evitarlo, siga uno de estos pasos:
+
+* Envíe muchas filas en un solo `INSERT` con `PrepareBatch`.
+* Desactive la inserción asíncrona para la consulta:
+
+  ```go
+  ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
+      "async_insert": 0,
+  }))
+  if err := conn.Exec(ctx, "INSERT INTO example VALUES (1)"); err != nil {
+      return err
+  }
+  ```
+
+  Para desactivar la inserción asíncrona en todas las consultas, establezca `"async_insert": 0` en `Options.Settings`.
+* Establezca `wait_for_async_insert` en `0`. La inserción es rápida, pero el Client no recibe los errores de inserción.
+
+### `WithAsync` y `AsyncInsert` están obsoletos {#async-insert-deprecated}
+
+`WithAsync`, `WithStdAsync` y `Conn.AsyncInsert` están obsoletos y se eliminarán en la próxima versión principal. Solo establecen los dos ajustes anteriores, y `WithAsync(false)` no desactiva la inserción asíncrona: establece `async_insert=1` y `wait_for_async_insert=0`, por lo que el Client no recibe los errores de inserción.
+
+| Obsoleto                                                    | Reemplazo                                                                                                                                                                                       |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WithAsync(true)`                                           | `WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 1})`. En ClickHouse 26.2 y versiones posteriores, con los ajustes del servidor predeterminados, puede eliminarlo. |
+| `WithAsync(false)`, `WithStdAsync(false)`                   | `WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 0})`                                                                                                              |
+| `conn.AsyncInsert(ctx, query, wait)`                        | `conn.Exec(ctx, query)` con los ajustes anteriores en `ctx`                                                                                                                                     |
+| Sin equivalente anterior: desactivar la inserción asíncrona | `WithSettings(clickhouse.Settings{"async_insert": 0})`                                                                                                                                          |
+
+`WithSettings` reemplaza los ajustes de un `WithSettings` anterior; no los fusiona. Si ya utiliza `WithSettings`, añada los ajustes de inserción asíncrona al mismo mapa `Settings`. Si utiliza dos opciones `WithSettings`, el servidor no recibe los ajustes de la primera:
+
+```go
+// Incorrect: the second WithSettings removes async_insert and wait_for_async_insert.
+ctx = clickhouse.Context(ctx,
+    clickhouse.WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 1}),
+    clickhouse.WithSettings(clickhouse.Settings{"log_comment": "import"}),
+)
+
+// Correct: all settings are in one map.
+ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+    "async_insert":          1,
+    "wait_for_async_insert": 1,
+    "log_comment":           "import",
+}))
+```
 
 ## Inserción columnar {#columnar-insert}
 
@@ -545,12 +606,12 @@ if err != nil {
 if err := clickhouse_tests.CheckMinServerServerVersion(conn, 22, 6, 1); err != nil {
     return nil
 }
-// podemos usar el contexto para pasar configuraciones a una llamada de API específica
+// we can use context to pass settings to a specific API call
 ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
     "async_insert": "1",
 }))
 
-// las consultas pueden cancelarse usando el contexto
+// queries can be cancelled using the context
 ctx, cancel := context.WithCancel(context.Background())
 go func() {
     cancel()
@@ -559,15 +620,15 @@ if err = conn.QueryRow(ctx, "SELECT sleep(3)").Scan(); err == nil {
     return fmt.Errorf("expected cancel")
 }
 
-// establecer un límite de tiempo para una consulta - esto cancelará la consulta cuando se alcance el tiempo absoluto.
-// las consultas continuarán hasta completarse en ClickHouse
+// set a deadline for a query - this will cancel the query after the absolute time is reached.
+// queries will continue to completion in ClickHouse
 ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 defer cancel()
 if err := conn.Ping(ctx); err == nil {
-    return fmt.Errorf("expected deadline exceeeded")
+    return fmt.Errorf("expected deadline exceeded")
 }
 
-// establecer un id de consulta para facilitar el rastreo de consultas en los logs, p. ej. ver system.query_log
+// set a query id to assist tracing queries in logs e.g. see system.query_log
 var one uint8
 queryId, _ := uuid.NewUUID()
 ctx = clickhouse.Context(context.Background(), clickhouse.WithQueryID(queryId.String()))
@@ -580,7 +641,7 @@ defer func() {
     conn.Exec(context.Background(), "DROP QUOTA IF EXISTS foobar")
 }()
 ctx = clickhouse.Context(context.Background(), clickhouse.WithQuotaKey("abcde"))
-// establecer una clave de cuota - primero crear la cuota
+// set a quota key - first create the quota
 if err = conn.Exec(ctx, "CREATE QUOTA IF NOT EXISTS foobar KEYED BY client_key FOR INTERVAL 1 minute MAX queries = 5 TO default"); err != nil {
     return err
 }
