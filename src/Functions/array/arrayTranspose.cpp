@@ -76,8 +76,8 @@ public:
                 outer_col->getData().getName(), getName());
 
         const IColumn & src_data = inner_col->getData();
-        const ColumnArray::Offsets & outer_offsets = outer_col->getOffsets();
-        const ColumnArray::Offsets & inner_offsets = inner_col->getOffsets();
+        ColumnArray::OffsetsView outer_offsets = outer_col->getOffsets();
+        ColumnArray::OffsetsView inner_offsets = inner_col->getOffsets();
 
         /// Validate that all inner arrays in each row have equal size, and compute the total
         /// number of result inner arrays (sum of inner_size across rows) for exact reservation.
@@ -307,7 +307,7 @@ private:
         if (!src_col)
             return false;
 
-        const PaddedPODArray<T> & src_vec = src_col->getData();
+        PaddedSpan<const T> src_vec = src_col->getData();
         PaddedPODArray<T> & res_vec = typeid_cast<ColumnType &>(res_data).getData();
         res_vec.resize(src_vec.size());
 
@@ -354,7 +354,7 @@ private:
             return false;
 
         const size_t n = src_col->getN();
-        const ColumnFixedString::Chars & src_chars = src_col->getChars();
+        ColumnFixedString::CharsView src_chars = src_col->getChars();
         ColumnFixedString::Chars & res_chars = typeid_cast<ColumnFixedString &>(res_data).getChars();
         res_chars.resize(src_chars.size());
 
@@ -403,8 +403,8 @@ private:
         if (!src_col)
             return false;
 
-        const ColumnString::Chars & src_chars = src_col->getChars();
-        const ColumnString::Offsets & src_string_offsets = src_col->getOffsets();
+        ColumnString::CharsView src_chars = src_col->getChars();
+        ColumnString::OffsetsView src_string_offsets = src_col->getOffsets();
 
         ColumnString & res_col = typeid_cast<ColumnString &>(res_data);
         ColumnString::Chars & res_chars = res_col.getChars();
