@@ -3,6 +3,8 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/AggregationUtils.h>
@@ -160,14 +162,15 @@ public:
         if (arguments.empty())
             return;
 
-        const auto * condition_node = arguments.back()->as<ConstantNode>();
-        if (!condition_node || tryGetConstantCondition(*condition_node) != true)
-            return;
-
-        /// Only the outermost combinator takes the condition as the last argument.
+        /// Only the outermost combinator takes the condition as the last argument. It is checked first, because the last
+        /// argument of another function can be a constant too large to be a `Field`.
         const auto & function_name = function_node->getFunctionName();
         auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(function_name);
         if (!combinator || combinator->getName() != "If")
+            return;
+
+        const auto * condition_node = arguments.back()->as<ConstantNode>();
+        if (!condition_node || tryGetConstantCondition(*condition_node) != true)
             return;
 
         DataTypes argument_types;
@@ -179,7 +182,10 @@ public:
         const auto name = function_name.substr(0, function_name.size() - combinator->getName().size());
         /// The shards of a distributed query resolve the name again, and a renamed function is another one:
         /// `countDistinct` is `count_distinct_implementation`, but `countDistinctIf` may be the exact `count` with -Distinct.
-        if (QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(name, NullsAction::EMPTY, argument_types, parameters, getContext()) != name)
+        /// A user defined function of that name is resolved before an aggregate function.
+        if (QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(name, NullsAction::EMPTY, argument_types, parameters, getContext()) != name
+            || UserDefinedSQLFunctionFactory::instance().has(name)
+            || UserDefinedExecutableFunctionFactory::has(name, getContext())) /// NOLINT(readability-static-accessed-through-instance)
             return;
 
         AggregateFunctionProperties properties;

@@ -19,5 +19,9 @@ projection
 0	135
 1	145
 2	155
+large constant
+1	1	1
+user defined function
+SELECT avgArrayOrDefaultIf(array(__table1.number), 1) AS `avgArrayOrDefaultIf([number], 1)`\nFROM numbers(3) AS __table1
 if keeps the type
 {"integer_condition":1,"bool_condition":1,"column_condition":1}
