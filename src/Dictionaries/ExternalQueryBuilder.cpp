@@ -599,11 +599,9 @@ void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t r
         }
         else if (method == CLICKHOUSE_INDEXED_FLOAT_IN_WITH_TUPLES && isFloat(type) && !key_columns[i]->isNullAt(row))
         {
-            writeString("CAST(", out);
-            writeKeyValue(i, *key_columns[i], row, method, out);
-            writeString(" AS ", out);
-            writeString(type->getName(), out);
-            writeChar(')', out);
+            /// Emit the exact binary value as a `Float64` literal, keeping large
+            /// tuple sets compact without a `CAST` expression for every key.
+            writeFloatText(key_columns[i]->getFloat64(row), out, true);
         }
         else
             writeKeyValue(i, *key_columns[i], row, method, out);
