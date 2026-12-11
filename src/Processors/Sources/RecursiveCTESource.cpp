@@ -18,6 +18,7 @@
 #include <Interpreters/QueryExecutionCounters.h>
 
 #include <Analyzer/AggregationUtils.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/UnionNode.h>
@@ -77,20 +78,42 @@ VectorWithMemoryTracking<TableNode *> collectTableNodesWithTemporaryTableName(co
     return result;
 }
 
-/// An aggregate over empty input or an `ORDER BY ... WITH FILL` can still produce rows.
 bool isEmptyRecursiveMember(const QueryTreeNodePtr & member)
 {
     const auto * query = member->as<QueryNode>();
-    if (!query || tryExtractConstantFromConditionNode(query->getWhere()) != false)
+    if (!query)
         return false;
 
-    if (query->hasGroupBy() || query->isGroupByWithGroupingSets() || hasAggregateFunctionNodes(member))
-        return false;
-
-    const auto & order_by = query->getOrderBy().getNodes();
-    return std::ranges::none_of(order_by, [](const QueryTreeNodePtr & sort_node)
+    const auto is_always_false = [](const QueryTreeNodePtr & condition)
     {
-        return sort_node->as<SortNode &>().withFill();
+        return tryExtractConstantFromConditionNode(condition) == false;
+    };
+
+    const bool filtered_after_aggregation = is_always_false(query->getHaving()) || is_always_false(query->getQualify());
+    if (!filtered_after_aggregation && !is_always_false(query->getWhere()))
+        return false;
+
+    /// `ORDER BY ... WITH FILL` can produce rows after filtering.
+    if (std::ranges::any_of(query->getOrderBy().getNodes(), [](const QueryTreeNodePtr & sort_node)
+        {
+            return sort_node->as<SortNode &>().withFill();
+        }))
+        return false;
+
+    if (filtered_after_aggregation)
+        return true;
+
+    /// An aggregate over empty input may produce a row for a group with no keys.
+    if (query->isGroupByWithGroupingSets() || query->isGroupByWithRollup() || query->isGroupByWithCube())
+        return false;
+
+    if (!hasAggregateFunctionNodes(member))
+        return true;
+
+    /// The planner can remove constant grouping keys. An ordinary group with a non-constant key needs input rows.
+    return std::ranges::any_of(query->getGroupBy().getNodes(), [](const QueryTreeNodePtr & key)
+    {
+        return !key->as<ConstantNode>();
     });
 }
 
