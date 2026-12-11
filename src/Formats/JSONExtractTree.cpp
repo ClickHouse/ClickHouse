@@ -1998,6 +1998,9 @@ public:
                     column_variant.getOffsets().push_back(variant.size() - 1);
                     return true;
                 }
+
+                if (narrow_float_overflow)
+                    any_narrow_float_overflow = true;
             }
         }
 
@@ -2024,6 +2027,9 @@ public:
                 column_variant.getOffsets().push_back(variant.size() - 1);
                 return true;
             }
+
+            if (narrow_float_overflow)
+                any_narrow_float_overflow = true;
         }
 
         /// Let an enclosing `Variant` alternative holding this node be rejected too.
