@@ -137,7 +137,7 @@ void registerTableFunctionRemote(TableFunctionFactory & factory)
     factory.registerFunction("remote", {[] () -> TableFunctionPtr { return std::make_shared<TableFunctionRemote>("remote"); }, {.description = R"DOCS_MD(
 Table function `remote` allows to access remote servers on-the-fly, i.e. without creating a [Distributed](/reference/engines/table-engines/special/distributed) table. Table function `remoteSecure` is same as `remote` but over a secure connection.
 
-Since version 26.12, `remoteSecure` presents the client certificate of the server (`openSSL.client`) only when the setting `allow_server_credentials_in_user_queries` is enabled, when the host, port and user come from a named collection of the server configuration, or in `clickhouse-local`.
+Since version 26.12, `remoteSecure` does not present the client certificate of the server (`openSSL.client`) to hosts and users named by the query. It still presents it to a cluster of `remote_servers` given by name. It also presents it through a named collection of the server configuration that sets `host` and `port` (not `addresses_expr`), unless the query overrides `host`, `port` or `user`. With the setting `allow_server_credentials_in_user_queries` enabled, or in `clickhouse-local`, it always presents it.
 
 Both functions can be used in `SELECT` and `INSERT` queries when the target is an ordinary `db`/`table`. When the target is itself a table function (for example `remote('127.0.0.1', numbers(10))`), the table is read-only: there is no remote table to insert into, so `INSERT` is rejected with a `NOT_IMPLEMENTED` exception.
 
