@@ -22,7 +22,9 @@ CREATE TABLE dist AS secrets ENGINE = Distributed(test_cluster_interserver_secre
 
 CREATE TABLE src (k UInt8) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE dst (s String) ENGINE = MergeTree ORDER BY s;
-CREATE MATERIALIZED VIEW mv TO dst AS SELECT d.s AS s FROM src INNER JOIN dist AS d USING k;
+-- A read shipped to a shard as a serialized query plan does not apply the row policy there:
+-- https://github.com/ClickHouse/ClickHouse/issues/112891
+CREATE MATERIALIZED VIEW mv TO dst AS SELECT d.s AS s FROM src INNER JOIN dist AS d USING k SETTINGS serialize_query_plan = 0;
 CREATE TABLE buf AS src ENGINE = Buffer(currentDatabase(), src, 1, 100, 100, 1000000, 1000000, 100000000, 100000000);
 
 CREATE USER ${user};
