@@ -24,7 +24,13 @@ SELECT aiRelevance('x', 'y') SETTINGS allow_experimental_ai_relevance_function =
 WITH (x -> x + 1) AS aiGenerate SELECT arrayMap(aiGenerate, [1]);
 WITH (x -> x + 1) AS aiEmbed SELECT arrayMap(aiEmbed, [1]);
 WITH (x -> x + 1) AS aiSimilarity SELECT arrayMap(aiSimilarity, [1]);
+WITH (x -> x + 1) AS aiRelevance SELECT arrayMap(aiRelevance, [1]) SETTINGS allow_experimental_ai_relevance_function = 1;
 SELECT arrayMap(aiGenerate, [x]) FROM (SELECT '' AS x WHERE 0); -- { serverError SUPPORT_IS_DISABLED }
 
 -- Enabled: the function is created and fails later, on the missing credentials.
 SELECT aiGenerate(x) FROM (SELECT '' AS x WHERE 0) SETTINGS allow_ai_functions = 1; -- { serverError BAD_ARGUMENTS }
+
+-- Nor does it need `allow_experimental_ai_relevance_function`, unlike the function.
+SET allow_ai_functions = 1, allow_experimental_ai_relevance_function = 0;
+WITH (x -> x + 1) AS aiRelevance SELECT arrayMap(aiRelevance, [1]);
+SELECT arrayMap(aiRelevance, [x]) FROM (SELECT '' AS x WHERE 0); -- { serverError SUPPORT_IS_DISABLED }

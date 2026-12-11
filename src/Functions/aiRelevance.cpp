@@ -2,6 +2,7 @@
 #include <Functions/AI/AIQuotaTracker.h>
 #include <Functions/AI/AIRequestExecutor.h>
 #include <Functions/AI/IAIProvider.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionBaseAI.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -59,23 +60,26 @@ public:
 
     static FunctionPtr create(ContextPtr context)
     {
+        return std::make_shared<FunctionAiRelevance>(context);
+    }
+
+    explicit FunctionAiRelevance(ContextPtr context_) : context(context_), access_check(context_) {}
+
+    [[nodiscard]] String getName() const override { return name; }
+
+    void checkAccessOnBuild() const override
+    {
+        access_check.check(AccessType::aiRelevance);
+
         if (!context->getSettingsRef()[Setting::allow_experimental_ai_relevance_function])
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "Function '{}' is experimental. Set `allow_experimental_ai_relevance_function` setting to enable it",
                 name);
 
-        context->checkAccess(AccessType::aiRelevance);
-        return std::make_shared<FunctionAiRelevance>(context);
-    }
-
-    explicit FunctionAiRelevance(ContextPtr context_)
-        : context(context_)
-    {
         FunctionBaseAI::throwIfNotAllowed(context);
     }
 
-    [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
@@ -260,6 +264,7 @@ private:
     }
 
     ContextPtr context;
+    FunctionAccessCheck access_check;
     [[nodiscard]] ContextPtr getContext() const { return context; }
 };
 
