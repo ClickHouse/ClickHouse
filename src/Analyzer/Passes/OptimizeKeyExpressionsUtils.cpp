@@ -43,7 +43,7 @@ bool keyArgumentTypesAreAllowed(const ColumnsWithTypeAndName & columns, bool all
 }
 
 bool isExpressionFunctionOfKeys(
-    const QueryTreeNodePtr & node, const QueryTreeNodePtrWithHashSet & keys, const QueryTreeNodes & aggregation_keys)
+    const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & keys, const QueryTreeNodes & aggregation_keys)
 {
     auto is_aggregation_key = [&](const QueryTreeNodePtr & candidate)
     { return !aggregation_keys.empty() && isGroupByKeyAfterAggregation(candidate, aggregation_keys); };
@@ -119,9 +119,9 @@ bool isExpressionFunctionOfKeys(
 }
 
 void removeKeysThatAreFunctionsOfOtherKeys(
-    QueryTreeNodes & keys, const QueryTreeNodes & aggregation_keys, const QueryTreeNodePtrWithHashIgnoreAliasesSet & keys_to_keep)
+    QueryTreeNodes & keys, const QueryTreeNodes & aggregation_keys, const QueryTreeNodePtrWithLocalHashIgnoreAliasesSet & keys_to_keep)
 {
-    QueryTreeNodePtrWithHashSet key_set(keys.begin(), keys.end());
+    QueryTreeNodePtrWithLocalHashSet key_set(keys.begin(), keys.end());
 
     QueryTreeNodes new_keys;
     new_keys.reserve(keys.size());
@@ -135,7 +135,7 @@ void removeKeysThatAreFunctionsOfOtherKeys(
 }
 
 QueryTreeNodes unwrapInjectiveFunctionsInKeys(
-    const QueryTreeNodes & keys, bool allow_suspicious_types, const QueryTreeNodePtrWithHashIgnoreAliasesSet * keys_to_keep)
+    const QueryTreeNodes & keys, bool allow_suspicious_types, const QueryTreeNodePtrWithLocalHashIgnoreAliasesSet * keys_to_keep)
 {
     QueryTreeNodes new_keys;
     new_keys.reserve(keys.size());
@@ -183,9 +183,9 @@ QueryTreeNodes unwrapInjectiveFunctionsInKeys(
     return new_keys;
 }
 
-QueryTreeNodePtrWithHashIgnoreAliasesSet getGroupingFunctionArguments(const QueryNode & query_node)
+QueryTreeNodePtrWithLocalHashIgnoreAliasesSet getGroupingFunctionArguments(const QueryNode & query_node)
 {
-    QueryTreeNodePtrWithHashIgnoreAliasesSet arguments;
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet arguments;
     QueryTreeNodes nodes_to_visit;
     for (const auto & clause : query_node.getChildren())
         if (clause != query_node.getJoinTreeNode())

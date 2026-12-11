@@ -19,16 +19,16 @@ class QueryNode;
 /// key can be dropped without changing the grouping. The values of `aggregation_keys` are not
 /// computed from the columns they read.
 bool isExpressionFunctionOfKeys(
-    const QueryTreeNodePtr & node, const QueryTreeNodePtrWithHashSet & keys, const QueryTreeNodes & aggregation_keys = {});
+    const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & keys, const QueryTreeNodes & aggregation_keys = {});
 
 /// Removes, in place, every key that is a function of the other keys.
 void removeKeysThatAreFunctionsOfOtherKeys(
     QueryTreeNodes & keys,
     const QueryTreeNodes & aggregation_keys = {},
-    const QueryTreeNodePtrWithHashIgnoreAliasesSet & keys_to_keep = {});
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesSet & keys_to_keep = {});
 
 /// The arguments of the functions `grouping` of `query_node`, which must be `GROUP BY` keys.
-QueryTreeNodePtrWithHashIgnoreAliasesSet getGroupingFunctionArguments(const QueryNode & query_node);
+QueryTreeNodePtrWithLocalHashIgnoreAliasesSet getGroupingFunctionArguments(const QueryNode & query_node);
 
 /// Returns a new key list with injective functions replaced by their non-constant arguments. An
 /// injective function gives the same grouping as its arguments, so the result does not change. When
@@ -37,7 +37,7 @@ QueryTreeNodePtrWithHashIgnoreAliasesSet getGroupingFunctionArguments(const Quer
 /// is not unwrapped further: `LIMIT BY` runs after aggregation, so it must not be rewritten past a
 /// `GROUP BY` key into columns that no longer exist there.
 QueryTreeNodes unwrapInjectiveFunctionsInKeys(
-    const QueryTreeNodes & keys, bool allow_suspicious_types, const QueryTreeNodePtrWithHashIgnoreAliasesSet * keys_to_keep = nullptr);
+    const QueryTreeNodes & keys, bool allow_suspicious_types, const QueryTreeNodePtrWithLocalHashIgnoreAliasesSet * keys_to_keep = nullptr);
 
 /// The `GROUP BY` keys of `query_node`, of all grouping sets.
 QueryTreeNodes getGroupByKeys(const QueryNode & query_node);

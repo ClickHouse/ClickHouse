@@ -43,11 +43,11 @@ public:
 
     struct GroupByKeys
     {
-        QueryTreeNodePtrWithHashSet keys;
+        QueryTreeNodePtrWithLocalHashSet keys;
         /// Keys that are not in every grouping set, and the subexpressions of all keys. Other keys have default values in the sets
         /// without them, also if they are functions of `keys`: neither `max(negate(x))` nor `negate(max(x))` may become the key
         /// `negate(x)`. And `max(x) + y` may not become the key `x + y` if `y` is such a key.
-        QueryTreeNodePtrWithHashIgnoreAliasesSet parts_of_other_keys;
+        QueryTreeNodePtrWithLocalHashIgnoreAliasesSet parts_of_other_keys;
         /// `WITH FILL` generates different values for a key and for an aggregate function of it. Filters are calculated before that.
         bool only_in_filters = false;
     };
@@ -130,8 +130,8 @@ public:
         }
         else
         {
-            QueryTreeNodePtrWithHashSet group_by_keys;
-            QueryTreeNodePtrWithHashSet keys_of_some_sets;
+            QueryTreeNodePtrWithLocalHashSet group_by_keys;
+            QueryTreeNodePtrWithLocalHashSet keys_of_some_sets;
             bool first_grouping_set = true;
             for (auto & group_key : query_node->getGroupBy().getNodes())
             {
@@ -148,7 +148,7 @@ public:
                     }
                     else
                     {
-                        QueryTreeNodePtrWithHashSet common_keys_set;
+                        QueryTreeNodePtrWithLocalHashSet common_keys_set;
                         for (auto & group_elem : list->getNodes())
                         {
                             if (group_by_keys.contains(group_elem))
@@ -166,7 +166,7 @@ public:
             for (const auto & group_key : group_by_keys)
                 keys_of_some_sets.erase(group_key);
 
-            QueryTreeNodePtrWithHashIgnoreAliasesSet parts_of_other_keys;
+            QueryTreeNodePtrWithLocalHashIgnoreAliasesSet parts_of_other_keys;
             QueryTreeNodes nodes_to_visit;
             for (const auto & group_key : keys_of_some_sets)
                 nodes_to_visit.push_back(group_key.node);

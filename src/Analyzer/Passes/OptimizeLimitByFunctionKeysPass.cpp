@@ -37,7 +37,7 @@ public:
         /// A `GROUP BY` key is not a function of other ones in subtotals: it can have a default value there.
         const bool has_subtotals = query->isGroupByWithRollup() || query->isGroupByWithCube() || query->isGroupByWithGroupingSets();
         auto & keys = query->getLimitBy().getNodes();
-        const QueryTreeNodePtrWithHashSet all_keys(keys.begin(), keys.end());
+        const QueryTreeNodePtrWithLocalHashSet all_keys(keys.begin(), keys.end());
         removeKeysThatAreFunctionsOfOtherKeys(keys, has_subtotals ? getGroupByKeys(*query) : QueryTreeNodes{});
 
         /// A positional argument keeps the aliases that the projection loses, so a remote server can find different definitions of them.
