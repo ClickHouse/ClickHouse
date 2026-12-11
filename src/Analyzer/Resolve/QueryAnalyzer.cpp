@@ -2561,7 +2561,8 @@ static IdentifierResolveScope * findMatcherExpressionScope(const QueryTreeNodePt
 
         if (const auto * column = node->as<ColumnNode>())
         {
-            if (auto column_source = column->getColumnSourceOrNull())
+            if (auto column_source = column->getColumnSourceOrNull();
+                column_source && !column_source->as<LambdaArgumentsNode>())
             {
                 for (auto * candidate_scope = &scope; candidate_scope; candidate_scope = candidate_scope->parent_scope)
                 {
