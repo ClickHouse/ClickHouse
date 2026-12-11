@@ -1,5 +1,3 @@
-#include <set>
-
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
@@ -140,9 +138,7 @@ void checkNoRowPolicyForSetOperands(
             if (const auto * table_identifier = right_operand->as<ASTTableIdentifier>())
             {
                 auto resolved = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-                    Identifier(table_identifier->name_parts),
-                    context,
-                    /*allow_compound_table_identifier_qualification=*/ false); /// Read as the mutation will read them.
+                    Identifier(table_identifier->name_parts), context);
                 if (!resolved.resolved_identifier && throw_if_unresolved)
                     throw Exception(
                         ErrorCodes::UNKNOWN_TABLE,
@@ -199,7 +195,7 @@ ASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, co
     for (const MutationCommand & command : commands)
     {
         auto alter = command.ast();
-        if (ASTPtr condition = getPartitionAndPredicateExpressionForMutationCommand(alter.get(), command.partition_ids, storage, context))
+        if (ASTPtr condition = getPartitionAndPredicateExpressionForMutationCommand(alter.get(), storage, context))
             conditions.push_back(std::move(condition));
     }
 
@@ -229,14 +225,7 @@ QueryTreeNodePtr prepareQueryAffectedQueryTree(const std::vector<MutationCommand
     query_node.getJoinTreeNode() = std::make_shared<TableNode>(storage, context);
 
     QueryTreePassManager query_tree_pass_manager(context);
-    /// Mutation commands are stored SQL: read table names in them as written.
-    addQueryTreePasses(
-        query_tree_pass_manager,
-        /*only_analyze=*/ false,
-        /*positional_arguments_already_resolved=*/ false,
-        /*replaced_storage=*/ nullptr,
-        /*view_source_in_subqueries=*/ false,
-        /*allow_compound_table_identifier_qualification=*/ false);
+    addQueryTreePasses(query_tree_pass_manager);
     query_tree_pass_manager.run(query_tree);
 
     return query_tree;
@@ -249,13 +238,8 @@ NameSet getColumnsRequiredToRecalculateTTL(const StorageInMemoryMetadata & metad
     auto add = [&](const TTLDescription & ttl)
     {
         for (const auto & column : ttl.expression_columns)
-        {
-            /// The expression may read a subcolumn (`t.d`), which is stored as part of its parent column.
-            auto column_in_storage = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column.name);
-            const auto & name_in_storage = column_in_storage ? column_in_storage->getNameInStorage() : column.name;
-            if (columns.hasPhysical(name_in_storage))
-                res.insert(name_in_storage);
-        }
+            if (columns.hasPhysical(column.name))
+                res.insert(column.name);
     };
 
     if (metadata.hasRowsTTL())
@@ -342,15 +326,7 @@ IsStorageTouched isStorageTouchedByMutations(
                 return all_rows;
             }
 
-            /// The partitions of a scoped command were resolved when the mutation entry was created or
-            /// loaded; reading them here keeps this answer consistent with the filter the command is
-            /// executed with, and evaluates no user SQL.
-            if (command.partition_ids)
-            {
-                if (command.partition_ids->contains(source_part->info.getPartitionId()))
-                    all_commands_can_be_skipped = false;
-            }
-            else if (alter->partition)
+            if (alter->partition)
             {
                 const String partition_id = storage_from_part->getPartitionIDFromQuery(ASTPtr(alter->partition), context);
                 if (partition_id == source_part->info.getPartitionId())
@@ -379,8 +355,7 @@ IsStorageTouched isStorageTouchedByMutations(
         return no_rows;
 
     auto select_query_tree = prepareQueryAffectedQueryTree(commands, storage_from_part, context);
-    InterpreterSelectQueryAnalyzer interpreter(
-        select_query_tree, context, SelectQueryOptions().ignoreLimits().allowCompoundTableIdentifierQualification(false));
+    InterpreterSelectQueryAnalyzer interpreter(select_query_tree, context, SelectQueryOptions().ignoreLimits());
     BlockIO io = interpreter.execute();
 
     PullingAsyncPipelineExecutor executor(io.pipeline);
@@ -428,49 +403,12 @@ IsStorageTouched isStorageTouchedByMutations(
 
 ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
     const ASTAlterCommand * alter,
-    const std::optional<NameSet> & resolved_partition_ids,
     const StoragePtr & storage,
     ContextPtr context
 )
 {
     ASTPtr partition_predicate_as_ast_func;
-
-    /// The partitions of a command scoped with `IN PARTITION` are resolved exactly once, when the
-    /// mutation entry is created or loaded (`MergeTreeData::resolvePartitionIdsOfScopedCommands`), and
-    /// they are the source of truth here. A partition expression is arbitrary user SQL, so evaluating it
-    /// again would let the rows the mutation touches drift from the ones the pending on-the-fly reads
-    /// have already been answering from, and the expression may even contain a subquery over the table
-    /// that is being read. The expression is evaluated below only for an entry left unresolved.
-    if (resolved_partition_ids)
-    {
-        /// Ordered, so that the built filter does not depend on the iteration order of the set.
-        const std::set<String> partition_ids(resolved_partition_ids->begin(), resolved_partition_ids->end());
-
-        if (partition_ids.empty())
-        {
-            /// Unreachable, as `isCommandScopedToPartitions` requires at least one partition; an engaged
-            /// but empty set matches no partition here, as it does in the other consumers of the ids.
-            partition_predicate_as_ast_func = make_intrusive<ASTLiteral>(Field(UInt8(0)));
-        }
-        else if (partition_ids.size() == 1)
-        {
-            partition_predicate_as_ast_func = makeASTOperator("equals",
-                        make_intrusive<ASTIdentifier>("_partition_id"),
-                        make_intrusive<ASTLiteral>(*partition_ids.begin())
-            );
-        }
-        else
-        {
-            auto func = makeASTFunction("in");
-            func->arguments->children.push_back(make_intrusive<ASTIdentifier>("_partition_id"));
-            auto tuple_func = makeASTFunction("tuple");
-            for (const auto & partition_id : partition_ids)
-                tuple_func->arguments->children.push_back(make_intrusive<ASTLiteral>(partition_id));
-            func->arguments->children.push_back(std::move(tuple_func));
-            partition_predicate_as_ast_func = std::move(func);
-        }
-    }
-    else if (alter && alter->partitions)
+    if (alter && alter->partitions)
     {
         auto resolved_storage = resolveStorageProxyLoading(storage);
         auto storage_merge_tree = castStorage<MergeTreeData>(resolved_storage, DeferredTable::Load);
@@ -692,14 +630,8 @@ MutationsInterpreter::MutationsInterpreter(
     auto persistent_virtuals = metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList();
     NameSet available_columns_set(available_columns.begin(), available_columns.end());
 
-    /// `CLEAR COLUMN` of `_block_number` / `_block_offset` removes both of them from the part, so a rewrite of the part must not keep their stored values.
-    const bool clears_block_columns = std::ranges::any_of(commands, [&](const MutationCommand & command) { return command.isClearOfBlockColumns(*metadata_snapshot); });
-
     for (const auto & column : persistent_virtuals)
     {
-        if (clears_block_columns && (column.name == BlockNumberColumn::name || column.name == BlockOffsetColumn::name))
-            continue;
-
         if (part_columns.has(column.name) && !available_columns_set.contains(column.name))
             available_columns.push_back(column.name);
     }
@@ -727,8 +659,6 @@ MutationsInterpreter::MutationsInterpreter(
     /// Mutation source reads build a synthetic `SELECT` without a table expression,
     /// so parallel replicas must not be used for them.
     new_context->setSetting("enable_parallel_replicas", Field(0));
-    /// Mutation commands are stored SQL: read table names in them as written.
-    new_context->setAllowCompoundTableIdentifierQualification(false);
     /// A mutation runs locally, its set subqueries too.
     new_context->setSetting("make_distributed_plan", Field(0));
     /// `JOIN` -> `IN` in a set subquery would make the right side of the join the source of a new set,
@@ -921,7 +851,7 @@ void MutationsInterpreter::prepare(bool dry_run)
         if (command.type == MutationCommand::REWRITE_PARTS)
             has_rewrite_parts = true;
 
-        if (command.type == MutationCommand::DROP_COLUMN && command.clear && !command.isClearOfBlockColumns(*metadata_snapshot))
+        if (command.type == MutationCommand::DROP_COLUMN && command.clear)
         {
             has_clear_column = true;
             clear_column_names.insert(command.column_name);
@@ -1205,7 +1135,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             }
 
             auto alter = command.ast();
-            if (auto filter = getPartitionAndPredicateExpressionForMutationCommand(alter.get(), command.partition_ids))
+            if (auto filter = getPartitionAndPredicateExpressionForMutationCommand(alter.get()))
                 all_filters.push_back(std::move(filter));
         }
 
@@ -1237,7 +1167,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             if (!settings.return_mutated_rows)
             {
                 auto alter = command.ast();
-                auto predicate = getPartitionAndPredicateExpressionForMutationCommand(alter.get(), command.partition_ids);
+                auto predicate = getPartitionAndPredicateExpressionForMutationCommand(alter.get());
                 predicate = makeASTFunction("isZeroOrNull", predicate);
                 stages.back().filters.push_back(predicate);
             }
@@ -1264,7 +1194,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             /// For a single command with returned mutated rows it is already checked by the prefilter.
             ASTPtr base_condition = condition_checked_by_prefilter
                 ? nullptr
-                : getPartitionAndPredicateExpressionForMutationCommand(alter.get(), command.partition_ids);
+                : getPartitionAndPredicateExpressionForMutationCommand(alter.get());
 
             for (const auto & [column_name, update_expr] : column_to_update)
             {
@@ -1722,13 +1652,6 @@ void MutationsInterpreter::prepare(bool dry_run)
                     }
                 }
             }
-        }
-        else if (command.isClearOfBlockColumns(*metadata_snapshot))
-        {
-            /// `MutateTask` removes `_block_number` and `_block_offset` from the part, together with the indices and
-            /// projections that use them. Rebuilding them with the default value of the column, as below, would make
-            /// them wrong: the part reads the columns as `min_block` and `_part_offset`.
-            continue;
         }
         else if (command.type == MutationCommand::DROP_COLUMN && command.clear)
         {
@@ -2814,8 +2737,6 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
             for (const auto & name_resolution_settings : name_resolution_settings_variants)
             {
                 auto analysis_context = Context::createCopy(context);
-                /// Read table names in the mutation as written, like its execution does.
-                analysis_context->setAllowCompoundTableIdentifierQualification(false);
                 analysis_context->setSetting("analyzer_compatibility_prefer_alias_over_subcolumn", name_resolution_settings.prefer_alias_over_subcolumn);
                 analysis_context->setSetting("prefer_column_name_to_alias", name_resolution_settings.prefer_column_name_to_alias);
 
@@ -3028,10 +2949,9 @@ std::optional<SortDescription> MutationsInterpreter::getStorageSortDescriptionIf
     return sort_description;
 }
 
-ASTPtr MutationsInterpreter::getPartitionAndPredicateExpressionForMutationCommand(
-    const ASTAlterCommand * alter, const std::optional<NameSet> & resolved_partition_ids) const
+ASTPtr MutationsInterpreter::getPartitionAndPredicateExpressionForMutationCommand(const ASTAlterCommand * alter) const
 {
-    return DB::getPartitionAndPredicateExpressionForMutationCommand(alter, resolved_partition_ids, source.getStorage(), context);
+    return DB::getPartitionAndPredicateExpressionForMutationCommand(alter, source.getStorage(), context);
 }
 
 bool MutationsInterpreter::Stage::isAffectingAllColumns(const Names & storage_columns) const

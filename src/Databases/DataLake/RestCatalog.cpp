@@ -35,7 +35,6 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
-#include <IO/parseURI.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <base/sleep.h>
@@ -624,7 +623,7 @@ std::optional<std::string> OneLakeCatalog::getDefaultTableLocation(
     if (container_end == std::string_view::npos)
         return std::nullopt;
 
-    const auto catalog_host = DB::parseURI(base_url.string()).getHost();
+    const auto catalog_host = Poco::URI(base_url.string()).getHost();
     const auto account = catalog_host.substr(0, catalog_host.find('.'));
     if (account.empty())
         return std::nullopt;
@@ -894,7 +893,7 @@ AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, std:
 
     if (oauth_server_uri.empty() && !oauth_server_use_request_body)
     {
-        url = DB::parseURI(base_url / oauth_tokens_endpoint);
+        url = Poco::URI(base_url / oauth_tokens_endpoint);
 
         Poco::URI::QueryParameters params = {
             {"grant_type", "client_credentials"},
@@ -924,9 +923,9 @@ AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, std:
         }
 
         if (oauth_server_uri.empty())
-            url = DB::parseURI(base_url / oauth_tokens_endpoint);
+            url = Poco::URI(base_url / oauth_tokens_endpoint);
         else
-            url = DB::parseURI(oauth_server_uri);
+            url = Poco::URI(oauth_server_uri);
     }
 
     return requestOAuthToken(getContext(), url, body);
@@ -952,9 +951,9 @@ AccessToken OneLakeCatalog::retrieveAccessTokenViaRefreshToken(const CatalogStat
     /// are created.
     Poco::URI url;
     if (!oauth_server_uri.empty())
-        url = DB::parseURI(oauth_server_uri);
+        url = Poco::URI(oauth_server_uri);
     else
-        url = DB::parseURI(fmt::format("https://login.microsoftonline.com/{}/oauth2/v2.0/token", catalog_state.tenant_id));
+        url = Poco::URI(fmt::format("https://login.microsoftonline.com/{}/oauth2/v2.0/token", catalog_state.tenant_id));
 
     String encoded_auth_scope;
     String encoded_client_id;
@@ -1147,7 +1146,7 @@ AccessToken BigLakeCatalog::retrieveGoogleCloudAccessTokenFromServiceAccountKey(
     const auto & context = getContext();
     auto [assertion, token_endpoint] = DB::makeGCPServiceAccountAssertion(google_service_account_key, DB::GCP_CLOUD_PLATFORM_OAUTH_SCOPE);
     /// The token endpoint comes from the user-provided key, validate it against the allowed hosts.
-    context->getRemoteHostFilter().checkURL(DB::parseURI(token_endpoint));
+    context->getRemoteHostFilter().checkURL(Poco::URI(token_endpoint));
 
     auto timeouts = DB::ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings());
     auto result = DB::fetchGCPOAuthTokenWithJWTAssertion(assertion, token_endpoint, timeouts);
@@ -1290,7 +1289,7 @@ DB::ReadWriteBufferFromHTTPPtr RestCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
-    Poco::URI url = DB::parseURI(base_url / endpoint, /* enable_url_encoding */ false);
+    Poco::URI url(base_url / endpoint, /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -2601,8 +2600,7 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
 ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCallback(
     const DB::StorageID & storage_id, const TableMetadata & /* table_metadata */)
 {
-    /// `self` keeps catalog alive while S3 client holds this callback.
-    return [this, self = shared_from_this(), storage_id] () -> std::shared_ptr<IStorageCredentials>
+    return [this, storage_id] () -> std::shared_ptr<IStorageCredentials>
     {
         LOG_DEBUG(log, "Update credentials in the catalog");
 

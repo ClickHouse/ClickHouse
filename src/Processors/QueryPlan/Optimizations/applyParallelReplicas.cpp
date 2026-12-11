@@ -96,10 +96,6 @@ static JoinSide coordinatedJoinSide(const QueryPlan::Node * node)
     if (!join)
         return JoinSide::None;
 
-    /// A set-operation join removes duplicates only among the rows it sees, so neither side may be split.
-    if (join->getJoinOperator().set_operation != JoinSetOperation::None)
-        return JoinSide::None;
-
     const JoinKind kind = join->getJoinOperator().kind;
     const JoinStrictness strictness = join->getJoinOperator().strictness;
 
@@ -163,22 +159,9 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     if (read.hasPinnedBlockNumbers())
         return false;
 
-    /// A read of a `UNIQUE KEY` table cannot be serialized, see `ReadFromMergeTree::serialize`. Query-based parallel
-    /// replicas does not distribute such a read either (`isStorageEligibleForParallelReplicas`).
-    if (read.getStorageMetadata()->hasUniqueKey())
-        return false;
-
     /// A non-replicated table can hold different data on each replica, so reading it remotely is opt-in.
     return mergetree_data.supportsReplication()
         || read.getContext()->getSettingsRef()[Setting::parallel_replicas_for_non_replicated_merge_tree];
-}
-
-static bool mergeTreeReadCanBeCoordinated(const ReadFromMergeTree & read)
-{
-    /// `createParallelReplicasPlan` checks the read's context, where the planner may have disabled parallel replicas.
-    /// Only a coordinated read has to pass it: a read which is only shipped, like the broadcast side of a join or the
-    /// read of an `IN` set, is executed whole by every replica.
-    return mergeTreeReadCanBeShipped(read) && ClusterProxy::canUseParallelReplicasOnInitiator(read.getContext());
 }
 
 /// The broadcast side of a shipped join is executed in full by every replica, so its MergeTree reads must
@@ -617,10 +600,6 @@ public:
             partial_aggregation_node.step = aggregating_step->clone();
             auto * partial_aggregation_step = typeid_cast<AggregatingStep *>(partial_aggregation_node.step.get());
             partial_aggregation_step->setFinal(false);
-            /// The remote replicas get the step without the kept-keys cutoff (see `AggregatingStep::serializeSettings`), but
-            /// the local replica runs this copy as is: with the cutoff it would drop its rows of the keys it did not keep,
-            /// which the merge could still return.
-            partial_aggregation_step->disableKeptKeysCutoff();
             /// Keep the bucket order when the original step already promised it to its consumer.
             partial_aggregation_step->setProduceResultsInBucketOrder(
                 should_produce_results_in_order_of_bucket_number || memory_efficient_aggregation);
@@ -865,7 +844,7 @@ static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(Query
 
     if (auto * read = typeid_cast<ReadFromMergeTree *>(node->step.get()))
     {
-        if (!mergeTreeReadCanBeCoordinated(*read))
+        if (!mergeTreeReadCanBeShipped(*read))
             return {};
         return {{node, read->getMergeTreeData().getStorageID()}};
     }
@@ -879,10 +858,6 @@ static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(Query
         if (auto * merge = typeid_cast<ReadFromMerge *>(node->step.get()))
         {
             if (!merge->getContext()->getSettingsRef()[Setting::parallel_replicas_allow_merge_tables])
-                return {};
-
-            /// The reads of the underlying tables do not exist yet, so ask the context of the `Merge` read itself.
-            if (!ClusterProxy::canUseParallelReplicasOnInitiator(merge->getContext()))
                 return {};
 
             const auto & storage_ids = merge->getExpandableReads(mergeTreeReadCanBeShipped);
