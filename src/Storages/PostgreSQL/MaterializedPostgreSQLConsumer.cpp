@@ -37,10 +37,21 @@ namespace ErrorCodes
     extern const int POSTGRESQL_REPLICATION_INTERNAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
+    extern const int INCORRECT_DATA;
 }
 
 namespace
 {
+    /// A replication message arrives as a hex string, two characters per byte. Its content comes from the PostgreSQL
+    /// server, so every read has to be checked against the size of the message.
+    void checkMessageHasBytes(size_t pos, size_t size, size_t num_bytes)
+    {
+        if (pos > size || size - pos < 2 * num_bytes)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Replication message is too short: {} bytes are expected at position {}, but the size of the message is {}",
+                num_bytes, pos, size);
+    }
+
     using ArrayInfo = UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo>;
 
     ArrayInfo createArrayInfos(const NamesAndTypesList & columns, const ExternalResultDescription & columns_description)
@@ -308,10 +319,11 @@ void MaterializedPostgreSQLConsumer::insertDefaultValue(StorageData & storage_da
 
 void MaterializedPostgreSQLConsumer::readString(const char * message, size_t & pos, size_t size, String & result)
 {
-    chassert(size > pos + 2);
+    checkMessageHasBytes(pos, size, 1);
     char current = unhex2(message + pos);
     pos += 2;
-    while (pos < size && current != '\0')
+    /// `size - pos >= 2`: there is a whole byte to read.
+    while (size - pos >= 2 && current != '\0')
     {
         result += current;
         current = unhex2(message + pos);
@@ -331,33 +343,33 @@ T MaterializedPostgreSQLConsumer::unhexN(const char * message, size_t pos, size_
     return result;
 }
 
-Int64 MaterializedPostgreSQLConsumer::readInt64(const char * message, size_t & pos, [[maybe_unused]] size_t size)
+Int64 MaterializedPostgreSQLConsumer::readInt64(const char * message, size_t & pos, size_t size)
 {
-    chassert(size >= pos + 16);
+    checkMessageHasBytes(pos, size, 8);
     Int64 result = unhexN<Int64>(message, pos, 8);
     pos += 16;
     return result;
 }
 
-Int32 MaterializedPostgreSQLConsumer::readInt32(const char * message, size_t & pos, [[maybe_unused]] size_t size)
+Int32 MaterializedPostgreSQLConsumer::readInt32(const char * message, size_t & pos, size_t size)
 {
-    chassert(size >= pos + 8);
+    checkMessageHasBytes(pos, size, 4);
     Int32 result = unhexN<Int32>(message, pos, 4);
     pos += 8;
     return result;
 }
 
-Int16 MaterializedPostgreSQLConsumer::readInt16(const char * message, size_t & pos, [[maybe_unused]] size_t size)
+Int16 MaterializedPostgreSQLConsumer::readInt16(const char * message, size_t & pos, size_t size)
 {
-    chassert(size >= pos + 4);
+    checkMessageHasBytes(pos, size, 2);
     Int16 result = unhexN<Int16>(message, pos, 2);
     pos += 4;
     return result;
 }
 
-Int8 MaterializedPostgreSQLConsumer::readInt8(const char * message, size_t & pos, [[maybe_unused]] size_t size)
+Int8 MaterializedPostgreSQLConsumer::readInt8(const char * message, size_t & pos, size_t size)
 {
-    chassert(size >= pos + 2);
+    checkMessageHasBytes(pos, size, 1);
     Int8 result = unhex2(message + pos);
     pos += 2;
     return result;
@@ -374,6 +386,16 @@ size_t MaterializedPostgreSQLConsumer::readTupleData(
 {
     Int16 num_columns = readInt16(message, pos, size);
     auto & buffer = storage_data.getLastBuffer();
+
+    /// The buffer has the columns of the relation, as its last `Relation` message listed them, followed by `_sign`
+    /// and `_version`. A tuple has a value for every column of the relation, and `_sign` and `_version` are written
+    /// below at the positions `num_columns` and `num_columns + 1`. The number comes from the message, so check it
+    /// before anything is written.
+    if (num_columns < 0 || static_cast<size_t>(num_columns) + 2 != buffer.columns.size())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Replication message has a tuple of {} columns for table {}, while its relation has {} columns",
+            num_columns, storage_data.storage->getStorageID().getNameForLogs(), buffer.columns.size() - 2);
+
     const size_t row_idx = buffer.columns.front()->size();
     bool discard_row = false;
 
@@ -782,6 +804,19 @@ void MaterializedPostgreSQLConsumer::preserveUnchangedToastValues(StorageData & 
 /// https://www.postgresql.org/docs/13/protocol-logicalrep-message-formats.html
 void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * replication_message, size_t size)
 {
+    /// The storage of a table can be gone while the id of its relation is still known: a table is removed from `storages`
+    /// when it is skipped under another relation id. Skips the relation and returns nullptr in that case.
+    auto find_storage_data = [&](Int32 relation_id, const String & table_name) -> StorageData *
+    {
+        auto storage_iter = storages.find(table_name);
+        if (storage_iter != storages.end())
+            return &storage_iter->second;
+
+        LOG_ERROR(log, "Storage for table {} does not exist, but the replication stream has a change for it", table_name);
+        markTableAsSkipped(relation_id, table_name);
+        return nullptr;
+    };
+
     /// Skip '\x'
     size_t pos = 2;
     char type = readInt8(replication_message, pos, size);
@@ -809,10 +844,12 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
                 return;
 
             Int8 new_tuple = readInt8(replication_message, pos, size);
-            auto & storage_data = storages.find(table_name)->second;
+            auto * storage_data = find_storage_data(relation_id, table_name);
+            if (!storage_data)
+                return;
 
             if (new_tuple)
-                readTupleData(storage_data, replication_message, pos, size, PostgreSQLQuery::INSERT);
+                readTupleData(*storage_data, replication_message, pos, size, PostgreSQLQuery::INSERT);
 
             break;
         }
@@ -829,7 +866,11 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             if (!isSyncAllowed(relation_id, table_name))
                 return;
 
-            auto & storage_data = storages.find(table_name)->second;
+            auto * found_storage_data = find_storage_data(relation_id, table_name);
+            if (!found_storage_data)
+                return;
+
+            auto & storage_data = *found_storage_data;
             std::optional<size_t> old_row_idx;
 
             auto process_identifier = [&](Int8 identifier) -> bool
@@ -910,8 +951,11 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
              /// 0 or 1 if replica identity is set to full. For now only default replica identity is supported (with primary keys).
             readInt8(replication_message, pos, size);
 
-            auto & storage_data = storages.find(table_name)->second;
-            readTupleData(storage_data, replication_message, pos, size, PostgreSQLQuery::DELETE);
+            auto * storage_data = find_storage_data(relation_id, table_name);
+            if (!storage_data)
+                return;
+
+            readTupleData(*storage_data, replication_message, pos, size, PostgreSQLQuery::DELETE);
             break;
         }
         case 'C': // Commit
@@ -1392,6 +1436,10 @@ bool MaterializedPostgreSQLConsumer::consume()
 
                 break;
             }
+
+            if (row->size() != 2)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "A row of the replication stream has {} fields instead of the LSN and the data", row->size());
 
             slot_empty = false;
             current_lsn = (*row)[0];
