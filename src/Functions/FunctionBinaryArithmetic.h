@@ -1248,6 +1248,8 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     /// tuple-family builders cached by `array_element_function` below. Making the `ITupleFunction`
     /// family context-free is a planned follow-up.
     FunctionOverloadResolverPtr prepared_interval_function;
+    /// Whether `prepared_interval_function` can throw for some rows, as it reports for these argument types.
+    bool interval_function_can_throw = false;
     FunctionOverloadResolverPtr prepared_date_tuple_of_intervals_function;
     FunctionOverloadResolverPtr prepared_merge_intervals_function;
     FunctionOverloadResolverPtr prepared_tuple_function;
@@ -2297,18 +2299,23 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         }
     }
 
+    static ColumnsWithTypeAndName getIntervalFunctionArguments(ColumnsWithTypeAndName arguments)
+    {
+        /// Interval argument must be second.
+        if (isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(arguments[1].type) || isString(arguments[1].type))
+            std::swap(arguments[0], arguments[1]);
+
+        /// Change interval argument type to its representation
+        if (WhichDataType(arguments[1].type).isInterval())
+            arguments[1].type = make_intrusive<DataTypeNumber<DataTypeInterval::FieldType>>();
+
+        return arguments;
+    }
+
     [[nodiscard]] ColumnPtr executeDateTimeIntervalPlusMinus(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
                                                size_t input_rows_count, const FunctionOverloadResolverPtr & function_builder) const
     {
-        ColumnsWithTypeAndName new_arguments = arguments;
-
-        /// Interval argument must be second.
-        if (isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(arguments[1].type) || isString(arguments[1].type))
-            std::swap(new_arguments[0], new_arguments[1]);
-
-        /// Change interval argument type to its representation
-        if (WhichDataType(new_arguments[1].type).isInterval())
-            new_arguments[1].type = make_intrusive<DataTypeNumber<DataTypeInterval::FieldType>>();
+        ColumnsWithTypeAndName new_arguments = getIntervalFunctionArguments(arguments);
 
         auto function = function_builder->build(new_arguments);
         return function->execute(new_arguments, result_type, input_rows_count, /* dry_run = */ false);
@@ -2615,6 +2622,14 @@ public:
             const DataTypePtr type0 = normalize(left_type);
             const DataTypePtr type1 = normalize(right_type);
             prepared_interval_function = getFunctionForIntervalArithmetic(type0, type1, context_);
+            if (prepared_interval_function)
+            {
+                auto interval_arguments = getIntervalFunctionArguments({{nullptr, type0, ""}, {nullptr, type1, ""}});
+                /// The date function rejects a non-native delta, which the return type hides by converting it to `Int64`.
+                if (isNativeNumber(interval_arguments[1].type))
+                    interval_function_can_throw = prepared_interval_function->build(interval_arguments)->isSuitableForShortCircuitArgumentsExecution(
+                        {{interval_arguments[0].type, false}, {interval_arguments[1].type, false}});
+            }
             prepared_date_tuple_of_intervals_function = getFunctionForDateTupleOfIntervalsArithmetic(type0, type1, context_);
             prepared_merge_intervals_function = getFunctionForMergeIntervalsArithmetic(type0, type1, context_);
             prepared_tuple_function = getFunctionForTupleArithmetic(type0, type1, context_);
@@ -2656,6 +2671,21 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
+        if (interval_function_can_throw)
+            return true;
+
+        if (array_element_function && arguments.size() == 2)
+        {
+            DataTypesWithConstInfo element_arguments;
+            for (const auto & argument : arguments)
+            {
+                const auto * array_type = typeid_cast<const DataTypeArray *>(argument.type.get());
+                element_arguments.push_back({array_type ? array_type->getNestedType() : argument.type, argument.is_const});
+            }
+            if (array_element_function->isSuitableForShortCircuitArgumentsExecution(element_arguments))
+                return true;
+        }
+
         /// Look through `LowCardinality` the same way `division_by_nullable` does in the resolver, so that
         /// `canThrowIfKnown` (which relies on this method) agrees with the execution path.
         return ((IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo) && !arguments[1].is_const)
@@ -4338,13 +4368,12 @@ template <typename LeftColumnType, typename A, typename B>
 
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return valid_on_default_arguments; }
 
-    /// The String operand of a date and interval operation is parsed for every row, and its default value is not a valid date.
+    /// A date and interval operation that throws for some rows can throw for the default values too.
     /// Neither can a tuple operation be executed on default arguments, it is delegated to an `ITupleFunction`.
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
         return canBeExecutedOnDefaultArguments() && !prepared_tuple_function && !prepared_tuple_and_number_function
-            && !(prepared_interval_function
-                 && std::ranges::any_of(arguments, [](const auto & argument) { return isString(removeLowCardinalityAndNullable(argument.type)); }));
+            && !interval_function_can_throw;
     }
 };
 
