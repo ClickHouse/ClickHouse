@@ -74,6 +74,11 @@ skill:
   Must match the layout of `ci/tmp/perf_wd/db0`. If omitted, the script
   probes `ci/tmp/perf_wd/db0`.
 - `--pr N`, `--reference-sha SHA`: override auto-detection.
+- `--reference-build auto|performance|official`: which master build is the
+  baseline. `auto` (default) takes the performance reference build and falls
+  back to the official one, as the CI does. The CI records only the reference
+  SHA, so if it fell back because the performance reference was not uploaded
+  yet, pass `official` to rerun against the same build.
 - `--runs N`: minimum measurements per query. Unset by default, as in CI —
   `perf.py`'s adaptive policy decides the counts from its `--min-runs` /
   `--tau` precision stop. Passing a value only widens that policy and

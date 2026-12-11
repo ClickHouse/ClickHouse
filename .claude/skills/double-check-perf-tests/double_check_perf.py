@@ -1174,6 +1174,7 @@ def download_binaries(
     pr_sha: str,
     ref_sha: str,
     build_type: str,
+    reference_build: str = "auto",
 ) -> tuple[Path, Path]:
     right_bin = work_dir / "right" / "clickhouse"
     left_bin = work_dir / "left" / "clickhouse"
@@ -1219,9 +1220,17 @@ def download_binaries(
     # Left binary (reference / baseline) — always built off master. Like
     # `find_prev_build` in ci/jobs/performance_tests.py, prefer the performance
     # reference build (same flags as the PR build) over the official one.
+    # The CI records only the reference SHA, not which of the two builds it took,
+    # and the performance reference may have been uploaded after the CI run chose
+    # the official fallback. `--reference-build official` pins that case.
+    left_build_types = {
+        "auto": (f"{build_type}_performance_reference", build_type),
+        "performance": (f"{build_type}_performance_reference",),
+        "official": (build_type,),
+    }[reference_build]
     candidate_left_urls = {
         t: f"{BUILDS_BUCKET_MASTER}/REFs/master/{ref_sha}/{MASTER_WORKFLOW_SEGMENT}/{t}/clickhouse"
-        for t in (f"{build_type}_performance_reference", build_type)
+        for t in left_build_types
     }
     for left_build_type, left_url in candidate_left_urls.items():
         if http_head_ok(left_url):
@@ -1232,7 +1241,14 @@ def download_binaries(
             + ", ".join(candidate_left_urls.values())
         )
     if left_build_type == build_type:
-        log("WARNING: no performance reference build, the reference is the official build")
+        if reference_build == "auto":
+            log("WARNING: no performance reference build, the reference is the official build")
+    elif reference_build == "auto":
+        log(
+            "NOTE: the reference is the performance reference build. If the CI run "
+            "took the official build because the performance reference was not "
+            "uploaded yet, pass --reference-build official to match it."
+        )
     left_identity = f"{ref_sha} {left_build_type}"
     if cached_identity(left_bin) == left_identity:
         log(f"reusing cached reference binary for {ref_sha[:12]}")
@@ -2400,6 +2416,14 @@ def main() -> int:
         help="left/baseline SHA (override report.html parsing)",
     )
     parser.add_argument(
+        "--reference-build",
+        choices=("auto", "performance", "official"),
+        default="auto",
+        help="which master build is the baseline: the performance reference "
+        "build with the official one as fallback (auto, as the CI picks it), "
+        "or only one of the two",
+    )
+    parser.add_argument(
         "--work-dir",
         type=Path,
         default=None,
@@ -2846,7 +2870,8 @@ def main() -> int:
 
     # Download binaries
     left_bin, right_bin = download_binaries(
-        repo_root, work_dir, pr_number, pr_sha, ref_sha, build_type
+        repo_root, work_dir, pr_number, pr_sha, ref_sha, build_type,
+        args.reference_build,
     )
     log(f"left  binary: {left_bin}")
     log(f"right binary: {right_bin}")
