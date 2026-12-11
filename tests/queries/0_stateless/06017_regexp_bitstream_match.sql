@@ -48,6 +48,22 @@ SETTINGS index_granularity = 1024, ratio_of_defaults_for_sparse_serialization = 
 
 INSERT INTO t_regexp_bitstream_literals SELECT number, arrayStringConcat(arrayMap(x -> ['a', 'b', 'c', 'd', 'ab', 'cd', 'xy', 'z', 'я', 'Я', 'ндекс', 'НДЕКС', repeat('xy', 40)][cityHash64(number, x) % 13 + 1], range(cityHash64(number) % 7))) FROM numbers(3000);
 
+-- Long rows that match early, late or not at all, and short rows.
+DROP TABLE IF EXISTS t_regexp_bitstream_long;
+CREATE TABLE t_regexp_bitstream_long
+(
+  id UInt32,
+  early String,
+  late String,
+  none String,
+  short String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1024, ratio_of_defaults_for_sparse_serialization = 1;
+
+INSERT INTO t_regexp_bitstream_long SELECT number, '1' || repeat('x', 4095), repeat('x', 2048) || '2' || repeat('x', 2047), repeat('x', 4096), '1' || repeat('x', 63) FROM numbers(1000);
+
 -- The same queries with RE2 and with bit streams: the two halves of the reference must be the same.
 SELECT 'RE2';
 
@@ -139,6 +155,14 @@ SELECT '33 x (?:ab)*c', count() FROM numbers(80) WHERE match(repeat('abc', numbe
 SELECT 'x(?:a(?:b...)*)*y 200', match(materialize('x' || repeat('ab', 40) || 'y'), concat('x', repeat('(?:a(?:b', 100), repeat(')*', 200), 'y'));
 SELECT '-- NOT match';
 SELECT 'NOT a.*b', count() FROM t_regexp_bitstream WHERE NOT match(s, 'a.*b');
+SELECT '-- long rows';
+SELECT 'early [0-9]', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(early, '[0-9]');
+SELECT 'early (?:1|2)x', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(early, '(?:1|2)x');
+SELECT 'NOT early [0-9]', count(), sum(id) FROM t_regexp_bitstream_long WHERE NOT match(early, '[0-9]');
+SELECT 'late [0-9]', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(late, '[0-9]');
+SELECT 'none [0-9]', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(none, '[0-9]');
+SELECT 'none x$', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(none, 'x$');
+SELECT 'short [0-9]', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(short, '[0-9]');
 
 SELECT 'bit streams';
 
@@ -231,6 +255,14 @@ SELECT '33 x (?:ab)*c', count() FROM numbers(80) WHERE match(repeat('abc', numbe
 SELECT 'x(?:a(?:b...)*)*y 200', match(materialize('x' || repeat('ab', 40) || 'y'), concat('x', repeat('(?:a(?:b', 100), repeat(')*', 200), 'y'));
 SELECT '-- NOT match';
 SELECT 'NOT a.*b', count() FROM t_regexp_bitstream WHERE NOT match(s, 'a.*b');
+SELECT '-- long rows';
+SELECT 'early [0-9]', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(early, '[0-9]');
+SELECT 'early (?:1|2)x', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(early, '(?:1|2)x');
+SELECT 'NOT early [0-9]', count(), sum(id) FROM t_regexp_bitstream_long WHERE NOT match(early, '[0-9]');
+SELECT 'late [0-9]', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(late, '[0-9]');
+SELECT 'none [0-9]', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(none, '[0-9]');
+SELECT 'none x$', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(none, 'x$');
+SELECT 'short [0-9]', count(), sum(id) FROM t_regexp_bitstream_long WHERE match(short, '[0-9]');
 
 -- The second half searched every row with bit streams, for example those of `(?:a|b)*c`.
 SYSTEM FLUSH LOGS query_log;
@@ -247,6 +279,14 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND Settings
     AND (query LIKE 'SELECT \'xyz(?:a|b)\'%' OR query LIKE 'SELECT \'yandex.*search\'%' OR query LIKE 'SELECT \'33 x (?:ab)*c\'%' OR query LIKE 'SELECT \'x(?:a(?:b...)*)*y 200\'%')
 ORDER BY query;
 
+-- Bit streams left only the long rows that match early: not `x$`, which matches where the sample cuts a row.
+SELECT extract(query, '^SELECT \'([^\']*)\''), ProfileEvents['RegexpBitstreamRows']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND Settings['compile_regular_expressions_to_bitstreams'] = '1'
+    AND query LIKE 'SELECT \'% t_regexp_bitstream_long WHERE %'
+ORDER BY event_time_microseconds;
+
 DROP TABLE t_regexp_bitstream;
 DROP TABLE t_regexp_bitstream_invalid_utf8;
 DROP TABLE t_regexp_bitstream_literals;
+DROP TABLE t_regexp_bitstream_long;
