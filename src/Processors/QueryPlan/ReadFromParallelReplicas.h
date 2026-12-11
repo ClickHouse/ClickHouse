@@ -44,6 +44,13 @@ public:
     /// See `distributed_group_by_top_k`.
     void enableGroupByTopK(size_t top_k_limit);
 
+    /// Memory-bound merging of the aggregation results on the initiator (see `enableMemoryBoundMerging` in
+    /// `enableMemoryBoundMerging.cpp`). The fragment is shipped as it is: a replica optimizes it again with the
+    /// settings of this step, so the settings are what makes its partial aggregation run in order and send its
+    /// results in the order the merge expects.
+    void enableMemoryBoundMerging();
+    void enforceAggregationInOrder(bool use_explicit_sorting);
+
 private:
     Pipes addPipes(const SharedHeader & out_header);
 

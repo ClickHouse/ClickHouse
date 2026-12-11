@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/ReadFromParallelReplicas.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
@@ -10,7 +11,7 @@ namespace DB::QueryPlanOptimizations
 /// We are trying to find a part of plan like
 ///
 ///          - ReadFromRemote (x N)
-///  - Union - ReadFromParallelRemoteReplicasStep (x M)
+///  - Union - ReadFromParallelRemoteReplicasStep or ReadFromParallelReplicasStep (x M)
 ///          - Aggregating/MergingAggregated
 ///
 /// and enable memory bound merging for remote steps if it was enabled for local aggregation.
@@ -27,6 +28,7 @@ void enableMemoryBoundMerging(QueryPlan::Node & node)
 
     VectorWithMemoryTracking<ReadFromRemote *> reading_steps;
     VectorWithMemoryTracking<ReadFromParallelRemoteReplicasStep *> async_reading_steps;
+    VectorWithMemoryTracking<ReadFromParallelReplicasStep *> plan_based_reading_steps;
     IQueryPlanStep * local_plan = nullptr;
 
     reading_steps.reserve((union_node.children.size()));
@@ -39,6 +41,8 @@ void enableMemoryBoundMerging(QueryPlan::Node & node)
             reading_steps.push_back(reading_step);
         else if (auto * async_reading_step = typeid_cast<ReadFromParallelRemoteReplicasStep *>(child_node))
             async_reading_steps.push_back(async_reading_step);
+        else if (auto * plan_based_reading_step = typeid_cast<ReadFromParallelReplicasStep *>(child_node))
+            plan_based_reading_steps.push_back(plan_based_reading_step);
         else if (local_plan)
             /// Usually there is a single local plan.
             /// TODO: we can support many local plans and calculate common sort description prefix. Do we need it?
@@ -49,7 +53,7 @@ void enableMemoryBoundMerging(QueryPlan::Node & node)
 
     /// We determine output stream sort properties by a local plan (local because otherwise table could be unknown).
     /// If no local shard exist for this cluster, no sort properties will be provided, c'est la vie.
-    if (local_plan == nullptr || (reading_steps.empty() && async_reading_steps.empty()))
+    if (local_plan == nullptr || (reading_steps.empty() && async_reading_steps.empty() && plan_based_reading_steps.empty()))
         return;
 
     SortDescription sort_description;
@@ -88,6 +92,13 @@ void enableMemoryBoundMerging(QueryPlan::Node & node)
         reading->enableMemoryBoundMerging();
         if (enforce_aggregation_in_order)
             reading->enforceAggregationInOrder(sort_description, use_explicit_sorting);
+    }
+
+    for (auto & reading : plan_based_reading_steps)
+    {
+        reading->enableMemoryBoundMerging();
+        if (enforce_aggregation_in_order)
+            reading->enforceAggregationInOrder(use_explicit_sorting);
     }
 
     root_mergine_aggeregated->applyOrder(sort_description);

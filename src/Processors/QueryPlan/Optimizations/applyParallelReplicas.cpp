@@ -618,9 +618,12 @@ public:
             /// the local replica runs this copy as is: with the cutoff it would drop its rows of the keys it did not keep,
             /// which the merge could still return.
             partial_aggregation_step->disableKeptKeysCutoff();
-            /// Keep the bucket order when the original step already promised it to its consumer.
+            /// Keep the bucket order when the original step already promised it to its consumer. Memory-bound merging
+            /// needs it too: `enableMemoryBoundMerging` merges in order only when this partial aggregation will use it,
+            /// the same condition as for query-based parallel replicas (`aggregation_should_produce_results_in_order_of_bucket_number`).
             partial_aggregation_step->setProduceResultsInBucketOrder(
-                should_produce_results_in_order_of_bucket_number || memory_efficient_aggregation);
+                should_produce_results_in_order_of_bucket_number || memory_efficient_aggregation
+                || memory_bound_merging_of_aggregation_results_enabled);
             partial_aggregation_node.step->setStepDescription("partial");
             partial_aggregation_node.children = {original_split_node->children.front()};
 

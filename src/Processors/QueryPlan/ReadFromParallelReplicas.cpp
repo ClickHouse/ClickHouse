@@ -140,6 +140,23 @@ void ReadFromParallelReplicasStep::enableGroupByTopK(size_t top_k_limit)
     context = std::move(new_context);
 }
 
+void ReadFromParallelReplicasStep::enableMemoryBoundMerging()
+{
+    auto new_context = Context::createCopy(context);
+    new_context->setSetting("enable_memory_bound_merging_of_aggregation_results", true);
+    context = std::move(new_context);
+}
+
+void ReadFromParallelReplicasStep::enforceAggregationInOrder(bool use_explicit_sorting)
+{
+    auto new_context = Context::createCopy(context);
+    /// An explicitly sorted local plan is ordered by the keys ascending; only a replica that sorts explicitly too
+    /// matches it. The same as `enforceAggregationInOrder` of query-based parallel replicas in `ReadFromRemote.cpp`.
+    new_context->setSetting("optimize_aggregation_in_order", !use_explicit_sorting);
+    new_context->setSetting("force_aggregation_in_order", true);
+    context = std::move(new_context);
+}
+
 void ReadFromParallelReplicasStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     Pipes pipes = addPipes(output_header);

@@ -1684,12 +1684,11 @@ static bool decideAtBoundary(
         /// sort it.
         ///
         /// The decision is read off the step that will actually run on the replicas rather than
-        /// reconstructed from the settings, because the two parallel-replicas implementations turn bucket
-        /// order on under different conditions: the query-based one via the `Planner` (`WithMergeableState`
-        /// plus either `distributed_aggregation_memory_efficient` or
-        /// `enable_memory_bound_merging_of_aggregation_results`), the plan-based one in
-        /// `applyParallelReplicas` (`distributed_aggregation_memory_efficient` alone). Only the replica's
-        /// own step knows which of the two built it.
+        /// reconstructed from the settings: the two parallel-replicas implementations turn bucket order on
+        /// in different places, the query-based one in the `Planner` (`WithMergeableState` plus either
+        /// `distributed_aggregation_memory_efficient` or `enable_memory_bound_merging_of_aggregation_results`)
+        /// and the plan-based one in `applyParallelReplicas`, with the same settings, and only the step knows
+        /// the result.
         const auto * replicas_aggregating = typeid_cast<const AggregatingStep *>(replicas_plan_boundary->step.get());
         const auto * local_aggregating
             = typeid_cast<const AggregatingStep *>(single_replica_plan_boundary->step.get());

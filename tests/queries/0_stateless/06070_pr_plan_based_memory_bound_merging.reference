@@ -1,0 +1,10 @@
+merged in order
+1	1
+result
+70	5562591380414652816
+70	5562591380414652816
+merged in order without distributed_aggregation_memory_efficient
+1	1
+70	5562591380414652816
+without a local plan
+70	5562591380414652816
