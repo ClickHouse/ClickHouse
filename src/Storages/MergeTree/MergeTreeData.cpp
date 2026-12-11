@@ -11679,8 +11679,8 @@ static bool containsDecimalField(const Field & value)
     }
 }
 
-template <typename Float>
-static bool readsAsFloat(Decimal256 ticks, UInt32 scale, Float original)
+template <typename Carrier, typename Float>
+static bool readsAsFloat(Carrier ticks, UInt32 scale, Float original)
 {
     WriteBufferFromOwnString text;
     writeText(ticks, scale, text);
@@ -11689,7 +11689,8 @@ static bool readsAsFloat(Decimal256 ticks, UInt32 scale, Float original)
     return tryReadFloatTextPrecise(result, input) && input.eof() && result == original;
 }
 
-static std::optional<Decimal256> parsePartitionTicks(std::string_view text, UInt32 scale, UInt32 precision, bool truncate_fraction)
+template <typename Carrier>
+static std::optional<Carrier> parsePartitionTicks(std::string_view text, UInt32 scale, UInt32 precision, bool truncate_fraction)
 {
     const bool negative = text.starts_with('-');
     if (negative || text.starts_with('+'))
@@ -11719,7 +11720,7 @@ static std::optional<Decimal256> parsePartitionTicks(std::string_view text, UInt
 
     const auto first_nonzero = digits.find_first_not_of('0');
     if (first_nonzero == String::npos)
-        return Decimal256(0);
+        return Carrier(0);
 
     Int32 exponent = 0;
     if (!exponent_text.empty())
@@ -11738,30 +11739,28 @@ static std::optional<Decimal256> parsePartitionTicks(std::string_view text, UInt
         if (!truncate_fraction)
             return std::nullopt;
         if (-shift >= static_cast<Int64>(significand.size()))
-            return Decimal256(0);
+            return Carrier(0);
         significand.remove_suffix(static_cast<size_t>(-shift));
         shift = 0;
     }
     if (shift + static_cast<Int64>(significand.size()) > static_cast<Int64>(precision))
         return std::nullopt;
 
-    /// At most 76 decimal digits after scaling, so the signed Int256 operations fit.
+    /// A value within the carrier's maximum decimal precision fits in its native integer.
+    using Native = typename Carrier::NativeType;
     ReadBufferFromString input(significand);
-    Int256 mantissa{};
+    Native mantissa{};
     if (!tryReadIntText(mantissa, input) || !input.eof())
         return std::nullopt;
-    const Int256 ticks = mantissa * DecimalUtils::scaleMultiplier<Decimal256>(static_cast<UInt32>(shift));
-    return Decimal256(negative ? -ticks : ticks);
+    const Native ticks = mantissa * DecimalUtils::scaleMultiplier<Carrier>(static_cast<UInt32>(shift));
+    return Carrier(negative ? -ticks : ticks);
 }
 
-/// Parse a numeric selector at the scale of the key without floating-point multiplication or truncation.
-template <typename Float = Float64>
-static Field parseFixedPointPartitionValue(std::string_view text, const IDataType & type, UInt32 scale, std::optional<Float> original_float = {})
+template <typename Carrier, typename Float>
+static Field parseFixedPointPartitionValueImpl(
+    std::string_view text, const IDataType & type, UInt32 scale, UInt32 precision, std::optional<Float> original_float)
 {
-    /// Decimal uses its declared precision. The subsequent conversion checks the calendar
-    /// and clock ranges of DateTime64 and Time64, which can use 19-digit Int64 ticks.
-    const UInt32 precision = isDecimal(type) ? getDecimalPrecision(type) : DecimalUtils::max_precision<Decimal256>;
-    auto ticks = parsePartitionTicks(text, scale, precision, /*truncate_fraction=*/ original_float.has_value());
+    auto ticks = parsePartitionTicks<Carrier>(text, scale, precision, /*truncate_fraction=*/ original_float.has_value());
     const auto invalid_value = [&]
     {
         return Exception(ErrorCodes::INVALID_PARTITION_VALUE, "Partition value {} is not a valid value of type {}", text, type.getName());
@@ -11775,22 +11774,50 @@ static Field parseFixedPointPartitionValue(std::string_view text, const IDataTyp
         /// bracketing it at the key scale, and accept only a uniquely matching tick.
         if (!readsAsFloat(*ticks, scale, *original_float))
             ticks->value += text.starts_with('-') ? -1 : 1;
-        const Int256 limit = DecimalUtils::scaleMultiplier<Decimal256>(precision);
+        const typename Carrier::NativeType limit = DecimalUtils::scaleMultiplier<Carrier>(precision);
         if (ticks->value <= -limit || ticks->value >= limit || !readsAsFloat(*ticks, scale, *original_float))
             throw invalid_value();
-        if (readsAsFloat(Decimal256(ticks->value - 1), scale, *original_float)
-            || readsAsFloat(Decimal256(ticks->value + 1), scale, *original_float))
+        if (readsAsFloat(Carrier(ticks->value - 1), scale, *original_float)
+            || readsAsFloat(Carrier(ticks->value + 1), scale, *original_float))
             throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                 "Partition value {} is ambiguous for type {}: use an explicitly typed partition value", text, type.getName());
     }
 
     /// Validate the leaf before conversion inside a nullable composite could turn
     /// an out-of-range temporal value into a NULL partition selector.
-    Field converted = convertFieldToType(DecimalField<Decimal256>(*ticks, scale), type, nullptr, {}, /*strict=*/ true);
+    Field converted = convertFieldToType(DecimalField<Carrier>(*ticks, scale), type, nullptr, {}, /*strict=*/ true);
     if (converted.isNull())
         throw invalid_value();
 
     return converted;
+}
+
+/// Parse a numeric selector at the key scale using an integer wide enough for the declared precision.
+template <typename Float = Float64>
+static Field parseFixedPointPartitionValue(std::string_view text, const IDataType & type, UInt32 scale, std::optional<Float> original_float = {})
+{
+    /// The subsequent conversion checks the calendar and clock ranges of DateTime64 and Time64.
+    constexpr UInt32 default_precision = DecimalUtils::max_precision<Decimal256>;
+    const UInt32 precision = isDecimal(type) ? getDecimalPrecision(type) : default_precision;
+    if (precision <= default_precision)
+        return parseFixedPointPartitionValueImpl<Decimal256>(text, type, scale, precision, original_float);
+
+    const auto parse_wide_decimal = [&]<typename DataType>() -> std::optional<Field>
+    {
+        using Carrier = typename DataType::FieldType;
+        if constexpr (DecimalUtils::max_precision<Carrier> > default_precision)
+            if (type.getTypeId() == TypeToTypeIndex<Carrier>)
+                return parseFixedPointPartitionValueImpl<Carrier>(text, type, scale, precision, original_float);
+        return std::nullopt;
+    };
+
+#define DISPATCH_PARTITION_DECIMAL(DATA_TYPE) \
+    if (auto result = parse_wide_decimal.template operator()<DATA_TYPE>()) \
+        return std::move(*result);
+    FOR_EACH_DECIMAL_TYPE(DISPATCH_PARTITION_DECIMAL)
+#undef DISPATCH_PARTITION_DECIMAL
+
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot parse fixed-point partition value for type {}", type.getName());
 }
 
 template <typename Float>
@@ -12288,7 +12315,7 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
     else
     {
         /// Complex key, need to evaluate, untuple and cast
-        const auto tuple_type_of_key = std::make_shared<DataTypeTuple>(key_sample_block.getDataTypes());
+        const DataTypePtr tuple_type_of_key{new DataTypeTuple(key_sample_block.getDataTypes())};
         const auto partition_value = evaluatePartitionValue(partition_value_ast, tuple_type_of_key, local_context);
         const auto & partition_key_value = partition_value.value;
         const auto & partition_key_type = partition_value.type;

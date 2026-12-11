@@ -53,3 +53,12 @@ SET use_variant_as_common_type = DEFAULT;
 ALTER TABLE t_partition_float_wide DROP PARTITION [0, 3e-74];
 SELECT count() FROM t_partition_float_wide;
 DROP TABLE t_partition_float_wide;
+
+-- A Decimal512 partition can use a scale beyond the range of Decimal256.
+DROP TABLE IF EXISTS t_partition_float_decimal512;
+CREATE TABLE t_partition_float_decimal512 (p Decimal512(90), id UInt8) ENGINE = MergeTree ORDER BY id PARTITION BY p;
+INSERT INTO t_partition_float_decimal512 SELECT toDecimal512('3e-90', 90), 1;
+INSERT INTO t_partition_float_decimal512 SELECT toDecimal512('4e-90', 90), 2;
+ALTER TABLE t_partition_float_decimal512 DROP PARTITION 3e-90;
+SELECT id FROM t_partition_float_decimal512 ORDER BY id;
+DROP TABLE t_partition_float_decimal512;
