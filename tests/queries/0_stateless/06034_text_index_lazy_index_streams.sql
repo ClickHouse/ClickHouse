@@ -19,6 +19,7 @@ SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injectio
 SET use_text_index_header_cache = 1;
 SET use_text_index_tokens_cache = 1;
 SET use_text_index_postings_cache = 1;
+SET load_marks_asynchronously = 0; -- an async prefetch of the marks would open the marks files after another test clears the mark cache
 
 DROP TABLE IF EXISTS tab_ref;
 DROP TABLE IF EXISTS tab;
