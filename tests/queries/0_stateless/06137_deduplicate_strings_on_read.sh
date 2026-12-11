@@ -46,6 +46,7 @@ function test()
         DROP TABLE IF EXISTS t;
         DROP TABLE IF EXISTS tiny_blocks;
         DROP TABLE IF EXISTS long_values;
+        DROP TABLE IF EXISTS unique_values;
         DROP TABLE IF EXISTS replacing;
         DROP TABLE IF EXISTS copy;
 
@@ -96,6 +97,14 @@ function test()
             string_serialization_version = '$serialization', serialization_info_version = 'with_types';
 
         INSERT INTO long_values SELECT number, repeat(toString(number % 3) || 'abcdefgh', 30000 + number % 3) FROM numbers(60);
+
+        -- Values without repetitions, enough of them for a block to be much larger than what the match finder needs to give up.
+        CREATE TABLE unique_values (id UInt64, value String)
+        ENGINE = MergeTree ORDER BY id
+        SETTINGS index_granularity = 8192, min_bytes_for_wide_part = $min_bytes_for_wide_part, min_rows_for_wide_part = 0,
+            string_serialization_version = '$serialization', serialization_info_version = 'with_types';
+
+        INSERT INTO unique_values SELECT number, 'unique_' || toString(number) FROM numbers(300000);
 
         -- Rows to merge at the time of the query. The deduplication is not applied to queries with FINAL.
         CREATE TABLE replacing (id UInt64, repeated String, version String)
@@ -150,6 +159,17 @@ function test()
         --query "SELECT sum(cityHash64(repeated)) FROM t FORMAT Null" 2>&1 \
         | grep -c -e 'StringDeduplicationValuesDeduplicated' -e Exception
 
+    # When the values turn out to be different, the match finder is given up in the middle of a block as well,
+    # not only for the next blocks: 65536 values are enough to find it out, and the batch that is being read finishes.
+    # (Otherwise all the 300000 values of the block go through the match finder.)
+    $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_min_compression_ratio 0 \
+        --use_columns_cache 0 --optimize_functions_to_subcolumns 0 --max_threads 1 \
+        --max_block_size 300000 --preferred_block_size_bytes 0 \
+        --print-profile-events --profile-events-delay-ms=-1 \
+        --query "SELECT sum(cityHash64(value)) FROM unique_values FORMAT Null" 2>&1 \
+        | grep -o -e 'StringDeduplicationValuesRead: [0-9]*' -e Exception | sort -u \
+        | awk '{ if ($1 == "StringDeduplicationValuesRead:" && $2 >= 65536 && $2 < 131072) print "The match finder is given up within a block"; else print }'
+
     # The values that are not stored twice were read from the part as well, so the limit on the bytes to read
     # counts every row with its value, as it does without the setting: about 1 MB, not the 0.1 MB of the indexes.
     for deduplicate in 0 1
@@ -179,6 +199,7 @@ function test()
         DROP TABLE t;
         DROP TABLE tiny_blocks;
         DROP TABLE long_values;
+        DROP TABLE unique_values;
         DROP TABLE replacing;
         DROP TABLE copy;
     "

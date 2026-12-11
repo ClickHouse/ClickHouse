@@ -132,7 +132,10 @@ size_t StringDeduplicator::deserializeBatch(ColumnReplicated & column, ReadBuffe
 
     /// The rows of the nested column are numbered with 32 bits in the table and in the buffer of indexes.
     /// A column that large does not happen, but if it does, stop looking for repetitions.
-    const bool find_matches = initial_nested_rows + limit < NO_ROW;
+    /// Stop it as well when the values of the column turned out to be different, which is found out
+    /// between the batches (by this reader or by another one): the column of the block that is being read
+    /// is a `ColumnReplicated` already, but the rest of its values do not have to pay for the lookups.
+    const bool find_matches = initial_nested_rows + limit < NO_ROW && stats->isEnabled();
 
     indexes_buffer.resize(limit);
     UInt32 * indexes = indexes_buffer.data();
