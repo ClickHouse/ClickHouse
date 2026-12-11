@@ -255,8 +255,10 @@ void Exception::addMessage(const MessageMasked & msg_masked)
 
 void Exception::setMissingTable(std::string database, std::string table, bool in_current_database)
 {
-    /// Do not send the names that match `query_masking_rules`.
+    /// Do not send the names that match `query_masking_rules` or have credentials, like a URL used as the name of a table.
     if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(database + '.' + table))
+        return;
+    if (maskCredentialsInText(std::string_view(database)) || maskCredentialsInText(std::string_view(table)))
         return;
 
     missing_table = std::make_shared<const MissingTable>(std::move(database), std::move(table), in_current_database);

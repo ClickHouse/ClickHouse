@@ -84,5 +84,8 @@ TEST(IsTableMissingOnShard, Masked)
     EXPECT_FALSE(missing("db", "t").getMissingTable());
     EXPECT_TRUE(missing("db", "t2").getMissingTable());
 
+    EXPECT_FALSE(missing("url_db", "https://user:password@host/file").getMissingTable());
+    EXPECT_TRUE(missing("url_db", "https://host/file").getMissingTable());
+
     SensitiveDataMasker::setInstance(std::make_unique<SensitiveDataMasker>(*config, ""));
 }
