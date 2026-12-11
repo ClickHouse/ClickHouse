@@ -2066,6 +2066,12 @@ UseProjectionsResult optimizeUseAggregateProjections(
     return result;
 }
 
+/// Whether the state of the function is its fixed-size data alone, with nothing allocated next to it.
+static bool hasStateOfFixedSize(const IAggregateFunction & function)
+{
+    return function.hasTrivialDestructor() && !function.allocatesMemoryInArena();
+}
+
 /// Tries to read an aggregate projection in place of the table at the end of `path`, which is under joins below
 /// the aggregation. See `AggregationThroughJoin`.
 static bool tryUseAggregateProjectionThroughJoin(
@@ -2113,6 +2119,26 @@ static bool tryUseAggregateProjectionThroughJoin(
     ContextPtr context = reading->getContext();
     const auto & aggregates = aggregating.getParams().aggregates;
 
+    const bool relax_projection_checks
+        = context->getSettingsRef()[Setting::force_optimize_projection] || context->getSettingsRef()[Setting::prefer_optimize_projection];
+
+    /// A projection is chosen over the table by the number of marks to read. It tells how much work there is to do if
+    /// a row of the projection is not heavier than a row of the table, which holds for the states of a fixed size.
+    /// A state of a function like `uniq` or `groupArray` can be as large as the rows it stands for. Then reading the
+    /// projection and merging its states is no less work than aggregating the rows of the table, and the few rows of
+    /// the projection are read in fewer streams, so the query takes longer. The size of such states is not estimated,
+    /// so they are read under a join only when the choice by the cost is switched off.
+    if (!relax_projection_checks)
+    {
+        for (const auto & aggregate : aggregates)
+            if (!hasStateOfFixedSize(*aggregate.function))
+                return reject_all(fmt::format(
+                    "the table is under a join, and the state of the aggregate function {} does not have a fixed size, "
+                    "so the number of marks does not tell how much there is to read from the projection "
+                    "(the setting prefer_optimize_projection reads it regardless)",
+                    aggregate.function->getName()));
+    }
+
     /// Prefer the user specified projection if any.
     filterPreferredAggregateProjections(result.projection_reject_reasons, agg_projections, context);
 
@@ -2155,8 +2181,6 @@ static bool tryUseAggregateProjectionThroughJoin(
         return false;
 
     auto logger = getLogger("optimizeUseAggregateProjections");
-    const bool relax_projection_checks
-        = context->getSettingsRef()[Setting::force_optimize_projection] || context->getSettingsRef()[Setting::prefer_optimize_projection];
 
     auto parent_reading_select_result = reading->getAnalyzedResult();
     if (!parent_reading_select_result)

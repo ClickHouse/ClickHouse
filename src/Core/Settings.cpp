@@ -7343,6 +7343,8 @@ The projection is used if the join conditions, the filters and the `GROUP BY` ke
 
 The table has to be on the side of the join whose rows the join does not extend with default values: on any side of `INNER JOIN`, on the left side of `LEFT JOIN`, and on the right side of `RIGHT JOIN`. With the `ANY`, `SEMI` and `ANTI` strictness, only `LEFT` and `RIGHT` joins qualify, for the table on the corresponding side.
 
+The projection is chosen over the table if it has fewer marks to read. This tells how much work there is when the states of the aggregate functions have a fixed size, as the states of `sum`, `count`, `min`, `max` and `avg` do. A state of a function like `uniq`, `groupArray` or `quantile` can be as large as the rows it stands for: then reading the projection is not less work than reading the table, and it is done in fewer threads. The size of such states is not estimated, so for a query with such a function the projection is read under a join only if [prefer_optimize_projection](#prefer_optimize_projection) or [force_optimize_projection](#force_optimize_projection) is enabled.
+
 Possible values:
 
 - 0 — An aggregate projection is used only when the aggregation reads the table directly.
