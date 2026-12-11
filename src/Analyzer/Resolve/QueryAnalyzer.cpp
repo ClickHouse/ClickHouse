@@ -1583,16 +1583,18 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
     /// Resolve expression if necessary
     if (node_type == QueryTreeNodeType::IDENTIFIER)
     {
-        scope_to_resolve_alias_expression->pushExpressionNode(alias_node);
-
         auto & alias_identifier_node = alias_node->as<IdentifierNode &>();
         auto identifier = alias_identifier_node.getIdentifier();
         IdentifierLookup alias_identifier_lookup{identifier, identifier_lookup.lookup_context};
         if (alias_node->hasOriginalAST())
             alias_identifier_lookup.original_ast_node = alias_node->getOriginalAST();
-        auto lookup_result = tryResolveIdentifier(alias_identifier_lookup, *scope_to_resolve_alias_expression, identifier_resolve_context);
 
-        scope_to_resolve_alias_expression->popExpressionNode();
+        IdentifierResolveResult lookup_result;
+        {
+            scope_to_resolve_alias_expression->pushExpressionNode(alias_node);
+            SCOPE_EXIT({ scope_to_resolve_alias_expression->popExpressionNode(); });
+            lookup_result = tryResolveIdentifier(alias_identifier_lookup, *scope_to_resolve_alias_expression, identifier_resolve_context);
+        }
 
         /** The niladic-function fallback of `tryResolveIdentifier` is gated on the initial context, so that
           * it stays the last resort of the whole scope walk instead of firing at every parent scope. Here the
@@ -3577,9 +3579,11 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     /// non-Nullable aggregation input. The lambda branch is unaffected because
                     /// resolveLambda resolves the body via resolveExpressionNode, which itself
                     /// pushes the aggregate function before resolving its arguments.
-                    scope.pushExpressionNode(function_to_resolve_untyped);
-                    node_projection_names = resolveFunction(function_to_resolve_untyped, scope);
-                    scope.popExpressionNode();
+                    {
+                        scope.pushExpressionNode(function_to_resolve_untyped);
+                        SCOPE_EXIT({ scope.popExpressionNode(); });
+                        node_projection_names = resolveFunction(function_to_resolve_untyped, scope);
+                    }
                     node = function_to_resolve_untyped;
                 }
                 else
@@ -4379,7 +4383,13 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
             scope.aliases.node_to_remove_aliases.push_back(node);
     }
 
+    /// The expression has to leave the stack when its resolution throws as well. The exception can be caught:
+    /// `if` and `multiIf` with a constant condition try to resolve the argument that is not chosen, and it can be invalid.
+    /// Otherwise the alias of every expression around it stays "in resolve process" and cannot be referenced anymore:
+    ///
+    /// SELECT if(1, 1, non_existing_column) AS a, a + 1;
     scope.pushExpressionNode(node);
+    SCOPE_EXIT({ scope.popExpressionNode(); });
 
     auto node_type = node->getNodeType();
 
@@ -4958,8 +4968,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
     }
 
     resolved_expressions.emplace(node, result_projection_names);
-
-    scope.popExpressionNode();
 
     return result_projection_names;
 }
@@ -6031,11 +6039,12 @@ void QueryAnalyzer::initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_nod
                   */
                 resolve_settings.allow_to_resolve_subquery_during_identifier_resolution = false;
 
-                scope.pushExpressionNode(current_join_tree_node);
-
-                auto table_identifier_resolve_result = tryResolveIdentifier(table_identifier_lookup, scope, resolve_settings);
-
-                scope.popExpressionNode();
+                IdentifierResolveResult table_identifier_resolve_result;
+                {
+                    scope.pushExpressionNode(current_join_tree_node);
+                    SCOPE_EXIT({ scope.popExpressionNode(); });
+                    table_identifier_resolve_result = tryResolveIdentifier(table_identifier_lookup, scope, resolve_settings);
+                }
 
                 auto resolved_identifier = table_identifier_resolve_result.resolved_identifier;
 
