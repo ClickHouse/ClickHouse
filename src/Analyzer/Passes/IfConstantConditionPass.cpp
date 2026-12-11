@@ -181,9 +181,8 @@ public:
             if_function->getParameters(),
             properties);
 
-        /// Not the same for a few functions with `Nullable` arguments, for example returning a `Tuple`. The names are compared,
-        /// because `equals` does not tell apart where `Nullable` is in `SimpleAggregateFunction` and `AggregateFunction`.
-        if (function->getResultType()->getName() != if_function->getResultType()->getName())
+        /// Not the same for a few functions with `Nullable` arguments, for example returning a `Tuple` or a state.
+        if (!isSameType(*function->getResultType(), *if_function->getResultType()))
             return;
 
         arguments.pop_back();

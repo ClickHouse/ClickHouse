@@ -644,6 +644,13 @@ inline bool isNullableOrLowCardinalityNullable(const DataTypePtr & data_type)
     return data_type->isNullable() || data_type->isLowCardinalityNullable();
 }
 
+/// Whether two types are the same, unlike `equals`, which ignores custom names (`Bool`, `SimpleAggregateFunction`) and where
+/// `Nullable` is inside an aggregate function state. A type is parsed back from its name, so equal names are the same type.
+inline bool isSameType(const IDataType & lhs, const IDataType & rhs)
+{
+    return lhs.getName() == rhs.getName();
+}
+
 /// A type that holds no value other than NULL. onlyNull() alone is not enough:
 /// it is true for Nullable(Nothing) but false for bare Nothing.
 inline bool isNothingOrNullableNothing(const DataTypePtr & data_type)

@@ -202,7 +202,7 @@ public:
                 QueryTreeNodes new_arguments{2};
 
                 /// We need to preserve the output type from if(). Notice that the return type of count() is the same either way
-                if (if_arguments_nodes[1]->getResultType()->getName() != if_node->getResultType()->getName() && lower_name != "count")
+                if (!isSameType(*if_arguments_nodes[1]->getResultType(), *if_node->getResultType()) && lower_name != "count")
                 {
                     /// For constant arguments, directly convert to Nullable instead of
                     /// wrapping in _CAST. This avoids column name mismatches in distributed
@@ -251,7 +251,7 @@ public:
                 QueryTreeNodes new_arguments{2};
 
                 /// We need to preserve the output type from if(). Notice that the return type of count() is the same either way
-                if (if_arguments_nodes[2]->getResultType()->getName() != if_node->getResultType()->getName() && lower_name != "count")
+                if (!isSameType(*if_arguments_nodes[2]->getResultType(), *if_node->getResultType()) && lower_name != "count")
                 {
                     if (if_arguments_nodes[2]->as<ConstantNode>())
                     {
