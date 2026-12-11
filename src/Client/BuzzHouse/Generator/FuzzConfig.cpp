@@ -654,9 +654,11 @@ bool FuzzConfig::processServerQuery(const bool outlog, const String & query)
 }
 
 /// Session settings that make the helper query fail, e.g. `make_distributed_plan` with `extremes`, or change its rows,
-/// e.g. a stale query cache entry, a timeout that stops quietly, or no row for `count` over an empty set
+/// e.g. a stale query cache entry, a timeout that stops quietly, or no row for `count` over an empty set.
+/// `ast_fuzzer_runs` keeps the server-side AST fuzzer from learning the health check markers and planting them in fuzzed queries
 const std::vector<std::pair<String, String>> FuzzConfig::helper_query_settings
-    = {{"extremes", "0"},
+    = {{"ast_fuzzer_runs", "0"},
+       {"extremes", "0"},
        {"limit", "0"},
        {"make_distributed_plan", "0"},
        {"enable_parallel_replicas", "0"},

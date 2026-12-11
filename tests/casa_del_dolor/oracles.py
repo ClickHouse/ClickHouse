@@ -3,6 +3,10 @@ from typing import Optional
 from tests.integration.helpers.client import Client
 from tests.integration.helpers.cluster import ClickHouseCluster, ClickHouseInstance
 
+# The server-side AST fuzzer learns from every query it fuzzes: it would plant the health check markers in fuzzed
+# queries, and its fuzzed RENAME, INSERT and ALTER copies would change the tables between the two hashes
+NO_AST_FUZZER = {"ast_fuzzer_runs": 0}
+
 
 class ClickHouseTable:
     FINAL_SUPPORTED_ENGINES = [
@@ -34,7 +38,8 @@ class ClickHouseTable:
     def get_mutations(self, client: Client, rename=None) -> tuple[set[str], int]:
         """Mutation ids of the table and how many of them are unfinished"""
         res = client.query(
-            f"SELECT mutation_id, is_done FROM system.mutations WHERE database = '{self.schema_name}' AND table = '{rename if rename is not None else self.table_name}';"
+            f"SELECT mutation_id, is_done FROM system.mutations WHERE database = '{self.schema_name}' AND table = '{rename if rename is not None else self.table_name}';",
+            settings=NO_AST_FUZZER,
         )
         rows = [line.split("\t") for line in res.split("\n") if line]
         return {r[0] for r in rows}, sum(1 for r in rows if r[1] == "0")
@@ -46,7 +51,7 @@ class ClickHouseTable:
             query = f"SELECT max(max_block_number) FROM system.parts WHERE database = '{self.schema_name}' AND table = '{table}' AND active"
         else:
             query = f"SELECT total_rows FROM system.tables WHERE database = '{self.schema_name}' AND name = '{table}'"
-        res = client.query(query).strip()
+        res = client.query(query, settings=NO_AST_FUZZER).strip()
         return int(res) if res.isdigit() else 0
 
     def get_sql_escaped_full_name(self, rename=None) -> str:
@@ -107,7 +112,9 @@ class ElOraculoDeTablas:
                 AND NOT startsWith(name, '.inner')
                 AND NOT arrayExists(q -> position(q, name) > 0, (SELECT groupArray(create_table_query) FROM system.tables
                     WHERE engine = 'MaterializedView' AND position(create_table_query, ' TO ') > 0));
-                """)
+                """,
+                settings=NO_AST_FUZZER,
+            )
             if not isinstance(tables_str, str) or tables_str == "":
                 logger.warn(f"No tables found to fetch on node {next_node.name}")
                 return None
@@ -123,7 +130,8 @@ class ElOraculoDeTablas:
             # Rename table, so the client generator, won't update it
             self.increment_counter()
             client.query(
-                f"RENAME TABLE {next_tbl.get_sql_escaped_full_name()} TO {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())};"
+                f"RENAME TABLE {next_tbl.get_sql_escaped_full_name()} TO {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())};",
+                settings=NO_AST_FUZZER,
             )
         except Exception as ex:
             logger.warn(
@@ -135,7 +143,8 @@ class ElOraculoDeTablas:
             # Make sure all replicas are in sync
             if next_tbl.is_shared_or_replicated_merge_tree():
                 client.query(
-                    f"SYSTEM SYNC REPLICA {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())};"
+                    f"SYSTEM SYNC REPLICA {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())};",
+                    settings=NO_AST_FUZZER,
                 )
             # A mutation finishing between the two hashes changes the data, and RENAME keeps the queued ones.
             # A mutation or insert submitted before the RENAME may still land later, the second hash checks for it.
@@ -155,7 +164,8 @@ class ElOraculoDeTablas:
                 f"Collecting table {next_tbl.get_sql_escaped_full_name()} hash from node {next_node.name} before shutdown"
             )
             next_hash = client.query(
-                next_tbl.get_hash_query(self.get_current_table_name())
+                next_tbl.get_hash_query(self.get_current_table_name()),
+                settings=NO_AST_FUZZER,
             )
             if isinstance(next_hash, str) and next_hash != "":
                 next_tbl.set_first_hash(next_hash)
@@ -182,7 +192,8 @@ class ElOraculoDeTablas:
                 try:
                     # Fetch table data and hash it
                     second_hash = client.query(
-                        next_tbl.get_hash_query(self.get_current_table_name())
+                        next_tbl.get_hash_query(self.get_current_table_name()),
+                        settings=NO_AST_FUZZER,
                     )
                     new_mutations = (
                         next_tbl.get_mutations(client, self.get_current_table_name())[
@@ -210,7 +221,8 @@ class ElOraculoDeTablas:
             try:
                 # Rename back
                 client.query(
-                    f"RENAME TABLE {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())} TO {next_tbl.get_sql_escaped_full_name()};"
+                    f"RENAME TABLE {next_tbl.get_sql_escaped_full_name(self.get_current_table_name())} TO {next_tbl.get_sql_escaped_full_name()};",
+                    settings=NO_AST_FUZZER,
                 )
             except Exception as ex:
                 logger.warn(f"Error while renaming table after restarting server: {ex}")
@@ -338,7 +350,9 @@ class ElOraculoDeTablas:
                     (SELECT count() x, 14 y FROM system.replication_queue
                      WHERE {self.UNEXPECTED_QUEUE_ERROR} AND num_tries > 5)
                     ) tx ORDER BY y SETTINGS use_query_condition_cache = 0, use_query_cache = 0;
-                    """)
+                    """,
+                    settings=NO_AST_FUZZER,
+                )
             except Exception as ex:
                 logger.warn(
                     f"Error occurred while fetching monitoring information for node {next_node.name}: {ex}"
@@ -359,7 +373,9 @@ class ElOraculoDeTablas:
                     detail_query = ElOraculoDeTablas.DETAIL_QUERIES[idx]
                     if detail_query:
                         try:
-                            detail_str = client.query(detail_query)
+                            detail_str = client.query(
+                                detail_query, settings=NO_AST_FUZZER
+                            )
                             if isinstance(detail_str, str) and detail_str:
                                 details = "\nDetails:\n  " + detail_str.replace(
                                     "\n", "\n  "
@@ -403,7 +419,8 @@ class ElOraculoDeTablas:
         try:
             check_str = client.query(
                 "CHECK ALL TABLES FORMAT TSV SETTINGS check_query_single_value_result = 0, max_execution_time = 10, "
-                "timeout_overflow_mode = 'break';"
+                "timeout_overflow_mode = 'break';",
+                settings=NO_AST_FUZZER,
             )
         except Exception as ex:
             # Memory and network errors are rethrown by the server instead of reported per part. A timeout stops quietly
