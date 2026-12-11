@@ -259,14 +259,14 @@ static DataTypePtr replaceIPTypesWithString(const DataTypePtr & type)
         {
             if (isIPv4(leaf) || isIPv6(leaf))
             {
-                leaf = std::make_shared<DataTypeString>();
+                leaf = make_intrusive<DataTypeString>();
             }
             else if (const auto * variant = typeid_cast<const DataTypeVariant *>(leaf.get()))
             {
                 DataTypes alternatives;
                 for (const auto & alternative : variant->getVariants())
                     alternatives.push_back(replaceIPTypesWithString(alternative));
-                leaf = std::make_shared<DataTypeVariant>(alternatives);
+                leaf = make_intrusive<DataTypeVariant>(alternatives);
             }
         }
     };
@@ -339,7 +339,7 @@ static void transformIPTypes(DataTypes & data_types, TypeIndexesSet & type_index
         for (auto & type : data_types)
         {
             if (isIPv4(type) || isIPv6(type))
-                type = std::make_shared<DataTypeString>();
+                type = make_intrusive<DataTypeString>();
             else if (typeid_cast<const DataTypeVariant *>(type.get()) && hasIPType(type))
             {
                 type = replaceIPTypesWithString(type);

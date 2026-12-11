@@ -1,0 +1,10 @@
+--- The public key file names the key that the ssh-agent holds
+1
+--- The public key file holds nothing but the type of the key
+(BAD_ARGUMENTS)
+--- Only whitespace follows the type of the key
+(BAD_ARGUMENTS)
+--- The payload after the type of the key is base64 padding only
+(BAD_ARGUMENTS)
+--- The public key file cannot be read
+(BAD_ARGUMENTS)

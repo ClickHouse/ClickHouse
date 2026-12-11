@@ -348,13 +348,13 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
         case FormatSettings::EscapingRule::CSV:
         {
             if (!format_settings.csv.use_best_effort_in_schema_inference)
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
 
             if (field.empty())
                 return nullptr;
 
             if (field == format_settings.csv.null_representation)
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
 
             if (field == format_settings.bool_false_representation || field == format_settings.bool_true_representation)
                 return DataTypeFactory::instance().get("Bool");
@@ -377,7 +377,7 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
                 /// A bare IP address inside the quotes is handled above. If an IP type comes from here, the address is wrapped
                 /// in its own single quotes, which the CSV reader keeps as a part of the value.
                 if (type && (isIPv4(type) || isIPv6(type)))
-                    return std::make_shared<DataTypeString>();
+                    return make_intrusive<DataTypeString>();
 
                 /// Return String type if one of the following conditions apply
                 ///  - we couldn't infer any type
@@ -385,7 +385,7 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
                 ///  - it's a tuple and try_infer_strings_from_quoted_tuples = 1
                 ///  - it's a Bool type (we don't allow reading bool values from strings)
                 if (!type || (format_settings.csv.try_infer_strings_from_quoted_tuples && isTuple(type)) || (!format_settings.csv.try_infer_numbers_from_strings && isNumber(type)) || isBool(type))
-                    return std::make_shared<DataTypeString>();
+                    return make_intrusive<DataTypeString>();
 
                 return type;
             }
@@ -400,19 +400,19 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
             if (auto ip_type = tryInferIPv4OrIPv6FromString(field, format_settings))
                 return ip_type;
 
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         case FormatSettings::EscapingRule::Raw: [[fallthrough]];
         case FormatSettings::EscapingRule::Escaped:
         {
             if (!format_settings.tsv.use_best_effort_in_schema_inference)
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
 
             if (field.empty())
                 return nullptr;
 
             if (field == format_settings.tsv.null_representation)
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
 
             if (field == format_settings.bool_false_representation || field == format_settings.bool_true_representation)
                 return DataTypeFactory::instance().get("Bool");
@@ -428,17 +428,17 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
             /// A bare IP address is handled above. If an IP type comes from here, the address is wrapped in single quotes,
             /// which the Escaped and Raw readers keep as a part of the value, so it is a String.
             if (type && (isIPv4(type) || isIPv6(type)))
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
 
             /// A leading zero carries information in these formats (zip codes, phone numbers), so a field
             /// that starts with one and infers an integer stays a `String`. `allow_number_leading_zeros`
             /// (hive) opts out.
             if (type && field[0] == '0' && field.size() != 1 && !format_settings.allow_number_leading_zeros
                 && isInteger(removeNullable(recursiveRemoveLowCardinality(type))))
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
 
             if (!type)
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
             return type;
         }
         default:
@@ -484,7 +484,7 @@ DataTypePtr getDefaultDataTypeForEscapingRule(FormatSettings::EscapingRule escap
         case FormatSettings::EscapingRule::CSV:
         case FormatSettings::EscapingRule::Escaped:
         case FormatSettings::EscapingRule::Raw:
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         default:
             return nullptr;
     }
