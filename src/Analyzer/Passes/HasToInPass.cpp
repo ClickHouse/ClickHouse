@@ -1,5 +1,7 @@
 #include <Analyzer/Passes/HasToInPass.h>
 
+#include <Columns/IColumn.h>
+
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
@@ -11,6 +13,8 @@
 #include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
+
+#include <base/unit.h>
 
 namespace DB
 {
@@ -43,7 +47,10 @@ public:
 
         /// Verify that the first argument is a constant array
         const auto * first_arg_constant = has_function_arguments_nodes[0]->as<ConstantNode>();
-        if (!first_arg_constant)
+        const ColumnPtr first_arg_column = first_arg_constant
+            ? ColumnPtr(first_arg_constant->getColumn())
+            : tryGetScalarConstantColumn(has_function_arguments_nodes[0], getContext());
+        if (!first_arg_column)
             return;
 
         /// Verify that the first argument is actually an array type
@@ -59,7 +66,14 @@ public:
                 data_type.isMap() || data_type.isArray() || data_type.isTuple() || data_type.isObject() || data_type.isDynamic() || data_type.isNothing())
             return;
 
-        const auto & array_field = first_arg_constant->getValue();
+        /// A secondary server lowers the shipped `in` back to `has` when it does not fold the set source into a constant
+        /// (1 MiB or more), and may hold a LowCardinality set source in another dictionary layout, which hashes into
+        /// another set name.
+        if (!first_arg_constant
+            && (data_type.isLowCardinality() || ConstantValue::wrapToColumnConst(first_arg_column)->byteSize() >= 1_MiB))
+            return;
+
+        const Field array_field = (*first_arg_column)[0];
         const auto & array_value = array_field.safeGet<Array>();
         if (array_value.empty())
             return;
@@ -125,7 +139,8 @@ public:
 
         /// `in` returns `LowCardinality(UInt8)` for a `LowCardinality` needle. Index analysis looks through the cast.
         if (second_arg_type->lowCardinality())
-            has_function_arguments_nodes[1] = buildCastFunction(has_function_arguments_nodes[1], needle_type, getContext());
+            has_function_arguments_nodes[1]
+                = foldConstantCast(buildCastFunction(has_function_arguments_nodes[1], needle_type, getContext()));
 
         std::swap(has_function_arguments_nodes[0], has_function_arguments_nodes[1]);
         resolveOrdinaryFunctionNodeByName(*has_function_node, *in_function_name, getContext());
