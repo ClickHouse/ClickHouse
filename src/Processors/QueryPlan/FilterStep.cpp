@@ -425,12 +425,50 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
     return splitSingleAndFilter(dag, atoms.front());
 }
 
+/// Combining the remaining filters can evaluate their expressions on rows an earlier filter would discard.
+static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
+{
+    return std::ranges::all_of(dag.getNodes(), [](const ActionsDAG::Node & node)
+    {
+        if (node.type == ActionsDAG::ActionType::ARRAY_JOIN || node.type == ActionsDAG::ActionType::PLACEHOLDER)
+            return false;
+        /// Lambda bodies have their own DAGs, which this scan does not visit.
+        if (node.result_type && WhichDataType(node.result_type).isFunction())
+            return false;
+        if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
+            return true;
+
+        const auto & function = *node.function_base;
+        if (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery())
+            return false;
+
+        /// The built-in `and` cannot throw for statically typed numeric arguments. Its operands are checked separately.
+        if (function.getName() == "and" && std::ranges::all_of(node.children, [](const ActionsDAG::Node * child)
+        {
+            return isNativeNumber(removeNullable(child->result_type));
+        }))
+            return true;
+
+        DataTypesWithConstInfo arguments;
+        arguments.reserve(node.children.size());
+        for (const auto * child : node.children)
+            arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+        return !function.canThrow(arguments);
+    });
+}
+
 static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
 {
+    constexpr size_t max_split_atoms = 8;
     VectorWithMemoryTracking<ActionsAndName> res;
 
     while (auto condition = trySplitSingleAndFilter(dag, filter_name, reorder))
+    {
         res.push_back(std::move(*condition));
+        /// Each split walks the remainder DAG. Bound that work when one final filter can evaluate the rest safely.
+        if (res.size() == max_split_atoms && canCombineRemainingAndFilters(dag))
+            break;
+    }
 
     return res;
 }
