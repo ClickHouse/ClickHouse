@@ -67,6 +67,7 @@ DROP TABLE t_stability;
 -- The preprocessor of an `Array` index is applied to each element.
 CREATE TABLE t_stability (a Array(String), INDEX i a TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(a)))
     ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_stability DROP INDEX i;
 ALTER TABLE t_stability ADD INDEX j a TYPE text(tokenizer = splitByNonAlpha, preprocessor = upper(a));
 DROP TABLE t_stability;
 -- The privileges to use the functions of a transform are not checked again when the index is kept.
