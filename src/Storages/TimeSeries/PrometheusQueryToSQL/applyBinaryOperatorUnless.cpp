@@ -129,6 +129,7 @@ SQLQueryPiece applyBinaryOperatorUnless(
     SQLQueryPiece res{operator_node, ResultType::INSTANT_VECTOR, StoreMethod::VECTOR_GRID};
     res.select_query = std::move(step2);
     res.metric_name_dropped = left_argument.metric_name_dropped;
+    res.single_metric_name = left_argument.single_metric_name;
 
     res.start_time = left_argument.start_time;
     res.end_time = left_argument.end_time;

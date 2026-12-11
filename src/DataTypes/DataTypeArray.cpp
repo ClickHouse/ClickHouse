@@ -48,7 +48,7 @@ Field DataTypeArray::getDefault() const
 
 bool DataTypeArray::equals(const IDataType & rhs) const
 {
-    return typeid(rhs) == typeid(*this) && nested->equals(*static_cast<const DataTypeArray &>(rhs).nested);
+    return typeidEquals(typeid(rhs), typeid(*this)) && nested->equals(*static_cast<const DataTypeArray &>(rhs).nested);
 }
 
 void DataTypeArray::updateHashImpl(SipHash & hash) const
@@ -80,13 +80,13 @@ String DataTypeArray::doGetPrettyName(size_t indent) const
 
 DataTypePtr DataTypeArray::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return std::make_shared<DataTypeArray>(new_children[0]);
+    return make_intrusive<DataTypeArray>(new_children[0]);
 }
 
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeArray::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
 {
     auto nested_type = assert_cast<const DataTypeArray &>(*data.type).nested;
-    const auto & array_serialization = assert_cast<const SerializationArray &>(*removeNamedSerialization(data.serialization));
+    const auto & array_serialization = removeNamedSerializationAndCast<SerializationArray>(data.serialization);
     auto nested_data = std::make_unique<ISerialization::SubstreamData>(array_serialization.getNestedSerialization());
     nested_data->type = nested_type;
     nested_data->column = data.column ? assert_cast<const ColumnArray &>(*data.column).getDataPtr() : nullptr;
@@ -100,7 +100,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeArray::getDynamicSubcolumnInfo
     res->data.serialization = creator.create(nested_subcolumn_info->data.serialization, nested_subcolumn_info->data.type);
     res->data.type = creator.create(nested_subcolumn_info->data.type);
     if (data.column)
-        res->data.column = creator.create(nested_subcolumn_info->data.column);
+        res->data.column = creator.create(nested_subcolumn_info->data.column, nested_subcolumn_info->data.type);
 
     /// Reached through the array elements, exactly as the static enumeration would reach it.
     res->substreams_path.emplace_back(ISerialization::Substream::ArrayElements);
@@ -114,7 +114,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     if (!arguments || arguments->children.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Array data type family must have exactly one argument - type of elements");
 
-    return std::make_shared<DataTypeArray>(DataTypeFactory::instance().get(arguments->children[0]));
+    return make_intrusive<DataTypeArray>(DataTypeFactory::instance().get(arguments->children[0]));
 }
 
 

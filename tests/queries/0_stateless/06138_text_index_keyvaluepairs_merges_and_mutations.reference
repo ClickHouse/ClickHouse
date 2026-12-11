@@ -1,0 +1,8 @@
+parts	4	['Compact']
+two parts without the index and two with it	1	1	1	1000
+after MATERIALIZE INDEX	1	1	1	1000
+parts	1	['Compact']
+after the merge	1	1	1	1000
+after ALTER UPDATE	1	1	1	1600
+after ALTER DELETE	1	1	1	1200
+after lightweight DELETE	1	1	1	1028
