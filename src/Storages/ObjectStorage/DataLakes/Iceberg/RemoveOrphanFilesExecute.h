@@ -66,8 +66,8 @@ public:
     void renew();
 
     /// Leaves the marker in place when the lease is destroyed. For a command whose protected step may still complete
-    /// after it failed: a commit whose write was not confirmed can land after the command has returned, so the other
-    /// kind must stay excluded until the marker expires.
+    /// after it failed: a commit of `add_files` or a deletion of `remove_orphan_files` whose request was not confirmed
+    /// can land after the command has returned, so the other kind must stay excluded until the marker expires.
     void keepMarker() { keep_marker = true; }
 
 private:

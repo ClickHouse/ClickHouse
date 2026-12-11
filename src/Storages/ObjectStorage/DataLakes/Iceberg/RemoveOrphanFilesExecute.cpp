@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Core/UUID.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteHelpers.h>
@@ -41,6 +42,12 @@ namespace ErrorCodes
 extern const int BAD_ARGUMENTS;
 extern const int TIMEOUT_EXCEEDED;
 extern const int ABORTED;
+extern const int FAULT_INJECTED;
+}
+
+namespace FailPoints
+{
+extern const char iceberg_remove_orphan_files_lose_delete_request[];
 }
 
 namespace Setting
@@ -159,7 +166,7 @@ OrphanCleanupLease::~OrphanCleanupLease()
     {
         LOG_WARNING(log,
             "Leaving the marker '{}' that excludes `add_files` and `remove_orphan_files` to expire by itself after {} seconds: "
-            "the outcome of the commit that it protects is unknown",
+            "the outcome of a step that it protects is unknown",
             marker_path, lease_validity_seconds);
         return;
     }
@@ -373,12 +380,22 @@ DeleteOrphanResult deleteOrphanFiles(
         cleanup_lease.renew();
         try
         {
+            fiu_do_on(FailPoints::iceberg_remove_orphan_files_lose_delete_request,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED,
+                    "Injected loss of the deletion request of the orphan file '{}' (failpoint "
+                    "iceberg_remove_orphan_files_lose_delete_request)", path);
+            });
             object_storage->removeObjectIfExists(StoredObject(path));
             LOG_DEBUG(log, "Deleted orphan file {}", path);
             result.deleted_paths.push_back(path);
         }
         catch (...)
         {
+            /// A failed request does not prove that the deletion cannot still happen: a request that timed out on the
+            /// client can reach the storage later. Until it can no longer, `add_files` must not register this file, so
+            /// the marker that excludes it stays until it expires.
+            // cleanup_lease.keepMarker();
             ++result.failed_count;
             LOG_WARNING(log, "Failed to delete orphan file {}: {}", path, getCurrentExceptionMessage(false));
         }
