@@ -428,7 +428,9 @@ std::optional<Field> convertLiteralForPushDown(
                 /// `smalldatetime` is counted in minutes, from 1900-01-01 to 2079-06-06.
                 return check_date_time(0, 0, [](const DateTimeLiteral & value)
                 {
-                    return value.second == 0 && value.year >= 1900 && value.year <= 2078;
+                    const bool is_before_upper_bound = value.year < 2079
+                        || (value.year == 2079 && (value.month < 6 || (value.month == 6 && value.day <= 6)));
+                    return value.second == 0 && value.year >= 1900 && is_before_upper_bound;
                 });
             }
 
@@ -1167,6 +1169,7 @@ void registerStorageMSSQL(StorageFactory & factory)
         .supports_settings = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::MSSQL,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = MSSQLSettings::hasBuiltin,
     },
     Documentation{
@@ -1200,7 +1203,7 @@ The list of columns can be omitted: then ClickHouse asks SQL Server for the colu
 If the columns are listed:
 
 - The names of the columns have to be the names of the columns of the table in SQL Server. A subset of the columns can be listed, in any order.
-- The types of the columns may differ from the types that correspond to the types in SQL Server (see [Data types](#data-types)). A value is converted with the rules of [CAST](/reference/functions/regular-functions/type-conversion-functions#cast) when it is read, and by SQL Server when it is written (see [Inserting data](#inserting-data)).
+- The types of the columns may differ from the types that correspond to the types in SQL Server (see [Data types](#data-types)). A value is converted with the rules of [CAST](/reference/functions/regular-functions/type-conversion-functions#CAST) when it is read, and by SQL Server when it is written (see [Inserting data](#inserting-data)).
 - If a column is not [Nullable](/reference/data-types/nullable), a `NULL` from SQL Server is replaced with the default value of the type of the column.
 
 **Engine Parameters**

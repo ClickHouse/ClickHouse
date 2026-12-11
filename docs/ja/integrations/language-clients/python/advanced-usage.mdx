@@ -37,10 +37,10 @@ ClickHouse のデータとネイティブまたはサードパーティのデー
 
 | Parameter            | Type                                 | Default  | Description                                                                                                            |
 | -------------------- | ------------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `table`              | str                                  | Required | 単純な table 名、または データベース 修飾付きの table 名。                                                                                  |
+| `table`              | str                                  | Required | テーブルを指定する SQL。クオートされずに記述どおりそのまま埋め込まれます。必要に応じて識別子をクオートし、信頼できないテキストは渡さないでください。                                           |
 | `column_names`       | Sequence[str]                        | `None`   | 挿入 block のカラム名。`fmt` に名前が含まれていない場合は必須です。                                                                               |
 | `insert_block`       | str, bytes, generator, or `BinaryIO` | Required | 挿入 するデータ。String はクライアントの エンコーディング を使用してエンコードされます。`AsyncClient.raw_insert` は、ジェネレーターの代わりに、非同期ジェネレーターなどの非同期イテラブルを受け取ります。 |
-| `settings`           | dict                                 | `None`   | [設定 argument](/ja/integrations/language-clients/python/driver-api#settings-argument-1) を参照してください。                   |
+| `settings`           | dict                                 | `None`   | [設定引数](/ja/integrations/language-clients/python/driver-api#settings-argument-1) を参照してください。                         |
 | `fmt`                | str                                  | `None`   | `insert_block` ペイロード の ClickHouse input フォーマット です。フォーマットを指定しない場合は `Native` が使用されます。                                    |
 | `compression`        | str                                  | `None`   | `"gzip"`、`"lz4"`、`"zstd"` など、`insert_block` にすでに適用されている圧縮。                                                             |
 | `transport_settings` | dict                                 | `None`   | このリクエストに追加される HTTP headers。                                                                                            |

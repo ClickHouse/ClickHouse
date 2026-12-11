@@ -1,7 +1,5 @@
 #pragma once
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
-
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/MergeTree/Streaming/PartitionsClassification.h>
 #include <Storages/MergeTree/Streaming/ReadManager.h>
@@ -20,6 +18,8 @@
 
 namespace DB
 {
+
+#if defined(OS_LINUX) || defined(OS_DARWIN)
 
 /// Read-round loop streaming source.
 class MergeTreeCommitOrderSource final : public IProcessor
@@ -79,6 +79,16 @@ private:
     std::optional<ReadRound> finished_round;
 };
 
-}
-
 #endif
+
+ProcessorPtr makeMergeTreeCommitOrderSource(
+    SharedHeader header,
+    const MergeTreeData & storage,
+    const SelectQueryInfo & query_info,
+    ContextPtr context,
+    Names user_requested_columns,
+    size_t requested_num_streams,
+    UInt64 max_block_size,
+    MergeTreeBoundsSubscriptionPtr subscription);
+
+}
