@@ -3382,8 +3382,13 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 {
     if (create.isTemporary())
     {
-        if (create.if_not_exists && getContext()->tryResolveStorageID({"", create.getTable()}, Context::ResolveExternal))
-            return false;
+        if (create.if_not_exists)
+        {
+            StorageID temporary_table_id{"", create.getTable()};
+            temporary_table_id.table_name_quote = identifierPartQuoteFromAST(create.table);
+            if (getContext()->tryResolveStorageID(temporary_table_id, Context::ResolveExternal))
+                return false;
+        }
 
         checkTemporaryTablesLimit(getContext(), create.getTable());
 
@@ -3445,8 +3450,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         {
             /// when executing CREATE OR REPLACE VIEW, drop current existing view
             auto drop_ast = make_intrusive<ASTDropQuery>();
-            drop_ast->setDatabase(create.getDatabase());
-            drop_ast->setTable(create.getTable());
+            /// The exact name of the existing view: a case sibling must not make it ambiguous.
+            drop_ast->setDatabase(create.getDatabase(), IdentifierPartQuote::DoubleQuoted);
+            drop_ast->setTable(create.getTable(), IdentifierPartQuote::DoubleQuoted);
             drop_ast->no_ddl_lock = true;
 
             auto drop_context = Context::createCopy(context);
