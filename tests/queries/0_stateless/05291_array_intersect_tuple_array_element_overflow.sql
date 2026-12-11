@@ -3,9 +3,11 @@
 
 SELECT arrayIntersect([(300, 1), (2, 2)], [(44, 1), (2, 2)]);
 SELECT arrayIntersect([(44, 1), (2, 2)], [(300, 1), (2, 2)]);
+SELECT arrayIntersect([(300, 3), (3, 300), (3, 3)], [(44, 3), (3, 44), (3, 3)]);
 SELECT arrayIntersect([(-1, 'a'), (2, 'b')], [(toUInt8(255), 'a'), (toUInt8(2), 'b')]);
 SELECT arrayIntersect([[300], [2]], [[44], [2]]);
 SELECT arrayIntersect([[300, 2], [2]], [[44, 2], [2]]);
+SELECT arrayIntersect([[2, 300], [3, 3]], [[2, 44], [3, 3]]);
 SELECT arrayIntersect([[]::Array(UInt16), [300]], [[]::Array(UInt8), [44]]);
 SELECT arrayIntersect([((300, 1), 'a'), ((2, 2), 'b')], [((44, 1), 'a'), ((2, 2), 'b')]);
 SELECT arrayIntersect([[(300, 1)], [(2, 2)]], [[(44, 1)], [(2, 2)]]);
