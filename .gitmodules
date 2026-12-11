@@ -207,9 +207,6 @@
 [submodule "contrib/pocketfft"]
 	path = contrib/pocketfft
 	url = https://github.com/mreineck/pocketfft.git
-[submodule "contrib/sqids-cpp"]
-	path = contrib/sqids-cpp
-	url = https://github.com/sqids/sqids-cpp.git
 [submodule "contrib/idna"]
 	path = contrib/idna
 	url = https://github.com/ClickHouse/idna
@@ -288,12 +285,6 @@
 [submodule "contrib/simdutf"]
 	path = contrib/simdutf
 	url = https://github.com/ClickHouse/simdutf
-[submodule "contrib/wagyu"]
-	path = contrib/wagyu
-	url = https://github.com/ClickHouse/wagyu
-[submodule "contrib/mapbox-geometry"]
-	path = contrib/mapbox-geometry
-	url = https://github.com/ClickHouse/geometry.hpp
 [submodule "contrib/pcodec"]
 	path = contrib/pcodec
 	url = https://github.com/ClickHouse/pcodec.git

@@ -91,9 +91,6 @@ enable_dummy_launchers_if_needed()
 enable_heavy_build_check_if_needed()
 
 add_contrib (miniselect-cmake miniselect)
-# mapbox-geometry must precede wagyu: the wagyu interface target links ch_contrib::mapbox_geometry.
-add_contrib (mapbox-geometry-cmake mapbox-geometry)
-add_contrib (wagyu-cmake wagyu)
 add_contrib (pdqsort-cmake pdqsort)
 add_contrib (ipnsort-cmake ipnsort)
 add_contrib (driftsort-cmake driftsort)
@@ -203,7 +200,6 @@ add_contrib (nuraft-cmake NuRaft)
 add_contrib (fast_float-cmake fast_float)
 add_contrib (idna-cmake idna)
 add_contrib (datasketches-cpp-cmake datasketches-cpp)
-add_contrib (sqids-cpp-cmake sqids-cpp)
 
 option(ENABLE_CHINESE_TOKENIZER "Enable the Chinese tokenizer (jieba-style segmentation in contrib/Jieba-CPP)" ${ENABLE_LIBRARIES})
 if (ENABLE_CHINESE_TOKENIZER)

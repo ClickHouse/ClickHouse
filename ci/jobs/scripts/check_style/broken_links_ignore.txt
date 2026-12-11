@@ -1,7 +1,7 @@
 # Exceptions for the `broken_links` check in ci/jobs/check_style.py, which requires the links added
 # by a pull request to be reachable (see ci/jobs/scripts/check_style/check_broken_links.py).
 #
-# One URL prefix per line: a link that starts with any of them is not checked.
+# One URL prefix per line: a link that starts with any of them, ignoring case, is not checked.
 https://clickhouse-public-datasets.s3.amazonaws.com/wikistat/original/pageviews-20200101-
 https://storage.azure.com
 # The page is reachable, but CI runners get exactly this error for it: HTTP 520 from Cloudflare.
@@ -47,3 +47,6 @@ https://portal.sso
 # Not a page: the FIPS endpoint of S3 for the global pseudo-region in src/IO/S3/URI.cpp. Only its
 # virtual-hosted form (`<bucket>.s3-fips.us-east-1.amazonaws.com`) has a DNS record.
 https://s3-fips.us-east-1.amazonaws.com
+
+# The private repository: unreachable without credentials.
+https://github.com/ClickHouse/clickhouse-private
