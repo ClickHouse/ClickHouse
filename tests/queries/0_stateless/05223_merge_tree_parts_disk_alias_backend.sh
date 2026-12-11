@@ -4,9 +4,10 @@
 # no-shared-merge-tree: custom disk
 
 # `ObjectStorageFactory::create` lets an explicit `object_storage_type` decide the backend, also for a
-# compatibility alias such as `type = s3`, so this is a local disk and neither the S3 credential
-# restriction nor the source grant of `S3` applies to it - but the confinement of `mergeTreeParts` to
-# `custom_local_disks_base_directory` does.
+# compatibility alias such as `type = s3`, so this is a local disk and the source grant of `S3` does not
+# apply to it - but the confinement of `mergeTreeParts` to `custom_local_disks_base_directory` does.
+# The S3 credential restriction of a dynamic disk counts the disk as an S3 one when either `type` or
+# `object_storage_type` says so, so the descriptions carry `no_sign_request = 1` to get past it.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -28,8 +29,8 @@ function read_empty()
 }
 
 echo "-- a compatibility alias whose backend is overridden by an explicit \`object_storage_type\`, inside the base directory"
-read_empty "type = s3, object_storage_type = local, metadata_type = plain, path = '${INSIDE_ROOT}alias/'"
+read_empty "type = s3, object_storage_type = local, metadata_type = plain, no_sign_request = 1, path = '${INSIDE_ROOT}alias/'"
 
 echo "-- the same alias pointing outside the base directory"
-read_empty "type = s3, object_storage_type = local, metadata_type = plain, path = '${OUTSIDE_ROOT}'"
+read_empty "type = s3, object_storage_type = local, metadata_type = plain, no_sign_request = 1, path = '${OUTSIDE_ROOT}'"
 test -d "${OUTSIDE_ROOT}" && echo "a directory was created outside the base directory" || echo "no directory"
