@@ -7,6 +7,7 @@
 #include <functional>
 #include <optional>
 #include <unordered_set>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -59,6 +60,22 @@ private:
         bool has_projection = false;
         /// Numeric bucket keys represented as strings to preserve an exact Int128 value.
         UnorderedSetWithMemoryTracking<String> numeric_bucket_fields;
+
+        /// A field that the `math` pipe calculates as a column plus an integer constant.
+        struct ColumnPlusConstant
+        {
+            String column;
+            Int64 constant = 0;
+        };
+        using ColumnsPlusConstants = UnorderedMapWithMemoryTracking<String, ColumnPlusConstant>;
+
+        /// The fields of that form defined by the `math` pipe that is being parsed (`math_fields`) and by the
+        /// pipe right before the one that is being parsed (`previous_math_fields`). The `stats` pipe right
+        /// after a `math` pipe uses them: the sum of such a field over a column of small integers is the sum
+        /// of the column plus the constant multiplied by the number of rows. It is exact, the sums of all
+        /// such fields share one sum of the column, and it is answered from the statistics of the data parts.
+        ColumnsPlusConstants math_fields;
+        ColumnsPlusConstants previous_math_fields;
 
         /// Set by the join pipe.
         ASTPtr join_subquery;                /// ASTSelectWithUnionQuery of the right side.
@@ -323,7 +340,10 @@ private:
     /// (e.g. the bucketed `_time` in `stats by (_time:1d)`).
     [[nodiscard]] ASTPtr sortKeyExpr(const Layer & layer, const String & field_name) const;
 
-    StatsFunc parseStatsFunc();
+    /// `taken_names` are the names of the keys and of the results of the stats pipe being parsed. A column of the
+    /// source of the pipe with one of these names is not visible to the functions of the pipe under its name.
+    /// The set is complete when the functions are built, after the whole pipe is parsed, and it must outlive them.
+    StatsFunc parseStatsFunc(const Layer & layer, const UnorderedSetWithMemoryTracking<String> & taken_names);
     ASTPtr parseMathExpr(int max_priority);
     ASTPtr parseMathExprOperand();
 

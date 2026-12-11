@@ -96,6 +96,39 @@ ASTPtr makeOrderByElement(ASTPtr expression, bool is_desc)
     return element;
 }
 
+/// `column + constant`, `constant + column` or `column - constant` of the `math` pipe, with an integer
+/// constant of at most 16 bits (see `Layer::math_fields`): the name of the column and the constant to add.
+std::optional<std::pair<String, Int64>> tryGetColumnPlusConstant(const ASTPtr & expression)
+{
+    const auto * function = expression->as<ASTFunction>();
+    if (!function || (function->name != "plus" && function->name != "minus")
+        || !function->arguments || function->arguments->children.size() != 2)
+        return {};
+
+    const auto & arguments = function->arguments->children;
+    const auto * column = arguments[0]->as<ASTIdentifier>();
+    const auto * constant = arguments[1]->as<ASTLiteral>();
+    if (function->name == "plus" && (!column || !constant))
+    {
+        column = arguments[1]->as<ASTIdentifier>();
+        constant = arguments[0]->as<ASTLiteral>();
+    }
+    if (!column || !constant)
+        return {};
+
+    static constexpr Int64 max_constant = 0xFFFF;
+    Int64 value = 0;
+    if (constant->value.getType() == Field::Types::UInt64 && constant->value.safeGet<UInt64>() <= static_cast<UInt64>(max_constant))
+        value = static_cast<Int64>(constant->value.safeGet<UInt64>());
+    else if (constant->value.getType() == Field::Types::Int64
+        && constant->value.safeGet<Int64>() >= -max_constant && constant->value.safeGet<Int64>() <= max_constant)
+        value = constant->value.safeGet<Int64>();
+    else
+        return {};
+
+    return std::pair{column->name(), function->name == "minus" ? -value : value};
+}
+
 String trimText(const char * begin, const char * end)
 {
     while (begin < end && isspace(static_cast<unsigned char>(*begin)))
@@ -113,6 +146,11 @@ void LogsQLParser::parsePipes(Layer & layer)
 {
     while (true)
     {
+        /// What the `math` pipe has defined is known to the pipe right after it only (see `Layer::math_fields`).
+        /// A pipe that wraps the layer forgets both.
+        layer.previous_math_fields = std::move(layer.math_fields);
+        layer.math_fields.clear();
+
         parsePipe(layer);
 
         if (lex.isKeyword("|"))
@@ -1872,6 +1910,9 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
     current_stats_time_bucket_seconds_expr = nullptr;
     current_stats_time_bucket_is_calendar = false;
 
+    /// The names of the keys and of the results of this pipe (see `parseStatsFunc`).
+    UnorderedSetWithMemoryTracking<String> taken_names;
+
     ASTs by_select;
     ASTs by_keys;
 
@@ -2096,6 +2137,7 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
             /// `SELECT toStartOfDay(t) AS t ... GROUP BY t`. Repeating the expression instead
             /// would re-resolve the field inside it to the select alias and fail.
             by_keys.push_back(make_intrusive<ASTIdentifier>(columnName(name)));
+            taken_names.insert(columnName(name));
 
             if (lex.isKeyword(","))
                 lex.nextToken();
@@ -2105,10 +2147,25 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
         lex.nextToken();
     }
 
-    ASTs aggregates;
+    /// The functions are built after the whole pipe is parsed, when the names of all its results are known
+    /// (see `parseStatsFunc`).
+    struct ParsedAggregate
+    {
+        StatsFunc stats_func;
+        ASTPtr condition;
+        String result_name;
+    };
+    VectorWithMemoryTracking<ParsedAggregate> parsed_aggregates;
+    auto add_aggregate = [&](const StatsFunc & stats_func, ASTPtr condition, const String & result_name)
+    {
+        parsed_aggregates.push_back({stats_func, std::move(condition), result_name});
+        taken_names.insert(result_name);
+        taken_names.insert(columnName(result_name));
+    };
+
     while (true)
     {
-        StatsFunc stats_func = parseStatsFunc();
+        StatsFunc stats_func = parseStatsFunc(layer, taken_names);
 
         if (lex.isKeyword("switch"))
         {
@@ -2208,9 +2265,7 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
                     }
                     preceding_conditions.push_back(case_condition(entry));
                 }
-                ASTPtr case_aggregate = stats_func.build(combined ? combined->clone() : nullptr);
-                case_aggregate->setAlias(entry.result_name);
-                aggregates.push_back(case_aggregate);
+                add_aggregate(stats_func, combined ? combined->clone() : nullptr, entry.result_name);
             }
 
             if (lex.isQueryPartTrailer())
@@ -2259,15 +2314,21 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
             result_name = parseFieldName();
         }
 
-        ASTPtr aggregate = stats_func.build(condition);
-        aggregate->setAlias(result_name);
-        aggregates.push_back(aggregate);
+        add_aggregate(stats_func, condition, result_name);
 
         if (lex.isQueryPartTrailer())
             break;
         if (!lex.isKeyword(","))
             throwSyntaxError(fmt::format("unexpected token {} after a stats function; expecting ',', '|', ';' or ')'", lex.getToken()));
         lex.nextToken();
+    }
+
+    ASTs aggregates;
+    for (const auto & parsed : parsed_aggregates)
+    {
+        ASTPtr aggregate = parsed.stats_func.build(parsed.condition);
+        aggregate->setAlias(parsed.result_name);
+        aggregates.push_back(aggregate);
     }
 
     wrapLayerIf(layer,
@@ -2281,7 +2342,7 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
     layer.has_projection = true;
 }
 
-LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
+LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc(const Layer & layer, const UnorderedSetWithMemoryTracking<String> & taken_names)
 {
     if (lex.isQuoted())
         throwSyntaxError(fmt::format("unknown stats function {}", lex.getToken()));
@@ -2592,7 +2653,14 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
             columns.push_back(numericValueExpr(arg));
         bool is_avg = name == "avg";
         ASTPtr first_column = columnExpr(args[0]);
-        return {canonical, [columns, is_avg, first_column](ASTPtr condition) -> ASTPtr
+
+        /// The field can be what the `math` pipe right before this one calculates as a column plus a constant.
+        std::optional<Layer::ColumnPlusConstant> math_field;
+        if (args.size() == 1)
+            if (auto it = layer.previous_math_fields.find(args[0]); it != layer.previous_math_fields.end())
+                math_field = it->second;
+
+        return {canonical, [columns, is_avg, first_column, math_field, taken = &taken_names, field_name = columnName(args[0])](ASTPtr condition) -> ASTPtr
         {
             if (columns.size() == 1)
             {
@@ -2613,7 +2681,34 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
                     make_intrusive<ASTLiteral>(Field()),
                     exact);
 
-                return chooseByColumnType(first_column->clone(), "^U?Int(8|16)$", std::move(exact), std::move(generic));
+                ASTPtr result = chooseByColumnType(first_column->clone(), "^U?Int(8|16)$", std::move(exact), std::move(generic));
+
+                /// The field is a column of 8-bit or 16-bit integers plus a constant (see `Layer::math_fields`):
+                /// its sum is the sum of the column plus the constant multiplied by the number of rows. It is
+                /// calculated in integers, like the sum of such a column, so the result is the same as that of
+                /// the generic expression, and the query does not calculate the field for every row. The column
+                /// is referred to by its name, so the name must not be taken by a key or a result of this pipe,
+                /// and neither must the name of the field: then it is not that field.
+                if (math_field && !taken->contains(math_field->column) && !taken->contains(field_name))
+                {
+                    ASTPtr math_column = make_intrusive<ASTIdentifier>(math_field->column);
+                    auto rows = [&] { return makeAggregate("count", {}, condition ? condition->clone() : ASTPtr{}); };
+
+                    ASTPtr from_column = makeASTFunction("plus",
+                        makeAggregate("sum", {math_column->clone()}, condition ? condition->clone() : ASTPtr{}),
+                        makeASTFunction("multiply", make_intrusive<ASTLiteral>(Field(math_field->constant)), rows()));
+                    from_column = makeASTFunction("toFloat64", from_column);
+                    if (is_avg)
+                        from_column = makeASTFunction("divide", from_column, rows());
+                    from_column = makeASTFunction("if",
+                        makeASTFunction("equals", rows(), makeUInt64Literal(0)),
+                        make_intrusive<ASTLiteral>(Field()),
+                        from_column);
+
+                    result = chooseByColumnType(math_column, "^U?Int(8|16)$", std::move(from_column), std::move(result));
+                }
+
+                return result;
             }
 
             if (!is_avg)
@@ -2728,6 +2823,25 @@ void LogsQLParser::parsePipeMath(Layer & layer)
         layer.select.push_back(expression);
 
     layer.has_projection = true;
+
+    /// See `Layer::math_fields`. The column must keep its value under its name for the next pipe, so it must not
+    /// be a result of this pipe; a result written twice and the special fields are left alone, and so is a
+    /// join, where a name can belong to both sides.
+    if (!layer.join_subquery)
+    {
+        UnorderedMapWithMemoryTracking<String, size_t> result_names;
+        for (const auto & expression : computed)
+            ++result_names[expression->tryGetAlias()];
+
+        for (const auto & expression : computed)
+        {
+            String result_name = expression->tryGetAlias();
+            auto column_plus_constant = tryGetColumnPlusConstant(expression);
+            if (column_plus_constant && result_names[result_name] == 1 && columnName(result_name) == result_name
+                && !result_names.contains(column_plus_constant->first))
+                layer.math_fields[result_name] = {column_plus_constant->first, column_plus_constant->second};
+        }
+    }
 }
 
 ASTPtr LogsQLParser::parseMathExpr(int max_priority)
