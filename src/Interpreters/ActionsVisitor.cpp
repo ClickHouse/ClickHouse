@@ -1005,11 +1005,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
 {
     auto column_name = ast->getColumnName();
     if (data.hasColumn(column_name))
-    {
-        if (data.source_columns_taken_for_functions && data.source_columns.contains(column_name))
-            data.source_columns_taken_for_functions->insert(column_name);
         return;
-    }
 
     if (node.name == "lambda")
         throw Exception(ErrorCodes::UNEXPECTED_EXPRESSION, "Unexpected lambda expression");

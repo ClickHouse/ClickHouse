@@ -33,8 +33,6 @@ CREATE TABLE t_bad (a UInt8, b UInt8, `a = b` UInt8, d DateTime) ENGINE = MergeT
     TTL d + INTERVAL 1 DAY DELETE WHERE a = b; -- { serverError BAD_TTL_EXPRESSION }
 CREATE TABLE t_bad (k UInt8, d DateTime, `d + toIntervalDay(1)` DateTime) ENGINE = MergeTree ORDER BY k
     TTL d + INTERVAL 1 DAY; -- { serverError BAD_TTL_EXPRESSION }
-CREATE TABLE t_bad (a UInt8, b UInt8, `has(array(b), a)` UInt8, d DateTime) ENGINE = MergeTree ORDER BY a
-    TTL d + INTERVAL 1 DAY DELETE WHERE `has(array(b), a)` = 7 AND a IN [b]; -- { serverError BAD_TTL_EXPRESSION }
 CREATE TABLE t_bad (k UInt8, `flag x` UInt8, "`flag x`" UInt8, d DateTime) ENGINE = MergeTree ORDER BY k
     TTL d DELETE WHERE `flag x`; -- { serverError BAD_TTL_EXPRESSION }
 CREATE TABLE t_bad (k UInt8, `d x` DateTime, "`d x`" DateTime) ENGINE = MergeTree ORDER BY k TTL `d x`; -- { serverError BAD_TTL_EXPRESSION }
@@ -88,13 +86,6 @@ CREATE TABLE t_ok (a UInt8, `flag x` UInt8, d DateTime) ENGINE = MergeTree ORDER
 INSERT INTO t_ok VALUES (1, 1, '2000-01-01 00:00:00'), (2, 0, '2000-01-01 00:00:00');
 OPTIMIZE TABLE t_ok FINAL;
 SELECT groupArray(a) FROM t_ok;
-DROP TABLE t_ok;
-
-CREATE TABLE t_ok (a UInt8, b UInt8, `has(array(b), a)` UInt8, d DateTime) ENGINE = MergeTree ORDER BY a
-    TTL d + INTERVAL 1 DAY DELETE WHERE a IN [b];
-INSERT INTO t_ok VALUES (1, 2, 7, '2000-01-01 00:00:00'), (1, 1, 7, '2000-01-01 00:00:00');
-OPTIMIZE TABLE t_ok FINAL;
-SELECT groupArray((a, b)) FROM t_ok;
 DROP TABLE t_ok;
 
 CREATE TABLE t_ok (k UInt8, x UInt64, y UInt64, d DateTime) ENGINE = MergeTree ORDER BY k

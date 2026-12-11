@@ -28,6 +28,9 @@
 #include <Storages/extractKeyExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTAssignment.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -1309,6 +1312,16 @@ static bool isIdentifierOfColumn(const ASTPtr & ast, const String & name)
     return identifier && identifier->name() == name;
 }
 
+static void collectFunctionColumnNames(const ASTPtr & ast, NameSet & names)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+    if (ast->as<ASTFunction>())
+        names.insert(ast->getColumnName());
+    for (const auto & child : ast->children)
+        collectFunctionColumnNames(child, names);
+}
+
 /// `required_source_columns`, when given, receives the columns of `columns` that the AST refers to. Note
 /// this is deliberately taken from the syntax analysis and not from the built expression: constant folding
 /// can prune a column out of the expression (`WHERE isNull(x)` over a non-`Nullable` `x` folds to `0`),
@@ -1319,8 +1332,7 @@ static ExpressionAndSets analyzeExpressionAndSets(
     const ASTPtr & ast_template,
     const NamesAndTypesList & columns,
     const ContextPtr & context,
-    NamesAndTypesList * required_source_columns = nullptr,
-    Names * columns_named_like_functions = nullptr)
+    NamesAndTypesList * required_source_columns = nullptr)
 {
     /// TTL uses the legacy `TreeRewriter` + `ExpressionAnalyzer` path because the TTL
     /// WHERE clause supports subqueries (e.g. `TTL t WHERE a IN (SELECT ...)`), and
@@ -1336,11 +1348,8 @@ static ExpressionAndSets analyzeExpressionAndSets(
     auto syntax_analyzer_result = TreeRewriter(context).analyze(ast, columns);
     if (required_source_columns)
         *required_source_columns = syntax_analyzer_result->required_source_columns;
-    NameOrderedSet source_columns_taken_for_functions;
-    ExpressionAnalyzer analyzer(ast, syntax_analyzer_result, context, &source_columns_taken_for_functions);
+    ExpressionAnalyzer analyzer(ast, syntax_analyzer_result, context);
     auto dag = analyzer.getActionsDAG(false);
-    if (columns_named_like_functions)
-        columns_named_like_functions->assign(source_columns_taken_for_functions.begin(), source_columns_taken_for_functions.end());
 
     const auto * col = &dag.findInOutputs(ast->getColumnName());
     if (col->result_name != ttl_string)
@@ -1360,8 +1369,7 @@ static ExpressionAndSets buildExpressionAndSets(
     const NamesAndTypesList & columns,
     const ContextPtr & context,
     NamesAndTypesList * required_source_columns = nullptr,
-    bool widen_temporal_columns = true,
-    Names * columns_named_like_functions = nullptr)
+    bool widen_temporal_columns = true)
 {
     /// Analyze the TTL expression against `Date` / `DateTime` source columns widened to
     /// `Date32` / `DateTime64(0, tz)`, so `column + INTERVAL ...` arithmetic runs in the
@@ -1374,7 +1382,7 @@ static ExpressionAndSets buildExpressionAndSets(
     /// the original column types. Such expressions explicitly operate in the narrow
     /// `Date` / `DateTime` domain and are out of scope for the overflow fix.
     if (!widen_temporal_columns)
-        return analyzeExpressionAndSets(ast, columns, context, required_source_columns, columns_named_like_functions);
+        return analyzeExpressionAndSets(ast, columns, context, required_source_columns);
 
     auto widened_columns = widenTemporalColumns(columns);
     bool widened_any = !std::equal(
@@ -1385,7 +1393,7 @@ static ExpressionAndSets buildExpressionAndSets(
     {
         try
         {
-            auto result = analyzeExpressionAndSets(ast, widened_columns, context, required_source_columns, columns_named_like_functions);
+            auto result = analyzeExpressionAndSets(ast, widened_columns, context, required_source_columns);
 
             /// The widening is an internal detail of the analysis, so report the required source columns
             /// with their original (narrow) types. This keeps the reported list a subset of `columns` as
@@ -1419,7 +1427,7 @@ static ExpressionAndSets buildExpressionAndSets(
         }
     }
 
-    return analyzeExpressionAndSets(ast, columns, context, required_source_columns, columns_named_like_functions);
+    return analyzeExpressionAndSets(ast, columns, context, required_source_columns);
 }
 
 /// Collect the argument expressions of every aggregate function found in the AST.
@@ -1551,17 +1559,30 @@ TTLDescription TTLDescription::getTTLFromAST(
     else if (validation_mode == TTLValidationMode::Attach)
         build_strictness.emplace(/*variant_throw_on_type_mismatch=*/ false, /*dynamic_throw_on_type_mismatch=*/ false);
 
-    Names colliding_columns;
+    /// Execution takes a stored column with the name of a result for that result.
+    auto record_if_stored = [&](const String & name)
+    {
+        if (columns.hasPhysical(name))
+            result.columns_named_like_expressions.push_back(name);
+    };
+    /// The analysis takes a column that the expression reads for a function with the same name.
+    auto record_read_columns_named_like_functions = [&](const ASTPtr & ast, const NamesAndTypesList & read_columns)
+    {
+        NameSet function_names;
+        collectFunctionColumnNames(ast, function_names);
+        for (const auto & column : read_columns)
+            if (function_names.contains(column.name))
+                result.columns_named_like_expressions.push_back(column.name);
+    };
 
     auto ttl_ast = result.expression_ast->clone();
-    auto expression = buildExpressionAndSets(
-        ttl_ast, columns.getAllPhysical(), expression_context, &result.expression_source_columns,
-        /*widen_temporal_columns=*/ true, &colliding_columns).expression;
+    auto expression = buildExpressionAndSets(ttl_ast, columns.getAllPhysical(), expression_context, &result.expression_source_columns).expression;
     result.expression_columns = expression->getRequiredColumnsWithTypes();
 
     result.result_column = expression->getSampleBlock().safeGetByPosition(0).name;
-    if (!isIdentifierOfColumn(result.expression_ast, result.result_column) && columns.hasPhysical(result.result_column))
-        colliding_columns.push_back(result.result_column);
+    record_read_columns_named_like_functions(result.expression_ast, result.expression_source_columns);
+    if (!isIdentifierOfColumn(result.expression_ast, result.result_column))
+        record_if_stored(result.result_column);
 
     ExpressionActionsPtr where_expression;
 
@@ -1587,16 +1608,14 @@ TTLDescription TTLDescription::getTTLFromAST(
                 result.where_expression_ast = where_expr_ast->clone();
 
                 ASTPtr ast = where_expr_ast->clone();
-                Names where_colliding_columns;
                 where_expression
                 = buildExpressionAndSets(
-                    ast, columns.getAllPhysical(), expression_context, &result.where_expression_source_columns, /*widen_temporal_columns=*/ false,
-                    &where_colliding_columns).expression;
+                    ast, columns.getAllPhysical(), expression_context, &result.where_expression_source_columns, /*widen_temporal_columns=*/ false).expression;
                 result.where_expression_columns = where_expression->getRequiredColumnsWithTypes();
                 result.where_result_column = where_expression->getSampleBlock().safeGetByPosition(0).name;
-                colliding_columns.insert(colliding_columns.end(), where_colliding_columns.begin(), where_colliding_columns.end());
-                if (!isIdentifierOfColumn(result.where_expression_ast, result.where_result_column) && columns.hasPhysical(result.where_result_column))
-                    colliding_columns.push_back(result.where_result_column);
+                record_read_columns_named_like_functions(result.where_expression_ast, result.where_expression_source_columns);
+                if (!isIdentifierOfColumn(result.where_expression_ast, result.where_result_column))
+                    record_if_stored(result.where_result_column);
             }
         }
         else if (ttl_element->mode == TTLMode::GROUP_BY)
@@ -1671,8 +1690,7 @@ TTLDescription TTLDescription::getTTLFromAST(
             {
                 auto assignment_ast = value->clone();
                 auto syntax_result = TreeRewriter(expression_context).analyze(value, columns.getAllPhysical(), {}, {}, true);
-                NameOrderedSet source_columns_taken_for_functions;
-                auto expr_analyzer = ExpressionAnalyzer(value, syntax_result, expression_context, &source_columns_taken_for_functions);
+                auto expr_analyzer = ExpressionAnalyzer(value, syntax_result, expression_context);
 
                 TTLAggregateDescription set_part;
                 set_part.column_name = name;
@@ -1681,14 +1699,13 @@ TTLDescription TTLDescription::getTTLFromAST(
                 set_part.expression_ast = std::move(assignment_ast);
                 set_part.expression_source_columns = syntax_result->required_source_columns;
 
-                colliding_columns.insert(colliding_columns.end(), source_columns_taken_for_functions.begin(), source_columns_taken_for_functions.end());
-                if (columns.hasPhysical(set_part.expression_result_column_name))
-                    colliding_columns.push_back(set_part.expression_result_column_name);
+                record_read_columns_named_like_functions(value, set_part.expression_source_columns);
+                record_if_stored(set_part.expression_result_column_name);
                 for (const auto & aggregate : syntax_result->aggregates)
                     if (const auto & aggregate_arguments = aggregate->as<const ASTFunction &>().arguments)
                         for (const auto & argument : aggregate_arguments->children)
-                            if (!argument->as<ASTIdentifier>() && columns.hasPhysical(argument->getColumnName()))
-                                colliding_columns.push_back(argument->getColumnName());
+                            if (!argument->as<ASTIdentifier>())
+                                record_if_stored(argument->getColumnName());
 
                 /// The post-aggregation expression (including the implicit cast to the target column type)
                 /// is executed later by TTLAggregationAlgorithm. When an aggregate returns an AggregateFunction
@@ -1711,8 +1728,7 @@ TTLDescription TTLDescription::getTTLFromAST(
                 {
                     if (check_settings_of_query)
                         descr.function->checkAllowedBySettings(context->getSettingsRef());
-                    if (columns.hasPhysical(descr.column_name))
-                        colliding_columns.push_back(descr.column_name);
+                    record_if_stored(descr.column_name);
                     result.aggregate_descriptions.push_back(descr);
                 }
             }
@@ -1743,13 +1759,6 @@ TTLDescription TTLDescription::getTTLFromAST(
 
     if (where_expression && !skip_validation)
         checkTTLExpressionForAggregateFunctions(where_expression, /*expression_kind=*/ "WHERE ");
-
-    if (!colliding_columns.empty())
-    {
-        const auto rule = definition_ast->formatForErrorMessage();
-        for (const auto & column : colliding_columns)
-            result.columns_named_like_expressions.emplace_back(rule, column);
-    }
 
     return result;
 }

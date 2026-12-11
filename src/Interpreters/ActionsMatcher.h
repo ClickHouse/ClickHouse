@@ -130,8 +130,6 @@ public:
         AggregationKeysInfo aggregation_keys_info;
         bool build_expression_with_window_functions;
         bool is_create_parameterized_view;
-        /// When set, receives the source columns that are taken for a function with the same name.
-        NameOrderedSet * source_columns_taken_for_functions = nullptr;
 
         /*
          * Remember the last unique column suffix to avoid quadratic behavior

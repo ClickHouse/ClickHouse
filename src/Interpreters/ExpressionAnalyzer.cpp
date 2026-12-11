@@ -196,14 +196,12 @@ ExpressionAnalyzer::ExpressionAnalyzer(
     bool do_global,
     bool is_explain,
     PreparedSetsPtr prepared_sets_,
-    bool is_create_parameterized_view_,
-    NameOrderedSet * source_columns_taken_for_functions_)
+    bool is_create_parameterized_view_)
     : WithContext(context_)
     , query(query_), settings(getContext()->getSettingsRef())
     , subquery_depth(subquery_depth_)
     , syntax(syntax_analyzer_result_)
     , is_create_parameterized_view(is_create_parameterized_view_)
-    , source_columns_taken_for_functions(source_columns_taken_for_functions_)
 {
     /// Cache prepared sets because we might run analysis multiple times
     if (prepared_sets_)
@@ -497,7 +495,6 @@ void ExpressionAnalyzer::getRootActions(const ASTPtr & ast, bool no_makeset_for_
         getAggregationKeysInfo(),
         false /* build_expression_with_window_functions */,
         is_create_parameterized_view);
-    visitor_data.source_columns_taken_for_functions = source_columns_taken_for_functions;
     ActionsVisitor(visitor_data, log.stream()).visit(ast);
     actions = visitor_data.getActions();
 }
@@ -518,7 +515,6 @@ void ExpressionAnalyzer::getRootActionsNoMakeSet(const ASTPtr & ast, ActionsDAG 
         getAggregationKeysInfo(),
         false /* build_expression_with_window_functions */,
         is_create_parameterized_view);
-    visitor_data.source_columns_taken_for_functions = source_columns_taken_for_functions;
     ActionsVisitor(visitor_data, log.stream()).visit(ast);
     actions = visitor_data.getActions();
 }
@@ -541,7 +537,6 @@ void ExpressionAnalyzer::getRootActionsForHaving(
         getAggregationKeysInfo(),
         false /* build_expression_with_window_functions */,
         is_create_parameterized_view);
-    visitor_data.source_columns_taken_for_functions = source_columns_taken_for_functions;
     ActionsVisitor(visitor_data, log.stream()).visit(ast);
     actions = visitor_data.getActions();
 }
@@ -562,7 +557,6 @@ void ExpressionAnalyzer::getRootActionsForWindowFunctions(const ASTPtr & ast, bo
         false /*only_consts */,
         getAggregationKeysInfo(),
         true);
-    visitor_data.source_columns_taken_for_functions = source_columns_taken_for_functions;
     ActionsVisitor(visitor_data, log.stream()).visit(ast);
     actions = visitor_data.getActions();
 }
