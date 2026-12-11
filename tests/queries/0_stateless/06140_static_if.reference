@@ -36,45 +36,42 @@ Aggregates: sum(k)
 -- In the expressions of a table, both expressions have to be valid
 1	x	2	UInt16
 2	x	3	UInt16
--- The condition must not depend on a subquery, which is not executed when the query is only analyzed
--- Also if no trace of the subquery is left: `if` and `multiIf` with an invalid argument are replaced by the chosen argument
--- And through aliases: an alias that is resolved for the condition, one that was resolved before, and one of an expression that was resolved in its place
--- And through an argument of a lambda: an expression that was resolved before the lambda is called, and the type of an argument of a higher-order function
--- And through a column that stands for such an expression, so its type depends on the subquery: a column of a subquery, of a union, of a materialized CTE, of ARRAY JOIN, of JOIN USING, of a recursive CTE, also taken by a matcher and changed by a column transformer
--- A subquery that takes no part in the condition does not matter
+-- A scalar subquery is executed while the query is analyzed, and the condition can use its result
+42	UInt8
+text	String
+42	UInt8
+text	String
+42	UInt8	42	UInt8
+42	UInt8
 1	42	UInt8
-42	UInt16
-42	text	String
+42	UInt8	text	String
+42	UInt8
+-- Also the type of an expression or of a column that is calculated from its result
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
 [2,3]
-42	text	1
-1
-42	UInt8
-42	UInt8
-42	UInt8
-42	UInt8
-0	42	UInt8
-0	0
-1	1
-2	2
-3	3
-42	UInt8
-42	UInt8
+a!	Nullable(String)
 42	UInt8
 1	1
 2	1
 3	1
+-- A logical expression with an early short circuit has the type of the chosen expression
+Nullable(UInt8)	UInt8	Nullable(UInt8)
+Nullable(UInt8)	UInt8
+-- If the query is analyzed without execution, a scalar subquery is not executed, and `staticIf` cannot be used along with it
+-- All the indirect ways as well: there is a subquery that is not executed
+-- It is not tracked what the condition is calculated from: a subquery elsewhere in the query is the same, in any order
+-- A subquery in the expression that is not chosen is not analyzed; a subquery of IN and an argument of a table function do not have placeholders
+x	UInt8
 42	UInt8
+x	UInt8
 42	UInt8
-42	UInt8
-42	UInt8
-42	UInt8
-42	UInt8
-42	UInt8
-42	UInt8
-42	UInt8
-42	UInt8
-42	UInt8
-42	UInt8
+-- A query that is executed has both
+1	42	UInt8
+42	text	String
 -- A subquery in the chosen expression, and a condition on the type of a column of a subquery
 42	Nullable(UInt8)
 2	UInt16

@@ -515,30 +515,6 @@ bool isComparisonOfEarlyShortCircuitScalar(const FunctionNode & function)
     return other_constant && other_constant->isDeterministic() && !other_constant->hasSourceExpression();
 }
 
-/// Whether the value of a resolved expression is calculated from the result of a subquery.
-/// A subquery is not executed when the query is only analyzed (for the structure of a view or of a
-/// table created from a query), and the constant in its place is then a placeholder, not the value.
-bool isCalculatedFromSubquery(const QueryTreeNodePtr & node)
-{
-    checkStackSize();
-
-    const auto node_type = node->getNodeType();
-    if (node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
-        return true;
-
-    if (const auto * constant = node->as<ConstantNode>())
-        return constant->hasSourceExpression() && isCalculatedFromSubquery(constant->getSourceExpression());
-
-    if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "__getScalar")
-        return true;
-
-    for (const auto & child : node->getChildren())
-        if (child && isCalculatedFromSubquery(child))
-            return true;
-
-    return false;
-}
-
 bool hasUnsafeEarlyShortCircuitScalarUsage(const QueryTreeNodePtr & node, bool placeholder_is_allowed = false)
 {
     checkStackSize();
@@ -1969,13 +1945,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
           * the chosen argument is always as if it was written alone: it keeps its own type, it is visible
           * to the analysis of indexes, and if both arguments are aggregate functions, only one is calculated.
           *
-          * The condition must not depend on a subquery. A subquery is executed only when the query is.
-          * When the query is only analyzed, for the structure of a view or of a table created from it,
-          * there is a placeholder in place of its result, and the choice would be made by the placeholder.
-          * The resolved condition does not always tell that: `if` and `multiIf` with a constant condition and
-          * an invalid argument are replaced by the chosen argument, and the type of an expression or of a column
-          * can depend on such a choice. So the scalar subqueries that take part in the resolution of the condition
-          * are counted, along with the uses of what was resolved with them, see `scalar_subquery_dependency_events`.
+          * If the query is analyzed without execution, the condition could be calculated from a placeholder
+          * of a scalar subquery, and the choice would be different from the choice of the query that is executed.
+          * So the function cannot be used in such an analysis along with a subquery that is not executed,
+          * see `static_if_was_resolved`.
           */
         checkFunctionNodeHasEmptyNullsAction(*function_node_ptr);
 
@@ -1986,15 +1959,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 scope.scope_node->formatASTForErrorMessage());
 
         auto static_if_condition = function_node_ptr->getArguments().getNodes()[0];
-        const size_t scalar_subquery_dependency_events_before = scalar_subquery_dependency_events;
         resolveExpressionNode(static_if_condition, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, allow_niladic_functions);
 
-        if (scalar_subquery_dependency_events != scalar_subquery_dependency_events_before || isCalculatedFromSubquery(static_if_condition))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The first argument of function 'staticIf' must not depend on a subquery: "
-                "the expression is chosen when the query is analyzed, and a subquery is not always executed then. Actual {}. In scope {}",
-                static_if_condition->formatASTForErrorMessage(),
-                scope.scope_node->formatASTForErrorMessage());
+        static_if_was_resolved = true;
+        checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
 
         auto constant_condition = tryExtractConstantFromConditionNode(static_if_condition);
         if (!constant_condition.has_value())
@@ -2012,19 +1980,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         node = std::move(static_if_result_node);
         return result_projection_names;
     }
-
-    /** The functions `if` and `multiIf` below can be replaced by the chosen argument. If it is a column, its node is shared
-      * with the other uses of the column in the query. When the choice depends on a scalar subquery, the function gets
-      * a node of its own, so that only the function is known to depend on the subquery, and not the column everywhere:
-      * see `scalar_subquery_dependency_events`.
-      */
-    const size_t scalar_subquery_dependency_events_before_if = scalar_subquery_dependency_events;
-    auto copy_column_chosen_by_scalar_subquery = [&](QueryTreeNodePtr & chosen_argument)
-    {
-        if (scalar_subquery_dependency_events != scalar_subquery_dependency_events_before_if
-            && chosen_argument->getNodeType() == QueryTreeNodeType::COLUMN)
-            chosen_argument = chosen_argument->clone();
-    };
 
     if (is_special_function_if && !function_node_ptr->getArguments().getNodes().empty())
     {
@@ -2083,7 +2038,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     false /*allow_lambda_expression*/,
                     false /*allow_table_expression*/,
                     allow_niladic_functions);
-                copy_column_chosen_by_scalar_subquery(constant_if_result_node);
                 node = std::move(constant_if_result_node);
                 return result_projection_names;
             }
@@ -2224,7 +2178,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         false /*allow_lambda_expression*/,
                         false /*allow_table_expression*/,
                         allow_niladic_functions);
-                    copy_column_chosen_by_scalar_subquery(live_branch_copy);
                     node = std::move(live_branch_copy);
                     return result_projection_names;
                 }
@@ -2299,6 +2252,13 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             if (only_analyze || !scope.context->getSettingsRef()[Setting::execute_exists_as_scalar_subquery]
                 || isExistsResultDiscardedByLimitZero(scope, function_node_ptr.get(), is_builtin_function))
             {
+                /// If the query was executed, the subquery could be executed here, and the result would be a constant.
+                if (only_analyze && scope.context->getSettingsRef()[Setting::execute_exists_as_scalar_subquery])
+                {
+                    subquery_was_not_executed = true;
+                    checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
+                }
+
                 /// Rewrite EXISTS (subquery) into 1 IN (SELECT 1 FROM (subquery) LIMIT 1).
                 QueryTreeNodePtr constant = std::make_shared<ConstantNode>(1UL, constant_data_type);
 
@@ -3604,17 +3564,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 const auto & argument_type = function_data_type_argument_types[i];
                 auto column_name_and_type = NameAndTypePair{lambda_argument_names[i], argument_type};
                 lambda_arguments.push_back(std::make_shared<ColumnNode>(std::move(column_name_and_type), lambda_to_resolve_typed.getArgumentsTyped()));
-            }
-
-            /// The types of the arguments of the lambda are calculated from the other arguments of the function,
-            /// see `scalar_subquery_dependency_events`.
-            for (const auto & function_argument : function_arguments)
-            {
-                if (dependsOnScalarSubquery(function_argument))
-                {
-                    column_sources_depending_on_scalar_subquery.insert(lambda_to_resolve_typed.getArgumentsTyped());
-                    break;
-                }
             }
 
             /// Record the resolved argument types on the lambda arguments node so the planner

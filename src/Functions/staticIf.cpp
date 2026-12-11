@@ -89,9 +89,11 @@ If both expressions are aggregate functions, only the chosen one is calculated.
 This is different from the function [`if`](/reference/functions/regular-functions/conditional-functions#if) with a constant condition,
 which is replaced by one of its branches only if the other branch is invalid, and otherwise calculates the common type of the branches.
 
-The condition is evaluated every time the query is analyzed, including the analysis that only finds the structure of a view.
-A subquery is not executed then, so the condition must not depend on a subquery:
-neither on its value, nor on the type of an expression or of a column that is calculated from it.
+The condition is evaluated every time the query is analyzed.
+If the query is analyzed without execution, to find the structure of a view or of a table created by `CREATE TABLE ... AS SELECT`,
+its scalar subqueries and `EXISTS` are not executed, and the condition could depend on a result that is not known.
+So the function cannot be used along with a scalar subquery or `EXISTS` in such a query: it is an exception.
+A query that is executed has no such restriction.
 
 The function is useful in a query that is generated for a table with unknown column types,
 in combination with functions like [`toTypeName`](/reference/functions/regular-functions/other-functions#toTypeName)
@@ -99,7 +101,7 @@ or [`hasColumnInTable`](/reference/functions/regular-functions/other-functions#h
     )";
     FunctionDocumentation::Syntax syntax = "staticIf(condition, then, else)";
     FunctionDocumentation::Arguments arguments = {
-        {"condition", "The condition. A constant expression that does not depend on a subquery. `NULL` is the same as `0`.", {"const UInt8", "const Bool", "const Nullable(UInt8)", "const Nullable(Bool)"}},
+        {"condition", "The condition. A constant expression. `NULL` is the same as `0`.", {"const UInt8", "const Bool", "const Nullable(UInt8)", "const Nullable(Bool)"}},
         {"then", "The expression to choose if the condition is true.", {"Any"}},
         {"else", "The expression to choose if the condition is false or `NULL`.", {"Any"}}
     };

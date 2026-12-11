@@ -16,7 +16,6 @@
 #include <Parsers/NullsAction.h>
 #include <Functions/IFunction.h>
 #include <base/sanitizer_defs.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace DB
 {
@@ -183,6 +182,9 @@ private:
     QueryTreeNodePtr tryGetLambdaFromUserDefinedSQLFunctions(const ASTPtr & create_function_ast, ContextPtr context);
 
     void evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & query_tree_node, IdentifierResolveScope & scope, bool execute_for_exists = false);
+
+    /// See `static_if_was_resolved`.
+    void checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(const IdentifierResolveScope & scope) const;
 
     static void mergeWindowWithParentWindow(const QueryTreeNodePtr & window_node, const QueryTreeNodePtr & parent_window_node, IdentifierResolveScope & scope);
 
@@ -457,39 +459,20 @@ private:
     /// cardinality or value information. The optimization must then fall back to normal analysis.
     bool early_short_circuit_type_inference_failed = false;
 
-    /** Counts the events that make the expression in resolve process depend on a scalar subquery:
-      * - an evaluation of a scalar subquery (see `evaluateScalarSubqueryIfNeeded`);
-      * - a reuse of an expression whose resolution has counted such events: an alias, a cached identifier,
-      *   an already resolved node, an argument of a lambda that is called;
-      * - a use of a column that stands for such an expression, so its type depends on it: a column of a subquery,
-      *   of a union or of a materialized CTE, of `ARRAY JOIN`, of `JOIN ... USING`, an argument of a lambda
-      *   of a higher-order function, a column that a matcher puts into the query (see `dependsOnScalarSubquery`).
-      * The function `staticIf` compares the counter before and after the resolution of its condition.
-      * It is not enough to look at the resolved condition: the functions `if` and `multiIf` with a constant
-      * condition and an invalid argument are replaced by the chosen argument, which keeps no trace of the condition,
-      * and the type of a non-constant expression can depend on such a choice as well.
+    /** The function `staticIf` chooses one of its arguments by the value of its condition while the query is analyzed.
+      *
+      * If the query is analyzed without execution (for the structure of a view or of a table created from a query,
+      * for the type of an expression before its early short circuit), a scalar subquery is not executed:
+      * there is a placeholder in its place, and `EXISTS` is not a constant. The condition could be calculated from that,
+      * directly or in many indirect ways: through an alias, the type of a column of a subquery, a common type
+      * of `JOIN ... USING`, an argument of `if` chosen by a constant condition, `toColumnTypeName`, etc.
+      * These ways are not tracked. Instead, what the analyzer resolves cannot have both `staticIf` and a subquery
+      * that is not executed: it is an exception, see `checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted`.
+      *
+      * If the query is executed, the scalar subqueries have their values, and there is no such restriction.
       */
-    size_t scalar_subquery_dependency_events = 0;
-
-    /// Expressions whose resolution has counted events in `scalar_subquery_dependency_events`:
-    /// the resolved ones, and the ones with an alias as they were before the resolution (an alias refers to them).
-    UnorderedSetWithMemoryTracking<QueryTreeNodePtr> nodes_depending_on_scalar_subquery;
-
-    /// The sources of columns all of which have types that depend on a scalar subquery:
-    /// the arguments of a lambda of a higher-order function, the table of a recursive CTE.
-    UnorderedSetWithMemoryTracking<QueryTreeNodePtr> column_sources_depending_on_scalar_subquery;
-
-    /// Is the resolved node an expression from `nodes_depending_on_scalar_subquery`, a column that stands
-    /// for such an expression, or a function of them (a compound identifier of a column is a function of it).
-    [[nodiscard]] bool dependsOnScalarSubquery(const QueryTreeNodePtr & node) const;
-
-    /// The same for the expressions in the given position of the projection of a subquery or of every query of a union.
-    [[nodiscard]] bool isProjectionDependingOnScalarSubquery(const QueryTreeNodePtr & query_or_union_node, size_t position) const;
-
-    /// The same for the columns of `JOIN ... USING` with the given name: a column of one side gets the common type of both.
-    /// Only the joins that contain the source of the column are looked at, if the source is given.
-    [[nodiscard]] bool isJoinUsingColumnDependingOnScalarSubquery(
-        const QueryTreeNodePtr & join_tree_node, const String & column_name, const IQueryTreeNode * column_source) const;
+    bool static_if_was_resolved = false;
+    bool subquery_was_not_executed = false;
 
     /// True while arguments of a table function are resolved. Table functions are resolved
     /// into storages even in only-analyze mode (the storage is required to infer the query

@@ -159,5 +159,13 @@ SET dialect = 'logsql';
 * | stats median(lc) as m_lc, median(d) as m_d, quantile(0.5, i128) as q_i128;
 _msg:c | stats sum(lcn) as s_lcn, avg(v) as a_v, sum(lcs) as s_lcs, count() as c;
 
+-- A subquery of `contains_any`, `contains_all` and `in` is a scalar subquery in the translation, and it is executed
+-- while the query is analyzed. The pipes after it choose the form of an expression by the type of a column as usual.
+* | stats count() if (_msg:contains_any(* | fields _msg)) as c | filter c:>0;
+* | stats count() if (_msg:contains_any(* | fields _msg)) as c | stats sum(c) as s;
+* | stats count() if (_msg:contains_all(_msg:a | fields _msg)) as c | filter c:>0 | stats sum(c) as s, max(c) as m;
+_msg:contains_any(_msg:b | fields _msg) | stats sum(lc) as s_lc, count() as c | filter s_lc:>0;
+lcs:in(* | fields lcs) | filter lc:>0 | stats sum(lc) as s_lc, count() as c;
+
 SET dialect = 'clickhouse';
 DROP TABLE logs_other_types;

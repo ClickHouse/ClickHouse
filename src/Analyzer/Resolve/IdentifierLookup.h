@@ -140,10 +140,6 @@ struct IdentifierResolveResult
     /// of several joined tables, so `resolved_identifier` is empty and no join tree column may win.
     bool ambiguous_in_join_tree = false;
 
-    /// A scalar subquery took part in the resolution of the identifier, e.g. the identifier is an alias
-    /// of an expression with a scalar subquery. See `QueryAnalyzer::scalar_subquery_dependency_events`.
-    bool depends_on_scalar_subquery = false;
-
     static IdentifierResolveResult ambiguousInJoinTree()
     {
         return { .resolved_identifier = nullptr, .resolve_place = IdentifierResolvePlace::NONE, .ambiguous_in_join_tree = true };

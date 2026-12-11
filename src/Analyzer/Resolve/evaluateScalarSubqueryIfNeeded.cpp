@@ -83,6 +83,16 @@ bool subtreeHasViewSource(const IQueryTreeNode * node, const Context & context)
 
 }
 
+void QueryAnalyzer::checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(const IdentifierResolveScope & scope) const
+{
+    if (static_if_was_resolved && subquery_was_not_executed)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Function 'staticIf' cannot be used along with a scalar subquery or EXISTS in a query that is analyzed without execution, "
+            "such as the query of a view or of CREATE TABLE ... AS SELECT: the subquery is not executed there, "
+            "and the expression that 'staticIf' chooses could depend on its result. In scope {}",
+            scope.scope_node->formatASTForErrorMessage());
+}
+
 /// Evaluate scalar subquery and perform constant folding if scalar subquery does not have constant value
 void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, IdentifierResolveScope & scope, bool execute_for_exists)
 {
@@ -93,9 +103,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             "Node must have query or union type. Actual: {} {}",
             node->getNodeTypeName(),
             node->formatASTForErrorMessage());
-
-    /// Every evaluation counts, with a value from a cache or with a placeholder as well.
-    ++scalar_subquery_dependency_events;
 
     bool is_correlated_subquery = (query_node != nullptr && query_node->isCorrelated())
                                 || (union_node != nullptr && union_node->isCorrelated());
@@ -121,6 +128,12 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
         || (only_analyze
             && !table_function_arguments_in_resolve_process
             && !parameterized_view_arguments_in_resolve_process);
+
+    if (only_analyze_subquery)
+    {
+        subquery_was_not_executed = true;
+        checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
+    }
 
     if (early_short_circuit_type_inference_in_process && (execute_for_exists || !query_node))
     {
