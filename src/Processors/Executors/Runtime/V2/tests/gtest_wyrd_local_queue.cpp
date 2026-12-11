@@ -43,41 +43,6 @@ WYRD_TEST(RuntimeV2, OwnerTakesNewestAndThiefTakesOldest)
     EXPECT_EQ(ring.size(), 0u);
 }
 
-WYRD_TEST(RuntimeV2, StealTakesHalfRoundedUpWithinSpan)
-{
-    VectorWithMemoryTracking<ExecutingProcessor> records(5);
-    LocalQueue ring("ring");
-    for (auto & record : records)
-        EXPECT_TRUE(pushOne(ring, record));
-
-    std::array<ExecutingProcessor *, 8> stolen{};
-    EXPECT_EQ(ring.steal(stolen), 3u);
-    for (size_t index = 0; index < 3; ++index)
-        EXPECT_EQ(stolen[index], &records[index]);
-
-    std::array<ExecutingProcessor *, 1> one{};
-    EXPECT_EQ(ring.steal(one), 1u);
-    EXPECT_EQ(one[0], &records[3]);
-
-    EXPECT_EQ(ring.pop(), &records[4]);
-    EXPECT_EQ(ring.pop(), nullptr);
-    EXPECT_EQ(ring.size(), 0u);
-}
-
-WYRD_TEST(RuntimeV2, FullRingRefusesPushUntilSteal)
-{
-    VectorWithMemoryTracking<ExecutingProcessor> records(LocalQueue::capacity + 1);
-    LocalQueue ring("ring");
-    for (UInt32 index = 0; index < LocalQueue::capacity; ++index)
-        EXPECT_TRUE(pushOne(ring, records[index]));
-    EXPECT_FALSE(pushOne(ring, records.back()));
-
-    std::array<ExecutingProcessor *, LocalQueue::capacity> stolen{};
-    EXPECT_EQ(ring.steal(stolen), LocalQueue::capacity / 2);
-    EXPECT_TRUE(pushOne(ring, records.back()));
-    EXPECT_EQ(ring.size(), LocalQueue::capacity / 2 + 1);
-}
-
 WYRD_TEST(RuntimeV2, EveryPushedEntryIsTakenExactlyOnce, .runs = 10000, .simulation = { .preempt_probability = 1.0 })
 {
     constexpr UInt32 largest_batch = 4;

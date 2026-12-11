@@ -4,11 +4,10 @@
 namespace DB::Runtime::V2
 {
 
-PoolMetrics runPipeline(Processors processors, size_t threads)
+void runPipeline(Processors processors, size_t threads)
 {
     PipelineExecutor executor(std::make_shared<Processors>(std::move(processors)), nullptr);
-    executor.execute(threads, false);
-    return executor.getMetrics();
+    executor.execute(threads, /*concurrency_control=*/ false);
 }
 
 }

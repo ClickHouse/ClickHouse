@@ -1,5 +1,5 @@
 #include <Processors/Executors/Runtime/V2/tests/Toolkit/Topology.h>
-#include <Processors/Executors/Runtime/V2/tests/Toolkit/Scripted.h>
+#include <Processors/Executors/Runtime/V2/tests/Toolkit/Processors.h>
 #include <Processors/ResizeProcessor.h>
 #include <Processors/Port.h>
 
