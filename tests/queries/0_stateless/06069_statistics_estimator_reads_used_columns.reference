@@ -11,13 +11,17 @@ Condition group (Condition(exp:isNull(n) -> 1000
 Condition group (Condition(exp:greater(a, 0_UInt8) -> 3960
 Condition group (Condition(exp:n.null -> 1000
 --- q5_nothing_to_read
-Condition group (Condition(exp:equals(lower(d), 'x'_String) -> 40
+Condition group (Condition(exp:equals(concat(d, toString(c)), 'x'_String) -> 40
 Condition group (Condition(exp:like(toString(c), '%5%'_String) -> 400
 --- q6_in_exact
 Condition group (Condition(exp:in(a, __set) -> 120
 Condition group (Condition(exp:notEquals(d, 'x'_String) -> 3913
 --- q7_no_reorder
+--- q12_function_of_column
+Condition group (Condition(exp:equals(toFloat64(a), 1_UInt8) -> 40
+Condition group (Condition(exp:notEquals(d, 'x'_String) -> 3913
 --- merged columns per loaded part, IN estimates per estimator
+q12_function_of_column	1	2	0	0
 q1_equals	1	1	0	0
 q2_in_from_size	1	2	1	0
 q3_is_null	1	2	0	0
@@ -33,7 +37,7 @@ q7_no_reorder	0	0	0	0
 Condition group (Condition(exp:equals(lower(d), 'x'_String) -> 10
 Condition group (Condition(exp:equals(z, 1_UInt8) -> 500
 --- q10: merged columns per loaded part
-1
+2
 --- q11_statistics_not_materialized
 Condition group (Condition(exp:equals(modulo(b, 100_UInt8), 0_UInt8) -> 10
 Condition group (Condition(exp:notEquals(a, 1_UInt8) -> 990

@@ -50,6 +50,29 @@ namespace Setting
 namespace QueryPlanOptimizations
 {
 
+/// The only input `node` reads, or an empty string if it reads none or several.
+static String getSingleInputName(const ActionsDAG::Node & node)
+{
+    String name;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    ActionsDAG::NodeRawConstPtrs stack{&node};
+    while (!stack.empty())
+    {
+        const auto * current = stack.back();
+        stack.pop_back();
+        if (!visited.insert(current).second)
+            continue;
+        if (current->type == ActionsDAG::ActionType::INPUT)
+        {
+            if (!name.empty() && name != current->result_name)
+                return {};
+            name = current->result_name;
+        }
+        stack.insert(stack.end(), current->children.begin(), current->children.end());
+    }
+    return name;
+}
+
 /// The columns whose statistics the estimates of `predicate` and of its parts can read.
 static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, const ActionsDAG::Node & predicate, const ContextPtr & context)
 {
@@ -70,6 +93,15 @@ static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, con
             if (future_set && future_set->get() && (!metadata || metadata->getColumns().tryGet(lhs_name)))
                 columns.insert(lhs_name);
             return false;
+        }
+
+        /// A comparison of an expression of one column with a constant can be decided by the bounds of that column.
+        if (auto func = node.toFunctionNodeOrNull(); func && func->getArgumentsSize() == 2
+            && ConditionSelectivityEstimator::atom_map.contains(func->getFunctionName())
+            && (func->getArgumentAt(0).isConstant() || func->getArgumentAt(1).isConstant()))
+        {
+            if (auto name = getSingleInputName(*node.getDAGNode()); !name.empty())
+                columns.insert(std::move(name));
         }
         return estimator.extractAtomFromTree(metadata, node, out);
     };

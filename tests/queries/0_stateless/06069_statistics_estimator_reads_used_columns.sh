@@ -42,11 +42,13 @@ run q1_equals "SELECT * FROM t WHERE a = 1 AND coalesce(b, c) > 0"
 run q2_in_from_size "SELECT * FROM t WHERE a IN (1, 2, 3) AND d != 'x' SETTINGS statistics_max_set_size_for_exact_selectivity_estimation = 2"
 run q3_is_null "SELECT * FROM t WHERE isNull(n) AND a > 0 SETTINGS optimize_functions_to_subcolumns = 0"
 run q4_null_map "SELECT * FROM t WHERE n.null AND a > 0"
-# No condition compares a column with statistics, so the statistics of the read columns are merged: the default estimates
-# of the estimator order the conditions.
-run q5_nothing_to_read "SELECT * FROM t WHERE lower(d) = 'x' AND toString(c) LIKE '%5%'"
+# No condition compares a column, or an expression of one column, with a constant, so the statistics of the read
+# columns are merged: the default estimates of the estimator order the conditions.
+run q5_nothing_to_read "SELECT * FROM t WHERE concat(d, toString(c)) = 'x' AND toString(c) LIKE '%5%'"
 run q6_in_exact "SELECT * FROM t WHERE a IN (1, 2, 3) AND d != 'x'"
 run q7_no_reorder "SELECT * FROM t WHERE a = 1 AND coalesce(b, c) > 0 SETTINGS allow_reorder_prewhere_conditions = 0"
+# The bounds of a column can decide a comparison of an expression of it with a constant, so its statistics are merged.
+run q12_function_of_column "SELECT * FROM t WHERE toFloat64(a) = 1 AND d != 'x'"
 # The set of a subquery is not built when the conditions are ordered, so the estimate of the `IN` reads no statistics.
 $CLICKHOUSE_CLIENT --log_comment="q8_in_subquery_${RUN}" --query "SELECT * FROM t WHERE a IN (SELECT number FROM numbers(3)) AND d != 'x' FORMAT Null"
 
@@ -105,7 +107,7 @@ echo "--- q9: statistics merged from memory, none loaded from disk"
 for attempt in {1..10}; do
     $CLICKHOUSE_CLIENT -m --query "
     SELECT a FROM t2 WHERE a = 1 AND toString(a) != 'x' SETTINGS use_statistics_for_part_pruning = 0 FORMAT Null;
-    SELECT count() FROM t2 WHERE a = 1 AND c + 1 > 5
+    SELECT count() FROM t2 WHERE a = 1 AND c + a > 5
     SETTINGS use_statistics_for_part_pruning = 1, min_marks_per_part_to_load_statistics = 1000000,
         log_comment = 'q9_small_${RUN}_${attempt}' FORMAT Null;
     SYSTEM FLUSH LOGS query_log;

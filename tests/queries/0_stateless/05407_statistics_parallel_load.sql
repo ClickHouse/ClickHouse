@@ -60,8 +60,7 @@ SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 1, max_threads = 
 SELECT count(), sum(a) FROM t_stats_parallel_load WHERE a >= 4500 AND b = 3
 SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, max_threads = 8, log_comment = 'stats_parallel_load_pruning_off';
 
--- Ordering of PREWHERE conditions by statistics: the statistics of `b` and `c` of every part are loaded
--- (no estimate reads `a % 3 = 0`).
+-- Ordering of PREWHERE conditions by statistics: the statistics of every part are loaded.
 DETACH TABLE t_stats_parallel_load;
 ATTACH TABLE t_stats_parallel_load;
 SELECT * FROM (EXPLAIN SELECT count(), sum(a) FROM t_stats_parallel_load WHERE b = 3 AND c < 10 AND a % 3 = 0)
