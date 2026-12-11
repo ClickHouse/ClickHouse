@@ -405,7 +405,7 @@ public:
         /// Harmonic mean for all buckets of 2^rank values is: bucket_count / ∑ 2^-rank_i,
         /// where ∑ 2^-rank_i - is denominator.
 
-        double final_estimate;
+        double final_estimate = 0;
         if constexpr (mode == HyperLogLogMode::FullFeatured)
             final_estimate = improvedEstimate();
         else
@@ -777,7 +777,7 @@ private:
             return std::numeric_limits<double>::infinity();
         double y = 1.0;
         double z = x;
-        double z_prev;
+        double z_prev = 0;
         do
         {
             x *= x;
@@ -795,7 +795,7 @@ private:
             return 0.0;
         double y = 1.0;
         double z = 1.0 - x;
-        double z_prev;
+        double z_prev = 0;
         do
         {
             x = std::sqrt(x);
