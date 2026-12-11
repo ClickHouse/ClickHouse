@@ -1,0 +1,13 @@
+-- a remainder of '/' after the handler prefix contributes nothing
+3
+-- a remainder of '//' contributes nothing either
+3
+-- 'a=two' is a filter while http_allow_filters_as_path is on
+two
+-- with the setting off it is an ordinary component and the path names no table
+UNKNOWN_TABLE
+404
+-- a path of filters only applies its filter to the query of ?query=
+two
+-- and it still does with http_allow_database_as_path and http_allow_table_as_file off
+two

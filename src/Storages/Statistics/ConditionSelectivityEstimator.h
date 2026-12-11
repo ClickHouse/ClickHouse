@@ -140,6 +140,11 @@ private:
     [[nodiscard]] Selectivity estimateSelectivityFromSetSize(
         const StorageMetadataPtr & metadata, const String & column_name, const IColumn & set_elements,
         const DataTypePtr & set_type, bool negative) const;
+
+    /// Decides an atom over an expression of one column other than `compared_name` from the column's bounds:
+    /// sets `out` to the whole or an empty range of the column when every row or no row matches.
+    bool decideByColumnBounds(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, const String & compared_name, RPNElement & out) const;
+
     [[nodiscard]] UInt64 estimateSelectivity(const RPNBuilderTreeNode & node) const;
 
     /// Selectivity of an equality with any of `num_values` values of `type` when no statistics can estimate it.
