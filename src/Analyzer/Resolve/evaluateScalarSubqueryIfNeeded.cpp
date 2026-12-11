@@ -94,6 +94,9 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             node->getNodeTypeName(),
             node->formatASTForErrorMessage());
 
+    /// Every evaluation counts, with a value from a cache or with a placeholder as well.
+    ++scalar_subquery_dependency_events;
+
     bool is_correlated_subquery = (query_node != nullptr && query_node->isCorrelated())
                                 || (union_node != nullptr && union_node->isCorrelated());
     if (is_correlated_subquery)

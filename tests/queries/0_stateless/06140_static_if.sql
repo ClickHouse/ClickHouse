@@ -79,6 +79,36 @@ CREATE VIEW static_if_view AS SELECT staticIf((SELECT number = 0 FROM numbers(1)
 CREATE VIEW static_if_view AS SELECT staticIf((SELECT number = 0 FROM numbers(1)), 42, nonexistent) AS x; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE static_if_from_query ENGINE = Memory AS SELECT staticIf((SELECT 1), 42, 'text') AS x; -- { serverError BAD_ARGUMENTS }
 
+SELECT '-- Also if no trace of the subquery is left: `if` and `multiIf` with an invalid argument are replaced by the chosen argument';
+SELECT staticIf(multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent), 42, 'text'); -- { serverError BAD_ARGUMENTS }
+SELECT staticIf(if((SELECT number = 0 FROM numbers(1)), 1, nonexistent), 42, 'text'); -- { serverError BAD_ARGUMENTS }
+SELECT staticIf(multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) + 1 > 1, 42, 'text'); -- { serverError BAD_ARGUMENTS }
+SELECT staticIf(toTypeName(multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent)) = 'String', 42, 'text') FROM numbers(1); -- { serverError BAD_ARGUMENTS }
+SELECT arrayMap(x -> staticIf(multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent), x, 'text'), [1, 2]); -- { serverError BAD_ARGUMENTS }
+CREATE VIEW static_if_view AS SELECT staticIf(multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent), 42, 'text') AS x; -- { serverError BAD_ARGUMENTS }
+
+SELECT '-- And through aliases: an alias that is resolved for the condition, one that was resolved before, and one of an expression that was resolved in its place';
+SELECT staticIf(c, 42, 'text'), multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) AS c; -- { serverError BAD_ARGUMENTS }
+WITH multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) AS c SELECT staticIf(c, 42, 'text'); -- { serverError BAD_ARGUMENTS }
+WITH multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) AS c SELECT c, staticIf(c, 42, 'text'); -- { serverError BAD_ARGUMENTS }
+WITH multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) AS c SELECT c, c, staticIf(c, 42, 'text'); -- { serverError BAD_ARGUMENTS }
+WITH if((SELECT number = 0 FROM numbers(1)), 1, nonexistent) AS c SELECT c, staticIf(c, 42, 'text'); -- { serverError BAD_ARGUMENTS }
+WITH multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) AS c, c + 0 AS d SELECT c, d, staticIf(d = 1, 42, 'text'); -- { serverError BAD_ARGUMENTS }
+WITH multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent) AS c SELECT c, staticIf(toTypeName(c) = 'String', 42, 'text') FROM numbers(1); -- { serverError BAD_ARGUMENTS }
+WITH multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) AS c SELECT c FROM numbers(1) WHERE staticIf(c, number = 0, number = 1); -- { serverError BAD_ARGUMENTS }
+WITH multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) AS c SELECT c, (SELECT staticIf(c, 42, 'text')); -- { serverError BAD_ARGUMENTS }
+WITH multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) AS c SELECT c, arrayMap(x -> staticIf(c, x, 'text'), [1, 2]); -- { serverError BAD_ARGUMENTS }
+SELECT arrayMap(x -> multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent), [1])[1] AS c, staticIf(c = 1, 42, 'text'); -- { serverError BAD_ARGUMENTS }
+SELECT arrayMap(x -> multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent), [1])[1] AS c, c + 1 AS d, d AS e, staticIf(e = 2, 42, 'text'); -- { serverError BAD_ARGUMENTS }
+CREATE VIEW static_if_view AS WITH multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) AS c SELECT c, staticIf(c, 42, 'text') AS x; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE static_if_from_query ENGINE = Memory AS WITH multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) AS c SELECT c, staticIf(c, 42, 'text') AS x; -- { serverError BAD_ARGUMENTS }
+
+SELECT '-- A subquery that takes no part in the condition does not matter';
+WITH (SELECT 1) AS c SELECT c, staticIf(toTypeName(k) = 'UInt32', 42, 'text') AS x, toTypeName(x) FROM static_if WHERE k = (SELECT 3);
+SELECT x, toTypeName(x) FROM (WITH multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent) AS c SELECT c, staticIf(toTypeName(k) = 'UInt32', c + 41, 'text') AS x FROM static_if LIMIT 1);
+SELECT staticIf(toTypeName(k) = 'UInt32', (SELECT 42), 'text') AS x, staticIf(toTypeName(s) = 'UInt32', 42, 'text') AS y, toTypeName(y) FROM static_if LIMIT 1;
+SELECT arrayMap(x -> staticIf(toTypeName(x) = 'UInt8', x + 1, 'text'), (SELECT [1, 2]));
+
 SELECT '-- A subquery in the chosen expression, and a condition on the type of a column of a subquery';
 SELECT staticIf(1, (SELECT 42), 'text') AS x, toTypeName(x);
 SELECT staticIf(toTypeName(x) = 'UInt8', x + 1, concat(x, '!')) AS y, toTypeName(y) FROM (SELECT 1 AS x);

@@ -1972,6 +1972,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
           * The condition must not depend on a subquery. A subquery is executed only when the query is.
           * When the query is only analyzed, for the structure of a view or of a table created from it,
           * there is a placeholder in place of its result, and the choice would be made by the placeholder.
+          * The resolved condition does not always tell that: `if` and `multiIf` with a constant condition and
+          * an invalid argument are replaced by the chosen argument. So the scalar subqueries that take part
+          * in the resolution of the condition are counted, see `scalar_subquery_dependency_events`.
           */
         checkFunctionNodeHasEmptyNullsAction(*function_node_ptr);
 
@@ -1982,9 +1985,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 scope.scope_node->formatASTForErrorMessage());
 
         auto static_if_condition = function_node_ptr->getArguments().getNodes()[0];
+        const size_t scalar_subquery_dependency_events_before = scalar_subquery_dependency_events;
         resolveExpressionNode(static_if_condition, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, allow_niladic_functions);
 
-        if (isCalculatedFromSubquery(static_if_condition))
+        if (scalar_subquery_dependency_events != scalar_subquery_dependency_events_before || isCalculatedFromSubquery(static_if_condition))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The first argument of function 'staticIf' must not depend on a subquery: "
                 "the expression is chosen when the query is analyzed, and a subquery is not always executed then. Actual {}. In scope {}",

@@ -37,6 +37,13 @@ Aggregates: sum(k)
 1	x	2	UInt16
 2	x	3	UInt16
 -- The condition must not depend on a subquery, which is not executed when the query is only analyzed
+-- Also if no trace of the subquery is left: `if` and `multiIf` with an invalid argument are replaced by the chosen argument
+-- And through aliases: an alias that is resolved for the condition, one that was resolved before, and one of an expression that was resolved in its place
+-- A subquery that takes no part in the condition does not matter
+1	42	UInt8
+42	UInt16
+42	text	String
+[2,3]
 -- A subquery in the chosen expression, and a condition on the type of a column of a subquery
 42	Nullable(UInt8)
 2	UInt16

@@ -1556,6 +1556,10 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
             identifier_bind_part,
             scope.scope_node->formatASTForErrorMessage());
 
+    /// The expression of the alias was already resolved in its place, with a scalar subquery. The copy that
+    /// is resolved below starts from what is left of it, and a subquery may not be evaluated again.
+    if (nodes_depending_on_scalar_subquery.contains(alias_node))
+        ++scalar_subquery_dependency_events;
 
     auto node_type = alias_node->getNodeType();
 
@@ -1913,6 +1917,9 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
         auto cached_result = scope.findCachedIdentifier(identifier_lookup, identifier_resolve_context);
         if (cached_result)
         {
+            if (cached_result->depends_on_scalar_subquery)
+                ++scalar_subquery_dependency_events;
+
             validateSubqueryDepth(cached_result->resolved_identifier, scope.subquery_depth, scope.context->getSettingsRef()[Setting::max_subquery_depth]);
             return *cached_result;
         }
@@ -1920,6 +1927,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
         auto [insert_it, _] = scope.identifier_in_lookup_process.insert({identifier_lookup, IdentifierResolveState()});
         it = insert_it;
     }
+
+    const size_t scalar_subquery_dependency_events_before = scalar_subquery_dependency_events;
 
     /// Resolve identifier from current scope
 
@@ -2051,6 +2060,9 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
             resolve_result.resolve_place = IdentifierResolvePlace::NILADIC_FUNCTION;
         }
     }
+
+    /// It is remembered along with the result in the cache, see above.
+    resolve_result.depends_on_scalar_subquery = scalar_subquery_dependency_events != scalar_subquery_dependency_events_before;
 
     it->second.count--;
     if (it->second.count == 0)
@@ -4357,11 +4369,19 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
             }
         }
 
+        if (nodes_depending_on_scalar_subquery.contains(node))
+            ++scalar_subquery_dependency_events;
+
         return resolved_expression_it->second;
     }
 
     String node_alias = node->getAlias();
     ProjectionNames result_projection_names;
+
+    /// See `scalar_subquery_dependency_events`. An expression with an alias is found by the alias as it is now,
+    /// not as it will be after the resolution.
+    const size_t scalar_subquery_dependency_events_before = scalar_subquery_dependency_events;
+    QueryTreeNodePtr node_with_alias_before_resolve = node_alias.empty() ? nullptr : node;
 
     if (node_alias.empty())
     {
@@ -4955,6 +4975,13 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
         /// An argument of a lambda is used inside an aggregate function, but it was resolved where the lambda is called,
         /// where the keys are Nullable. The rest of the expression has to be resolved with the keys as they are here.
         restoreNullableGroupByKeysInAggregateFunctionArgument(node, scope);
+    }
+
+    if (scalar_subquery_dependency_events != scalar_subquery_dependency_events_before)
+    {
+        nodes_depending_on_scalar_subquery.insert(node);
+        if (node_with_alias_before_resolve)
+            nodes_depending_on_scalar_subquery.insert(std::move(node_with_alias_before_resolve));
     }
 
     resolved_expressions.emplace(node, result_projection_names);

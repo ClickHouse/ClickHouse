@@ -16,6 +16,7 @@
 #include <Parsers/NullsAction.h>
 #include <Functions/IFunction.h>
 #include <base/sanitizer_defs.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace DB
 {
@@ -455,6 +456,20 @@ private:
     /// Set during early short-circuit type inference when a scalar subquery needs runtime
     /// cardinality or value information. The optimization must then fall back to normal analysis.
     bool early_short_circuit_type_inference_failed = false;
+
+    /** Counts the events that make the expression in resolve process depend on a scalar subquery:
+      * an evaluation of a scalar subquery (see `evaluateScalarSubqueryIfNeeded`), and a reuse of an expression
+      * whose resolution has counted such events (an alias, a cached identifier, an already resolved node).
+      * The function `staticIf` compares the counter before and after the resolution of its condition.
+      * It is not enough to look at the resolved condition: the functions `if` and `multiIf` with a constant
+      * condition and an invalid argument are replaced by the chosen argument, which keeps no trace of the condition,
+      * and the type of a non-constant expression can depend on such a choice as well.
+      */
+    size_t scalar_subquery_dependency_events = 0;
+
+    /// Expressions whose resolution has counted events in `scalar_subquery_dependency_events`:
+    /// the resolved ones, and the ones with an alias as they were before the resolution (an alias refers to them).
+    UnorderedSetWithMemoryTracking<QueryTreeNodePtr> nodes_depending_on_scalar_subquery;
 
     /// True while arguments of a table function are resolved. Table functions are resolved
     /// into storages even in only-analyze mode (the storage is required to infer the query
