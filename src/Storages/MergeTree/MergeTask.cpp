@@ -1643,7 +1643,7 @@ static bool canMergeTextIndexFromIndexFiles(const IMergeTreeIndex & index, const
 
     for (const auto & substream : index.getSubstreams())
     {
-        if (!std::ranges::contains(format.substreams, substream.type, &MergeTreeIndexSubstream::type))
+        if (!format.hasSubstream(substream.type))
             return false;
     }
 

@@ -1008,10 +1008,10 @@ which stores token positions to support exact phrase matching.
         {"26.12", false, true, "Make phrase search Beta and enable it by default. Added an alias for setting `allow_experimental_text_index_phrase_search`."}, \
         {"26.7", false, false, "New setting"}) \
     DECLARE(Bool, allow_experimental_text_index_scoring, false, R"(
-Allow creating text indexes with the experimental `scoring = 'bm25'` argument
+Allow creating text indexes with the experimental `scoring` argument
 which stores the per-row weights of the tokens (term frequencies) and document lengths to support BM25 relevance scoring.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting to gate the experimental `scoring = 'bm25'` text index argument that stores BM25 scoring data in the `v3_with_scoring` text index format."}) \
+        {"26.12", false, false, "New setting to gate the experimental `scoring` text index argument that stores BM25 scoring data in the `v3_with_scoring` text index format."}) \
     DECLARE(MergeTreeTextIndexSerializationVersion, text_index_serialization_version, MergeTreeTextIndexSerializationVersion::V2_WithPositions, R"(
 The preferred on-disk serialization format version for writing text indexes.
 
