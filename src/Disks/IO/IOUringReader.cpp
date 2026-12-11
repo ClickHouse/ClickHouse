@@ -171,7 +171,7 @@ int IOUringReader::submitToRing(EnqueuedRequest & enqueued)
     int fd = assert_cast<const LocalFileDescriptor &>(*request.descriptor).fd;
 
     io_uring_sqe_set_data64(sqe, request_id);
-    io_uring_prep_read(sqe, fd, request.buf, static_cast<unsigned>(request.size - enqueued.bytes_read), request.offset + enqueued.bytes_read);
+    io_uring_prep_read(sqe, fd, request.buf + enqueued.bytes_read, static_cast<unsigned>(request.size - enqueued.bytes_read), request.offset + enqueued.bytes_read);
     int ret = 0;
 
     ret = io_uring_submit(&ring);

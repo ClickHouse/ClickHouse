@@ -225,17 +225,19 @@ nuraft::ptr<nuraft::log_entry> KeeperLogStore::getLatestConfigChange() const
     return changelog.getLatestConfigChange();
 }
 
-void KeeperLogStore::shutdownChangelog()
-{
-    ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-    changelog.shutdown();
-}
-
 bool KeeperLogStore::flushChangelogAndShutdown()
 {
+    {
+        ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
+        if (changelog.isInitialized())
+            changelog.flush();
+        changelog.shutdownWriteThreads();
+    }
+
+    /// The append completion thread calls into NuRaft, which reads this log store, so it is joined without `changelog_lock`.
+    TSA_SUPPRESS_WARNING_FOR_WRITE(changelog).shutdownAppendCompletionThread();
+
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-    if (changelog.isInitialized())
-        changelog.flush();
     changelog.shutdown();
     return true;
 }
