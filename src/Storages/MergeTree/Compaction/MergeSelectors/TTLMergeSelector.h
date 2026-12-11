@@ -96,9 +96,6 @@ public:
     TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
 
 private:
-    /// Returns the earliest due time among the unfinished TTLs deleting rows and the column TTLs: the merge clears
-    /// the expired columns too. `TTLColumnDeleteMergeSelector` does not run for a column TTL removed from the table,
-    /// while its bounds stay in the part until it is rewritten.
     [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
 
     /// Checks that part has at least one unfinished row ttl. Because if all ttls
