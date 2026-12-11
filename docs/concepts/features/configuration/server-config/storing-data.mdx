@@ -38,14 +38,14 @@ The `s3` disk type can also be used with S3-compatible object storage providers,
 
 Disk configuration requires:
 
-1. A `type` section, equal to one of `s3`, `azure_blob_storage`, `hdfs` (unsupported), `local_blob_storage`, `web`.
+1. A `type` section, equal to one of `s3`, `azure_blob_storage`, `hdfs` (unsupported), `local_blob_storage`, `web`, `gcs` (experimental, from `26.11`).
 2. Configuration of a specific external storage type.
 
 Starting from 24.1 clickhouse version, it is possible to use a new configuration option.
 It requires specifying:
 
 1. A `type` equal to `object_storage`
-2. `object_storage_type`, equal to one of `s3`, `azure_blob_storage` (or just `azure` from `24.3`), `hdfs` (unsupported), `local_blob_storage` (or just `local` from `24.3`), `web`.
+2. `object_storage_type`, equal to one of `s3`, `azure_blob_storage` (or just `azure` from `24.3`), `hdfs` (unsupported), `local_blob_storage` (or just `local` from `24.3`), `web`, `gcs` (experimental, from `26.11`, see [native Google Cloud Storage](/operations/storing-data#native-gcs-storage)).
 
 <br/>
 
@@ -279,6 +279,9 @@ For a dynamic cache disk, configure `filesystem_caches_path` or `custom_cached_d
 Each argument of `disk` can be specified only once, except the ones that a disk reads as a list:
 `header` and `access_header` of an `s3` disk, and `key` and `key_hex` of an `encrypted` disk.
 
+The values of the arguments are taken as they are written. The substitutions of the server configuration files
+(`include`, `from_env` and `from_zk`) are not supported in the arguments of `disk`: a definition that uses them is rejected.
+
 A combination of config-based configuration and sql-defined configuration is 
 also possible:
 
@@ -325,17 +328,23 @@ where `web` is from the server configuration file:
 
 ### Using S3 Storage {#s3-storage}
 
+<Note>
+Before you set up a bucket for an S3 disk, see [Best practices for S3 disks](/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse#s3-disk-best-practices).
+</Note>
+
 #### Endpoint and authentication {#required-parameters-s3}
 
 | Parameter           | Description                                                                                                                                                                            |
 |---------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `endpoint`          | S3 endpoint URL in `path` or `virtual hosted` [styles](https://docs.aws.amazon.com/AmazonS3/latest/dev/VirtualHosting.html). Should include the bucket and root path for data storage. |
+| `endpoint`          | S3 endpoint URL in `path` or `virtual hosted` [styles](https://docs.aws.amazon.com/AmazonS3/latest/dev/VirtualHosting.html). Should include the bucket and root path for data storage. Can contain [macros](/reference/settings/server-settings/settings/other#macros), such as `{replica}`, to give each server its own path. |
 | `access_key_id`     | S3 access key ID. Optional when using a credential provider.                                                                                                                                              |
 | `secret_access_key` | S3 secret access key, supplied together with `access_key_id` when using explicit credentials.                                                                                                                                          |
 
 The S3 defaults have changed across releases: `use_environment_credentials` changed from `false` to `true` in `23.4`, `connect_timeout_ms` from `10000` to `1000` in `23.5`, and `request_timeout_ms` from `5000` to `30000` in `22.10`. Explicitly configured values are unaffected by these default changes.
 
 Explicit credentials take precedence over credential providers. Set `session_token` when using temporary explicit credentials. With `use_environment_credentials=true`, ClickHouse can obtain credentials from the environment, AWS credential files, web identity, or instance/container roles. This option enables a provider chain, not only environment variables.
+
+With web identity (the `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` environment variables), ClickHouse requests credentials from AWS STS in the region set by `AWS_DEFAULT_REGION` or by the AWS profile. If neither sets a region, it uses the region of the disk: the `region` parameter, or the region from the endpoint, such as `eu-central-1` for `https://s3.eu-central-1.amazonaws.com/`. If the disk has no region either, or if `remote_url_allow_hosts` does not allow the STS endpoint of that region (`sts.eu-central-1.amazonaws.com`), STS is called in `us-east-1`. To keep calling STS in a certain region, set `AWS_DEFAULT_REGION`. The `AWS_REGION` environment variable does not set the region of STS.
 
 #### Optional parameters {#optional-parameters-s3}
 
@@ -357,6 +366,7 @@ The defaults below apply unless overridden in the disk configuration or inherite
 | `metadata_path` | Local metadata directory, used with `metadata_type=local`. | `<path>/disks/<disk_name>/`, where `<path>` is the server data directory |
 | `skip_access_check`                             | If `true`, skips disk access checks during startup.                                                                                                                                                                                           | `false`                                  |
 | `header`                                        | Adds specified HTTP header to requests. Can be specified multiple times.                                                                                                                                                                      | -                                        |
+| `request_payer`                                 | Set to `requester` to access a requester-pays bucket: adds `x-amz-request-payer: requester` to requests.                                                                                                                                      | -                                        |
 | `server_side_encryption_customer_key_base64`    | Required headers for accessing S3 objects with SSE-C encryption.                                                                                                                                                                              | -                                        |
 | `server_side_encryption_kms_key_id`             | Required headers for accessing S3 objects with [SSE-KMS encryption](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html). Empty string uses AWS managed S3 key.                                                     | -                                        |
 | `server_side_encryption_kms_encryption_context` | Encryption context header for SSE-KMS (used with `server_side_encryption_kms_key_id`).                                                                                                                                                        | -                                        |
@@ -400,8 +410,8 @@ Configuration:
 </s3_plain>
 ```
 
-Starting from `24.1` it is possible configure any object storage disk (`s3`, `azure`, `hdfs` (unsupported), `local`) using
-the `plain` metadata type.
+Starting from `24.1` it is possible configure any object storage disk (`s3`, `azure`, `local`) using
+the `plain` metadata type. HDFS disks do not support the `plain` metadata type.
 
 Configuration:
 
@@ -646,6 +656,97 @@ Examples of working configurations can be found in integration tests directory (
 Zero-copy replication is disabled by default in ClickHouse version 22.8 and higher.  This feature is not recommended for production use.
 </Info>
 
+### Using Native Google Cloud Storage (Experimental) {#native-gcs-storage}
+
+Starting from `26.11`, `MergeTree` family table engines can store data in [Google Cloud Storage](https://cloud.google.com/storage) through a native client based on the GCS JSON API (`google-cloud-cpp`), using a disk with type `gcs` (or `type = object_storage` with `object_storage_type = gcs`). This backend is experimental. The S3-compatible route described [above](/operations/storing-data#s3-storage) remains the recommended way to use GCS in production.
+
+Configuration markup:
+
+```xml
+<storage_configuration>
+    ...
+    <disks>
+        <gcs_disk>
+            <type>object_storage</type>
+            <object_storage_type>gcs</object_storage_type>
+            <metadata_type>local</metadata_type>
+            <endpoint>https://storage.googleapis.com/bucket-name/data/</endpoint>
+            <service_account_key_file>/etc/clickhouse-server/gcs-key.json</service_account_key_file>
+        </gcs_disk>
+    </disks>
+    ...
+</storage_configuration>
+```
+
+The same disk can be created dynamically. A dynamic disk comes from user SQL, so it is gated by the experimental session setting [`use_native_gcs`](/reference/settings/session-settings/use#use_native_gcs) and is rejected without it (a disk defined in the server configuration above needs no session setting):
+
+```sql
+SET use_native_gcs = 1;
+
+CREATE TABLE table_name (a UInt64) ENGINE = MergeTree ORDER BY a
+SETTINGS disk = disk(
+    name = 'gcs_disk',
+    type = object_storage,
+    object_storage_type = gcs,
+    metadata_type = local,
+    endpoint = 'https://storage.googleapis.com/bucket-name/data/',
+    no_sign_request = true
+);
+```
+
+#### Parameters {#native-gcs-storage-parameters}
+
+These are the parameters of a disk defined in the server configuration. A dynamic `disk(...)` definition created from user SQL understands the same ones except the credential parameters that would make the server read a local file or act as itself: `service_account_key_file` is rejected outright (use `service_account_key` to pass the key inline). A `service_account_key`, a `google_adc_client_id`, `google_adc_client_secret` and `google_adc_refresh_token` triple, `no_sign_request` and `use_environment_credentials = 0` are accepted. A definition without any of them falls back to Application Default Credentials, which can resolve the server's identity, so it is subject to [`s3_allow_server_credentials_in_user_queries`](/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
+
+| Parameter                   | Description                                                                                                                                        | Default Value |
+|-----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|---------------|
+| `endpoint` (Required)       | GCS endpoint in `https://storage.googleapis.com/bucket-name/root-path/` form. A non-Google host is treated as an endpoint override (for emulators). | -             |
+| `service_account_key`       | Contents of a service account JSON key for authentication.                                                                                          | -             |
+| `service_account_key_file`  | Path to a service account JSON key file. Server configuration only: a dynamic disk created from user SQL is rejected with `ACCESS_DENIED`, because it would make the server open a local file of the query's choosing. | -             |
+| `google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token` | A Google "authorized user" refresh-token triple. All three must be given together. The access token minted from it is renewed as it nears expiry, so it is usable by a long-lived disk. | -             |
+| `google_adc_token_uri`      | Where the refresh token is exchanged. Only applies together with the triple above; validated against `remote_url_allow_hosts`.                       | `https://oauth2.googleapis.com/token` |
+| `no_sign_request`           | If `true`, send anonymous (unsigned) requests.                                                                                                       | `false`       |
+| `use_environment_credentials` | If `0`, do not resolve Application Default Credentials; a disk with no explicit credential then sends anonymous requests.                          | `1`           |
+| `header`                    | Additional HTTP header to send with every request; can be specified multiple times.                                                                 | -             |
+| `connect_timeout_ms`        | Connection timeout, in milliseconds.                                                                                                                 | `1000`        |
+| `request_timeout_ms`        | Request (transfer stall) timeout, in milliseconds.                                                                                                   | `30000`       |
+| `list_object_keys_size`     | Maximum number of objects requested per listing page.                                                                                                | `1000`        |
+| `max_connections`           | Upper bound on the keep-alive connections retained per endpoint.                                                                                     | `1024`        |
+| `http_keep_alive_timeout`    | For how many seconds a pooled connection is reused before it is reconnected. `0` removes the bound.                                                  | `5`           |
+| `http_keep_alive_max_requests` | How many requests a pooled connection serves before it is reconnected. `0` removes the bound.                                                      | `100`         |
+| `retry_attempts`            | How many times a failed request is retried before the error is reported. `0` disables retries.                                                       | `10`          |
+| `max_single_part_upload_size` | Largest object uploaded by a single request. A larger object is written with a resumable upload, which takes one more request to open the upload session. Falls back to the query-level setting `s3_max_single_part_upload_size`, as for the `s3` disk type. | `33554432` (32 MiB) |
+| `s3_max_get_rps`, `s3_max_get_burst` | Request-rate limit of the GET requests (downloads, metadata requests, listings): requests per second, and how many can be issued at once before the limit applies. The same keys, defaults and fallback to the query-level settings as for the `s3` disk type. | `0` (unlimited); burst: the rate |
+| `s3_max_put_rps`, `s3_max_put_burst` | Request-rate limit of the PUT, POST and PATCH requests (uploads, server-side copies). DELETE requests are not limited. | `0` (unlimited); burst: the rate |
+| `readonly`                  | Only allow reading from the disk.                                                                                                                    | `false`       |
+| `proxy`                     | Proxy configuration in the same format as for the `s3` disk type; the server-wide `<proxy>` section and proxy environment variables also apply. The proxy is chosen by the scheme of each destination, so the requests to `google_adc_token_uri` use the proxy for its scheme. | -             |
+
+If none of the explicit credential parameters is set, and `use_environment_credentials` is not `0`, the client falls back to [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) (a key file referenced by the `GOOGLE_APPLICATION_CREDENTIALS` environment variable, or the metadata server on GCE/GKE).
+
+Before it asks the metadata server, the client looks for the `gcloud` credentials file under `$HOME/.config/gcloud/`. If that directory exists but cannot be read by the server process, for example because `HOME` is `/root` while the server runs as the `clickhouse` user, the client reports `Cannot open credentials file` instead of falling back to the metadata server. In that case, point `HOME` at a directory the server can read (such as `/var/lib/clickhouse`), or set `GOOGLE_APPLICATION_CREDENTIALS` explicitly.
+
+#### Apache Iceberg on a native GCS disk {#native-gcs-storage-iceberg}
+
+An [`Iceberg`](/reference/engines/table-engines/integrations/iceberg) table can be read from and written to a native GCS disk by naming the disk in the `disk` setting, which is what the `Iceberg` engine and the `iceberg` table function pick their backend from:
+
+```sql
+CREATE TABLE iceberg_on_gcs (a UInt64, b String)
+ENGINE = Iceberg(path = 'table1/', format = Parquet)
+SETTINGS disk = 'gcs_disk';
+
+SELECT count() FROM iceberg(path = 'table1/', SETTINGS disk = 'gcs_disk');
+```
+
+The backend-named `icebergS3` engine and table function keep using the S3-compatible XML API, which is a different route to the same bucket.
+
+#### Limitations {#native-gcs-storage-limitations}
+
+- The backend is experimental. Dynamic GCS disks and the `gcs` table function require the experimental setting [`use_native_gcs`](/reference/settings/session-settings/use#use_native_gcs); server-configured disks are enabled by `object_storage_type: gcs`. The `GCS` table engine uses the S3-compatible backend.
+- The `plain_rewritable` metadata type is not supported with the native `gcs` object storage type.
+- Native GCS disks do not support a static `access_token` (a bearer token cannot be renewed for a long-lived client) or `access_header`; use `google_adc_*` refresh-token credentials, Application Default Credentials, or a service-account key instead.
+- Authentication settings that only the S3-compatibility path understands (`access_key_id`, `secret_access_key`, `session_token`, `role_arn`, `http_client`, `service_account`, `metadata_service`, `request_token_path`, the `server_side_encryption_*` keys) are rejected rather than ignored, so a disk cannot end up authenticating as something other than what was configured.
+- The server must be built with `google-cloud-cpp` support (`USE_GOOGLE_CLOUD`, enabled in official builds).
+
 ## Using HDFS storage (Unsupported) {#using-hdfs-storage-unsupported}
 
 In this sample configuration:
@@ -832,6 +933,8 @@ These settings should be defined in the disk configuration section. This table l
 | `boundary_alignment`                  | Size    | `4Mi`      | Alignment of file segment boundaries in the cache. Must not exceed `max_file_segment_size` (startup rejects a larger value).                                                                 |
 | `max_elements`                        | Integer | `10000000` | Maximum number of cache files.                                                                                                                                                               |
 | `load_metadata_threads`               | Integer | `16`       | Number of threads for loading cache metadata at startup.                                                                                                                                     |
+| `background_cleanup_threads`          | UInt64  | `8`        | Maximum number of background cleanup threads. The cleanup removes each key which has no file segments left: the key from the cache metadata, its directory on disk together with any files which the cache does not know, and then the key prefix directory and the user directory if they became empty. It also removes the empty key directories found at server startup. One thread always runs; the others are started when cleanup tasks pile up and stop when none is left. |
+| `background_cleanup_elements_per_thread` | UInt64  | `1000`     | One more cleanup thread is started when the number of keys waiting for cleanup reaches this value multiplied by the number of running cleanup threads.                                          |
 | `background_download_threads`         | UInt64  | `5`        | Number of threads for background download of file segments. `0` disables background download.                                                                                                |
 | `background_download_queue_size_limit` | UInt64 | `5000`    | Maximum number of segments waiting in the background download queue. `0` means no limit (the queue is not disabled). Background download itself is disabled only when `background_download_threads` is `0`. |
 | `background_download_max_file_segment_size` | Size | `4Mi` | Alignment-rounded threshold for how far a segment is prefetched in the background. The download size is rounded up to `boundary_alignment`, so this is not a hard cap (for example `1Mi` with `boundary_alignment` `4Mi` still downloads `4Mi`). |

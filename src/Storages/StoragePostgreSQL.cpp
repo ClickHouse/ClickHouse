@@ -357,7 +357,7 @@ public:
                     }
                     else
                     {
-                        data_types[j]->getDefaultSerialization()->serializeText(*columns[j], i, ostr, FormatSettings{});
+                        data_types[j]->getDefaultSerialization()->serializeText(*columns[j], i, ostr, getDefaultFormatSettings());
                     }
 
                     row[j] = ostr.str();
@@ -493,6 +493,11 @@ public:
         {
             const auto & type = typeid_cast<const DataTypeDecimal<Decimal256> *>(nested.get());
             nested_column = ColumnDecimal<Decimal256>::create(0, type->getScale());
+        }
+        else if (which.isDecimal512())
+        {
+            const auto & type = typeid_cast<const DataTypeDecimal<Decimal512> *>(nested.get());
+            nested_column = ColumnDecimal<Decimal512>::create(0, type->getScale());
         }
         else
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Type conversion not supported");
@@ -762,7 +767,9 @@ postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(A
     return ssl_params;
 }
 
-StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult(const NamedCollection & named_collection, PostgreSQLSettings * storage_settings, ContextPtr context_, bool require_table)
+StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult(
+    const NamedCollection & named_collection, PostgreSQLSettings * storage_settings, ContextPtr context_,
+    const RemoteDescriptionCaller & caller, bool require_table)
 {
     StoragePostgreSQL::Configuration configuration;
     ValidateKeysMultiset<ExternalDatabaseEqualKeysSet> required_arguments = {"user", "username", "password", "database", "db"};
@@ -795,7 +802,7 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult
     {
         size_t max_addresses = context_->getSettingsRef()[Setting::glob_expansion_max_elements];
         configuration.addresses = parseRemoteDescriptionForExternalDatabase(
-            configuration.addresses_expr, max_addresses, 5432);
+            configuration.addresses_expr, max_addresses, 5432, caller);
     }
 
     configuration.username = named_collection.getAny<String>({"username", "user"});
@@ -821,13 +828,14 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult
 
 StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
     ASTs engine_args, ContextPtr context, PostgreSQLSettings * storage_settings,
-    const StorageID * table_id, const ASTSetQuery * settings)
+    const RemoteDescriptionCaller & caller, const StorageID * table_id, const ASTSetQuery * settings)
 {
     StoragePostgreSQL::Configuration configuration;
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
             engine_args, context, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, table_id, settings))
     {
-        configuration = StoragePostgreSQL::processNamedCollectionResult(*named_collection, storage_settings, context, /*require_table=*/ true);
+        configuration = StoragePostgreSQL::processNamedCollectionResult(
+            *named_collection, storage_settings, context, caller, /*require_table=*/ true);
     }
     else
     {
@@ -867,7 +875,8 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
         configuration.addresses_expr = checkAndGetLiteralArgument<String>(engine_args[0], "host:port");
         size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
 
-        configuration.addresses = parseRemoteDescriptionForExternalDatabase(configuration.addresses_expr, max_addresses, 5432);
+        configuration.addresses = parseRemoteDescriptionForExternalDatabase(
+            configuration.addresses_expr, max_addresses, 5432, caller);
         if (configuration.addresses.size() == 1)
         {
             configuration.host = configuration.addresses[0].first;
@@ -903,11 +912,12 @@ void registerStoragePostgreSQL(StorageFactory & factory)
         PostgreSQLSettings postgresql_settings;
 
         auto configuration = StoragePostgreSQL::getConfiguration(
-            args.engine_args, args.getLocalContext(), &postgresql_settings, &args.table_id, args.storage_def->settings);
+            args.engine_args, args.getLocalContext(), &postgresql_settings,
+            globCaller("Table engine 'PostgreSQL'"), &args.table_id, args.storage_def->settings);
 
         postgresql_settings.loadFromQuery(*args.storage_def);
 
-        /// Unlike `isFreshTableDefinition`, also on the other replicas of a `Replicated` database, which run the original query
+        /// Unlike `isFreshDefinition`, also on the other replicas of a `Replicated` database, which run the original query
         /// with the initiator's settings. Not on `RESTORE`, which rejects a definition that differs from the backup.
         bool is_new_definition = !isLoadingFromExistingMetadata(args.mode) && !args.query.attach_short_syntax
             && !args.getLocalContext()->isRecoveryFromStoredMetadata() && !args.is_restore_from_backup;
@@ -941,6 +951,7 @@ void registerStoragePostgreSQL(StorageFactory & factory)
         .supports_settings = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = PostgreSQLSettings::hasBuiltin,
     },
     Documentation{
@@ -1016,6 +1027,8 @@ TLS/SSL parameters are forwarded to `libpq` and can be set as named collection k
 
 - `sslrootcert` (CA certificate, or the special value `system`), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files. They can only be specified in a named collection defined in the server configuration file and cannot be overridden in a query: the server opens the files with its own privileges.
 - `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead of a path. They can be specified anywhere — in a query, in a named collection created with SQL, or as an override of a named collection — and are masked in logs and `SHOW` queries like a password.
+
+Unless both a client certificate (`sslcert` or `sslcert_pem`) and a client key (`sslkey` or `sslkey_pem`) are configured, ClickHouse sends `sslcertmode=disable`, so `libpq` does not authenticate with the service account's ambient default certificate or key (`~/.postgresql/postgresql.{crt,key}`): a connection whose endpoint and user are chosen in SQL must not reuse the service account's default credential.
 
 For example, to require an encrypted connection and verify the server certificate:
 

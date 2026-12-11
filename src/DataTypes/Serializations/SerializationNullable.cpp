@@ -238,7 +238,7 @@ void SerializationNullable::serializeForHashCalculation(const IColumn & column, 
 }
 
 template <typename ReturnType>
-ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
+ALWAYS_INLINE ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
 {
     try
     {
@@ -435,10 +435,13 @@ ReturnType  deserializeTextEscapedAndRawImpl(IColumn & column, ReadBuffer & istr
                 "containing '\\r' may not work correctly for large input.");
 
         WriteBufferFromOwnString parsed_value;
-        if constexpr (escaped)
-            nested_serialization->serializeTextEscaped(nested_column, nested_column.size() - 1, parsed_value, settings);
-        else
-            nested_serialization->serializeTextRaw(nested_column, nested_column.size() - 1, parsed_value, settings);
+        if (!nested_column.empty())
+        {
+            if constexpr (escaped)
+                nested_serialization->serializeTextEscaped(nested_column, nested_column.size() - 1, parsed_value, settings);
+            else
+                nested_serialization->serializeTextRaw(nested_column, nested_column.size() - 1, parsed_value, settings);
+        }
         throw DB::Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Error while parsing \"{}{}\" as Nullable"
                                    " at position {}: got \"{}\", which was deserialized as \"{}\". "
                                    "It seems that input data is ill-formatted.",
@@ -600,7 +603,7 @@ ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const 
         throw DB::Exception(
             ErrorCodes::CANNOT_READ_ALL_DATA,
             "Error while parsing Nullable: got an unquoted string {} instead of a number",
-            String(buf.position(), std::min(10ul, buf.available())));
+            String(buf.position(), std::min(10uz, buf.available())));
     };
 
     return deserializeImpl<ReturnType>(column, peekable_buf, check_for_null, deserialize_nested_with_check, is_null, nested_type);
@@ -824,7 +827,8 @@ ReturnType deserializeTextCSVImpl(IColumn & column, ReadBuffer & istr, const For
                                        "format_csv_delimiter, '\\r' or '\\n' may not work correctly for large input.");
 
         WriteBufferFromOwnString parsed_value;
-        nested_serialization->serializeTextCSV(nested_column, nested_column.size() - 1, parsed_value, settings);
+        if (!nested_column.empty())
+            nested_serialization->serializeTextCSV(nested_column, nested_column.size() - 1, parsed_value, settings);
         throw DB::Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Error while parsing \"{}{}\" as Nullable"
                                    " at position {}: got \"{}\", which was deserialized as \"{}\". "
                                    "It seems that input data is ill-formatted.",

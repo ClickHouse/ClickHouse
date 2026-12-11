@@ -20,6 +20,7 @@
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
 #include <Common/ErrnoException.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace ProfileEvents
@@ -906,7 +907,7 @@ bool CachedOnDiskReadBufferFromFile::completeFileSegmentAndGetNext()
     /// Downloader ownership of this segment has already been released in `nextImplStep`, so another
     /// thread may pick up the reusable remote reader as the next downloader and start mutating it. If
     /// we keep `state->buf` pointing at that reader and something below throws — for example
-    /// `appendFilesystemCacheLog` hitting `bad_alloc` in `SystemLogBase::add`, or preparing the next
+    /// `appendFilesystemCacheLog` hitting `bad_alloc` in `SystemLog::add`, or preparing the next
     /// segment — the diagnostics in `nextImplStep`'s SCOPE_EXIT (`getInfoForLog`) would read the
     /// reader concurrently with the new downloader — a data race.
     const auto completed_read_type = state->read_type;
@@ -1716,6 +1717,10 @@ size_t CachedOnDiskReadBufferFromFile::readFromFileSegment(
             }
         }
 
+        /// Only cache hits count for the efficiency window.
+        if (state.read_type == ReadType::CACHED)
+            file_segment.markRead(offset, size);
+
         if (do_download && download_current_segment_succeeded)
             chassert(file_segment.getCurrentWriteOffset() >= offset + size);
 
@@ -1848,9 +1853,17 @@ size_t CachedOnDiskReadBufferFromFile::readBigAt(
     size_t range_begin,
     const std::function<bool(size_t)> & progress_callback) const
 {
+    /// The cache does not accept empty ranges or ranges past the end of the file.
+    if (n == 0)
+        return 0;
+
     /// Use the mutex-protected getter, not the lazily initialized file_size member:
     /// readBigAt may run concurrently with the sequential read path.
     const size_t object_size = const_cast<CachedOnDiskReadBufferFromFile &>(*this).getFileSize();
+
+    if (range_begin >= object_size)
+        return 0;
+    n = std::min(n, object_size - range_begin);
 
     ReadInfo current_info(
         info.cache_key, info.source_file_path, info.implementation_buffer_creator,
@@ -2057,7 +2070,10 @@ off_t CachedOnDiskReadBufferFromFile::seek(off_t offset, int whence)
             "Current offset {}, seek offset: {}", file_offset_of_buffer_end, offset);
     }
 
-    size_t new_pos = offset;
+    if (whence == SEEK_SET && offset < 0)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {}", offset);
+
+    size_t new_pos = static_cast<size_t>(offset);
 
     if (allow_seeks_after_first_read)
     {
@@ -2068,7 +2084,11 @@ off_t CachedOnDiskReadBufferFromFile::seek(off_t offset, int whence)
 
         if (whence == SEEK_CUR)
         {
-            new_pos = file_offset_of_buffer_end - (working_buffer.end() - pos) + offset;
+            /// Keep the target signed until it is checked, so that a backward seek past the start cannot wrap around.
+            off_t target = 0;
+            if (common::addOverflow(static_cast<off_t>(file_offset_of_buffer_end) - (working_buffer.end() - pos), offset, target) || target < 0)
+                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {} {:+}", file_offset_of_buffer_end - (working_buffer.end() - pos), offset);
+            new_pos = static_cast<size_t>(target);
         }
 
         if (new_pos + (working_buffer.end() - pos) == file_offset_of_buffer_end)
@@ -2242,6 +2262,27 @@ bool CachedOnDiskReadBufferFromFile::isContentCached(size_t offset, size_t size)
     /// and the range covered by this segment currently.
     const auto right_boundary = std::min(info.file_segments->back().range().right, info.read_until_position - 1);
     return isRangeContainedInSegments(offset, std::min(offset + size - 1, right_boundary), info.file_segments);
+}
+
+bool CachedOnDiskReadBufferFromFile::isRangeCachedLocally(size_t offset, size_t size) const
+{
+    if (size == 0)
+        return true;
+    if (!cache->isInitialized())
+        return false;
+    /// `get` returns a DETACHED segment for a hole and for a range larger than `bypass_cache_threshold`.
+    auto holder = cache->get(info.cache_key, offset, size, /* file_segments_limit */0, origin.user_id);
+    for (const auto & file_segment : *holder)
+    {
+        const auto segment_state = file_segment->state();
+        if (segment_state == FileSegment::State::DOWNLOADED)
+            continue;
+        /// A passive read uses only DOWNLOADED segments (see `createReadFromFileSegmentState`).
+        if (info.cache_settings.read_if_exists_otherwise_bypass || segment_state == FileSegment::State::DETACHED
+            || file_segment->getCurrentWriteOffset() < std::min(file_segment->range().right + 1, offset + size))
+            return false;
+    }
+    return true;
 }
 
 }
