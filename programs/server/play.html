@@ -3706,6 +3706,15 @@ class QueryResultElement extends HTMLElement
                     background-color: var(--element-background-color);
                 }
 
+                /* A vector image (the SVG of the Chart format) takes the whole width of the result
+                   and keeps its proportions, so it is resized along with the window.
+                   (No backticks here: this style sheet is inside a template literal.) */
+                #image.vector
+                {
+                    width: 100%;
+                    height: auto;
+                }
+
                 td
                 {
                     background-color: var(--element-background-color);
@@ -8014,12 +8023,15 @@ class QueryResultElement extends HTMLElement
         this._dataUnparsed.style.display = 'block';
     }
 
-    /// Display a binary image result (e.g. `FORMAT PNG`) instead of a table.
+    /// Display an image result (e.g. `FORMAT PNG`, or the SVG of `FORMAT Chart`) instead of a table.
     /// `blob` is the raw response body; we wrap it in an object URL for the `<img>` element.
+    /// An SVG is shown in the `<img>` as well, not inserted into the page: an image never runs
+    /// scripts and never loads anything, whatever the response contains.
     renderImage(blob)
     {
         this._clearImage();
         this._imageObjectURL = URL.createObjectURL(blob);
+        this._image.classList.toggle('vector', blob.type.startsWith('image/svg+xml'));
         this._image.src = this._imageObjectURL;
         this._image.style.display = 'block';
     }
@@ -10934,6 +10946,30 @@ function imageMimeForFormat(format)
     return formatIs(format, 'PNG') ? 'image/png' : null;
 }
 
+/// The MIME type of the image that a response carries, or null if it is not an image. It is the
+/// content type of the output format, so a format that writes an image or a text depending on the
+/// settings is shown as what it wrote: `FORMAT Chart` is a picture, and with
+/// `chart_output = 'unicode'` it is a text. With a framing format the response `Content-Type` is
+/// `text/event-stream`, and the content type of the output format comes in the
+/// `X-ClickHouse-Format-Content-Type` header. A server that does not send this header (or a
+/// snapshot saved without it) is judged by the name of the format, as before.
+function imageMimeOfResponse(format, format_content_type)
+{
+    const type = (typeof format_content_type === 'string' ? format_content_type : '').split(';')[0].trim().toLowerCase();
+    return type.startsWith('image/') ? type : imageMimeForFormat(format);
+}
+
+/// The width in pixels of the picture to ask the `Chart` format for: the width of the result area.
+/// The limits of the `chart_image_width` setting are wider than the limits here, so a request is
+/// never refused for the size. The height is not asked for: the format chooses it itself, and for
+/// a chart of bars or of rows it follows their number, which the page does not know in advance.
+function chartImageWidth(targetResultEl)
+{
+    let width = targetResultEl.getBoundingClientRect().width;
+    if (!(width > 0)) width = document.documentElement.clientWidth;
+    return Math.min(8192, Math.max(300, Math.round(width)));
+}
+
 /// If the bytes begin with a known image signature, return the corresponding MIME type, else null.
 function imageMimeFromBytes(bytes)
 {
@@ -10948,7 +10984,7 @@ function imageMimeFromBytes(bytes)
 
 /// Render the concatenated bytes of the base64-decoded `data`/`totals`/`extremes` payloads of a
 /// binary `EventStream` response: as an inline image when the output format is an image one
-/// (`imageMime`, from the `X-ClickHouse-Format` header) or the bytes carry an image signature,
+/// (`imageMime`, see `imageMimeOfResponse`) or the bytes carry an image signature,
 /// otherwise as raw text (best effort - true binary shows as its UTF-8 interpretation, like the
 /// non-framed path). Returns true if an image was rendered.
 function renderBinaryPayload(targetResultEl, chunks, imageMime)
@@ -10977,9 +11013,8 @@ function renderBinaryPayload(targetResultEl, chunks, imageMime)
 /// UTF-8 and rendered incrementally as raw text, exactly like the format's plain output would
 /// stream (a true binary format shows as its UTF-8 interpretation, like the non-framed path). The
 /// decoder is a streaming one, so a multi-byte sequence split across packets survives.
-function makeVerbatimPayloadSink(targetResultEl, format)
+function makeVerbatimPayloadSink(targetResultEl, image_mime)
 {
-    const image_mime = imageMimeForFormat(format);
     const chunks = [];
     let mode = null;
     const decoder = new TextDecoder();
@@ -11251,12 +11286,16 @@ function dispatchEventStreamBlock(block, handleEvent)
 /// repainted from it by `syncActiveTabChrome` (which runs after the result is materialized),
 /// exactly as for a cell whose query streamed in the background. As live, it is one aggregate per
 /// run: every replayed statement of the cell accumulates into the same state.
-function renderEventStreamText(text, targetResultEl, rawText, base64, format, cell, truncated)
+function renderEventStreamText(text, targetResultEl, rawText, base64, format, cell, truncated, image_mime)
 {
     /// Under the base64 wire the rendering mode is decided by the format, not the encoding: the
     /// default format replays as a table (the handler decodes the payloads), any other format goes
     /// through the verbatim sink (incremental raw text, or an image collected until the end).
-    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, format) : null;
+    /// `image_mime` is the type of the image that the server declared for the stream (see
+    /// `imageMimeOfResponse`). A snapshot keeps it, because the stream itself does not carry it;
+    /// one saved without it is judged by the name of the format.
+    const declared_image_mime = (typeof image_mime === 'string' && image_mime.startsWith('image/')) ? image_mime : imageMimeForFormat(format);
+    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, declared_image_mime) : null;
     if (cell && !cell.resources) cell.resources = freshResourceState();
     const io_clock_base_ns = cell ? cell.resources.io_at_ns : 0;
     let io_clock_ns = 0;
@@ -11314,7 +11353,7 @@ function appendCappedSnapshot(reply, chunk)
     return reply + chunk.slice(0, 100001 - reply.length);
 }
 
-async function readEventStream(response, targetResultEl, abortController, cell, posted_request_num, rawText, base64, format)
+async function readEventStream(response, targetResultEl, abortController, cell, posted_request_num, rawText, base64, format, image_mime)
 {
     const tab = cell.tab;
     const reader = response.body.getReader();
@@ -11333,7 +11372,7 @@ async function readEventStream(response, targetResultEl, abortController, cell, 
     /// or the first bytes carry an image signature - are collected and rendered as an image once
     /// the whole stream has been read. The default format is a table; the handler decodes its
     /// payloads itself.
-    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, format) : null;
+    const verbatim = (base64 && !isDefaultFormat(format)) ? makeVerbatimPayloadSink(targetResultEl, image_mime) : null;
 
     /// The realtime resource meters are fed from a CELL-OWNED state: the CPU counters in the
     /// `profile_events` packets are per-packet increments (not cumulative totals), so a batch
@@ -11885,6 +11924,15 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     const default_format_applies = !explicit_format;
     if (default_format_applies && !into_outfile) url += '&extremes=1';
 
+    /// The `Chart` format draws a picture of a fixed size in pixels. Ask for the width of the result
+    /// area, so the picture is drawn for this window, with the text and the lines of their natural
+    /// size; after that it is only scaled along with the window (see `#image.vector`). The
+    /// setting is sent only when the query names the format, so a server that does not have it
+    /// never gets a setting it does not know. A `SETTINGS` clause of the query has priority over
+    /// it, and the text output (`chart_output = 'unicode'`) does not use it.
+    if (explicit_format && explicit_format.toLowerCase() === 'chart')
+        url += '&chart_image_width=' + chartImageWidth(targetResultEl);
+
     /// Always stream progress, server logs, and profile events (metrics), regardless of the output
     /// format, by multiplexing them with the formatted data in a single response stream (the
     /// `EventStream` framing format - server-sent events). This works for any output format; if the
@@ -11976,6 +12024,9 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// 100 KB size cap — otherwise a large failed result would restore as a blank tab (see
     /// `renderFailedSnapshot`).
     let response, reply, format, exception_tag, display_error;
+    /// The type of the image the server declared for the response, or null (see
+    /// `imageMimeOfResponse`). It is recorded on the snapshot: the saved stream does not carry it.
+    let image_mime = null;
     /// Provenance for the one non-OK response shape whose exception object is an error carrier.
     /// Do not infer it from body text during snapshot restore: a transport failure can preserve an
     /// ordinary `JSONEachRow` object with the same exception string as its transport error.
@@ -12055,10 +12106,10 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
 
         format = response.headers.get('X-ClickHouse-Format') ?? default_format;
 
-        /// An image output format (`PNG`) is detected by the `X-ClickHouse-Format` header as well as
-        /// by the `Content-Type`: with a framing format the `Content-Type` is `text/event-stream`, so
-        /// it no longer reveals the output format.
-        const image_mime = imageMimeForFormat(format);
+        /// An image is detected by the content type of the output format: with a framing format the
+        /// `Content-Type` is `text/event-stream`, so it comes in the `X-ClickHouse-Format-Content-Type`
+        /// header, and from a server without this header, by the name of the format (`PNG`).
+        image_mime = imageMimeOfResponse(format, response.headers.get('X-ClickHouse-Format-Content-Type'));
 
         /// The trailing exception marker (if any) that a raw NDJSON stream shown via `updateRaw` (the
         /// `else` branch below, and the non-`200` `application/x-ndjson` branch) can carry to signal
@@ -12168,7 +12219,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             is_base64 = base64;
             /// The stream is not truncated here: `framed_error_stream` was buffered by a completed
             /// `response.text()` (a transport break while reading it lands in the transport catch).
-            renderEventStreamText(framed_error_stream, targetResultEl, !base64 && !isDefaultFormat(format), base64, format, cell, false);
+            renderEventStreamText(framed_error_stream, targetResultEl, !base64 && !isDefaultFormat(format), base64, format, cell, false, image_mime);
             /// `framed_error_stream` was read in full (uncapped), so the carrier is scanned from it
             /// at compaction time; no separate capture is needed here.
             reply = framed_error_stream;
@@ -12176,7 +12227,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             /// `Run all` whose total size exceeds the budget drops the bodies (and the framing kind)
             /// of the failed statements too, and only `display_error` restores them as their error.
             display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, is_truncated, framing_kind, exception_carrier };
+            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
         } else if (!response.ok && content_type.startsWith('application/x-ndjson') && ndjson_exception_prefix !== null) {
             /// A query carrying its own `JSONEachPacket*` framing can also fail before the response
             /// reaches `200 OK` - e.g. `SELECT 1 FORMAT JSONEachRowWithProgress SETTINGS
@@ -12217,7 +12268,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             }
             /// See the `EventStream` branch above: persist the error text for the size-capped save.
             display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, framing_kind, exception_carrier };
+            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
         } else if (!response.ok) {
             is_error = true;
             reply = await response.text();
@@ -12252,7 +12303,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 highlightQueryError(reply, query, queryStart, cell);
             }
 
-            return { format, exception_tag, reply, display_error, plain_http_each_row_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, framing_kind, exception_carrier };
+            return { format, exception_tag, reply, display_error, plain_http_each_row_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
         } else if (into_outfile && /^\s*attachment\b/i.test(response.headers.get('Content-Disposition') ?? '')) {
             /// Only the server knows whether the response is the file: in `EXPLAIN AST`, the explained
             /// statement can own the clause, and then the result is shown below as usual.
@@ -12317,7 +12368,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             const base64 = content_type.includes('payload=base64');
             is_base64 = base64;
             const raw_text = !base64 && !isDefaultFormat(format);
-            const res = await readEventStream(response, targetResultEl, abortController, cell, posted_request_num, raw_text, base64, format);
+            const res = await readEventStream(response, targetResultEl, abortController, cell, posted_request_num, raw_text, base64, format, image_mime);
             if (res.cancelled) { return { cancelled: true }; }
             if (res.is_image) is_image = true;
             else if (isDefaultFormat(format)) is_table = true;
@@ -12342,7 +12393,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 /// See the non-OK `EventStream` branch above: persist the error text, so a failed
                 /// statement whose body the `Run all` size cap drops still restores as its error.
                 display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-                return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, is_truncated, framing_kind, exception_carrier };
+                return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
             }
         } else if (formatIs(format, default_format)) {
             is_table = true;
@@ -12500,7 +12551,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                         /// truncation error.
                         reply = appendCappedSnapshot(reply, (reply === '' || reply.endsWith('\n') ? '' : '\n') + exception_carrier + '\n');
                     }
-                    return { format, exception_tag, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, framing_kind, exception_carrier };
+                    return { format, exception_tag, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
                 }
             } else {
             const reader = response.body.getReader();
@@ -12658,7 +12709,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
         /// now-active tab's shared progress/download/history state for this stale run.
         if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
 
-        return { format, reply, response_ok: true, is_table, is_raw, is_chart, is_image, is_error, is_base64, is_truncated, framing_kind };
+        return { format, reply, response_ok: true, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind };
     } catch (e) {
         if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
 
@@ -12706,7 +12757,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 : JSON.stringify({ exception: display_error });
             reply = appendCappedSnapshot(reply, (reply === '' || reply.endsWith('\n') ? '' : '\n') + exception_carrier + '\n');
         }
-        return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_chart: false, is_image: false, is_error: true, is_base64, is_truncated, framing_kind, exception_carrier };
+        return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_chart: false, is_image: false, is_error: true, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
     }
 }
 
@@ -12959,6 +13010,8 @@ async function postSingle(cell, posted_request_num, query, history_query_text, p
                 /// summary so a reload restores the error instead of reopening the tab blank.
                 data: result.reply.length > 100000 ? compactFailureSnapshot(result.reply, result.framing_kind ?? '', result.exception_carrier) : result.reply,
                 base64: result.is_base64,
+                /// The declared type of the image of the stream, for the replay (see `renderEventStreamText`).
+                image_mime: result.image_mime ?? null,
                 /// Whether the framed stream was cut off before it completed, so replay keeps the
                 /// live fail-closed behavior for a collected image (see `renderEventStreamText`).
                 truncated: !!result.is_truncated,
@@ -13052,6 +13105,8 @@ async function postSingle(cell, posted_request_num, query, history_query_text, p
         /// is replayable, unlike a plain image blob whose bytes were never collected into `reply`.
         data: ((result.is_image && !result.is_base64) || result.reply.length > 100000) ? null : result.reply,
         base64: result.is_base64,
+        /// The declared type of the image of the stream, for the replay (see `renderEventStreamText`).
+        image_mime: result.image_mime ?? null,
         /// See the failure save above; always false here (a truncated stream is reported failed).
         truncated: !!result.is_truncated,
         framing_kind: result.framing_kind,
@@ -13331,6 +13386,8 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
             error: r ? !!r.is_error : false,
             data,
             base64: r ? !!r.is_base64 : false,
+            /// See the single-query save: the declared type of the image of the stream.
+            image_mime: r ? (r.image_mime ?? null) : null,
             /// See the single-query save: replay keeps the live image suppression for a statement
             /// whose framed stream was cut off (see `renderEventStreamText`).
             truncated: r ? !!r.is_truncated : false,
@@ -13600,7 +13657,7 @@ async function renderSnapshotIntoElement(el, snap, cell, matToken) {
         const base64 = !!snap.base64;
         const raw_text = !base64 && !isDefaultFormat(format);
         el.enableViews();
-        const rendered_image = renderEventStreamText(snap.data, el, raw_text, base64, format, cell, !!snap.truncated);
+        const rendered_image = renderEventStreamText(snap.data, el, raw_text, base64, format, cell, !!snap.truncated, snap.image_mime);
         /// What was rendered is decided the same way as in the live path (`postImpl`) and the
         /// single-query restore (`materializeResult`): an image is neither a table nor raw text, the
         /// default format is a table, any other format is raw text. `base64` says how the payloads
@@ -14105,7 +14162,7 @@ async function materializeResult(cell) {
         const base64 = !!result.base64;
         const raw_text = !base64 && !isDefaultFormat(format);
         el.enableViews();
-        const rendered_image = renderEventStreamText(result.data, el, raw_text, base64, format, cell, !!result.truncated);
+        const rendered_image = renderEventStreamText(result.data, el, raw_text, base64, format, cell, !!result.truncated, result.image_mime);
         if (rendered_image) { /* an image, neither a table nor raw text */ }
         else if (isDefaultFormat(format)) is_table = true;
         else is_raw = true;
@@ -17381,6 +17438,9 @@ function saveHistory(stateData, titleForDoc, tab, cell) {
         /// Whether the `EventStream` `data` snapshot carries base64-encoded payloads (a binary or raw
         /// output format); the replay path decodes them to bytes instead of showing the base64 text.
         base64: stateData.base64 ?? false,
+        /// The type of the image that the server declared for the `data` snapshot, or null. The
+        /// saved stream does not carry it, and the replay shows a picture or a text by it.
+        image_mime: stateData.image_mime ?? null,
         /// Whether the framed stream was cut off before it completed; the replay path then skips an
         /// image collected from the incomplete payload, exactly as the live run did (fail closed).
         truncated: stateData.truncated ?? false,
@@ -17739,6 +17799,7 @@ window.onpopstate = function(event) {
             error: flat.error ?? false,
             data: flat.data ?? null,
             base64: flat.base64 ?? false,
+            image_mime: flat.image_mime ?? null,
             truncated: flat.truncated ?? false,
             framing_kind: flat.framing_kind ?? '',
             multi: flat.multi ?? null,
