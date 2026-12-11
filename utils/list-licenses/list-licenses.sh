@@ -276,31 +276,45 @@ process_rust_crate() {
 export -f to_relative_path find_license_candidates choose_license_file process_library process_rust_crate
 export GREP_CMD FIND_CMD ROOT_PATH LIBS_PATH
 
-# Process C/C++ libraries in parallel
-libs=$(echo "${ROOT_PATH}/base/poco"; (${FIND_CMD} "${LIBS_PATH}" -mindepth 1 -maxdepth 1 -type d -not -name '*-cmake' -not -name 'rust_vendor' | LC_ALL=C sort) )
-
 # Use xargs for parallel processing (fall back to 4 jobs if nproc not available)
 JOBS=$(nproc 2>/dev/null || echo 4)
+
+# Process the Rust crates in the background, at the same time as the C/C++ libraries.
+rust_output_file=$(mktemp)
+trap 'rm -f "${rust_output_file}"' EXIT
+${FIND_CMD} "${LIBS_PATH}/rust_vendor/" -name 'Cargo.toml' -print0 | xargs -0 -P "${JOBS}" -n 64 bash -c 'for dependency in "$@"; do process_rust_crate "$dependency"; done' _ > "${rust_output_file}" &
+rust_pid=$!
+
+# Process C/C++ libraries in parallel
+libs=$(echo "${ROOT_PATH}/base/poco"; (${FIND_CMD} "${LIBS_PATH}" -mindepth 1 -maxdepth 1 -type d -not -name '*-cmake' -not -name 'rust_vendor' | LC_ALL=C sort) )
 
 # Process in parallel and preserve deterministic output.
 c_cpp_output=$(printf '%s\n' "$libs" | xargs -P "${JOBS}" -I {} bash -c 'process_library "$@"' _ {})
 c_cpp_status=$?
 if [ "${c_cpp_status}" -ne 0 ]
 then
+    kill "${rust_pid}" 2>/dev/null
+    wait "${rust_pid}"
     exit "${c_cpp_status}"
 fi
+# The licenses of libraries whose code was adapted into the sources of ClickHouse rather than kept in `contrib`.
+# The line editor of the client (`src/Client/LineEditor`) is written after `replxx`.
+# The functions `sqidEncode` and `sqidDecode` (`src/Functions/sqid.cpp`) embed the blocklist of `sqids-blocklist`.
+adapted_output=$(printf 'replxx\tBSD 3-clause\t/src/Client/LineEditor/LICENSE.replxx.md\nsqids-blocklist\tMIT\t/src/Functions/LICENSE.sqids.md')
+c_cpp_output=$(printf '%s\n%s' "${c_cpp_output}" "${adapted_output}")
+
 if [ -n "${c_cpp_output}" ]
 then
-    printf '%s\n' "${c_cpp_output}" | LC_ALL=C sort
+    printf '%s\n' "${c_cpp_output}" | sed '/^$/d' | LC_ALL=C sort
 fi
 
-rust_output=$(${FIND_CMD} "${LIBS_PATH}/rust_vendor/" -name 'Cargo.toml' -print0 | xargs -0 -P "${JOBS}" -n 64 bash -c 'for dependency in "$@"; do process_rust_crate "$dependency"; done' _)
+wait "${rust_pid}"
 rust_status=$?
 if [ "${rust_status}" -ne 0 ]
 then
     exit "${rust_status}"
 fi
-if [ -n "${rust_output}" ]
+if [ -s "${rust_output_file}" ]
 then
-    printf '%s\n' "${rust_output}" | LC_ALL=C sort
+    LC_ALL=C sort "${rust_output_file}"
 fi

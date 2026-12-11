@@ -451,6 +451,10 @@ ln -sf $SRC_PATH/users.d/replicated_ddl_entry.xml $DEST_SERVER_PATH/users.d/
 # A marker setting for merges and mutations, which take their settings from the background profile.
 ln -sf $SRC_PATH/users.d/background_profile.xml $DEST_SERVER_PATH/users.d/
 ln -sf $SRC_PATH/users.d/limits.yaml $DEST_SERVER_PATH/users.d/
+# The setting appeared in 26.11, and the previous-release server of the upgrade check must stay bootable.
+if check_clickhouse_version 26.11; then
+    ln -sf $SRC_PATH/users.d/automatic_parallel_replicas_ignore_thresholds.xml $DEST_SERVER_PATH/users.d/
+fi
 # The `url_prefix` handler option is introduced by this feature and is not present in any
 # released version before 26.8, so gate on 26.8 (the first version that can contain it) to
 # keep the previous-release server of the upgrade check bootable.

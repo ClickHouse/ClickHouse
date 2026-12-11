@@ -167,7 +167,7 @@ class ClickHouseProc:
             test_type, self.SEAWEEDFS_LOG, f"{Utils.cwd()}/ci/tmp"
         )
 
-    def start_azurite(self):
+    def start_azurite(self, extra_args=()):
         # Raise the open files limit before launching azurite-rs.
         # Each concurrent test query opens a TCP connection plus an in-memory
         # blob handle, and the default soft limit (1024) was exhausted under
@@ -178,14 +178,18 @@ class ClickHouseProc:
             "(ulimit -n 1048576 2>/dev/null || ulimit -n $(ulimit -Hn)) && "
             "azurite-rs --host 0.0.0.0 --blob-port 10000 --silent --in-memory"
         )
+        if extra_args:
+            command += " " + shlex.join(extra_args)
         with open(self.AZURITE_LOG, "w") as log_file:
             self.azurite_proc = subprocess.Popen(
                 command, stdout=log_file, stderr=subprocess.STDOUT, shell=True
             )
         print(f"Started azurite-rs asynchronously with PID {self.azurite_proc.pid}")
 
+        # Any HTTP response means that it listens. The status says nothing about readiness:
+        # azurite-rs refuses this unsigned request with 403.
         if Shell.check(
-            "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:10000/ | grep -qE '400|200'",
+            "curl -s -o /dev/null http://127.0.0.1:10000/",
             verbose=False,
             retries=6,
         ):
@@ -1712,7 +1716,8 @@ if __name__ == "__main__":
             assert param in ["stateless"]
             res = ch.start_seaweedfs(param)
         elif command == "start_azurite":
-            res = ch.start_azurite()
+            # The remaining arguments are passed to azurite-rs.
+            res = ch.start_azurite(extra_args=sys.argv[2:])
         else:
             raise ValueError(f"Unknown command: {command}")
     except Exception:

@@ -97,8 +97,8 @@ private:
         const std::optional<ASTs> & partitions,
         bool exclude_table_data,
         bool all_tables,
-        const std::set<DatabaseAndTableName> & except_table_names,
-        const std::set<DatabaseAndTableName> & except_data_table_names);
+        const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names,
+        const SetWithMemoryTracking<DatabaseAndTableName> & except_data_table_names);
 
     void gatherTablesMetadata();
     [[nodiscard]] std::vector<std::pair<ASTPtr, StoragePtr>> findTablesInDatabase(const String & database_name) const;

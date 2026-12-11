@@ -248,7 +248,7 @@ export const kbIndex = {
       "title": "Consultas RBAC comunes",
       "description": "Consultas para ayudar a otorgar permisos específicos a los usuarios.",
       "href": "/es/resources/support-center/knowledge-base/security/common-rbac-queries",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Managing Cloud"
@@ -269,7 +269,7 @@ export const kbIndex = {
       "title": "Configuración de las capacidades CAP_IPC_LOCK y CAP_SYS_NICE en Docker",
       "description": "Aprenda a resolver las advertencias de capacidad de Docker para `CAP_IPC_LOCK` y `CAP_SYS_NICE` al ejecutar ClickHouse en un contenedor.",
       "href": "/es/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
       ]
@@ -301,7 +301,7 @@ export const kbIndex = {
       "title": "DB::Exception: Part XXXXX intersects previous part YYYYY. It is a bug or a result of manual intervention in the ZooKeeper data.",
       "description": "Este artículo explica cómo resolver el error DB::Exception relacionado con partes que se intersectan en ClickHouse, generalmente causado por una condición de carrera o intervención manual en los datos de ZooKeeper.",
       "href": "/es/resources/support-center/knowledge-base/troubleshooting/part-intersects-previous-part",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "System Tables"
@@ -312,7 +312,7 @@ export const kbIndex = {
       "title": "Rutas y archivos predeterminados de una instalación del servidor de ClickHouse",
       "description": "Dónde almacena su configuración, logs, datos, binarios y archivos de servicio un servidor de ClickHouse instalado a partir de paquetes deb o rpm, y cómo comprobar las rutas en su servidor.",
       "href": "/resources/support-center/knowledge-base/setup-installation/default-paths-and-files",
-      "category": "Configuración e instalación",
+      "category": "Setup & installation",
       "tags": [
         "Server Admin",
         "Settings",
@@ -324,7 +324,7 @@ export const kbIndex = {
       "title": "Diferencias entre las compilaciones oficiales y de terceros de ClickHouse",
       "description": "Comprenda las diferencias clave entre las compilaciones oficiales de ClickHouse y las de terceros, incluidas actualizaciones, compatibilidad y consideraciones de seguridad.",
       "href": "/es/resources/support-center/knowledge-base/setup-installation/difference-between-official-builds-and-3rd-party",
-      "category": "Configuración e instalación",
+      "category": "Setup & installation",
       "tags": [
         "Concepts"
       ]
@@ -402,7 +402,7 @@ export const kbIndex = {
       "title": "¿ClickHouse admite seguridad a nivel de fila y columna?",
       "description": "Conozca las restricciones de acceso a nivel de fila y columna en ClickHouse y ClickHouse Cloud, y cómo implementar el control de acceso basado en roles (RBAC) con políticas.",
       "href": "/es/resources/support-center/knowledge-base/security/row-column-policy",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication"
       ]
@@ -424,7 +424,7 @@ export const kbIndex = {
       "title": "Error 341 UNFINISHED: la mutación no ha finalizado porque algunas réplicas están inactivas",
       "description": "Por qué una operación síncrona ALTER TABLE ... UPDATE o DELETE termina con el error 341 UNFINISHED cuando una réplica no está en ejecución y cómo esperar solo a las réplicas activas con mutations_sync = 3.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Settings",
@@ -446,7 +446,7 @@ export const kbIndex = {
       "title": "Encontrar recuentos y tamaños de partes amplias o compactas",
       "description": "Este artículo de la base de conocimientos le muestra cómo encontrar recuentos de partes según el tipo de parte: amplia o compacta.",
       "href": "/es/resources/support-center/knowledge-base/troubleshooting/count-parts-by-type",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting"
       ]
@@ -456,7 +456,7 @@ export const kbIndex = {
       "title": "Corregir el error de verificación del desarrollador en macOS",
       "description": "Aprenda a resolver el error de verificación del desarrollador en macOS al ejecutar comandos de ClickHouse, desde Ajustes del Sistema o la terminal.",
       "href": "/es/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
       ]
@@ -531,7 +531,7 @@ export const kbIndex = {
       "title": "¿Cómo creo un usuario o rol de solo lectura?",
       "description": "Cree un rol que solo tenga privilegios SELECT y asígnelo a un usuario. Si lo desea, añada el parámetro de configuración readonly para que se rechacen las escrituras independientemente de los permisos que se concedan más adelante.",
       "href": "/resources/support-center/knowledge-base/security/create-read-only-user",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Settings"
@@ -564,7 +564,7 @@ export const kbIndex = {
       "title": "¿Cómo instalo ClickHouse en Windows 10?",
       "description": "Learn how to install and test ClickHouse on Windows 10 using WSL 2. Includes setup, troubleshooting, and running a test environment.",
       "href": "/es/resources/support-center/knowledge-base/setup-installation/install-clickhouse-windows10",
-      "category": "Configuración e instalación",
+      "category": "Setup & installation",
       "tags": [
         "Tools and Utilities"
       ]
@@ -574,7 +574,7 @@ export const kbIndex = {
       "title": "How do I remove the default user?",
       "description": "Learn how to remove the default user when running ClickHouse Server.",
       "href": "/es/resources/support-center/knowledge-base/security/remove-default-user",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Server Admin"
       ]
@@ -605,7 +605,7 @@ export const kbIndex = {
       "title": "¿Cómo detengo un OPTIMIZE FINAL en ejecución?",
       "description": "Cómo detener la fusión iniciada por OPTIMIZE TABLE ... FINAL con SYSTEM STOP MERGES, por qué cancelar la consulta no detiene la fusión y qué cambia en el caso de las tablas replicadas.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Managing Data",
@@ -682,7 +682,7 @@ export const kbIndex = {
       "title": "Cómo crear una política de filas dinámica con un parámetro de configuración personalizado",
       "description": "Filtre una table por inquilino con una única política de filas: la política lee un parámetro de configuración personalizado SQL_ mediante getSetting y cada consulta, sesión o usuario proporciona el valor.",
       "href": "/resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Settings",
@@ -694,7 +694,7 @@ export const kbIndex = {
       "title": "How to build LLVM and clang on Linux",
       "description": "Commands to build LLVM and clang on Linux.",
       "href": "/es/resources/support-center/knowledge-base/setup-installation/llvm-clang-up-to-date",
-      "category": "Configuración e instalación",
+      "category": "Setup & installation",
       "tags": [
         "Community",
         "Tools and Utilities"
@@ -727,7 +727,7 @@ export const kbIndex = {
       "title": "How to Check Users Assigned to Roles and Vice Versa",
       "description": "Learn how to query ClickHouse's `system.role_grants` to find users assigned to roles and roles assigned to specific users.",
       "href": "/es/resources/support-center/knowledge-base/security/check-users-roles",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Server Admin",
         "System Tables",
@@ -867,7 +867,7 @@ export const kbIndex = {
       "title": "Cómo crear un usuario y un rol con acceso completo a una única base de datos en ClickHouse Cloud",
       "description": "Cree un rol que reúna todos los privilegios que pueda conceder sobre una base de datos mediante GRANT CURRENT GRANTS, asígnelo a un usuario y compruebe qué puede hacer el usuario y qué no.",
       "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Managing Cloud"
@@ -901,7 +901,7 @@ export const kbIndex = {
       "title": "Cómo habilitar SSL con Let's Encrypt en un único servidor ClickHouse",
       "description": "Aprenda a configurar SSL para un único servidor ClickHouse usando Let's Encrypt, incluyendo la emisión de certificados, la configuración y la validación.",
       "href": "/es/resources/support-center/knowledge-base/setup-installation/enabling-ssl-with-lets-encrypt",
-      "category": "Configuración e instalación",
+      "category": "Setup & installation",
       "tags": [
         "Security and Authentication"
       ]
@@ -932,7 +932,7 @@ export const kbIndex = {
       "title": "Cómo encontrar fusiones y mutaciones fallidas",
       "description": "Las fusiones y mutaciones en segundo plano no aparecen en system.query_log. Consulte sus fallos en system.part_log, system.text_log, system.mutations y system.replication_queue.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "System Tables",
@@ -1062,7 +1062,7 @@ export const kbIndex = {
       "title": "Cómo aumentar el número de hilos en ClickHouse",
       "description": "Aprenda a configurar el grupo de hilos global en ClickHouse ajustando parámetros como `max_thread_pool_size`, `thread_pool_queue_size` y `max_thread_pool_free_size`.",
       "href": "/es/resources/support-center/knowledge-base/setup-installation/how-to-increase-thread-pool-size",
-      "category": "Configuración e instalación",
+      "category": "Setup & installation",
       "tags": [
         "Performance and Optimizations"
       ]
@@ -1209,7 +1209,7 @@ export const kbIndex = {
       "title": "Cómo recuperarse de un snapshot de Keeper corrupto",
       "description": "Artículo que describe cómo recuperarse de un snapshot de Keeper corrupto: cómo se manifiesta el problema, qué es un snapshot y dónde encontrarlo, y las posibles estrategias de recuperación.",
       "href": "/es/resources/support-center/knowledge-base/troubleshooting/recovering-from-corrupt-keeper-snapshot",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting"
       ]
@@ -1231,7 +1231,7 @@ export const kbIndex = {
       "title": "Cómo reducir el uso de memoria de INSERT INTO ... SELECT (MEMORY_LIMIT_EXCEEDED)",
       "description": "Por qué INSERT INTO ... SELECT puede fallar con MEMORY_LIMIT_EXCEEDED y cómo max_insert_threads, max_threads y min_insert_block_size_rows permiten ajustar el equilibrio entre el uso de memoria, la velocidad y el número de partes.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Settings",
@@ -1243,7 +1243,7 @@ export const kbIndex = {
       "title": "Cómo eliminar el usuario `default` de un cluster y usar un secreto del clúster para la autenticación entre nodos",
       "description": "En un cluster autogestionado, las consultas Distributed se conectan a los demás servidores como el usuario `default`. Antes de eliminarlo, sustituya su uso por una cuenta de administrador y un secreto del clúster.",
       "href": "/resources/support-center/knowledge-base/security/remove-default-user-in-cluster-use-secret",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Server Admin",
@@ -1279,7 +1279,7 @@ export const kbIndex = {
       "title": "Cómo resolver el error TOO_MANY_MUTATIONS",
       "description": "Una table rechaza nuevas mutaciones con el error TOO_MANY_MUTATIONS cuando su cola de mutaciones sin finalizar está llena. Localice la mutación que bloquea la cola, cancélela y revierta el cambio de esquema que haya realizado.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting",
@@ -1291,7 +1291,7 @@ export const kbIndex = {
       "title": "Cómo restaurar una réplica tras un fallo de almacenamiento",
       "description": "Este artículo explica cómo recuperar datos cuando se utilizan tablas replicadas en bases de datos Atomic de ClickHouse y se pierden o se corrompen los discos o el almacenamiento de una de las réplicas.",
       "href": "/es/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Deployments and Scaling"
       ]
@@ -1369,7 +1369,7 @@ export const kbIndex = {
       "title": "Cómo limitar la velocidad de recuperación de una réplica",
       "description": "Una réplica en recuperación descarga todas las partes de otras réplicas sin límite de ancho de banda. Descubra qué ajustes limitan la velocidad de red y el número de operaciones fetch en paralelo.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Deployments and Scaling",
         "Server Admin",
@@ -1381,7 +1381,7 @@ export const kbIndex = {
       "title": "Cómo resolver problemas con las inserciones asíncronas fallidas",
       "description": "Utilice system.asynchronous_insert_log para localizar las inserciones asíncronas que no se pudieron analizar o volcar al almacenamiento, consultar la excepción y comprobar qué otras inserciones del lote se perdieron.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Data Ingestion",
@@ -1465,7 +1465,7 @@ export const kbIndex = {
       "title": "Cómo sortear la limitación «CREATE AS SELECT no se admite en bases de datos Replicated»",
       "description": "En una base de datos Replicated se rechaza CREATE TABLE ... AS SELECT con un motor de tabla replicada. En su lugar, cree la table con EMPTY AS SELECT y añada los datos con INSERT ... SELECT.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting"
@@ -1476,7 +1476,7 @@ export const kbIndex = {
       "title": "HTTP 400 «URI de la solicitud HTTP no válido o demasiado largo»: por qué la consulta no aparece en system.query_log y cómo solucionarlo",
       "description": "La interfaz HTTP rechaza las solicitudes cuya URL supera http_max_uri_size (1 MiB) antes de que se cree una consulta, por lo que no queda constancia de ellas en system.query_log. Traslade los valores de gran tamaño de la URL al cuerpo de la solicitud.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Errors and Exceptions",
@@ -1596,7 +1596,7 @@ export const kbIndex = {
       "title": "Mapping Windows Active Directory security groups to ClickHouse roles",
       "description": "Example of mapping Windows Active Directory security groups to ClickHouse roles",
       "href": "/es/resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Tools and Utilities"
       ]
@@ -1627,7 +1627,7 @@ export const kbIndex = {
       "title": "Las consultas ON CLUSTER fallan tras sustituir una réplica averiada",
       "description": "Tras la pérdida y sustitución de una réplica, las consultas ON CLUSTER superan el tiempo de espera o fallan en el nuevo host. Actualice la definición del cluster, vuelva a crear las tables en el nuevo host y elimine la réplica perdida.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Deployments and Scaling",
@@ -1682,7 +1682,7 @@ export const kbIndex = {
       "title": "Cómo resolver el error «No se puede analizar la secuencia de escape: falta la segunda parte del par sustituto» al insertar JSON",
       "description": "Por qué una inserción de JSON falla con CANNOT_PARSE_ESCAPE_SEQUENCE (código 25) al encontrar un sustituto sin pareja o una secuencia de escape Unicode incorrecta, y cómo omitir esas filas o almacenarlas tal cual.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Data Formats",
@@ -1694,7 +1694,7 @@ export const kbIndex = {
       "title": "Cómo resolver el error «El número de partes superó 10000 al escribir en S3» durante fusiones u OPTIMIZE FINAL",
       "description": "Por qué una fusión u OPTIMIZE FINAL en un disco S3 falla con INVALID_CONFIG_PARAMETER «Se superó el número de partes», cuál es el límite de tamaño de un archivo y cómo mantenerse por debajo de él.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting",
@@ -1706,7 +1706,7 @@ export const kbIndex = {
       "title": "Cómo resolver el error «Previous mutation queries are not finished yet» al ejecutar ALTER",
       "description": "Una instrucción ALTER se rechaza o falla porque las mutaciones anteriores de la table no han finalizado. Busque la mutación bloqueada en system.mutations y elimínela con KILL MUTATION.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Managing Data",
@@ -1718,7 +1718,7 @@ export const kbIndex = {
       "title": "Cómo resolver el error «No se eliminó la table o partición: el tamaño es mayor que max_[table/partition]_size_to_drop»",
       "description": "Por qué ClickHouse impide eliminar o truncar una tabla MergeTree o una partición de gran tamaño y devuelve el error 359, y cómo eliminar el límite para una consulta, para el servidor o mediante un archivo indicador.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting",
@@ -1730,7 +1730,7 @@ export const kbIndex = {
       "title": "Resolución del error de verificación de certificados SSL en ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
       "href": "/es/resources/support-center/knowledge-base/troubleshooting/certificate-verify-failed-error",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Security and Authentication",
         "Errors and Exceptions"
@@ -1741,7 +1741,7 @@ export const kbIndex = {
       "title": "Cómo resolver la excepción \"Too many parts\" en ClickHouse",
       "description": "Aprenda a diagnosticar y resolver la excepción \"Too many parts\" agrupando las inserciones en lotes, usando inserciones asíncronas y eligiendo una clave de particionamiento adecuada.",
       "href": "/es/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
       ]
@@ -1751,7 +1751,7 @@ export const kbIndex = {
       "title": "Resolving Timeout Errors with `remote` and `remoteSecure` Table Functions",
       "description": "Learn how to fix timeout errors when using `remote` or `remoteSecure` table functions in ClickHouse by adjusting the connection timeout settings.",
       "href": "/es/resources/support-center/knowledge-base/troubleshooting/connection-timeout-remote-remoteSecure",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
       ]
@@ -1761,7 +1761,7 @@ export const kbIndex = {
       "title": "Cómo resolver TOO_MANY_PARTS (error 252) causado por un exceso de particiones",
       "description": "Distinga los mensajes del error 252 TOO_MANY_PARTS, identifique los dos causados por la clave de partición y no por fusiones lentas, y corrija la clave de partición.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting",
@@ -1773,7 +1773,7 @@ export const kbIndex = {
       "title": "Cómo resolver los errores UNKNOWN_DATABASE o UNKNOWN_TABLE en subconsultas y uniones con remote y remoteSecure",
       "description": "Una subconsulta o un JOIN dentro de una consulta que lee de remote o remoteSecure se ejecuta en el servidor remoto, donde no existe su table local. GLOBAL IN y GLOBAL JOIN envían también los datos locales.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Troubleshooting"
@@ -1795,7 +1795,7 @@ export const kbIndex = {
       "title": "S3Queue falla con «No hay configuración de Zookeeper en la configuración del servidor» en un servidor de un solo nodo",
       "description": "Una table S3Queue necesita ClickHouse Keeper incluso en un único servidor autogestionado. Resuelva el error NO_ELEMENTS_IN_CONFIG habilitando el ClickHouse Keeper integrado en clickhouse-server.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Errors and Exceptions",
@@ -1827,7 +1827,7 @@ export const kbIndex = {
       "title": "Configura el servidor MCP de la documentación de ClickHouse",
       "description": "Conecta herramientas de IA con la documentación de ClickHouse mediante el Model Context Protocol.",
       "href": "/es/resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server",
-      "category": "Configuración e instalación",
+      "category": "Setup & installation",
       "tags": [
         "Tools and Utilities"
       ]
@@ -1913,7 +1913,7 @@ export const kbIndex = {
       "title": "Resolución del error «Lost connection to MySQL server» con la interfaz de MySQL de ClickHouse Cloud",
       "description": "Cuatro aspectos que debe comprobar cuando un cliente MySQL falla con ERROR 2013 «Lost connection to MySQL server» al conectarse a ClickHouse Cloud: la activación de la interfaz, el nombre de usuario, la lista de acceso IP y el tipo de contraseña.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions",
         "Native Clients and Interfaces",
@@ -1925,7 +1925,7 @@ export const kbIndex = {
       "title": "Resolución de problemas de uso elevado de memoria: ¿crecimiento del conjunto de trabajo o fragmentación del asignador de memoria?",
       "description": "Cómo determinar a partir de jemalloc.allocated, jemalloc.active y jemalloc.resident si el uso elevado de memoria se debe a datos en uso o a la fragmentación del asignador de memoria, y cuánta memoria puede liberar una purga.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "System Tables",
@@ -1947,7 +1947,7 @@ export const kbIndex = {
       "title": "Valor inesperado en enum (UNKNOWN_ELEMENT_OF_ENUM) tras cambiar los valores de Enum con ALTER",
       "description": "Por qué se produce el error 691 al leer una columna Enum después de que un ALTER haya cambiado el número de un valor existente, cómo recuperar el acceso a los datos y cómo renumerar de forma segura.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Errors and Exceptions",
@@ -1959,7 +1959,7 @@ export const kbIndex = {
       "title": "Las tablas sin uso mantienen su clave primaria en memoria: cómo encontrarlas y descargarlas",
       "description": "Encuentre las tablas que nadie consulta pero que aún mantienen su índice primario en memoria, libere esa memoria con SYSTEM UNLOAD PRIMARY KEY y evite que vuelva a ocuparse.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Performance and Optimizations",
@@ -2134,7 +2134,7 @@ export const kbIndex = {
       "title": "Which ClickHouse version to use in production?",
       "description": "This page provides guidance on which ClickHouse version to use in production",
       "href": "/es/resources/support-center/knowledge-base/setup-installation/production",
-      "category": "Configuración e instalación",
+      "category": "Setup & installation",
       "tags": []
     },
     {
@@ -2153,7 +2153,7 @@ export const kbIndex = {
       "title": "¿Qué permisos necesita un usuario de Grafana para los dashboards que leen tablas del sistema de ClickHouse?",
       "description": "Cree un rol para los dashboards de monitorización de Grafana: SELECT sobre las tablas del sistema que leen los paneles, además de privilegios SHOW para que esas tablas no devuelvan resultados vacíos.",
       "href": "/resources/support-center/knowledge-base/security/grafana-dashboard-grants",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "System Tables",
@@ -2165,7 +2165,7 @@ export const kbIndex = {
       "title": "¿Qué permisos necesita un usuario para utilizar el panel de control avanzado integrado?",
       "description": "La página integrada /dashboard ejecuta sus consultas con el usuario de base de datos que introduzca. Cree un rol con SELECT sobre system.dashboards y las tablas de logs de métricas en lugar de compartir el usuario `default`.",
       "href": "/resources/support-center/knowledge-base/security/grants-for-advanced-dashboard",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "System Tables",
@@ -2185,7 +2185,7 @@ export const kbIndex = {
       "title": "Por qué `SET ROLE` no se conserva en la SQL Console de ClickHouse Cloud",
       "description": "Descubra por qué `SET ROLE` no se conserva en la SQL Console de ClickHouse Cloud y cómo asignar permisos persistentes a cada usuario.",
       "href": "/es/resources/support-center/knowledge-base/security/set-role-not-persisting-in-sql-console",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "Managing Cloud",
@@ -2208,7 +2208,7 @@ export const kbIndex = {
       "title": "¿Por qué faltan filas después de eliminarlas y volver a insertarlas?",
       "description": "La deduplicación de inserciones omite un INSERT que repite un bloque anterior, incluso si las filas se eliminaron entre ambas inserciones. Cómo confirmarlo y cómo volver a insertar los datos.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Data Ingestion",
@@ -2231,7 +2231,7 @@ export const kbIndex = {
       "title": "¿Por qué se agota el tiempo de espera de una operación INSERT ... SELECT de ejecución prolongada por HTTP sin que devuelva una respuesta?",
       "description": "Una operación INSERT ... SELECT de ejecución prolongada a través de la interfaz HTTP no envía nada hasta que finaliza, por lo que los clients y los balanceadores de carga cierran la conexión por inactividad. Ejecútela en segundo plano o envíe encabezados de progreso.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Native Clients and Interfaces",
@@ -2254,7 +2254,7 @@ export const kbIndex = {
       "title": "¿Por qué una operación INSERT pequeña en una table con muchas columnas consume tanta memoria?",
       "description": "Una operación INSERT que escribe partes de formato amplio reserva unos 2 MiB de búferes de escritura por cada flujo de columna de cada parte abierta, independientemente del número de filas. Cómo identificar estas inserciones y reducir el uso de memoria.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Performance and Optimizations",
@@ -2289,7 +2289,7 @@ export const kbIndex = {
       "title": "¿Por qué mi consulta devuelve cero filas sin ningún error cuando max_execution_time está configurado?",
       "description": "Una consulta detenida por max_execution_time con timeout_overflow_mode = break finaliza sin ningún error y puede devolver un resultado vacío. Cómo confirmarlo en system.query_log y solucionarlo.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Settings",
@@ -2325,7 +2325,7 @@ export const kbIndex = {
       "title": "¿Por qué `system.parts` está vacía para un usuario que tiene `SELECT` sobre ella?",
       "description": "Las filas de system.parts, system.tables y otras tablas del sistema se filtran según los privilegios SHOW, por lo que disponer únicamente de un permiso SELECT sobre la tabla del sistema devuelve un resultado vacío.",
       "href": "/resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select",
-      "category": "Seguridad y control de acceso",
+      "category": "Security & access control",
       "tags": [
         "Security and Authentication",
         "System Tables",
@@ -2337,7 +2337,7 @@ export const kbIndex = {
       "title": "¿Por qué no aparece una tabla de registros del sistema como system.s3queue_log después de haberla habilitado?",
       "description": "Las tablas de registros del sistema, como system.s3queue_log, se crean con el primer vaciado, no durante el inicio del servidor. Créelas con SYSTEM FLUSH LOGS o con prepare_system_log_tables_on_startup.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "System Tables",
@@ -2387,7 +2387,7 @@ export const kbIndex = {
       "title": "Por qué las partes de parche de las actualizaciones ligeras permanecen durante días aunque haya fusiones en curso",
       "description": "Una parte de parche de un UPDATE ligero solo se elimina cuando se han reescrito todas las partes de datos de su partición. Aprenda a encontrar las partes que contienen parches y a aplicar esos parches.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
-      "category": "Solución de problemas y errores",
+      "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting",
         "Managing Data",

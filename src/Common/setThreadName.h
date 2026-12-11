@@ -65,6 +65,7 @@ namespace DB
     M(DISTRIBUTED_SINK, "DistrOutStrProc") \
     M(DISTRIBUTED_INDEX_ANALYSIS, "DistIdxAnalysis") \
     M(DISTRIBUTED_QUERY_TASK, "DistQueryTask") \
+    M(DISTRIBUTED_TEMPORARY_FILES_REMOVER, "DistTmpRemover") \
     M(DROP_TABLES, "DropTables") \
     M(SHUTDOWN_TABLES, "ShutdownTables") \
     M(DWARF_DECODER, "DWARFDecoder") \
@@ -148,6 +149,7 @@ namespace DB
     M(READER_POOL, "Reader") \
     M(READ_TASK_ITERATOR, "ReadTaskIteratr") \
     M(READ_THREAD_POOL, "ThreadPoolRead") \
+    M(REATTACH_TABLES, "ReattachTables") \
     M(REMOTE_FS_READ_THREAD_POOL, "VFSRead") \
     M(REMOTE_FS_WRITE_THREAD_POOL, "VFSWrite") \
     M(RESTORE_COORDINATION, "RestoreCoord") \
@@ -181,6 +183,7 @@ namespace DB
     M(UNIQ_EXACT_MERGER, "UniqExactMerger") \
     M(USER_DEFINED_WATCH, "UserDefWatch") \
     M(VORTEX_DECODER, "VortexDecoder") \
+    M(VORTEX_ENCODER, "VortexEncoder") \
     M(VORTEX_READER, "VortexReader") \
     M(WORKLOAD_ENTRY_WATCH, "WrkldEntWatch") \
     M(WORKLOAD_RESOURCE_MANAGER, "WorkloadResMgr") \
