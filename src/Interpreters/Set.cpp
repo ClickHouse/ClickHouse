@@ -913,8 +913,8 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         result->reserve(size_mismatch.size());
         auto mismatch_non_member_rows = ColumnUInt8::create(size_mismatch.size(), UInt8(0));
         auto & mismatch_non_member_data = mismatch_non_member_rows->getData();
-        const auto * fitting_non_member_data
-            = fitting_non_member_rows ? &assert_cast<const ColumnUInt8 &>(*fitting_non_member_rows).getData() : nullptr;
+        const auto * fitting_non_member_column
+            = fitting_non_member_rows ? &assert_cast<const ColumnUInt8 &>(*fitting_non_member_rows) : nullptr;
         size_t fitting_row = 0;
         for (size_t row = 0; row < size_mismatch.size(); ++row)
         {
@@ -926,8 +926,8 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
             else
             {
                 result->insertFrom(*fitting_result, fitting_row);
-                if (fitting_non_member_data)
-                    mismatch_non_member_data[row] = (*fitting_non_member_data)[fitting_row];
+                if (fitting_non_member_column)
+                    mismatch_non_member_data[row] = fitting_non_member_column->getData()[fitting_row];
                 ++fitting_row;
             }
         }
