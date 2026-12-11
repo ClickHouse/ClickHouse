@@ -321,7 +321,9 @@ void writeFieldValue(Reader & reader, std::string_view field_name, WriteBuffer &
         case 'u': writeIntText(reader.readShort(), out); break;
         case 'I': writeIntText(static_cast<Int32>(reader.readLong()), out); break;
         case 'i': writeIntText(reader.readLong(), out); break;
-        case 'l': writeIntText(static_cast<Int64>(reader.readLongLong()), out); break;
+        /// RabbitMQ also accepts `L`, the tag of the AMQP 0-9-1 specification for a signed 64-bit integer.
+        case 'l':
+        case 'L': writeIntText(static_cast<Int64>(reader.readLongLong()), out); break;
         case 'T': writeIntText(reader.readLongLong(), out); break;
         case 'f': writeFloatValue(std::bit_cast<Float32>(reader.readLong()), out, json); break;
         case 'd': writeFloatValue(std::bit_cast<Float64>(reader.readLongLong()), out, json); break;
