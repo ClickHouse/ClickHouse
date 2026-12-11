@@ -1119,7 +1119,8 @@ void ZooKeeper::removeChildrenRecursive(const std::string & path, RemoveExceptio
     }
 }
 
-bool ZooKeeper::tryRemoveChildrenRecursive(const std::string & path, bool probably_flat, RemoveException keep_child)
+bool ZooKeeper::tryRemoveChildrenRecursive(
+    const std::string & path, bool probably_flat, RemoveException keep_child, const std::function<void()> & throw_if_cancelled)
 {
     Strings children;
     if (tryGetChildren(path, children) != Coordination::Error::ZOK)
@@ -1128,6 +1129,9 @@ bool ZooKeeper::tryRemoveChildrenRecursive(const std::string & path, bool probab
     bool removed_as_expected = true;
     while (!children.empty())
     {
+        if (throw_if_cancelled)
+            throw_if_cancelled();
+
         Coordination::Requests ops;
         Strings batch;
         ops.reserve(MULTI_BATCH_SIZE);
@@ -1141,14 +1145,14 @@ bool ZooKeeper::tryRemoveChildrenRecursive(const std::string & path, bool probab
                 /// Will try to avoid recursive getChildren calls if child_path probably has no children.
                 /// It may be extremely slow when path contain a lot of leaf children.
                 if (!probably_flat)
-                    tryRemoveChildrenRecursive(child_path);
+                    tryRemoveChildrenRecursive(child_path, /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
 
                 batch.push_back(child_path);
                 ops.emplace_back(zkutil::makeRemoveRequest(child_path, -1));
             }
             else if (keep_child.remove_subtree && !probably_flat)
             {
-                tryRemoveChildrenRecursive(child_path);
+                tryRemoveChildrenRecursive(child_path, /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
             }
 
             children.pop_back();
@@ -1181,7 +1185,7 @@ bool ZooKeeper::tryRemoveChildrenRecursive(const std::string & path, bool probab
                 if (probably_flat)
                 {
                     /// It actually has children, let's remove them
-                    tryRemoveChildrenRecursive(batch[i]);
+                    tryRemoveChildrenRecursive(batch[i], /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
                     tryRemove(batch[i]);
                 }
                 continue;
