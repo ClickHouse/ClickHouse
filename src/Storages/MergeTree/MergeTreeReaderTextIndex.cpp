@@ -17,6 +17,9 @@
 #include <Columns/ColumnsNumber.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Core/Settings.h>
+#include <base/scope_guard.h>
+
+#include <absl/container/flat_hash_set.h>
 
 #include <algorithm>
 #include <optional>
@@ -26,6 +29,7 @@ namespace ProfileEvents
     extern const Event TextIndexReaderTotalMicroseconds;
     extern const Event TextIndexFilledFromFoldedPostings;
     extern const Event TextIndexPhraseFallbacks;
+    extern const Event TextIndexPostingsPrefetches;
 }
 
 namespace DB
@@ -418,9 +422,124 @@ PostingListCursorPtr MergeTreeReaderTextIndex::makeLazyCursor(std::string_view t
 
 void MergeTreeReaderTextIndex::initializePositionsStream()
 {
+    positions_stream = makePositionsStream();
+}
+
+std::unique_ptr<MergeTreeReaderStream> MergeTreeReaderTextIndex::makePositionsStream() const
+{
     const auto & index = *index_read_task.index.index;
     auto index_format = index.getDeserializedFormat(*getDataPart(), index.getFileName());
-    positions_stream = makeTextIndexPositionsStream(index, index_format, *data_part_info_for_read, settings);
+    return makeTextIndexPositionsStream(index, index_format, *data_part_info_for_read, settings);
+}
+
+void MergeTreeReaderTextIndex::setPrefetchBudget(IndexPrefetchBudgetPtr budget)
+{
+    prefetch_budget = std::move(budget);
+    deserialization_state->prefetch_budget = prefetch_budget.get();
+}
+
+IndexPrefetchBudget * MergeTreeReaderTextIndex::getPrefetchBudget() const
+{
+    if (!canPrefetchIndex(prefetch_budget.get(), settings, *data_part_info_for_read->getDataPartStorage()))
+        return nullptr;
+    return prefetch_budget.get();
+}
+
+void MergeTreeReaderTextIndex::prefetchPostings(size_t from_row)
+{
+    auto * budget = getPrefetchBudget();
+    if (!budget || !granule || !postings_serialization)
+        return;
+
+    const auto & analyzer = granule->getAnalyzer();
+    const auto & postings_cache = condition_text->postingsCache();
+    const auto & index_id = granule->getIndexIdForCaches();
+    absl::flat_hash_set<std::string_view> prefetched_tokens;
+
+    /// Returns false when the budget is exhausted.
+    auto prefetch = [&](std::string_view token, const TokenPostingsInfo & token_info, size_t segment_idx, std::optional<TextIndexPostingsCacheKind> cache_kind)
+    {
+        const UInt64 offset = token_info.offsets[segment_idx];
+        if (cache_kind && postings_cache && postings_cache->contains(TextIndexPostingsCache::hash(index_id, offset, static_cast<UInt8>(*cache_kind))))
+            return true;
+
+        auto slot = budget->tryAcquire();
+        if (!slot)
+            return false;
+
+        auto & stream = getPostingsStream(token, token_info);
+        stream.seekToMark({offset, 0});
+        stream.getDataBuffer()->prefetch(settings.read_settings.priority);
+        postings_prefetch_slots.push_back(std::move(slot));
+        ProfileEvents::increment(ProfileEvents::TextIndexPostingsPrefetches);
+        return true;
+    };
+
+    for (size_t i = 0; i < columns_to_read.size(); ++i)
+    {
+        if (is_always_true[i] || use_fallback[i])
+            continue;
+
+        const auto & search_query = *search_queries[i];
+        const auto & query_builder = analyzer.getQueryBuilder(search_query);
+        if (query_builder.is_failed)
+            continue;
+
+        if (search_query.getSearchMode() == TextSearchMode::Phrase)
+        {
+            if (!positions_stream || search_query.getPhraseTokens().empty())
+                continue;
+
+            /// A phrase search reads nothing for a chunk of rows that the postings cache has.
+            constexpr size_t chunk_rows = TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
+            const UInt64 chunk_begin = from_row - from_row % chunk_rows;
+            if (search_query.getPhraseTokens().size() > 1 && postings_cache
+                && postings_cache->contains(TextIndexPostingsCache::hash(
+                    index_id, search_query.getHash(), chunk_begin, static_cast<UInt8>(TextIndexPostingsCacheKind::Phrase))))
+                continue;
+
+            auto phrase = TextIndexPhraseTokens::resolve(analyzer.getAllTokenInfos(), search_query.getPhraseTokens());
+            if (!phrase)
+                continue;
+
+            /// The cursors of the phrase start at the first segment, see `makePhraseCursors`.
+            for (size_t u = 0; u < phrase->unique_tokens.size(); ++u)
+            {
+                const auto & token_info = *phrase->unique_infos[u];
+                if (token_info.offsets.empty() || (token_info.header & PostingsSerialization::Flags::EmbeddedPostings)
+                    || !prefetched_tokens.insert(phrase->unique_tokens[u]).second)
+                    continue;
+
+                std::optional<TextIndexPostingsCacheKind> cache_kind;
+                if (token_info.header & PostingsSerialization::Flags::HasBlockIndex)
+                    cache_kind = TextIndexPostingsCacheKind::Segment;
+                else if (!(token_info.header & PostingsSerialization::Flags::RawPostings))
+                    cache_kind = TextIndexPostingsCacheKind::FlatList;
+
+                if (!prefetch(phrase->unique_tokens[u], token_info, 0, cache_kind))
+                    return;
+            }
+        }
+        else if (query_builder.needReadPostings())
+        {
+            const auto cache_kind = use_lazy_mode ? TextIndexPostingsCacheKind::Segment : TextIndexPostingsCacheKind::Roaring;
+            for (const auto & [token, token_info] : query_builder.tokens)
+            {
+                if (!analyzer.isTokenNeeded(token) || analyzer.hasReadPostings(token) || token_info->offsets.empty()
+                    || !prefetched_tokens.insert(token).second)
+                    continue;
+
+                /// The segments are in the order of rows: the first needed one is the first that reaches `from_row`.
+                const auto & ranges = token_info->ranges;
+                auto it = std::ranges::find_if(ranges, [&](const RowsRange & range) { return range.end >= from_row; });
+                if (it == ranges.end())
+                    continue;
+
+                if (!prefetch(token, *token_info, it - ranges.begin(), cache_kind))
+                    return;
+            }
+        }
+    }
 }
 
 size_t MergeTreeReaderTextIndex::readRows(
@@ -482,7 +601,10 @@ size_t MergeTreeReaderTextIndex::readRows(
         is_initialized = true;
         classifyVirtualColumns();
         initializePositionsStream();
+        prefetchPostings(from_row);
     }
+
+    SCOPE_EXIT({ postings_prefetch_slots.clear(); });
 
     const bool any_use_fallback = !use_fallback.empty() && std::ranges::any_of(use_fallback, [](bool b) { return b; });
 
@@ -955,6 +1077,10 @@ TextIndexPhraseStream & MergeTreeReaderTextIndex::getPhraseStream(size_t column_
             .postings_serialization = *postings_serialization,
             .postings_cache = condition_text->postingsCache().get(),
             .positions_stream = *positions_stream,
+            .make_positions_stream = [this] { return makePositionsStream(); },
+            .max_parallel_reads = settings.text_index_max_parallel_token_reads,
+            .prefetch_budget = getPrefetchBudget(),
+            .priority = settings.read_settings.priority,
         };
         stream = TextIndexPhraseStream::create(*search_queries[column_idx], sources);
     }

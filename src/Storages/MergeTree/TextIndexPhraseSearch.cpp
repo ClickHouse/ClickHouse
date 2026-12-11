@@ -4,6 +4,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <Storages/MergeTree/MergeTreeIndexPrefetch.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
 #include <Storages/MergeTree/TextIndexCache.h>
@@ -25,6 +26,7 @@ namespace ProfileEvents
     extern const Event TextIndexPhraseCandidates;
     extern const Event TextIndexPhraseSearches;
     extern const Event TextIndexPhraseCursorSearches;
+    extern const Event TextIndexPositionsPrefetches;
 }
 
 namespace DB
@@ -327,6 +329,54 @@ TextIndexBlockedPositionsCodec::Directory readPositionsDirectory(
         *stream.getDataBuffer(), token_info.position_offset, expected_num_docs, token_info.position_bytes);
 }
 
+/// Reads the directories of the unique tokens in their order, while the next stored ones are prefetched on more streams.
+std::vector<TextIndexBlockedPositionsCodec::Directory> readPositionsDirectories(
+    const TextIndexPhraseTokens & phrase, const std::vector<TextIndexPostingsRankCursor> & cursors, const TextIndexPhraseSources & sources)
+{
+    const size_t num_tokens = phrase.unique_infos.size();
+
+    /// Checked before any prefetch: an offset outside the stream would leave the buffer out of range.
+    std::vector<UInt64> stored_offsets;
+    for (const auto * token_info : phrase.unique_infos)
+    {
+        if (!(token_info->header & PostingsSerialization::Flags::EmbeddedPositions))
+        {
+            validateTokenPositions(*token_info, sources.positions_stream.getFileSize());
+            stored_offsets.push_back(token_info->position_offset);
+        }
+    }
+
+    IndexStreamsWindow window(
+        sources.make_positions_stream,
+        sources.make_positions_stream ? sources.max_parallel_reads : 1,
+        sources.prefetch_budget,
+        ProfileEvents::TextIndexPositionsPrefetches,
+        sources.priority,
+        &sources.positions_stream);
+
+    std::vector<TextIndexBlockedPositionsCodec::Directory> directories(num_tokens);
+    size_t next_stored = 0;
+
+    for (size_t u = 0; u < num_tokens; ++u)
+    {
+        const auto & token_info = *phrase.unique_infos[u];
+        MergeTreeReaderStream * stream = &sources.positions_stream;
+
+        if (!(token_info.header & PostingsSerialization::Flags::EmbeddedPositions))
+        {
+            ++next_stored;
+            std::vector<UInt64> upcoming(
+                stored_offsets.begin() + next_stored,
+                stored_offsets.begin() + std::min(stored_offsets.size(), next_stored + window.size() - 1));
+            stream = &window.get(token_info.position_offset, upcoming);
+        }
+
+        directories[u] = readPositionsDirectory(*stream, token_info, cursors[u].numDocuments());
+    }
+
+    return directories;
+}
+
 /// One cursor per unique token. A list without a block index is read whole into a flat array, where a document's rank is its index.
 std::vector<PostingListCursorPtr> makePhraseCursors(const TextIndexPhraseTokens & phrase, const TextIndexPhraseSources & sources)
 {
@@ -431,12 +481,9 @@ std::shared_ptr<TextIndexPhraseStream> TextIndexPhraseStream::create(const TextS
     {
         /// The directory must hold as many documents as the cursor's checked posting list, which bounds every rank.
         Stopwatch directory_watch;
-        stream->directories.resize(num_tokens);
-        for (size_t u = 0; u < num_tokens; ++u)
-        {
-            stream->directories[u] = readPositionsDirectory(sources.positions_stream, *phrase->unique_infos[u], cursors[u].numDocuments());
-            stream->stats.blocks_total += stream->directories[u].numBlocks();
-        }
+        stream->directories = readPositionsDirectories(*phrase, cursors, sources);
+        for (const auto & directory : stream->directories)
+            stream->stats.blocks_total += directory.numBlocks();
         stream->stats.directory_us = directory_watch.elapsedMicroseconds();
         sortCursorsForIntersection(leapfrog_cursors);
     }

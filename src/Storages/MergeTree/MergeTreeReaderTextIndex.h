@@ -1,5 +1,6 @@
 #pragma once
 #include <Storages/MergeTree/IMergeTreeReader.h>
+#include <Storages/MergeTree/MergeTreeIndexPrefetch.h>
 #include <Storages/MergeTree/MergeTreeIndexReader.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
@@ -70,6 +71,9 @@ public:
     /// the previous task: the granule that the reader already holds leaves the state of the reader as it is.
     void setPrecomputedGranule(const IndexGranulesMap & granules);
 
+    /// The budget of the index prefetches of the reading step. Without it the reader prefetches nothing.
+    void setPrefetchBudget(IndexPrefetchBudgetPtr budget);
+
 private:
     void setIndexGranule(MergeTreeIndexGranulePtr index_granule);
     void initializeFallbackReader(const IMergeTreeReader * main_reader);
@@ -132,6 +136,13 @@ private:
     /// Fills a phrase virtual column from positional data (.pos), matching only the rows of the window.
     void applyPostingsPhrase(IColumn & column, size_t column_idx, size_t row_offset, size_t num_rows);
     void initializePositionsStream();
+    [[nodiscard]] std::unique_ptr<MergeTreeReaderStream> makePositionsStream() const;
+
+    /// The budget if the part is read with prefetch, else nullptr.
+    [[nodiscard]] IndexPrefetchBudget * getPrefetchBudget() const;
+    /// Starts reading the first posting list segment that the queries need from `from_row` on, for each large list
+    /// not read by the analysis and not in the postings cache. The slots are kept in `postings_prefetch_slots`.
+    void prefetchPostings(size_t from_row);
 
     /// The column's phrase stream, able to match rows from `begin` on.
     TextIndexPhraseStream & getPhraseStream(size_t column_idx, size_t begin);
@@ -200,6 +211,10 @@ private:
 
     /// Counters of the lazy intersections, added to the profile events when the reader is destroyed.
     LazyPostingsStats lazy_postings_stats;
+
+    IndexPrefetchBudgetPtr prefetch_budget;
+    /// The prefetches started by `prefetchPostings`, given back at the end of that `readRows`.
+    std::vector<IndexPrefetchSlot> postings_prefetch_slots;
 };
 
 MergeTreeReaderPtr createMergeTreeReaderTextIndex(
