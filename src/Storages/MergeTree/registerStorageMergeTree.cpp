@@ -57,7 +57,7 @@ namespace Setting
     extern const SettingsBool allow_deprecated_syntax_for_merge_tree;
     extern const SettingsBool allow_reserved_column_names;
     extern const SettingsBool enable_unique_key;
-    extern const SettingsBool allow_experimental_geo_replication_control;
+    extern const SettingsBool allow_geo_replication_control;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool create_table_empty_primary_key_by_default;
@@ -1227,11 +1227,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     /// the session setting.
     if (is_fresh_definition
         && !(*storage_settings)[MergeTreeSetting::geo_replication_control_region].value.empty()
-        && !local_settings[Setting::allow_experimental_geo_replication_control])
+        && !local_settings[Setting::allow_geo_replication_control])
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Geo-location-aware fetching (a non-empty `geo_replication_control_region` setting) is an experimental feature. "
-            "Set the session setting `allow_experimental_geo_replication_control = 1` to enable it.");
+            "Set the session setting `allow_geo_replication_control = 1` to enable it.");
     }
 
     /// Only a fresh definition, so that a table stored by an earlier version keeps loading.

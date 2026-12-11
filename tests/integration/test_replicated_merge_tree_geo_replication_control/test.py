@@ -876,22 +876,22 @@ def test_region_requires_experimental_setting(start_cluster):
         # The region comes from the server config here, so a plain CREATE opts the table into the feature.
         error = apac1.query_and_get_error(
             "CREATE TABLE gated(key UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/gated', 'apac1') ORDER BY key",
-            settings={"allow_experimental_geo_replication_control": 0},
+            settings={"allow_geo_replication_control": 0},
         )
         assert "SUPPORT_IS_DISABLED" in error
-        assert "allow_experimental_geo_replication_control" in error
+        assert "allow_geo_replication_control" in error
 
         # A table can still be created without the region when the experimental setting is off.
         apac1.query(
             "CREATE TABLE gated(key UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/gated', 'apac1') ORDER BY key"
             + " SETTINGS geo_replication_control_region = ''",
-            settings={"allow_experimental_geo_replication_control": 0},
+            settings={"allow_geo_replication_control": 0},
         )
         apac1.query("DROP TABLE gated SYNC")
 
         apac1.query(
             "CREATE TABLE gated(key UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/gated', 'apac1') ORDER BY key",
-            settings={"allow_experimental_geo_replication_control": 1},
+            settings={"allow_geo_replication_control": 1},
         )
         assert (
             apac1.query(
@@ -904,7 +904,7 @@ def test_region_requires_experimental_setting(start_cluster):
         apac1.query("DETACH TABLE gated")
         apac1.query(
             "ATTACH TABLE gated",
-            settings={"allow_experimental_geo_replication_control": 0},
+            settings={"allow_geo_replication_control": 0},
         )
         assert apac1.query("SELECT count() FROM gated") == "0\n"
 
@@ -912,21 +912,21 @@ def test_region_requires_experimental_setting(start_cluster):
         error = apac1.query_and_get_error(
             "ATTACH TABLE gated_attach UUID '5ac7c2a5-0cd1-4a4b-9a43-3a0b4f1b6c9e' (key UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/gated_attach', 'apac1') ORDER BY key"
             + " SETTINGS geo_replication_control_region = 'APAC'",
-            settings={"allow_experimental_geo_replication_control": 0},
+            settings={"allow_geo_replication_control": 0},
         )
         assert "SUPPORT_IS_DISABLED" in error
-        assert "allow_experimental_geo_replication_control" in error
+        assert "allow_geo_replication_control" in error
 
         # The legacy engine-arguments syntax inherits the region from the server config too.
         error = apac1.query_and_get_error(
             "CREATE TABLE gated_legacy(d Date, key UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/gated_legacy', 'apac1', d, key, 8192)",
             settings={
                 "allow_deprecated_syntax_for_merge_tree": 1,
-                "allow_experimental_geo_replication_control": 0,
+                "allow_geo_replication_control": 0,
             },
         )
         assert "SUPPORT_IS_DISABLED" in error
-        assert "allow_experimental_geo_replication_control" in error
+        assert "allow_geo_replication_control" in error
 
     finally:
         apac1.query("DROP TABLE IF EXISTS gated SYNC")
