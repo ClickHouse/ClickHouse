@@ -137,8 +137,11 @@ const UInt8 * getZeros(size_t size)
             return zeros;
 
     size_t new_size = std::max<size_t>({size, old_size * 2, 4096});
-    buffers.emplace_back(new UInt8[zeros_pad_left + new_size + PADDING_FOR_SIMD]());
-    const UInt8 * zeros = buffers.back().get() + zeros_pad_left;
+    /// Take the ownership of the new buffer before growing the vector, so that the buffer is freed
+    /// if the growth throws: `push_back` of an rvalue does not move from the argument in this case.
+    std::unique_ptr<UInt8[]> buffer(new UInt8[zeros_pad_left + new_size + PADDING_FOR_SIMD]());
+    const UInt8 * zeros = buffer.get() + zeros_pad_left;
+    buffers.push_back(std::move(buffer));
     /// Publish the pointer before the size, so that a reader that sees the new size also sees the new pointer.
     current_zeros.store(zeros, std::memory_order_release);
     current_size.store(new_size, std::memory_order_release);
