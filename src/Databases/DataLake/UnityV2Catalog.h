@@ -34,6 +34,10 @@ public:
 
     ~UnityV2Catalog() override;
 
+    /// Forwarded to the inner Iceberg REST catalog, including the ones rebuilt after a token refresh.
+    /// Call it right after construction, before the catalog is shared.
+    void setVendedCredentials(bool vended_credentials_) { vended_credentials = vended_credentials_; }
+
     bool empty() const override;
     CatalogTables getTables() const override;
     Namespaces getNamespaces() const override;
@@ -129,6 +133,7 @@ private:
     std::string oauth_server_uri;
     bool use_oauth = false;
     const DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode;
+    bool vended_credentials = true;
 
     /// Guards the token and everything derived from it, because `iceberg_rest_catalog` embeds the token in its auth header.
     mutable std::mutex token_mutex;
