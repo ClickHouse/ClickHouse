@@ -34,6 +34,7 @@ struct DataFileColumnStatistics
     std::vector<std::pair<Int32, Int64>> nan_value_counts;
     std::vector<std::pair<Int32, String>> lower_bounds;
     std::vector<std::pair<Int32, String>> upper_bounds;
+    std::optional<std::vector<Int64>> split_offsets;
 };
 
 /// Per-file manifest-entry lineage (`added_snapshot_id`, data `sequence_number` and `file_sequence_number`) carried over for a manifest-only rewrite.
@@ -78,6 +79,10 @@ private:
 
 /// The Iceberg single-value serialization of `field`.
 std::vector<uint8_t> dumpFieldToBytes(const Field & field, DataTypePtr type);
+
+/// Whether `Iceberg::ManifestEntry::serialize` can write the partition value. Manifests written by other engines can hold
+/// values it cannot.
+bool canWritePartitionValue(const Field & value);
 
 }
 
