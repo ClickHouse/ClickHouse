@@ -907,8 +907,7 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
         /// and can disagree with identifier resolution. When a shorter dynamic column and a longer
         /// dotted real column coexist (e.g. `json JSON` and `\`json.a\` JSON`), `json.a.b` resolves
         /// through `json`, so authorizing `json.a` instead would let a grant on `json.a` alone read
-        /// `json`. Names that resolve to nothing (virtual or unknown columns) are left unchanged,
-        /// which fails closed for the access check.
+        /// `json`. Names that resolve to nothing (virtual or unknown columns) are left unchanged.
         String name_to_check = name;
         if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name); column && column->isSubcolumn())
         {

@@ -1288,7 +1288,14 @@ VirtualColumnsDescription MergeTreeData::createVirtuals(const KeyDescription * p
     desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
 
     if (partition_key && partition_key->sample_block.columns() > 0)
-        desc.addEphemeral(PartitionValueColumn::name, PartitionValueColumn::type(partition_key), "Value (a tuple) of a PARTITION BY expression", VirtualsMaterializationPlace::Reader);
+    {
+        VirtualColumnDescription partition_value(
+            PartitionValueColumn::name, PartitionValueColumn::type(partition_key), /*codec_=*/ nullptr,
+            "Value (a tuple) of a PARTITION BY expression", VirtualsKind::Ephemeral, VirtualsMaterializationPlace::Reader,
+            /*deterministic_=*/ true);
+        partition_value.source_columns = partition_key->expression->getRequiredColumns();
+        desc.add(std::move(partition_value));
+    }
 
     desc.addPersistent(RowExistsColumn::name, RowExistsColumn::type, nullptr, "Persisted mask created by lightweight delete that show whether row exists or is deleted");
     desc.addPersistent(BlockNumberColumn::name, BlockNumberColumn::type, BlockNumberColumn::codec, "Persisted original number of block that was assigned at insert");

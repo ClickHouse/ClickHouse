@@ -147,7 +147,7 @@ NameAndTypePair StorageSnapshot::getColumn(const GetColumnsOptions & options, co
 
 Names StorageSnapshot::getColumnNamesForSelectAccessCheck(const Names & column_names, const ContextPtr & context, const StorageID & table_id) const
 {
-    return metadata->getColumns().getColumnNamesForSelectAccessCheck(column_names, context, table_id);
+    return metadata->getColumnNamesForSelectAccessCheck(column_names, context, table_id);
 }
 
 std::optional<NameAndTypePair> StorageSnapshot::tryGetSampleColumn(const String & column_name) const

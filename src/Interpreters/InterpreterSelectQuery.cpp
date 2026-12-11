@@ -470,7 +470,7 @@ void checkAccessRightsForSelect(
         context->checkAccess(
             AccessType::SELECT,
             table_id,
-            table_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+            table_metadata->getColumnNamesForSelectAccessCheck(
                 syntax_analyzer_result.requiredSourceColumnsForAccessCheck(), context, table_id));
     }
     else

@@ -615,6 +615,39 @@ bool StorageInMemoryMetadata::isVirtualColumn(const String & column_name) const
     return !columns.has(column_name) && virtuals.has(column_name);
 }
 
+Names StorageInMemoryMetadata::getVirtualColumnsSourceColumns(const Names & column_names) const
+{
+    Names result;
+    auto add_source_columns = [&](const String & name)
+    {
+        if (!isVirtualColumn(name))
+            return false;
+        const auto * virtual_column = virtuals.tryGetDescription(name, VirtualsKind::All, VirtualsMaterializationPlace::All);
+        if (!virtual_column)
+            return false;
+        result.insert(result.end(), virtual_column->source_columns.begin(), virtual_column->source_columns.end());
+        return true;
+    };
+    for (const auto & name : column_names)
+    {
+        if (add_source_columns(name) || columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name))
+            continue;
+        for (const auto & [parent, subcolumn] : Nested::getAllColumnAndSubcolumnPairs(name))
+            if (add_source_columns(String(parent)))
+                break;
+    }
+    return result;
+}
+
+Names StorageInMemoryMetadata::getColumnNamesForSelectAccessCheck(
+    const Names & column_names, const ContextPtr & context, const StorageID & table_id) const
+{
+    Names names = column_names;
+    auto source_columns = getVirtualColumnsSourceColumns(column_names);
+    names.insert(names.end(), source_columns.begin(), source_columns.end());
+    return columns.getColumnNamesForSelectAccessCheck(names, context, table_id);
+}
+
 Block StorageInMemoryMetadata::getSampleBlockWithVirtuals(VirtualsKind kind, VirtualsMaterializationPlace place) const
 {
     auto res = getSampleBlock();

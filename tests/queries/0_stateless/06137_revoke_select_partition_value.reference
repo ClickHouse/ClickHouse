@@ -1,0 +1,46 @@
+=== revoked column
+ACCESS_DENIED
+=== revoked column through _partition_value
+ACCESS_DENIED
+=== revoked column through _partition_value in WHERE
+ACCESS_DENIED
+=== revoked column through _partition_value in indexHint
+ACCESS_DENIED
+=== other columns
+1	laptop	1200
+2	phone	800
+3	desk	300
+=== other virtual columns
+3
+=== partition key expression over a revoked column
+ACCESS_DENIED
+=== through Alias
+ACCESS_DENIED
+=== through Merge
+ACCESS_DENIED
+=== through Merge declaring _partition_value as a column
+ACCESS_DENIED
+=== through Buffer declaring _partition_value as a column
+ACCESS_DENIED
+=== through a materialized view
+ACCESS_DENIED
+=== through a refreshable materialized view
+ACCESS_DENIED
+=== allow-list without the column
+ACCESS_DENIED
+=== table-level grant
+1	ACME Corp
+2	Globex Inc
+3	ACME Corp
+=== table-level grant through Merge
+ACME Corp
+ACME Corp
+Globex Inc
+=== table-level grant through a materialized view
+OK
+=== grant on _partition_value alone
+ACCESS_DENIED
+=== grant on _partition_value and the column
+1	ACME Corp
+2	Globex Inc
+3	ACME Corp

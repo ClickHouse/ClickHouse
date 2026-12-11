@@ -12,6 +12,9 @@ struct VirtualColumnDescription : public ColumnDescription
 
     bool deterministic = true;
 
+    /// Columns whose values this virtual column reveals: reading it also requires `SELECT` on them.
+    Names source_columns;
+
     VirtualColumnDescription() = default;
     VirtualColumnDescription(String name_, DataTypePtr type_, ASTPtr codec_, String comment_, VirtualsKind kind_, VirtualsMaterializationPlace place_, bool deterministic_);
 
