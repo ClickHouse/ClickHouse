@@ -13,6 +13,7 @@
 #include <iterator>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <sys/resource.h>
@@ -176,6 +177,8 @@ TEST(CompressedLogFile, CloseAndReopenWhenFileCannotGrow)
     EXPECT_THROW(channel->log(makeMessage("lost too")), Poco::WriteFileException);
 
     ASSERT_EQ(0, setrlimit(fsize_resource, &original_limit));
+    /// After a failed open, messages are dropped for a second instead of reopening the file for each of them.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     const std::string marker = "logged after the file can grow again";
     EXPECT_NO_THROW(channel->log(makeMessage(marker)));
     channel->close();
