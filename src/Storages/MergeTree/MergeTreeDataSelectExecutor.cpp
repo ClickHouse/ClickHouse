@@ -1622,8 +1622,9 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
         /// in a disjunction the indexes exclude granules together in the merge below
         std::vector<size_t> indexes_without_own_drops;
-        /// The indexes whose partial results take part in that merge, for `applied_skip_indexes`.
+        /// The indexes whose partial results take part in that merge, for `applied_skip_indexes`, and the bits they changed to false.
         std::vector<size_t> indexes_in_disjunction;
+        std::vector<PartialDisjunctionResult> false_partial_results_in_disjunction;
         size_t total_granules = ranges.ranges.getNumberOfMarks();
 
         for (size_t idx = 0; idx < num_indexes; ++idx)
@@ -1649,6 +1650,14 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
             if (!is_index_supported_on_data_read(index_and_condition.index))
             {
+                const bool takes_part_in_disjunction = rpn_template_for_part
+                    && index_and_condition.index->getDeserializedFormat(part, index_and_condition.index->getFileName());
+
+                /// The bits that this index changes to false, kept to find the granules it helps to exclude in the merge below.
+                PartialDisjunctionResult false_partial_results;
+                if (takes_part_in_disjunction)
+                    false_partial_results = partial_eval_results;
+
                 std::tie(ranges.ranges, ranges.read_hints) = filterMarksUsingIndex(
                     index_and_condition.index,
                     index_and_condition.condition_template->generateForPart(part),
@@ -1666,14 +1675,16 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                     params.query_status,
                     log);
 
-                const bool takes_part_in_disjunction = rpn_template_for_part
-                    && index_and_condition.index->getDeserializedFormat(part, index_and_condition.index->getFileName());
                 if (ranges.ranges.getNumberOfMarks() < total_granules)
                     stats.used_skip_indexes[index_idx] = true;
                 else if (takes_part_in_disjunction)
                     indexes_without_own_drops.push_back(index_idx);
                 if (takes_part_in_disjunction)
+                {
+                    false_partial_results -= partial_eval_results;
                     indexes_in_disjunction.push_back(index_idx);
+                    false_partial_results_in_disjunction.push_back(std::move(false_partial_results));
+                }
 
                 auto & applied = stats.applied_skip_indexes[index_idx];
                 applied.total_parts.fetch_add(1, std::memory_order_relaxed);
@@ -1692,6 +1703,7 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
         if (rpn_template_for_part)
         {
+            const MarkRanges ranges_before_merge = ranges.ranges;
             ranges.ranges = mergePartialResultsForDisjunctions(*part_for_skip_indexes,
                                 ranges.ranges, *rpn_template_for_part,
                                 partial_eval_results, reader_settings, log);
@@ -1700,12 +1712,11 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                 for (size_t index_idx : indexes_without_own_drops)
                     stats.used_skip_indexes[index_idx] = true;
 
-            /// A granule is excluded under `OR` only when every part of the condition is false, so the granules that the
-            /// indexes exclude together count for each of them.
-            const size_t marks_after_disjunctions = ranges.ranges.getNumberOfMarks();
-            const size_t dropped_together = marks_after_disjunctions < total_granules ? total_granules - marks_after_disjunctions : 0;
-            for (size_t index_idx : indexes_in_disjunction)
-                stats.applied_skip_indexes[index_idx].granules_dropped.fetch_add(dropped_together, std::memory_order_relaxed);
+            /// A granule that the indexes exclude together counts for each index that found its part of the condition false in it.
+            const auto excluded_together = countGranulesExcludedTogether(
+                ranges_before_merge, ranges.ranges, partial_eval_results, false_partial_results_in_disjunction, rpn_template_for_part->getRPN().size());
+            for (auto [index_idx, excluded] : std::views::zip(indexes_in_disjunction, excluded_together))
+                stats.applied_skip_indexes[index_idx].granules_dropped.fetch_add(excluded, std::memory_order_relaxed);
 
             stats.marks_after_disjunctions.fetch_add(ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
         }
@@ -4106,6 +4117,55 @@ bool MergeTreeDataSelectExecutor::useSkipIndexesForDisjunctions(
 /// to see if the range qualifies on the whole condition.
 /// rpn_template_for_eval_result is a "template" only. Hence the code
 /// below only processes 5 specific RPNElement types.
+std::vector<size_t> MergeTreeDataSelectExecutor::countGranulesExcludedTogether(
+    const MarkRanges & ranges_before_merge,
+    const MarkRanges & ranges_after_merge,
+    const PartialDisjunctionResult & partial_eval_results,
+    const std::vector<PartialDisjunctionResult> & false_partial_results,
+    size_t rpn_size)
+{
+    std::vector<size_t> result(false_partial_results.size(), 0);
+    if (rpn_size == 0)
+        return result;
+
+    const size_t marks_count = partial_eval_results.size() / rpn_size;
+    boost::dynamic_bitset<> excluded(marks_count);
+    auto set_marks = [&](const MarkRanges & ranges, bool value)
+    {
+        for (const auto & range : ranges)
+        {
+            const size_t end = std::min(range.end, marks_count);
+            if (range.begin < end)
+                excluded.set(range.begin, end - range.begin, value);
+        }
+    };
+    set_marks(ranges_before_merge, true);
+    set_marks(ranges_after_merge, false);
+
+    if (excluded.none())
+        return result;
+
+    for (size_t i = 0; i < false_partial_results.size(); ++i)
+    {
+        /// A later index may have written true over a bit, then the merge did not use the false one.
+        const PartialDisjunctionResult still_false = false_partial_results[i] - partial_eval_results;
+
+        size_t last_mark = marks_count;
+        for (size_t bit = still_false.find_first(); bit != PartialDisjunctionResult::npos; bit = still_false.find_next(bit))
+        {
+            const size_t mark = bit / rpn_size;
+            if (mark == last_mark)
+                continue;
+
+            last_mark = mark;
+            if (excluded[mark])
+                ++result[i];
+        }
+    }
+
+    return result;
+}
+
 MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
     const IMergeTreeDataPartInfoForReader & part_info,
     const MarkRanges & ranges,

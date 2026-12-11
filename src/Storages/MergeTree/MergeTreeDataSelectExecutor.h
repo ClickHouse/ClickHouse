@@ -493,6 +493,16 @@ public:
         MergeTreeReaderSettings reader_settings,
         LoggerPtr log);
 
+    /// For each index that takes part in `mergePartialResultsForDisjunctions`, the number of granules that the merge excludes
+    /// and in which the index found its part of the condition false. `false_partial_results` are the bits of `partial_eval_results`
+    /// that each index changed from true to false.
+    static std::vector<size_t> countGranulesExcludedTogether(
+        const MarkRanges & ranges_before_merge,
+        const MarkRanges & ranges_after_merge,
+        const PartialDisjunctionResult & partial_eval_results,
+        const std::vector<PartialDisjunctionResult> & false_partial_results,
+        size_t rpn_size);
+
     /// Orders the useful indices for one part: vector similarity first, then minmax, then coarser granularity, then smaller index files.
     /// `index_sizes_scratch` is a buffer the caller reuses across parts.
     static SkipIndexOrder computeSkipIndexOrder(

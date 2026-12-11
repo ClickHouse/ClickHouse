@@ -5,6 +5,8 @@ DROP TABLE IF EXISTS t_skip_index_stats_replacing;
 DROP TABLE IF EXISTS t_skip_index_stats_fact;
 DROP TABLE IF EXISTS t_skip_index_stats_dim;
 DROP TABLE IF EXISTS t_skip_index_stats_or;
+DROP TABLE IF EXISTS t_skip_index_stats_and_or;
+DROP TABLE IF EXISTS t_skip_index_stats_packed;
 DROP VIEW IF EXISTS v_skip_index_stats_definer;
 
 CREATE TABLE t_skip_index_stats
@@ -37,6 +39,15 @@ INSERT INTO t_skip_index_stats_replacing SELECT number, concat('w', toString(num
 INSERT INTO t_skip_index_stats_replacing SELECT number, concat('x', toString(number % 10)) FROM numbers(10000);
 OPTIMIZE TABLE t_skip_index_stats_replacing FINAL;
 
+-- A mutation that calculates one index of the packed archive copies the other one into the new archive.
+CREATE TABLE t_skip_index_stats_packed (k UInt64, a UInt64, b UInt64, INDEX ia a TYPE minmax GRANULARITY 1, INDEX ib b TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0,
+    packed_skip_index_max_bytes = 1048576;
+
+INSERT INTO t_skip_index_stats_packed SELECT number, number, number FROM numbers(8192);
+ALTER TABLE t_skip_index_stats_packed UPDATE a = a + 1 WHERE 1 SETTINGS mutations_sync = 2;
+
 SYSTEM FLUSH LOGS part_log;
 
 SELECT table, event_type, index, s.mode, s.rows, s.bytes > 0, s.temporary_bytes > 0
@@ -50,6 +61,14 @@ WHERE database = currentDatabase()
     AND length(merged_from) != 1
     AND index IN ('v_minmax', 's_text')
 ORDER BY table, event_type, index, s.rows;
+
+SELECT index, s.mode, s.rows > 0, s.bytes > 0
+FROM system.part_log
+ARRAY JOIN
+    mapKeys(data_skipping_indices_stats) AS index,
+    mapValues(data_skipping_indices_stats) AS s
+WHERE database = currentDatabase() AND table = 't_skip_index_stats_packed' AND event_type = 'MutatePart'
+ORDER BY index;
 
 -- Both places where a skip index is applied, before the read and at read time.
 SELECT sum(k) FROM t_skip_index_stats WHERE v >= 19000
@@ -99,6 +118,32 @@ SETTINGS use_skip_indexes = 1, use_skip_indexes_for_disjunctions = 1, use_skip_i
     use_query_condition_cache = 0, use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0, log_comment = '06134_or_at_read'
 FORMAT Null;
 
+-- An index outside the `OR` that excludes no granule.
+CREATE TABLE t_skip_index_stats_and_or
+(
+    k UInt64,
+    a UInt64,
+    b UInt64,
+    c UInt64,
+    INDEX ia a TYPE minmax GRANULARITY 1,
+    INDEX ib b TYPE minmax GRANULARITY 1,
+    INDEX ic c TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+
+INSERT INTO t_skip_index_stats_and_or SELECT number, 1, number, number FROM numbers(128);
+
+SELECT sum(k) FROM t_skip_index_stats_and_or WHERE a >= 1 AND (b = 5 OR c = 70)
+SETTINGS use_skip_indexes = 1, use_skip_indexes_for_disjunctions = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0,
+    use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0, log_comment = '06134_and_or_before_read'
+FORMAT Null;
+
+SELECT sum(k) FROM t_skip_index_stats_and_or WHERE a >= 1 AND (b = 5 OR c = 70)
+SETTINGS use_skip_indexes = 1, use_skip_indexes_for_disjunctions = 1, use_skip_indexes_on_data_read = 1, max_rows_to_read = 0,
+    use_query_condition_cache = 0, use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0, log_comment = '06134_and_or_at_read'
+FORMAT Null;
+
 -- A text index that answers `count()` itself.
 SELECT count() FROM t_skip_index_stats WHERE hasToken(s, 'w3')
 SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, query_plan_direct_read_from_text_index = 1, optimize_trivial_count_query = 1,
@@ -125,7 +170,8 @@ ARRAY JOIN
 WHERE current_database = currentDatabase()
     AND type = 'QueryFinish'
     AND is_initial_query
-    AND log_comment IN ('06134_before_read', '06134_at_read', '06134_join_runtime_filter', '06134_top_k', '06134_or_before_read', '06134_or_at_read', '06134_text_count')
+    AND log_comment IN ('06134_before_read', '06134_at_read', '06134_join_runtime_filter', '06134_top_k', '06134_or_before_read', '06134_or_at_read',
+        '06134_and_or_before_read', '06134_and_or_at_read', '06134_text_count')
 ORDER BY log_comment, index;
 
 SELECT log_comment, is_initial_query, replaceOne(index, currentDatabase() || '.', ''), s.parts, s.granules_after < s.granules_before, s.granules_after > 0,
@@ -145,3 +191,5 @@ DROP TABLE t_skip_index_stats_replacing;
 DROP TABLE t_skip_index_stats_fact;
 DROP TABLE t_skip_index_stats_dim;
 DROP TABLE t_skip_index_stats_or;
+DROP TABLE t_skip_index_stats_and_or;
+DROP TABLE t_skip_index_stats_packed;

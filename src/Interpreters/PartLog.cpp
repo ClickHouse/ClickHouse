@@ -168,7 +168,8 @@ ColumnsDescription PartLogElement::getColumnsDescription()
             DataTypes{
                 std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
                     {"Calculated", static_cast<Int8>(DataSkippingIndexWriteStats::Mode::Calculated)},
-                    {"Merged", static_cast<Int8>(DataSkippingIndexWriteStats::Mode::Merged)}}),
+                    {"Merged", static_cast<Int8>(DataSkippingIndexWriteStats::Mode::Merged)},
+                    {"Copied", static_cast<Int8>(DataSkippingIndexWriteStats::Mode::Copied)}}),
                 std::make_shared<DataTypeUInt64>(),
                 std::make_shared<DataTypeUInt64>(),
                 std::make_shared<DataTypeUInt64>(),
@@ -176,8 +177,9 @@ ColumnsDescription PartLogElement::getColumnsDescription()
                 std::make_shared<DataTypeUInt64>()},
             Names{"mode", "rows", "bytes", "temporary_bytes", "build_us", "merge_us"})),
             "The cost of writing each data skipping index into the new part, by the name of the index. "
-            "`mode` is `Calculated` if the index was calculated from the rows of the part and `Merged` if it was merged from the indexes "
-            "of the source parts. `rows` is the number of rows the index was calculated from, `bytes` is the size of the index files in the part, "
+            "`mode` is `Calculated` if the index was calculated from the rows of the part, `Merged` if it was merged from the indexes "
+            "of the source parts and `Copied` if a mutation copied it without a change into a new packed archive (`skp_idx.packed`) "
+            "because it calculated another index of the archive. `rows` is the number of rows the index was calculated from, `bytes` is the size of the index files in the part, "
             "`temporary_bytes` is the size of the temporary files written and removed by the operation, such as the temporary segments of "
             "a text index, `build_us` and `merge_us` are the times to calculate the index and to merge its data in microseconds."},
     };

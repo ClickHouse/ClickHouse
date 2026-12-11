@@ -16,6 +16,8 @@
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
 #include <Common/Stopwatch.h>
+
+#include <ranges>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
 
@@ -187,8 +189,9 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     Names indexes_without_own_drops;
     /// Reported after that merge, which adds the granules that the indexes exclude together.
     std::vector<std::pair<String, DataSkippingIndexReadStats>> index_read_stats;
-    /// Positions in `index_read_stats` of the indexes whose partial results take part in that merge.
+    /// Positions in `index_read_stats` of the indexes whose partial results take part in that merge, and the bits they changed to false.
     std::vector<size_t> indexes_in_disjunction;
+    std::vector<MergeTreeDataSelectExecutor::PartialDisjunctionResult> false_partial_results_in_disjunction;
 
     for (const auto & index_and_condition : skip_indexes.useful_indices)
     {
@@ -205,6 +208,14 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             LOG_TRACE(log, "Cannot use skip index for part {}. Reason: {}", part_info->getPartName(), result.error().text);
             continue;
         }
+
+        const bool takes_part_in_disjunction = rpn_template_for_part
+            && index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName());
+
+        /// The bits that this index changes to false, kept to find the granules it helps to exclude in the merge below.
+        MergeTreeDataSelectExecutor::PartialDisjunctionResult false_partial_results;
+        if (takes_part_in_disjunction)
+            false_partial_results = partial_eval_results;
 
         auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
             index_and_condition.index,
@@ -224,15 +235,17 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             log);
 
         ranges = intersectWithInput(filtered_ranges, ranges);
-        const bool takes_part_in_disjunction = rpn_template_for_part
-            && index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName());
         if (ranges.getNumberOfMarks() < total_granules)
             add_used_index(index_and_condition.index->index.name);
         else if (takes_part_in_disjunction)
             indexes_without_own_drops.push_back(index_and_condition.index->index.name);
 
         if (takes_part_in_disjunction)
+        {
+            false_partial_results -= partial_eval_results;
             indexes_in_disjunction.push_back(index_read_stats.size());
+            false_partial_results_in_disjunction.push_back(std::move(false_partial_results));
+        }
         index_read_stats.emplace_back(index_and_condition.index->index.name, DataSkippingIndexReadStats{
             .parts = 1,
             .granules_before = total_granules,
@@ -249,6 +262,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
     if (rpn_template_for_part)
     {
+        const MarkRanges ranges_before_merge = ranges;
         ranges = intersectWithInput(MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                             *part_info, ranges, *rpn_template_for_part,
                             partial_eval_results, reader_settings, log), ranges);
@@ -257,12 +271,11 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             for (const auto & index_name : indexes_without_own_drops)
                 add_used_index(index_name);
 
-        /// A granule is excluded under `OR` only when every part of the condition is false, so the granules that the
-        /// indexes exclude together count for each of them.
-        const size_t marks_after_disjunctions = ranges.getNumberOfMarks();
-        const size_t dropped_together = marks_after_disjunctions < total_granules ? total_granules - marks_after_disjunctions : 0;
-        for (size_t position : indexes_in_disjunction)
-            index_read_stats[position].second.granules_after -= dropped_together;
+        /// A granule that the indexes exclude together counts for each index that found its part of the condition false in it.
+        const auto excluded_together = MergeTreeDataSelectExecutor::countGranulesExcludedTogether(
+            ranges_before_merge, ranges, partial_eval_results, false_partial_results_in_disjunction, rpn_template_for_part->getRPN().size());
+        for (auto [position, excluded] : std::views::zip(indexes_in_disjunction, excluded_together))
+            index_read_stats[position].second.granules_after -= excluded;
 
         LOG_DEBUG(log, "Final set of granules after AND/OR processing : {} out of {} in part {}",
                         ranges.getNumberOfMarks(), total_granules, part_info->getPartName());

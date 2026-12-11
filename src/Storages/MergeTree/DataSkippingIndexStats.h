@@ -17,10 +17,13 @@ struct DataSkippingIndexWriteStats
         Calculated = 1,
         /// From the indexes of the source parts, as text indexes do on merges that keep all rows.
         Merged = 2,
+        /// Copied without a change from the source part into a new packed archive (`skp_idx.packed`), as a mutation does with
+        /// the indexes that it does not calculate again when it calculates another index of the archive.
+        Copied = 3,
     };
 
     Mode mode = Mode::Calculated;
-    /// The rows the index was calculated from. Zero when the index was merged.
+    /// The rows the index was calculated from. Zero when the index was merged or copied.
     UInt64 rows = 0;
     /// The bytes of the index files in the new part. Filled from the part when the stats go to `system.part_log`.
     UInt64 bytes = 0;
@@ -33,8 +36,8 @@ struct DataSkippingIndexWriteStats
 
     void add(const DataSkippingIndexWriteStats & other)
     {
-        if (other.mode == Mode::Merged)
-            mode = Mode::Merged;
+        if (other.mode != Mode::Calculated)
+            mode = other.mode;
         rows += other.rows;
         bytes += other.bytes;
         temporary_bytes += other.temporary_bytes;
