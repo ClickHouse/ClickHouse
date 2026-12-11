@@ -4,6 +4,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Databases/IDatabase.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
@@ -14,6 +15,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Storages/RabbitMQ/RabbitMQ_fwd.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
@@ -21,6 +23,7 @@
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <QueryPipeline/Pipe.h>
+#include <Storages/AlterCommands.h>
 #include <Storages/MessageQueueSink.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/RabbitMQ/RabbitMQProducer.h>
@@ -103,6 +106,8 @@ namespace ErrorCodes
     extern const int CANNOT_DECLARE_RABBITMQ_EXCHANGE;
     extern const int CANNOT_CREATE_RABBITMQ_QUEUE_BINDING;
     extern const int QUERY_NOT_ALLOWED;
+    extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace ExchangeType
@@ -124,6 +129,8 @@ StorageRabbitMQ::StorageRabbitMQ(
         const ColumnsDescription & columns_,
         const String & comment,
         std::unique_ptr<RabbitMQSettings> rabbitmq_settings_,
+        const ASTPtr & settings_ast,
+        bool uses_named_collection_,
         LoadingStrictnessLevel mode)
         : IStreamingStorage(table_id_)
         , WithContext(context_->getGlobalContext())
@@ -137,20 +144,15 @@ StorageRabbitMQ::StorageRabbitMQ(
         , num_queues((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_num_queues].value)
         , queue_base(getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_queue_base]))
         , queue_settings_list(parseSettings(getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_queue_settings_list])))
-        , max_rows_per_message((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_max_rows_per_message])
         , log(getLogger("StorageRabbitMQ (" + table_id_.getFullTableName() + ")"))
         , persistent((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_persistent].value)
+        , uses_named_collection(uses_named_collection_)
         , use_user_setup((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_queue_consume].value)
         , hash_exchange(num_consumers > 1 || num_queues > 1)
         , semaphore(0, static_cast<int>(num_consumers))
         , unique_strbase(getRandomName())
         , milliseconds_to_wait((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_empty_queue_backoff_start_ms])
 {
-    reject_unhandled_messages = (*rabbitmq_settings)[RabbitMQSetting::reject_unhandled_messages]
-        || queue_settings_list.end() !=
-        std::find_if(queue_settings_list.begin(), queue_settings_list.end(),
-                     [](const String & name) { return name.starts_with(deadletter_exchange_setting); });
-
     /// The first routing key is used unconditionally for binding and publishing.
     /// An empty list is meaningful (e.g. `fanout` ignores the routing key, `rabbitmq_queue_consume`
     /// does not bind at all), so treat it as a single empty routing key.
@@ -257,9 +259,17 @@ StorageRabbitMQ::StorageRabbitMQ(
     storage_metadata.setColumns(columns_);
     storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(createVirtuals((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode]));
+    if (settings_ast)
+        storage_metadata.setSettingsChanges(settings_ast);
+    else
+    {
+        auto empty_settings = make_intrusive<ASTSetQuery>();
+        empty_settings->is_standalone = false;
+        storage_metadata.setSettingsChanges(empty_settings);
+    }
     setInMemoryMetadata(storage_metadata);
 
-    rabbitmq_context = addSettings(getContext());
+    rabbitmq_context = addSettings(getContext(), *rabbitmq_settings);
     rabbitmq_context->makeQueryContext();
 
     if (queue_base.empty())
@@ -375,13 +385,20 @@ String StorageRabbitMQ::getTableBasedName(String name, const StorageID & table_i
 }
 
 
-ContextMutablePtr StorageRabbitMQ::addSettings(ContextPtr local_context) const
+std::shared_ptr<const RabbitMQSettings> StorageRabbitMQ::getSettings() const
+{
+    std::lock_guard lock(settings_mutex);
+    return rabbitmq_settings;
+}
+
+
+ContextMutablePtr StorageRabbitMQ::addSettings(ContextPtr local_context, const RabbitMQSettings & settings) const
 {
     auto modified_context = Context::createCopy(local_context);
     modified_context->setSetting("input_format_skip_unknown_fields", true);
     modified_context->setSetting("input_format_allow_errors_ratio", 0.);
-    if ((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode] == StreamingHandleErrorMode::DEFAULT)
-        modified_context->setSetting("input_format_allow_errors_num", (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_skip_broken_messages].value);
+    if (settings[RabbitMQSetting::rabbitmq_handle_error_mode] == StreamingHandleErrorMode::DEFAULT)
+        modified_context->setSetting("input_format_allow_errors_num", settings[RabbitMQSetting::rabbitmq_skip_broken_messages].value);
     else
         modified_context->setSetting("input_format_allow_errors_num", Field(0));
 
@@ -392,7 +409,7 @@ ContextMutablePtr StorageRabbitMQ::addSettings(ContextPtr local_context) const
         modified_context->setSetting("format_schema", schema_name);
 
     /// check for non-rabbitmq-related settings
-    modified_context->applySettingsChanges(rabbitmq_settings->getFormatSettings());
+    modified_context->applySettingsChanges(settings.getFormatSettings());
 
     /// It does not make sense to use auto detection here, since the format
     /// will be reset for each message, plus, auto detection takes CPU
@@ -444,11 +461,18 @@ void StorageRabbitMQ::deactivateTask(BackgroundSchedulePool::TaskHolder & task, 
 }
 
 
-size_t StorageRabbitMQ::getMaxBlockSize() const
+size_t StorageRabbitMQ::getMaxBlockSize(const RabbitMQSettings & settings) const
 {
-    return (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_max_block_size].changed
-        ? (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_max_block_size].value
+    return settings[RabbitMQSetting::rabbitmq_max_block_size].changed
+        ? settings[RabbitMQSetting::rabbitmq_max_block_size].value
         : (getContext()->getSettingsRef()[Setting::max_insert_block_size].value / num_consumers);
+}
+
+
+bool StorageRabbitMQ::rejectUnhandledMessages(const RabbitMQSettings & settings) const
+{
+    return settings[RabbitMQSetting::reject_unhandled_messages]
+        || std::ranges::any_of(queue_settings_list, [](const String & name) { return name.starts_with(deadletter_exchange_setting); });
 }
 
 
@@ -711,21 +735,23 @@ void StorageRabbitMQ::read(
         throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "Cannot read from StorageRabbitMQ with attached materialized views");
 
     auto sample_block = storage_snapshot->getSampleBlockForColumns(column_names);
-    auto modified_context = addSettings(local_context);
+    const auto settings = getSettings();
+    auto modified_context = addSettings(local_context, *settings);
 
     Pipes pipes;
     pipes.reserve(num_created_consumers);
 
-    uint64_t max_execution_time_ms = (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_flush_interval_ms].changed
-        ? (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_flush_interval_ms]
+    uint64_t max_execution_time_ms = (*settings)[RabbitMQSetting::rabbitmq_flush_interval_ms].changed
+        ? (*settings)[RabbitMQSetting::rabbitmq_flush_interval_ms]
         : static_cast<UInt64>(getContext()->getSettingsRef()[Setting::stream_flush_interval_ms].totalMilliseconds());
+    const bool reject_unhandled_messages = rejectUnhandledMessages(*settings);
 
     for (size_t i = 0; i < num_created_consumers; ++i)
     {
         auto rabbit_source = std::make_shared<RabbitMQSource>(
             *this, storage_snapshot, modified_context, column_names, /* max_block_size */1,
-            max_execution_time_ms, (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode], reject_unhandled_messages,
-            /* ack_in_suffix */(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_commit_on_select], log);
+            max_execution_time_ms, (*settings)[RabbitMQSetting::rabbitmq_handle_error_mode], reject_unhandled_messages,
+            /* ack_in_suffix */(*settings)[RabbitMQSetting::rabbitmq_commit_on_select], log);
 
         auto converting_dag = ActionsDAG::makeConvertingActions(
             rabbit_source->getPort().getHeader().getColumnsWithTypeAndName(),
@@ -760,7 +786,7 @@ void StorageRabbitMQ::read(
 SinkToStoragePtr StorageRabbitMQ::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
     auto producer = std::make_unique<RabbitMQProducer>(publisher_pool, shutdown_called, log);
-    size_t max_rows = max_rows_per_message;
+    size_t max_rows = (*getSettings())[RabbitMQSetting::rabbitmq_max_rows_per_message];
     /// Need for backward compatibility.
     if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
         max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
@@ -778,7 +804,7 @@ SinkToStoragePtr StorageRabbitMQ::write(const ASTPtr &, const StorageMetadataPtr
 void StorageRabbitMQ::startup()
 {
     /// Inserts are possible even if streaming to views is disabled.
-    if ((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_max_idle_producer_connections] > 0)
+    if ((*getSettings())[RabbitMQSetting::rabbitmq_max_idle_producer_connections] > 0)
         publisher_cleanup_task->activateAndSchedule();
 
     if (getContext()->getMessageQueueDisableInsertion())
@@ -902,6 +928,101 @@ void StorageRabbitMQ::renameInMemory(const StorageID & new_table_id)
     StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
 }
 
+/// The settings that are read again for every block, cycle or query, so a change takes effect without recreating the table.
+static bool isSettingChangeableByAlter(std::string_view name)
+{
+    static const std::unordered_set<std::string_view> changeable_settings = {
+        "rabbitmq_flush_interval_ms",
+        "rabbitmq_max_block_size",
+        "rabbitmq_skip_broken_messages",
+        "rabbitmq_empty_queue_backoff_start_ms",
+        "rabbitmq_empty_queue_backoff_end_ms",
+        "rabbitmq_empty_queue_backoff_step_ms",
+        "rabbitmq_commit_on_select",
+        "rabbitmq_max_rows_per_message",
+    };
+
+    if (name.starts_with("rabbitmq_"))
+        return changeable_settings.contains(name);
+
+    /// Format settings and `reject_unhandled_messages`. The schema settings choose what a format reads, and with
+    /// `format_schema_source = 'query'` the schema query runs as the user who reads the table.
+    return name != "format_schema" && name != "format_schema_source";
+}
+
+void StorageRabbitMQ::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
+{
+    bool has_settings_alter = false;
+    for (const auto & command : commands)
+    {
+        if (command.isCommentAlter())
+            continue;
+        if (!command.isSettingsAlter())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter of type '{}' is not supported by storage {}", command.type, getName());
+        has_settings_alter = true;
+    }
+
+    if (!has_settings_alter)
+        return;
+
+    if (uses_named_collection)
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Settings of a `{}` table that uses a named collection can not be changed by `ALTER`. "
+            "Recreate the table, or change the named collection and reattach the table",
+            getName());
+
+    auto check_setting = [&](const String & name)
+    {
+        if (!isSettingChangeableByAlter(name))
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "Setting `{}` of a `{}` table can not be changed by `ALTER`: the table uses it to set up its connection, "
+                "queues and consumers, or the format of its messages. Recreate the table to change it",
+                name, getName());
+    };
+
+    for (const auto & command : commands)
+    {
+        if (!command.isSettingsAlter())
+            continue;
+        for (const auto & change : command.settings_changes)
+            check_setting(change.name);
+        for (const auto & name : command.settings_resets)
+            check_setting(name);
+    }
+}
+
+void StorageRabbitMQ::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
+{
+    auto table_id = getStorageID();
+    auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+    StorageInMemoryMetadata new_metadata = *metadata_snapshot;
+    params.apply(new_metadata, local_context);
+
+    /// Everything that can throw runs before the definition is written. The table has no named collection here,
+    /// so these are the settings the table gets at its next load.
+    std::shared_ptr<RabbitMQSettings> new_settings;
+    ContextMutablePtr new_context;
+    if (std::ranges::any_of(params, [](const AlterCommand & command) { return command.isSettingsAlter(); }))
+    {
+        new_settings = std::make_shared<RabbitMQSettings>();
+        new_settings->applyChanges(new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes);
+        new_context = addSettings(getContext(), *new_settings);
+        new_context->makeQueryContext();
+    }
+
+    DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
+
+    if (new_settings)
+    {
+        std::lock_guard lock(settings_mutex);
+        rabbitmq_settings = std::move(new_settings);
+        rabbitmq_context = std::move(new_context);
+    }
+    setInMemoryMetadata(new_metadata);
+}
+
 
 /// The only thing publishers are supposed to be aware of is _exchanges_ and queues are a responsibility of a consumer.
 /// Therefore, if a table is dropped, a clean up is needed.
@@ -994,6 +1115,7 @@ bool StorageRabbitMQ::hasDependencies(const StorageID & table_id)
 
 void StorageRabbitMQ::threadFunc()
 {
+    const auto settings = getSettings();
     try
     {
         if (initialized)
@@ -1042,7 +1164,7 @@ void StorageRabbitMQ::threadFunc()
                         break;
                     }
 
-                    milliseconds_to_wait = (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_empty_queue_backoff_start_ms];
+                    milliseconds_to_wait = (*settings)[RabbitMQSetting::rabbitmq_empty_queue_backoff_start_ms];
                 }
             }
             else if (num_views == 0)
@@ -1065,8 +1187,8 @@ void StorageRabbitMQ::threadFunc()
     else
     {
         /// Reschedule with backoff.
-        if (milliseconds_to_wait < (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_empty_queue_backoff_end_ms])
-            milliseconds_to_wait += (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_empty_queue_backoff_step_ms];
+        if (milliseconds_to_wait < (*settings)[RabbitMQSetting::rabbitmq_empty_queue_backoff_end_ms])
+            milliseconds_to_wait += (*settings)[RabbitMQSetting::rabbitmq_empty_queue_backoff_step_ms];
 
         LOG_DEBUG(log, "Rescheduling background streaming process in {}", milliseconds_to_wait);
         streaming_task->scheduleAfter(milliseconds_to_wait);
@@ -1082,7 +1204,15 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
 
     const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
     auto storage_snapshot = getStorageSnapshot(metadata_snapshot, getContext());
-    auto block_size = getMaxBlockSize();
+
+    std::shared_ptr<const RabbitMQSettings> settings;
+    ContextMutablePtr cycle_context;
+    {
+        std::lock_guard lock(settings_mutex);
+        settings = rabbitmq_settings;
+        cycle_context = rabbitmq_context;
+    }
+    auto block_size = getMaxBlockSize(*settings);
 
     // Create a stream for each consumer and join them in a union stream
     std::vector<std::shared_ptr<RabbitMQSource>> sources;
@@ -1090,11 +1220,12 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
     sources.reserve(num_created_consumers);
     pipes.reserve(num_created_consumers);
 
-    uint64_t max_execution_time_ms = (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_flush_interval_ms].changed
-        ? (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_flush_interval_ms]
+    uint64_t max_execution_time_ms = (*settings)[RabbitMQSetting::rabbitmq_flush_interval_ms].changed
+        ? (*settings)[RabbitMQSetting::rabbitmq_flush_interval_ms]
         : static_cast<UInt64>(getContext()->getSettingsRef()[Setting::stream_flush_interval_ms].totalMilliseconds());
+    const bool reject_unhandled_messages = rejectUnhandledMessages(*settings);
 
-    auto new_context = Context::createCopy(rabbitmq_context);
+    auto new_context = Context::createCopy(cycle_context);
 
     /// Create a fresh query context from rabbitmq_context, discarding any caches attached to the previous context to
     /// ensure no stale state is reused.
@@ -1104,7 +1235,7 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
     {
         auto source = std::make_shared<RabbitMQSource>(
             *this, storage_snapshot, new_context, Names{}, block_size,
-            max_execution_time_ms, (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode],
+            max_execution_time_ms, (*settings)[RabbitMQSetting::rabbitmq_handle_error_mode],
             reject_unhandled_messages, /* ack_in_suffix */false, log, cycle_epoch,
             /* wait_on_worker */wait_on_worker);
 
@@ -1234,13 +1365,15 @@ void registerStorageRabbitMQ(StorageFactory & factory)
     {
         auto rabbitmq_settings = std::make_unique<RabbitMQSettings>();
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+        auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
-            args.storage_def->settings))
+            args.storage_def->settings);
+        const bool uses_named_collection = named_collection != nullptr;
+        if (uses_named_collection)
             rabbitmq_settings->loadFromNamedCollection(named_collection);
         else if (!args.storage_def->settings)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "RabbitMQ engine must have settings");
@@ -1267,7 +1400,15 @@ void registerStorageRabbitMQ(StorageFactory & factory)
                 std::numeric_limits<int>::max(),
                 num_consumers);
 
-        return std::make_shared<StorageRabbitMQ>(args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
+        return std::make_shared<StorageRabbitMQ>(
+            args.table_id,
+            args.getContext(),
+            args.columns,
+            args.comment,
+            std::move(rabbitmq_settings),
+            args.storage_def->settings ? args.storage_def->settings->ptr() : nullptr,
+            uses_named_collection,
+            args.mode);
     };
 
     factory.registerStorage(
@@ -1402,6 +1543,23 @@ Additional configuration:
     <vhost>clickhouse</vhost>
 </rabbitmq>
 ```
+
+## Changing settings {#changing-settings}
+
+Since version 26.12, `ALTER TABLE ... MODIFY SETTING` and `ALTER TABLE ... RESET SETTING` can change these settings:
+
+- `rabbitmq_flush_interval_ms`, `rabbitmq_max_block_size`, `rabbitmq_skip_broken_messages`
+- `rabbitmq_empty_queue_backoff_start_ms`, `rabbitmq_empty_queue_backoff_end_ms`, `rabbitmq_empty_queue_backoff_step_ms`
+- `rabbitmq_commit_on_select`, `rabbitmq_max_rows_per_message`, `reject_unhandled_messages`
+- format settings, except `format_schema` and `format_schema_source`
+
+A changed setting is used from the next block that the table consumes, without recreating the table.
+`rabbitmq_max_rows_per_message` is used from the next `INSERT`.
+
+The other settings set up the connection, the exchanges, the queues and the consumers, or define the message format.
+They cannot be changed: recreate the table to change them.
+
+The settings of a table that uses a named collection cannot be changed by `ALTER`.
 
 ## Description {#description}
 

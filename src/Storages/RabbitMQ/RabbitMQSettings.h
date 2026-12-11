@@ -57,6 +57,7 @@ struct RabbitMQSettings
     RABBITMQ_SETTINGS_SUPPORTED_TYPES(RabbitMQSettings, DECLARE_SETTING_SUBSCRIPT_OPERATOR)
 
     void loadFromQuery(ASTStorage & storage_def);
+    void applyChanges(const SettingsChanges & changes);
     void loadFromNamedCollection(const MutableNamedCollectionPtr & named_collection);
 
     [[nodiscard]] SettingsChanges getFormatSettings() const;
