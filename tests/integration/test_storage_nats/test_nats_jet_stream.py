@@ -1136,6 +1136,41 @@ def test_nats_virtual_column_with_materialized_view(nats_cluster):
     assert TSV(result) == TSV(expected)
 
 
+def test_nats_jet_stream_physical_column_overrides_virtual_column(nats_cluster):
+
+    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
+
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, _subject UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_stream = 'test_stream',
+                     nats_consumer_name = 'test_consumer',
+                     nats_subjects = 'test_subject',
+                     nats_format = 'JSONEachRow',
+                     nats_commit_on_select = 1;
+        CREATE TABLE test.view (key UInt64, subject UInt64)
+            ENGINE = MergeTree()
+            ORDER BY key;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 1, "_subject": 101})]))
+    assert TSV(instance.query("SELECT key, _subject FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000")) == TSV("1\t101")
+
+    instance.query(
+        """
+        CREATE MATERIALIZED VIEW test.refresh REFRESH EVERY 1 YEAR APPEND TO test.view EMPTY AS
+            SELECT key, _subject AS subject FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000;
+        """
+    )
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 2, "_subject": 102})]))
+    instance.query("SYSTEM REFRESH VIEW test.refresh; SYSTEM WAIT VIEW test.refresh;")
+    assert TSV(instance.query("SELECT key, subject FROM test.view")) == TSV("2\t102")
+
+
 def test_nats_many_consumers_to_each_queue(nats_cluster):
 
     instance.query(
