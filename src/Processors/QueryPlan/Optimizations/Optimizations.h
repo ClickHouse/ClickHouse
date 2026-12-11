@@ -18,6 +18,10 @@ namespace DB
 class AggregatingStep;
 class JoinStepLogical;
 class ReadFromMergeTree;
+struct MergeTreeSettings;
+
+struct StorageInMemoryMetadata;
+using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
 class FutureSetFromSubquery;
 using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
@@ -363,6 +367,9 @@ void processAndOptimizeTextIndexFunctions(
     bool direct_read_from_text_index,
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings);
+/// Applies the text index tokenizers, preprocessors and postprocessors to the text-search functions of `dag`. Outputs keep their names.
+void applyTextIndexTransforms(
+    ActionsDAG & dag, const StorageMetadataPtr & metadata_snapshot, const MergeTreeSettings & merge_tree_settings, const ContextPtr & context);
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 /// A full sorting without LIMIT or PARTITION BY merges all its streams in one thread, so a small read all of whose streams
 /// reach it keeps its default stream count.
