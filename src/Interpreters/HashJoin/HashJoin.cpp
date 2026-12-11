@@ -1971,8 +1971,12 @@ void HashJoin::rejectAutoFingerprints(const char * reason)
 bool HashJoin::canCollectFingerprintProbeHistory() const
 {
 #if defined(__aarch64__)
-    return fingerprint_mode == 4 && late_admission.mayNeedHistory() && build_phase_finished && !right_blocks_may_be_taken
-        && !build_layout.two_level && table_join->getFingerprintProbeHistoryBlocks() && !table_join->getMixedJoinExpression();
+    if (fingerprint_mode != 4 || !build_phase_finished || right_blocks_may_be_taken)
+        return false;
+    /// Delayed probes keep sampling short blocks after admission, including when standby admission is disabled.
+    return (late_admission.mayNeedHistory() && !build_layout.two_level && table_join->getFingerprintProbeHistoryBlocks()
+            && !table_join->getMixedJoinExpression())
+        || data->tables.front()->activeFingerprintBuckets();
 #else
     return false;
 #endif
