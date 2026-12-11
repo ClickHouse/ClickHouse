@@ -342,8 +342,14 @@ void optimizeTreeSecondPass(
         updateQueryConditionCache(stack, optimization_settings);
 
         /// Must be executed after index analysis and before PREWHERE optimization.
+        /// The direct read from a text index is applied by whoever reads the parts: a read that plan-based parallel replicas
+        /// may ship gets it on the replicas, and below if it stays local.
         processAndOptimizeTextIndexFunctions(
-            stack, nodes, optimization_settings.direct_read_from_text_index, optimization_settings.find_single_node_read, extra_settings);
+            stack,
+            nodes,
+            optimization_settings.direct_read_from_text_index && !optimization_settings.enable_parallel_replicas,
+            optimization_settings.find_single_node_read,
+            extra_settings);
 
         auto & frame = stack.back();
 
@@ -521,6 +527,18 @@ void optimizeTreeSecondPass(
     const bool cascades_active = make_distributed_plan && optimization_settings.enable_cascades_optimizer;
 
     applyParallelReplicas(query_plan, nodes, optimization_settings, extra_settings);
+
+    /// The direct read from a text index for the reads that have stayed local. A shipped read is not in the plan anymore:
+    /// each replica applies it when it optimizes the plan fragment, and the local replica when its plan is optimized.
+    if (optimization_settings.direct_read_from_text_index && optimization_settings.enable_parallel_replicas)
+    {
+        traverseQueryPlan(stack, root,
+            [&](auto &)
+            {
+                processAndOptimizeTextIndexFunctions(
+                    stack, nodes, /*direct_read_from_text_index=*/ true, optimization_settings.find_single_node_read, extra_settings);
+            });
+    }
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
     /// are still logical. That is after PREWHERE optimization, which needs a filter right above the read,

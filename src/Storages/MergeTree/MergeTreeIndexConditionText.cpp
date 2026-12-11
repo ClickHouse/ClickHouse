@@ -524,6 +524,37 @@ bool MergeTreeIndexConditionText::canAnswerFunctionNode(const ActionsDAG::Node &
     return tokenizerArgumentMatchesIndex(function_name, function_node.getArgumentAt(2));
 }
 
+bool MergeTreeIndexConditionText::isPreprocessedIndexColumn(const RPNBuilderTreeNode & node, const Field & value) const
+{
+    /// Only `lower` and `upper` of the index column: they give the same result when applied again, so the index stores the
+    /// tokens of `node` itself. A postprocessor would also have to be matched, so it is not supported.
+    if (!has_preprocessor || !preprocessor->isASCIILowerOrUpper() || has_postprocessor || !node.isFunction())
+        return false;
+
+    const auto function_node = node.toFunctionNode();
+    if (function_node.getArgumentsSize() != 1)
+        return false;
+
+    const auto argument_name = function_node.getArgumentAt(0).getColumnName();
+    if (!hasIndexForColumn(argument_name))
+        return false;
+
+    const auto expression = preprocessor->getExpressionAST(argument_name);
+    if (!expression || expression->getColumnName() != node.getColumnName())
+        return false;
+
+    /// A lookup in the index applies the preprocessor to the needle, the function does not. They agree only on a needle that
+    /// the preprocessor leaves as it is: `hasToken(lower(s), 'X')` is always false, while the index has the token `x`.
+    auto is_kept_by_preprocessor = [&](const Field & needle)
+    {
+        return needle.getType() == Field::Types::String && preprocessor->processConstant(needle.safeGet<String>()) == needle.safeGet<String>();
+    };
+
+    if (value.getType() == Field::Types::Array)
+        return std::ranges::all_of(value.safeGet<Array>(), is_kept_by_preprocessor);
+    return is_kept_by_preprocessor(value);
+}
+
 bool MergeTreeIndexConditionText::isIndexExpression(const ActionsDAG::Node & node) const
 {
     return hasIndexForColumn(unwrapLosslessConversion(RPNBuilderTreeNode(&node, getContext())).getColumnName());
@@ -1323,6 +1354,11 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
     /// The index knows the expression under the conversion, e.g. `m.key_<key>` in `equals(_CAST(m.key_<key>, 'String'), 'value')`.
     auto index_column_node = unwrapLosslessConversion(argument_node);
+
+    /// A function that the text index rewrite has already given the preprocessor of the index, e.g. on a replica of parallel
+    /// replicas, which optimizes a shipped plan again: the index is used as for the function on the index column.
+    if (isPreprocessedIndexColumn(index_column_node, value_field))
+        index_column_node = index_column_node.toFunctionNode().getArgumentAt(0);
 
     /// The builders below tokenize a string needle or expect an index on `mapKeys` / `mapValues` / a JSON
     /// path. Partition hard, so none of them can emit a token in the pair format.
