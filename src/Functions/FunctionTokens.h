@@ -8,6 +8,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/Regexps.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Common/StringUtils.h>
@@ -113,6 +114,9 @@ public:
         else
             generator.init(arguments, max_substrings_includes_remaining_string);
 
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        CancellationBudget budget(check_cancellation);
+
         const auto & array_argument = arguments[generator.strings_argument_position];
 
         const ColumnString * col_str = checkAndGetColumn<ColumnString>(array_argument.column.get());
@@ -162,6 +166,7 @@ public:
                     current_dst_strings_offset += token_size;
                     res_strings_offsets.push_back(current_dst_strings_offset);
                     ++j;
+                    budget.charge(token_size);
                 }
 
                 current_dst_offset += j;
@@ -180,7 +185,10 @@ public:
             Pos token_end = nullptr;
 
             while (generator.get(token_begin, token_end))
+            {
                 dst.push_back(String(token_begin, token_end - token_begin));
+                budget.charge(token_end - token_begin);
+            }
 
             return result_type->createColumnConst(col_str_const->size(), dst);
         }
