@@ -116,18 +116,21 @@ void ReadManager::init(
         stages[i].schedulable_row_groups.resize(num_row_groups);
         stages[i].row_group_tasks_to_schedule.resize(num_row_groups);
     }
-    /// Read-ahead starts nothing for row groups that are not processed, have an offset-index column or have all columns in
-    /// the columns cache, so it is off if every row group is such or no column is read. It is also off for page cache
-    /// reads: the cells they read are not counted by the read-ahead bound.
+    /// Read-ahead starts nothing for row groups that are not processed, have an offset-index column or read the data of
+    /// no column (all columns are in the columns cache or skipped with PREWHERE), so it is off if every row group is such
+    /// or no column is read. It is also off for page cache reads: the cells they read are not counted by the read-ahead bound.
     column_data_read_ahead = reader.options.is_remote_fs && reader.prefetcher.readsInBackground()
         && !reader.prefetcher.readsThroughPageCache() && !reader.primitive_columns.empty()
-        && std::any_of(reader.row_groups.begin(), reader.row_groups.end(), [](const RowGroup & row_group)
+        && std::any_of(reader.row_groups.begin(), reader.row_groups.end(), [&](const RowGroup & row_group)
             {
-                return row_group.need_to_process
-                    && std::none_of(row_group.columns.begin(), row_group.columns.end(),
-                        [](const ColumnChunk & column) { return column.offset_index_prefetch || !column.offset_index.page_locations.empty(); })
-                    && std::any_of(row_group.columns.begin(), row_group.columns.end(),
-                        [](const ColumnChunk & column) { return !column.served_from_cache; });
+                if (!row_group.need_to_process
+                    || std::any_of(row_group.columns.begin(), row_group.columns.end(),
+                        [](const ColumnChunk & column) { return column.offset_index_prefetch || !column.offset_index.page_locations.empty(); }))
+                    return false;
+                for (size_t i = 0; i < row_group.columns.size(); ++i)
+                    if (!row_group.columns[i].served_from_cache && !reader.isSkippedWithFilter(row_group, i))
+                        return true;
+                return false;
             });
     column_data_read_ahead_row_groups.resize(num_row_groups);
     column_data_read_ahead_run_slots.assign(num_row_groups, 0);
@@ -514,6 +517,9 @@ void ReadManager::addTasksToReadColumns(size_t row_group_idx, size_t row_subgrou
             ColumnChunk & c = row_group.columns.at(i);
             /// Formed from the columns cache instead, see `Reader::getOrFormOutputColumn`.
             if (c.served_from_cache)
+                continue;
+            /// Its step is not run in this row group, see `RowGroup::filter_passes_all_rows`.
+            if (reader.isSkippedWithFilter(row_group, i))
                 continue;
             if (is_offset_index)
             {
@@ -913,7 +919,8 @@ void ReadManager::scheduleTasksIfNeeded(ReadStage stage_idx)
                   magic_enum::enum_name(stage_idx), tasks.size(), std::min(tasks.size(), limits.parsing_threads) + 1);
 
         /// Group tiny tasks into batches to reduce scheduling overhead.
-        /// TODO [parquet]: Try removing this (along with cost_estimate_bytes field).
+        /// Batching also caps the number of jobs per stage and sets the ColumnData read-ahead depth.
+        /// Removing it was faster on big local reads but slower with many tiny tasks and on object storage.
         VectorWithMemoryTracking<std::function<void()>> funcs;
         funcs.reserve(std::min(tasks.size(), limits.parsing_threads) + 1);
         size_t bytes_per_batch = size_t(diff.by_stage[size_t(stage_idx)]) / limits.parsing_threads;
@@ -1343,7 +1350,7 @@ void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
 
         switch (task.stage)
         {
-            case ReadStage::BloomFilterHeader: /// TODO [parquet]: do all columns in one task
+            case ReadStage::BloomFilterHeader:
                 reader.processBloomFilterHeader(column, column_info);
                 column.bloom_filter_header_prefetch.reset(&diff);
                 break;

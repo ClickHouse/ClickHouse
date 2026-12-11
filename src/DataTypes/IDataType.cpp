@@ -34,6 +34,17 @@ IDataType::IDataType() = default;
 
 IDataType::~IDataType() = default;
 
+void intrusive_ptr_add_ref(const IDataType * p) noexcept
+{
+    p->ref_counter.fetch_add(1, std::memory_order_relaxed);
+}
+
+void intrusive_ptr_release(const IDataType * p) noexcept
+{
+    if (p->ref_counter.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        delete p;
+}
+
 String IDataType::getName() const
 {
     if (custom_name)
@@ -72,7 +83,7 @@ DataTypePtr IDataType::cloneWithChildren(const DataTypes & new_children) const
 DataTypePtr IDataType::doCloneWithChildren(const DataTypes &) const
 {
     /// Reached only for a type without children, which `cloneWithChildren` has already checked.
-    return shared_from_this();
+    return getPtr();
 }
 
 String IDataType::getPrettyName(size_t indent) const
@@ -578,6 +589,7 @@ bool isUInt32(TYPE data_type) { return WhichDataType(data_type).isUInt32(); } \
 bool isUInt64(TYPE data_type) { return WhichDataType(data_type).isUInt64(); } \
 bool isUInt128(TYPE data_type) { return WhichDataType(data_type).isUInt128(); } \
 bool isUInt256(TYPE data_type) { return WhichDataType(data_type).isUInt256(); } \
+bool isUInt512(TYPE data_type) { return WhichDataType(data_type).isUInt512(); } \
 bool isNativeUInt(TYPE data_type) { return WhichDataType(data_type).isNativeUInt(); } \
 bool isUInt(TYPE data_type) { return WhichDataType(data_type).isUInt(); } \
 \
@@ -587,6 +599,7 @@ bool isInt32(TYPE data_type) { return WhichDataType(data_type).isInt32(); } \
 bool isInt64(TYPE data_type) { return WhichDataType(data_type).isInt64(); } \
 bool isInt128(TYPE data_type) { return WhichDataType(data_type).isInt128(); } \
 bool isInt256(TYPE data_type) { return WhichDataType(data_type).isInt256(); } \
+bool isInt512(TYPE data_type) { return WhichDataType(data_type).isInt512(); } \
 bool isNativeInt(TYPE data_type) { return WhichDataType(data_type).isNativeInt(); } \
 bool isInt(TYPE data_type) { return WhichDataType(data_type).isInt(); } \
 \

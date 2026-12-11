@@ -185,9 +185,12 @@ ObjectInfoPtr ObjectIteratorSplitByBuckets::next(size_t id)
 
 ObjectInfos ObjectIteratorSplitByBuckets::splitToBuckets(const ObjectInfoPtr & object_info) const
 {
-    auto splitter = FormatFactory::instance().getSplitter(configuration->format);
+    /// The format of this file, which a data lake can tell per file (an Iceberg table may hold `ORC` files), as the reader does.
+    /// Formats other than `Parquet` have no internal blocks, so the file stays one task.
+    /// Dropping it here would make `bucket` granularity return no rows.
+    auto splitter = FormatFactory::instance().getSplitter(object_info->getFileFormat().value_or(configuration->format));
     if (!splitter)
-        return {};
+        return {object_info};
 
     ObjectInfos result;
 
