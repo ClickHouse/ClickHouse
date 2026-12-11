@@ -177,16 +177,16 @@ Block DDLOnClusterQueryStatusSource::getSampleBlock(DistributedDDLOutputMode out
 {
     auto nullable_error_status = nullableErrorAndStatusFields(output_mode);
     auto maybe_make_nullable = [nullable_error_status](const DataTypePtr & type) -> DataTypePtr
-    { return nullable_error_status ? std::make_shared<DataTypeNullable>(type) : type; };
+    { return nullable_error_status ? make_intrusive<DataTypeNullable>(type) : type; };
 
 
     return Block{
-        {std::make_shared<DataTypeString>(), "host"},
-        {std::make_shared<DataTypeUInt16>(), "port"},
-        {maybe_make_nullable(std::make_shared<DataTypeInt64>()), "status"},
-        {maybe_make_nullable(std::make_shared<DataTypeString>()), "error"},
-        {std::make_shared<DataTypeUInt64>(), "num_hosts_remaining"},
-        {std::make_shared<DataTypeUInt64>(), "num_hosts_active"},
+        {make_intrusive<DataTypeString>(), "host"},
+        {make_intrusive<DataTypeUInt16>(), "port"},
+        {maybe_make_nullable(make_intrusive<DataTypeInt64>()), "status"},
+        {maybe_make_nullable(make_intrusive<DataTypeString>()), "error"},
+        {make_intrusive<DataTypeUInt64>(), "num_hosts_remaining"},
+        {make_intrusive<DataTypeUInt64>(), "num_hosts_active"},
     };
 }
 }

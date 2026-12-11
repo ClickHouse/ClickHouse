@@ -637,6 +637,32 @@ static void restoreConsoleState()
     if (original_console_output_code_page != 0)
         SetConsoleOutputCP(original_console_output_code_page);
 }
+
+/// A self-extracting executable (see utils/self-extracting-executable/decompressor_windows.cpp) replaces
+/// itself with this program on its first run, and its own file remains as `<name>.compressed`: Windows
+/// does not allow deleting the file of a running program, and that first run lasts until this program has
+/// finished. So this program deletes the file when it starts the next time. Usually there is no such file,
+/// and it costs one failed system call.
+static void removeSelfExtractingExecutable()
+{
+    std::wstring path(MAX_PATH, L'\0');
+    while (true)
+    {
+        const DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (size == 0)
+            return;
+        if (size < path.size())
+        {
+            path.resize(size);
+            break;
+        }
+        path.resize(path.size() * 2);
+    }
+
+    /// It fails while the first run is in progress, which is fine: the next start will do it.
+    path += L".compressed";
+    DeleteFileW(path.c_str());
+}
 #endif
 
 /// This allows to implement assert to forbid initialization of a class in static constructors.
@@ -652,6 +678,8 @@ int main(int argc_, char ** argv_)
     SCOPE_EXIT({ inside_main = false; });
 
 #if defined(OS_WINDOWS)
+    removeSelfExtractingExecutable();
+
     /// Winsock must be started before the first socket call. Poco does that from a static
     /// initializer in `Net.cpp`, but `_poco_net` is a static library and nothing references that
     /// translation unit, so the linker is free to drop it - and then the first socket call fails
@@ -687,14 +715,18 @@ int main(int argc_, char ** argv_)
     /// and restore the original modes on exit. The line editor saves the mode it finds (already with
     /// the flag) and restores exactly that after reading a query, so the query output keeps it too.
     /// Standard output and standard error usually share one screen buffer: the second one then
-    /// already has the flag and is left alone. Redirected output is not a console and is skipped.
+    /// already has the flag. Redirected output is not a console and is skipped.
+    ///
+    /// The mode is remembered also when it has the flag already: while a line is edited, the line editor
+    /// sets `DISABLE_NEWLINE_AUTO_RETURN` as well, and `safeExit` does not let it put the mode back itself.
+    /// The modes are restored in the reverse order, so a screen buffer that is here twice gets its first mode.
     for (DWORD std_handle : {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE})
     {
         HANDLE handle = GetStdHandle(std_handle);
         DWORD mode = 0;
         if (handle == nullptr || handle == INVALID_HANDLE_VALUE || !GetConsoleMode(handle, &mode))
             continue;
-        if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0 && SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+        if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0 || SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
             original_console_output_modes[original_console_output_modes_size++] = {handle, mode};
     }
 

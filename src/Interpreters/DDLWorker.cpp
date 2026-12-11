@@ -1,4 +1,5 @@
 
+#include <Access/Common/AccessRightsElement.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/HiddenSecret.h>
@@ -14,6 +15,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLWorker.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ZooKeeperLog.h>
 #include <Interpreters/executeQuery.h>
@@ -630,6 +632,11 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
     try
     {
         auto query_context = task.makeQueryContext(context, zookeeper);
+        /// Without the user, the query has the rights on named collections that its initiator required, see `executeDDLQueryOnCluster`.
+        query_context->setReplayNamedCollectionRights(getNamedCollectionsOfQuery(task.query).getRights());
+        /// Parallel replicas would send the `SELECT` of `CREATE ... AS SELECT` over the interserver secret, which a replay without a user cannot do.
+        if (query_context->getClientInfo().initial_user.empty())
+            query_context->setSetting("enable_parallel_replicas", Field{0});
 
         chassert(!query_context->getCurrentTransaction());
         if (query_context->getSettingsRef()[Setting::implicit_transaction])

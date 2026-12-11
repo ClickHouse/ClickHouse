@@ -79,8 +79,8 @@ constexpr LoadingTraits getLoadingTraits(LoadingStrictnessLevel level)
 inline bool isFreshDefinition(LoadingStrictnessLevel level) { return getLoadingTraits(level).fresh_definition; }
 inline bool expectsExistingState(LoadingStrictnessLevel level) { return getLoadingTraits(level).expects_existing_state; }
 inline bool isAttachQuery(LoadingStrictnessLevel level) { return getLoadingTraits(level).attach_query; }
-/// Only in this case should security checks (e.g. `dynamic_disk_allow_*`) be skipped, because the disk configuration
-/// was already validated when the object was originally created.
+/// Only in this case may the checks of a dynamic disk definition be relaxed (e.g. a `_server_credentials_allowed`
+/// marker is honored), because the disk configuration was already validated when the object was originally created.
 inline bool isLoadingFromExistingMetadata(LoadingStrictnessLevel level) { return getLoadingTraits(level).loading_from_existing_metadata; }
 inline bool defersExternalConnections(LoadingStrictnessLevel level) { return getLoadingTraits(level).defers_external_connections; }
 

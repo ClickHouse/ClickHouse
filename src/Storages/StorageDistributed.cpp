@@ -558,7 +558,7 @@ VirtualColumnsDescription StorageDistributed::createVirtuals()
     /// tables info. But Distributed is general-purpose engine.
     auto desc = MergeTreeData::createVirtuals(nullptr);
 
-    desc.addEphemeral("_shard_num", std::make_shared<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_shard_num", make_intrusive<DataTypeUInt32>(), "Deprecated. Use function shardNum instead", VirtualsMaterializationPlace::Reader);
 
     return desc;
 }
@@ -2744,6 +2744,7 @@ void registerStorageDistributed(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .supports_quantized_codec = true,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -3206,7 +3207,9 @@ void registerStorageRemote(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .supports_quantized_codec = true,
     };
 
     const String common_description = R"DOCS_MD(
