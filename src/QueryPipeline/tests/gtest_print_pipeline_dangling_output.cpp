@@ -18,7 +18,7 @@ namespace
 
 SharedHeader makeHeader()
 {
-    return std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), "x")});
+    return std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnUInt8::create(), DB::make_intrusive<DataTypeUInt8>(), "x")});
 }
 
 /// Minimal processor with a single output port. Used as the surviving upstream.

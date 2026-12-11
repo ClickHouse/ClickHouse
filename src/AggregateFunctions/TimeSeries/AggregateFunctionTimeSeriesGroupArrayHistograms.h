@@ -50,7 +50,7 @@ template <typename TimestampType>
 struct AggregateFunctionTimeSeriesGroupArrayHistogramsData
 {
     using TimestampColumnType = ColumnVectorOrDecimal<TimestampType>;
-    using Timestamps = typename TimestampColumnType::Container;
+    using TimestampsView = typename TimestampColumnType::ContainerView;
 
     /// Rows `offset` to `offset + size` of `source`, a tuple column held by `sources`, with the timestamps of the first and the last row.
     struct Range
@@ -77,7 +77,7 @@ struct AggregateFunctionTimeSeriesGroupArrayHistogramsData
     VectorWithMemoryTracking<ColumnTuple::Ptr> sources;
     RangesOrder ranges_order = RangesOrder::GloballySorted;
 
-    static const Timestamps & getTimestamps(const ColumnTuple & tuple)
+    static TimestampsView getTimestamps(const ColumnTuple & tuple)
     {
         return assert_cast<const TimestampColumnType &>(tuple.getColumn(TimeSeriesHistogramsColumns::getTimestampPosition())).getData();
     }
@@ -87,8 +87,8 @@ struct AggregateFunctionTimeSeriesGroupArrayHistogramsData
     {
         const auto & tuple = assert_cast<const ColumnTuple &>(*source);
         const auto & timestamps = getTimestamps(tuple);
-        const auto begin = timestamps.begin() + offset;
-        const auto end = begin + size;
+        const auto * const begin = timestamps.begin() + offset;
+        const auto * const end = begin + size;
         const TimestampType first = *begin;
         if (ranges_order != RangesOrder::None)
         {
@@ -290,8 +290,8 @@ public:
         const auto & array_type = typeid_cast<const DataTypeArray &>(*argument_types_[0]);
         const auto & tuple_type = typeid_cast<const DataTypeTuple &>(*array_type.getNestedType());
         if (tuple_type.hasExplicitNames())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type.getElements(), tuple_type.getElementNames()));
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type.getElements()));
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type.getElements(), tuple_type.getElementNames()));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type.getElements()));
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }

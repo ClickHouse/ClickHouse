@@ -111,7 +111,7 @@ When connecting to MySQL, you may encounter certificate errors like `x509: certi
 
 You have several options to resolve these issues:
 
-1. **Set the TLS Host field** - When the hostname in your connection differs from the certificate (common with AWS PrivateLink via Endpoint Service). Set "TLS Host (optional)" to match the certificate's Common Name (CN) or Subject Alternative Name (SAN).
+1. **Set the TLS Host field** - When the hostname in your connection differs from the certificate (common with AWS PrivateLink via Endpoint Service). Set "TLS Host (optional)" to a hostname in the certificate's Subject Alternative Name (SAN) list. The Common Name (CN) isn't used for this check.
 
 2. **Upload your Root CA** - For MySQL servers using internal Certificate Authorities or Google Cloud SQL in the default per-instance CA configuration. For more information on how to access Google Cloud SQL certificates, see [this section](/integrations/clickpipes/mysql/source/gcp#download-root-ca-certificate-gcp-mysql).
 
