@@ -2205,11 +2205,31 @@ to apply it to existing parts. `Compact` parts always use adaptive granularity.
 Compress in memory values of index granularity if it is possible
 )", 0) \
     DECLARE(Int64, merge_with_ttl_timeout, 3600 * 4, R"(
-Minimum delay in seconds before repeating a merge with delete TTL.
+Minimum delay in seconds before repeating a merge with delete TTL in the same partition.
+With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
     DECLARE(Int64, merge_with_recompression_ttl_timeout, 3600 * 4, R"(
-Minimum delay in seconds before repeating a merge with recompression TTL.
+Minimum delay in seconds before repeating a merge with recompression TTL in the same partition.
+With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
+    DECLARE(Bool, persist_ttl_merge_times, false, R"(
+Store the time of the last merge with delete TTL and of the last merge with recompression TTL in the
+`ttl.txt` file of the parts, and count `merge_with_ttl_timeout` and `merge_with_recompression_ttl_timeout`
+from it. Without it, the time is kept only in memory: after a server restart every partition with expired
+rows gets a TTL merge at once, and every replica of a `ReplicatedMergeTree` table counts the timeout
+from the TTL merges it assigned itself.
+
+When disabled, the stored times are ignored, and the merges and the mutations that write `ttl.txt` again
+do not carry them over to the new parts.
+
+Enable it only after all replicas are upgraded to a version that knows this setting: the older versions
+write `ttl.txt` without the time, so a TTL merge executed by them is not byte-identical to the same merge
+executed with this setting, and the replica that commits it later has to fetch the merged part.
+
+Use the same value on all replicas: `ALTER TABLE ... MODIFY SETTING` is not replicated, so use `ON CLUSTER`.
+With different values, a merged or mutated part can get a different checksum, and the replica has to fetch it.
+)", 0, \
+        {"26.10", false, false, "New setting to store the time of the last TTL merge in the parts, so that `merge_with_ttl_timeout` survives a restart."}) \
     DECLARE(Bool, ttl_only_drop_parts, false, R"(
 Controls whether data parts are fully dropped in MergeTree tables when all
 rows in that part have expired according to their `TTL` settings.
@@ -2416,9 +2436,25 @@ Disable FETCH PARTITION query for zero copy replication.
 )", 0) \
     DECLARE_WITH_ALIAS(Bool, enable_block_number_column, false, R"(
 Enable persisting column _block_number for each row.
+
+The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+<Note>
+Before disabling them, apply the lightweight updates that are not materialized yet with [`ALTER TABLE ... APPLY PATCHES`](/reference/statements/alter/apply-patches).
+Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
+</Note>
 )", 0, allow_experimental_block_number_column) \
     DECLARE(Bool, enable_block_offset_column, false, R"(
 Persists virtual column `_block_offset` on merges.
+
+The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+<Note>
+Before disabling them, apply the lightweight updates that are not materialized yet with [`ALTER TABLE ... APPLY PATCHES`](/reference/statements/alter/apply-patches).
+Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
+</Note>
 )", 0) \
     DECLARE(MergeTreePartMinMaxIndexColumns, part_minmax_index_columns, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY, R"(
 Selects which columns the per-part min-max index covers. Each value enables an additional group of columns on top of the previous one.

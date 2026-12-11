@@ -314,8 +314,11 @@ struct QueryPlanOptimizationSettings
     size_t max_parallel_replicas = 1;
     size_t automatic_parallel_replicas_mode;
     size_t min_bytes_per_task_for_reading;
+    /// The threshold in force, 0 if there is none. The automatic one is
+    /// `automatic_parallel_replicas_min_bytes_per_replica_thread` for each of `max_threads`.
     size_t automatic_parallel_replicas_min_bytes_per_replica;
     float automatic_parallel_replicas_max_duplicated_read_ratio;
+    size_t automatic_parallel_replicas_max_counted_ranges;
     float automatic_parallel_replicas_statistics_drift_ratio;
     bool automatic_parallel_replicas_remember_boundary = true;
     UInt64 automatic_parallel_replicas_undecided_retry_after_executions = 0;

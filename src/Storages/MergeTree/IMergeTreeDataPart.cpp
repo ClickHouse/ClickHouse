@@ -161,6 +161,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
+    extern const int BROKEN_PROJECTION;
 }
 
 namespace FailPoints
@@ -1635,6 +1636,49 @@ std::optional<Estimates> IMergeTreeDataPart::getEstimatesImpl(const NameSet & re
     return estimates;
 }
 
+bool IMergeTreeDataPart::areStatisticsCached(const NameSet & required_columns, const StatisticsCache * cache) const
+{
+    /// A part whose caches are cleared does not use the cache any more, see `loadStatistics`.
+    if (!cache || cleared_data_in_caches || required_columns.empty())
+        return false;
+
+    /// The index of the packed archive must not be read here: if it is not loaded yet, the statistics
+    /// of the part have not been read and the files of the uncached columns are assumed to exist.
+    const bool is_packed = checksums.has(String(ColumnsStatistics::FILENAME));
+    const PackedFilesReader * packed_reader = nullptr;
+    if (is_packed)
+    {
+        std::lock_guard lock(statistics_reader_mutex);
+        packed_reader = statistics_reader.get();
+    }
+
+    const auto & all_columns = getColumnsDescription();
+    const String part_path = getPathForCacheKey();
+
+    auto is_cached = [&](const String & column_name)
+    {
+        if (!all_columns.tryGet(column_name) || cache->contains(StatisticsCache::hash(part_path, column_name)))
+            return true;
+
+        const String filename = getStatisticsFilename(column_name);
+        if (is_packed)
+            return packed_reader && !packed_reader->exists(filename);
+        return !checksums.has(filename);
+    };
+
+    for (const auto & column_name : required_columns)
+    {
+        if (!is_cached(column_name))
+            return false;
+        /// `loadStatistics` also loads the statistics of the parent column of a `.null` subcolumn.
+        if (column_name.ends_with(".null")
+            && !is_cached(column_name.substr(0, column_name.size() - std::string_view(".null").size())))
+            return false;
+    }
+
+    return true;
+}
+
 std::optional<ColumnsStatistics> IMergeTreeDataPart::tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const
 {
     if (!cache || cleared_data_in_caches)
@@ -1910,7 +1954,15 @@ void IMergeTreeDataPart::loadProjections(
                         part->loadChecksums(require_columns_checksums);
                     }
                     else
+                    {
                         part->loadColumnsChecksumsIndexes(require_columns_checksums, check_consistency);
+                        if (String reason = getProjectionPartDeletedRowsReason(*part); !reason.empty())
+                        {
+                            LOG_WARNING(storage.log, "Will consider projection broken. Reason: {}", reason);
+                            has_broken_projection = true;
+                            part->setBrokenReason(reason, ErrorCodes::BROKEN_PROJECTION);
+                        }
+                    }
                 }
                 catch (...)
                 {
@@ -3054,7 +3106,17 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     SerializationInfoByName infos({});
     if (auto serialization_file = readFileIfExists(SERIALIZATION_FILE_NAME))
-        infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+    {
+        try
+        {
+            infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("While reading {} of part {}", SERIALIZATION_FILE_NAME, name);
+            throw;
+        }
+    }
 
     std::optional<int32_t> loaded_metadata_version;
     if (load_metadata_version)
@@ -4099,6 +4161,26 @@ bool IMergeTreeDataPart::hasBrokenProjection(const String & projection_name) con
     if (it == projection_parts.end())
         return false;
     return it->second->is_broken;
+}
+
+String IMergeTreeDataPart::getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const
+{
+    /// A normal projection part without `WHERE` has one row per visible row of its parent, so one not smaller than a parent
+    /// with `_row_exists` holds deleted rows, unless the mask has no zero.
+    if (projection_part.rows_count < rows_count || !hasLightweightDelete())
+        return {};
+
+    const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
+    const auto & projections = metadata_snapshot->getProjections();
+    if (!projections.has(projection_part.name))
+        return {};
+    const auto & projection = projections.get(projection_part.name);
+    if (projection.type != ProjectionDescription::Type::Normal || projection.where_clause_ast)
+        return {};
+
+    return fmt::format(
+        "Projection {} of part {} may contain lightweight-deleted rows written by an older version: it has as many rows as the part ({})",
+        projection_part.name, name, projection_part.rows_count);
 }
 
 void IMergeTreeDataPart::setBrokenReason(const String & message, int code) const
