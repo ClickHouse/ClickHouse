@@ -496,7 +496,7 @@ NamesAndTypesList getColumnsOfHudiAvroSchema(
 
     parq::FileMetaData file_metadata;
     file_metadata.__set_version(1);
-    file_metadata.__set_schema(schema.elements);
+    file_metadata.schema = std::move(schema.elements);
     file_metadata.__set_num_rows(0);
     file_metadata.__set_row_groups({});
 
