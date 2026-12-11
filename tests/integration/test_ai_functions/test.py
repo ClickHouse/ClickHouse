@@ -981,7 +981,7 @@ def test_provider_error_hides_configured_values(
     )
     for message in (error, logged):
         assert "HTTP 400" in message
-        assert "[REDACTED]" in message
+        assert "rejected credential [HIDDEN] at gateway" in message
         assert secret not in message
 
 
@@ -1041,8 +1041,8 @@ def test_custom_authorization_without_api_key(header_collection):
             "Duplicate AI HTTP header",
         ),
         ([("authorization", "header-secret")], "test-key", "Duplicate AI HTTP header"),
-        ([("content-length", "header-secret")], None, "manage HTTP header"),
-        ([("Transfer-Encoding", "header-secret")], None, "manage HTTP header"),
+        ([("content-length", "header-secret")], None, "cannot be set manually"),
+        ([("Transfer-Encoding", "header-secret")], None, "cannot be set manually"),
     ],
 )
 def test_custom_header_validation(header_collection, headers, api_key, expected):

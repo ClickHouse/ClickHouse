@@ -107,7 +107,7 @@ Any OpenAI-compatible API (e.g. vLLM, Ollama, LiteLLM) can be used by setting `p
 
 ### Custom HTTP headers {#custom-http-headers}
 
-For a gateway that authenticates with `x-api-key` instead of Bearer authentication,
+For a gateway that authenticates with a custom header (e.g. `x-api-key`) instead of Bearer authentication,
 omit `api_key` and supply the header in the named collection. Custom headers are
 sent with both text and embedding requests:
 
@@ -127,17 +127,10 @@ ALTER NAMED COLLECTION ai_gateway SET `headers.api_key.value` = 'replacement-key
 ```
 
 The same `headers` subtree can be set in a server-configured named collection.
-Header names are case-insensitive. Duplicate custom headers, or custom headers
-that conflict with a provider-generated authentication or API-version header,
-are rejected rather than silently replacing one another. To supply your own
-`Authorization` header for an OpenAI-compatible gateway, leave `api_key` unset.
+Header names are case-insensitive. Custom headers cannot duplicate another
+custom header or a provider-generated authentication or API-version header.
 All headers are validated by the server's `http_forbid_headers` policy, including
-the checks for invalid header names and CR/LF in values. Header values may contain
-credentials; keep them in the named collection rather than the function's
-parameter map.
-
-`Content-Length` and `Transfer-Encoding` are managed by the AI request transport
-and cannot be supplied as custom headers.
+the checks for invalid header names and CR/LF in values.
 
 ### Selecting credentials {#selecting-credentials}
 

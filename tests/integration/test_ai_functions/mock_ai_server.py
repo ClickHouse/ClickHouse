@@ -566,11 +566,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/v1/error_marker":
-            self._send_json(400, make_error_response("fixture-credential-marker"))
+            self._send_json(400, make_error_response("rejected credential fixture-credential-marker at gateway"))
             return
 
         if parsed.path == "/v1/raw_error_marker":
-            self._send_raw(400, b"fixture-credential-marker")
+            self._send_raw(400, b"rejected credential fixture-credential-marker at gateway")
             return
 
         if parsed.path == "/v1/error_control_chars":

@@ -3,6 +3,7 @@
 #include <Functions/AI/AnthropicProvider.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/HiddenSecret.h>
 #include <Interpreters/Context.h>
 
 #include <Poco/JSON/Parser.h>
@@ -10,6 +11,8 @@
 #include <Poco/String.h>
 
 #include <algorithm>
+#include <utility>
+#include <vector>
 
 namespace DB
 {
@@ -43,24 +46,47 @@ String IAIProvider::formatProviderError(int status_code, const String & response
         return value.substr(begin, value.find_last_not_of(" \t") - begin + 1);
     };
 
+    std::vector<std::string_view> secrets;
+    const auto remember_secret = [&](std::string_view value)
+    {
+        if (value.find_first_not_of(" \t") != std::string_view::npos && std::find(secrets.begin(), secrets.end(), value) == secrets.end())
+            secrets.push_back(value);
+    };
+    remember_secret(trim_http_whitespace(api_key));
+    for (const auto & header : custom_headers)
+    {
+        const auto value = trim_http_whitespace(header.value);
+        remember_secret(value);
+        if (Poco::icompare(header.name, "Authorization") != 0)
+            continue;
+        const auto scheme_end = value.find_first_of(" \t");
+        if (scheme_end != std::string_view::npos)
+            remember_secret(trim_http_whitespace(value.substr(scheme_end)));
+    }
+
     auto safe_text = [&](std::string_view text, size_t limit = std::string_view::npos)
     {
-        auto contains_value = [&](std::string_view value) { return !value.empty() && text.contains(value); };
-        if (contains_value(trim_http_whitespace(api_key)) || std::any_of(custom_headers.begin(), custom_headers.end(),
-                [&](const HTTPHeaderEntry & header)
-                {
-                    const auto value = trim_http_whitespace(header.value);
-                    if (contains_value(value))
-                        return true;
-                    if (Poco::icompare(header.name, "Authorization") != 0)
-                        return false;
-                    const auto scheme_end = value.find_first_of(" \t");
-                    if (scheme_end == std::string_view::npos)
-                        return false;
-                    return contains_value(value.substr(value.find_first_not_of(" \t", scheme_end)));
-                }))
-            return String("[REDACTED]");
-        return sanitize(text.substr(0, limit));
+        /// Find overlaps in the original text before replacing any secret.
+        std::vector<std::pair<size_t, size_t>> matches;
+        for (const auto secret : secrets)
+            for (size_t pos = text.find(secret); pos != std::string_view::npos && pos < limit; pos = text.find(secret, pos + 1))
+                matches.emplace_back(pos, pos + secret.size());
+
+        std::sort(matches.begin(), matches.end());
+        String safe;
+        size_t consumed = 0;
+        for (const auto & [start, end] : matches)
+        {
+            if (start >= consumed)
+            {
+                safe.append(text.substr(consumed, start - consumed));
+                safe.append(HIDDEN_SECRET);
+            }
+            consumed = std::max(consumed, end);
+        }
+        if (consumed < limit)
+            safe.append(text.substr(consumed, limit - consumed));
+        return sanitize(std::string_view(safe).substr(0, limit));
     };
 
     try
@@ -125,7 +151,7 @@ AIProviderPtr createAIProvider(
     for (const auto & header : custom_headers)
     {
         if (Poco::icompare(header.name, "Content-Length") == 0 || Poco::icompare(header.name, "Transfer-Encoding") == 0)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "AI functions manage HTTP header '{}' automatically", header.name);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "AI functions HTTP header '{}' cannot be set manually", header.name);
     }
     AIProviderPtr provider;
     if (provider_name == "openai")
