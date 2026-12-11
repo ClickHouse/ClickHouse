@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
 # Tag no-parallel: the failpoint is global, and the pause would stop the shipped plan of any other query.
 # Tag no-fasttest: a test that has to run alone is kept out of the fast test.
+# Tag no-random-detach: the `ALTER` would reattach the table while the paused query holds it, and wait for it forever.
 
 # Under plan-based parallel replicas (`parallel_replicas_plan_based`), a replica can deserialize the shipped plan after
 # a column changed its type. A column that only `PREWHERE` or a row policy reads is not in the output header of the
