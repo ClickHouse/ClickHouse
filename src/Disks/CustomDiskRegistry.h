@@ -7,7 +7,7 @@
 #include <base/extended_types.h>
 
 #include <condition_variable>
-#include <deque>
+#include <list>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -27,7 +27,27 @@ using DiskPtr = std::shared_ptr<IDisk>;
 /// table, ...), so it is not done in place.
 class CustomDiskRegistry
 {
+private:
+    struct DiskToShutdown
+    {
+        String name;
+        DiskPtr disk;
+        /// The node of `lingering_disks` (with the key `name`) for the disk if it is still referenced when it is shut down,
+        /// allocated in advance: a released disk is tracked until it is shut down, so nothing may throw on the way there.
+        std::map<String, DiskPtr>::node_type lingering_node;
+    };
+
 public:
+    /// A disk released with `release`, to be passed to `scheduleShutdown`. Everything its shutdown needs is allocated in
+    /// it already, so that the disk cannot be lost on the way, which would leave its name pending forever.
+    class PendingShutdown
+    {
+    private:
+        friend class CustomDiskRegistry;
+        /// Exactly one element, moved to `disks_to_shutdown` without allocating.
+        std::list<DiskToShutdown> disk_to_shutdown;
+    };
+
     CustomDiskRegistry();
     ~CustomDiskRegistry();
 
@@ -51,13 +71,14 @@ public:
     bool canRelease(const String & name) const;
     /// Removes the registration of the disk `name`, after `canRelease`. Until `scheduleShutdown` is
     /// done with the disk, `waitForShutdown` waits for it. `disk` (nullptr if there is no disk to release)
-    /// is retiring from here on, see `getRetiringDisks`, and has to be passed to `scheduleShutdown` then.
-    void release(const String & name, const DiskPtr & disk);
+    /// is retiring from here on, see `getRetiringDisks`, and the result has to be passed to `scheduleShutdown`.
+    /// If it throws, nothing is changed. The caller has to make every other change that may throw before it.
+    [[nodiscard]] PendingShutdown release(const String & name, DiskPtr disk);
 
     /// Shuts down a released disk in the background, after the disks scheduled before it, once nothing
     /// else uses it. A disk wraps the disks nested in its definition, which are released after it, so
-    /// they are scheduled after it as well. `disk` is nullptr if there was no disk to release.
-    void scheduleShutdown(const String & name, DiskPtr disk);
+    /// they are scheduled after it as well.
+    void scheduleShutdown(PendingShutdown pending);
     /// Waits until the disk `name` released earlier is no longer being shut down. A new disk created
     /// with the same name uses the same metadata and data, so it must not overlap with the old one.
     /// A released disk that is not shut down yet because something still references it is waited for
@@ -90,12 +111,6 @@ public:
     void shutdown();
 
 private:
-    struct DiskToShutdown
-    {
-        String name;
-        DiskPtr disk;
-    };
-
     CustomDiskRegistrationPtr getOrCreateLocked(const String & name, CustomDiskRegistrations & nested) TSA_REQUIRES(mutex);
     void run();
     void finishShutdown(DiskToShutdown disk_to_shutdown);
@@ -115,7 +130,7 @@ private:
     };
 
     std::map<String, RegistrationEntry> registrations TSA_GUARDED_BY(mutex);
-    std::deque<DiskToShutdown> disks_to_shutdown TSA_GUARDED_BY(mutex);
+    std::list<DiskToShutdown> disks_to_shutdown TSA_GUARDED_BY(mutex);
     std::condition_variable disks_to_shutdown_cv;
     /// The names of the released disks that are scheduled for shutdown or being shut down.
     std::multiset<String> names_pending_shutdown TSA_GUARDED_BY(mutex);
@@ -129,7 +144,7 @@ private:
     /// down, so it is retiring while its pointer has not expired.
     std::multimap<String, std::weak_ptr<IDisk>> retiring_disks TSA_GUARDED_BY(mutex);
     bool shutdown_called TSA_GUARDED_BY(mutex) = false;
-    /// Started on the first scheduled shutdown.
+    /// Started on the first release of a disk.
     std::unique_ptr<ThreadFromGlobalPoolNoTracingContextPropagation> thread TSA_GUARDED_BY(mutex);
 };
 

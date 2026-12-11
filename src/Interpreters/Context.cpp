@@ -9181,7 +9181,7 @@ CustomDiskRegistrationPtr Context::getCustomDiskRegistrationOfStoragePolicy(cons
 
 void Context::releaseCustomDisk(const String & name) const
 {
-    DiskPtr disk;
+    std::optional<CustomDiskRegistry::PendingShutdown> pending;
 
     {
         std::lock_guard lock(shared->storage_policies_mutex);
@@ -9191,21 +9191,20 @@ void Context::releaseCustomDisk(const String & name) const
             return;
 
         auto disk_selector = getDiskSelector(lock);
-        disk = disk_selector->tryGet(name);
-        if (disk)
-            const_cast<DiskSelector *>(disk_selector.get())->removeFromDiskMap(name);
+        DiskPtr disk = disk_selector->tryGet(name);
 
         /// The single-disk storage policy implicitly created for this disk in `getStoragePolicyFromDisk`.
         /// A policy from the configuration may have the same name, so remove only a policy consisting of this disk alone.
-        if (disk && shared->merge_tree_storage_policy_selector)
+        auto * policy_selector = const_cast<StoragePolicySelector *>(shared->merge_tree_storage_policy_selector.get());
+        String policy_name_to_remove;
+        if (disk && policy_selector)
         {
-            const auto policy_name = StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX + name;
-            auto * policy_selector = const_cast<StoragePolicySelector *>(shared->merge_tree_storage_policy_selector.get());
+            auto policy_name = StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX + name;
             if (auto policy = policy_selector->tryGet(policy_name))
             {
                 const auto policy_disks = policy->getDisks();
                 if (policy_disks.size() == 1 && policy_disks.front() == disk)
-                    policy_selector->remove(policy_name);
+                    policy_name_to_remove = std::move(policy_name);
             }
         }
 
@@ -9214,11 +9213,17 @@ void Context::releaseCustomDisk(const String & name) const
 
         /// From here on, a new disk with this name is created only after `scheduleShutdown` is done with this one.
         /// The disk becomes retiring here, under `storage_policies_mutex`, together with its removal from the selector,
-        /// so that `getOrCreateCustomDisk` always sees it in one of them until it is shut down.
-        shared->custom_disk_registry.release(name, disk);
+        /// so that `getOrCreateCustomDisk` always sees it in one of them until it is shut down. Everything that may throw
+        /// is done before: if `release` throws, nothing is changed, and nothing throws after it.
+        const bool has_disk = disk != nullptr;
+        pending.emplace(shared->custom_disk_registry.release(name, std::move(disk)));
+        if (has_disk)
+            const_cast<DiskSelector *>(disk_selector.get())->removeFromDiskMap(name);
+        if (!policy_name_to_remove.empty())
+            policy_selector->remove(policy_name_to_remove);
     }
 
-    shared->custom_disk_registry.scheduleShutdown(name, std::move(disk));
+    shared->custom_disk_registry.scheduleShutdown(std::move(*pending));
 }
 
 StoragePolicyPtr Context::getStoragePolicy(const String & name) const

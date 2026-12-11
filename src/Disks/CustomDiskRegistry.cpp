@@ -9,6 +9,7 @@
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 
+#include <algorithm>
 #include <chrono>
 
 namespace DB
@@ -161,14 +162,43 @@ bool CustomDiskRegistry::canRelease(const String & name) const
     return it != registrations.end() && it->second.registration.expired();
 }
 
-void CustomDiskRegistry::release(const String & name, const DiskPtr & disk)
+CustomDiskRegistry::PendingShutdown CustomDiskRegistry::release(const String & name, DiskPtr disk)
 {
+    /// Everything is allocated before anything is changed: once the name is pending, the disk has to reach
+    /// `scheduleShutdown`, otherwise `waitForShutdown` would wait for it forever.
+    PendingShutdown pending;
+    auto & disk_to_shutdown = pending.disk_to_shutdown.emplace_back();
+    disk_to_shutdown.name = name;
+    if (disk)
+    {
+        std::map<String, DiskPtr> node_source;
+        node_source.emplace(name, nullptr);
+        disk_to_shutdown.lingering_node = node_source.extract(node_source.begin());
+    }
+
     std::lock_guard lock(mutex);
 
-    registrations.erase(name);
-    names_pending_shutdown.insert(name);
+    if (disk && !shutdown_called && !thread)
+        thread = std::make_unique<ThreadFromGlobalPoolNoTracingContextPropagation>([this] { run(); });
+
+    auto pending_name = names_pending_shutdown.insert(name);
     if (disk)
-        retiring_disks.emplace(name, disk);
+    {
+        try
+        {
+            retiring_disks.emplace(name, disk);
+        }
+        catch (...)
+        {
+            names_pending_shutdown.erase(pending_name);
+            throw;
+        }
+    }
+
+    /// Nothing throws from here on.
+    registrations.erase(name);
+    disk_to_shutdown.disk = std::move(disk);
+    return pending;
 }
 
 void CustomDiskRegistry::rememberDefinitionLoadedFromExistingMetadata(UInt128 settings_hash)
@@ -183,45 +213,25 @@ bool CustomDiskRegistry::isDefinitionLoadedFromExistingMetadata(UInt128 settings
     return definitions_loaded_from_existing_metadata.contains(settings_hash);
 }
 
-void CustomDiskRegistry::scheduleShutdown(const String & name, DiskPtr disk)
+void CustomDiskRegistry::scheduleShutdown(PendingShutdown pending)
 {
-    DiskToShutdown disk_to_shutdown{name, std::move(disk)};
+    chassert(pending.disk_to_shutdown.size() == 1);
 
-    if (disk_to_shutdown.disk)
+    if (pending.disk_to_shutdown.front().disk)
     {
         std::lock_guard lock(mutex);
         if (!shutdown_called)
         {
-            try
-            {
-                if (!thread)
-                    thread = std::make_unique<ThreadFromGlobalPoolNoTracingContextPropagation>([this] { run(); });
-                disks_to_shutdown.push_back(std::move(disk_to_shutdown));
-            }
-            catch (...)
-            {
-                /// The thread could not be started (only the first release starts it). Something else may still
-                /// reference the disk, so it must not be dropped untracked: a new disk with this name would then
-                /// work with the same metadata and data while the old one is still running. Keep it as a lingering
-                /// disk instead. It is used again by a table or database with this name, like any other lingering
-                /// disk, and shut down by the thread started on the next release, or when the server shuts down.
-                /// The name is not left pending forever, otherwise `waitForShutdown` would never return.
-                if (disk_to_shutdown.disk)
-                {
-                    chassert(!lingering_disks.contains(name));
-                    lingering_disks[name] = std::move(disk_to_shutdown.disk);
-                }
-                removePendingName(name);
-                shutdown_finished_cv.notify_all();
-                throw;
-            }
+            /// Started by `release`, and taken away only by `shutdown`, which sets `shutdown_called`.
+            chassert(thread);
+            disks_to_shutdown.splice(disks_to_shutdown.end(), pending.disk_to_shutdown);
             disks_to_shutdown_cv.notify_one();
             return;
         }
     }
 
     /// There is nothing to shut down, or the server is shutting down and there is nothing to wait for anymore.
-    finishShutdown(std::move(disk_to_shutdown));
+    finishShutdown(std::move(pending.disk_to_shutdown.front()));
 }
 
 /// TSA_NO_THREAD_SAFETY_ANALYSIS because TSA does not support `std::unique_lock` used with `std::condition_variable`.
@@ -384,8 +394,11 @@ void CustomDiskRegistry::finishShutdown(DiskToShutdown disk_to_shutdown)
                 referenced = true;
                 LOG_DEBUG(log, "Custom disk {} is still referenced after being unregistered, it will be shut down when the references are gone",
                     backQuote(disk_to_shutdown.name));
-                chassert(!lingering_disks.contains(disk_to_shutdown.name));
-                lingering_disks[disk_to_shutdown.name] = std::move(disk);
+                /// The node was allocated by `release`, so that the disk stays tracked.
+                chassert(!disk_to_shutdown.lingering_node.empty() && disk_to_shutdown.lingering_node.key() == disk_to_shutdown.name);
+                disk_to_shutdown.lingering_node.mapped() = std::move(disk);
+                [[maybe_unused]] const auto inserted = lingering_disks.insert(std::move(disk_to_shutdown.lingering_node));
+                chassert(inserted.inserted);
                 disks_to_shutdown_cv.notify_one();
             }
         }
@@ -415,19 +428,31 @@ void CustomDiskRegistry::finishShutdown(DiskToShutdown disk_to_shutdown)
 void CustomDiskRegistry::shutdownUnreferencedLingeringDisks(std::unique_lock<std::mutex> & lock) TSA_NO_THREAD_SAFETY_ANALYSIS
 {
     std::vector<DiskToShutdown> unreferenced_disks;
-    for (auto it = lingering_disks.begin(); it != lingering_disks.end();)
+    try
     {
-        /// A disk is referenced by the disks wrapping it, so it is not taken together with them, but on a later check.
-        if (it->second.use_count() == 1)
+        /// A disk taken from `lingering_disks` has to be in `names_pending_shutdown` and in `unreferenced_disks`, so everything
+        /// is allocated before it is taken. If an allocation fails, the disk stays a lingering one and is checked again later.
+        unreferenced_disks.reserve(std::ranges::count_if(lingering_disks, [](const auto & lingering) { return lingering.second.use_count() == 1; }));
+        for (auto it = lingering_disks.begin(); it != lingering_disks.end() && unreferenced_disks.size() < unreferenced_disks.capacity();)
         {
-            names_pending_shutdown.insert(it->first);
-            unreferenced_disks.push_back({it->first, std::move(it->second)});
-            it = lingering_disks.erase(it);
+            /// A disk is referenced by the disks wrapping it, so it is not taken together with them, but on a later check.
+            if (it->second.use_count() == 1)
+            {
+                DiskToShutdown disk_to_shutdown{.name = it->first, .disk = nullptr, .lingering_node = {}};
+                names_pending_shutdown.insert(it->first);
+                disk_to_shutdown.disk = std::move(it->second);
+                it = lingering_disks.erase(it);
+                unreferenced_disks.push_back(std::move(disk_to_shutdown));
+            }
+            else
+            {
+                ++it;
+            }
         }
-        else
-        {
-            ++it;
-        }
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "while taking the unreferenced custom disks to shut down");
     }
 
     if (unreferenced_disks.empty())
