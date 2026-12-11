@@ -2067,8 +2067,10 @@ void RadixUniqExactRouteTransform::work()
     /// A constant is routed once. An empty chunk of it routes nothing, so that the rows stay at zero.
     if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
         column = column_const->empty() ? column_const->getDataColumnPtr()->cloneEmpty() : column_const->getDataColumnPtr();
-    /// Only the values that the rows of a replicated column refer to are routed, each of them once.
-    if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
+    /// Only the values that the rows of a replicated column refer to are routed, each of them once,
+    /// if the rows repeat enough for it to pay off. Otherwise the column is converted to a full one below.
+    if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get());
+        column_replicated && column_replicated->hasManyRepeatedRows(0, column_replicated->size()))
     {
         const size_t num_rows = column_replicated->size();
         column = column_replicated->getUsedValues(0, num_rows);

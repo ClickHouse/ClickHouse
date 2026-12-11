@@ -220,6 +220,13 @@ public:
     /// (`uniq`, `min`, a set) takes them instead of the rows.
     [[nodiscard]] ColumnPtr getUsedValues(size_t start, size_t length) const;
 
+    /// Whether it is worth asking for the used values of the rows `[start, start + length)` instead of the rows:
+    /// an estimate, see `ColumnIndex::hasManyRepeatedRows`.
+    [[nodiscard]] bool hasManyRepeatedRows(size_t start, size_t length) const
+    {
+        return indexes.hasManyRepeatedRows(start, start + length, nested_column->size());
+    }
+
     /// Frees the insertion cache once no more inserts from other ColumnReplicated are expected.
     void dropInsertionCache();
 
@@ -287,7 +294,8 @@ struct ReplicatedRowsGroups
 };
 
 /// Groups the rows by the columns at `key_positions`, if every one of them is either constant or replicated,
-/// there is a replicated one, and all the replicated ones have common indexes.
+/// there is a replicated one, all the replicated ones have common indexes, and many of the rows are estimated to repeat
+/// (see `ColumnIndex::hasManyRepeatedRows`): otherwise the grouping would cost more than it saves.
 std::optional<ReplicatedRowsGroups> groupRowsOfReplicatedColumns(const Columns & columns, size_t num_rows, std::span<const size_t> key_positions);
 
 /// Leaves the first `max_rows_in_group` rows of every group, in all the columns. Returns the number of the rows left.

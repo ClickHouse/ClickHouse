@@ -990,6 +990,9 @@ std::optional<ReplicatedRowsGroups> groupRowsOfReplicatedColumns(const Columns &
 
     chassert(replicated->size() == num_rows);
 
+    if (!replicated->hasManyRepeatedRows(0, num_rows))
+        return {};
+
     ReplicatedRowsGroups groups;
     const auto used = replicated->getIndexes().getUsedRows(0, num_rows, replicated->getNestedColumn()->size(), &groups.group_of_row);
     groups.num_groups = used.rows->size();

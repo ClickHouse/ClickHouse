@@ -6,6 +6,9 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashMap.h>
 
+#include <algorithm>
+#include <array>
+
 namespace DB
 {
 
@@ -594,6 +597,44 @@ ColumnIndex::UsedRows ColumnIndex::getUsedRows(size_t start, size_t end, size_t 
         is_identity = rows[i] == i;
 
     return {.rows = std::move(rows_column), .is_identity = is_identity};
+}
+
+bool ColumnIndex::hasManyRepeatedRows(size_t start, size_t end, size_t indexed_data_size) const
+{
+    const size_t num_rows = end - start;
+    if (num_rows < 2)
+        return false;
+
+    /// There are not enough rows of the indexed data for more than a half of the rows to differ.
+    if (indexed_data_size <= num_rows / 2)
+        return true;
+
+    /// Otherwise look at a few windows of adjacent rows, spread over the range. The rows that a join or an array join
+    /// repeats are adjacent, and the rows of a small dictionary repeat within a window as well.
+    static constexpr size_t window_size = 64;
+    static constexpr size_t max_windows = 8;
+
+    const size_t rows_in_window = std::min(num_rows, window_size);
+    const size_t num_windows = std::min(num_rows / rows_in_window, max_windows);
+
+    size_t repeated = 0;
+    auto count = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    {
+        const auto & data = getIndexesData<CurIndexType>();
+        std::array<CurIndexType, window_size> window{};
+        for (size_t i = 0; i < num_windows; ++i)
+        {
+            /// The first window is at the beginning of the range and the last one is at its end.
+            const size_t offset = num_windows == 1 ? 0 : i * (num_rows - rows_in_window) / (num_windows - 1);
+            std::copy_n(data.data() + start + offset, rows_in_window, window.begin());
+            std::sort(window.begin(), window.begin() + rows_in_window);
+            const auto different_end = std::unique(window.begin(), window.begin() + rows_in_window);
+            repeated += rows_in_window - static_cast<size_t>(different_end - window.begin());
+        }
+    };
+    callForType(std::move(count), size_of_type);
+
+    return repeated * 2 >= rows_in_window * num_windows;
 }
 
 bool ColumnIndex::containsDefault() const
