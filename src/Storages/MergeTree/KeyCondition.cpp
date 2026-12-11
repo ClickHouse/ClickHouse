@@ -2516,8 +2516,8 @@ static bool tryNormalizeTextConstantForZonelessDateTimeInput(
 
     constant.column = ColumnTuple::create(element_columns);
     constant.type = constant_tuple->hasExplicitNames()
-        ? std::make_shared<DataTypeTuple>(element_types, constant_tuple->getElementNames())
-        : std::make_shared<DataTypeTuple>(element_types);
+        ? make_intrusive<DataTypeTuple>(element_types, constant_tuple->getElementNames())
+        : make_intrusive<DataTypeTuple>(element_types);
     return true;
 }
 
