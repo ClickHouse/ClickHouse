@@ -24,12 +24,6 @@ function wait_for()
     return 1
 }
 
-# Prints `$1: 1` once the query `$2` returns 1, or `$1: 0` after 60 seconds.
-function expect_eventually()
-{
-    if wait_for "$2" > /dev/null; then echo "$1: 1"; else echo "$1: 0"; fi
-}
-
 # Waits until `main` and a reader of the distributed query `$1` run.
 function wait_for_running_tasks()
 {
@@ -56,6 +50,16 @@ function run_case()
     expected=$($CLICKHOUSE_CLIENT --query "$query SETTINGS make_distributed_plan = 0")
     actual=$($CLICKHOUSE_CLIENT --query_id "$id" --query "$query SETTINGS $DISTRIBUTED_PLAN_SETTINGS$settings")
     CASES+=("('$name', '$id', $([[ $actual == "$expected" ]] && echo 1 || echo 0))")
+}
+
+# Runs the query `$2` with the settings `$3` distributed, and `$4` (or the same query) locally, as the case `$1`; also keeps the
+# unique id of the distributed query, which the workers log.
+function run_case_with_unique_id()
+{
+    local name=$1 query=$2 settings=$3 local_query=${4:-$2} id="${CASE_RUN}_${#CASES[@]}" expected actual
+    expected=$($CLICKHOUSE_CLIENT --query "$local_query SETTINGS make_distributed_plan = 0")
+    actual=$($CLICKHOUSE_CLIENT --query_id "$id" --query "$query SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $settings" 2>&1)
+    CASES+=("('$name', '$id', '$(unique_id_of "$id")', $([[ $actual == "$expected" ]] && echo 1 || echo 0))")
 }
 
 # Prints a table of the cases, a row each: the coordinator's profile events, its task queries, and whether the result equals

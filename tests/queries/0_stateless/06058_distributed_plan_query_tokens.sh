@@ -33,16 +33,6 @@ $CLICKHOUSE_CLIENT --query "INSERT INTO t_query_tokens SELECT number % 1000, num
 
 AGGREGATION="SELECT count(), sum(c) FROM (SELECT k, count() AS c FROM t_query_tokens GROUP BY k)"
 COMMON="distributed_plan_default_reader_bucket_count = 4, distributed_plan_force_shuffle_aggregation = 1"
-CASES=()
-
-# Runs the query `$2` with the settings `$3` distributed, and `$4` (or the same query) locally, as the case `$1`.
-function run_token_case()
-{
-    local name=$1 query=$2 settings=$3 local_query=${4:-$2} id="${CASE_RUN}_${#CASES[@]}" expected actual
-    expected=$($CLICKHOUSE_CLIENT --query "$local_query SETTINGS make_distributed_plan = 0")
-    actual=$($CLICKHOUSE_CLIENT --query_id "$id" --query "$query SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $settings" 2>&1)
-    CASES+=("('$name', '$id', '$(unique_id_of "$id")', $([[ $actual == "$expected" ]] && echo 1 || echo 0))")
-}
 
 # Prints the cases whose names are `$@`, a row each.
 function print_token_cases()
@@ -73,11 +63,11 @@ function print_token_cases()
         FORMAT PrettyCompactMonoBlock"
 }
 
-run_token_case "plain" "$AGGREGATION" "$COMMON"
+run_case_with_unique_id "plain" "$AGGREGATION" "$COMMON"
 
 # A lease of 3 s, so the entry the lost reply left behind expires soon.
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_open_query_reply_lost"
-run_token_case "open_reply_lost" "$AGGREGATION" "$COMMON, distributed_plan_worker_query_lease_ms = 3000"
+run_case_with_unique_id "open_reply_lost" "$AGGREGATION" "$COMMON, distributed_plan_worker_query_lease_ms = 3000"
 UNUSED_ID=$(unique_id_of "${CASE_RUN}_1")
 wait_for "SELECT count() > 0 FROM $TEXT_LOG AND message LIKE 'Dropped expired query $UNUSED_ID under token %'" > /dev/null
 
@@ -89,7 +79,7 @@ print_token_cases plain open_reply_lost
 
 # A lease of 3 s. The readers of the first half of the table are fast, so a worker is idle for seconds while the coordinator
 # waits for the other half to be written to the persisted exchange; the status poll keeps the query open there.
-run_token_case "renewed_while_waiting" "SELECT count(), sum(v) FROM t_query_tokens WHERE v < 50000 OR sleepEachRow(0.0001) = 0" \
+run_case_with_unique_id "renewed_while_waiting" "SELECT count(), sum(v) FROM t_query_tokens WHERE v < 50000 OR sleepEachRow(0.0001) = 0" \
     "$SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 2, distributed_plan_force_exchange_kind = 'Persisted',
         distributed_plan_worker_query_lease_ms = 3000" \
     "SELECT count(), sum(v) FROM t_query_tokens"
@@ -116,8 +106,12 @@ LOST_LINES="SELECT countIf(message LIKE 'Opened query %') AS opened,
         countIf(message LIKE 'The last task of query % has ended after its cleanup') AS ended_after_cleanup
     FROM $TEXT_LOG AND message LIKE '%uery $(unique_id_of "$LOST_ID") under token %'"
 wait_for "SELECT opened > 0 AND ended_after_cleanup = opened FROM ($LOST_LINES)" > /dev/null
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
 
 echo "-- cancel_query_lost: no worker gets cancel_query (cancelled = 0), so the readers still run at the cleanup on every worker"
-echo "-- (cleaned_up_while_running = opened); the cleanup cancels them, and each worker drops the query once they have ended"
-echo "-- (ended_after_cleanup = opened)."
-$CLICKHOUSE_CLIENT --query "$LOST_LINES SETTINGS output_format_pretty_row_numbers = 0 FORMAT PrettyCompactMonoBlock"
+echo "-- (cleaned_up_while_running = opened); the cleanup cancels them, so they stop long before their 25 s (readers_cut_short = 1),"
+echo "-- and each worker drops the query once they have ended (ended_after_cleanup = opened)."
+$CLICKHOUSE_CLIENT --query "SELECT *, (SELECT count() > 0 AND max(query_duration_ms) < 20000 FROM system.query_log
+        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
+            AND initial_query_id = '$LOST_ID' AND query_id != initial_query_id AND query LIKE 'stage_0_%') AS readers_cut_short
+    FROM ($LOST_LINES) SETTINGS output_format_pretty_row_numbers = 0 FORMAT PrettyCompactMonoBlock"

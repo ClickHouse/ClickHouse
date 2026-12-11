@@ -33,15 +33,6 @@ $CLICKHOUSE_CLIENT --query "INSERT INTO t_status_polls SELECT number % 1000, num
 AGGREGATION="SELECT count(), sum(c) FROM (SELECT k, count() AS c FROM t_status_polls GROUP BY k)"
 COMMON="distributed_plan_default_reader_bucket_count = 8, distributed_plan_force_shuffle_aggregation = 1"
 
-# Runs the query `$2` with the settings `$3` distributed, and `$4` (or the same query) locally, as the case `$1`.
-function run_poll_case()
-{
-    local name=$1 query=$2 settings=$3 local_query=${4:-$2} id="${CASE_RUN}_${#CASES[@]}" expected actual
-    expected=$($CLICKHOUSE_CLIENT --query "$local_query SETTINGS make_distributed_plan = 0")
-    actual=$($CLICKHOUSE_CLIENT --query_id "$id" --query "$query SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $settings" 2>&1)
-    CASES+=("('$name', '$id', '$(unique_id_of "$id")', $([[ $actual == "$expected" ]] && echo 1 || echo 0))")
-}
-
 # Prints the cases of the test run, a row each.
 function print_poll_cases()
 {
@@ -71,15 +62,15 @@ function print_poll_cases()
         FORMAT PrettyCompactMonoBlock"
 }
 
-run_poll_case "plain" "$AGGREGATION" "$COMMON"
+run_case_with_unique_id "plain" "$AGGREGATION" "$COMMON"
 
 # The readers of the first half of the table are fast, and the slow readers of the other half run for seconds after them.
-run_poll_case "waves" "SELECT count(), sum(v) FROM t_status_polls WHERE v < 50000 OR sleepEachRow(0.0001) = 0" \
+run_case_with_unique_id "waves" "SELECT count(), sum(v) FROM t_status_polls WHERE v < 50000 OR sleepEachRow(0.0001) = 0" \
     "$SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 2, distributed_plan_force_exchange_kind = 'Persisted'" \
     "SELECT count(), sum(v) FROM t_status_polls"
 
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_status_reply_lost"
-run_poll_case "reply_lost" "$AGGREGATION" "$COMMON"
+run_case_with_unique_id "reply_lost" "$AGGREGATION" "$COMMON"
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_status_reply_lost"
 
 echo "-- The coordinator applies the final status of every task once (ended = tasks), and every task is erased once on its worker,"
