@@ -6,6 +6,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
+#include <Common/iota.h>
 #include <Common/typeid_cast.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -28,7 +29,6 @@
 #include <deque>
 #include <limits>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <utility>
 
@@ -491,7 +491,7 @@ void MergeTextIndexesTask::PositionsMerge::append(size_t source_idx, size_t coun
         {
             const size_t block_idx = reader.next_rank / block_size;
             block_ranks.resize(reader.directory.docsInBlock(block_idx));
-            std::iota(block_ranks.begin(), block_ranks.end(), UInt32{0});
+            iota(block_ranks.data(), block_ranks.size(), UInt32{0});
 
             reader.offsets.resize(1);
             reader.offsets[0] = 0;
