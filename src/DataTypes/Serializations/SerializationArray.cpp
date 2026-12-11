@@ -29,7 +29,6 @@ namespace ErrorCodes
     extern const int TOO_LARGE_ARRAY_SIZE;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
-    extern const int SIZES_OF_ARRAYS_DONT_MATCH;
 }
 
 UInt128 SerializationArray::getHash(const SerializationPtr & nested_)
@@ -557,8 +556,9 @@ bool finishArrayRow(IColumn & column, size_t size)
             return true;
 
         column_fixed_array->getData().popBack(size);
+        /// A parse error, so that the input formats can skip such a row with `input_format_allow_errors_num`.
         if constexpr (throw_exception)
-            throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+            throw Exception(ErrorCodes::CANNOT_READ_ARRAY_FROM_TEXT,
                 "Cannot read array of size {} as FixedArray({}, ...): the sizes don't match", size, n);
         return false;
     }

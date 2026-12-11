@@ -19,10 +19,10 @@ SELECT [1, 2, 3]::FixedArray(3, UInt8)::Array(Float64) AS x, toTypeName(x);
 SELECT [[1, 2], [3, 4]]::FixedArray(2, 2, UInt8)::Array(Array(String)) AS x, toTypeName(x);
 SELECT [1, 2, 3]::FixedArray(3, UInt8)::FixedArray(3, Float32) AS x, toTypeName(x);
 SELECT [1, 2, 3]::FixedArray(3, UInt8)::String;
-SELECT [1, 2]::FixedArray(3, UInt8); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH, TYPE_MISMATCH }
+SELECT [1, 2]::FixedArray(3, UInt8); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH, TYPE_MISMATCH, CANNOT_READ_ARRAY_FROM_TEXT }
 SELECT materialize([1, 2])::FixedArray(3, UInt8); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
 SELECT [1, 2, 3]::FixedArray(3, UInt8)::FixedArray(2, UInt8); -- { serverError TYPE_MISMATCH }
-SELECT CAST('[1,2]', 'FixedArray(3, UInt8)'); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+SELECT CAST('[1,2]', 'FixedArray(3, UInt8)'); -- { serverError CANNOT_READ_ARRAY_FROM_TEXT }
 SELECT [1]::FixedArray(0, UInt8); -- { serverError ARGUMENT_OUT_OF_BOUND }
 SELECT [1]::FixedArray(1000000, 1000000, UInt8); -- { serverError ARGUMENT_OUT_OF_BOUND }
 SELECT NULL::Nullable(FixedArray(1, UInt8)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
@@ -52,7 +52,7 @@ SET allow_experimental_fixed_array_type = 1;
 CREATE TABLE t_fixed_array (id UInt64, v FixedArray(4, Float32), m FixedArray(2, 3, UInt8), s FixedArray(2, String), n FixedArray(2, Nullable(Int32)))
 ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
 INSERT INTO t_fixed_array VALUES (1, [1, 2, 3, 4], [[1, 2, 3], [4, 5, 6]], ['a', 'b'], [1, NULL]), (2, [5, 6, 7, 8], [[7, 8, 9], [10, 11, 12]], ['c', 'dd'], [NULL, 2]);
-INSERT INTO t_fixed_array VALUES (3, [1, 2, 3], [[1, 2, 3], [4, 5, 6]], ['a', 'b'], [1, 2]); -- { error SIZES_OF_ARRAYS_DONT_MATCH }
+INSERT INTO t_fixed_array VALUES (3, [1, 2, 3], [[1, 2, 3], [4, 5, 6]], ['a', 'b'], [1, 2]); -- { error SIZES_OF_ARRAYS_DONT_MATCH, CANNOT_READ_ARRAY_FROM_TEXT }
 INSERT INTO t_fixed_array SELECT number + 10, [number, number, number, number], [[1, 2, 3], [4, 5, 6]], ['x', toString(number)], [number, NULL] FROM numbers(3);
 SELECT * FROM t_fixed_array ORDER BY id;
 SELECT id, v[2], m[2], m[2, 1], s[2], n[1] FROM t_fixed_array ORDER BY id;
@@ -80,6 +80,6 @@ SELECT [[1, 2], [3, 4]]::FixedArray(2, 2, UInt8) AS m, ['a', 'b']::FixedArray(2,
 SELECT [[1, 2], [3, 4]]::FixedArray(2, 2, UInt8) AS m FORMAT CSV;
 SELECT * FROM format(JSONEachRow, 'm FixedArray(2, 2, UInt8)', '{"m": [[1, 2], [3, 4]]}');
 SELECT * FROM format(CSV, 'm FixedArray(2, UInt8)', '"[1,2]"');
-SELECT * FROM format(JSONEachRow, 'm FixedArray(2, 2, UInt8)', '{"m": [[1, 2], [3]]}'); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+SELECT * FROM format(JSONEachRow, 'm FixedArray(2, 2, UInt8)', '{"m": [[1, 2], [3]]}'); -- { serverError CANNOT_READ_ARRAY_FROM_TEXT }
 SELECT x FROM format(RowBinary, 'x FixedArray(3, UInt8)', unhex('010203'));
 SELECT CAST([1, 2]::FixedArray(2, UInt8), 'Dynamic') AS d, dynamicType(d);
