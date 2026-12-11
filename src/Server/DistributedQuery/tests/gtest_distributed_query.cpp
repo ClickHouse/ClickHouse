@@ -471,6 +471,7 @@ void registerGatherReceiveStep(QueryPlanStepRegistry & registry);
 void registerJoinStep(QueryPlanStepRegistry & registry);
 void registerFilterStep(QueryPlanStepRegistry & registry);
 void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry);
+void registerExpressionStep(QueryPlanStepRegistry & registry);
 
 }
 
@@ -492,6 +493,9 @@ void registerPlanSteps()
         registerPrintTSVStep(registry);
         registerFilterStep(registry);
         registerBuildRuntimeFilterStep(registry);
+        /// The JOIN of `createHashJoinQueryPlan` has two keys, so it gets a runtime filter on the tuple of the keys
+        /// (`join_runtime_filter_on_composite_key`), and the tuple of the build side is calculated by an `Expression` step.
+        registerExpressionStep(registry);
     });
 }
 
