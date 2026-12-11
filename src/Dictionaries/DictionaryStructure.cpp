@@ -122,7 +122,7 @@ DictionaryStructure::DictionaryStructure(const Poco::Util::AbstractConfiguration
 DataTypes DictionaryStructure::getKeyTypes() const
 {
     if (id)
-        return {std::make_shared<DataTypeUInt64>()};
+        return {make_intrusive<DataTypeUInt64>()};
 
     const auto & key_attributes = *key;
     size_t key_attributes_size = key_attributes.size();

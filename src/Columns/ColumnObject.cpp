@@ -1080,8 +1080,10 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
     std::sort(src_dynamic_paths_for_shared_data.begin(), src_dynamic_paths_for_shared_data.end());
 
     /// Check if src object doesn't have any paths in shared data in specified range.
-    const auto & src_shared_data_offsets = src_object_column.getSharedDataOffsets();
-    if (src_shared_data_offsets[static_cast<ssize_t>(start) - 1] == src_shared_data_offsets[static_cast<ssize_t>(start) + length - 1])
+    /// The offsets of the source are not kept in a variable across the insertion,
+    /// because the source can be this column, and then the insertion moves them.
+    if (auto src_shared_data_offsets = src_object_column.getSharedDataOffsets();
+        src_shared_data_offsets[static_cast<ssize_t>(start) - 1] == src_shared_data_offsets[static_cast<ssize_t>(start) + length - 1])
     {
         size_t current_size = size();
 
@@ -1123,6 +1125,7 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
         size_t current_size = shared_data_offsets.size();
         /// Use separate index to iterate over sorted src_dynamic_paths_for_shared_data.
         size_t src_dynamic_paths_for_shared_data_index = 0;
+        auto src_shared_data_offsets = src_object_column.getSharedDataOffsets();
         size_t offset = src_shared_data_offsets[static_cast<ssize_t>(row) - 1];
         size_t end = src_shared_data_offsets[row];
         for (size_t i = offset; i != end; ++i)
@@ -1570,6 +1573,12 @@ void ColumnObject::deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in
         /// Deserialize binary value and try to insert it to dynamic paths or shared data.
         size_t value_size = 0;
         readBinaryLittleEndian<size_t>(value_size, in);
+        if (in.available() < value_size)
+            throw Exception(
+                ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF,
+                "Attempt to read {} bytes for the value size, but only {} bytes are available",
+                value_size,
+                in.available());
 
         /// `serializeDynamicPathsAndSharedDataIntoArena` writes every path of a row once. A path repeated
         /// in the row would get several values in a column of a dynamic path, or break the order of shared data.
@@ -1577,28 +1586,34 @@ void ColumnObject::deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in
         if (typed_paths.contains(path))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Typed path '{}' in dynamic paths of a serialized value of JSON column", path);
 
+        /// The value takes exactly `value_size` bytes, as written by `serializeDynamicPathsAndSharedDataIntoArena`.
+        auto deserialize_dynamic_value = [&](IColumn & column)
+        {
+            const size_t value_start = in.count();
+            getDynamicSerialization()->deserializeBinary(column, in, getDefaultFormatSettings());
+            const size_t read_size = in.count() - value_start;
+            if (read_size != value_size)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The value of path '{}' in a serialized value of JSON column has {} bytes, but its size is {}",
+                    path, read_size, value_size);
+        };
+
         /// Check if we have this path in dynamic paths.
         if (auto dynamic_it = dynamic_paths.find(path); dynamic_it != dynamic_paths.end())
         {
             if (dynamic_it->second->size() != current_size)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Duplicate path '{}' in a serialized value of JSON column", path);
-            getDynamicSerialization()->deserializeBinary(*dynamic_it->second, in, getDefaultFormatSettings());
+            deserialize_dynamic_value(*dynamic_it->second);
         }
         /// Try to add a new dynamic path.
         else if (auto * dynamic_path_column = tryToAddNewDynamicPath(path))
         {
-            getDynamicSerialization()->deserializeBinary(*dynamic_path_column, in, getDefaultFormatSettings());
+            deserialize_dynamic_value(*dynamic_path_column);
         }
         /// Limit on dynamic paths is reached, add this path to shared data.
         /// Serialized paths are sorted, so we can insert right away.
         else
         {
-            if (in.available() < value_size)
-                throw Exception(
-                    ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF,
-                    "Attempt to read {} bytes for the value size, but only {} bytes are available",
-                    value_size,
-                    in.available());
             if (shared_data_paths->size() > shared_data_row_start && shared_data_paths->getDataAt(shared_data_paths->size() - 1) >= path)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "Paths of a serialized value of JSON column are not sorted or have duplicates (at path '{}')", path);
