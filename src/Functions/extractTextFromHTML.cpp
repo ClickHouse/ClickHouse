@@ -2,6 +2,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Functions/extractTextFromHTML.h>
 #include <base/find_symbols.h>
 #include <Common/StringUtils.h>
 
@@ -289,6 +290,11 @@ size_t extract(const char * __restrict src, size_t size, char * __restrict dst)
 
 }
 
+size_t extractTextFromHTML(const char * src, size_t size, char * dst)
+{
+    return extract(src, size, dst);
+}
+
 
 class FunctionExtractTextFromHTML final : public IFunction
 {
@@ -312,8 +318,8 @@ public:
         if (!src)
              throw Exception(ErrorCodes::ILLEGAL_COLUMN, "First argument for function {} must be string.", getName());
 
-        const ColumnString::Chars & src_chars = src->getChars();
-        const ColumnString::Offsets & src_offsets = src->getOffsets();
+        ColumnString::CharsView src_chars = src->getChars();
+        ColumnString::OffsetsView src_offsets = src->getOffsets();
 
         auto res = ColumnString::create();
 
