@@ -46,6 +46,7 @@
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/exists.h>
 #include <Columns/validateColumnType.h>
 #include <Interpreters/castColumn.h>
@@ -1514,8 +1515,8 @@ static QueryTreeNodePtr buildScalarInComparison(
 {
     if (compare_nulls)
     {
-        if (canContainNull(*left_argument->getResultType())
-            || canContainNull(*right_argument->getResultType()))
+        if (hasTypeThatCanContainNulls(left_argument->getResultType())
+            || hasTypeThatCanContainNulls(right_argument->getResultType()))
         {
             if (isCheapInOperand(left_argument) && isCheapInOperand(right_argument))
             {
@@ -1959,16 +1960,7 @@ static QueryTreeNodePtr buildNumericScalarInComparison(
                     "multiply", {float_value, std::make_shared<ConstantNode>(Field{std::ldexp(1.0, static_cast<int>(scale))})}, context);
                 auto exact_equal = buildResolvedFunction("equals", {std::move(quotient), scaled_float}, context);
                 auto exact_match = buildResolvedFunction("and", {std::move(divisible), std::move(exact_equal)}, context);
-                if (!scale)
-                    result = std::move(exact_match);
-                else
-                {
-                    auto truncated = buildResolvedFunction("trunc", {scaled_float}, context);
-                    auto scaled_is_integral = buildResolvedFunction("equals", {scaled_float, std::move(truncated)}, context);
-                    auto fractional_match = buildResolvedFunction(
-                        "and", {buildResolvedFunction("not", {std::move(scaled_is_integral)}, context), build_cast_comparison()}, context);
-                    result = buildResolvedFunction("or", {std::move(exact_match), std::move(fractional_match)}, context);
-                }
+                result = std::move(exact_match);
 
                 if (decimal_type->getTypeId() == TypeIndex::Decimal64)
                 {
@@ -3559,15 +3551,22 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     /// of the constant path.
                     QueryTreeNodePtr right_argument = fn_args[1];
                     const auto & left_type = in_first_argument->getResultType();
-                    if (!left_type->onlyNull() && !isTuple(removeNullable(left_type)))
+                    const auto & rhs_type = non_const_set_candidate->getResultType();
+                    const bool left_is_tuple = isTuple(removeNullable(left_type));
+                    if (left_is_tuple
+                        && isStringOrFixedString(removeNullable(removeLowCardinality(rhs_type)))
+                        && !tryGetLeastSupertype(DataTypes{left_type, rhs_type}))
                     {
-                        const auto & right_type = non_const_set_candidate->getResultType();
+                        right_argument = castNodeToType(right_argument, left_type, scope);
+                    }
+                    else if (!left_type->onlyNull() && !left_is_tuple)
+                    {
                         const bool is_number_comparison = isNumber(removeNullable(removeLowCardinality(left_type)))
-                            && isNumber(removeNullable(removeLowCardinality(right_type)));
-                        if (!is_number_comparison && !tryGetLeastSupertype(DataTypes{left_type, right_type}))
+                            && isNumber(removeNullable(removeLowCardinality(rhs_type)));
+                        if (!is_number_comparison && !tryGetLeastSupertype(DataTypes{left_type, rhs_type}))
                         {
                             DataTypePtr cast_elements_to = left_type;
-                            if (isNullableOrLowCardinalityNullable(right_type) || !compare_nulls)
+                            if (isNullableOrLowCardinalityNullable(rhs_type) || !compare_nulls)
                                 cast_elements_to = makeNullableOrLowCardinalityNullableSafe(cast_elements_to);
                             right_argument = castNodeToType(right_argument, cast_elements_to, scope);
                         }
