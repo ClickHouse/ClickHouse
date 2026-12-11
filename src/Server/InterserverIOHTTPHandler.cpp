@@ -104,28 +104,35 @@ void InterserverIOHTTPHandler::handleRequest(HTTPServerRequest & request, HTTPSe
         HTMLForm params(server.context()->getSettingsRef(), request);
         const auto endpoint = server.context()->getInterserverIOHandler().tryGetEndpoint(params.get("endpoint", ""));
         const auto server_credentials = server.context()->getInterserverCredentials();
-        if (!endpoint)
+        String principal;
+        try
         {
-            /// Authenticate before reporting a missing endpoint.
-            InterserverCredentials::checkBasicAuthentication(request, server_credentials.get());
-            throw Exception(ErrorCodes::NO_SUCH_INTERSERVER_IO_ENDPOINT, "No interserver IO endpoint named {}", params.get("endpoint"));
+            if (endpoint)
+                principal = endpoint->authenticate(request, server_credentials.get());
+            else
+                /// Authenticate before reporting a missing endpoint.
+                InterserverCredentials::checkBasicAuthentication(request, server_credentials.get());
         }
-        const String principal = endpoint->authenticate(request, server_credentials.get());
-        processQuery(*endpoint, principal, params, request, response, output);
-        output->finalize();
-        LOG_DEBUG(log, "Done processing query");
-    }
-    catch (Exception & e)
-    {
-        if (e.code() == ErrorCodes::REQUIRED_PASSWORD)
+        catch (const Exception & e)
         {
+            if (e.code() != ErrorCodes::REQUIRED_PASSWORD)
+                throw;
+
             LOG_WARNING(log, "Query processing failed request: '{}' authentication failed", maskSensitiveQueryParametersInURI(request.getURI()));
             if (thread_trace_context)
                 thread_trace_context->root_span.addAttribute(ExecutionStatus(ErrorCodes::REQUIRED_PASSWORD, e.message()));
             output->cancelWithException(request, ErrorCodes::REQUIRED_PASSWORD, e.message(), nullptr);
             return;
         }
+        if (!endpoint)
+            throw Exception(ErrorCodes::NO_SUCH_INTERSERVER_IO_ENDPOINT, "No interserver IO endpoint named {}", params.get("endpoint"));
 
+        processQuery(*endpoint, principal, params, request, response, output);
+        output->finalize();
+        LOG_DEBUG(log, "Done processing query");
+    }
+    catch (Exception & e)
+    {
         /// Sending to remote server was cancelled due to server shutdown or drop table.
         bool is_real_error = e.code() != ErrorCodes::ABORTED;
         PreformattedMessage message = getCurrentExceptionMessageAndPattern(/* with_stacktrace */ is_real_error);
