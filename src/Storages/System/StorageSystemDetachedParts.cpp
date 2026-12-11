@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/System/StorageSystemDetachedParts.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
@@ -40,7 +41,7 @@ void calculateTotalSizeOnDiskImpl(const DiskPtr & disk, const String & from, UIn
     else
     {
         for (auto it = disk->iterateDirectory(from); it->isValid(); it->next())
-            calculateTotalSizeOnDiskImpl(disk, fs::path(from) / it->name(), total_size);
+            calculateTotalSizeOnDiskImpl(disk, pathToGenericString(fs::path(from) / it->name()), total_size);
     }
 }
 
@@ -166,7 +167,7 @@ private:
             auto & part = detached_parts[p_id];
             auto part_path = fs::path(MergeTreeData::DETACHED_DIR_NAME) / part.dir_name;
             auto relative_path = fs::path(current_info.data->getRelativeDataPath()) / part_path;
-            worker_state.tasks.push_back({part.disk, relative_path, &parts_sizes.at(p_id - begin)});
+            worker_state.tasks.push_back({part.disk, pathToGenericString(relative_path), &parts_sizes.at(p_id - begin)});
         }
 
         auto max_thread_to_run = std::max(size_t(1), std::min(support_threads, worker_state.tasks.size() / 10));
@@ -181,6 +182,8 @@ private:
             /// Passing a reference to worker_state is safe, because the variable outlives runner
             auto worker = [&worker_state] ()
             {
+                auto component_guard = Coordination::setCurrentComponent("DetachedPartsSource::calculatePartSizeOnDisk");
+
                 for (auto id = worker_state.next_task++; id < worker_state.tasks.size(); id = worker_state.next_task++)
                 {
                     auto & task = worker_state.tasks.at(id);
@@ -197,6 +200,8 @@ private:
 
     void generateRows(MutableColumns & new_columns, size_t max_rows)
     {
+        auto component_guard = Coordination::setCurrentComponent("DetachedPartsSource::generateRows");
+
         chassert(current_info);
 
         auto rows = std::min(max_rows, detached_parts.size());
@@ -232,7 +237,7 @@ private:
                 Poco::Timestamp modification_time{};
                 try
                 {
-                    modification_time = p.disk->getLastModified(fs::path(current_info.data->getRelativeDataPath()) / MergeTreeData::DETACHED_DIR_NAME / p.dir_name);
+                    modification_time = p.disk->getLastModified(pathToGenericString(fs::path(current_info.data->getRelativeDataPath()) / MergeTreeData::DETACHED_DIR_NAME / p.dir_name));
                 }
                 catch (const fs::filesystem_error &)
                 {
@@ -315,7 +320,7 @@ public:
         , num_streams(num_streams_)
     {}
 
-    std::string getName() const override { return "ReadFromSystemDetachedParts"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromSystemDetachedParts"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
 
@@ -323,6 +328,7 @@ protected:
     std::shared_ptr<StorageSystemDetachedParts> storage;
     std::vector<UInt8> columns_mask;
 
+    std::optional<ActionsDAG> filter_by_database;
     std::optional<ActionsDAG> filter;
     const size_t max_block_size;
     const size_t num_streams;
@@ -338,14 +344,23 @@ void ReadFromSystemDetachedParts::applyFilters(ActionDAGNodes added_filter_nodes
 
         Block block;
         block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeString>(), "database"));
+
+        /// Same as for `system.parts`: the condition on `database` alone decides which databases
+        /// are worth enumerating at all, so it is applied before their tables are listed.
+        filter_by_database = VirtualColumnUtils::splitFilterDagForAllowedInputs(predicate, &block, context);
+        if (filter_by_database)
+            VirtualColumnUtils::buildSetsForDAG(*filter_by_database, context);
+
         block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeString>(), "table"));
         block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeString>(), "engine"));
         block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeUInt8>(), "active"));
         block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeUUID>(), "uuid"));
 
         filter = VirtualColumnUtils::splitFilterDagForAllowedInputs(predicate, &block, context);
+        /// `StoragesInfoStream` reads the condition on `table` back from this filter to narrow the
+        /// enumeration, which needs the elements of an `IN` over a subquery: keep them.
         if (filter)
-            VirtualColumnUtils::buildSetsForDAG(*filter, context);
+            VirtualColumnUtils::buildSetsForDAGKeepingElements(*filter, context);
     }
 }
 
@@ -375,7 +390,7 @@ void StorageSystemDetachedParts::readImpl(
 
 void ReadFromSystemDetachedParts::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
-    auto state = std::make_shared<SourceState>(StoragesInfoStream({}, std::move(filter), context));
+    auto state = std::make_shared<SourceState>(StoragesInfoStream(std::move(filter_by_database), std::move(filter), context));
 
     Pipe pipe;
 

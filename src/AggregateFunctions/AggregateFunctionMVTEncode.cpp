@@ -211,7 +211,7 @@ private:
             {
                 /// Opt-in fallback: render the value's text form (e.g. big integers, UUID, Decimal) as a string_value.
                 WriteBufferFromOwnString buf;
-                property.serialization->serializeText(column, row, buf, FormatSettings{});
+                property.serialization->serializeText(column, row, buf, getDefaultFormatSettings());
                 MVT::writeLengthDelimitedField(out, 1, buf.str());
                 return;
             }
@@ -263,12 +263,12 @@ private:
         return points;
     }
 
-    /// MVT geometry parameters are zig-zagged deltas packed into a `uint32` field, so each delta must fit in `Int32`
-    /// (the zig-zag of any `Int32` fits in `uint32`). Two individually in-range vertices can still differ by more than
-    /// `Int32` can hold, so validate the delta before encoding it.
+    /// MVT geometry parameters are zig-zagged deltas packed into a `uint32` field, and the specification supports
+    /// magnitudes up to 2^31 - 1 (so not -2^31). Two individually in-range vertices can still differ by more than that,
+    /// so validate the delta before encoding it.
     static UInt64 zigZagDelta(Int64 delta)
     {
-        if (delta < std::numeric_limits<Int32>::min() || delta > std::numeric_limits<Int32>::max())
+        if (delta < -std::numeric_limits<Int32>::max() || delta > std::numeric_limits<Int32>::max())
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Aggregate function MVTEncode produced a geometry delta ({}) outside the range of the MVT command "
@@ -874,7 +874,10 @@ The result is the raw bytes of a single-layer tile, which can be returned direct
         {
             "Encode a clustered tile of points",
             R"(
-SELECT MVTEncode('points')(geom, tuple(cluster_count)::Tuple(cluster_count UInt64)) AS tile
+CREATE TABLE points (lon Float64, lat Float64) ENGINE = Memory;
+INSERT INTO points VALUES (13.37, 52.52), (13.38, 52.51), (13.37, 52.52);
+
+SELECT hex(MVTEncode('points')(geom, tuple(cluster_count)::Tuple(cluster_count UInt64))) AS tile
 FROM
 (
     SELECT MVTEncodeGeom((lon, lat)::Point, 10, 550, 335) AS geom, count() AS cluster_count
@@ -883,7 +886,7 @@ FROM
 )
 SETTINGS allow_suspicious_types_in_group_by = 1;
             )",
-            "",
+            "1A4278020A06706F696E7473120D180112020000220509E003EE37120D180112020001220509F801F0341A0D636C75737465725F636F756E742202280122022802288020",
         },
     };
     FunctionDocumentation::IntroducedIn introduced_in = {26, 7};

@@ -18,19 +18,18 @@ doc_type: 'guide'
 docker pull clickhouse/clickhouse-server
 ```
 
-<div id="versions">
-  ## الإصدارات
-</div>
+## الإصدارات {#versions}
 
-* تشير العلامة `latest` إلى أحدث إصدار من أحدث فرع مستقر.
-* تشير علامات الفروع مثل `22.2` إلى أحدث إصدار من الفرع المقابل.
-* تشير علامات الإصدار الكاملة مثل `22.2.3` و`22.2.3.5` إلى الإصدار المقابل.
-* تُبنى العلامة `head` من أحدث `commit` على الفرع الافتراضي.
-* تحمل كل علامة لاحقة اختيارية هي `-alpine` للدلالة على أنها مبنية على `alpine`.
+* يشير الوسم `latest` إلى أحدث إصدار من أحدث فرع مستقر.
+* تشير وسوم الفروع مثل `22.2` إلى أحدث إصدار من الفرع المقابل.
+* تشير وسوم الإصدار الكاملة مثل `22.2.3` و`22.2.3.5` إلى الإصدار المقابل.
+* يُبنى الوسم `head` من أحدث `commit` على الفرع الافتراضي.
+* تشير الوسوم التي لا تحمل لاحقة إلى الصورة المبنية `FROM scratch`، وهي لا تحتوي إلا على ClickHouse وعدد قليل من ملفات النظام التي يحتاجها، دون shell أو مدير حزم أو coreutils. راجع [صورة بدون shell](#image-without-a-shell) أدناه.
+* يحمل كل وسم لاحقة اختيارية هي `-ubuntu` للصورة المبنية على `ubuntu`، وهي صورة تتضمن shell والأدوات المعتادة، وتشغّل البرنامج النصي للصدفة `entrypoint.sh`.
+* يحمل كل وسم لاحقة اختيارية هي `-alpine` للدلالة على أنها مبنية على `alpine`.
+* يحمل كل وسم لاحقة اختيارية هي `-distroless` للصورة المبنية على صورة أساسية من نوع distroless، وهي صورة تعمل بصلاحيات المستخدم `clickhouse` (uid 101) منذ البداية.
 
-<div id="compatibility">
-  ### التوافق
-</div>
+### التوافق {#compatibility}
 
 * تتطلب صورة amd64 دعم [مستوى البنية الدقيقة x86-64-v3](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) ‏(AVX2 وBMI1 وBMI2 وF16C وFMA وLZCNT وMOVBE وXSAVE). تكاد جميع معالجات x86 بعد عام 2015 تدعم x86-64-v3.
 * تتطلب صورة arm64 دعم [معمارية ARMv8.2-A](https://en.wikipedia.org/wiki/AArch64#ARMv8.2-A) و
@@ -41,13 +40,9 @@ docker pull clickhouse/clickhouse-server
   يحتوي على [تصحيح](https://github.com/moby/moby/commit/977283509f75303bc6612665a04abf76ff1d2468). وكحل بديل، يمكنك
   استخدام `docker run --security-opt seccomp=unconfined` بدلًا من ذلك، إلا أن لذلك تبعات أمنية.
 
-<div id="how-to-use-image">
-  ## طريقة استخدام هذه الصورة
-</div>
+## طريقة استخدام هذه الصورة {#how-to-use-image}
 
-<div id="start-server-instance">
-  ### تشغيل مثيل الخادم
-</div>
+### تشغيل مثيل الخادم {#start-server-instance}
 
 ```bash
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
@@ -57,9 +52,7 @@ docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickh
 
 افتراضيًا، سيُشغَّل مثيل الخادم المذكور أعلاه باعتباره المستخدم `default` من دون كلمة مرور.
 
-<div id="connect-to-it-from-native-client">
-  ### الاتصال به باستخدام العميل الأصلي
-</div>
+### الاتصال به باستخدام العميل الأصلي {#connect-to-it-from-native-client}
 
 ```bash
 docker run -it --rm --network=container:some-clickhouse-server --entrypoint clickhouse-client clickhouse/clickhouse-server
@@ -67,11 +60,9 @@ docker run -it --rm --network=container:some-clickhouse-server --entrypoint clic
 docker exec -it some-clickhouse-server clickhouse-client
 ```
 
-اطّلع على [عميل ClickHouse](/ar/concepts/features/interfaces/cli) لمزيد من المعلومات حول عميل ClickHouse.
+اطّلع على [عميل ClickHouse](/ar/concepts/features/interfaces/client) لمزيد من المعلومات حول عميل ClickHouse.
 
-<div id="connect-to-it-using-curl">
-  ### استخدم curl للاتصال به
-</div>
+### استخدم curl للاتصال به {#connect-to-it-using-curl}
 
 ```bash
 echo "SELECT 'Hello, ClickHouse!'" | docker run -i --rm --network=container:some-clickhouse-server buildpack-deps:curl curl 'http://localhost:8123/?query=' -s --data-binary @-
@@ -79,18 +70,14 @@ echo "SELECT 'Hello, ClickHouse!'" | docker run -i --rm --network=container:some
 
 اطّلع على [ClickHouse HTTP Interface](/ar/concepts/features/interfaces/http) لمزيد من المعلومات حول واجهة HTTP.
 
-<div id="stopping-removing-container">
-  ### إيقاف الحاوية / إزالتها
-</div>
+### إيقاف الحاوية / إزالتها {#stopping-removing-container}
 
 ```bash
 docker stop some-clickhouse-server
 docker rm some-clickhouse-server
 ```
 
-<div id="networking">
-  ### الشبكات
-</div>
+### الشبكات {#networking}
 
 <Note>
   لا يملك المستخدم `default` المُعرَّف مسبقًا صلاحية الوصول إلى الشبكة ما لم يتم تعيين كلمة مرور،
@@ -117,9 +104,7 @@ echo 'SELECT version()' | curl 'http://localhost:8123/' --data-binary @-
   المستخدم default في المثال أعلاه متاح فقط للطلبات الواردة من localhost
 </Note>
 
-<div id="volumes">
-  ### وحدات التخزين
-</div>
+### وحدات التخزين {#volumes}
 
 عادةً ما قد تحتاج إلى ربط المجلدات التالية داخل الحاوية لضمان استمرارية البيانات:
 
@@ -139,9 +124,7 @@ docker run -d \
 * `/etc/clickhouse-server/users.d/*.xml` - ملفات تتضمن تعديلات على إعدادات المستخدم
 * `/docker-entrypoint-initdb.d/` - مجلد يحتوي على نصوص برمجية لتهيئة قاعدة البيانات (انظر أدناه).
 
-<div id="linear-capabilities">
-  ## ميزات Linux الأمنية
-</div>
+## ميزات Linux الأمنية {#linear-capabilities}
 
 يوفّر ClickHouse بعض الوظائف المتقدمة التي تتطلب تفعيل عدة [ميزات أمان في Linux](https://man7.org/linux/man-pages/man7/capabilities.7.html)
 
@@ -155,25 +138,44 @@ docker run -d \
 
 لمزيد من المعلومات، راجع [&quot;تهيئة إمكانيات CAP&#95;IPC&#95;LOCK وCAP&#95;SYS&#95;NICE في Docker&quot;](/ar/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker)
 
-<div id="configuration">
-  ## التهيئة
-</div>
+## حدود الموارد {#resource-limits}
+
+عند بدء التشغيل، يضبط الخادم عددًا من حدود موارده (`ulimit`). ونظرًا لأنه يعمل بصلاحيات المستخدم غير المميَّز `clickhouse`، فلا يمكنه رفعها إلا حتى الحدود الصارمة للحاوية:
+
+* الإشارات قيد الانتظار (`ulimit -i`). تحتفظ [أداة تحليل أداء الاستعلامات بأخذ العينات](/ar/concepts/features/performance/troubleshoot/sampling-query-profiler) ببضعة مؤقّتات لكل خيط تنفيذ في الخادم، ويُحتسب كل مؤقّت ضمن هذا الحد. وعند بلوغه، يسجّل الخادم تحذيرات تتضمن `CANNOT_CREATE_TIMER` ولا يحلّل أداء خيوط التنفيذ المتأثرة.
+* خيوط التنفيذ (`ulimit -u`). يُصدر الخادم تحذيرًا إذا كان الحد أقل من 30000.
+* الملفات المفتوحة (`ulimit -n`). يستخدم الخادم القيمة `max_open_files` من الإعدادات، أو الحد الصارم إن لم تكن هذه القيمة محددة.
+* حجم ملف تفريغ الذاكرة (`ulimit -c`). يستخدم الخادم القيمة `core_dump.size_limit` من الإعدادات.
+
+تشمل حدود الإشارات قيد الانتظار وخيوط التنفيذ جميع العمليات التابعة للمستخدم نفسه على المضيف، بما فيها العمليات العاملة في حاويات أخرى.
+
+إذا كان أحد الحدود الصارمة للحاوية منخفضًا جدًا، فاتّبع أحد الخيارين التاليين. إما أن تضبط حدود الحاوية:
+
+```bash
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+أو أضف صلاحية `SYS_RESOURCE`، وعندها تتولى نقطة الدخول بنفسها رفع الحدود الصارمة قبل أن تنتقل إلى المستخدم `clickhouse` غير ذي الامتيازات:
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+حتى في غياب هذه الصلاحية، تظل نقطة الدخول قادرة على رفع الحد المرن لعدد الإشارات المعلّقة حتى يبلغ الحد الصارم.
+
+## التهيئة {#configuration}
 
 تفتح الحاوية المنفذ 8123 لـ[واجهة HTTP](/ar/concepts/features/interfaces/http) والمنفذ 9000 لـ[العميل الأصلي](/ar/concepts/features/interfaces/tcp).
 
 تُمثَّل تهيئة ClickHouse في ملف &quot;config.xml&quot; ([الوثائق](/ar/concepts/features/configuration/server-config/configuration-files))
 
-<div id="start-server-instance-with-custom-config">
-  ### بدء مثيل الخادم باستخدام تهيئة مخصّصة
-</div>
+### بدء مثيل الخادم باستخدام تهيئة مخصّصة {#start-server-instance-with-custom-config}
 
 ```bash
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 -v /path/to/your/config.xml:/etc/clickhouse-server/config.xml clickhouse/clickhouse-server
 ```
 
-<div id="start-server-custom-user">
-  ### تشغيل server باستخدام مستخدم مخصص
-</div>
+### تشغيل server باستخدام مستخدم مخصص {#start-server-custom-user}
 
 ```bash
 # $PWD/data/clickhouse should exist and be owned by current user
@@ -182,9 +184,7 @@ docker run --rm --user "${UID}:${GID}" --name some-clickhouse-server --ulimit no
 
 عند استخدام الصورة مع ربط الأدلة المحلية، يُرجَّح أن تحتاج إلى تحديد المستخدم للحفاظ على ملكية الملفات بشكل صحيح. استخدم المعامل `--user`، واربط `/var/lib/clickhouse` و`/var/log/clickhouse-server` داخل الحاوية. وإلا فستعرض الصورة رسالة خطأ ولن تبدأ.
 
-<div id="start-server-from-root">
-  ### بدء تشغيل الخادم من المستخدم الجذر
-</div>
+### بدء تشغيل الخادم من المستخدم الجذر {#start-server-from-root}
 
 يكون تشغيل الخادم من المستخدم الجذر مفيدًا عندما يكون حيّز أسماء المستخدم مفعّلًا.
 للقيام بذلك، شغّل:
@@ -193,39 +193,35 @@ docker run --rm --user "${UID}:${GID}" --name some-clickhouse-server --ulimit no
 docker run --rm -e CLICKHOUSE_RUN_AS_ROOT=1 --name clickhouse-server-userns -v "$PWD/logs/clickhouse:/var/log/clickhouse-server" -v "$PWD/data/clickhouse:/var/lib/clickhouse" clickhouse/clickhouse-server
 ```
 
-<div id="how-to-create-default-db-and-user">
-  ### كيفية إنشاء قاعدة البيانات الافتراضية والمستخدم عند بدء التشغيل
-</div>
+### كيفية إنشاء قاعدة البيانات الافتراضية والمستخدم عند بدء التشغيل {#how-to-create-default-db-and-user}
 
-قد تحتاج أحيانًا إلى إنشاء مستخدم (يُستخدم المستخدم المسمى `default` افتراضيًا) وقاعدة بيانات عند بدء الحاوية. يمكنك القيام بذلك باستخدام متغيرات البيئة `CLICKHOUSE_DB` و`CLICKHOUSE_USER` و`CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` و`CLICKHOUSE_PASSWORD`:
+اضبط `CLICKHOUSE_DB` لإنشاء قاعدة بيانات عندما تهيّئ الحاوية دليل البيانات لأول مرة. واضبط `CLICKHOUSE_USER` و`CLICKHOUSE_PASSWORD` لتهيئة مستخدم. وإذا لم تحدد `CLICKHOUSE_USER`، فستستخدم الصورة المستخدم `default`.
+
+يتيح `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` للمستخدم الذي تمت تهيئته إنشاء مستخدمين ومنح الامتيازات، وهو `username` في المثال أدناه. وعند تعيين اسم مستخدم غير افتراضي أو كلمة مرور، تكون إدارة الوصول عبر SQL معطّلة إذا لم تحدد هذا المتغير أو عيّنت قيمته إلى `0`.
 
 ```bash
 docker run --rm -e CLICKHOUSE_DB=my_database -e CLICKHOUSE_USER=username -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 -e CLICKHOUSE_PASSWORD=password -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
 
-<div id="managing-default-user">
-  #### إدارة المستخدم `default`
-</div>
+#### إدارة المستخدم `default` {#managing-default-user}
 
-يكون وصول المستخدم `default` عبر الشبكة معطّلًا افتراضيًا إذا لم يتم تعيين أي من `CLICKHOUSE_USER` أو `CLICKHOUSE_PASSWORD` أو `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT`.
+في التهيئة الافتراضية، إذا استخدمت المستخدم `default` دون كلمة مرور وتركت `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` دون تعيين أو عيّنته إلى `0`، يحتفظ المستخدم بصلاحية إدارة الوصول عبر SQL، لكنه لا يستطيع الاتصال إلا من localhost.
 
-يمكن إتاحة المستخدم `default` بشكل غير آمن عن طريق تعيين متغير البيئة `CLICKHOUSE_SKIP_USER_SETUP` إلى 1:
+يؤدي `CLICKHOUSE_SKIP_USER_SETUP=1` إلى تخطي تهيئة المستخدم حتى لو عيّنت اسم مستخدم أو كلمة مرور أو علامة إدارة الوصول. وفي التهيئة الافتراضية، يتيح ذلك الاتصالات عبر الشبكة باسم المستخدم `default` دون كلمة مرور.
 
 ```bash
 docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
 
-<div id="how-to-extend-image">
-  ## كيفية توسيع هذه الصورة
-</div>
+## كيفية توسيع هذه الصورة {#how-to-extend-image}
 
-لإجراء تهيئة إضافية في صورة مشتقة من هذه الصورة، أضف نصًا برمجيًا واحدًا أو أكثر من النوع `*.sql` أو `*.sql.gz` أو `*.sh` ضمن `/docker-entrypoint-initdb.d`. بعد أن يستدعي entrypoint الأمر `initdb`، سيُنفِّذ أي ملفات `*.sql`، ويُشغِّل أي نصوص برمجية `*.sh` قابلة للتنفيذ، ويُضمِّن أي نصوص برمجية `*.sh` غير قابلة للتنفيذ موجودة في ذلك الدليل لإجراء مزيد من التهيئة قبل بدء الخدمة.
+لإجراء تهيئة إضافية في صورة مشتقة من هذه الصورة، أضف نصًا برمجيًا واحدًا أو أكثر من النوع `*.sql` أو `*.sql.gz` أو `*.sh` ضمن `/docker-entrypoint-initdb.d`. بعد أن تستدعي نقطة الدخول الأمر `initdb`، سيُنفِّذ أي ملفات `*.sql`، ويُشغِّل أي نصوص برمجية `*.sh` قابلة للتنفيذ، ويُضمِّن أي نصوص برمجية `*.sh` غير قابلة للتنفيذ موجودة في ذلك الدليل لإجراء مزيد من التهيئة قبل بدء الخدمة.
 
 <Note>
-  تُنفَّذ النصوص البرمجية الموجودة ضمن `/docker-entrypoint-initdb.d` بترتيب **أبجدي** حسب اسم الملف. إذا كانت نصوصك البرمجية تعتمد على بعضها بعضًا (على سبيل المثال، نص برمجي يُنشئ views يجب أن يعمل بعد النص البرمجي الذي يُنشئ الجداول المشار إليها)، فتأكَّد من أن أسماء الملفات مرتبة بالترتيب الصحيح.
+  تُنفَّذ النصوص البرمجية الموجودة ضمن `/docker-entrypoint-initdb.d` بترتيب **أبجدي** حسب اسم الملف. إذا كانت نصوصك البرمجية تعتمد على بعضها بعضًا (على سبيل المثال، نص برمجي يُنشئ views يجب أن يعمل بعد النص البرمجي الذي يُنشئ الجداول المشار إليها)، فتأكَّد من أن أسماء الملفات مرتبة بالترتيب الصحيح.
 </Note>
 
-يمكنك أيضًا توفير متغيرَي البيئة `CLICKHOUSE_USER` و`CLICKHOUSE_PASSWORD` لاستخدامهما مع clickhouse-client أثناء التهيئة.
+يمكنك أيضًا توفير متغيرَي البيئة `CLICKHOUSE_USER` &amp; `CLICKHOUSE_PASSWORD` لاستخدامهما مع clickhouse-client أثناء التهيئة.
 
 على سبيل المثال، لإضافة مستخدم آخر وقاعدة بيانات أخرى، أضف ما يلي إلى `/docker-entrypoint-initdb.d/init-db.sh`:
 
@@ -239,3 +235,45 @@ clickhouse client -n <<-EOSQL
     ORDER BY ();
 EOSQL
 ```
+
+## صورة بدون shell {#image-without-a-shell}
+
+تُبنى الصورة الافتراضية (الوسوم التي لا تحمل لاحقة) باستخدام `FROM scratch`. وتحتوي على الملف التنفيذي `clickhouse` المرتبط ارتباطًا ثابتًا، وتهيئته، وعدد قليل من ملفات النظام التي يحتاج إليها: شهادات المراجع المصدقة، و`/etc/passwd`. ولا تتضمن shell ولا مدير حزم ولا مكتبة C ولا أي برامج أخرى، لذا فإن البرنامج الوحيد الذي يلزم تحديثه بالتصحيحات هو ClickHouse.
+
+منطق نقطة الدخول (تجهيز الأدلة، وإنشاء المستخدم من `CLICKHOUSE_USER` و`CLICKHOUSE_PASSWORD`، وإنشاء `CLICKHOUSE_DB`، وتشغيل النصوص البرمجية من `/docker-entrypoint-initdb.d`) مدمج في الملف التنفيذي على هيئة `clickhouse docker-init`، وتتم تهيئته باستخدام متغيرات البيئة نفسها. وفيما يلي أوجه الاختلاف عن الصورة `-ubuntu`:
+
+* تعمل النصوص البرمجية للتهيئة الأولية `*.sql` و`*.sql.gz` كالمعتاد. أما النص البرمجي `*.sh` فيحتاج إلى shell: إذ يُشغَّل النص البرمجي القابل للتنفيذ مباشرةً، بينما يُشغَّل غير القابل للتنفيذ بواسطة `sh -e` (بدلًا من تحميله عبر source)، فيتوقف عند أول أمر يفشل، كما هو الحال مع `set -e` في `entrypoint.sh`. وإذا لم يتوفر shell، تتوقف الحاوية مع ظهور خطأ بدلًا من أن تبدأ دون إجراء التهيئة الأولية.
+* يقتصر `docker run clickhouse/clickhouse-server <command>` و`docker exec` على تشغيل أدوات ClickHouse فقط، مثل `clickhouse-client` أو `clickhouse-local`.
+
+إذا احتجت إلى shell، لاستكشاف الأخطاء وإصلاحها مثلًا، فاربطه داخل الحاوية. ويجب أن يكون مرتبطًا ارتباطًا ثابتًا، مثل `busybox` من الحزمة `busybox-static` في Debian وUbuntu:
+
+```bash
+docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
+# Or, to add a shell to a running server, for `docker exec` and the `*.sh` init scripts:
+docker run -d -v /bin/busybox:/bin/sh:ro --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+docker exec -it some-clickhouse-server /bin/sh
+```
+
+أو يمكنك بدلاً من ذلك استخدام الصورة التي تحمل اللاحقة `-ubuntu`.
+
+### الدوال المعرّفة من قِبل المستخدم والنصوص البرمجية القابلة للتنفيذ {#user-defined-functions-and-executable-scripts}
+
+تُشغِّل [الدوال القابلة للتنفيذ المعرّفة من قِبل المستخدم](/ar/reference/functions/regular-functions/udf#executable-user-defined-functions)، ودالة الجدول [`executable`](/ar/reference/functions/table-functions/executable)، ومحرك الجدول [`Executable`](/ar/reference/engines/table-engines/special/executable)، والقواميس القابلة للتنفيذ البرامجَ من `user_scripts_path` (`/var/lib/clickhouse/user_scripts/`). ولا يمكن للصورة التي لا تتضمن shell أن تشغّل إلا البرامج المربوطة ربطًا ثابتًا (statically linked)، إذ لا تحتوي على shell ولا على مُفسِّر مثل بايثون ولا على مكتبة C. اربط البرامج وملف تهيئة الدوال (ملف يطابق `*_function.*ml`) داخل الحاوية:
+
+```bash
+docker run -d \
+    -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+    -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+    --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+لاستخدام النصوص البرمجية، أنشئ صورة مبنية على الصورة ذات اللاحقة `-ubuntu` وثبّت فيها المفسّر:
+
+```dockerfile
+FROM clickhouse/clickhouse-server:latest-ubuntu
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+تضبط تهيئة الخادم الإعداد [`filesystem_isolation`](/ar/reference/settings/server-settings/settings/other#filesystem_isolation) على القيمة `best_effort`. لا يسمح Docker للخادم بإنشاء مساحات الأسماء التي يحتاجها ما لم تمتلك الحاوية الصلاحية `CAP_SYS_ADMIN`، لذا يعمل الخادم افتراضيًا دون عزل ويسجّل تحذيرًا. أما إذا كانت الحاوية تمتلك `CAP_SYS_ADMIN` وكان ملف تعريف الأمان الخاص بها يسمح بربط أنظمة الملفات، فإن الخادم يعزل نفسه، ويجب حينئذٍ إدراج المفسرات والمكتبات والبيانات التي تستخدمها النصوص البرمجية في `filesystem_isolation_paths`. وعندما يكون العزل مفعّلًا، تتطلب [الدوال المعرّفة من قِبل المستخدم المعتمدة على برامج التشغيل](/ar/reference/functions/regular-functions/udf#driver-based-executable-user-defined-functions) التصريح عن `dynamic_user_defined_executable_functions_path` بوصفه `<read_write_executable>`، كما تتطلب توفّر الأدوات التي تشغّلها برامج التشغيل. راجع [الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ مع عزل filesystem](/ar/reference/functions/regular-functions/udf#filesystem-isolation).

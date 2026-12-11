@@ -11,9 +11,7 @@ O ClickHouse usa dois conceitos independentes para organizar os dados dentro das
 * **Tipos de partes** (Wide vs Compact): Como os dados das colunas são armazenados dentro de uma parte
 * **Formatos de armazenamento** (Full vs Packed): Como os arquivos da parte são armazenados em disco
 
-<div id="part-types-wide-vs-compact">
-  ## Tipos de partes: Wide vs Compact
-</div>
+## Tipos de partes: Wide vs Compact {#part-types-wide-vs-compact}
 
 Os tipos de partes determinam como os dados das colunas são organizados em uma parte de dados.
 
@@ -22,20 +20,16 @@ Os tipos de partes determinam como os dados das colunas são organizados em uma 
 | **Wide**    | Cada coluna é armazenada em arquivos separados, cada um com seu próprio [arquivo de marcas](/pt-BR/concepts/core-concepts/glossary#mark-file) | Consultas que selecionam um subconjunto de colunas                  |
 | **Compact** | Todas as colunas são armazenadas em um único arquivo, com um único [arquivo de marcas](/pt-BR/concepts/core-concepts/glossary#mark-file)      | Desempenho de ingestão e consultas que precisam de todas as colunas |
 
-<div id="when-each-type-is-used">
-  ### Quando cada tipo é usado
-</div>
+### Quando cada tipo é usado {#when-each-type-is-used}
 
 O tipo de parte é controlado pelas seguintes configurações da tabela:
 
-* [`min_bytes_for_wide_part`](/pt-BR/reference/settings/merge-tree-settings#min_bytes_for_wide_part): Quantidade mínima de bytes para que uma parte use o formato Wide
-* [`min_rows_for_wide_part`](/pt-BR/reference/settings/merge-tree-settings#min_rows_for_wide_part): Quantidade mínima de linhas para que uma parte use o formato Wide
+* [`min_bytes_for_wide_part`](/pt-BR/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part): Quantidade mínima de bytes para que uma parte use o formato Wide
+* [`min_rows_for_wide_part`](/pt-BR/reference/settings/merge-tree-settings/min-rows#min_rows_for_wide_part): Quantidade mínima de linhas para que uma parte use o formato Wide
 
 Se o número de bytes ou de linhas em uma parte de dados for menor que o valor da configuração correspondente, a parte será armazenada no formato `Compact`; caso contrário, usará o formato `Wide`.
 
-<div id="performance-considerations">
-  ### Considerações de desempenho
-</div>
+### Considerações de desempenho {#performance-considerations}
 
 **Partes compactas:**
 
@@ -59,34 +53,26 @@ Isso pode ser útil nos seguintes cenários:
 
 Vale observar que, embora definir isso como 0 possa melhorar certas características de desempenho, isso pode gerar mais requisições GET para o armazenamento S3 devido ao formato de partes wide.
 
-<div id="limitations">
-  ### Limitações
-</div>
+### Limitações {#limitations}
 
 As estatísticas de tamanho das colunas não são calculadas para partes compact, o que pode afetar o monitoramento e a otimização. Ao consultar `system.parts_columns`, as partes compact mostram `0` para `column_data_compressed_bytes` e `column_data_uncompressed_bytes`. Para mais informações, consulte [&quot;Ver contagens e tamanhos de partes wide ou compact&quot;](/pt-BR/resources/support-center/knowledge-base/troubleshooting/count-parts-by-type).
 
-<div id="storage-formats-full-vs-packed">
-  ## Formatos de armazenamento: Full vs Packed
-</div>
+## Formatos de armazenamento: Full vs Packed {#storage-formats-full-vs-packed}
 
 Os formatos de armazenamento determinam como os arquivos de uma parte são armazenados fisicamente em disco.
 
-| Formato    | Descrição                                                           | Disponibilidade     |
-| ---------- | ------------------------------------------------------------------- | ------------------- |
-| **Full**   | Cada arquivo é armazenado individualmente no diretório da parte     | Open source e Cloud |
-| **Packed** | Todos os arquivos são agrupados em um único arquivo de arquivamento | Open source e Cloud |
+| Formato    | Descrição                                                                                                                                             | Disponibilidade     |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| **Full**   | Cada arquivo é armazenado individualmente no diretório da parte                                                                                       | Open source e Cloud |
+| **Packed** | A maioria dos arquivos da parte é agrupada em um único arquivo de arquivamento (as projeções e alguns arquivos de serviço são gravados separadamente) | Open source e Cloud |
 
-<div id="full-storage">
-  ### Armazenamento Full
-</div>
+### Armazenamento Full {#full-storage}
 
-No armazenamento Full, cada parte é composta por vários arquivos separados, armazenados individualmente em disco. Este é o formato de armazenamento padrão.
+No armazenamento Full, cada parte é composta por vários arquivos separados, armazenados individualmente em disco. Este é o formato de armazenamento padrão para tabelas em discos locais e para partes grandes de tabelas em armazenamento de objetos.
 
-<div id="packed-storage">
-  ### Armazenamento Packed
-</div>
+### Armazenamento Packed {#packed-storage}
 
-No armazenamento Packed, todos os arquivos das partes são agrupados em um único arquivo. Isso reduz significativamente o número de operações de arquivo, o que é crucial para armazenamentos remotos, como o S3, em que cada requisição tem latência e custo associados.
+No armazenamento Packed, a maioria dos arquivos das partes é agrupada em um único arquivo. As projeções e alguns arquivos de serviço - `txn_version.txt`, `delete-on-destroy.txt` e `invalidated_system_columns.txt` - ainda são gravados separadamente, pois podem ser criados ou regravados após a própria parte ter sido gravada. Isso reduz significativamente o número de operações de arquivo, o que é crucial para armazenamentos remotos, como o S3, em que cada requisição tem latência e custo associados.
 
 **Benefícios do armazenamento Packed:**
 
@@ -95,31 +81,35 @@ No armazenamento Packed, todos os arquivos das partes são agrupados em um únic
 * Menores custos de armazenamento (o armazenamento Full pode ser significativamente mais caro)
 * Melhor desempenho para partes pequenas em armazenamento remoto
 
-<div id="when-packed-storage-is-used">
-  ### Quando o armazenamento Packed é usado
-</div>
+### Quando o armazenamento Packed é usado {#when-packed-storage-is-used}
 
 Uma parte usa o armazenamento Packed se **qualquer** uma destas condições for true:
 
-* Bytes não comprimidos &lt; [`min_bytes_for_full_part_storage`](/pt-BR/reference/settings/merge-tree-settings#min_bytes_for_full_part_storage)
-* Número de linhas &lt; [`min_rows_for_full_part_storage`](/pt-BR/reference/settings/merge-tree-settings#min_rows_for_full_part_storage)
-* Nível de merge &lt; [`min_level_for_full_part_storage`](/pt-BR/reference/settings/merge-tree-settings#min_level_for_full_part_storage)
+* Bytes não comprimidos &lt; [`min_bytes_for_full_part_storage`](/pt-BR/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_full_part_storage)
+* Número de linhas &lt; [`min_rows_for_full_part_storage`](/pt-BR/reference/settings/merge-tree-settings/min-rows#min_rows_for_full_part_storage)
+* Nível de mesclagem &lt; [`min_level_for_full_part_storage`](/pt-BR/reference/settings/merge-tree-settings/min-level#min_level_for_full_part_storage)
 
-O armazenamento Packed é opt-in: todas as três configurações têm valor padrão `0`, portanto as partes usam o armazenamento Full, a menos que você aumente uma delas.
+Todas as três configurações têm valor padrão `0`, portanto uma tabela em discos locais usa o armazenamento Full, a menos que você aumente uma delas.
+
+Uma tabela que grava novas partes no armazenamento de objetos, ou seja, uma tabela cuja política de armazenamento tem um disco remoto (como S3, Azure Blob Storage, GCS ou HDFS) em seu primeiro volume, tem um limiar de tamanho próprio: a configuração do MergeTree `min_bytes_for_full_part_storage_on_object_storage`. Seu valor padrão é 1 GiB, portanto, por padrão, essa tabela mantém no armazenamento Packed as partes menores que 1 GiB. Esse limiar é usado no lugar de `min_bytes_for_full_part_storage`, a menos que `min_bytes_for_full_part_storage` seja definido explicitamente e `min_bytes_for_full_part_storage_on_object_storage` não. Defini-lo como `0` remove o limiar separado para o armazenamento de objetos.
+
+Uma mutação de uma parte no armazenamento Packed regrava todas as suas colunas, pois os arquivos dessa parte não podem ser compartilhados individualmente com a nova parte.
+
+Os dados de uma parte no armazenamento Packed são mantidos em memória até que a parte seja gravada por completo; portanto, um insert, uma mesclagem ou uma mutação que grava essa parte consome mais memória, até o tamanho comprimido da parte. A configuração do MergeTree `max_bytes_to_buffer_for_packed_part` limita essa memória movendo os dados para arquivos temporários; seu valor padrão é `0` (sem limite).
 
 <Info>
   **Compatibilidade com downgrade**
 
-  Depois que uma parte é gravada no armazenamento Packed, as versões do ClickHouse que não oferecem suporte ao armazenamento Packed não conseguem mais lê-la. Portanto, habilitar o armazenamento Packed impede o downgrade para esse tipo de versão, então habilite-o apenas quando tiver certeza de que não precisará reverter.
+  Depois que uma parte é gravada no armazenamento Packed, as versões do ClickHouse que não oferecem suporte ao armazenamento Packed (versões anteriores à 26.7) não conseguem mais lê-la. Portanto, habilitar o armazenamento Packed impede o downgrade para esse tipo de versão, então habilite-o apenas quando tiver certeza de que não precisará reverter. Tabelas no armazenamento de objetos usam o armazenamento Packed por padrão a partir da versão 26.12: para manter a possibilidade desse downgrade, defina `min_bytes_for_full_part_storage_on_object_storage` como `0` ou defina a configuração `compatibility` para uma versão anterior antes do upgrade.
 </Info>
 
-A configuração `min_level_for_full_part_storage` pode ser usada para otimizar tanto o desempenho quanto os custos no armazenamento de objetos, especialmente para tabelas que recebem inserções contínuas.
+A configuração `min_level_for_full_part_storage` pode ser usada para otimizar tanto o desempenho quanto os custos no armazenamento de objetos, especialmente para tabelas que recebem inserts contínuos.
 Essa configuração está disponível a partir da versão 25.10 do ClickHouse e funciona em conjunto com `min_level_for_wide_part` para oferecer controle abrangente sobre as estratégias de armazenamento de partes.
 
 Alterá-la em relação ao valor padrão (0) pode ser considerado nos seguintes casos de uso:
 
 * Quando as tabelas recebem ingestão regular de dados, as partes iniciais são mescladas rapidamente, o que torna desperdício armazená-las inicialmente no formato de parte Full
-* Definir esse parâmetro evita requisições PUT ao S3 custosas durante as inserções. Por exemplo, uma análise mostrou que inserções que criavam partes Full tinham uma média de 31,3 requisições PUT por inserção, enquanto aquelas que criavam apenas partes packed tinham média de apenas 2,22 requisições PUT por inserção
+* Definir esse parâmetro evita requisições PUT ao S3 custosas durante os inserts. Por exemplo, uma análise mostrou que inserts que criavam partes Full tinham uma média de 31,3 requisições PUT por insert, enquanto aqueles que criavam apenas partes packed tinham média de apenas 2,22 requisições PUT por insert
 * As operações de insert ficam mais rápidas, especialmente em tabelas com muitas colunas, já que o armazenamento packed grava todos os dados em um único arquivo em vez de criar arquivos separados para cada coluna.
 
 Configuração recomendada:
@@ -127,32 +117,32 @@ Configuração recomendada:
 Defina `min_level_for_full_part_storage = 2` para implantações com armazenamento de objetos.
 Isso garante que:
 
-* Partes de nível 0 (inserções iniciais) usem armazenamento packed
+* Partes de nível 0 (inserts iniciais) usem armazenamento packed
 * Partes de nível 1 continuem usando armazenamento packed
 * Apenas partes no nível 2 ou superior usem o formato de armazenamento Full
 
 <Tip>
-  Evite essa configuração para tabelas que recebem gravações muito grandes, porém pouco frequentes, nas quais não ocorrem merges suficientes, pois gravações iniciais grandes podem se beneficiar imediatamente do armazenamento de parte Full.
+  Evite essa configuração para tabelas que recebem gravações muito grandes, porém pouco frequentes, nas quais não ocorrem mesclagens suficientes, pois gravações iniciais grandes podem se beneficiar imediatamente do armazenamento de parte Full.
 </Tip>
 
-<div id="combining-part-types-and-storage-formats">
-  ## Combinando tipos de partes e formatos de armazenamento
-</div>
+## Combinando tipos de partes e formatos de armazenamento {#combining-part-types-and-storage-formats}
 
 Esses dois conceitos são independentes, e você pode usar qualquer combinação:
 
-| Combinação       | Caso de uso                                    |
-| ---------------- | ---------------------------------------------- |
-| Wide + Full      | Partes grandes em armazenamento local (padrão) |
-| Wide + Packed    | Partes grandes em armazenamento de objetos     |
-| Compact + Full   | Partes pequenas em armazenamento local         |
-| Compact + Packed | Partes pequenas em armazenamento de objetos    |
+| Combinação       | Caso de uso                                         |
+| ---------------- | --------------------------------------------------- |
+| Wide + Full      | Partes grandes em armazenamento local (padrão)      |
+| Wide + Packed    | Partes de tamanho médio em armazenamento de objetos |
+| Compact + Full   | Partes pequenas em armazenamento local              |
+| Compact + Packed | Partes pequenas em armazenamento de objetos         |
 
-<div id="querying-part-information">
-  ## Consultando informações sobre partes
-</div>
+## Consultando informações sobre partes {#querying-part-information}
 
 Você pode inspecionar o tipo e o tipo de armazenamento das partes existentes usando a tabela [`system.parts`](/pt-BR/reference/system-tables/parts):
+
+<Note>
+  No ClickHouse de código aberto, `part_storage_type` é exposto por `system.parts` a partir da versão 26.9. Na versão 26.8 e anteriores, omita `part_storage_type` da consulta e agrupe e ordene somente por `part_type`.
+</Note>
 
 ```sql
 SELECT

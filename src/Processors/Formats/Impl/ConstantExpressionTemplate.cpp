@@ -17,6 +17,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
@@ -33,6 +34,7 @@
 #include <Processors/Formats/Impl/ConstantExpressionTemplate.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <boost/functional/hash.hpp>
+#include <base/sanitizer_defs.h>
 
 
 namespace DB
@@ -53,14 +55,23 @@ namespace ErrorCodes
 /// Extract token info from the original AST before cloning.
 /// Traverses AST in DFS order and collects LiteralTokenInfo for each literal from the token_map.
 static void extractLiteralTokensImpl(
-    const ASTPtr & ast, const LiteralTokenMap & token_map, std::vector<std::optional<LiteralTokenInfo>> & result, ContextPtr context)
+    const ASTPtr & ast, const LiteralTokenMap & token_map, VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & result, ContextPtr context)
 {
     if (auto * literal = ast->as<ASTLiteral>())
     {
         /// Null and Bool literals are never recorded by the parser, so always push nullopt.
-        /// This also protects against stale token_map entries from address reuse.
         Field::Types::Which field_type = literal->value.getType();
         if (field_type == Field::Types::Null || field_type == Field::Types::Bool)
+        {
+            result.push_back(std::nullopt);
+            return;
+        }
+
+        /// Only literals actually tokenized from the query carry valid token info. A literal
+        /// synthesized by the parser (e.g. the Tuple/Array slow path, the EXTRACT arithmetic
+        /// operands, casts) has the bit unset, so we must ignore any token_map entry it may have
+        /// inherited from a freed, previously recorded literal that reused its address.
+        if (!literal->hasTokenInfo())
         {
             result.push_back(std::nullopt);
             return;
@@ -96,10 +107,10 @@ static void extractLiteralTokensImpl(
     }
 }
 
-static std::vector<std::optional<LiteralTokenInfo>> extractLiteralTokens(
+static VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> extractLiteralTokens(
     const ASTPtr & ast, const LiteralTokenMap & token_map, ContextPtr context)
 {
-    std::vector<std::optional<LiteralTokenInfo>> result;
+    VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> result;
     extractLiteralTokensImpl(ast, token_map, result, context);
     return result;
 }
@@ -116,9 +127,9 @@ struct SpecialParserType
     bool is_tuple = false;
     bool is_map = false;
     /// Type and nullability
-    std::vector<std::pair<Field::Types::Which, bool>> nested_types;
+    VectorWithMemoryTracking<std::pair<Field::Types::Which, bool>> nested_types;
 
-    bool useDefaultParser() const
+    [[nodiscard]] bool useDefaultParser() const
     {
         return main_type == Field::Types::String || (!nested_types.empty()
             && std::all_of(
@@ -218,10 +229,10 @@ class ReplaceLiteralsVisitor
 public:
     LiteralsInfo replaced_literals;
     ContextPtr context;
-    const std::vector<std::optional<LiteralTokenInfo>> & token_info_vec;
+    const VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & token_info_vec;
     size_t token_info_index = 0;
 
-    ReplaceLiteralsVisitor(ContextPtr context_, const std::vector<std::optional<LiteralTokenInfo>> & token_info_vec_)
+    ReplaceLiteralsVisitor(ContextPtr context_, const VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & token_info_vec_)
         : context(context_), token_info_vec(token_info_vec_) { }
 
     void visit(ASTPtr & ast, bool force_nullable)
@@ -239,7 +250,7 @@ public:
     }
 
 private:
-    void visitChildren(ASTPtr & ast, const ColumnNumbers & dont_visit_children, const std::vector<char> & force_nullable)
+    void visitChildren(ASTPtr & ast, const ColumnNumbers & dont_visit_children, const VectorWithMemoryTracking<char> & force_nullable)
     {
         for (size_t i = 0; i < ast->children.size(); ++i)
             if (std::find(dont_visit_children.begin(), dont_visit_children.end(), i) == dont_visit_children.end())
@@ -265,7 +276,7 @@ private:
         /// Allow nullable arguments if function never returns NULL
         ColumnNumbers can_always_be_nullable = builder->getArgumentsThatDontImplyNullableReturnType(function.arguments->children.size());
 
-        std::vector<char> force_nullable_arguments(function.arguments->children.size(), force_nullable);
+        VectorWithMemoryTracking<char> force_nullable_arguments(function.arguments->children.size(), force_nullable);
         for (auto & idx : can_always_be_nullable)
             if (idx < force_nullable_arguments.size())
                 force_nullable_arguments[idx] = true;
@@ -441,10 +452,16 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
 
     auto syntax_result = TreeRewriter(context).analyze(expression, literals.getNamesAndTypesList());
     result_column_name = expression->getColumnName();
-    actions_on_literals = ExpressionAnalyzer(expression, syntax_result, context).getActions(false);
+    ExpressionAnalyzer analyzer(expression, syntax_result, context);
+    actions_on_literals = analyzer.getActions(false);
     if (actions_on_literals->hasArrayJoin())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Array joins are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
+
+    /// `evaluateAll` executes the actions directly, so the sets of `IN` subqueries are never built.
+    if (analyzer.getPreparedSets()->hasSubqueries())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Subqueries are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
 
 }
 
@@ -611,6 +628,7 @@ bool ConstantExpressionTemplate::tryParseExpression(
     return true;
 }
 
+NO_SANITIZE_UNSIGNED_OVERFLOW
 bool ConstantExpressionTemplate::parseLiteralAndAssertType(
     ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * complex_type, size_t column_idx, const Settings & settings)
 {

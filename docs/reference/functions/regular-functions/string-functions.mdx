@@ -153,9 +153,9 @@ SELECT appendTrailingCharIfAbsent('https://example.com', '/');
 ```
 
 ```response title=Response
-┌─appendTraili⋯.com', '/')─┐
-│ https://example.com/     │
-└──────────────────────────┘
+┌─appendTrailingCharIfAbsent('https://example.com', '/')─┐
+│ https://example.com/                                   │
+└────────────────────────────────────────────────────────┘
 ```
 
 ## ascii {#ascii}
@@ -205,6 +205,8 @@ If the string is not valid Base32-encoded, an exception is thrown.
 base32Decode(encoded)
 ```
 
+**Aliases**: `from_base32`
+
 **Arguments**
 
 - `encoded` — String column or constant. [`String`](/reference/data-types/string)
@@ -239,6 +241,8 @@ Encodes a string using [Base32](https://datatracker.ietf.org/doc/html/rfc4648#se
 base32Encode(plaintext)
 ```
 
+**Aliases**: `to_base32`
+
 **Arguments**
 
 - `plaintext` — Plaintext to encode. [`String`](/reference/data-types/string)
@@ -267,10 +271,10 @@ Introduced in: v22.7.0
 
 Decodes a [Base58](https://datatracker.ietf.org/doc/html/draft-msporny-base58-03#section-3) string.
 If the string is not valid Base58-encoded, an exception is thrown.
-An optional second argument `expected_size` can be provided to select an optimized fixed-size decoder.
-Currently supported values are 32 and 64. For other values, the generic decoder is used.
-When the optimized decoder is selected but the input cannot be decoded to exactly that many bytes,
-the function throws an exception (or returns an empty string for `tryBase58Decode`).
+An optional second argument `expected_size` can be provided to require a decoded size: an input that
+does not decode to exactly that many bytes is rejected, and the function throws an exception (or
+returns an empty string for `tryBase58Decode`). The requirement applies to every size, and `0` means
+no requirement.
 
 **Syntax**
 
@@ -281,7 +285,7 @@ base58Decode(encoded[, expected_size])
 **Arguments**
 
 - `encoded` — String column or constant to decode. [`String`](/reference/data-types/string)
-- `expected_size` — Optional. Expected decoded size in bytes. When 32 or 64, an optimized decoder is used; for other values, the generic decoder is used. [`UInt8, UInt16, UInt32, or UInt64`](/reference/data-types/int-uint)
+- `expected_size` — Optional. Required decoded size in bytes: an input that decodes to any other size is rejected. `0` places no requirement. [`UInt8, UInt16, UInt32, or UInt64`](/reference/data-types/int-uint)
 
 **Returned value**
 
@@ -296,9 +300,9 @@ SELECT base58Decode('JxF12TrwUP45BMd');
 ```
 
 ```response title=Response
-┌─base58Decode⋯rwUP45BMd')─┐
-│ Hello World              │
-└──────────────────────────┘
+┌─base58Decode('JxF12TrwUP45BMd')─┐
+│ Hello World                     │
+└─────────────────────────────────┘
 ```
 
 ## base58Encode {#base58Encode}
@@ -424,6 +428,8 @@ Throws an exception in case of error.
 base64URLDecode(encoded)
 ```
 
+**Aliases**: `from_base64url`
+
 **Arguments**
 
 - `encoded` — String column or constant to encode. If the string is not valid Base64-encoded, an exception is thrown. [`String`](/reference/data-types/string)
@@ -457,6 +463,8 @@ Encodes a string using [Base64](https://datatracker.ietf.org/doc/html/rfc4648#se
 ```sql
 base64URLEncode(plaintext)
 ```
+
+**Aliases**: `to_base64url`
 
 **Arguments**
 
@@ -511,9 +519,9 @@ SELECT 'some/long/path/to/file' AS a, basename(a)
 ```
 
 ```response title=Response
-┌─a──────────────────────┬─basename('some/long/path/to/file')─┐
-│ some/long/path/to/file │ file                               │
-└────────────────────────┴────────────────────────────────────┘
+┌─a──────────────────────┬─basename(a)─┐
+│ some/long/path/to/file │ file        │
+└────────────────────────┴─────────────┘
 ```
 
 **Extract filename from Windows path**
@@ -523,9 +531,9 @@ SELECT 'some\\long\\path\\to\\file' AS a, basename(a)
 ```
 
 ```response title=Response
-┌─a──────────────────────┬─basename('some\\long\\path\\to\\file')─┐
-│ some\long\path\to\file │ file                                   │
-└────────────────────────┴────────────────────────────────────────┘
+┌─a──────────────────────┬─basename(a)─┐
+│ some\long\path\to\file │ file        │
+└────────────────────────┴─────────────┘
 ```
 
 **String with no path separators**
@@ -535,9 +543,9 @@ SELECT 'some-file-name' AS a, basename(a)
 ```
 
 ```response title=Response
-┌─a──────────────┬─basename('some-file-name')─┐
-│ some-file-name │ some-file-name             │
-└────────────────┴────────────────────────────┘
+┌─a──────────────┬─basename(a)────┐
+│ some-file-name │ some-file-name │
+└────────────────┴────────────────┘
 ```
 
 ## byteHammingDistance {#byteHammingDistance}
@@ -733,15 +741,17 @@ Returns the string created by concatenating the arguments. If any of argument va
 **Group by optimization**
 
 ```sql title=Query
-SELECT concat(key1, key2), sum(value) FROM key_val GROUP BY concatAssumeInjective(key1, key2)
+CREATE TABLE key_val (key1 String, key2 String, value UInt32) ENGINE = Memory;
+INSERT INTO key_val VALUES ('Hello, ', 'World!', 1), ('Hello, ', 'World!', 2), ('Hello, ', 'World', 3);
+
+SELECT concatAssumeInjective(key1, key2) AS key, sum(value) FROM key_val GROUP BY key ORDER BY key;
 ```
 
 ```response title=Response
-┌─concat(key1, key2)─┬─sum(value)─┐
-│ Hello, World!      │          3 │
-│ Hello, World!      │          2 │
-│ Hello, World       │          3 │
-└────────────────────┴────────────┘
+┌─key───────────┬─sum(value)─┐
+│ Hello, World  │          3 │
+│ Hello, World! │          3 │
+└───────────────┴────────────┘
 ```
 
 ## concatWithSeparator {#concatWithSeparator}
@@ -838,6 +848,41 @@ GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
 │ John-Doe    │         100 │
 │ John-Wilson │         120 │
 └─────────────┴─────────────┘
+```
+
+## concatWithSeparatorIgnoreNulls {#concatWithSeparatorIgnoreNulls}
+
+Introduced in: v26.12.0
+
+Concatenates the values in order with a constant separator, skipping top-level `NULL` values.
+Empty strings are kept. If no values are supplied or all values are `NULL`, a non-`NULL` separator yields `''`.
+Values of types other than `String` and `FixedString` are converted to strings using their default text serialization.
+
+**Syntax**
+
+```sql
+concatWithSeparatorIgnoreNulls(separator[, value1, value2, ...])
+```
+
+**Arguments**
+
+- `separator` — A constant `String` or `FixedString`, including nullable and low-cardinality forms, or the `NULL` literal. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) or [`Nullable(String)`](/reference/data-types/nullable) or [`Nullable(FixedString)`](/reference/data-types/nullable) or [`LowCardinality`](/reference/data-types/lowcardinality) or [`NULL`](/reference/syntax#null)
+- `value1, value2, ...` — Values to concatenate. [`Any`](/reference/data-types/index)
+
+**Returned value**
+
+Returns the concatenated string. The result is `Nullable(String)` if the separator type is nullable, including the `NULL` literal, and `String` otherwise. A `NULL` separator returns `NULL`. [`String`](/reference/data-types/string) or [`Nullable(String)`](/reference/data-types/nullable)
+
+**Examples**
+
+**Skip null values**
+
+```sql title=Query
+SELECT concatWithSeparatorIgnoreNulls(',', 'x', NULL, 'y') AS result
+```
+
+```response title=Response
+x,y
 ```
 
 ## conv {#conv}
@@ -938,9 +983,9 @@ SELECT convertCharset('Café', 'UTF-8', 'ISO-8859-1');
 ```
 
 ```response title=Response
-┌─convertChars⋯SO-8859-1')─┐
-│ Caf�                     │
-└──────────────────────────┘
+┌─convertCharset('Café', 'UTF-8', 'ISO-8859-1')─┐
+│ Caf�                                           │
+└───────────────────────────────────────────────┘
 ```
 
 ## damerauLevenshteinDistance {#damerauLevenshteinDistance}
@@ -1041,9 +1086,9 @@ SELECT decodeXMLComponent('&lt;tag&gt;Hello &amp; World&lt;/tag&gt;')
 ```
 
 ```response title=Response
-┌─decodeXMLCom⋯;/tag&gt;')─┐
-│ <tag>Hello & World</tag> │
-└──────────────────────────┘
+┌─decodeXMLComponent('&lt;tag&gt;Hello &amp; World&lt;/tag&gt;')─┐
+│ <tag>Hello & World</tag>                                       │
+└────────────────────────────────────────────────────────────────┘
 ```
 
 ## editDistance {#editDistance}
@@ -1083,6 +1128,82 @@ SELECT editDistance('clickhouse', 'mouse')
 └─────────────────────────────────────┘
 ```
 
+## editDistanceRatio {#editDistanceRatio}
+
+Introduced in: v26.11.0
+
+Calculates the normalized [edit distance](https://en.wikipedia.org/wiki/Edit_distance) similarity between two byte strings:
+`1 - editDistance(s1, s2) / max(length(s1), length(s2))`.
+Returns a value between `0` (the edit distance equals the length of the longer string, as for `'ab'` and `'ba'`) and `1` (equal strings). Two empty strings are equal.
+
+**Syntax**
+
+```sql
+editDistanceRatio(s1, s2)
+```
+
+**Aliases**: `levenshteinRatio`
+
+**Arguments**
+
+- `s1` — First input string. [`String`](/reference/data-types/string)
+- `s2` — Second input string. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the normalized edit distance similarity between the two strings. [`Float64`](/reference/data-types/float)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT editDistanceRatio('kitten', 'sitting')
+```
+
+```response title=Response
+┌─editDistanceRatio('kitten', 'sitting')─┐
+│                     0.5714285714285714 │
+└────────────────────────────────────────┘
+```
+
+## editDistanceRatioUTF8 {#editDistanceRatioUTF8}
+
+Introduced in: v26.11.0
+
+Like [`editDistanceRatio`](#editDistanceRatio) but for UTF8-encoded strings: the edit distance and the lengths are counted in code points.
+
+**Syntax**
+
+```sql
+editDistanceRatioUTF8(s1, s2)
+```
+
+**Aliases**: `levenshteinRatioUTF8`
+
+**Arguments**
+
+- `s1` — First input UTF8 string. [`String`](/reference/data-types/string)
+- `s2` — Second input UTF8 string. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the normalized edit distance similarity between the two UTF8 strings. [`Float64`](/reference/data-types/float)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT editDistanceRatioUTF8('我是谁', '我是我') AS ratio
+```
+
+```response title=Response
+┌──────────────ratio─┐
+│ 0.6666666666666667 │
+└────────────────────┘
+```
+
 ## editDistanceUTF8 {#editDistanceUTF8}
 
 Introduced in: v24.6.0
@@ -1095,7 +1216,7 @@ Calculates the [edit distance](https://en.wikipedia.org/wiki/Edit_distance) betw
 editDistanceUTF8(s1, s2)
 ```
 
-**Aliases**: `levenshteinDistanceUTF8`
+**Aliases**: `levenshteinDistanceUTF8`, `levenshtein_distance`
 
 **Arguments**
 
@@ -1168,6 +1289,8 @@ Checks whether a string ends with the provided suffix.
 endsWith(s, suffix)
 ```
 
+**Aliases**: `ends_with`
+
 **Arguments**
 
 - `s` — String to check. [`String`](/reference/data-types/string)
@@ -1186,9 +1309,9 @@ SELECT endsWith('ClickHouse', 'House');
 ```
 
 ```response title=Response
-┌─endsWith('Cl⋯', 'House')─┐
-│                        1 │
-└──────────────────────────┘
+┌─endsWith('ClickHouse', 'House')─┐
+│                               1 │
+└─────────────────────────────────┘
 ```
 
 ## endsWithCaseInsensitive {#endsWithCaseInsensitive}
@@ -1221,9 +1344,9 @@ SELECT endsWithCaseInsensitive('ClickHouse', 'HOUSE');
 ```
 
 ```response title=Response
-┌─endsWithCaseInsensitive('Cl⋯', 'HOUSE')─┐
-│                                       1 │
-└─────────────────────────────────────────┘
+┌─endsWithCaseInsensitive('ClickHouse', 'HOUSE')─┐
+│                                              1 │
+└────────────────────────────────────────────────┘
 ```
 
 ## endsWithCaseInsensitiveUTF8 {#endsWithCaseInsensitiveUTF8}
@@ -1300,6 +1423,152 @@ SELECT endsWithUTF8('данных', 'ых');
 └──────────────────────────────┘
 ```
 
+## extractHTMLAll {#extractHTMLAll}
+
+Introduced in: v26.12.0
+
+Returns all fragments of an HTML document matching a CSS selector, in the document order, similarly to `document.querySelectorAll` in JavaScript.
+If matched elements are nested, both are returned.
+
+The selector supports a subset of CSS selectors, compatible with `document.querySelector` in browsers:
+- type selectors and the universal selector: `div`, `*`;
+- identifiers and classes: `#main`, `.item`;
+- attribute selectors: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`; values are compared case-sensitively, except for the attributes listed in the HTML standard as case-insensitive (like `type`, `rel`, `lang`, `method`), and this can be overridden with the flags `i` and `s`: `[title=hello i]`, `[type=text s]`;
+- combinators: descendant (`div p`), child (`ul > li`), next sibling (`h2 + p`), subsequent sibling (`h2 ~ p`);
+- pseudo-classes `:first-child`, `:nth-child(an+b)` (also `odd` and `even`), `:not(...)` with a list of compound selectors, `:root`;
+- selector lists: `h1, h2`.
+
+The result is selected by an optional pseudo-element at the end of the selector (like in Scrapy):
+- by default, the matched element is returned with its tags and content (like `outerHTML`);
+- `::text` returns the text content of the element, extracted by the rules of the `extractTextFromHTML` function, except that the content of `script` and `style` elements is returned as is (useful to extract JSON-LD), and the content of `title` and `textarea` with collapsed whitespace;
+- `::attr(name)` returns the value of the attribute; elements without this attribute are skipped.
+
+The HTML is parsed approximately in a single pass, but taking into account the most important rules of HTML parsers:
+void elements (`br`, `img`, ...), self-closing tags (`<x/>`), comments, `CDATA`, raw text elements (`script`, `style`, `textarea`, `title`),
+elements without end tags (`p`, `li`, `td`, `tr`, `option`, ...), and unmatched end tags.
+Tag and attribute names are case-insensitive. Missing `html`, `head` and `body` elements are not inserted.
+HTML entities are not decoded, use the `decodeHTMLComponent` function for that.
+
+**Syntax**
+
+```sql
+extractHTMLAll(html, selector)
+```
+
+**Arguments**
+
+- `html` — HTML document or fragment. [`String`](/reference/data-types/string)
+- `selector` — CSS selector. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the array of matched fragments. [`Array(String)`](/reference/data-types/array)
+
+**Examples**
+
+**Elements**
+
+```sql title=Query
+SELECT extractHTMLAll('<ul><li>One<li>Two</ul>', 'li')
+```
+
+```response title=Response
+['<li>One','<li>Two']
+```
+
+**Links**
+
+```sql title=Query
+SELECT extractHTMLAll('<a href="/a">A</a> <a name="x">X</a> <a href="/b">B</a>', 'a::attr(href)')
+```
+
+```response title=Response
+['/a','/b']
+```
+
+**Table cells**
+
+```sql title=Query
+SELECT extractHTMLAll('<table><tr><td>1<td>2<tr><td>3<td>4</table>', 'tr > td:nth-child(2)::text')
+```
+
+```response title=Response
+['2','4']
+```
+
+## extractHTMLOne {#extractHTMLOne}
+
+Introduced in: v26.12.0
+
+Returns the first fragment of an HTML document matching a CSS selector, similarly to `document.querySelector` in JavaScript.
+Returns an empty string if nothing matches.
+
+The selector supports a subset of CSS selectors, compatible with `document.querySelector` in browsers:
+- type selectors and the universal selector: `div`, `*`;
+- identifiers and classes: `#main`, `.item`;
+- attribute selectors: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`; values are compared case-sensitively, except for the attributes listed in the HTML standard as case-insensitive (like `type`, `rel`, `lang`, `method`), and this can be overridden with the flags `i` and `s`: `[title=hello i]`, `[type=text s]`;
+- combinators: descendant (`div p`), child (`ul > li`), next sibling (`h2 + p`), subsequent sibling (`h2 ~ p`);
+- pseudo-classes `:first-child`, `:nth-child(an+b)` (also `odd` and `even`), `:not(...)` with a list of compound selectors, `:root`;
+- selector lists: `h1, h2`.
+
+The result is selected by an optional pseudo-element at the end of the selector (like in Scrapy):
+- by default, the matched element is returned with its tags and content (like `outerHTML`);
+- `::text` returns the text content of the element, extracted by the rules of the `extractTextFromHTML` function, except that the content of `script` and `style` elements is returned as is (useful to extract JSON-LD), and the content of `title` and `textarea` with collapsed whitespace;
+- `::attr(name)` returns the value of the attribute; elements without this attribute are skipped.
+
+The HTML is parsed approximately in a single pass, but taking into account the most important rules of HTML parsers:
+void elements (`br`, `img`, ...), self-closing tags (`<x/>`), comments, `CDATA`, raw text elements (`script`, `style`, `textarea`, `title`),
+elements without end tags (`p`, `li`, `td`, `tr`, `option`, ...), and unmatched end tags.
+Tag and attribute names are case-insensitive. Missing `html`, `head` and `body` elements are not inserted.
+HTML entities are not decoded, use the `decodeHTMLComponent` function for that.
+
+**Syntax**
+
+```sql
+extractHTMLOne(html, selector)
+```
+
+**Arguments**
+
+- `html` — HTML document or fragment. [`String`](/reference/data-types/string)
+- `selector` — CSS selector. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the first matched fragment, or an empty string. [`String`](/reference/data-types/string)
+
+**Examples**
+
+**Element**
+
+```sql title=Query
+SELECT extractHTMLOne('<ul><li>One</li><li class="x">Two</li></ul>', 'li.x')
+```
+
+```response title=Response
+<li class="x">Two</li>
+```
+
+**Text**
+
+```sql title=Query
+SELECT extractHTMLOne('<html><head><title>Hello</title></head><body><h1>Title <b>here</b></h1></body></html>', 'h1::text')
+```
+
+```response title=Response
+Title here
+```
+
+**Attribute**
+
+```sql title=Query
+SELECT extractHTMLOne('<meta property="og:image" content="https://example.com/a.png">', 'meta[property="og:image"]::attr(content)')
+```
+
+```response title=Response
+https://example.com/a.png
+```
+
 ## extractTextFromHTML {#extractTextFromHTML}
 
 Introduced in: v21.3.0
@@ -1308,7 +1577,7 @@ Extracts text content from HTML or XHTML.
 
 This function removes HTML tags, comments, and script/style elements, leaving only the text content. It handles:
 - Removal of all HTML/XML tags
-- Removal of comments (`{/* */}`)
+- Removal of comments (`<!-- -->`)
 - Removal of script and style elements with their content
 - Processing of CDATA sections (copied verbatim)
 - Proper whitespace handling and normalization
@@ -1347,9 +1616,9 @@ SELECT extractTextFromHTML('
 ```
 
 ```response title=Response
-┌─extractTextFromHTML('<html><head>...')─┐
-│ Page Title Hello World!                │
-└────────────────────────────────────────┘
+┌─extractTextFromHTML('\n<html>\n    <head><title>Page Title</title></head>\n    <body>\n        <p>Hello <b>World</b>!</p>\n        <script>alert("test");</script>\n        <!-- comment -->\n    </body>\n</html>\n')─┐
+│ Page Title Hello World !                                                                                                                                                                                               │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## firstLine {#firstLine}
@@ -1381,9 +1650,9 @@ SELECT firstLine('foo\\nbar\\nbaz')
 ```
 
 ```response title=Response
-┌─firstLine('foo\nbar\nbaz')─┐
-│ foo                        │
-└────────────────────────────┘
+┌─firstLine('foo\\nbar\\nbaz')─┐
+│ foo\nbar\nbaz                │
+└──────────────────────────────┘
 ```
 
 ## idnaDecode {#idnaDecode}
@@ -1456,9 +1725,9 @@ SELECT idnaEncode('straße.münchen.de')
 ```
 
 ```response title=Response
-┌─idnaEncode('straße.münchen.de')─────┐
-│ xn--strae-oqa.xn--mnchen-3ya.de     │
-└─────────────────────────────────────┘
+┌─idnaEncode('straße.münchen.de')─┐
+│ xn--strae-oqa.xn--mnchen-3ya.de │
+└─────────────────────────────────┘
 ```
 
 ## initcap {#initcap}
@@ -1508,9 +1777,9 @@ SELECT initcap('John''s cat won''t eat.');
 ```
 
 ```response title=Response
-┌─initcap('Joh⋯n\'t eat.')─┐
-│ John'S Cat Won'T Eat.    │
-└──────────────────────────┘
+┌─initcap('John\'s cat won\'t eat.')─┐
+│ John'S Cat Won'T Eat.              │
+└────────────────────────────────────┘
 ```
 
 ## initcapUTF8 {#initcapUTF8}
@@ -1582,6 +1851,12 @@ isValidASCII(str)
 SELECT isValidASCII('hello') AS is_ascii, isValidASCII('你好') AS is_not_ascii
 ```
 
+```response title=Response
+┌─is_ascii─┬─is_not_ascii─┐
+│        1 │            0 │
+└──────────┴──────────────┘
+```
+
 ## isValidUTF8 {#isValidUTF8}
 
 Introduced in: v20.1.0
@@ -1612,7 +1887,7 @@ SELECT isValidUTF8('\\xc3\\xb1') AS valid, isValidUTF8('\\xc3\\x28') AS invalid
 
 ```response title=Response
 ┌─valid─┬─invalid─┐
-│     1 │       0 │
+│     1 │       1 │
 └───────┴─────────┘
 ```
 
@@ -1621,6 +1896,7 @@ SELECT isValidUTF8('\\xc3\\xb1') AS valid, isValidUTF8('\\xc3\\x28') AS invalid
 Introduced in: v24.1.0
 
 Calculates the [Jaro similarity](https://en.wikipedia.org/wiki/Jaro%E2%80%93Winkler_distance#Jaro_similarity) between two byte strings.
+Returns `0` if either string is empty.
 
 **Syntax**
 
@@ -1656,6 +1932,7 @@ SELECT jaroSimilarity('clickhouse', 'click')
 Introduced in: v24.1.0
 
 Calculates the [Jaro-Winkler similarity](https://en.wikipedia.org/wiki/Jaro%E2%80%93Winkler_distance) between two byte strings.
+Returns `0` if either string is empty.
 
 **Syntax**
 
@@ -1860,6 +2137,7 @@ SELECT leftUTF8('Привет', -4)
 Introduced in: v1.1.0
 
 Returns the length of a string in Unicode code points rather than in bytes or characters.
+To calculate the length of a string in bytes, use the [`length`](/reference/functions/regular-functions/array-functions#length) function.
 It assumes that the string contains valid UTF-8 encoded text.
 If this assumption is violated, no exception is thrown and the result is undefined.
 
@@ -1965,12 +2243,16 @@ münchen
 
 Introduced in: v26.3.0
 
-The function is used for natural sorting.
+Returns a key for natural sorting: strings ordered by their keys are in natural order, in which a sequence of digits is compared as a number, so `a2` is before `a10`.
+
+The optional argument `mode` selects how the characters that are not digits are compared:
+- `0` (default): the characters are compared one by one with the characters or the number at the same position of the other string. So `host-1` is before `host2`, because `-` is compared with the number `2`.
+- `1`: a sequence of non-digit characters is compared as a whole with the sequence at the same position of the other string, and a number is compared only if the sequences before it are equal. So `host2` is before `host-1`, because `host` is compared with `host-`. This is the order of the PromQL function `sort_by_label`.
 
 **Syntax**
 
 ```sql
-naturalSortKey(s)
+naturalSortKey(s[, mode])
 ```
 
 **Aliases**: `NATURAL_SORT_KEY`
@@ -1978,6 +2260,7 @@ naturalSortKey(s)
 **Arguments**
 
 - `s` — A string to convert to natural sort key. [`String`](/reference/data-types/string)
+- `mode` — Optional. How non-digit characters are compared: `0` (default) or `1`. [`const UInt*`](/reference/data-types/int-uint)
 
 **Returned value**
 
@@ -1988,7 +2271,10 @@ Returns a natural sort key string from `s`. [`String`](/reference/data-types/str
 **Usage example**
 
 ```sql title=Query
-SELECT s FROM t ORDER BY naturalSortKey(s)
+CREATE TABLE t (s String) ENGINE = Memory;
+INSERT INTO t VALUES ('a1'), ('a02');
+
+SELECT s FROM t ORDER BY naturalSortKey(s);
 ```
 
 ```response title=Response
@@ -1996,6 +2282,20 @@ SELECT s FROM t ORDER BY naturalSortKey(s)
 │ a1  │
 │ a02 │
 └─────┘
+```
+
+**The two modes**
+
+```sql title=Query
+SELECT
+    arraySort(s -> naturalSortKey(s), ['host-1', 'host10', 'host2']) AS default_mode,
+    arraySort(s -> naturalSortKey(s, 1), ['host-1', 'host10', 'host2']) AS mode_1;
+```
+
+```response title=Response
+┌─default_mode────────────────┬─mode_1──────────────────────┐
+│ ['host-1','host2','host10'] │ ['host2','host10','host-1'] │
+└─────────────────────────────┴─────────────────────────────┘
 ```
 
 ## normalizeUTF8NFC {#normalizeUTF8NFC}
@@ -2142,9 +2442,9 @@ SELECT
 ```
 
 ```response title=Response
-┌─original───┬─nfkc_cf_normalized─┐
-│ Ä ① Hello │ ä 1 hello           │
-└────────────┴────────────────────┘
+┌─original──┬─nfkc_cf_normalized─┐
+│ Ä ① Hello │ ä 1 hello          │
+└───────────┴────────────────────┘
 ```
 
 ## normalizeUTF8NFKD {#normalizeUTF8NFKD}
@@ -2348,9 +2648,9 @@ SELECT
 ```
 
 ```response title=Response
-┌─...─┬─...─┬─...─┬─...─┬─...─┐
-│   7 │   4 │   5 │   7 │  10 │
-└─────┴─────┴─────┴─────┴─────┘
+┌─regexpPosition('hello world', 'world')─┬─regexpPosition('aXbXcXd', 'X', 1, 2)─┬─regexpPosition('aXbXcXd', 'X', 1, 2, 1)─┬─regexpPosition('Hello WORLD', 'world', 1, 1, 0, 'i')─┬─regexpPosition('foo123bar456', '([a-z]+)([0-9]+)', 1, 2, 0, '', 2)─┐
+│                                      7 │                                    4 │                                       5 │                                                    7 │                                                                 10 │
+└────────────────────────────────────────┴──────────────────────────────────────┴─────────────────────────────────────────┴──────────────────────────────────────────────────────┴────────────────────────────────────────────────────────────────────┘
 ```
 
 ## removeDiacriticsUTF8 {#removeDiacriticsUTF8}
@@ -2681,7 +2981,7 @@ space(n)
 
 **Returned value**
 
-Returns astring containing a space repeated `n` times. If `n <= 0`, the function returns the empty string. [`String`](/reference/data-types/string)
+Returns a string containing a space repeated `n` times. If `n <= 0`, the function returns the empty string. [`String`](/reference/data-types/string)
 
 **Examples**
 
@@ -2732,9 +3032,9 @@ SELECT sparseGrams('alice', 3)
 ```
 
 ```response title=Response
-┌─sparseGrams('alice', 3)────────────┐
-│ ['ali','lic','lice','ice']         │
-└────────────────────────────────────┘
+┌─sparseGrams('alice', 3)────┐
+│ ['ali','lic','ice','lice'] │
+└────────────────────────────┘
 ```
 
 ## sparseGramsHashes {#sparseGramsHashes}
@@ -2772,9 +3072,9 @@ SELECT sparseGramsHashes('alice', 3)
 ```
 
 ```response title=Response
-┌─sparseGramsHashes('alice', 3)──────────────────────┐
-│ [1481062250,2450405249,4012725991,1918774096]      │
-└────────────────────────────────────────────────────┘
+┌─sparseGramsHashes('alice', 3)────────────────┐
+│ [3851133533,3120039944,646693941,2577359366] │
+└──────────────────────────────────────────────┘
 ```
 
 ## sparseGramsHashesUTF8 {#sparseGramsHashesUTF8}
@@ -2811,9 +3111,9 @@ SELECT sparseGramsHashesUTF8('алиса', 3)
 ```
 
 ```response title=Response
-┌─sparseGramsHashesUTF8('алиса', 3)─┐
-│ [4178533925,3855635300,561830861] │
-└───────────────────────────────────┘
+┌─sparseGramsHashesUTF8('алиса', 3)───────────────────────┐
+│ [1328958118,547287748,4155892324,2403052185,1673399070] │
+└─────────────────────────────────────────────────────────┘
 ```
 
 ## sparseGramsUTF8 {#sparseGramsUTF8}
@@ -2850,9 +3150,9 @@ SELECT sparseGramsUTF8('алиса', 3)
 ```
 
 ```response title=Response
-┌─sparseGramsUTF8('алиса', 3)─┐
-│ ['али','лис','иса']         │
-└─────────────────────────────┘
+┌─sparseGramsUTF8('алиса', 3)────────┐
+│ ['али','лис','иса','лиса','алиса'] │
+└────────────────────────────────────┘
 ```
 
 ## startsWith {#startsWith}
@@ -2866,6 +3166,8 @@ Checks whether a string begins with the provided string.
 ```sql
 startsWith(s, prefix)
 ```
+
+**Aliases**: `starts_with`
 
 **Arguments**
 
@@ -2885,9 +3187,9 @@ SELECT startsWith('ClickHouse', 'Click');
 ```
 
 ```response title=Response
-┌─startsWith('⋯', 'Click')─┐
-│                        1 │
-└──────────────────────────┘
+┌─startsWith('ClickHouse', 'Click')─┐
+│                                 1 │
+└───────────────────────────────────┘
 ```
 
 ## startsWithCaseInsensitive {#startsWithCaseInsensitive}
@@ -2920,9 +3222,9 @@ SELECT startsWithCaseInsensitive('ClickHouse', 'CLICK');
 ```
 
 ```response title=Response
-┌─startsWithCaseInsensitive('⋯', 'CLICK')─┐
-│                                       1 │
-└─────────────────────────────────────────┘
+┌─startsWithCaseInsensitive('ClickHouse', 'CLICK')─┐
+│                                                1 │
+└──────────────────────────────────────────────────┘
 ```
 
 ## startsWithCaseInsensitiveUTF8 {#startsWithCaseInsensitiveUTF8}
@@ -2957,9 +3259,9 @@ SELECT startsWithCaseInsensitiveUTF8('приставка', 'при')
 ```
 
 ```response title=Response
-┌─startsWithUT⋯ка', 'при')─┐
-│                        1 │
-└──────────────────────────┘
+┌─startsWithCaseInsensitiveUTF8('приставка', 'при')─┐
+│                                                 1 │
+└───────────────────────────────────────────────────┘
 ```
 
 ## startsWithUTF8 {#startsWithUTF8}
@@ -2994,9 +3296,9 @@ SELECT startsWithUTF8('приставка', 'при')
 ```
 
 ```response title=Response
-┌─startsWithUT⋯ка', 'при')─┐
-│                        1 │
-└──────────────────────────┘
+┌─startsWithUTF8('приставка', 'при')─┐
+│                                  1 │
+└────────────────────────────────────┘
 ```
 
 ## stringBytesEntropy {#stringBytesEntropy}
@@ -3029,7 +3331,7 @@ SELECT stringBytesEntropy('Hello, world!')
 
 ```response title=Response
 ┌─stringBytesEntropy('Hello, world!')─┐
-│                         3.07049960  │
+│                   3.180832987205441 │
 └─────────────────────────────────────┘
 ```
 
@@ -3137,6 +3439,92 @@ SELECT stringJaccardIndexUTF8('我爱你', '我也爱你') AS jaccard_index
 └───────────────┘
 ```
 
+## stringSimilarityRatio {#stringSimilarityRatio}
+
+Introduced in: v26.11.0
+
+Calculates the normalized indel similarity between two byte strings, the same value as Python's `Levenshtein.ratio`:
+`2 * LCS / (length(s1) + length(s2))`, where `LCS` is the length of the [longest common subsequence](https://en.wikipedia.org/wiki/Longest_common_subsequence).
+Equivalently, `1 - (insertions + deletions) / (length(s1) + length(s2))`.
+Returns a value between `0` (nothing in common) and `1` (equal strings). Two empty strings are equal.
+
+**Syntax**
+
+```sql
+stringSimilarityRatio(s1, s2)
+```
+
+**Arguments**
+
+- `s1` — First input string. [`String`](/reference/data-types/string)
+- `s2` — Second input string. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the normalized indel similarity between the two strings. [`Float64`](/reference/data-types/float)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT stringSimilarityRatio('kitten', 'sitting')
+```
+
+```response title=Response
+┌─stringSimilarityRatio('kitten', 'sitting')─┐
+│                         0.6153846153846154 │
+└────────────────────────────────────────────┘
+```
+
+**Fuzzy matching of names**
+
+```sql title=Query
+SELECT name FROM (SELECT arrayJoin(['Equinix', 'Equinix Inc.', 'Digital Realty']) AS name) WHERE stringSimilarityRatio(lower(name), 'equinix inc') > 0.7
+```
+
+```response title=Response
+┌─name─────────┐
+│ Equinix      │
+│ Equinix Inc. │
+└──────────────┘
+```
+
+## stringSimilarityRatioUTF8 {#stringSimilarityRatioUTF8}
+
+Introduced in: v26.11.0
+
+Like [`stringSimilarityRatio`](#stringSimilarityRatio) but for UTF8-encoded strings: the lengths are counted in code points.
+
+**Syntax**
+
+```sql
+stringSimilarityRatioUTF8(s1, s2)
+```
+
+**Arguments**
+
+- `s1` — First input UTF8 string. [`String`](/reference/data-types/string)
+- `s2` — Second input UTF8 string. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the normalized indel similarity between the two UTF8 strings. [`Float64`](/reference/data-types/float)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT stringSimilarityRatioUTF8('我是谁', '我是我') AS ratio
+```
+
+```response title=Response
+┌──────────────ratio─┐
+│ 0.6666666666666667 │
+└────────────────────┘
+```
+
 ## substring {#substring}
 
 Introduced in: v1.1.0
@@ -3177,9 +3565,9 @@ SELECT 'database' AS db, substr(db, 5), substr(db, 5, 1)
 ```
 
 ```response title=Response
-┌─db───────┬─substring('database', 5)─┬─substring('database', 5, 1)─┐
-│ database │ base                     │ b                           │
-└──────────┴──────────────────────────┴─────────────────────────────┘
+┌─db───────┬─substr(db, 5)─┬─substr(db, 5, 1)─┐
+│ database │ base          │ b                │
+└──────────┴───────────────┴──────────────────┘
 ```
 
 ## substringIndex {#substringIndex}
@@ -3297,7 +3685,7 @@ SELECT 'Täglich grüßt das Murmeltier.' AS str, substringUTF8(str, 9), substri
 ```
 
 ```response title=Response
-Täglich grüßt das Murmeltier.    grüßt das Murmeltier.    grüßt
+Täglich grüßt das Murmeltier.	grüßt das Murmeltier.	grüßt
 ```
 
 ## toValidUTF8 {#toValidUTF8}
@@ -3330,10 +3718,7 @@ SELECT toValidUTF8('\\x61\\xF0\\x80\\x80\\x80b')
 ```
 
 ```response title=Response
-c
-┌─toValidUTF8('a����b')─┐
-│ a�b                   │
-└───────────────────────┘
+\\x61\\xF0\\x80\\x80\\x80b
 ```
 
 ## trimBoth {#trimBoth}
@@ -3369,9 +3754,9 @@ SELECT trimBoth('$$ClickHouse$$', '$')
 ```
 
 ```response title=Response
-┌─trimBoth('$$⋯se$$', '$')─┐
-│ ClickHouse               │
-└──────────────────────────┘
+┌─trimBoth('$$ClickHouse$$', '$')─┐
+│ ClickHouse                      │
+└─────────────────────────────────┘
 ```
 
 ## trimLeft {#trimLeft}
@@ -3407,9 +3792,9 @@ SELECT trimLeft('ClickHouse', 'Click');
 ```
 
 ```response title=Response
-┌─trimLeft('Cl⋯', 'Click')─┐
-│ House                    │
-└──────────────────────────┘
+┌─trimLeft('ClickHouse', 'Click')─┐
+│ House                           │
+└─────────────────────────────────┘
 ```
 
 ## trimRight {#trimRight}
@@ -3445,9 +3830,9 @@ SELECT trimRight('ClickHouse','House');
 ```
 
 ```response title=Response
-┌─trimRight('C⋯', 'House')─┐
-│ Click                    │
-└──────────────────────────┘
+┌─trimRight('ClickHouse', 'House')─┐
+│ Click                            │
+└──────────────────────────────────┘
 ```
 
 ## tryBase32Decode {#tryBase32Decode}
@@ -3499,7 +3884,7 @@ tryBase58Decode(encoded[, expected_size])
 **Arguments**
 
 - `encoded` — String column or constant. If the string is not valid Base58-encoded, returns an empty string in case of error. [`String`](/reference/data-types/string)
-- `expected_size` — Optional. Expected decoded size in bytes. When 32 or 64, an optimized decoder is used; for other values, the generic decoder is used. [`UInt8, UInt16, UInt32, or UInt64`](/reference/data-types/int-uint)
+- `expected_size` — Optional. Required decoded size in bytes: an input that decodes to any other size is rejected. `0` places no requirement. [`UInt8, UInt16, UInt32, or UInt64`](/reference/data-types/int-uint)
 
 **Returned value**
 
@@ -3617,9 +4002,9 @@ SELECT tryIdnaEncode('straße.münchen.de')
 ```
 
 ```response title=Response
-┌─tryIdnaEncode('straße.münchen.de')──┐
-│ xn--strae-oqa.xn--mnchen-3ya.de     │
-└─────────────────────────────────────┘
+┌─tryIdnaEncode('straße.münchen.de')─┐
+│ xn--strae-oqa.xn--mnchen-3ya.de    │
+└────────────────────────────────────┘
 ```
 
 ## tryPunycodeDecode {#tryPunycodeDecode}

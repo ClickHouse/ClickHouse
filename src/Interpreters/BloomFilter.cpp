@@ -1,5 +1,6 @@
 #include <Interpreters/BloomFilter.h>
 #include <city.h>
+#include <base/arithmeticOverflow.h>
 #include <Columns/ColumnArray.h>
 #include <Common/Exception.h>
 #include <Columns/ColumnNullable.h>
@@ -10,6 +11,7 @@
 
 #include <libdivide-config.h>
 #include <libdivide.h>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -20,8 +22,6 @@ namespace ErrorCodes
 
 static constexpr UInt64 SEED_GEN_A = 845897321;
 static constexpr UInt64 SEED_GEN_B = 217728422;
-
-static constexpr UInt64 MAX_BLOOM_FILTER_SIZE = 1 << 30;
 
 namespace
 {
@@ -43,7 +43,7 @@ ALWAYS_INLINE size_t fastMod(size_t value, size_t modulus, const BloomDivider & 
 /// `hashes` argument is used. This keeps a single source of truth for both the generic and the
 /// specialized (e.g. the default `k = 3`) code paths.
 template <size_t compile_time_hashes>
-ALWAYS_INLINE void addHashPairToFilter(
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW void addHashPairToFilter(
     BloomFilter::Container & filter,
     const BloomFilterHashPair & pair,
     size_t hashes,
@@ -61,7 +61,7 @@ ALWAYS_INLINE void addHashPairToFilter(
 }
 
 template <size_t compile_time_hashes>
-ALWAYS_INLINE bool findHashPairInFilter(
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW bool findHashPairInFilter(
     const BloomFilter::Container & filter,
     const BloomFilterHashPair & pair,
     size_t hashes,
@@ -118,11 +118,9 @@ void BloomFilter::resize(size_t size_)
 
 BloomFilterHashPair BloomFilter::computeHashPair(const char * data, size_t len, UInt64 seed_)
 {
-    return
-    {
-        CityHash_v1_0_2::CityHash64WithSeed(data, len, seed_),
-        CityHash_v1_0_2::CityHash64WithSeed(data, len, SEED_GEN_A * seed_ + SEED_GEN_B)
-    };
+    const auto [hash1, hash2] = CityHash_v1_0_2::CityHash64WithSeedPair(
+        data, len, seed_, common::addIgnoreOverflow(common::mulIgnoreOverflow(SEED_GEN_A, seed_), SEED_GEN_B));
+    return {hash1, hash2};
 }
 
 bool BloomFilter::find(const char * data, size_t len) const

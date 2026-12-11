@@ -23,7 +23,6 @@
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -37,6 +36,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_executable_tables;
     extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsSeconds max_execution_time;
 }
@@ -58,6 +58,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int UNSUPPORTED_METHOD;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -90,7 +91,8 @@ namespace
                 }
             }
 
-            auto source = std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(result_block)));
+            auto source = std::make_shared<SourceFromSingleChunk>(
+                std::make_shared<const Block>(std::move(result_block)), /*enable_auto_progress=*/false);
             inputs[i] = Pipe(std::move(source));
         }
     }
@@ -103,10 +105,12 @@ StorageExecutable::StorageExecutable(
     const VectorWithMemoryTracking<ASTPtr> & input_queries_,
     const ColumnsDescription & columns,
     const ConstraintsDescription & constraints,
-    const String & comment)
+    const String & comment,
+    bool query_is_table_function_argument_)
     : StorageWithCommonVirtualColumns(table_id_)
     , settings(std::make_unique<ExecutableSettings>(settings_))
     , input_queries(input_queries_)
+    , query_is_table_function_argument(query_is_table_function_argument_)
     , log(settings->is_executable_pool ? getLogger("StorageExecutablePool") : getLogger("StorageExecutable"))
 {
     StorageInMemoryMetadata storage_metadata;
@@ -163,6 +167,12 @@ void StorageExecutable::readImpl(
     size_t max_block_size,
     size_t /*threads*/)
 {
+    if (!context->getSettingsRef()[Setting::allow_executable_tables])
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "The `executable` table function and the `Executable` and `ExecutablePool` table "
+            "engines are disabled. Set `allow_executable_tables` setting to enable them");
+
     auto & script_name = settings->script_name;
 
     auto user_scripts_path = context->getUserScriptsPath();
@@ -190,13 +200,15 @@ void StorageExecutable::readImpl(
     QueryPlanResourceHolder resources;
     inputs.reserve(input_queries.size());
 
+    /// Input queries of a stored table read table names as written; those of the `executable` table function do not.
+    SelectQueryOptions input_query_options;
+    input_query_options.allowCompoundTableIdentifierQualification(query_is_table_function_argument);
+
+    /// The analyzer substitutes the inserted block of a materialized view for its source table only when given it.
     for (auto & input_query : input_queries)
     {
-        QueryPipelineBuilder builder;
-        if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
-            builder = InterpreterSelectQueryAnalyzer(input_query, context, {}).buildQueryPipeline();
-        else
-            builder = InterpreterSelectWithUnionQuery(input_query, context, {}).buildQueryPipeline();
+        QueryPipelineBuilder builder = InterpreterSelectQueryAnalyzer(
+            input_query, context, input_query_options, context->isViewInnerQuery() ? nullptr : context->getViewSource()).buildQueryPipeline();
         inputs.emplace_back(QueryPipelineBuilder::getPipe(std::move(builder), resources));
     }
 
@@ -293,10 +305,14 @@ void registerStorageExecutable(StorageFactory & factory)
     factory.registerStorage("Executable", [&](const StorageFactory::Arguments & args)
     {
         return register_storage(args, false /*is_executable_pool*/);
-    }, storage_features,
+    }, SecretArgumentsSpec{}, storage_features,
     Documentation{
         .description = R"DOCS_MD(
 The `Executable` and `ExecutablePool` table engines allow you to define a table whose rows are generated from a script that you define (by writing rows to **stdout**). The executable script is stored in the `user_scripts` directory and can read data from any source.
+
+<Note>
+With the server setting [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation), which the `config.xml` installed by the packages enables, the script runs in the isolated filesystem of the server. It can be started from `user_scripts_path`, but its interpreter, the libraries it needs, and the files it reads must be made visible with `filesystem_isolation_paths`. The default Docker image, built `FROM scratch`, has no shell and no interpreter. See [Executable UDFs with filesystem isolation](/reference/functions/regular-functions/udf#filesystem-isolation).
+</Note>
 
 - `Executable` tables: the script is run on every query
 - `ExecutablePool` tables: maintains a pool of persistent processes, and takes processes from the pool for reads
@@ -389,7 +405,7 @@ SELECT * FROM my_executable_table
 
 Users of the Hacker News website leave comments. Python contains a natural language processing toolkit (`nltk`) with a `SentimentIntensityAnalyzer` for determining if comments are positive, negative, or neutral - including assigning a value between -1 (a very negative comment) and 1 (a very positive comment). Let's create an `Executable` table that computes the sentiment of Hacker News comments using `nltk`.
 
-This example uses the `hackernews` table described [here](/engines/table-engines/mergetree-family/textindexes/#hacker-news-dataset). The `hackernews` table includes an `id` column of type `UInt64` and a `String` column named `comment`. Let's start by defining the `Executable` table:
+This example uses the `hackernews` table described [here](/reference/engines/table-engines/mergetree-family/textindexes#hacker-news-dataset). The `hackernews` table includes an `id` column of type `UInt64` and a `String` column named `comment`. Let's start by defining the `Executable` table:
 
 ```sql
 CREATE TABLE sentiment (
@@ -519,10 +535,14 @@ ClickHouse will maintain 4 processes on-demand when your client queries the `sen
     factory.registerStorage("ExecutablePool", [&](const StorageFactory::Arguments & args)
     {
         return register_storage(args, true /*is_executable_pool*/);
-    }, storage_features,
+    }, SecretArgumentsSpec{}, storage_features,
     Documentation{
         .description = R"DOCS_MD(
 The `Executable` and `ExecutablePool` table engines allow you to define a table whose rows are generated from a script that you define (by writing rows to **stdout**). The executable script is stored in the `user_scripts` directory and can read data from any source.
+
+<Note>
+With the server setting [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation), which the `config.xml` installed by the packages enables, the script runs in the isolated filesystem of the server. It can be started from `user_scripts_path`, but its interpreter, the libraries it needs, and the files it reads must be made visible with `filesystem_isolation_paths`. The default Docker image, built `FROM scratch`, has no shell and no interpreter. See [Executable UDFs with filesystem isolation](/reference/functions/regular-functions/udf#filesystem-isolation).
+</Note>
 
 - `Executable` tables: the script is run on every query
 - `ExecutablePool` tables: maintains a pool of persistent processes, and takes processes from the pool for reads
@@ -615,7 +635,7 @@ SELECT * FROM my_executable_table
 
 Users of the Hacker News website leave comments. Python contains a natural language processing toolkit (`nltk`) with a `SentimentIntensityAnalyzer` for determining if comments are positive, negative, or neutral - including assigning a value between -1 (a very negative comment) and 1 (a very positive comment). Let's create an `Executable` table that computes the sentiment of Hacker News comments using `nltk`.
 
-This example uses the `hackernews` table described [here](/engines/table-engines/mergetree-family/textindexes/#hacker-news-dataset). The `hackernews` table includes an `id` column of type `UInt64` and a `String` column named `comment`. Let's start by defining the `Executable` table:
+This example uses the `hackernews` table described [here](/reference/engines/table-engines/mergetree-family/textindexes#hacker-news-dataset). The `hackernews` table includes an `id` column of type `UInt64` and a `String` column named `comment`. Let's start by defining the `Executable` table:
 
 ```sql
 CREATE TABLE sentiment (

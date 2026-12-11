@@ -1,5 +1,13 @@
 #pragma once
 
+/// The sampling query profiler arms a POSIX timer that raises `SIGPROF` on a thread and walks
+/// that thread's stack from the signal context. Windows has neither the signal nor the
+/// context; the equivalent would be a timer thread plus `SuspendThread`/`GetThreadContext`,
+/// which is a different design rather than a port. See
+/// docs/en/development/build-cross-windows.md.
+#if !defined(OS_WINDOWS)
+
+
 #include <optional>
 #include <base/types.h>
 #include <base/sanitizer_defs.h> /// THREAD_SANITIZER, used by QUERY_PROFILER_SUPPORTED below
@@ -15,12 +23,26 @@ namespace Poco
 }
 
 /// Whether the sampling query profiler can run in this build.
-/// It is disabled under TSan on macOS: the profiler pauses threads with signals, and a signal
-/// delivered to a thread waiting on a `pthread_rwlock` makes Darwin's implementation lose the
-/// wakeup and deadlock the process (Apple FB24027930). Other Darwin builds link the replacement
-/// in `base/darwin-compatibility`, but TSan builds cannot, because TSan interposes those same
-/// functions to track lock order.
-#if (defined(SIGEV_THREAD_ID) || defined(OS_DARWIN)) && !(defined(THREAD_SANITIZER) && defined(OS_DARWIN))
+///
+/// It is disabled under TSan on macOS. The macOS profiler stops threads with `thread_suspend` and
+/// reads their stacks from a sampler thread (see ProfilerSampler in QueryProfiler.cpp), which has
+/// not been exercised under TSan: there is no macOS TSan CI.
+///
+/// It is disabled under MSan because it destroys every MSan report. Printing a report takes the
+/// sanitizer runtime seconds (it symbolizes each frame through an `llvm-symbolizer` subprocess),
+/// and it holds `ScopedErrorReportLock` for the whole time. A profiler signal delivered to that
+/// thread meanwhile runs instrumented code in the handler, which trips a second MSan check; the
+/// runtime treats a same-thread re-entry into the report lock as unrecoverable, writes
+/// `MemorySanitizer: nested bug in the same thread, aborting.` and calls `internal__exit`. The
+/// report is then truncated after its `WARNING: MemorySanitizer: use-of-uninitialized-value`
+/// header line, with no stack trace, no `SUMMARY` and no origin - so a real bug found under MSan
+/// carries no information at all about where it is. Other sanitizers are unaffected: their checks
+/// fire only on genuinely invalid accesses, which the handler does not perform.
+///
+/// Emscripten declares `SIGEV_THREAD_ID` but its `sigevent` has no `_sigev_un`, and a
+/// WebAssembly sandbox has no signals to deliver a timer expiry with in the first place.
+#if (defined(SIGEV_THREAD_ID) || defined(OS_DARWIN)) && !(defined(THREAD_SANITIZER) && defined(OS_DARWIN)) \
+    && !defined(MEMORY_SANITIZER) && defined(OS_HAS_SIGNAL_HANDLERS)
 #    define QUERY_PROFILER_SUPPORTED 1
 #endif
 
@@ -39,7 +61,7 @@ namespace DB
   * Note that signal handler implementation is defined by template parameter. See QueryProfilerReal and QueryProfilerCPU.
   */
 
-#if defined(SIGEV_THREAD_ID)
+#if defined(SIGEV_THREAD_ID) && defined(OS_HAS_SIGNAL_HANDLERS)
 class Timer
 {
 public:
@@ -57,7 +79,7 @@ private:
     LoggerPtr log;
     std::optional<timer_t> timer_id;
 };
-#endif // defined(SIGEV_THREAD_ID)
+#endif // defined(SIGEV_THREAD_ID) && defined(OS_HAS_SIGNAL_HANDLERS)
 
 template <typename ProfilerImpl>
 class QueryProfilerBase
@@ -75,7 +97,7 @@ private:
 
     LoggerPtr log;
 
-#if defined(SIGEV_THREAD_ID)
+#if defined(SIGEV_THREAD_ID) && defined(OS_HAS_SIGNAL_HANDLERS)
     inline static thread_local Timer timer = Timer();
 #endif
 
@@ -106,3 +128,5 @@ public:
 };
 
 }
+
+#endif

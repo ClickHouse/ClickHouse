@@ -1,9 +1,13 @@
 {
   "groups": [
     {
+      "group": "Explore articles",
+      "root": "resources/support-center/home",
+      "pages": []
+    },
+    {
       "group": "Knowledgebase",
       "pages": [
-        "resources/support-center/home",
         {
           "group": "Performance & optimization",
           "pages": [
@@ -17,7 +21,10 @@
             "resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final",
             "resources/support-center/knowledge-base/performance-optimization/query-max-execution-time",
             "resources/support-center/knowledge-base/performance-optimization/tips-tricks-optimizing-basic-data-types-in-clickhouse",
-            "resources/support-center/knowledge-base/performance-optimization/why-is-my-primary-key-not-used"
+            "resources/support-center/knowledge-base/performance-optimization/why-is-my-primary-key-not-used",
+            "resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
+            "resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
+            "resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility"
           ]
         },
         {
@@ -36,7 +43,11 @@
             "resources/support-center/knowledge-base/cloud-services/ingest-failures-23-9-release",
             "resources/support-center/knowledge-base/cloud-services/multi-region-replication",
             "resources/support-center/knowledge-base/cloud-services/opt-out-core-dump-collection",
-            "resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service"
+            "resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service",
+            "resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+            "resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+            "resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+            "resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules"
           ]
         },
         {
@@ -56,7 +67,12 @@
             "resources/support-center/knowledge-base/data-import-export/mysql-to-parquet-csv-json",
             "resources/support-center/knowledge-base/data-import-export/parquet-to-csv-json",
             "resources/support-center/knowledge-base/data-import-export/postgresql-to-parquet-csv-json",
-            "resources/support-center/knowledge-base/data-import-export/s3-export-data-year-month-folders"
+            "resources/support-center/knowledge-base/data-import-export/s3-export-data-year-month-folders",
+            "resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+            "resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+            "resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+            "resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+            "resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials"
           ]
         },
         {
@@ -67,7 +83,11 @@
             "resources/support-center/knowledge-base/configuration-settings/change-the-prompt-in-clickhouse-client",
             "resources/support-center/knowledge-base/configuration-settings/configure-a-user-setting",
             "resources/support-center/knowledge-base/configuration-settings/ignoring-incorrect-settings",
-            "resources/support-center/knowledge-base/configuration-settings/maximum-number-of-tables-and-databases"
+            "resources/support-center/knowledge-base/configuration-settings/maximum-number-of-tables-and-databases",
+            "resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
+            "resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
+            "resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
+            "resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored"
           ]
         },
         {
@@ -79,7 +99,11 @@
             "resources/support-center/knowledge-base/integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
             "resources/support-center/knowledge-base/integrations/python-clickhouse-connect-example",
             "resources/support-center/knowledge-base/integrations/python-http-requests",
-            "resources/support-center/knowledge-base/integrations/terraform-example"
+            "resources/support-center/knowledge-base/integrations/terraform-example",
+            "resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size",
+            "resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size",
+            "resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps",
+            "resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list"
           ]
         },
         {
@@ -95,7 +119,34 @@
             "resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
             "resources/support-center/knowledge-base/troubleshooting/part-intersects-previous-part",
             "resources/support-center/knowledge-base/troubleshooting/recovering-from-corrupt-keeper-snapshot",
-            "resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure"
+            "resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
+            "resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+            "resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
+            "resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
+            "resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
+            "resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
+            "resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
+            "resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
+            "resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+            "resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
+            "resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+            "resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
+            "resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
+            "resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
+            "resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
+            "resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+            "resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
+            "resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+            "resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+            "resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
+            "resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
+            "resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
+            "resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
+            "resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+            "resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
+            "resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
+            "resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+            "resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud"
           ]
         },
         {
@@ -108,7 +159,11 @@
             "resources/support-center/knowledge-base/tables-schema/recreate-table-across-terminals",
             "resources/support-center/knowledge-base/tables-schema/runbook-json",
             "resources/support-center/knowledge-base/tables-schema/schema-migration-tools",
-            "resources/support-center/knowledge-base/tables-schema/search-across-node-for-tables-with-a-wildcard"
+            "resources/support-center/knowledge-base/tables-schema/search-across-node-for-tables-with-a-wildcard",
+            "resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+            "resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+            "resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+            "resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column"
           ]
         },
         {
@@ -122,7 +177,15 @@
             "resources/support-center/knowledge-base/queries-sql/how-to-insert-all-rows-from-another-table",
             "resources/support-center/knowledge-base/queries-sql/pivot",
             "resources/support-center/knowledge-base/queries-sql/useful-queries-for-troubleshooting",
-            "resources/support-center/knowledge-base/queries-sql/using-array-join-to-extract-and-query-attributes"
+            "resources/support-center/knowledge-base/queries-sql/using-array-join-to-extract-and-query-attributes",
+            "resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+            "resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+            "resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+            "resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+            "resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+            "resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+            "resources/support-center/knowledge-base/queries-sql/softmax-udf",
+            "resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column"
           ]
         },
         {
@@ -131,7 +194,13 @@
             "resources/support-center/knowledge-base/materialized-views/are-materialized-views-inserted-asynchronously",
             "resources/support-center/knowledge-base/materialized-views/how-to-display-queries-using-mv",
             "resources/support-center/knowledge-base/materialized-views/how-to-use-parametrised-views",
-            "resources/support-center/knowledge-base/materialized-views/projection-example"
+            "resources/support-center/knowledge-base/materialized-views/projection-example",
+            "resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts",
+            "resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+            "resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+            "resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+            "resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+            "resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view"
           ]
         },
         {
@@ -146,7 +215,12 @@
             "resources/support-center/knowledge-base/monitoring-debugging/send-logs-level",
             "resources/support-center/knowledge-base/monitoring-debugging/which-processes-are-currently-running",
             "resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations",
-            "resources/support-center/knowledge-base/monitoring-debugging/why-default-logging-verbose"
+            "resources/support-center/knowledge-base/monitoring-debugging/why-default-logging-verbose",
+            "resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
+            "resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
+            "resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+            "resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+            "resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication"
           ]
         },
         {
@@ -156,7 +230,15 @@
             "resources/support-center/knowledge-base/security/common-rbac-queries",
             "resources/support-center/knowledge-base/security/remove-default-user",
             "resources/support-center/knowledge-base/security/row-column-policy",
-            "resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles"
+            "resources/support-center/knowledge-base/security/set-role-not-persisting-in-sql-console",
+            "resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles",
+            "resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select",
+            "resources/support-center/knowledge-base/security/grants-for-advanced-dashboard",
+            "resources/support-center/knowledge-base/security/create-read-only-user",
+            "resources/support-center/knowledge-base/security/grafana-dashboard-grants",
+            "resources/support-center/knowledge-base/security/remove-default-user-in-cluster-use-secret",
+            "resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings",
+            "resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database"
           ]
         },
         {
@@ -168,7 +250,11 @@
             "resources/support-center/knowledge-base/data-management/dictionary-using-strings",
             "resources/support-center/knowledge-base/data-management/read-consistency",
             "resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats",
-            "resources/support-center/knowledge-base/data-management/when-is-ttl-applied"
+            "resources/support-center/knowledge-base/data-management/when-is-ttl-applied",
+            "resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+            "resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+            "resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+            "resources/support-center/knowledge-base/data-management/reduce-backup-size"
           ]
         },
         {
@@ -179,7 +265,9 @@
             "resources/support-center/knowledge-base/setup-installation/how-to-increase-thread-pool-size",
             "resources/support-center/knowledge-base/setup-installation/install-clickhouse-windows10",
             "resources/support-center/knowledge-base/setup-installation/llvm-clang-up-to-date",
-            "resources/support-center/knowledge-base/setup-installation/production"
+            "resources/support-center/knowledge-base/setup-installation/production",
+            "resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server",
+            "resources/support-center/knowledge-base/setup-installation/default-paths-and-files"
           ]
         },
         {
@@ -196,16 +284,21 @@
                 "resources/support-center/knowledge-base/general-faqs/datalake",
                 "resources/support-center/knowledge-base/general-faqs/dbms-naming",
                 "resources/support-center/knowledge-base/general-faqs/dependencies",
+                "resources/support-center/knowledge-base/general-faqs/distributed-consensus",
                 "resources/support-center/knowledge-base/general-faqs/distributed-join",
                 "resources/support-center/knowledge-base/general-faqs/federated",
                 "resources/support-center/knowledge-base/general-faqs/how-do-i-contribute-code-to-clickhouse",
                 "resources/support-center/knowledge-base/general-faqs/mapreduce",
                 "resources/support-center/knowledge-base/general-faqs/ne-tormozit",
                 "resources/support-center/knowledge-base/general-faqs/olap",
+                "resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+                "resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
                 "resources/support-center/knowledge-base/general-faqs/sql",
                 "resources/support-center/knowledge-base/general-faqs/updates",
                 "resources/support-center/knowledge-base/general-faqs/who-is-using-clickhouse",
-                "resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper"
+                "resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper",
+                "resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
+                "resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering"
               ]
             },
             {
@@ -253,6 +346,5 @@
       ]
     }
   ],
-  "icon": "/images/icons/icon-support-center.svg",
-  "item": "Support center"
+  "item": "Knowledge base & FAQ"
 }

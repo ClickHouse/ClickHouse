@@ -19,31 +19,41 @@ incompatible datatypes (for example from `String` to `Int`). Make sure to check 
 
 Example:
 
-```sql
+```sql title="Query"
 SELECT
     toTypeName(toLowCardinality('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
+```
 
+```text title="Response"
 ┌─source_type────────────┬─to_type_result_type────┬─cast_result_type─┐
 │ LowCardinality(String) │ LowCardinality(String) │ String           │
 └────────────────────────┴────────────────────────┴──────────────────┘
+```
 
+```sql title="Query"
 SELECT
     toTypeName(toNullable('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
+```
 
+```text title="Response"
 ┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
 │ Nullable(String) │ Nullable(String)    │ String           │
 └──────────────────┴─────────────────────┴──────────────────┘
+```
 
+```sql title="Query"
 SELECT
     toTypeName(toNullable('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
 SETTINGS cast_keep_nullable = 1
+```
 
+```text title="Response"
 ┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
 │ Nullable(String) │ Nullable(String)    │ Nullable(String) │
 └──────────────────┴─────────────────────┴──────────────────┘
@@ -118,6 +128,60 @@ Introduced in: v1.1.0
 Converts a value to a specified data type.
 Unlike the reinterpret function, CAST tries to generate the same value in the target type.
 If that is not possible, an exception is raised.
+
+`CAST` removes the `LowCardinality` wrapper. In contrast, `to<Type>` functions retain it.
+`to<Type>` functions also retain the `Nullable` wrapper. `CAST` removes `Nullable` by default, but
+retains it when the [`cast_keep_nullable`](/reference/settings/session-settings/cast#cast_keep_nullable)
+setting is enabled.
+
+```sql title="Query"
+SELECT
+    toTypeName(toLowCardinality('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+```
+
+```text title="Response"
+┌─source_type────────────┬─to_type_result_type────┬─cast_result_type─┐
+│ LowCardinality(String) │ LowCardinality(String) │ String           │
+└────────────────────────┴────────────────────────┴──────────────────┘
+```
+
+```sql title="Query"
+SELECT
+    toTypeName(toNullable('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+```
+
+```text title="Response"
+┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
+│ Nullable(String) │ Nullable(String)    │ String           │
+└──────────────────┴─────────────────────┴──────────────────┘
+```
+
+```sql title="Query"
+SELECT
+    toTypeName(toNullable('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+SETTINGS cast_keep_nullable = 1
+```
+
+```text title="Response"
+┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
+│ Nullable(String) │ Nullable(String)    │ Nullable(String) │
+└──────────────────┴─────────────────────┴──────────────────┘
+```
+
+When `x` is written as a number and `T` is a `Decimal` or an integer wider than 64 bits, the digits
+of the number are read directly with `T`, so no precision is lost on the way. Without this,
+`CAST(0.1 AS Decimal256(76))` would read `0.1` as a `Float64` first and return
+`0.1000000000000000127244406382982157680441515146893321226564617167921968152`. This applies to a
+number written as the argument; a number that first takes part in an expression, as in
+`CAST(0.1 + 0 AS Decimal256(76))`, is still read as a `Float64`. A number not written plainly in
+decimal - in brackets, in hexadecimal, or with a leading plus - is read with `T` from the way it is
+written back into a query, which is the nearest `Float64` when it has a fractional part.
     
 
 **Syntax**
@@ -173,6 +237,18 @@ SELECT '123'::UInt32
 ┌─CAST('123', 'UInt32')─┐
 │                   123 │
 └───────────────────────┘
+```
+
+**A number is read with the target Decimal, and keeps all of its digits**
+
+```sql title=Query
+SELECT CAST(0.1 AS Decimal256(76))
+```
+
+```response title=Response
+┌─CAST('0.1', 'Decimal256(76)')─┐
+│                           0.1 │
+└───────────────────────────────┘
 ```
 
 ## DATE {#DATE}
@@ -267,6 +343,11 @@ Like [`accurateCast`](#accurateCast), but returns a default value instead of thr
 
 If a default value is provided as the second argument, it must be of the target type.
 If no default value is provided, the default value of the target type is used.
+
+Values inside an `Array` or `Map`, such as in a `Nullable(Tuple(Array(UInt8)))` target, are converted as with [`accurateCast`](#accurateCast).
+If such a value cannot be converted, an exception is thrown instead of returning the default value.
+If the element type can contain `NULL`, such as `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` or `Variant(UInt8)`, the value is converted as with `accurateCastOrNull(value, element_type)` instead.
+A `DateTime` or `DateTime64` element without a time zone does not take the time zone of the source value, unlike a top-level target.
     
 
 **Syntax**
@@ -306,9 +387,9 @@ SELECT accurateCastOrDefault('abc', 'UInt32', 999::UInt32)
 ```
 
 ```response title=Response
-┌─accurateCastOrDefault('abc', 'UInt32', 999)─┐
-│                                         999 │
-└─────────────────────────────────────────────┘
+┌─accurateCastOrDefault('abc', 'UInt32', CAST('999', 'UInt32'))─┐
+│                                                           999 │
+└───────────────────────────────────────────────────────────────┘
 ```
 
 **Failed conversion with implicit default**
@@ -331,6 +412,13 @@ Converts a value to a specified data type.
 Like [`accurateCast`](#accurateCast), but returns `NULL` instead of throwing an exception if the conversion cannot be performed accurately.
 
 This function combines the safety of [`accurateCast`](#accurateCast) with graceful error handling.
+
+Values inside an `Array` or `Map`, such as in a `Nullable(Tuple(Array(UInt8)))` target, are converted as with [`accurateCast`](#accurateCast).
+If such a value cannot be converted, an exception is thrown.
+If the element type can contain `NULL`, such as `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` or `Variant(UInt8)`, the value is converted as with `accurateCastOrNull(value, element_type)` instead.
+A `DateTime` or `DateTime64` element without a time zone does not take the time zone of the source value, unlike a top-level target.
+
+The syntax `TRY_CAST(x AS T)`, as in the SQL dialects of Trino, Spark, Snowflake, and SQL Server, is the same as `accurateCastOrNull(x, 'T')`.
     
 
 **Syntax**
@@ -429,13 +517,13 @@ SETTINGS format_custom_result_before_delimiter='<prefix>\n', format_custom_resul
 ```response title=Response
 ┌─formatRow('CustomSeparated', number, 'good')─┐
 │ <prefix>                                    ↴│
-│↳0	good                                     ↴│
+│↳0	good                                  ↴│
 │↳<suffix>                                     │
 │ <prefix>                                    ↴│
-│↳1	good                                     ↴│
+│↳1	good                                  ↴│
 │↳<suffix>                                     │
 │ <prefix>                                    ↴│
-│↳2	good                                     ↴│
+│↳2	good                                  ↴│
 │↳<suffix>                                     │
 └──────────────────────────────────────────────┘
 ```
@@ -637,6 +725,102 @@ SELECT fromUnixTimestamp64Second(1640995200)
 └───────────────────────────────────────┘
 ```
 
+## kqlParameterCast {#kqlParameterCast}
+
+Introduced in: v26.9.0
+
+Checks a value against a declared Kusto Query Language type and converts it to that type's
+ClickHouse carrier: an argument whose type does not belong to the declared KQL type is
+rejected during analysis, and a value that does not fit (an `int` overflow, say) is a per-row
+error. The second argument is the declared KQL type name and the third describes the
+parameter for the error message; both must be constant strings.
+
+This function backs typed function parameters when `dialect = 'kusto'`. It is not meant to be
+called directly from SQL.
+
+**Syntax**
+
+```sql
+kqlParameterCast(value, type, parameter)
+```
+
+**Arguments**
+
+- `value` — The argument a KQL function call supplies. - `type` — The declared KQL type name, a constant string. - `parameter` — A description of the parameter, a constant string used in the error message. 
+
+**Returned value**
+
+`value` as the declared type's ClickHouse carrier.
+
+**Examples**
+
+**long**
+
+```sql title=Query
+SELECT kqlParameterCast(5, 'long', 'the parameter') AS x, toTypeName(x)
+```
+
+```response title=Response
+5	Int64
+```
+
+**real**
+
+```sql title=Query
+SELECT kqlParameterCast(5, 'real', 'the parameter') AS x, toTypeName(x)
+```
+
+```response title=Response
+5	Float64
+```
+
+## kqlToTimespan {#kqlToTimespan}
+
+Introduced in: v26.8.0
+
+Converts a value to a timespan (an `Interval` in nanoseconds) as the Kusto Query Language's
+`totimespan()` does: a timespan passes through, a number counts days, and a string is read as
+`[-][d.]hh:mm:ss[.fffffff]` - converting to `NULL` when it does not parse.
+
+This function backs `totimespan()` when `dialect = 'kusto'`. It is not meant to be called
+directly from SQL.
+
+**Syntax**
+
+```sql
+kqlToTimespan(x)
+```
+
+**Arguments**
+
+- `x` — A timespan, a number of days, or a string spelling a timespan. 
+
+**Returned value**
+
+The value as an interval of nanoseconds; `NULL` for a string that does not spell a timespan.
+
+**Examples**
+
+**string**
+
+```sql title=Query
+SELECT kqlToTimespan('0.00:01:00')
+```
+
+```response title=Response
+60000000000
+```
+
+**days**
+
+```sql title=Query
+SELECT kqlToTimespan(2)
+```
+
+```response title=Response
+172800000000000
+```
+
 ## parseDateTime {#parseDateTime}
 
 Introduced in: v23.3.0
@@ -740,7 +924,7 @@ AS parseDateTime32BestEffort
 
 ```response title=Response
 ┌─parseDateTime32BestEffort─┐
-│       2015-07-07 12:04:41 │
+│       2010-09-10 06:51:25 │
 └───────────────────────────┘
 ```
 
@@ -777,7 +961,7 @@ SELECT
 ```
 
 ```response title=Response
-┌─valid───────────────┬─invalid─┐
+┌───────────────valid─┬─invalid─┐
 │ 2025-10-23 12:12:57 │    ᴺᵁᴸᴸ │
 └─────────────────────┴─────────┘
 ```
@@ -815,7 +999,7 @@ SELECT
 ```
 
 ```response title=Response
-┌─valid───────────────┬─invalid─────────────┐
+┌───────────────valid─┬─────────────invalid─┐
 │ 2025-10-23 12:12:57 │ 1970-01-01 00:00:00 │
 └─────────────────────┴─────────────────────┘
 ```
@@ -940,7 +1124,7 @@ SELECT parseDateTime64BestEffortOrNull('2025-01-01 01:01:00.123') AS valid,
 ```
 
 ```response title=Response
-┌─valid───────────────────┬─invalid─┐
+┌───────────────────valid─┬─invalid─┐
 │ 2025-01-01 01:01:00.123 │    ᴺᵁᴸᴸ │
 └─────────────────────────┴─────────┘
 ```
@@ -978,7 +1162,7 @@ SELECT parseDateTime64BestEffortOrZero('2025-01-01 01:01:00.123') AS valid,
 ```
 
 ```response title=Response
-┌─valid───────────────────┬─invalid─────────────────┐
+┌───────────────────valid─┬─────────────────invalid─┐
 │ 2025-01-01 01:01:00.123 │ 1970-01-01 00:00:00.000 │
 └─────────────────────────┴─────────────────────────┘
 ```
@@ -1016,7 +1200,7 @@ SELECT parseDateTime64BestEffortUS('02/10/2025 12:30:45.123') AS us_format,
 ```
 
 ```response title=Response
-┌─us_format───────────────┬─fallback_to_standard────┐
+┌───────────────us_format─┬────fallback_to_standard─┐
 │ 2025-02-10 12:30:45.123 │ 2025-08-15 10:15:30.456 │
 └─────────────────────────┴─────────────────────────┘
 ```
@@ -1054,7 +1238,7 @@ SELECT parseDateTime64BestEffortUSOrNull('02/10/2025 12:30:45.123') AS valid_us,
 ```
 
 ```response title=Response
-┌─valid_us────────────────┬─invalid─┐
+┌────────────────valid_us─┬─invalid─┐
 │ 2025-02-10 12:30:45.123 │    ᴺᵁᴸᴸ │
 └─────────────────────────┴─────────┘
 ```
@@ -1092,7 +1276,7 @@ SELECT parseDateTime64BestEffortUSOrZero('02/10/2025 12:30:45.123') AS valid_us,
 ```
 
 ```response title=Response
-┌─valid_us────────────────┬─invalid─────────────────┐
+┌────────────────valid_us─┬─────────────────invalid─┐
 │ 2025-02-10 12:30:45.123 │ 1970-01-01 00:00:00.000 │
 └─────────────────────────┴─────────────────────────┘
 ```
@@ -1403,7 +1587,7 @@ SELECT parseDateTimeBestEffortOrNull('23/10/2025 12:12:57') AS valid,
 ```
 
 ```response title=Response
-┌─valid───────────────┬─invalid─┐
+┌───────────────valid─┬─invalid─┐
 │ 2025-10-23 12:12:57 │    ᴺᵁᴸᴸ │
 └─────────────────────┴─────────┘
 ```
@@ -1452,7 +1636,7 @@ SELECT parseDateTimeBestEffortOrZero('23/10/2025 12:12:57') AS valid,
 ```
 
 ```response title=Response
-┌─valid───────────────┬─invalid─────────────┐
+┌───────────────valid─┬─────────────invalid─┐
 │ 2025-10-23 12:12:57 │ 1970-01-01 00:00:00 │
 └─────────────────────┴─────────────────────┘
 ```
@@ -1491,7 +1675,7 @@ SELECT parseDateTimeBestEffortUS('02/10/2025') AS us_format,
 ```
 
 ```response title=Response
-┌─us_format───────────┬─fallback_to_standard─┐
+┌───────────us_format─┬─fallback_to_standard─┐
 │ 2025-02-10 00:00:00 │  2025-08-15 00:00:00 │
 └─────────────────────┴──────────────────────┘
 ```
@@ -1530,7 +1714,7 @@ SELECT parseDateTimeBestEffortUSOrNull('02/10/2025') AS valid_us,
 ```
 
 ```response title=Response
-┌─valid_us────────────┬─invalid─┐
+┌────────────valid_us─┬─invalid─┐
 │ 2025-02-10 00:00:00 │    ᴺᵁᴸᴸ │
 └─────────────────────┴─────────┘
 ```
@@ -1569,7 +1753,7 @@ SELECT parseDateTimeBestEffortUSOrZero('02/10/2025') AS valid_us,
 ```
 
 ```response title=Response
-┌─valid_us────────────┬─invalid─────────────┐
+┌────────────valid_us─┬─────────────invalid─┐
 │ 2025-02-10 00:00:00 │ 1970-01-01 00:00:00 │
 └─────────────────────┴─────────────────────┘
 ```
@@ -1725,7 +1909,7 @@ SELECT parseDateTimeOrNull('2025-01-04+23:00:00', '%Y-%m-%d+%H:%i:%s')
 
 ```response title=Response
 ┌─parseDateTimeOrNull('2025-01-04+23:00:00', '%Y-%m-%d+%H:%i:%s')─┐
-│                                            2025-01-04 23:00:00  │
+│                                             2025-01-04 23:00:00 │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -1829,6 +2013,42 @@ SELECT hex(reinterpret([toUInt8(1), toUInt8(2), toUInt8(255)]::Array(UInt8), 'St
 └──────────────────────────┘
 ```
 
+## reinterpretAsBFloat16 {#reinterpretAsBFloat16}
+
+Introduced in: v26.8.0
+
+Reinterprets the input value as a value of type BFloat16.
+Unlike [`CAST`](#CAST), the function does not attempt to preserve the original value - if the target type is not able to represent the input type, the output is undefined.
+    
+
+**Syntax**
+
+```sql
+reinterpretAsBFloat16(x)
+```
+
+**Arguments**
+
+- `x` — Value to reinterpret as BFloat16. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Date`](/reference/data-types/date) or [`DateTime`](/reference/data-types/datetime) or [`UUID`](/reference/data-types/uuid) or [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+
+**Returned value**
+
+Returns the reinterpreted value `x`. [`BFloat16`](/reference/data-types/float)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT reinterpretAsBFloat16(reverse(unhex('3F80'))) AS x
+```
+
+```response title=Response
+┌─x─┐
+│ 1 │
+└───┘
+```
+
 ## reinterpretAsDate {#reinterpretAsDate}
 
 Introduced in: v1.1.0
@@ -1895,7 +2115,7 @@ SELECT reinterpretAsDateTime(65), reinterpretAsDateTime('A')
 
 ```response title=Response
 ┌─reinterpretAsDateTime(65)─┬─reinterpretAsDateTime('A')─┐
-│       1970-01-01 01:01:05 │        1970-01-01 01:01:05 │
+│       1970-01-01 00:01:05 │        1970-01-01 00:01:05 │
 └───────────────────────────┴────────────────────────────┘
 ```
 
@@ -1926,15 +2146,16 @@ Fixed string containing bytes representing `x`. [`FixedString`](/reference/data-
 **Usage example**
 
 ```sql title=Query
+-- The result is a sequence of bytes, so it is shown with `hex`.
 SELECT
-    reinterpretAsFixedString(toDateTime('1970-01-01 01:01:05')),
-    reinterpretAsFixedString(toDate('1970-03-07'))
+    hex(reinterpretAsFixedString(toDateTime('1970-01-01 01:01:05'))),
+    hex(reinterpretAsFixedString(toDate('1970-03-07')))
 ```
 
 ```response title=Response
-┌─reinterpretAsFixedString(toDateTime('1970-01-01 01:01:05'))─┬─reinterpretAsFixedString(toDate('1970-03-07'))─┐
-│ A                                                           │ A                                              │
-└─────────────────────────────────────────────────────────────┴────────────────────────────────────────────────┘
+┌─hex(reinterpretAsFixedString(toDateTime('1970-01-01 01:01:05')))─┬─hex(reinterpretAsFixedString(toDate('1970-03-07')))─┐
+│ 510E0000                                                         │ 4100                                                │
+└──────────────────────────────────────────────────────────────────┴─────────────────────────────────────────────────────┘
 ```
 
 ## reinterpretAsFloat32 {#reinterpretAsFloat32}
@@ -2169,6 +2390,46 @@ SELECT
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
+## reinterpretAsInt512 {#reinterpretAsInt512}
+
+Introduced in: v26.12.0
+
+Reinterprets the input value as a value of type Int512.
+Unlike [`CAST`](#CAST), the function does not attempt to preserve the original value - if the target type is not able to represent the input type, the output is undefined.
+    
+
+**Syntax**
+
+```sql
+reinterpretAsInt512(x)
+```
+
+**Arguments**
+
+- `x` — Value to reinterpret as Int512. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Date`](/reference/data-types/date) or [`DateTime`](/reference/data-types/datetime) or [`UUID`](/reference/data-types/uuid) or [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+
+**Returned value**
+
+Returns the reinterpreted value `x`. [`Int512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ Int128        │ 257 │ Int512          │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
 ## reinterpretAsInt64 {#reinterpretAsInt64}
 
 Introduced in: v1.1.0
@@ -2277,15 +2538,16 @@ String containing bytes representing `x`. [`String`](/reference/data-types/strin
 **Usage example**
 
 ```sql title=Query
+-- The result is a sequence of bytes, so it is shown with `hex`.
 SELECT
-    reinterpretAsString(toDateTime('1970-01-01 01:01:05')),
-    reinterpretAsString(toDate('1970-03-07'))
+    hex(reinterpretAsString(toDateTime('1970-01-01 01:01:05'))),
+    hex(reinterpretAsString(toDate('1970-03-07')))
 ```
 
 ```response title=Response
-┌─reinterpretAsString(toDateTime('1970-01-01 01:01:05'))─┬─reinterpretAsString(toDate('1970-03-07'))─┐
-│ A                                                      │ A                                         │
-└────────────────────────────────────────────────────────┴───────────────────────────────────────────┘
+┌─hex(reinterpretAsString(toDateTime('1970-01-01 01:01:05')))─┬─hex(reinterpretAsString(toDate('1970-03-07')))─┐
+│ 510E                                                        │ 41                                             │
+└─────────────────────────────────────────────────────────────┴────────────────────────────────────────────────┘
 ```
 
 **Array to String example**
@@ -2460,6 +2722,46 @@ SELECT
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
+## reinterpretAsUInt512 {#reinterpretAsUInt512}
+
+Introduced in: v26.12.0
+
+Reinterprets the input value as a value of type UInt512.
+Unlike [`CAST`](#CAST), the function does not attempt to preserve the original value - if the target type is not able to represent the input type, the output is undefined.
+    
+
+**Syntax**
+
+```sql
+reinterpretAsUInt512(x)
+```
+
+**Arguments**
+
+- `x` — Value to reinterpret as UInt512. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Date`](/reference/data-types/date) or [`DateTime`](/reference/data-types/datetime) or [`UUID`](/reference/data-types/uuid) or [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+
+**Returned value**
+
+Returns the reinterpreted value `x`. [`UInt512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toUInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsUInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ UInt128       │ 257 │ UInt512         │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
 ## reinterpretAsUInt64 {#reinterpretAsUInt64}
 
 Introduced in: v1.1.0
@@ -2570,7 +2872,7 @@ SELECT reinterpretAsUUID(reverse(unhex('000102030405060708090a0b0c0d0e0f')))
 
 ```response title=Response
 ┌─reinterpretAsUUID(reverse(unhex('000102030405060708090a0b0c0d0e0f')))─┐
-│                                  08090a0b-0c0d-0e0f-0001-020304050607 │
+│ 08090a0b-0c0d-0e0f-0001-020304050607                                  │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -2613,9 +2915,11 @@ FORMAT Vertical;
 ```
 
 ```response title=Response
-toBFloat16(toFloat32(42.7)): 42.5
-toBFloat16(t⋯32('42.7')):    42.5
-toBFloat16('42.7'):          42.5
+Row 1:
+──────
+toBFloat16(toFloat32(42.7)):   42.5
+toBFloat16(toFloat32('42.7')): 42.5
+toBFloat16('42.7'):            42.5
 ```
 
 ## toBFloat16OrNull {#toBFloat16OrNull}
@@ -2653,7 +2957,7 @@ toBFloat16OrNull(x)
 
 **Returned value**
 
-Reurns a 16-bit brain-float value, otherwise `NULL`. [`BFloat16`](/reference/data-types/float) or [`NULL`](/reference/syntax#null)
+Returns a 16-bit brain-float value, otherwise `NULL`. [`BFloat16`](/reference/data-types/float) or [`NULL`](/reference/syntax#null)
 
 **Examples**
 
@@ -2666,9 +2970,7 @@ SELECT toBFloat16OrNull('0x5E'), -- unsupported arguments
 ```
 
 ```response title=Response
-\N
-12.25
-12.3125
+\N	12.25	12.3125
 ```
 
 ## toBFloat16OrZero {#toBFloat16OrZero}
@@ -2719,9 +3021,7 @@ SELECT toBFloat16OrZero('0x5E'), -- unsupported arguments
 ```
 
 ```response title=Response
-0
-12.25
-12.3125
+0	12.25	12.3125
 ```
 
 ## toBool {#toBool}
@@ -2761,6 +3061,8 @@ FORMAT Vertical
 ```
 
 ```response title=Response
+Row 1:
+──────
 toBool(toUInt8(1)):      true
 toBool(toInt8(-1)):      true
 toBool(toFloat32(1.01)): true
@@ -2775,6 +3077,7 @@ Introduced in: v1.1.0
 
 Converts an input value to type [`Date`](/reference/data-types/date).
 Supports conversion from String, FixedString, DateTime, or numeric types.
+Numeric values outside of the range of the type follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
     
 
 **Syntax**
@@ -2828,8 +3131,9 @@ SELECT toDate(20297)
 Introduced in: v21.9.0
 
 Converts the argument to the [Date32](/reference/data-types/date32) data type.
-If the value is outside the range, `toDate32` returns the border values supported by [Date32](/reference/data-types/date32).
+If the value is outside the `[0000-01-01, 9999-12-31]` range, `toDate32` returns the border values supported by [Date32](/reference/data-types/date32).
 If the argument is of type [`Date`](/reference/data-types/date), it's bounds are taken into account.
+Numeric values outside of the range of the type follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
     
 
 **Syntax**
@@ -2858,11 +3162,11 @@ FORMAT Vertical
 ```response title=Response
 Row 1:
 ──────
-value:           2025-01-01
+value:             2025-01-01
 toTypeName(value): Date32
 ```
 
-**Outside range**
+**Before 1900**
 
 ```sql title=Query
 SELECT toDate32('1899-01-01') AS value, toTypeName(value)
@@ -2872,7 +3176,7 @@ FORMAT Vertical
 ```response title=Response
 Row 1:
 ──────
-value:           1900-01-01
+value:             1899-01-01
 toTypeName(value): Date32
 ```
 
@@ -2880,7 +3184,9 @@ toTypeName(value): Date32
 
 Introduced in: v21.11.0
 
-Converts the argument to the [Date32](/reference/data-types/date32) data type. If the value is outside the range, `toDate32OrDefault` returns the lower border value supported by [Date32](/reference/data-types/date32). If the argument has [Date](/reference/data-types/date) type, it's borders are taken into account. Returns default value if an invalid argument is received.
+Converts the argument to the [Date32](/reference/data-types/date32) data type. If the argument cannot be converted, which includes a numeric value outside of the range of [Date32](/reference/data-types/date32), the function returns a default value which is either the second argument (if specified), or otherwise `1900-01-01`, the historical default value of [Date32](/reference/data-types/date32) (not its lower boundary, which is `0000-01-01`). If the argument has [Date](/reference/data-types/date) type, its borders are taken into account.
+
+Note that, unlike [toDate32](#toDate32), this function does not saturate an out-of-range numeric argument to the boundaries of [Date32](/reference/data-types/date32); such an argument is treated as unconvertible.
     
 
 **Syntax**
@@ -2914,6 +3220,16 @@ SELECT toDate32OrDefault('1930-01-01', toDate32('2020-01-01'))
 
 ```sql title=Query
 SELECT toDate32OrDefault('xx1930-01-01', toDate32('2020-01-01'))
+```
+
+```response title=Response
+2020-01-01
+```
+
+**Out-of-range number**
+
+```sql title=Query
+SELECT toDate32OrDefault(toUInt64(18446744073709551615), toDate32('2020-01-01'))
 ```
 
 ```response title=Response
@@ -2960,8 +3276,9 @@ SELECT toDate32OrNull('2025-01-01'), toDate32OrNull('invalid')
 
 Introduced in: v21.9.0
 
-Converts an input value to a value of type [Date32](/reference/data-types/date32) but returns the lower boundary of [Date32](/reference/data-types/date32) if an invalid argument is received.
-The same as [toDate32](#toDate32) but returns lower boundary of [Date32](/reference/data-types/date32) if an invalid argument is received.
+Converts an input value to a value of type [Date32](/reference/data-types/date32) but returns the default value `1900-01-01` if an invalid argument is received.
+The same as [toDate32](#toDate32) but returns `1900-01-01` if an invalid argument is received.
+Note that `1900-01-01` is a historical default value for invalid input, not the lower boundary of [Date32](/reference/data-types/date32), which is `0000-01-01`.
 
 See also:
 - [`toDate32`](#toDate32)
@@ -2981,7 +3298,7 @@ toDate32OrZero(x)
 
 **Returned value**
 
-Returns a Date32 value if successful, otherwise the lower boundary of Date32 (`1900-01-01`). [`Date32`](/reference/data-types/date32)
+Returns a Date32 value if successful, otherwise the historical default value for invalid input (`1900-01-01`). [`Date32`](/reference/data-types/date32)
 
 **Examples**
 
@@ -3130,6 +3447,9 @@ If `expr` is a number, it is interpreted as the number of seconds since the begi
 If `expr` is a [String](/reference/data-types/string), it may be interpreted as a Unix timestamp or as a string representation of date / date with time.
 Thus, parsing of short numbers' string representations (up to 4 digits) is explicitly disabled due to ambiguity, e.g. a string `'1999'` may be both a year (an incomplete string representation of Date / DateTime) or a unix timestamp. Longer numeric strings are allowed.
 </Note>
+Numeric values outside of the range of the type (`1970-01-01 00:00:00` to `2106-02-07 06:28:15`) follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
+
+If `expr` is a [Time](/reference/data-types/time) or [Time64](/reference/data-types/time64) value, it is interpreted as the number of seconds since the beginning of the Unix Epoch: the fractional part of a `Time64` is floored towards negative infinity, and values outside of the `DateTime` range follow the `date_time_overflow_behavior` setting.
     
 
 **Syntax**
@@ -3140,7 +3460,7 @@ toDateTime(expr[, time_zone])
 
 **Arguments**
 
-- `expr` — The value. [`String`](/reference/data-types/string) or [`Int`](/reference/data-types/int-uint) or [`Date`](/reference/data-types/date) or [`DateTime`](/reference/data-types/datetime)
+- `expr` — The value. [`String`](/reference/data-types/string) or [`Int`](/reference/data-types/int-uint) or [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`Time`](/reference/data-types/time) or [`Time64`](/reference/data-types/time64) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
 - `time_zone` — Time zone. [`String`](/reference/data-types/string)
 
 **Returned value**
@@ -3168,8 +3488,10 @@ toDateTime(1735689600, 'UTC'):     2025-01-01 00:00:00
 Introduced in: v20.9.0
 
 Converts an input value to type `DateTime`.
-Supports conversion from `String`, `FixedString`, `Date`, `Date32`, `DateTime`, or numeric types (`(U)Int*`, `Float*`, `Decimal`).
-DateTime32 provides extended range compared to `DateTime`, supporting dates from `1900-01-01` to `2299-12-31`.
+Supports conversion from `String`, `FixedString`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, or numeric types (`(U)Int8`, `(U)Int16`, `(U)Int32`, `(U)Int64`, `(U)Int128`, `(U)Int256`, `BFloat16`, `Float32`, `Float64`). `Decimal` values are not supported and result in an exception.
+`DateTime32` is an alias of `DateTime` and supports dates from `1970-01-01 00:00:00` to `2106-02-07 06:28:15`.
+When converting from a string, values outside of this range are saturated to the range boundaries.
+Conversions from the numeric types listed above and from other date and time types such as `Date32`, `DateTime64`, `Time`, or `Time64` follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: the default `ignore` mode saturates numeric values but may produce wrapped-around values for date and time sources, `saturate` clamps to the range boundaries, and `throw` throws an exception. `Time64` values are floored towards negative infinity to whole seconds first. Non-finite floating-point values (`NaN`, `inf`, `-inf`) cannot be converted and result in an exception.
     
 
 **Syntax**
@@ -3180,7 +3502,7 @@ toDateTime32(x[, timezone])
 
 **Arguments**
 
-- `x` — Input value to convert. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) or [`UInt*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Date`](/reference/data-types/date) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
+- `x` — Input value to convert. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) or [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`BFloat16`](/reference/data-types/float) or [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`Time`](/reference/data-types/time) or [`Time64`](/reference/data-types/time64) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
 - `timezone` — Optional. Timezone for the returned `DateTime` value. [`String`](/reference/data-types/string)
 
 **Returned value**
@@ -3189,45 +3511,40 @@ Returns the converted input value. [`DateTime`](/reference/data-types/datetime)
 
 **Examples**
 
-**The value is within the range**
+**From a string**
 
 ```sql title=Query
-SELECT toDateTime64('2025-01-01 00:00:00.000', 3) AS value, toTypeName(value);
+SELECT toDateTime32('2025-01-01 00:00:00') AS value, toTypeName(value);
 ```
 
 ```response title=Response
-┌───────────────────value─┬─toTypeName(value)─┐
-│ 2025-01-01 00:00:00.000 │ DateTime64(3)     │
-└─────────────────────────┴───────────────────┘
+┌───────────────value─┬─toTypeName(value)─┐
+│ 2025-01-01 00:00:00 │ DateTime          │
+└─────────────────────┴───────────────────┘
 ```
 
-**As a decimal with precision**
+**From a Unix timestamp**
 
 ```sql title=Query
-SELECT toDateTime64(1735689600.000, 3) AS value, toTypeName(value);
--- without the decimal point the value is still treated as Unix Timestamp in seconds
-SELECT toDateTime64(1546300800000, 3) AS value, toTypeName(value);
+SELECT toDateTime32(1735689600, 'UTC') AS value, toTypeName(value);
 ```
 
 ```response title=Response
-┌───────────────────value─┬─toTypeName(value)─┐
-│ 2025-01-01 00:00:00.000 │ DateTime64(3)     │
-└─────────────────────────┴───────────────────┘
-┌───────────────────value─┬─toTypeName(value)─┐
-│ 2299-12-31 23:59:59.000 │ DateTime64(3)     │
-└─────────────────────────┴───────────────────┘
+┌───────────────value─┬─toTypeName(value)─┐
+│ 2025-01-01 00:00:00 │ DateTime('UTC')   │
+└─────────────────────┴───────────────────┘
 ```
 
 **With a timezone**
 
 ```sql title=Query
-SELECT toDateTime64('2025-01-01 00:00:00', 3, 'Asia/Istanbul') AS value, toTypeName(value);
+SELECT toDateTime32('2025-01-01 00:00:00', 'Asia/Istanbul') AS value, toTypeName(value);
 ```
 
 ```response title=Response
-┌───────────────────value─┬─toTypeName(toDateTime64('2025-01-01 00:00:00', 3, 'Asia/Istanbul'))─┐
-│ 2025-01-01 00:00:00.000 │ DateTime64(3, 'Asia/Istanbul')                                      │
-└─────────────────────────┴─────────────────────────────────────────────────────────────────────┘
+┌───────────────value─┬─toTypeName(value)─────────┐
+│ 2025-01-01 00:00:00 │ DateTime('Asia/Istanbul') │
+└─────────────────────┴───────────────────────────┘
 ```
 
 ## toDateTime64 {#toDateTime64}
@@ -3235,6 +3552,7 @@ SELECT toDateTime64('2025-01-01 00:00:00', 3, 'Asia/Istanbul') AS value, toTypeN
 Introduced in: v20.1.0
 
 Converts an input value to a value of type [`DateTime64`](/reference/data-types/datetime64).
+Numeric values outside of the range of the type follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries (the last representable tick of the requested `scale`), and in `throw` mode an exception is thrown.
     
 
 **Syntax**
@@ -3262,9 +3580,9 @@ SELECT toDateTime64('2025-01-01 00:00:00.000', 3) AS value, toTypeName(value);
 ```
 
 ```response title=Response
-┌───────────────────value─┬─toTypeName(toDateTime64('2025-01-01 00:00:00.000', 3))─┐
-│ 2025-01-01 00:00:00.000 │ DateTime64(3)                                          │
-└─────────────────────────┴────────────────────────────────────────────────────────┘
+┌───────────────────value─┬─toTypeName(value)─┐
+│ 2025-01-01 00:00:00.000 │ DateTime64(3)     │
+└─────────────────────────┴───────────────────┘
 ```
 
 **As decimal with precision**
@@ -3276,9 +3594,12 @@ SELECT toDateTime64(1546300800000, 3) AS value, toTypeName(value);
 ```
 
 ```response title=Response
-┌───────────────────value─┬─toTypeName(toDateTime64(1546300800000, 3))─┐
-│ 2282-12-31 00:00:00.000 │ DateTime64(3)                              │
-└─────────────────────────┴────────────────────────────────────────────┘
+┌───────────────────value─┬─toTypeName(value)─┐
+│ 2019-01-01 00:00:00.000 │ DateTime64(3)     │
+└─────────────────────────┴───────────────────┘
+┌───────────────────value─┬─toTypeName(value)─┐
+│ 9999-12-31 23:59:59.999 │ DateTime64(3)     │
+└─────────────────────────┴───────────────────┘
 ```
 
 **With timezone**
@@ -3288,9 +3609,9 @@ SELECT toDateTime64('2025-01-01 00:00:00', 3, 'Asia/Istanbul') AS value, toTypeN
 ```
 
 ```response title=Response
-┌───────────────────value─┬─toTypeName(toDateTime64('2025-01-01 00:00:00', 3, 'Asia/Istanbul'))─┐
-│ 2025-01-01 00:00:00.000 │ DateTime64(3, 'Asia/Istanbul')                                      │
-└─────────────────────────┴─────────────────────────────────────────────────────────────────────┘
+┌───────────────────value─┬─toTypeName(value)──────────────┐
+│ 2025-01-01 00:00:00.000 │ DateTime64(3, 'Asia/Istanbul') │
+└─────────────────────────┴────────────────────────────────┘
 ```
 
 ## toDateTime64OrDefault {#toDateTime64OrDefault}
@@ -3338,7 +3659,7 @@ SELECT toDateTime64OrDefault('1976-10-18 00:00:00 30', 3, 'UTC', toDateTime64('2
 ```
 
 ```response title=Response
-2000-12-31 23:00:00.000
+2001-01-01 00:00:00.000
 ```
 
 ## toDateTime64OrNull {#toDateTime64OrNull}
@@ -3384,8 +3705,8 @@ SELECT toDateTime64OrNull('2025-12-30 13:44:17.123'), toDateTime64OrNull('invali
 
 Introduced in: v20.1.0
 
-Converts an input value to a value of type [DateTime64](/reference/data-types/datetime64) but returns the lower boundary of [DateTime64](/reference/data-types/datetime64) if an invalid argument is received.
-The same as [toDateTime64](#toDateTime64) but returns lower boundary of [DateTime64](/reference/data-types/datetime64) if an invalid argument is received.
+Converts an input value to a value of type [DateTime64](/reference/data-types/datetime64) but returns the zero [DateTime64](/reference/data-types/datetime64) value (the Unix epoch, `1970-01-01 00:00:00`) if an invalid argument is received.
+The same as [toDateTime64](#toDateTime64) but returns the zero [DateTime64](/reference/data-types/datetime64) value if an invalid argument is received.
 
 See also:
 - [toDateTime64](#toDateTime64).
@@ -3396,16 +3717,18 @@ See also:
 **Syntax**
 
 ```sql
-toDateTime64OrZero(x)
+toDateTime64OrZero(x[, precision[, timezone]])
 ```
 
 **Arguments**
 
 - `x` — A string representation of a date with time and subsecond precision. [`String`](/reference/data-types/string)
+- `precision` — Optional. The subsecond precision of the returned value. [`UInt8`](/reference/data-types/int-uint)
+- `timezone` — Optional. Time zone of the returned value. [`String`](/reference/data-types/string)
 
 **Returned value**
 
-Returns a DateTime64 value if successful, otherwise the lower boundary of DateTime64 (`1970-01-01 00:00:00.000`). [`DateTime64`](/reference/data-types/datetime64)
+Returns a DateTime64 value if successful, otherwise the zero DateTime64 value (`1970-01-01 00:00:00`) at the requested precision. [`DateTime64`](/reference/data-types/datetime64)
 
 **Examples**
 
@@ -3710,7 +4033,7 @@ SELECT toDecimal128OrNull('42.7', 2), toDecimal128OrNull('invalid', 2)
 
 ```response title=Response
 ┌─toDecimal128OrNull('42.7', 2)─┬─toDecimal128OrNull('invalid', 2)─┐
-│                         42.70 │                             ᴺᵁᴸᴸ │
+│                          42.7 │                             ᴺᵁᴸᴸ │
 └───────────────────────────────┴──────────────────────────────────┘
 ```
 
@@ -3759,7 +4082,7 @@ SELECT toDecimal128OrZero('42.7', 2), toDecimal128OrZero('invalid', 2)
 
 ```response title=Response
 ┌─toDecimal128OrZero('42.7', 2)─┬─toDecimal128OrZero('invalid', 2)─┐
-│                         42.70 │                             0.00 │
+│                          42.7 │                                0 │
 └───────────────────────────────┴──────────────────────────────────┘
 ```
 
@@ -3920,7 +4243,7 @@ SELECT toDecimal256OrNull('42.7', 2), toDecimal256OrNull('invalid', 2)
 
 ```response title=Response
 ┌─toDecimal256OrNull('42.7', 2)─┬─toDecimal256OrNull('invalid', 2)─┐
-│                         42.70 │                             ᴺᵁᴸᴸ │
+│                          42.7 │                             ᴺᵁᴸᴸ │
 └───────────────────────────────┴──────────────────────────────────┘
 ```
 
@@ -3974,7 +4297,7 @@ SELECT toDecimal256OrZero('42.7', 2), toDecimal256OrZero('invalid', 2)
 
 ```response title=Response
 ┌─toDecimal256OrZero('42.7', 2)─┬─toDecimal256OrZero('invalid', 2)─┐
-│                         42.70 │                             0.00 │
+│                          42.7 │                                0 │
 └───────────────────────────────┴──────────────────────────────────┘
 ```
 
@@ -4135,7 +4458,7 @@ SELECT toDecimal32OrNull('42.7', 2), toDecimal32OrNull('invalid', 2)
 
 ```response title=Response
 ┌─toDecimal32OrNull('42.7', 2)─┬─toDecimal32OrNull('invalid', 2)─┐
-│                        42.70 │                            ᴺᵁᴸᴸ │
+│                         42.7 │                            ᴺᵁᴸᴸ │
 └──────────────────────────────┴─────────────────────────────────┘
 ```
 
@@ -4184,8 +4507,224 @@ SELECT toDecimal32OrZero('42.7', 2), toDecimal32OrZero('invalid', 2)
 
 ```response title=Response
 ┌─toDecimal32OrZero('42.7', 2)─┬─toDecimal32OrZero('invalid', 2)─┐
-│                        42.70 │                            0.00 │
+│                         42.7 │                               0 │
 └──────────────────────────────┴─────────────────────────────────┘
+```
+
+## toDecimal512 {#toDecimal512}
+
+Introduced in: v26.12.0
+
+Converts an input value to a value of type [`Decimal(153, S)`](/reference/data-types/decimal) with scale of `S`. Throws an exception in case of an error.
+
+Supported arguments:
+- Values or string representations of type (U)Int*.
+- Values or string representations of type Float*.
+
+Unsupported arguments:
+- Values or string representations of Float* values `NaN` and `Inf` (case-insensitive).
+- String representations of binary and hexadecimal values, e.g. `SELECT toDecimal512('0xc0fe', 1);`.
+
+<Note>
+An overflow can occur if the value of `expr` exceeds the bounds of `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`.
+Excessive digits in a fraction are discarded (not rounded).
+Excessive digits in the integer part will lead to an exception.
+</Note>
+
+<Warning>
+Conversions drop extra digits and could operate in an unexpected way when working with Float32/Float64 inputs as the operations are performed using floating point instructions.
+For example: `toDecimal512(1.15, 2)` is equal to `1.14` because 1.15 * 100 in floating point is 114.99.
+You can use a String input so the operations use the underlying integer type: `toDecimal512('1.15', 2) = 1.15`
+</Warning>
+    
+
+**Syntax**
+
+```sql
+toDecimal512(expr, S)
+```
+
+**Arguments**
+
+- `expr` — Expression returning a number or a string representation of a number. [`Expression`](/reference/data-types/special-data-types/expression)
+- `S` — Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have. [`UInt8`](/reference/data-types/int-uint)
+
+**Returned value**
+
+Returns a value of type `Decimal(153, S)`. [`Decimal512(S)`](/reference/data-types/decimal)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toDecimal512(99, 1) AS a, toTypeName(a) AS type_a,
+    toDecimal512(99.67, 2) AS b, toTypeName(b) AS type_b,
+    toDecimal512('99.67', 3) AS c, toTypeName(c) AS type_c
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+a:      99
+type_a: Decimal(153, 1)
+b:      99.67
+type_b: Decimal(153, 2)
+c:      99.67
+type_c: Decimal(153, 3)
+```
+
+## toDecimal512OrDefault {#toDecimal512OrDefault}
+
+Introduced in: v26.12.0
+
+Like [`toDecimal512`](#toDecimal512), this function converts an input value to a value of type [Decimal(153, S)](/reference/data-types/decimal) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    
+
+**Syntax**
+
+```sql
+toDecimal512OrDefault(expr, S[, default])
+```
+
+**Arguments**
+
+- `expr` — A String representation of a number. [`String`](/reference/data-types/string)
+- `S` — Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have. [`UInt8`](/reference/data-types/int-uint)
+- `default` — Optional. The default value to return if parsing to type Decimal512(S) is unsuccessful. [`Decimal512(S)`](/reference/data-types/decimal)
+
+**Returned value**
+
+Value of type Decimal(153, S) if successful, otherwise returns the default value if passed or 0 if not. [`Decimal512(S)`](/reference/data-types/decimal)
+
+**Examples**
+
+**Successful conversion**
+
+```sql title=Query
+SELECT toDecimal512OrDefault(toString(1/42), 153)
+```
+
+```response title=Response
+0.023809523809523808
+```
+
+**Failed conversion**
+
+```sql title=Query
+SELECT toDecimal512OrDefault('Inf', 0, CAST('-1', 'Decimal512(0)'))
+```
+
+```response title=Response
+-1
+```
+
+## toDecimal512OrNull {#toDecimal512OrNull}
+
+Introduced in: v26.12.0
+
+Converts an input value to a value of type [`Decimal(153, S)`](/reference/data-types/decimal) but returns `NULL` in case of an error.
+Like [`toDecimal512`](#toDecimal512) but returns `NULL` instead of throwing an exception on conversion errors.
+
+Supported arguments:
+- String representations of type (U)Int*.
+- String representations of type Float*.
+
+Unsupported arguments (return `NULL`):
+- String representations of Float* values `NaN` and `Inf` (case-insensitive).
+- String representations of binary and hexadecimal values.
+- Values that exceed the bounds of `Decimal512`: `(-1 * 10^(153 - S), 1 * 10^(153 - S))`.
+
+See also:
+- [`toDecimal512`](#toDecimal512).
+- [`toDecimal512OrZero`](#toDecimal512OrZero).
+- [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toDecimal512OrNull(expr, S)
+```
+
+**Arguments**
+
+- `expr` — A String representation of a number. [`String`](/reference/data-types/string)
+- `S` — Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have. [`UInt8`](/reference/data-types/int-uint)
+
+**Returned value**
+
+Returns a Decimal(153, S) value if successful, otherwise `NULL`. [`Decimal512(S)`](/reference/data-types/decimal) or [`NULL`](/reference/syntax#null)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT toDecimal512OrNull('42.7', 2), toDecimal512OrNull('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrNull('42.7', 2)─┬─toDecimal512OrNull('invalid', 2)─┐
+│                          42.7 │                             ᴺᵁᴸᴸ │
+└───────────────────────────────┴──────────────────────────────────┘
+```
+
+## toDecimal512OrZero {#toDecimal512OrZero}
+
+Introduced in: v26.12.0
+
+Converts an input value to a value of type [Decimal(153, S)](/reference/data-types/decimal) but returns `0` in case of an error.
+Like [`toDecimal512`](#toDecimal512) but returns `0` instead of throwing an exception on conversion errors.
+
+Supported arguments:
+- String representations of type (U)Int*.
+- String representations of type Float*.
+
+Unsupported arguments (return `0`):
+- String representations of Float* values `NaN` and `Inf` (case-insensitive).
+- String representations of binary and hexadecimal values.
+
+<Note>
+If the input value exceeds the bounds of `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`, the function returns `0`.
+</Note>
+
+See also:
+- [`toDecimal512`](#toDecimal512).
+- [`toDecimal512OrNull`](#toDecimal512OrNull).
+- [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toDecimal512OrZero(expr, S)
+```
+
+**Arguments**
+
+- `expr` — A String representation of a number. [`String`](/reference/data-types/string)
+- `S` — Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have. [`UInt8`](/reference/data-types/int-uint)
+
+**Returned value**
+
+Returns a Decimal(153, S) value if successful, otherwise `0`. [`Decimal512(S)`](/reference/data-types/decimal)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT toDecimal512OrZero('42.7', 2), toDecimal512OrZero('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrZero('42.7', 2)─┬─toDecimal512OrZero('invalid', 2)─┐
+│                          42.7 │                                0 │
+└───────────────────────────────┴──────────────────────────────────┘
 ```
 
 ## toDecimal64 {#toDecimal64}
@@ -4246,11 +4785,11 @@ FORMAT Vertical
 ```response title=Response
 Row 1:
 ──────
-a:      2.0
+a:      2
 type_a: Decimal(18, 1)
-b:      4.20
+b:      4.2
 type_b: Decimal(18, 2)
-c:      4.200
+c:      4.2
 type_c: Decimal(18, 3)
 ```
 
@@ -4346,7 +4885,7 @@ SELECT toDecimal64OrNull('42.7', 2), toDecimal64OrNull('invalid', 2)
 
 ```response title=Response
 ┌─toDecimal64OrNull('42.7', 2)─┬─toDecimal64OrNull('invalid', 2)─┐
-│                        42.70 │                            ᴺᵁᴸᴸ │
+│                         42.7 │                            ᴺᵁᴸᴸ │
 └──────────────────────────────┴─────────────────────────────────┘
 ```
 
@@ -4400,7 +4939,7 @@ SELECT toDecimal64OrZero('42.7', 2), toDecimal64OrZero('invalid', 2)
 
 ```response title=Response
 ┌─toDecimal64OrZero('42.7', 2)─┬─toDecimal64OrZero('invalid', 2)─┐
-│                        42.70 │                            0.00 │
+│                         42.7 │                               0 │
 └──────────────────────────────┴─────────────────────────────────┘
 ```
 
@@ -4498,13 +5037,14 @@ Returns a FixedString of length N. [`FixedString(N)`](/reference/data-types/fixe
 **Usage example**
 
 ```sql title=Query
-SELECT toFixedString('foo', 8) AS s;
+-- The padding is made of null bytes, so the result is shown with `hex`.
+SELECT hex(toFixedString('foo', 8)) AS s;
 ```
 
 ```response title=Response
-┌─s─────────────┐
-│ foo\0\0\0\0\0 │
-└───────────────┘
+┌─s────────────────┐
+│ 666F6F0000000000 │
+└──────────────────┘
 ```
 
 ## toFloat32 {#toFloat32}
@@ -4662,7 +5202,7 @@ Row 1:
 ──────
 toFloat32OrNull('42.7'): 42.7
 toFloat32OrNull('NaN'):  nan
-toFloat32OrNull('abc'):  \N
+toFloat32OrNull('abc'):  ᴺᵁᴸᴸ
 ```
 
 ## toFloat32OrZero {#toFloat32OrZero}
@@ -4865,7 +5405,7 @@ Row 1:
 ──────
 toFloat64OrNull('42.7'): 42.7
 toFloat64OrNull('NaN'):  nan
-toFloat64OrNull('abc'):  \N
+toFloat64OrNull('abc'):  ᴺᵁᴸᴸ
 ```
 
 ## toFloat64OrZero {#toFloat64OrZero}
@@ -5072,7 +5612,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toInt128OrNull('-128'): -128
-toInt128OrNull('abc'):  \N
+toInt128OrNull('abc'):  ᴺᵁᴸᴸ
 ```
 
 ## toInt128OrZero {#toInt128OrZero}
@@ -5287,7 +5827,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toInt16OrNull('-16'): -16
-toInt16OrNull('abc'): \N
+toInt16OrNull('abc'): ᴺᵁᴸᴸ
 ```
 
 ## toInt16OrZero {#toInt16OrZero}
@@ -5342,7 +5882,7 @@ FORMAT Vertical
 ```response title=Response
 Row 1:
 ──────
-toInt16OrZero('16'): 16
+toInt16OrZero('16'):  16
 toInt16OrZero('abc'): 0
 ```
 
@@ -5505,7 +6045,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toInt256OrNull('-256'): -256
-toInt256OrNull('abc'):  \N
+toInt256OrNull('abc'):  ᴺᵁᴸᴸ
 ```
 
 ## toInt256OrZero {#toInt256OrZero}
@@ -5720,7 +6260,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toInt32OrNull('-32'): -32
-toInt32OrNull('abc'): \N
+toInt32OrNull('abc'): ᴺᵁᴸᴸ
 ```
 
 ## toInt32OrZero {#toInt32OrZero}
@@ -5775,8 +6315,219 @@ FORMAT Vertical
 ```response title=Response
 Row 1:
 ──────
-toInt32OrZero('32'): 32
+toInt32OrZero('32'):  32
 toInt32OrZero('abc'): 0
+```
+
+## toInt512 {#toInt512}
+
+Introduced in: v26.12.0
+
+Converts an input value to a value of type [Int512](/reference/data-types/int-uint).
+Throws an exception in case of an error.
+The function uses rounding towards zero, meaning it truncates fractional digits of numbers.
+
+Supported arguments:
+- Values or string representations of type (U)Int*.
+- Values of type Float*.
+
+Unsupported arguments:
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toInt512('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of Int512, the result over or under flows.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toInt512OrZero`](#toInt512OrZero).
+- [`toInt512OrNull`](#toInt512OrNull).
+- [`toInt512OrDefault`](#toInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toInt512(expr)
+```
+
+**Arguments**
+
+- `expr` — Expression returning a number or a string representation of a number. [`Expression`](/reference/data-types/special-data-types/expression)
+
+**Returned value**
+
+Returns a 512-bit integer value. [`Int512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toInt512(-512),
+    toInt512(-512.512),
+    toInt512('-512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512(-512):     -512
+toInt512(-512.512): -512
+toInt512('-512'):   -512
+```
+
+## toInt512OrDefault {#toInt512OrDefault}
+
+Introduced in: v26.12.0
+
+Like [`toInt512`](#toInt512), this function converts an input value to a value of type [Int512](/reference/data-types/int-uint) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    
+
+**Syntax**
+
+```sql
+toInt512OrDefault(expr[, default])
+```
+
+**Arguments**
+
+- `expr` — Expression returning a number or a string representation of a number. [`String`](/reference/data-types/string) or [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float)
+- `default` — Optional. The default value to return if parsing is unsuccessful. [`Int512`](/reference/data-types/int-uint)
+
+**Returned value**
+
+Returns a value of type Int512 if successful, otherwise returns the default value if passed, or 0 if not. [`Int512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Successful conversion**
+
+```sql title=Query
+SELECT toInt512OrDefault('-512', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-512
+```
+
+**Failed conversion**
+
+```sql title=Query
+SELECT toInt512OrDefault('abc', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-1
+```
+
+## toInt512OrNull {#toInt512OrNull}
+
+Introduced in: v26.12.0
+
+Like [`toInt512`](#toInt512), this function converts an input value to a value of type [Int512](/reference/data-types/int-uint) but returns `NULL` in case of an error.
+
+Supported arguments:
+- String representations of (U)Int*.
+
+Unsupported arguments (return `NULL`):
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toInt512OrNull('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of [Int512](/reference/data-types/int-uint), overflow or underflow of the result occurs.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toInt512`](#toInt512).
+- [`toInt512OrZero`](#toInt512OrZero).
+- [`toInt512OrDefault`](#toInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toInt512OrNull(x)
+```
+
+**Arguments**
+
+- `x` — A String representation of a number. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns a value of type Int512, otherwise `NULL` if the conversion is unsuccessful. [`Int512`](/reference/data-types/int-uint) or [`NULL`](/reference/syntax#null)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toInt512OrNull('-512'),
+    toInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512OrNull('-512'): -512
+toInt512OrNull('abc'):  ᴺᵁᴸᴸ
+```
+
+## toInt512OrZero {#toInt512OrZero}
+
+Introduced in: v26.12.0
+
+Converts an input value to type [Int512](/reference/data-types/int-uint) but returns `0` in case of an error.
+Like [`toInt512`](#toInt512) but returns `0` instead of throwing an exception.
+
+See also:
+- [`toInt512`](#toInt512).
+- [`toInt512OrNull`](#toInt512OrNull).
+- [`toInt512OrDefault`](#toInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toInt512OrZero(x)
+```
+
+**Arguments**
+
+- `x` — A String representation of a number. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the converted input value, otherwise `0` if conversion fails. [`Int512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT toInt512OrZero('123')
+```
+
+```response title=Response
+123
+```
+
+**Failed conversion returns zero**
+
+```sql title=Query
+SELECT toInt512OrZero('abc')
+```
+
+```response title=Response
+0
 ```
 
 ## toInt64 {#toInt64}
@@ -5942,7 +6693,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toInt64OrNull('-64'): -64
-toInt64OrNull('abc'): \N
+toInt64OrNull('abc'): ᴺᵁᴸᴸ
 ```
 
 ## toInt64OrZero {#toInt64OrZero}
@@ -6157,7 +6908,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toInt8OrNull('-8'):  -8
-toInt8OrNull('abc'): \N
+toInt8OrNull('abc'): ᴺᵁᴸᴸ
 ```
 
 ## toInt8OrZero {#toInt8OrZero}
@@ -6212,7 +6963,7 @@ FORMAT Vertical
 ```response title=Response
 Row 1:
 ──────
-toInt8OrZero('8'): 8
+toInt8OrZero('8'):   8
 toInt8OrZero('abc'): 0
 ```
 
@@ -6242,7 +6993,7 @@ toInterval(value, unit)
 
 **Returned value**
 
-Returns an Interval value of the specified type. The result type depends on the unit: IntervalNanosecond, IntervalMicrosecond, IntervalMillisecond, IntervalSecond, IntervalMinute, IntervalHour, IntervalDay, IntervalWeek, IntervalMonth, IntervalQuarter, or IntervalYear. [`Interval`](/reference/data-types/int-uint)
+Returns an Interval value of the specified type. The result type depends on the unit: IntervalNanosecond, IntervalMicrosecond, IntervalMillisecond, IntervalSecond, IntervalMinute, IntervalHour, IntervalDay, IntervalWeek, IntervalMonth, IntervalQuarter, or IntervalYear. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6257,7 +7008,7 @@ SELECT
 
 ```response title=Response
 ┌─seconds─┬─days─┬─months─┐
-│ 5       │ 3    │ 2      │
+│       5 │    3 │      2 │
 └─────────┴──────┴────────┘
 ```
 
@@ -6312,7 +7063,7 @@ toIntervalDay(n)
 
 **Returned value**
 
-Returns an interval of `n` days. [`Interval`](/reference/data-types/int-uint)
+Returns an interval of `n` days. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6350,7 +7101,7 @@ toIntervalHour(n)
 
 **Returned value**
 
-Returns an interval of `n` hours. [`Interval`](/reference/data-types/int-uint)
+Returns an interval of `n` hours. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6388,7 +7139,7 @@ toIntervalMicrosecond(n)
 
 **Returned value**
 
-Returns an interval of `n` microseconds. [`Interval`](/reference/data-types/int-uint)
+Returns an interval of `n` microseconds. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6426,7 +7177,7 @@ toIntervalMillisecond(n)
 
 **Returned value**
 
-Returns an interval of `n` milliseconds. [`Interval`](/reference/data-types/int-uint)
+Returns an interval of `n` milliseconds. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6464,7 +7215,7 @@ toIntervalMinute(n)
 
 **Returned value**
 
-Returns an interval of `n` minutes. [`Interval`](/reference/data-types/int-uint)
+Returns an interval of `n` minutes. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6502,7 +7253,7 @@ toIntervalMonth(n)
 
 **Returned value**
 
-Returns an interval of `n` months. [`Interval`](/reference/data-types/int-uint)
+Returns an interval of `n` months. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6540,7 +7291,7 @@ toIntervalNanosecond(n)
 
 **Returned value**
 
-Returns an interval of `n` nanoseconds. [`Interval`](/reference/data-types/int-uint)
+Returns an interval of `n` nanoseconds. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6578,7 +7329,7 @@ toIntervalQuarter(n)
 
 **Returned value**
 
-Returns an interval of `n` quarters. [`Interval`](/reference/data-types/int-uint)
+Returns an interval of `n` quarters. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6616,7 +7367,7 @@ toIntervalSecond(n)
 
 **Returned value**
 
-Returns an interval of `n` seconds. [`Interval`](/reference/data-types/int-uint)
+Returns an interval of `n` seconds. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6654,7 +7405,7 @@ toIntervalWeek(n)
 
 **Returned value**
 
-Returns an interval of `n` weeks. [`Interval`](/reference/data-types/int-uint)
+Returns an interval of `n` weeks. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6692,7 +7443,7 @@ toIntervalYear(n)
 
 **Returned value**
 
-Returns an interval of `n` years. [`Interval`](/reference/data-types/int-uint)
+Returns an interval of `n` years. [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 
@@ -6839,10 +7590,22 @@ SELECT
 
 ## toTime {#toTime}
 
-Introduced in: v1.1.0
+Introduced in: v25.5.0
 
 Converts an input value to type [Time](/reference/data-types/time).
-Supports conversion from String, FixedString, DateTime, DateTime64, or numeric types representing seconds since midnight.
+Supports conversion from String, FixedString, DateTime, DateTime64, Time64, or numeric types representing seconds since midnight.
+Numeric values outside of the range of the type (`-999:59:59` to `999:59:59`, that is `-3599999` to `3599999` seconds) follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown. Non-finite floating-point values (`NaN`, `inf`, `-inf`) cannot be converted and result in an exception.
+`Time64` values are floored towards negative infinity to whole seconds and saturated to the same range.
+
+<Note title="Legacy `toTime`">
+Before v25.5, `toTime` was a different function, which converted a date with time to a fixed date (`1970-01-02`) while preserving the
+time component. That function is still available under the name [`toTimeWithFixedDate`](/reference/functions/regular-functions/date-time-functions#toTimeWithFixedDate).
+
+Setting [`use_legacy_to_time`](/reference/settings/session-settings#use_legacy_to_time) to `1` also keeps the name `toTime` bound to the legacy
+function, i.e. calls to `toTime` resolve to `toTimeWithFixedDate` instead of the conversion function described here.
+While the setting is enabled, use `CAST(x AS Time)` or `x::Time` to convert to type `Time`.
+The setting defaults to `0` since v26.7, but defaulted to `1` from v25.6 to v26.6, which is why the examples below set it explicitly.
+</Note>
     
 
 **Syntax**
@@ -6853,7 +7616,7 @@ toTime(x)
 
 **Arguments**
 
-- `x` — Input value to convert. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64) or [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float)
+- `x` — Input value to convert. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64) or [`Time64`](/reference/data-types/time64) or [`(U)Int*`](/reference/data-types/int-uint) or [`BFloat16`](/reference/data-types/float) or [`Float*`](/reference/data-types/float)
 
 **Returned value**
 
@@ -6904,6 +7667,7 @@ Introduced in: v25.6.0
 Converts an input value to type [Time64](/reference/data-types/time64).
 Supports conversion from String, FixedString, DateTime64, or numeric types representing seconds since midnight.
 Provides sub-second precision for time values, up to `scale` fractional digits.
+Numeric values outside of the range of the type (`-999:59:59.999999999` to `999:59:59.999999999`) follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
     
 
 **Syntax**
@@ -6971,12 +7735,13 @@ See also:
 **Syntax**
 
 ```sql
-toTime64OrNull(x)
+toTime64OrNull(x[, precision])
 ```
 
 **Arguments**
 
 - `x` — A string representation of a time with subsecond precision. [`String`](/reference/data-types/string)
+- `precision` — Optional. The subsecond precision of the returned value. [`UInt8`](/reference/data-types/int-uint)
 
 **Returned value**
 
@@ -7000,22 +7765,27 @@ SELECT toTime64OrNull('12:30:45.123'), toTime64OrNull('invalid')
 
 Introduced in: v25.6.0
 
-Converts an input value to a value of type Time64 but returns `00:00:00.000` in case of an error.
-Like [`toTime64`](#toTime64) but returns `00:00:00.000` instead of throwing an exception on conversion errors.
+Converts an input value to a value of type `Time64` but returns the zero `Time64` value (`00:00:00`) if an invalid argument is received.
+The same as [`toTime64`](#toTime64) but returns the zero `Time64` value if an invalid argument is received.
+
+See also:
+- [`toTime64`](#toTime64).
+- [`toTime64OrNull`](#toTime64OrNull).
 
 **Syntax**
 
 ```sql
-toTime64OrZero(x)
+toTime64OrZero(x[, precision])
 ```
 
 **Arguments**
 
 - `x` — A string representation of a time with subsecond precision. [`String`](/reference/data-types/string)
+- `precision` — Optional. The subsecond precision of the returned value. [`UInt8`](/reference/data-types/int-uint)
 
 **Returned value**
 
-Returns a Time64 value if successful, otherwise `00:00:00.000`. [`Time64`](/reference/data-types/time64)
+Returns a Time64 value if successful, otherwise the zero Time64 value (`00:00:00`) at the requested precision. [`Time64`](/reference/data-types/time64)
 
 **Examples**
 
@@ -7033,7 +7803,7 @@ SELECT toTime64OrZero('12:30:45.123'), toTime64OrZero('invalid')
 
 ## toTimeOrNull {#toTimeOrNull}
 
-Introduced in: v1.1.0
+Introduced in: v25.5.0
 
 Converts an input value to a value of type Time but returns `NULL` in case of an error.
 Like [`toTime`](#toTime) but returns `NULL` instead of throwing an exception on conversion errors.
@@ -7073,7 +7843,7 @@ SELECT toTimeOrNull('12:30:45'), toTimeOrNull('invalid')
 
 ## toTimeOrZero {#toTimeOrZero}
 
-Introduced in: v1.1.0
+Introduced in: v25.5.0
 
 Converts an input value to a value of type Time but returns `00:00:00` in case of an error.
 Like toTime but returns `00:00:00` instead of throwing an exception on conversion errors.
@@ -7266,7 +8036,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toUInt128OrNull('128'): 128
-toUInt128OrNull('abc'): \N
+toUInt128OrNull('abc'): ᴺᵁᴸᴸ
 ```
 
 ## toUInt128OrZero {#toUInt128OrZero}
@@ -7488,7 +8258,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toUInt16OrNull('16'):  16
-toUInt16OrNull('abc'): \N
+toUInt16OrNull('abc'): ᴺᵁᴸᴸ
 ```
 
 ## toUInt16OrZero {#toUInt16OrZero}
@@ -7706,7 +8476,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toUInt256OrNull('256'): 256
-toUInt256OrNull('abc'): \N
+toUInt256OrNull('abc'): ᴺᵁᴸᴸ
 ```
 
 ## toUInt256OrZero {#toUInt256OrZero}
@@ -7928,7 +8698,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toUInt32OrNull('32'):  32
-toUInt32OrNull('abc'): \N
+toUInt32OrNull('abc'): ᴺᵁᴸᴸ
 ```
 
 ## toUInt32OrZero {#toUInt32OrZero}
@@ -7985,6 +8755,224 @@ Row 1:
 ──────
 toUInt32OrZero('32'):  32
 toUInt32OrZero('abc'): 0
+```
+
+## toUInt512 {#toUInt512}
+
+Introduced in: v26.12.0
+
+Converts an input value to a value of type UInt512.
+Throws an exception in case of an error.
+The function uses rounding towards zero, meaning it truncates fractional digits of numbers.
+
+Supported arguments:
+- Values or string representations of type (U)Int*.
+- Values of type Float*.
+
+Unsupported arguments:
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of UInt512, the result over or under flows.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toUInt512OrZero`](#toUInt512OrZero).
+- [`toUInt512OrNull`](#toUInt512OrNull).
+- [`toUInt512OrDefault`](#toUInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toUInt512(expr)
+```
+
+**Arguments**
+
+- `expr` — Expression returning a number or a string representation of a number. [`Expression`](/reference/data-types/special-data-types/expression)
+
+**Returned value**
+
+Returns a 512-bit unsigned integer value. [`UInt512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toUInt512(512),
+    toUInt512(512.512),
+    toUInt512('512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512(512):     512
+toUInt512(512.512): 512
+toUInt512('512'):   512
+```
+
+## toUInt512OrDefault {#toUInt512OrDefault}
+
+Introduced in: v26.12.0
+
+Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [UInt512](/reference/data-types/int-uint) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    
+
+**Syntax**
+
+```sql
+toUInt512OrDefault(expr[, default])
+```
+
+**Arguments**
+
+- `expr` — Expression returning a number or a string representation of a number. [`String`](/reference/data-types/string) or [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float)
+- `default` — Optional. The default value to return if parsing is unsuccessful. [`UInt512`](/reference/data-types/int-uint)
+
+**Returned value**
+
+Returns a value of type UInt512 if successful, otherwise returns the default value if passed, or 0 if not. [`UInt512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Successful conversion**
+
+```sql title=Query
+SELECT toUInt512OrDefault('512', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+512
+```
+
+**Failed conversion**
+
+```sql title=Query
+SELECT toUInt512OrDefault('abc', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+0
+```
+
+## toUInt512OrNull {#toUInt512OrNull}
+
+Introduced in: v26.12.0
+
+Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [`UInt512`](/reference/data-types/int-uint) but returns `NULL` in case of an error.
+
+Supported arguments:
+- String representations of (U)Int*.
+
+Unsupported arguments (return `NULL`):
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512OrNull('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of [`UInt512`](/reference/data-types/int-uint), overflow or underflow of the result occurs.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toUInt512`](#toUInt512).
+- [`toUInt512OrZero`](#toUInt512OrZero).
+- [`toUInt512OrDefault`](#toUInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toUInt512OrNull(x)
+```
+
+**Arguments**
+
+- `x` — A String representation of a number. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns a value of type UInt512, otherwise `NULL` if the conversion is unsuccessful. [`UInt512`](/reference/data-types/int-uint) or [`NULL`](/reference/syntax#null)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toUInt512OrNull('512'),
+    toUInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrNull('512'): 512
+toUInt512OrNull('abc'): ᴺᵁᴸᴸ
+```
+
+## toUInt512OrZero {#toUInt512OrZero}
+
+Introduced in: v26.12.0
+
+Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [`UInt512`](/reference/data-types/int-uint) but returns `0` in case of an error.
+
+Supported arguments:
+- String representations of (U)Int*.
+
+Unsupported arguments (return `0`):
+- String representations of Float* values, including `NaN` and `Inf`.
+- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512OrZero('0xc0fe');`.
+
+<Note>
+If the input value cannot be represented within the bounds of [`UInt512`](/reference/data-types/int-uint), overflow or underflow of the result occurs.
+This is not considered an error.
+</Note>
+
+See also:
+- [`toUInt512`](#toUInt512).
+- [`toUInt512OrNull`](#toUInt512OrNull).
+- [`toUInt512OrDefault`](#toUInt512OrDefault).
+    
+
+**Syntax**
+
+```sql
+toUInt512OrZero(x)
+```
+
+**Arguments**
+
+- `x` — A String representation of a number. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns a value of type UInt512, otherwise `0` if the conversion is unsuccessful. [`UInt512`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT
+    toUInt512OrZero('512'),
+    toUInt512OrZero('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrZero('512'): 512
+toUInt512OrZero('abc'): 0
 ```
 
 ## toUInt64 {#toUInt64}
@@ -8150,7 +9138,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toUInt64OrNull('64'):  64
-toUInt64OrNull('abc'): \N
+toUInt64OrNull('abc'): ᴺᵁᴸᴸ
 ```
 
 ## toUInt64OrZero {#toUInt64OrZero}
@@ -8372,7 +9360,7 @@ FORMAT Vertical
 Row 1:
 ──────
 toUInt8OrNull('42'):  42
-toUInt8OrNull('abc'): \N
+toUInt8OrNull('abc'): ᴺᵁᴸᴸ
 ```
 
 ## toUInt8OrZero {#toUInt8OrZero}
@@ -8461,7 +9449,7 @@ SELECT toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba0') AS uuid
 ```
 
 ```response title=Response
-┌─────────────────────────────────uuid─┐
+┌─uuid─────────────────────────────────┐
 │ 61f0c404-5cb3-11e7-907b-a6006ad3dba0 │
 └──────────────────────────────────────┘
 ```
@@ -8630,9 +9618,9 @@ SELECT toUnixTimestamp64Nano(dt64);
 ```
 
 ```response title=Response
-┌─toUnixTimestamp64Nano(dt64)────┐
-│            1739489491011123456 │
-└────────────────────────────────┘
+┌─toUnixTimestamp64Nano(dt64)─┐
+│         1739489491011123456 │
+└─────────────────────────────┘
 ```
 
 ## toUnixTimestamp64Second {#toUnixTimestamp64Second}

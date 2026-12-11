@@ -1,6 +1,11 @@
 #include <Planner/CollectTableExpressionData.h>
 
+#include <unordered_set>
+
+#include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageSnapshot.h>
+#include <Storages/StorageView.h>
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -16,6 +21,9 @@
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerCorrelatedSubqueries.h>
+#include <Planner/Utils.h>
+
+#include <Interpreters/Streaming/Utils.h>
 
 
 namespace DB
@@ -60,7 +68,16 @@ public:
         /// Instead, we prepare an ActionsDAG for its arguments and store it inside a function (see ActionsDAG::buildFilterActionsDAG).
         /// So this optimization allows not to read arguments of "indexHint" (if not needed in other contexts) but only to use index analysis for them.
         if (is_inside_index_hint_function && isColumnSourceMergeTree(*column_node))
+        {
+            /// The column is not read, but index analysis over it prunes granules, and which granules
+            /// survive is observable in the result. Keep enforcing column grants for it.
+            if (select_added_columns)
+            {
+                auto & index_hint_table_expression_data = planner_context->getOrCreateTableExpressionData(column_node->getColumnSource());
+                index_hint_table_expression_data.markColumnForAccessCheck(column_node->getColumnName());
+            }
             return;
+        }
 
         auto column_source_node = column_node->getColumnSource();
         auto column_source_node_type = column_source_node->getNodeType();
@@ -104,6 +121,9 @@ public:
                     /// because ActionsDAG for PREWHERE applied right on top of table expression
                     /// and cannot affect subqueries or other table expressions.
                     node = column_node->getExpression();
+                    /// The visitor above has registered the expression's source columns as read but not selected, and the
+                    /// children walk that follows must not select them either: a grant on the ALIAS name is sufficient.
+                    inlined_alias_expressions.insert(node.get());
                     return;
                 }
 
@@ -172,6 +192,8 @@ public:
             is_inside_index_hint_function = false;
             return;
         }
+
+        inlined_alias_expressions.erase(node.get());
     }
 
     static bool isAliasColumn(const QueryTreeNodePtr & node)
@@ -224,7 +246,7 @@ public:
         /// Do not traverse Materialized CTE subquery, because it is executed separately.
         if (auto * table_node = parent_node->as<TableNode>())
             return child_node != table_node->getMaterializedCTESubquery();
-        return !(checkSubquery(child_node) || isAliasColumn(parent_node));
+        return !(checkSubquery(child_node) || isAliasColumn(parent_node) || inlined_alias_expressions.contains(parent_node.get()));
     }
 
     static bool isIndexHintFunction(const QueryTreeNodePtr & node)
@@ -261,6 +283,9 @@ private:
 
     /// True if we are traversing arguments of function "indexHint".
     bool is_inside_index_hint_function = false;
+
+    /// Expressions that replaced ALIAS columns while `keep_alias_columns` is false; their columns are already collected.
+    std::unordered_set<const IQueryTreeNode *> inlined_alias_expressions;
 };
 
 class CollectPrewhereTableExpressionVisitor : public ConstInDepthQueryTreeVisitor<CollectPrewhereTableExpressionVisitor>
@@ -270,7 +295,7 @@ public:
         : query_node(query_node_)
     {}
 
-    const QueryTreeNodePtr & getPrewhereTableExpression() const
+    [[nodiscard]] const QueryTreeNodePtr & getPrewhereTableExpression() const
     {
         return table_expression;
     }
@@ -309,17 +334,27 @@ public:
         if (!table_expression)
         {
             const auto & storage = table_column_source ? table_column_source->getStorage() : table_function_column_source->getStorage();
-            if (!storage->supportsPrewhere())
+            /// A view does not execute `PREWHERE` itself. The planner moves it into the read of the table of the view.
+            if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
                 throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                     "Storage {} (table {}) does not support PREWHERE",
                     storage->getName(),
                     storage->getStorageID().getNameForLogs());
 
+            table_storage_snapshot
+                = table_column_source ? table_column_source->getStorageSnapshot() : table_function_column_source->getStorageSnapshot();
             table_expression = std::move(column_source);
             table_supported_prewhere_columns = storage->supportedPrewhereColumns();
+            table_supported_prewhere_columns_include_subcolumns = storage->supportedPrewhereColumnsIncludeSubcolumns();
         }
 
-        if (table_supported_prewhere_columns && !table_supported_prewhere_columns->contains(column_node->getColumnName()))
+        /// The contract lists top-level names; a subcolumn is admitted through its origin column.
+        if (table_supported_prewhere_columns
+            && !prewhereSupportedColumnsContain(
+                *table_supported_prewhere_columns,
+                table_supported_prewhere_columns_include_subcolumns,
+                table_storage_snapshot->metadata->getColumns(),
+                column_node->getColumnName()))
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Table expression {} does not support column {} in PREWHERE. In query {}",
                 table_expression->formatASTForErrorMessage(),
@@ -338,7 +373,9 @@ public:
 private:
     QueryTreeNodePtr query_node;
     QueryTreeNodePtr table_expression;
+    StorageSnapshotPtr table_storage_snapshot;
     std::optional<NameSet> table_supported_prewhere_columns;
+    bool table_supported_prewhere_columns_include_subcolumns = false;
 };
 
 void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
@@ -346,7 +383,7 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     if (auto * table_node = table_expression->as<TableNode>())
     {
         auto storage = table_node->getStorage();
-        if (!storage->supportsPrewhere())
+        if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Storage {} (table {}) does not support PREWHERE",
                 storage->getName(),
@@ -355,7 +392,7 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     else if (auto * table_function_node = table_expression->as<TableFunctionNode>())
     {
         auto storage = table_function_node->getStorage();
-        if (!storage->supportsPrewhere())
+        if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Table function storage {} (table {}) does not support PREWHERE",
                 storage->getName(),
@@ -367,6 +404,20 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
             "Subquery {} does not support PREWHERE",
             table_expression->formatASTForErrorMessage());
     }
+}
+
+void markWatermarkColumnsForAccessCheck(const TableNode & table_node, TableExpressionData & table_expression_data, const ContextPtr & context)
+{
+    const auto & modifiers = table_node.getTableExpressionModifiers();
+    if (!modifiers || !modifiers->hasStream() || !modifiers->getStreamSettings()->watermark)
+        return;
+
+    const auto & watermark = *modifiers->getStreamSettings()->watermark;
+    const auto & columns = table_node.getStorageSnapshot()->metadata->getColumns();
+
+    table_expression_data.markColumnForAccessCheck(watermark.time_attribute_column);
+    for (const auto & column_name : collectWatermarkSourceColumns(watermark.expression, columns.getAllPhysical(), context))
+        table_expression_data.markColumnForAccessCheck(column_name);
 }
 
 }
@@ -386,6 +437,7 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
             bool storage_is_merge_tree = table_node->getStorage()->isMergeTree();
             table_expression_data.setIsRemote(storage_is_remote);
             table_expression_data.setIsMergeTree(storage_is_merge_tree);
+            markWatermarkColumnsForAccessCheck(*table_node, table_expression_data, planner_context->getQueryContext());
         }
         else if (auto * table_function_node = table_expression_node->as<TableFunctionNode>())
         {
@@ -402,11 +454,8 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
         if (!node || node == query_node_typed.getPrewhere())
             continue;
 
-        auto node_type = node->getNodeType();
-        if (node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
-            continue;
-
-        collect_source_columns_visitor.visit(node);
+        if (!collect_source_columns_visitor.checkSubquery(node))
+            collect_source_columns_visitor.visit(node);
     }
 
     if (query_node_typed.hasPrewhere())
@@ -426,6 +475,11 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
         NameSet required_column_names_without_prewhere(read_column_names.begin(), read_column_names.end());
         const auto & selected_column_names = table_expression_data.getSelectedColumnsNames();
         required_column_names_without_prewhere.insert(selected_column_names.begin(), selected_column_names.end());
+
+        /// The visit below inlines ALIAS columns, which would hide their names from the access check.
+        /// Record what PREWHERE references first, so the same names are checked as for WHERE.
+        for (const auto & column_name : collectReferencedColumnNames(query_node_typed.getPrewhere(), prewhere_table_expression))
+            table_expression_data.markColumnForAccessCheck(column_name);
 
         collect_source_columns_visitor.setKeepAliasColumns(false);
         collect_source_columns_visitor.visit(query_node_typed.getPrewhere());

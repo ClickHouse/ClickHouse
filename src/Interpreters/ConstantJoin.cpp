@@ -183,18 +183,21 @@ ConstantJoin::OutputPlan ConstantJoin::makeOutputPlan(JoinKind kind, JoinStrictn
     return plan;
 }
 
-bool ConstantJoin::addBlockToJoin(const Block & source_block, bool check_limits)
+void ConstantJoin::updatePeakAllocatedSizeIfNeeded()
 {
-    return addBlockToJoin(source_block, source_block.rows(), check_limits);
+    if (!table_join->collectAnalyzeStats())
+        return;
+
+    size_t selected_right_row_size = selected_right_row ? selected_right_row->allocatedBytes() : 0;
+    peak_allocated_size = std::max(peak_allocated_size, allocated_size + selected_right_row_size);
 }
 
-bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, bool check_limits)
+bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, JoinBuildContext context)
 {
     const bool select_right_row_mode = plan.right_rows_to_join == OutputPlan::RightRowsToJoin::SelectedRowOnly;
 
-    size_t rows = source_block.rows();
-    if (rows == 0 && num_rows != 0 && !source_block.columns())
-        rows = num_rows;
+    chassert(!source_block.columns() || num_rows == source_block.rows());
+    const size_t rows = num_rows;
 
     total_rows_to_join += rows;
 
@@ -223,6 +226,9 @@ bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, b
             selected_block = selected_block.shrinkToFit();
 
         selected_right_row.emplace(materializeSelectedRowColumns(selected_block.getColumns()), ScatteredBlock::Selector(1));
+
+        updatePeakAllocatedSizeIfNeeded();
+
         return true;
     }
 
@@ -240,6 +246,8 @@ bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, b
             materializeSelectedRowColumns(
                 block_to_save.cloneWithCutColumns(plan.select_last_right_row ? rows - 1 : 0, 1).getColumns()),
             ScatteredBlock::Selector(1));
+
+        updatePeakAllocatedSizeIfNeeded();
     }
 
     /// A spilled block does not count against the in-memory size limits, so it also skips the check below.
@@ -248,7 +256,7 @@ bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, b
 
     storeRightBlock(std::move(block_to_save), rows);
 
-    if (!check_limits)
+    if (!context.joinChecksLimits())
         return true;
 
     return table_join->sizeLimits().check(getTotalRowCount(), getTotalByteCount(), "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
@@ -294,6 +302,9 @@ void ConstantJoin::storeRightBlock(Block block_to_save, size_t rows)
     doDebugAsserts();
     right_blocks.emplace_back(block_to_save.getColumns(), ScatteredBlock::Selector(rows));
     allocated_size += right_blocks.back().allocatedBytes();
+
+    updatePeakAllocatedSizeIfNeeded();
+
     in_memory_rows += rows;
     doDebugAsserts();
 
@@ -323,6 +334,26 @@ size_t ConstantJoin::getTotalByteCount() const
     return allocated_size;
 }
 
+StepAnalysisReport ConstantJoin::getAnalysisReport() const
+{
+    StepAnalysisReport report;
+
+    report.push_back({MetricGroupKey::Left, joinSideMetrics(total_rows_left.load(std::memory_order_relaxed), std::nullopt)});
+    report.push_back({MetricGroupKey::Right, joinSideMetrics(total_rows_to_join, std::nullopt)});
+
+    MetricList buffer_metrics;
+    buffer_metrics.emplace_back(MetricKey::Memory, peak_allocated_size);
+    buffer_metrics.emplace_back(MetricKey::Compressed, std::string(have_compressed ? "yes" : "no"));
+    report.push_back({MetricGroupKey::Buffer, std::move(buffer_metrics)});
+
+    const size_t right_spilled_compressed_bytes = tmp_stream ? tmp_stream->getHolder()->getStat().compressed_size : 0;
+    MetricList spill_metrics;
+    spill_metrics.emplace_back(MetricKey::RightSpilled, right_spilled_compressed_bytes);
+    report.push_back({MetricGroupKey::Spill, std::move(spill_metrics)});
+
+    return report;
+}
+
 void ConstantJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join)
 {
     if (shrink_blocks)
@@ -330,22 +361,19 @@ void ConstantJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join)
 
     Int64 current_memory_usage = JoinCommon::getCurrentQueryMemoryUsage();
     Int64 query_memory_usage_delta = current_memory_usage - memory_usage_before_adding_blocks;
-    Int64 max_total_bytes_for_query = memory_usage_before_adding_blocks ? table_join->getMaxMemoryUsage() : 0;
 
     auto max_total_bytes_in_join = table_join->sizeLimits().max_bytes;
 
-    shrink_blocks = (max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2)
-        || (max_total_bytes_for_query && query_memory_usage_delta > max_total_bytes_for_query / 2);
+    shrink_blocks = max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2;
     if (!shrink_blocks)
         return;
 
     LOG_DEBUG(
         log,
-        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} {} by memory tracker",
+        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} by memory tracker",
         ReadableSize(total_bytes_in_join),
         max_total_bytes_in_join ? fmt::format("/ {}", ReadableSize(max_total_bytes_in_join)) : "",
-        ReadableSize(query_memory_usage_delta),
-        max_total_bytes_for_query ? fmt::format("/ {}", ReadableSize(max_total_bytes_for_query)) : "");
+        ReadableSize(query_memory_usage_delta));
 
     for (auto & stored_block : right_blocks)
     {
@@ -386,6 +414,8 @@ void ConstantJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join)
         }
         else
             allocated_size += new_size - old_size;
+
+        updatePeakAllocatedSizeIfNeeded();
 
         doDebugAsserts();
     }
@@ -498,7 +528,7 @@ protected:
         bytes_added = 0;
     }
 
-    bool outputBlockIsFull() const
+    [[nodiscard]] bool outputBlockIsFull() const
     {
         return (join.max_joined_block_rows && rows_added > join.max_joined_block_rows)
             || (join.max_joined_block_bytes && bytes_added > join.max_joined_block_bytes);
@@ -865,6 +895,8 @@ private:
 
 JoinResultPtr ConstantJoin::joinBlock(Block block)
 {
+    total_rows_left.fetch_add(block.rows(), std::memory_order_relaxed);
+
     /// A constant predicate cannot match rows of an empty right side; `alwaysReturnsEmptySet` applies the same rule.
     const bool has_match = constant_predicate_value && total_rows_to_join != 0;
 

@@ -2,6 +2,7 @@
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Analyzer/ConstantNode.h>
@@ -33,7 +34,7 @@ public:
             return;
 
         auto * has_function_node = node->as<FunctionNode>();
-        if (!has_function_node || has_function_node->getFunctionName() != "has")
+        if (!has_function_node || (has_function_node->getFunctionName() != "has" && has_function_node->getFunctionName() != "notHas"))
             return;
 
         auto & has_function_arguments_nodes = has_function_node->getArguments().getNodes();
@@ -69,13 +70,10 @@ public:
         }
 
         const auto second_arg_type = has_function_arguments_nodes[1]->getResultType();
-        WhichDataType expr_data_type(second_arg_type);
-        /// has() always returns UInt8, but in() preserves LowCardinality and Nullable from the needle
-        /// (returning e.g. LowCardinality(UInt8) for `lc_col IN (...)`). Rewriting would change the
-        /// node's return type, which breaks parent nodes that were already resolved against UInt8
-        /// (e.g. `NOT has(...)` ends up with `NOT in(...)` whose argument is LowCardinality(UInt8)).
-        if (isNullableOrLowCardinalityNullable(second_arg_type) || expr_data_type.isLowCardinality() ||
-                expr_data_type.isMap() || expr_data_type.isArray() || expr_data_type.isTuple() || expr_data_type.isObject() || expr_data_type.isDynamic() || expr_data_type.isVariant() || expr_data_type.isNothing())
+        /// A `Nullable` or `LowCardinality` needle is rewritten as well (see below), so check the type of its values.
+        const auto unwrapped_second_arg_type = removeLowCardinalityAndNullable(second_arg_type);
+        WhichDataType expr_data_type(unwrapped_second_arg_type);
+        if (expr_data_type.isMap() || expr_data_type.isArray() || expr_data_type.isTuple() || expr_data_type.isObject() || expr_data_type.isDynamic() || expr_data_type.isVariant() || expr_data_type.isNothing())
             return;
 
         /// has() on a constant array compares raw Field values (FunctionArrayIndex::executeConst uses
@@ -91,11 +89,19 @@ public:
         ///
         /// Only allow the rewrite if the array element type and the needle type are equivalent
         /// under raw Field comparison. The two safe cases are:
-        ///   - Exact same non-float type after stripping LowCardinality.
+        ///   - Exact same non-float type after stripping LowCardinality and Nullable.
         ///   - Both are native integers (UInt*/Int*), since they all reduce to a single numeric
         ///     Field type and accurateEquals handles mixed widths and signs correctly.
         const auto unwrapped_element_type = removeLowCardinality(element_type);
-        const auto unwrapped_second_arg_type = removeLowCardinality(second_arg_type);
+
+        /// A `Bool` may hold a raw byte other than 0 or 1 (e.g. from `reinterpret`), which `has` compares as is, while
+        /// the set (for an element or a needle) and the cast that drops `LowCardinality` normalize it. Keep wrapped
+        /// needles as they are if either side is such a type. `SimpleAggregateFunction(f, Bool)` is normalized as well.
+        auto is_bool = [](const DataTypePtr & type) { return isBool(type) || isSimpleAggregateFunctionOfBool(*type); };
+        const bool is_wrapped_needle = second_arg_type->isNullable() || second_arg_type->lowCardinality();
+        if (is_wrapped_needle && (is_bool(unwrapped_element_type) || is_bool(unwrapped_second_arg_type)))
+            return;
+
         /// `isFloat` covers `BFloat16` in addition to `Float32`/`Float64`; without it,
         /// `has([+0bf16], -0bf16)` would return 1 but the rewritten `in()` returns 0
         /// (the Set is keyed by raw 16-bit payload, so `+0`/`-0` and NaN bit patterns diverge).
@@ -105,9 +111,24 @@ public:
         if (!both_native_integers && !unwrapped_element_type->equals(*unwrapped_second_arg_type))
             return;
 
-        /// Rewrite has(const_array, elem) -> in(elem, const_array)
+        /// Rewrite has(const_array, elem) -> in(elem, const_array), notHas(const_array, elem) -> notIn(elem, const_array).
+        /// The node must keep the `UInt8` result of `has`, because its parents are already resolved.
+        /// For a NULL needle `in` returns NULL, while `has` and `nullIn` return 0, as the array holds no NULL.
+        /// Otherwise `transform_null_in` renames the `in` family during resolution, which every pass runs after.
+        const bool is_has = has_function_node->getFunctionName() == "has";
+        const auto needle_type = removeLowCardinality(second_arg_type);
+        const auto in_function_name = needle_type->isNullable()
+            ? std::optional<String>(is_has ? "nullIn" : "notNullIn")
+            : getInFunctionNameForPassCreatedNode(is_has ? "in" : "notIn", needle_type, getContext());
+        if (!in_function_name)
+            return;
+
+        /// `in` returns `LowCardinality(UInt8)` for a `LowCardinality` needle. Index analysis looks through the cast.
+        if (second_arg_type->lowCardinality())
+            has_function_arguments_nodes[1] = buildCastFunction(has_function_arguments_nodes[1], needle_type, getContext());
+
         std::swap(has_function_arguments_nodes[0], has_function_arguments_nodes[1]);
-        resolveOrdinaryFunctionNodeByName(*has_function_node, "in", getContext());
+        resolveOrdinaryFunctionNodeByName(*has_function_node, *in_function_name, getContext());
     }
 };
 

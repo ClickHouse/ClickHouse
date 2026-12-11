@@ -1,5 +1,4 @@
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -15,12 +14,16 @@
 #include <Columns/ColumnNullable.h>
 
 #include <Interpreters/Context.h>
-#include <Interpreters/castColumn.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
+#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/NullableUtils.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -46,21 +49,33 @@ public:
         return std::make_shared<FunctionCastOrDefault>(context);
     }
 
-    explicit FunctionCastOrDefault(ContextPtr context_) : keep_nullable(context_->getSettingsRef()[Setting::cast_keep_nullable]) { }
+    explicit FunctionCastOrDefault(ContextPtr context_)
+        : keep_nullable(context_->getSettingsRef()[Setting::cast_keep_nullable])
+        , cast_or_null_resolver(createCastOverloadResolver(context_, CastType::accurateOrNull, {}))
+    {
+    }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isVariadic() const override { return true; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool useDefaultImplementationForNothing() const override { return false; }
-    bool useDefaultImplementationForConstants() const override { return false; }
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    /// Documentation-only — result type is parsed from the const-string
+    /// type-name (2nd argument). If the value can't be cast, the optional
+    /// default (3rd argument) is returned instead.
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(Any, const String, [Any]) -> Any";
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         size_t arguments_size = arguments.size();
         if (arguments_size != 2 && arguments_size != 3)
@@ -78,9 +93,23 @@ public:
                 getName(),
                 arguments[1].type->getName());
 
-        DataTypePtr result_type = DataTypeFactory::instance().get(type_column_typed->getValue<String>());
+        /// Delegate type determination to the cast resolver. This ensures that
+        /// DataTypeValidationSettings and timezone substitution are applied
+        /// consistently between getReturnTypeImpl and executeImpl.
+        ColumnsWithTypeAndName cast_args{arguments[0], arguments[1]};
+        DataTypePtr result_type = removeNullable(cast_or_null_resolver->getReturnType(cast_args));
 
-        if (keep_nullable && arguments.front().type->isNullable())
+        /// The resolver uses CastType::accurateOrNull which wraps non-Nullable
+        /// targets in Nullable (to detect cast failures via NULL). We strip that
+        /// wrapper above. But when the user explicitly requested a Nullable target
+        /// type, the resolver didn't add the Nullable wrapper — the target was
+        /// already Nullable — so removeNullable incorrectly stripped the
+        /// user-requested Nullable. Restore it.
+        auto user_target_type = DataTypeFactory::instance().get(type_column_typed->getValue<String>());
+        if (user_target_type->isNullable())
+            result_type = makeNullable(result_type);
+
+        if (keep_nullable && canContainNull(*arguments.front().type) && result_type->canBeInsideNullable())
             result_type = makeNullable(result_type);
 
         if (arguments.size() == 3)
@@ -99,7 +128,7 @@ public:
         return result_type;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type, size_t input_rows_count) const override
     {
         const ColumnWithTypeAndName & column_to_cast = arguments[0];
 
@@ -122,26 +151,39 @@ public:
         return executeOnNonConstArguments(arguments, return_type, input_rows_count);
     }
 
-    ColumnPtr executeOnNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type, size_t /*input_rows_count*/) const
+    [[nodiscard]] ColumnPtr executeOnNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type, size_t /*input_rows_count*/) const
     {
         const ColumnWithTypeAndName & column_to_cast = arguments[0];
         auto non_const_column_to_cast = column_to_cast.column->convertToFullColumnIfConst();
         ColumnWithTypeAndName column_to_cast_non_const{non_const_column_to_cast, column_to_cast.type, column_to_cast.name};
 
-        auto cast_result = castColumnAccurateOrNull(column_to_cast_non_const, return_type);
+        ColumnsWithTypeAndName cast_args
+        {
+            column_to_cast_non_const,
+            {
+                DataTypeString().createColumnConst(non_const_column_to_cast->size(), return_type->getName()),
+                std::make_shared<DataTypeString>(),
+                ""
+            }
+        };
+        auto probe_type = cast_or_null_resolver->getReturnType(cast_args);
+        auto cast_func = cast_or_null_resolver->build(cast_args);
+        auto cast_result = cast_func->execute(cast_args, probe_type, non_const_column_to_cast->size(), false);
+        auto cast_null_map_column = getOuterNullMap(*cast_result);
+        auto source_null_map_column = getOuterNullMap(*non_const_column_to_cast);
+        std::optional<NullMapView> cast_null_map_data;
+        if (cast_null_map_column)
+            cast_null_map_data = assert_cast<const ColumnUInt8 &>(*cast_null_map_column).getData();
+        std::optional<NullMapView> source_null_map_data;
+        if (source_null_map_column)
+            source_null_map_data = assert_cast<const ColumnUInt8 &>(*source_null_map_column).getData();
+        if (!cast_null_map_data)
+            return cast_result;
 
-        const auto & cast_result_nullable = assert_cast<const ColumnNullable &>(*cast_result);
-        const auto & null_map_data = cast_result_nullable.getNullMapData();
-        size_t null_map_data_size = null_map_data.size();
-        const auto & nested_column = cast_result_nullable.getNestedColumn();
         auto result = return_type->createColumn();
-        result->reserve(null_map_data_size);
+        result->reserve(cast_result->size());
 
-        ColumnNullable * result_nullable = nullptr;
-        if (result->isNullable())
-            result_nullable = assert_cast<ColumnNullable *>(&*result);
-
-        size_t start_insert_index = 0;
+        const auto * cast_result_nullable = checkAndGetColumn<ColumnNullable>(cast_result.get());
 
         Field default_value;
         ColumnPtr default_column;
@@ -160,19 +202,24 @@ public:
             default_value = return_type->getDefault();
         }
 
-        for (size_t i = 0; i < null_map_data_size; ++i)
+        /// For a Nullable cast result and a non-Nullable target the values live in the nested column.
+        const IColumn & cast_values = cast_result_nullable && !result->isNullable()
+            ? cast_result_nullable->getNestedColumn()
+            : *cast_result;
+
+        const bool return_type_can_contain_null = canContainNull(*return_type);
+        const size_t rows = cast_result->size();
+        size_t start_insert_index = 0;
+
+        for (size_t i = 0; i < rows; ++i)
         {
-            bool is_current_index_null = null_map_data[i];
-            if (!is_current_index_null)
+            const bool is_source_null = source_null_map_data && (*source_null_map_data)[i];
+            const bool cast_failed = (*cast_null_map_data)[i] && (!is_source_null || !return_type_can_contain_null);
+            if (!cast_failed)
                 continue;
 
             if (i != start_insert_index)
-            {
-                if (result_nullable)
-                    result_nullable->insertRangeFromNotNullable(nested_column, start_insert_index, i - start_insert_index);
-                else
-                    result->insertRangeFrom(nested_column, start_insert_index, i - start_insert_index);
-            }
+                result->insertRangeFrom(cast_values, start_insert_index, i - start_insert_index);
 
             if (default_column)
                 result->insertFrom(*default_column, i);
@@ -182,20 +229,15 @@ public:
             start_insert_index = i + 1;
         }
 
-        if (null_map_data_size != start_insert_index)
-        {
-            if (result_nullable)
-                result_nullable->insertRangeFromNotNullable(nested_column, start_insert_index, null_map_data_size - start_insert_index);
-            else
-                result->insertRangeFrom(nested_column, start_insert_index, null_map_data_size - start_insert_index);
-        }
+        if (rows != start_insert_index)
+            result->insertRangeFrom(cast_values, start_insert_index, rows - start_insert_index);
 
         return result;
     }
 
 private:
-
     bool keep_nullable;
+    FunctionOverloadResolverPtr cast_or_null_resolver;
 };
 
 class FunctionCastOrDefaultTyped final : public IFunction
@@ -206,7 +248,7 @@ public:
     {
     }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
 private:
     FunctionCastOrDefault impl;
@@ -214,28 +256,43 @@ private:
     DataTypePtr type;
     WhichDataType which;
 
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
 
-    bool useDefaultImplementationForNulls() const override { return impl.useDefaultImplementationForNulls(); }
-    bool useDefaultImplementationForNothing() const override { return impl.useDefaultImplementationForNothing(); }
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return impl.useDefaultImplementationForLowCardinalityColumns();}
-    bool useDefaultImplementationForConstants() const override { return impl.useDefaultImplementationForConstants();}
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return impl.useDefaultImplementationForNulls(); }
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return impl.useDefaultImplementationForNothing(); }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return impl.useDefaultImplementationForLowCardinalityColumns();}
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return impl.useDefaultImplementationForConstants();}
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
         return impl.isSuitableForShortCircuitArgumentsExecution(arguments);
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    /// Documentation-only — the result type is the destination type bound at
+    /// construction time. For `Decimal*` / `DateTime64` a const-`UInt` scale
+    /// is required before the optional default value; for `DateTime` /
+    /// `DateTime64` a const-`String` timezone may follow; the trailing
+    /// argument is the optional fallback that's returned when parsing fails.
+    [[nodiscard]] String getSignatureString() const override
+    {
+        const String target = type->getName();
+        if (isDecimal(type) || isDateTime64(type))
+            return "(Any, const UInt8, [const String], [" + target + "]) -> " + target;
+        if (isDateTimeOrDateTime64(type))
+            return "(Any, [const String], [" + target + "]) -> " + target;
+        return "(Any, [" + target + "]) -> " + target;
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args = {{"Value", nullptr, nullptr, "any type"}};
         FunctionArgumentDescriptors optional_args;
 
         if (isDecimal(type) || isDateTime64(type))
-            mandatory_args.push_back({"scale", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isColumnConst, "const Integer"});
+            mandatory_args.push_back({"scale", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Integer"});
 
         if (isDateTimeOrDateTime64(type))
-            optional_args.push_back({"timezone", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"});
+            optional_args.push_back({"timezone", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"});
 
         optional_args.push_back({"default_value", nullptr, nullptr, "any type"});
 
@@ -287,6 +344,8 @@ private:
             cast_type = createDecimalMaxPrecision<Decimal128>(scale);
         else if (which.isDecimal256())
             cast_type = createDecimalMaxPrecision<Decimal256>(scale);
+        else if (which.isDecimal512())
+            cast_type = createDecimalMaxPrecision<Decimal512>(scale);
         else
             cast_type = type;
 
@@ -315,7 +374,7 @@ private:
         return impl.getReturnTypeImpl(arguments_with_cast_type);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_size) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_size) const override
     {
         /// Scale and time zone
         size_t additional_arguments_size = (which.isDecimal() || which.isDateTime64()) + which.isDateTimeOrDateTime64();
@@ -350,6 +409,11 @@ Like [`accurateCast`](#accurateCast), but returns a default value instead of thr
 
 If a default value is provided as the second argument, it must be of the target type.
 If no default value is provided, the default value of the target type is used.
+
+Values inside an `Array` or `Map`, such as in a `Nullable(Tuple(Array(UInt8)))` target, are converted as with [`accurateCast`](#accurateCast).
+If such a value cannot be converted, an exception is thrown instead of returning the default value.
+If the element type can contain `NULL`, such as `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` or `Variant(UInt8)`, the value is converted as with `accurateCastOrNull(value, element_type)` instead.
+A `DateTime` or `DateTime64` element without a time zone does not take the time zone of the source value, unlike a top-level target.
     )";
     FunctionDocumentation::Syntax accurateCastOrDefault_syntax = "accurateCastOrDefault(x, T[, default_value])";
     FunctionDocumentation::Arguments accurateCastOrDefault_arguments = {
@@ -376,9 +440,9 @@ SELECT accurateCastOrDefault(42, 'String')
 SELECT accurateCastOrDefault('abc', 'UInt32', 999::UInt32)
         )",
         R"(
-┌─accurateCastOrDefault('abc', 'UInt32', 999)─┐
-│                                         999 │
-└─────────────────────────────────────────────┘
+┌─accurateCastOrDefault('abc', 'UInt32', CAST('999', 'UInt32'))─┐
+│                                                           999 │
+└───────────────────────────────────────────────────────────────┘
         )"
     },
     {
@@ -526,6 +590,28 @@ If no `default` value is passed then `0` is returned in case of an error.
         { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt256OrDefault", std::make_shared<DataTypeUInt256>()); },
         toUInt256OrDefault_documentation);
 
+    FunctionDocumentation::Description toUInt512OrDefault_description = R"(
+Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [UInt512](/reference/data-types/int-uint) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    )";
+    FunctionDocumentation::Syntax toUInt512OrDefault_syntax = "toUInt512OrDefault(expr[, default])";
+    FunctionDocumentation::Arguments toUInt512OrDefault_arguments = {
+        {"expr", "Expression returning a number or a string representation of a number.", {"String", "(U)Int*", "Float*"}},
+        {"default", "Optional. The default value to return if parsing is unsuccessful.", {"UInt512"}}
+    };
+    FunctionDocumentation::ReturnedValue toUInt512OrDefault_returned_value = {"Returns a value of type UInt512 if successful, otherwise returns the default value if passed, or 0 if not.", {"UInt512"}};
+    FunctionDocumentation::Examples toUInt512OrDefault_examples = {
+        {"Successful conversion", "SELECT toUInt512OrDefault('512', CAST('0', 'UInt512'))", "512"},
+        {"Failed conversion", "SELECT toUInt512OrDefault('abc', CAST('0', 'UInt512'))", "0"}
+    };
+    FunctionDocumentation::Category toUInt512OrDefault_category = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation::IntroducedIn toUInt512OrDefault_introduced_in = {26, 12};
+    FunctionDocumentation toUInt512OrDefault_documentation = {toUInt512OrDefault_description, toUInt512OrDefault_syntax, toUInt512OrDefault_arguments, {}, toUInt512OrDefault_returned_value, toUInt512OrDefault_examples, toUInt512OrDefault_introduced_in, toUInt512OrDefault_category};
+
+    factory.registerFunction("toUInt512OrDefault", [](ContextPtr context)
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toUInt512OrDefault", std::make_shared<DataTypeUInt512>()); },
+        toUInt512OrDefault_documentation);
+
     FunctionDocumentation::Description toInt8OrDefault_description = R"(
 Like [`toInt8`](#toInt8), this function converts an input value to a value of type [Int8](/reference/data-types/int-uint) but returns the default value in case of an error.
 If no `default` value is passed then `0` is returned in case of an error.
@@ -653,6 +739,28 @@ If no `default` value is passed then `0` is returned in case of an error.
         { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt256OrDefault", std::make_shared<DataTypeInt256>()); },
         toInt256OrDefault_documentation);
 
+    FunctionDocumentation::Description toInt512OrDefault_description = R"(
+Like [`toInt512`](#toInt512), this function converts an input value to a value of type [Int512](/reference/data-types/int-uint) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    )";
+    FunctionDocumentation::Syntax toInt512OrDefault_syntax = "toInt512OrDefault(expr[, default])";
+    FunctionDocumentation::Arguments toInt512OrDefault_arguments = {
+        {"expr", "Expression returning a number or a string representation of a number.", {"String", "(U)Int*", "Float*"}},
+        {"default", "Optional. The default value to return if parsing is unsuccessful.", {"Int512"}}
+    };
+    FunctionDocumentation::ReturnedValue toInt512OrDefault_returned_value = {"Returns a value of type Int512 if successful, otherwise returns the default value if passed, or 0 if not.", {"Int512"}};
+    FunctionDocumentation::Examples toInt512OrDefault_examples = {
+        {"Successful conversion", "SELECT toInt512OrDefault('-512', CAST('-1', 'Int512'))", "-512"},
+        {"Failed conversion", "SELECT toInt512OrDefault('abc', CAST('-1', 'Int512'))", "-1"}
+    };
+    FunctionDocumentation::Category toInt512OrDefault_category = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation::IntroducedIn toInt512OrDefault_introduced_in = {26, 12};
+    FunctionDocumentation toInt512OrDefault_documentation = {toInt512OrDefault_description, toInt512OrDefault_syntax, toInt512OrDefault_arguments, {}, toInt512OrDefault_returned_value, toInt512OrDefault_examples, toInt512OrDefault_introduced_in, toInt512OrDefault_category};
+
+    factory.registerFunction("toInt512OrDefault", [](ContextPtr context)
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toInt512OrDefault", std::make_shared<DataTypeInt512>()); },
+        toInt512OrDefault_documentation);
+
     FunctionDocumentation::Description toFloat32OrDefault_description = R"(
 Like [`toFloat32`](#toFloat32), this function converts an input value to a value of type [Float32](/reference/data-types/float) but returns the default value in case of an error.
 If no `default` value is passed then `0` is returned in case of an error.
@@ -717,7 +825,9 @@ Like [toDate](#toDate) but if unsuccessful, returns a default value which is eit
         { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDateOrDefault", std::make_shared<DataTypeDate>()); },
         toDateOrDefault_documentation);
     FunctionDocumentation::Description toDate32OrDefault_description = R"(
-Converts the argument to the [Date32](/reference/data-types/date32) data type. If the value is outside the range, `toDate32OrDefault` returns the lower border value supported by [Date32](/reference/data-types/date32). If the argument has [Date](/reference/data-types/date) type, it's borders are taken into account. Returns default value if an invalid argument is received.
+Converts the argument to the [Date32](/reference/data-types/date32) data type. If the argument cannot be converted, which includes a numeric value outside of the range of [Date32](/reference/data-types/date32), the function returns a default value which is either the second argument (if specified), or otherwise `1900-01-01`, the historical default value of [Date32](/reference/data-types/date32) (not its lower boundary, which is `0000-01-01`). If the argument has [Date](/reference/data-types/date) type, its borders are taken into account.
+
+Note that, unlike [toDate32](#toDate32), this function does not saturate an out-of-range numeric argument to the boundaries of [Date32](/reference/data-types/date32); such an argument is treated as unconvertible.
     )";
     FunctionDocumentation::Syntax toDate32OrDefault_syntax = "toDate32OrDefault(expr[, default])";
     FunctionDocumentation::Arguments toDate32OrDefault_arguments = {
@@ -727,7 +837,8 @@ Converts the argument to the [Date32](/reference/data-types/date32) data type. I
     FunctionDocumentation::ReturnedValue toDate32OrDefault_returned_value = {"Value of type Date32 if successful, otherwise returns the default value if passed or 1900-01-01 if not.", {"Date32"}};
     FunctionDocumentation::Examples toDate32OrDefault_examples = {
         {"Successful conversion", "SELECT toDate32OrDefault('1930-01-01', toDate32('2020-01-01'))", "1930-01-01"},
-        {"Failed conversion", "SELECT toDate32OrDefault('xx1930-01-01', toDate32('2020-01-01'))", "2020-01-01"}
+        {"Failed conversion", "SELECT toDate32OrDefault('xx1930-01-01', toDate32('2020-01-01'))", "2020-01-01"},
+        {"Out-of-range number", "SELECT toDate32OrDefault(toUInt64(18446744073709551615), toDate32('2020-01-01'))", "2020-01-01"}
     };
     FunctionDocumentation::Category toDate32OrDefault_category = FunctionDocumentation::Category::TypeConversion;
     FunctionDocumentation::IntroducedIn toDate32OrDefault_introduced_in = {21, 11};
@@ -771,7 +882,7 @@ or the provided default if an invalid argument is received.
     FunctionDocumentation::ReturnedValue toDateTime64OrDefault_returned_value = {"Value of type DateTime64 if successful, otherwise returns the default value if passed or 1970-01-01 00:00:00.000 if not.", {"DateTime64"}};
     FunctionDocumentation::Examples toDateTime64OrDefault_examples = {
         {"Successful conversion", "SELECT toDateTime64OrDefault('1976-10-18 00:00:00.30', 3)", "1976-10-18 00:00:00.300"},
-        {"Failed conversion", "SELECT toDateTime64OrDefault('1976-10-18 00:00:00 30', 3, 'UTC', toDateTime64('2001-01-01 00:00:00.00',3))", "2000-12-31 23:00:00.000"}
+        {"Failed conversion", "SELECT toDateTime64OrDefault('1976-10-18 00:00:00 30', 3, 'UTC', toDateTime64('2001-01-01 00:00:00.00',3))", "2001-01-01 00:00:00.000"}
     };
     FunctionDocumentation::Category toDateTime64OrDefault_category = FunctionDocumentation::Category::TypeConversion;
     FunctionDocumentation::IntroducedIn toDateTime64OrDefault_introduced_in = {21, 11};
@@ -869,6 +980,29 @@ Like [`toDecimal256`](#toDecimal256), this function converts an input value to a
         { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDecimal256OrDefault", createDecimalMaxPrecision<Decimal256>(0)); },
         toDecimal256OrDefault_documentation);
 
+    FunctionDocumentation::Description toDecimal512OrDefault_description = R"(
+Like [`toDecimal512`](#toDecimal512), this function converts an input value to a value of type [Decimal(153, S)](/reference/data-types/decimal) but returns the default value in case of an error.
+If no `default` value is passed then `0` is returned in case of an error.
+    )";
+    FunctionDocumentation::Syntax toDecimal512OrDefault_syntax = "toDecimal512OrDefault(expr, S[, default])";
+    FunctionDocumentation::Arguments toDecimal512OrDefault_arguments = {
+        {"expr", "A String representation of a number.", {"String"}},
+        {"S", "Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have.", {"UInt8"}},
+        {"default", "Optional. The default value to return if parsing to type Decimal512(S) is unsuccessful.", {"Decimal512(S)"}}
+    };
+    FunctionDocumentation::ReturnedValue toDecimal512OrDefault_returned_value = {"Value of type Decimal(153, S) if successful, otherwise returns the default value if passed or 0 if not.", {"Decimal512(S)"}};
+    FunctionDocumentation::Examples toDecimal512OrDefault_examples = {
+        {"Successful conversion", "SELECT toDecimal512OrDefault(toString(1/42), 153)", "0.023809523809523808"},
+        {"Failed conversion", "SELECT toDecimal512OrDefault('Inf', 0, CAST('-1', 'Decimal512(0)'))", "-1"}
+    };
+    FunctionDocumentation::Category toDecimal512OrDefault_category = FunctionDocumentation::Category::TypeConversion;
+    FunctionDocumentation::IntroducedIn toDecimal512OrDefault_introduced_in = {26, 12};
+    FunctionDocumentation toDecimal512OrDefault_documentation = {toDecimal512OrDefault_description, toDecimal512OrDefault_syntax, toDecimal512OrDefault_arguments, {}, toDecimal512OrDefault_returned_value, toDecimal512OrDefault_examples, toDecimal512OrDefault_introduced_in, toDecimal512OrDefault_category};
+
+    factory.registerFunction("toDecimal512OrDefault", [](ContextPtr context)
+        { return std::make_shared<FunctionCastOrDefaultTyped>(context, "toDecimal512OrDefault", createDecimalMaxPrecision<Decimal512>(0)); },
+        toDecimal512OrDefault_documentation);
+
     FunctionDocumentation::Description toUUIDOrDefault_description = R"(
 Converts a String value to UUID type. If the conversion fails, returns a default UUID value instead of throwing an error.
 
@@ -940,9 +1074,9 @@ SELECT
     toIPv4OrDefault(malformed_string, toIPv4('8.8.8.8')) AS provided_default;
         )",
         R"(
-┌─valid─────────┬─default_value─┬─provided_default─┐
-│ 192.168.1.1   │ 0.0.0.0       │ 8.8.8.8          │
-└───────────────┴───────────────┴──────────────────┘
+┌─valid───────┬─default_value─┬─provided_default─┐
+│ 192.168.1.1 │ 0.0.0.0       │ 8.8.8.8          │
+└─────────────┴───────────────┴──────────────────┘
         )"
     }
     };
@@ -978,9 +1112,9 @@ SELECT
     toIPv6OrDefault(malformed_string, toIPv6('::1')) AS provided_default;
         )",
         R"(
-┌─valid──────────────────────────────────┬─default_value─┬─provided_default─┐
-│ 2001:db8:85a3::8a2e:370:7334           │ ::            │ ::1              │
-└────────────────────────────────────────┴───────────────┴──────────────────┘
+┌─valid────────────────────────┬─default_value─┬─provided_default─┐
+│ 2001:db8:85a3::8a2e:370:7334 │ ::            │ ::1              │
+└──────────────────────────────┴───────────────┴──────────────────┘
         )"
     }
     };

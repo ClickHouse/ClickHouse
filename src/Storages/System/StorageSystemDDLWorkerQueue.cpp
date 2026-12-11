@@ -9,15 +9,15 @@
 #include <DataTypes/DataTypeMap.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ZooKeeperLog.h>
+#include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Core/Settings.h>
+#include <Core/SettingsSecrets.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
-
-
-namespace fs = std::filesystem;
 
 
 namespace DB
@@ -83,7 +83,7 @@ ColumnsDescription StorageSystemDDLWorkerQueue::getColumnsDescription()
     };
 }
 
-static String clusterNameFromDDLQuery(ContextPtr context, const DDLTask & task)
+static ASTPtr tryParseDDLQuery(const ContextPtr & context, const DDLTask & task)
 {
     const char * begin = task.entry.query.data();
     const char * end = begin + task.entry.query.size();
@@ -104,19 +104,42 @@ static String clusterNameFromDDLQuery(ContextPtr context, const DDLTask & task)
         if (e.code() == ErrorCodes::SYNTAX_ERROR)
         {
             /// ignore parse error and present available information
-            return "";
+            return nullptr;
         }
         throw;
     }
 
-    String cluster_name;
-    if (const auto * query_on_cluster = dynamic_cast<const ASTQueryWithOnCluster *>(query.get()))
-        cluster_name = query_on_cluster->cluster;
-
-    return cluster_name;
+    return query;
 }
 
-static void fillCommonColumns(MutableColumns & res_columns, size_t & col, const DDLTask & task, const String & cluster_name, UInt64 query_create_time_ms)
+static String clusterNameFromDDLQuery(const ASTPtr & query)
+{
+    if (const auto * query_on_cluster = dynamic_cast<const ASTQueryWithOnCluster *>(query.get()))
+        return query_on_cluster->cluster;
+
+    return "";
+}
+
+/// The entry in Keeper keeps the real values, because the hosts have to execute the query. Hide the
+/// secrets on the way out instead, the way `system.tables.create_table_query` does.
+static String queryForDisplay(const ContextPtr & context, const DDLTask & task, const ASTPtr & query)
+{
+    if (query)
+        return format({.ctx = context, .query = *query});
+
+    /// Nothing parsed, so there is no AST to hide a secret in. `executeQuery` falls back to the
+    /// masking rules for a query it could not parse either.
+    return wipeSensitiveDataAndCutToLength(task.entry.query, 0, /* wipe_sensitive */ true);
+}
+
+static void fillCommonColumns(
+    MutableColumns & res_columns,
+    size_t & col,
+    const DDLTask & task,
+    const String & cluster_name,
+    const String & query_for_display,
+    bool show_secrets,
+    UInt64 query_create_time_ms)
 {
     /// entry
     res_columns[col++]->insert(task.entry_name);
@@ -144,16 +167,20 @@ static void fillCommonColumns(MutableColumns & res_columns, size_t & col, const 
     res_columns[col++]->insert(cluster_name);
 
     /// query
-    res_columns[col++]->insert(task.entry.query);
+    res_columns[col++]->insert(query_for_display);
 
     Map settings_map;
     if (task.entry.settings)
     {
         for (const auto & change : *task.entry.settings)
         {
+            String value = fieldToString(change.value);
+            if (!show_secrets)
+                CoreSettings::maskSettingValue(change.name, change.value, value);
+
             Tuple pair;
             pair.push_back(change.name);
-            pair.push_back(fieldToString(change.value));
+            pair.push_back(std::move(value));
             settings_map.push_back(std::move(pair));
         }
     }
@@ -161,7 +188,7 @@ static void fillCommonColumns(MutableColumns & res_columns, size_t & col, const 
     /// settings
     res_columns[col++]->insert(settings_map);
 
-    res_columns[col++]->insert(static_cast<UInt64>(query_create_time_ms / 1000));
+    res_columns[col++]->insert(query_create_time_ms / 1000);
 }
 
 static void repeatValuesInCommonColumns(MutableColumns & res_columns, size_t num_filled_columns)
@@ -205,6 +232,20 @@ static void fillStatusColumnsWithNulls(MutableColumns & res_columns, size_t & co
     res_columns[col++]->insert(Field{});
 }
 
+static void fillStatusColumnsWithError(MutableColumns & res_columns, size_t & col, const ExecutionStatus & error)
+{
+    /// status
+    res_columns[col++]->insert(static_cast<Int8>(Status::UNKNOWN));
+    /// exception_code
+    res_columns[col++]->insert(error.code);
+    /// exception_text
+    res_columns[col++]->insert(error.message);
+    /// query_finish_time
+    res_columns[col++]->insert(Field{});
+    /// query_duration_ms
+    res_columns[col++]->insert(Field{});
+}
+
 static void fillStatusColumns(MutableColumns & res_columns, size_t & col,
                                 Coordination::GetResponse & finished_data,
                                 UInt64 query_create_time_ms)
@@ -238,8 +279,9 @@ static void fillStatusColumns(MutableColumns & res_columns, size_t & col,
 void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSystemDDLWorkerQueue::fillData");
+    const bool show_secrets = canDisplaySecrets(context);
     auto & ddl_worker = context->getDDLWorker();
-    fs::path ddl_zookeeper_path = ddl_worker.getQueueDir();
+    String ddl_zookeeper_path = ddl_worker.getQueueDir();
     zkutil::ZooKeeperPtr zookeeper = ddl_worker.getZooKeeperFromContext();
     Strings ddl_task_paths = zookeeper->getChildren(ddl_zookeeper_path);
 
@@ -251,10 +293,10 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
 
     for (const auto & task_path : ddl_task_paths)
     {
-        ddl_task_full_paths.push_back(ddl_zookeeper_path / task_path);
+        ddl_task_full_paths.push_back(zkutil::joinZooKeeperPath(ddl_zookeeper_path, task_path));
         /// List status dirs. Active host may become finished, so we list active first.
-        ddl_task_status_paths.push_back(ddl_zookeeper_path / task_path / "active");
-        ddl_task_status_paths.push_back(ddl_zookeeper_path / task_path / "finished");
+        ddl_task_status_paths.push_back(zkutil::joinZooKeeperPath(ddl_zookeeper_path, task_path, "active"));
+        ddl_task_status_paths.push_back(zkutil::joinZooKeeperPath(ddl_zookeeper_path, task_path, "finished"));
     }
 
     auto ddl_tasks_info = zookeeper->tryGet(ddl_task_full_paths);
@@ -270,22 +312,26 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
             continue;
         }
 
-        DDLTask task{ddl_task_paths[i], ddl_zookeeper_path / ddl_task_paths[i]};
+        DDLTask task{ddl_task_paths[i], ddl_task_full_paths[i]};
+        std::optional<ExecutionStatus> parse_error;
         try
         {
             task.entry.parse(task_info.data);
         }
-        catch (Exception & e)
+        catch (const Exception & e)
         {
-            e.addMessage("On parsing DDL entry {}: {}", task.entry_path, task_info.data);
-            throw;
+            /// Show an unreadable entry, e.g. of an unsupported format version, with what was parsed and its error.
+            LOG_WARNING(getLogger("StorageSystemDDLWorkerQueue"), "Cannot parse DDL entry {}: {}", task.entry_path, e.message());
+            parse_error.emplace(e.code(), e.message());
         }
 
-        String cluster_name = clusterNameFromDDLQuery(context, task);
+        ASTPtr query = tryParseDDLQuery(context, task);
+        String cluster_name = clusterNameFromDDLQuery(query);
         UInt64 query_create_time_ms = task_info.stat.ctime;
 
         size_t col = 0;
-        fillCommonColumns(res_columns, col, task, cluster_name, query_create_time_ms);
+        fillCommonColumns(
+            res_columns, col, task, cluster_name, queryForDisplay(context, task, query), show_secrets, query_create_time_ms);
 
         /// At first we process finished nodes, to avoid duplication if some host was active
         /// and suddenly become finished during status dirs listing.
@@ -307,7 +353,7 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
             std::vector<std::string> finished_status_paths;
             finished_status_paths.reserve(finished_hosts.names.size());
             for (const auto & host_id_str : finished_hosts.names)
-                finished_status_paths.push_back(fs::path(task.entry_path) / "finished" / host_id_str);
+                finished_status_paths.push_back(zkutil::joinZooKeeperPath(task.entry_path, "finished", host_id_str));
 
             auto finished_statuses = zookeeper->tryGet(finished_status_paths);
             for (size_t host_idx = 0; host_idx < finished_hosts.names.size(); ++host_idx)
@@ -330,7 +376,7 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
         }
         else
         {
-            throw Coordination::Exception::fromPath(finished_hosts.error, fs::path(task.entry_path) / "finished");
+            throw Coordination::Exception::fromPath(finished_hosts.error, zkutil::joinZooKeeperPath(task.entry_path, "finished"));
         }
 
         /// Process active nodes
@@ -357,12 +403,12 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
             /// then recursively remove everything except "query-xxx/finished"
             /// and then remove "query-xxx" and "query-xxx/finished".
             is_removing_task = is_removing_task ||
-                (zookeeper->exists(fs::path(task.entry_path) / "finished") && !zookeeper->exists(fs::path(task.entry_path) / "active")) ||
+                (zookeeper->exists(zkutil::joinZooKeeperPath(task.entry_path, "finished")) && !zookeeper->exists(zkutil::joinZooKeeperPath(task.entry_path, "active"))) ||
                 !zookeeper->exists(task.entry_path);
         }
         else
         {
-            throw Coordination::Exception::fromPath(active_hosts.error, fs::path(task.entry_path) / "active");
+            throw Coordination::Exception::fromPath(active_hosts.error, zkutil::joinZooKeeperPath(task.entry_path, "active"));
         }
 
         /// Process the rest hosts
@@ -386,7 +432,10 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
             res_columns[col++]->insert(Field{});
             /// port
             res_columns[col++]->insert(Field{});
-            fillStatusColumnsWithNulls(res_columns, col, Status::UNKNOWN);
+            if (parse_error)
+                fillStatusColumnsWithError(res_columns, col, *parse_error);
+            else
+                fillStatusColumnsWithNulls(res_columns, col, Status::UNKNOWN);
         }
     }
 }

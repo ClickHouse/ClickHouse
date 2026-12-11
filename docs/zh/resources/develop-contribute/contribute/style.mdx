@@ -6,18 +6,14 @@ title: 'C++ 风格指南'
 doc_type: 'guide'
 ---
 
-<div id="general-recommendations">
-  ## 一般建议
-</div>
+## 一般建议 {#general-recommendations}
 
 以下是一些建议，而非硬性要求。
 如果你在编辑代码，遵循现有代码的格式通常是合理的。
 代码风格对于保持一致性很有必要。一致性能让代码更易于阅读，也更便于检索。
 许多规则并没有严格的逻辑依据；它们更多是由约定俗成的实践决定的。
 
-<div id="formatting">
-  ## 格式化
-</div>
+## 格式化 {#formatting}
 
 **1.** 大部分格式化工作由 `clang-format` 自动完成。
 
@@ -207,9 +203,7 @@ std::cerr << static_cast<int>(c) << std::endl;
 for (Names::const_iterator it = column_names.begin(); it != column_names.end(); ++it)
 ```
 
-<div id="comments">
-  ## 注释
-</div>
+## 注释 {#comments}
 
 **1.** 务必为代码中所有不那么简单的部分添加注释。
 
@@ -228,14 +222,14 @@ for (Names::const_iterator it = column_names.begin(); it != column_names.end(); 
 **3.** 将注释放在其所说明的代码之前。少数情况下，也可以把注释放在同一行代码之后。
 
 ```cpp
-/** 解析并执行查询。
+/** Parses and executes the query.
 */
 void executeQuery(
-    ReadBuffer & istr, /// 从何处读取查询（以及 INSERT 的数据，如适用）
-    WriteBuffer & ostr, /// 将结果写入何处
-    Context & context, /// 数据库、表、数据类型、引擎、函数、聚合函数……
-    BlockInputStreamPtr & query_plan, /// 此处可记录查询执行方式的描述
-    QueryProcessingStage::Enum stage = QueryProcessingStage::Complete /// SELECT 查询处理到哪个阶段为止
+    ReadBuffer & istr, /// Where to read the query from (and data for INSERT, if applicable)
+    WriteBuffer & ostr, /// Where to write the result
+    Context & context, /// DB, tables, data types, engines, functions, aggregate functions...
+    BlockInputStreamPtr & query_plan, /// Here could be written the description on how query was executed
+    QueryProcessingStage::Enum stage = QueryProcessingStage::Complete /// Up to which stage process the SELECT query
     )
 ```
 
@@ -276,9 +270,9 @@ void executeQuery(
 
 **9.** 多行注释的开头和结尾不能有空行 (多行注释的结束行除外) 。
 
-**10.** 如果要注释掉代码，请使用普通注释，不要使用“文档注释”。
+**10.** 禁止保留被注释掉的代码。提交前请将其删除：代码要么生效，要么删除，Git 会记住被删除的代码。被注释掉的代码片段不会被编译、不会被测试，也不会再被审查，因此“临时”注释掉的代码会不知不觉地变成永久保留。唯一的例外是简短的 (不超过三行) 调试日志代码片段，例如 `// LOG_TRACE(log, "...");`；对此请使用普通注释，不要使用“文档注释”。如果某个变通方案必须能够切换，请将其做成设置或具名常量，并附上注释，说明其存在的原因以及何时应将其移除。
 
-**11.** 提交前，删除那些被注释掉的代码片段。
+**11.** 如果说明中需要引用代码，请将其写成句子，并把代码放在反引号中，而不要单独写成一行代码。`commented_out_code` 代码风格检查会在 C++、Python、shell 和 JavaScript 中强制执行这一规则及上一条规则。
 
 **12.** 不要在注释或代码中使用脏话。
 
@@ -306,9 +300,7 @@ void executeQuery(
 /// for
 ```
 
-<div id="names">
-  ## 名称
-</div>
+## 名称 {#names}
 
 **1.** 变量和类成员的名称应使用带下划线的小写字母。
 
@@ -322,7 +314,7 @@ size_t max_block_size;
 std::string getName() const override { return "Memory"; }
 ```
 
-**3.** 类名 (struct) 应使用首字母大写的 CamelCase。interface 不使用 I 以外的前缀。
+**3.** 类名 (结构体) 应使用首字母大写的 CamelCase。接口 不使用 I 以外的前缀。
 
 ```cpp
 class StorageMemory : public IStorage
@@ -426,9 +418,13 @@ enum class CompressionMethod
 
 **17.** 包含 C++ 源代码的文件名必须使用 `.cpp` 扩展名。头文件必须使用 `.h` 扩展名。
 
-<div id="how-to-write-code">
-  ## 如何编写代码
-</div>
+**18.** 产品名称应写作 `ClickHouse`——一个单词，`C` 和 `H` 均大写。`clickhouse_spelling` 代码风格检查也接受惯用的标记拼写 `clickhouse` 和 `CLICKHOUSE`；其他所有变体均为拼写错误。它会检查代码、注释、消息、文档和文件名。对于软件包、二进制文件和主机名等仅使用小写字母的标记，请使用 `clickhouse`；在 CamelCase 标识符中使用 `ClickHouse`；对于宏和环境变量，则使用 `CLICKHOUSE`。
+
+`ClickHouse`, `clickhouse-client`, `CLICKHOUSE_DATABASE`
+
+不要使用 `Clickhouse`, `clickHouse`, `click_house`, `CLICK_HOUSE`, `click-house`, `Click House`
+
+## 如何编写代码 {#how-to-write-code}
 
 **1.** 内存管理。
 
@@ -695,9 +691,7 @@ auto s = std::string{"Hello"};
 
 **26.** 对于虚函数，在基类中使用 `virtual`，但在派生类中应使用 `override`，而不是 `virtual`。
 
-<div id="unused-features-of-c">
-  ## C++ 中未使用的功能特性
-</div>
+## C++ 中未使用的功能特性 {#unused-features-of-c}
 
 **1.** 不使用虚继承。
 
@@ -744,9 +738,7 @@ auto func(const E<G> & e) // auto 返回类型（C++14）
 }
 ```
 
-<div id="platform">
-  ## 平台
-</div>
+## 平台 {#platform}
 
 **1.** 我们为特定平台编写代码。
 
@@ -770,9 +762,7 @@ CPU 指令集采用我们各台服务器均支持的最低指令集。目前为 
 
 **8.** 代码在 release 配置下进行开发和调试。
 
-<div id="tools">
-  ## 工具
-</div>
+## 工具 {#tools}
 
 **1.** KDevelop 是一个不错的 IDE。
 
@@ -800,9 +790,7 @@ CPU 指令集采用我们各台服务器均支持的最低指令集。目前为 
 
 **10.** 未使用的代码会从代码仓库中移除。
 
-<div id="libraries">
-  ## 库
-</div>
+## 库 {#libraries}
 
 **1.** 使用 C++20 标准库 (允许使用实验性扩展) ，以及 `boost` 和 `Poco` 框架。
 
@@ -810,9 +798,7 @@ CPU 指令集采用我们各台服务器均支持的最低指令集。目前为 
 
 **3.** 始终优先选择已经在使用的库。
 
-<div id="general-recommendations">
-  ## 一般建议
-</div>
+## 一般建议 {#general-recommendations-1}
 
 **1.** 尽量少写代码。
 
@@ -826,9 +812,7 @@ CPU 指令集采用我们各台服务器均支持的最低指令集。目前为 
 
 **6.** 鼓励简化代码。在可能的情况下，尽量减少代码量。
 
-<div id="additional-recommendations">
-  ## 其他建议
-</div>
+## 其他建议 {#additional-recommendations}
 
 **1.** 对 `stddef.h` 中的类型显式加上 `std::`
 
