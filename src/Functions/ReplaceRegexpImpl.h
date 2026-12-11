@@ -88,6 +88,13 @@ struct ReplaceRegexpImpl
         return regexp_options;
     }
 
+    static void checkPatternSize(std::string_view needle)
+    {
+        if (needle.size() > OptimizedRegularExpression::max_pattern_size)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is too large: {} bytes, the maximum is {} bytes",
+                needle.size(), OptimizedRegularExpression::max_pattern_size);
+    }
+
     /// The replacement string references must not contain non-existing capturing groups.
     static void checkSubstitutions(std::string_view replacement, int num_captures, CancellationBudget & budget)
     {
@@ -386,6 +393,7 @@ struct ReplaceRegexpImpl
 
         auto regexp_options = createRegexpOptions();
 
+        checkPatternSize(needle);
         re2::RE2 searcher(needle, regexp_options);
         if (!searcher.ok())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is not a valid re2 pattern: {}", searcher.error());
@@ -490,6 +498,7 @@ struct ReplaceRegexpImpl
             /// Matcher and instruction list are rebuilt per row, and scale with the pattern.
             budget.charge(needle.size());
 
+            checkPatternSize(needle);
             re2::RE2 searcher(needle, regexp_options);
             if (!searcher.ok())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is not a valid re2 pattern: {}", searcher.error());
@@ -530,6 +539,7 @@ struct ReplaceRegexpImpl
 
         auto regexp_options = createRegexpOptions();
 
+        checkPatternSize(needle);
         re2::RE2 searcher(needle, regexp_options);
         if (!searcher.ok())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is not a valid re2 pattern: {}", searcher.error());
@@ -611,6 +621,7 @@ struct ReplaceRegexpImpl
             /// Per-row matcher construction, its cost scales with the pattern rather than the haystack.
             budget.charge(needle.size());
 
+            checkPatternSize(needle);
             re2::RE2 searcher(needle, regexp_options);
             if (!searcher.ok())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is not a valid re2 pattern: {}", searcher.error());
@@ -655,6 +666,7 @@ struct ReplaceRegexpImpl
 
         auto regexp_options = createRegexpOptions();
 
+        checkPatternSize(needle);
         re2::RE2 searcher(needle, regexp_options);
         if (!searcher.ok())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pattern argument is not a valid re2 pattern: {}", searcher.error());
