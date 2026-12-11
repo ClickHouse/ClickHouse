@@ -78,6 +78,12 @@ m['location'] = m['location'].replace('/$DIR/secret', '/$DIR/mine/m')
 for s in m['snapshots']:
     s['manifest-list'] = s['manifest-list'].replace('/$DIR/secret/', '/$DIR/mine/m/')
     s['summary'] = {k: v for k, v in s['summary'].items() if not k.startswith('total-') and not k.startswith('added-')}"
+# A copy that keeps the location, UUID and manifest list of `secret`, with that manifest list copied in: its paths
+# resolve inside its own directory, where its manifests are not.
+read_object "secret/metadata/$manifest_list" | write_object "mine/reloc/metadata/$manifest_list"
+edit_metadata secret mine/reloc v1.metadata.json "
+for s in m['snapshots']:
+    s['summary'] = {k: v for k, v in s['summary'].items() if not k.startswith('total-') and not k.startswith('added-')}"
 
 $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user"
 $CLICKHOUSE_CLIENT -q "
@@ -103,6 +109,9 @@ as_user -q "DESCRIBE viewIfPermitted(SELECT * FROM system.users ELSE $(f escape)
 echo '-- the manifests, in the cache'
 as_user -q "SELECT count() FROM $(f m)"
 as_user -q "SELECT min(n), max(n) FROM $(f m) SETTINGS optimize_trivial_min_max_query = 1"
+echo '-- a copy with the location and UUID of the table, whose manifests are in the cache'
+as_user -q "SELECT count() FROM $(f reloc)"
+as_user -q "SELECT min(n), max(n) FROM $(f reloc) SETTINGS optimize_trivial_min_max_query = 1"
 echo '-- through a cluster'
 as_user -q "SELECT s FROM icebergS3Cluster('test_shard_localhost', '$URL/mine/escape/', 'test', 'testtest')"
 
