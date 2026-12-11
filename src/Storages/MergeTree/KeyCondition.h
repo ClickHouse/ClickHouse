@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <optional>
 
@@ -598,6 +599,8 @@ private:
         /// Filter columns named like a node the key computes (not like a column it reads).
         /// An atom reading one of them is not analyzed against this key.
         const NameSet columns_named_like_key_expressions;
+        /// For a filter node that computes exactly what a key node computes, that key node.
+        const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> key_nodes_computed_by_filter_nodes;
         /// If true, an `IN` atom whose set is not built yet is declined instead of building it.
         /// Analysis passes that are not allowed to execute a user subquery set this.
         const bool require_ready_sets = false;
@@ -756,6 +759,15 @@ private:
         bool assume_function_monotonicity = false);
 
     bool tryMatchKeyColumnThroughMonotonicChainImpl(
+        const RPNBuilderTreeNode & node,
+        const BuildInfo & info,
+        size_t & out_key_column_num,
+        std::optional<size_t> & out_argument_num_of_space_filling_curve,
+        DataTypePtr & out_key_column_type,
+        std::vector<RPNBuilderFunctionTreeNode> & out_functions_chain);
+
+    /// The part of `tryMatchKeyColumnThroughMonotonicChainImpl` that finds key columns by the name of `node`.
+    bool tryMatchKeyColumnByNameThroughMonotonicChainImpl(
         const RPNBuilderTreeNode & node,
         const BuildInfo & info,
         size_t & out_key_column_num,

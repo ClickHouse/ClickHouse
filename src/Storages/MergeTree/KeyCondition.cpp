@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/FieldToDataType.h>
+#include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/Utils.h>
@@ -61,6 +62,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/Set.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
@@ -1775,6 +1777,84 @@ static NameSet getColumnsNamedLikeKeyExpressions(const ActionsDAGWithInversionPu
     return result;
 }
 
+static bool hasImplicitTimeZone(const DataTypePtr & type)
+{
+    return type && anyInTypeTree(*type, [](const IDataType & nested)
+        {
+            const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&nested);
+            return time_zone && !time_zone->hasExplicitTimeZone();
+        });
+}
+
+static bool hasText(const DataTypePtr & type)
+{
+    return type && anyInTypeTree(*type, [](const IDataType & nested) { return isStringOrFixedString(nested); });
+}
+
+/// The result depends on more than the argument values: on the names of the arguments, or on the session that loads the
+/// table, while the parts may hold key values computed by another one (a `DateTime` constant or conversion without its
+/// own time zone, a function of a text column).
+static bool dependsOnMoreThanArgumentValues(const ActionsDAG::Node & root)
+{
+    std::unordered_set<const ActionsDAG::Node *> visited;
+    std::vector<const ActionsDAG::Node *> stack{&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        if (node->type != ActionsDAG::ActionType::INPUT && hasImplicitTimeZone(node->result_type)
+            && std::ranges::none_of(node->children, [](const ActionsDAG::Node * child) { return hasImplicitTimeZone(child->result_type); }))
+            return true;
+        if (node->type == ActionsDAG::ActionType::FUNCTION
+            && std::ranges::any_of(node->children, [](const ActionsDAG::Node * child) { return !child->column && hasText(child->result_type); }))
+            return true;
+        if (readsArgumentNames(*node))
+            return true;
+
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+
+    return false;
+}
+
+using KeyNodesComputedByFilterNodes = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>;
+
+/// A filter names a folded constant by its value, a key by the expression it was folded from.
+static KeyNodesComputedByFilterNodes getKeyNodesComputedByFilterNodes(
+    const ActionsDAGWithInversionPushDown & filter_dag, const ExpressionActions & key_expr)
+{
+    KeyNodesComputedByFilterNodes result;
+
+    const auto & key_dag = key_expr.getActionsDAG();
+    if (!filter_dag.dag
+        || std::ranges::none_of(key_dag.getNodes(), [](const auto & node) { return node.type == ActionsDAG::ActionType::FUNCTION; }))
+        return result;
+
+    for (const auto & [filter_node, match] : matchTrees(key_dag.getOutputs(), *filter_dag.dag, /*check_monotonicity=*/ false))
+        if (match.node && filter_node->type == ActionsDAG::ActionType::FUNCTION && !dependsOnMoreThanArgumentValues(*match.node))
+            result.emplace(filter_node, match.node);
+
+    return result;
+}
+
+/// The name under which `node` is found in `names`: its own, or that of the key node it computes.
+template <typename Names>
+static String getNameInKey(const RPNBuilderTreeNode & node, const Names & names, const KeyNodesComputedByFilterNodes & key_nodes)
+{
+    String name = node.getColumnName();
+    if (names.contains(name))
+        return name;
+
+    if (auto it = key_nodes.find(node.getDAGNode()); it != key_nodes.end() && names.contains(it->second->result_name))
+        return it->second->result_name;
+
+    return name;
+}
+
 static bool readsInputNamedIn(const ActionsDAG::Node & root, const NameSet & names)
 {
     std::unordered_set<const ActionsDAG::Node *> visited;
@@ -1895,6 +1975,7 @@ KeyCondition::KeyCondition(
         .key_expr = key_expr_,
         .key_subexpr_names = getAllSubexpressionNames(*key_expr_),
         .columns_named_like_key_expressions = getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
+        .key_nodes_computed_by_filter_nodes = getKeyNodesComputedByFilterNodes(filter_dag, *key_expr_),
         .require_ready_sets = require_ready_sets_};
 
     if (context->getSettingsRef()[Setting::analyze_index_with_space_filling_curves])
@@ -2761,7 +2842,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     const ColumnWithTypeAndName & constant,
     std::function<bool(const IFunctionBase &, const IDataType &)> allow_key_function) const
 {
-    String expr_name = node.getColumnName();
+    String expr_name = getNameInKey(node, info.key_subexpr_names, info.key_nodes_computed_by_filter_nodes);
 
     /// Unlike the deterministic transforms, this does not try the `moduloLegacy`
     /// replacement: the case `f(modulo(...))` for totally monotonic `f` is considered
@@ -3491,9 +3572,11 @@ static bool isDeterministicTransformInjective(const ActionsDAG & dag, const Stri
 namespace
 {
 
-/// Returns the name under which `node` appears among the key subexpressions (its own name, or
-/// its `moduloLegacy` spelling), or an empty string when it does not appear at all.
-String findKeySubexpressionName(const RPNBuilderTreeNode & node, const NameSet & key_subexpr_names)
+/// Returns the name under which `node` appears among the key subexpressions (its own name, its
+/// `moduloLegacy` spelling, or the name of the key node it computes), or an empty string when it
+/// does not appear at all.
+String findKeySubexpressionName(
+    const RPNBuilderTreeNode & node, const NameSet & key_subexpr_names, const KeyNodesComputedByFilterNodes & key_nodes)
 {
     String expr_name = node.getColumnName();
     if (key_subexpr_names.contains(expr_name))
@@ -3504,6 +3587,10 @@ String findKeySubexpressionName(const RPNBuilderTreeNode & node, const NameSet &
     /// do not use this substitution; a surrounding monotonic function of `modulo` is rarely useful
     /// for such a match. For negative values, the substitution can filter more partitions than needed.
     expr_name = node.getColumnNameWithModuloLegacy();
+    if (key_subexpr_names.contains(expr_name))
+        return expr_name;
+
+    expr_name = getNameInKey(node, key_subexpr_names, key_nodes);
     if (key_subexpr_names.contains(expr_name))
         return expr_name;
 
@@ -3586,7 +3673,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     const ColumnWithTypeAndName & constant,
     bool nested_null_is_ordinary_value) const
 {
-    const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
+    const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names, info.key_nodes_computed_by_filter_nodes);
     if (expr_name.empty())
         return {};
 
@@ -3695,7 +3782,7 @@ std::vector<KeyCondition::SetTransformSource> KeyCondition::collectSetTransformS
     /// it alone: with `ORDER BY tuple(x, y)`, `x` is a subexpression, but the key column also reads `y`.
     auto add_source = [&](const RPNBuilderTreeNode & node, size_t component, bool is_whole_tuple)
     {
-        const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
+        const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names, info.key_nodes_computed_by_filter_nodes);
         if (expr_name.empty())
             return;
 
@@ -4924,6 +5011,35 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
     DataTypePtr & out_key_column_type,
     std::vector<RPNBuilderFunctionTreeNode> & out_functions_chain)
 {
+    const size_t chain_size = out_functions_chain.size();
+    if (tryMatchKeyColumnByNameThroughMonotonicChainImpl(
+            node, info, out_key_column_num, out_argument_num_of_space_filling_curve, out_key_column_type, out_functions_chain))
+        return true;
+
+    out_functions_chain.erase(out_functions_chain.begin() + chain_size, out_functions_chain.end());
+
+    const auto key_node = info.key_nodes_computed_by_filter_nodes.find(node.getDAGNode());
+    if (key_node == info.key_nodes_computed_by_filter_nodes.end())
+        return false;
+
+    const String & name = key_node->second->result_name;
+    auto it = key_columns.find(name);
+    if (it == key_columns.end())
+        return false;
+
+    out_key_column_num = it->second;
+    out_key_column_type = info.key_expr->getSampleBlock().getByName(name).type;
+    return true;
+}
+
+bool KeyCondition::tryMatchKeyColumnByNameThroughMonotonicChainImpl(
+    const RPNBuilderTreeNode & node,
+    const BuildInfo & info,
+    size_t & out_key_column_num,
+    std::optional<size_t> & out_argument_num_of_space_filling_curve,
+    DataTypePtr & out_key_column_type,
+    std::vector<RPNBuilderFunctionTreeNode> & out_functions_chain)
+{
     /** By itself, the key column can be a functional expression. for example, `intHash32(UserID)`.
       * Therefore, use the full name of the expression for search.
       */
@@ -5242,7 +5358,7 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
 std::optional<KeyCondition::DeterministicKeyDag> KeyCondition::tryGetDeterministicKeyTransform(
     const RPNBuilderTreeNode & node, const BuildInfo & info) const
 {
-    const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
+    const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names, info.key_nodes_computed_by_filter_nodes);
     if (expr_name.empty())
         return std::nullopt;
 
@@ -5668,7 +5784,8 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
     {
         extractAtomsFromFunction(node, info, group);
 
-        if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName())
+        if ((group.atoms.empty() || multiple_key_columns_per_condition)
+            && info.key_subexpr_names.contains(getNameInKey(node, info.key_subexpr_names, info.key_nodes_computed_by_filter_nodes))
             && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
             extractBareColumnAtoms(node, info, group);
     }
@@ -5917,7 +6034,7 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
         auto first_argument = point_argument.toFunctionNode();
         for (size_t i = 0; i < 2; ++i)
         {
-            auto name = first_argument.getArgumentAt(i).getColumnName();
+            auto name = getNameInKey(first_argument.getArgumentAt(i), key_columns, info.key_nodes_computed_by_filter_nodes);
             auto it = key_columns.find(name);
             if (it == key_columns.end())
             {
@@ -5934,7 +6051,7 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
         /// e.g. a `Point` column. Tuple values are ordered lexicographically, so the range
         /// of such key column constrains the coordinates of the point - see the evaluation
         /// in `checkInHyperrectangle`.
-        auto name = point_argument.getColumnName();
+        auto name = getNameInKey(point_argument, key_columns, info.key_nodes_computed_by_filter_nodes);
         auto it = key_columns.find(name);
         if (it == key_columns.end())
             return;
