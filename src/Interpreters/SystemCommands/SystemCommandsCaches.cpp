@@ -476,9 +476,9 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
             context.getContext()->checkAccess(AccessType::SYSTEM_SYNC_FILESYSTEM_CACHE);
 
             ColumnsDescription columns{NamesAndTypesList{
-                {"cache_name", std::make_shared<DataTypeString>()},
-                {"path", std::make_shared<DataTypeString>()},
-                {"size", std::make_shared<DataTypeUInt64>()},
+                {"cache_name", make_intrusive<DataTypeString>()},
+                {"path", make_intrusive<DataTypeString>()},
+                {"size", make_intrusive<DataTypeUInt64>()},
             }};
             Block sample_block;
             for (const auto & column : columns)

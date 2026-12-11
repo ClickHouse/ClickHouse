@@ -345,7 +345,7 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
 
         if (!evaluate_block.columns())
             evaluate_block.insert({ColumnConst::create(ColumnUInt8::create(1, static_cast<UInt8>(0)), num_rows),
-                                   std::make_shared<DataTypeUInt8>(), "_dummy"});
+                                   make_intrusive<DataTypeUInt8>(), "_dummy"});
 
         /// Evaluate defaults for the ready columns
         auto dag = evaluateMissingDefaults(evaluate_block, required_columns_list, columns, context, false);
