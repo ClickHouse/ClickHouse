@@ -1532,11 +1532,14 @@ public:
             return nullptr;
 
         const ColumnUInt8 * cond_data_col = nullptr;
-        std::optional<NullMapView> cond_null_map;
+        /// A raw pointer rather than `std::optional<NullMapView>`: MemorySanitizer reported the uninitialized
+        /// payload of an empty `std::optional` assigned here.
+        const UInt8 * cond_null_map = nullptr;
         if (const auto * cond_nullable = checkAndGetColumn<ColumnNullable>(cond_col.get()))
         {
             cond_data_col = checkAndGetColumn<ColumnUInt8>(&cond_nullable->getNestedColumn());
-            cond_null_map = cond_nullable->tryGetNullMapData();
+            if (const auto * cond_null_map_column = cond_nullable->tryGetNullMapColumn())
+                cond_null_map = cond_null_map_column->getData().data();
         }
         else
             cond_data_col = checkAndGetColumn<ColumnUInt8>(cond_col.get());
@@ -1553,7 +1556,7 @@ public:
         const UInt8 * __restrict cond = cond_data_col->getData().data();
         if (cond_null_map)
         {
-            const UInt8 * __restrict null_map = cond_null_map->data();
+            const UInt8 * __restrict null_map = cond_null_map;
             for (size_t i = 0; i < input_rows_count; ++i)
                 res[i] = (cond[i] != 0) & (null_map[i] == 0);
         }
