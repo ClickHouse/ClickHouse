@@ -4,6 +4,8 @@ SELECT\n    __table1.k AS k,\n    __table1.k AS `maxIf(k, 1)`\nFROM default.t_if
 not rewritten
 SELECT\n    uniqExactIf(__table1.s, 0) AS `uniqExactIf(s, 0)`,\n    uniqExactIf(__table1.s, _CAST(NULL, \'Nullable(Nothing)\')) AS `uniqExactIf(s, NULL)`,\n    uniqExactIf(__table1.s, equals(__table1.k, 1)) AS `uniqExactIf(s, equals(k, 1))`\nFROM default.t_if_constant_condition AS __table1
 SELECT simpleLinearRegressionIf(__table1.n, __table1.k, 1) AS `simpleLinearRegressionIf(n, k, 1)`\nFROM default.t_if_constant_condition AS __table1
+Nullable(SimpleAggregateFunction(max, Int64))	AggregateFunction(count, Int64)
+Nullable(SimpleAggregateFunction(max, Int64))	AggregateFunction(count, Int64)
 results
 5	5	5	20	20	5	90
 0	0	5
