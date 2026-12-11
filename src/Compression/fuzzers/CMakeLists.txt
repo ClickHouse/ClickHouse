@@ -43,3 +43,6 @@ target_link_libraries (wallaby_decompress_fuzzer PRIVATE dbms)
 
 clickhouse_add_executable (minlz_fuzzer minlz_fuzzer.cpp)
 target_link_libraries (minlz_fuzzer PRIVATE dbms)
+
+clickhouse_add_executable (pco_decompress_fuzzer pco_decompress_fuzzer.cpp)
+target_link_libraries (pco_decompress_fuzzer PRIVATE dbms)
