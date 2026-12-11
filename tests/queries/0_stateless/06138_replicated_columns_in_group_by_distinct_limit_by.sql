@@ -12,20 +12,26 @@ SET optimize_distinct_in_order = 0;
 
 DROP TABLE IF EXISTS t_left;
 DROP TABLE IF EXISTS t_right;
+DROP TABLE IF EXISTS t_single;
 DROP VIEW IF EXISTS v_runs;
+DROP VIEW IF EXISTS v_single;
 DROP VIEW IF EXISTS v_scattered;
 
-CREATE TABLE t_left (k UInt64, s String, n Nullable(String), a Array(String)) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_left (k UInt64, s String, n Nullable(String), a Array(String), u String) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE t_right (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_single (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY k;
 
-INSERT INTO t_left SELECT number, 'value_' || toString(number % 50), if(number % 3 = 0, NULL, 'n_' || toString(number % 7)), ['a_' || toString(number % 5), 'b'] FROM numbers(1000);
+INSERT INTO t_left SELECT number, 'value_' || toString(number % 50), if(number % 3 = 0, NULL, 'n_' || toString(number % 7)), ['a_' || toString(number % 5), 'b'], 'unique_' || toString(number) FROM numbers(1000);
 INSERT INTO t_right SELECT number % 1000, number FROM numbers(20000);
+INSERT INTO t_single SELECT number, number FROM numbers(1000);
 
 -- Every row of the left table is repeated 20 times in a row.
 CREATE VIEW v_runs AS SELECT l.s AS s, l.n AS n, l.a AS a, r.x AS x FROM t_left AS l INNER JOIN t_right AS r ON l.k = r.k;
 -- The sorting keeps the columns replicated, and the rows that refer to one row of the left table are apart from each other.
 -- (The limit is to keep the sorting where the order of the rows does not matter.)
 CREATE VIEW v_scattered AS SELECT s, n, a, x FROM v_runs ORDER BY x LIMIT 1000000;
+-- Every row of the left table has one match: the columns are replicated, but no row repeats.
+CREATE VIEW v_single AS SELECT l.s AS s, l.n AS n, l.a AS a, l.u AS u, r.x AS x FROM t_left AS l INNER JOIN t_single AS r ON l.k = r.k;
 
 SELECT '-- GROUP BY without aggregate functions';
 SELECT count(), sum(cityHash64(s)) FROM (SELECT s FROM v_runs GROUP BY s) SETTINGS log_comment = '06138_group_by_keys';
@@ -93,19 +99,31 @@ SELECT uniqExactArray(a), minArray(a), length(groupUniqArrayArray(a)) FROM v_run
 SELECT uniqExactMerge(u) FROM (SELECT uniqExactState(s) AS u FROM v_runs GROUP BY x % 10);
 SELECT uniqExactMerge(u) FROM (SELECT uniqExactState(s) AS u FROM v_runs);
 
+SELECT '-- No row repeats';
+SELECT count(), sum(cityHash64(s)) FROM (SELECT s FROM v_single GROUP BY s);
+SELECT count() FROM (SELECT s, n FROM v_single GROUP BY s, n);
+SELECT count(), sum(cityHash64(s)) FROM (SELECT DISTINCT s FROM v_single);
+-- Every value of this column is different, so no row repeats whatever way the column was read.
+SELECT count() FROM (SELECT DISTINCT u FROM v_single) SETTINGS log_comment = '06138_no_repetition';
+SELECT count(), sum(x) FROM (SELECT s, x FROM (SELECT s, x FROM v_single ORDER BY x LIMIT 1000000) LIMIT 2 BY s);
+SELECT uniqExact(s), uniq(s), min(s), max(s), uniqExact(n), min(n), max(n), length(groupUniqArray(s)), uniqExact(a) FROM v_single;
+SELECT uniqExact(s) FROM v_single;
+
 SYSTEM FLUSH LOGS query_log;
 
-SELECT '-- The repeated rows were skipped';
+SELECT '-- The repeated rows were skipped (there are none where no row repeats)';
 SELECT
     log_comment,
     sum(ProfileEvents['ReplicatedColumnsRepeatedRowsSkipped']) > 0 AS skipped
 FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND log_comment IN (
-        '06138_group_by_keys', '06138_distinct', '06138_distinct_in_memory', '06138_limit_by', '06138_limit_by_in_memory', '06138_functions', '06138_uniq_exact')
+        '06138_group_by_keys', '06138_distinct', '06138_distinct_in_memory', '06138_limit_by', '06138_limit_by_in_memory', '06138_functions', '06138_uniq_exact', '06138_no_repetition')
 GROUP BY log_comment
 ORDER BY log_comment;
 
 DROP VIEW v_scattered;
+DROP VIEW v_single;
 DROP VIEW v_runs;
 DROP TABLE t_left;
 DROP TABLE t_right;
+DROP TABLE t_single;

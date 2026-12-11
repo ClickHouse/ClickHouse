@@ -122,11 +122,20 @@ value_2	2
 6	a_0	6
 50
 50
--- The repeated rows were skipped
+-- No row repeats
+50	228283543486573674
+400
+50	228283543486573674
+1000
+100	4950
+50	50	value_0	value_9	7	n_0	n_6	50	5
+50
+-- The repeated rows were skipped (there are none where no row repeats)
 06138_distinct	1
 06138_distinct_in_memory	1
 06138_functions	1
 06138_group_by_keys	1
 06138_limit_by	1
 06138_limit_by_in_memory	1
+06138_no_repetition	0
 06138_uniq_exact	1
