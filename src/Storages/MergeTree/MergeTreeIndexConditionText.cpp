@@ -1437,7 +1437,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (!is_special_text_index_function && !WhichDataType(value_type).isStringOrFixedString())
         {
             value_field = serializeFieldAsText(value_field, value_type);
-            value_type = std::make_shared<DataTypeString>();
+            value_type = make_intrusive<DataTypeString>();
         }
     }
 
