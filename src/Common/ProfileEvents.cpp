@@ -217,6 +217,11 @@
     M(TextIndexDiscardPatternScan, "Number of times pattern-based dictionary scan in a text index was discarded because the number of posting lists to read exceeded the threshold.", ValueType::Number) \
     M(TextIndexPatternScanSkippedByCost, "Number of times a text index pattern dictionary scan of a part was skipped because the dictionary blocks to scan take more bytes than the rows still readable after the primary key and prior skip indexes take in the indexed columns.", ValueType::Number) \
     M(TextIndexPatternBypassCacheHits, "Number of times a text index pattern dictionary scan was skipped because an earlier scan of the same part exceeded the posting-list threshold.", ValueType::Number) \
+    M(SkipIndexPrefetches, "Number of skip indexes of a part whose reading the read pool started ahead of the analysis on data read (`use_skip_indexes_prefetch`).", ValueType::Number) \
+    M(SkipIndexPrefetchesLimitReached, "Number of skip index prefetches not started because `filesystem_prefetches_limit` prefetches of the read step were in flight.", ValueType::Number) \
+    M(TextIndexDictionaryPrefetches, "Number of text index dictionary blocks prefetched while other blocks were read (`text_index_max_parallel_token_reads`).", ValueType::Number) \
+    M(TextIndexPostingsPrefetches, "Number of text index posting lists, or first needed segments of them, prefetched before they were read.", ValueType::Number) \
+    M(TextIndexPositionsPrefetches, "Number of text index positions directories of phrase tokens prefetched while other directories were read.", ValueType::Number) \
     M(TextIndexGenericExclusionSearchAlgorithm, "Number of times the generic exclusion search algorithm is used over the text index.", ValueType::Number) \
     M(TextIndexGenericExclusionSearchStepLimitReached, "Number of times the generic exclusion search over the text index reached merge_tree_generic_exclusion_search_max_steps and accepted the remaining mark ranges without further splitting.", ValueType::Number) \
     M(QueryConditionCacheHits, "Number of times an entry has been found in the query condition cache (and reading of marks can be skipped). Only updated for SELECT queries with SETTING use_query_condition_cache = 1.", ValueType::Number) \

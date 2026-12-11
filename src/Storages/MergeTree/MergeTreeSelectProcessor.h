@@ -2,6 +2,7 @@
 
 #include <Storages/MergeTree/IMergeTreeReadPool.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeIndexPrefetch.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/MergeTreeSelectAlgorithms.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
@@ -113,11 +114,15 @@ struct MergeTreeIndexBuildContext
     /// zero for a part, its cached index can be released to free resources.
     const PartRemainingMarks part_remaining_marks;
 
+    /// Bounds the index prefetches of the read step; null without `use_skip_indexes_prefetch`.
+    const IndexPrefetchBudgetPtr prefetch_budget;
+
     MergeTreeIndexBuildContext(
         RangesByIndex read_ranges_,
         ProjectionRangesByIndex projection_read_ranges_,
         MergeTreeIndexReadResultPoolPtr index_reader_pool_,
-        PartRemainingMarks part_remaining_marks_);
+        PartRemainingMarks part_remaining_marks_,
+        IndexPrefetchBudgetPtr prefetch_budget_);
 
     [[nodiscard]] MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
 

@@ -110,7 +110,8 @@ MergeTreeIndexReader::MergeTreeIndexReader(
     UncompressedCache * uncompressed_cache_,
     VectorSimilarityIndexCache * vector_similarity_index_cache_,
     MergeTreeReaderSettings settings_,
-    bool interruptible_marks_read_)
+    bool interruptible_marks_read_,
+    IndexPrefetchBudget * prefetch_budget_)
     : index(index_)
     , data_part_info(std::move(data_part_info_))
     , marks_count(marks_count_)
@@ -120,6 +121,7 @@ MergeTreeIndexReader::MergeTreeIndexReader(
     , vector_similarity_index_cache(vector_similarity_index_cache_)
     , settings(std::move(settings_))
     , interruptible_marks_read(interruptible_marks_read_)
+    , prefetch_budget(prefetch_budget_)
 {
 }
 
@@ -193,6 +195,7 @@ void MergeTreeIndexReader::read(
             .text_index_read_postings = true,
             .index_read_task = index_read_task,
             .reader_settings = settings,
+            .prefetch_budget = prefetch_budget,
         };
 
         res->deserializeBinaryWithMultipleStreams(streams, state);

@@ -750,7 +750,7 @@ std::vector<PostingListPtr> MergeTreeReaderTextIndex::readPostingsBlocksForToken
         return {};
 
     std::vector<PostingListPtr> result;
-    auto & postings_stream = getPostingsStream(token, token_info);
+    auto get_stream = [&]() -> MergeTreeReaderStream & { return getPostingsStream(token, token_info); };
 
     for (const auto & block_idx : blocks_to_read)
     {
@@ -759,7 +759,7 @@ std::vector<PostingListPtr> MergeTreeReaderTextIndex::readPostingsBlocksForToken
         if (inserted)
         {
             it->second = MergeTreeIndexGranuleText::readPostingsBlock(
-                postings_stream,
+                get_stream,
                 *deserialization_state,
                 token_info,
                 block_idx,

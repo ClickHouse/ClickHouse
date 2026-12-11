@@ -142,11 +142,13 @@ MergeTreeIndexBuildContext::MergeTreeIndexBuildContext(
     RangesByIndex read_ranges_,
     ProjectionRangesByIndex projection_read_ranges_,
     MergeTreeIndexReadResultPoolPtr index_reader_pool_,
-    PartRemainingMarks part_remaining_marks_)
+    PartRemainingMarks part_remaining_marks_,
+    IndexPrefetchBudgetPtr prefetch_budget_)
     : read_ranges(std::move(read_ranges_))
     , projection_read_ranges(std::move(projection_read_ranges_))
     , index_reader_pool(std::move(index_reader_pool_))
     , part_remaining_marks(std::move(part_remaining_marks_))
+    , prefetch_budget(std::move(prefetch_budget_))
 {
     chassert(index_reader_pool);
 }

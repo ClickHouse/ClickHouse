@@ -209,7 +209,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             use_for_disjunctions,
             partial_eval_results,
             context->getProcessListElementSafe(),
-            log);
+            log,
+            prefetch_budget.get());
 
         ranges = intersectWithInput(filtered_ranges, ranges);
         if (ranges.getNumberOfMarks() < total_granules)
@@ -332,7 +333,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     /*use_skip_indexes_for_disjunctions=*/false,
                     no_disjunctions,
                     context->getProcessListElementSafe(),
-                    log);
+                    log,
+                    prefetch_budget.get());
                 ranges = intersectWithInput(filtered_ranges, ranges);
                 if (ranges.getNumberOfMarks() < total_granules)
                     add_used_index(index_helper->index.name);

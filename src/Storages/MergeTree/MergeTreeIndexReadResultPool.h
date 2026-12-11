@@ -5,6 +5,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
+#include <Storages/MergeTree/MergeTreeIndexPrefetch.h>
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/KeyCondition.h>
@@ -91,6 +92,9 @@ public:
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
 
+    /// Lets the analysis prefetch index data, see `IndexPrefetchBudget`.
+    void setPrefetchBudget(IndexPrefetchBudgetPtr budget) { prefetch_budget = std::move(budget); }
+
     void cancel() noexcept { is_cancelled = true; }
 
 private:
@@ -115,6 +119,7 @@ private:
 
     std::optional<size_t> top_k_primary_key_column_position;
     TopKThresholdTrackerPtr top_k_threshold_tracker;
+    IndexPrefetchBudgetPtr prefetch_budget;
     ContextPtr context;
     LoggerPtr log;
 

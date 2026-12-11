@@ -24,6 +24,7 @@ namespace DB
 class KeyCondition;
 class VectorSimilarityIndexCache;
 struct ProjectionDescription;
+class IndexPrefetchBudget;
 using ProjectionDescriptionRawPtr = const ProjectionDescription *;
 
 /** Executes SELECT queries on data from the merge tree.
@@ -155,7 +156,8 @@ public:
         bool use_skip_indexes_for_disjunctions,
         PartialDisjunctionResult & partial_disjunction_result,
         const QueryStatusPtr & query_status,
-        LoggerPtr log);
+        LoggerPtr log,
+        IndexPrefetchBudget * prefetch_budget = nullptr);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
         const MergeTreeDataPartInfoForReaderPtr & part_info,

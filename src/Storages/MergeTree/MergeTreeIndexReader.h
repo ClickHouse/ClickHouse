@@ -11,6 +11,7 @@ namespace DB
 {
 
 class VectorSimilarityIndexCache;
+class IndexPrefetchBudget;
 
 size_t getIndexStreamFileSize(
     const IMergeTreeDataPartInfoForReader & data_part_info,
@@ -33,7 +34,9 @@ public:
         MergeTreeReaderSettings settings_,
         /// Only readers whose caller tolerates a cancellation exception may pass true: a throw
         /// from the marks read is reported as a corrupt part by readers that validate or load parts.
-        bool interruptible_marks_read_);
+        bool interruptible_marks_read_,
+        /// Set only for the analysis on data read with `use_skip_indexes_prefetch`, see `IndexPrefetchBudget`.
+        IndexPrefetchBudget * prefetch_budget_ = nullptr);
     virtual ~MergeTreeIndexReader();
 
     void read(
@@ -57,6 +60,7 @@ private:
     VectorSimilarityIndexCache * vector_similarity_index_cache;
     MergeTreeReaderSettings settings;
     const bool interruptible_marks_read;
+    IndexPrefetchBudget * const prefetch_budget;
 
     StreamMap streams;
     std::vector<std::unique_ptr<MergeTreeReaderStream>> stream_holders;

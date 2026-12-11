@@ -3572,7 +3572,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     bool use_skip_indexes_for_disjunctions,
     PartialDisjunctionResult & partial_disjunction_result,
     const QueryStatusPtr & query_status,
-    LoggerPtr log)
+    LoggerPtr log,
+    IndexPrefetchBudget * prefetch_budget)
 {
     if (!index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
     {
@@ -3621,7 +3622,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         uncompressed_cache,
         vector_similarity_index_cache,
         reader_settings,
-        /*interruptible_marks_read=*/ true);
+        /*interruptible_marks_read=*/ true,
+        prefetch_budget);
 
     MarkRanges res;
     size_t ranges_size = ranges.size();
