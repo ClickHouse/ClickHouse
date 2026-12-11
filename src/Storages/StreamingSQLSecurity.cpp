@@ -71,6 +71,29 @@ String findKeyFromNamedCollection(const NamedCollection & collection, const ASTS
     return {};
 }
 
+String findSchemaKeyFromNamedCollection(
+    const NamedCollection & collection, const ASTStorage & storage, std::string_view schema_source, std::string_view schema_alias)
+{
+    /// A schema that is not a query is a file reference and runs no SQL, so only a query schema can escalate to the definer.
+    if (schema_source != FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
+        return {};
+
+    auto in_definition = [&](std::string_view key)
+    { return collection.isQueryOverridden(String(key)) || (storage.settings && storage.settings->changes.tryGet(key)); };
+
+    /// `format_schema` wins over the alias; if the table definition sets it, the collection's schema is unused.
+    if (in_definition("format_schema"))
+        return {};
+    if (collection.has("format_schema"))
+        return "format_schema";
+
+    const String alias(schema_alias);
+    if (collection.has(alias) && !in_definition(alias))
+        return alias;
+
+    return {};
+}
+
 void checkDefinerNotFromNamedCollection(const ASTSQLSecurity & sql_security, const String & collection, const String & key)
 {
     if (sql_security.type == SQLSecurityType::DEFINER && !key.empty())

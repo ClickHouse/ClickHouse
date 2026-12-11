@@ -55,10 +55,12 @@ namespace Setting
     extern const SettingsUInt64 output_format_avro_rows_in_file;
     extern const SettingsMilliseconds stream_flush_interval_ms;
     extern const SettingsBool stream_like_engine_allow_direct_select;
+    extern const SettingsString format_schema_source;
 }
 
 namespace RabbitMQSetting
 {
+    extern const RabbitMQSettingsString format_schema_source;
     extern const RabbitMQSettingsSecretString rabbitmq_address;
     extern const RabbitMQSettingsBool rabbitmq_commit_on_select;
     extern const RabbitMQSettingsUInt64 rabbitmq_empty_queue_backoff_end_ms;
@@ -1247,13 +1249,14 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         String named_collection_name;
         String definer_key_from_named_collection;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+        auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
-            args.storage_def->settings))
+            args.storage_def->settings);
+        if (named_collection)
         {
             rabbitmq_settings->loadFromNamedCollection(named_collection);
             named_collection_name = named_collection->getName();
@@ -1287,6 +1290,18 @@ void registerStorageRabbitMQ(StorageFactory & factory)
                 "Setting `rabbitmq_num_consumers` can not be bigger than {}, got {}",
                 std::numeric_limits<int>::max(),
                 num_consumers);
+
+        /// A schema query of `format_schema_source = 'query'` runs as the definer; block it when it comes from the collection.
+        /// The effective schema source is only known after the query settings are merged, so this is done after `loadFromQuery`.
+        if (named_collection && definer_key_from_named_collection.empty())
+        {
+            const auto & schema_source = (*rabbitmq_settings)[RabbitMQSetting::format_schema_source];
+            const String consumer_schema_source = schema_source.changed
+                ? schema_source.value
+                : args.getContext()->getGlobalContext()->getSettingsRef()[Setting::format_schema_source].value;
+            definer_key_from_named_collection = StreamingSQLSecurity::findSchemaKeyFromNamedCollection(
+                *named_collection, *args.storage_def, consumer_schema_source, "rabbitmq_schema");
+        }
 
         StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
             args.query, args.mode, named_collection_name, definer_key_from_named_collection);

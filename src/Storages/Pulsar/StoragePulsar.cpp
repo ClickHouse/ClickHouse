@@ -54,10 +54,12 @@ namespace Setting
     extern const SettingsMilliseconds stream_flush_interval_ms;
     extern const SettingsMilliseconds stream_poll_timeout_ms;
     extern const SettingsBool use_concurrency_control;
+    extern const SettingsString format_schema_source;
 }
 
 namespace PulsarSetting
 {
+    extern const PulsarSettingsString format_schema_source;
     extern const PulsarSettingsBool pulsar_commit_on_select;
     extern const PulsarSettingsMilliseconds pulsar_flush_interval_ms;
     extern const PulsarSettingsString pulsar_format;
@@ -1072,7 +1074,8 @@ void registerStoragePulsar(StorageFactory & factory)
 
         String named_collection_name;
         String definer_key_from_named_collection;
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), true, nullptr, &args.table_id))
+        auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), true, nullptr, &args.table_id);
+        if (named_collection)
         {
             /// `SETTINGS` of the table are applied on top of the collection, so they are overrides of its keys:
             /// a key that is `NOT OVERRIDABLE` can not be replaced, and replacing a stored key requires
@@ -1272,6 +1275,18 @@ void registerStoragePulsar(StorageFactory & factory)
             && (*pulsar_settings)[PulsarSetting::pulsar_handle_error_mode] == StreamingHandleErrorMode::DEAD_LETTER_QUEUE)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS, "`dead_letter_queue` mode of `pulsar_handle_error_mode` is not supported by the table engine");
+
+        /// A schema query of `format_schema_source = 'query'` runs as the definer; block it when it comes from the collection.
+        /// The effective schema source is only known after the query settings are merged, so this is done after `loadFromQuery`.
+        if (named_collection && definer_key_from_named_collection.empty())
+        {
+            const auto & schema_source = (*pulsar_settings)[PulsarSetting::format_schema_source];
+            const String consumer_schema_source = schema_source.changed
+                ? schema_source.value
+                : args.getContext()->getGlobalContext()->getSettingsRef()[Setting::format_schema_source].value;
+            definer_key_from_named_collection = StreamingSQLSecurity::findSchemaKeyFromNamedCollection(
+                *named_collection, *args.storage_def, consumer_schema_source, "pulsar_schema");
+        }
 
         StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
             args.query, args.mode, named_collection_name, definer_key_from_named_collection);

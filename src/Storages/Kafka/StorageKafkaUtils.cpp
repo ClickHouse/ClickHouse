@@ -117,7 +117,6 @@ void registerStorageKafka(StorageFactory & factory)
 
         auto kafka_settings = std::make_unique<KafkaSettings>();
         String collection_name;
-        String schema_key_from_named_collection;
         String definer_key_from_named_collection;
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
@@ -136,16 +135,6 @@ void registerStorageKafka(StorageFactory & factory)
 
             kafka_settings->loadFromNamedCollection(named_collection);
             collection_name = assert_cast<const ASTIdentifier *>(args.engine_args[0].get())->name();
-            /// The schema in use is `format_schema` if set, else `kafka_schema`; a value in the table definition wins over the collection.
-            auto in_definition = [&](const String & key)
-            { return named_collection->isQueryOverridden(key) || (has_settings && args.storage_def->settings->changes.tryGet(key)); };
-            if (!in_definition("format_schema"))
-            {
-                if (named_collection->has("format_schema"))
-                    schema_key_from_named_collection = "format_schema";
-                else if (named_collection->has("kafka_schema") && !in_definition("kafka_schema"))
-                    schema_key_from_named_collection = "kafka_schema";
-            }
             definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
                 *named_collection, *args.storage_def, {"kafka_broker_list", "kafka_topic_list", "kafka_format"});
         }
@@ -161,8 +150,9 @@ void registerStorageKafka(StorageFactory & factory)
         const String consumer_schema_source = schema_source.changed
             ? schema_source.value
             : args.getContext()->getGlobalContext()->getSettingsRef()[Setting::format_schema_source].value;
-        if (definer_key_from_named_collection.empty() && consumer_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
-            definer_key_from_named_collection = schema_key_from_named_collection;
+        if (definer_key_from_named_collection.empty() && named_collection)
+            definer_key_from_named_collection = StreamingSQLSecurity::findSchemaKeyFromNamedCollection(
+                *named_collection, *args.storage_def, consumer_schema_source, "kafka_schema");
         StreamingSQLSecurity::checkDefinerNotFromNamedCollection(args.query, args.mode, collection_name, definer_key_from_named_collection);
 
 // Check arguments and settings
