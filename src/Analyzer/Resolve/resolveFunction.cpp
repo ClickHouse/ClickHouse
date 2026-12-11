@@ -1870,7 +1870,8 @@ static QueryTreeNodePtr buildNumericScalarInComparison(
         const bool numeric_is_float = isFloat(numeric_type);
         const auto numeric_type_id = numeric_type->getTypeId();
         const bool wide_integer = numeric_type_id == TypeIndex::Int128 || numeric_type_id == TypeIndex::UInt128
-            || numeric_type_id == TypeIndex::Int256 || numeric_type_id == TypeIndex::UInt256;
+            || numeric_type_id == TypeIndex::Int256 || numeric_type_id == TypeIndex::UInt256
+            || numeric_type_id == TypeIndex::Int512 || numeric_type_id == TypeIndex::UInt512;
 
         auto build_cast_comparison = [&]() -> QueryTreeNodePtr
         {
