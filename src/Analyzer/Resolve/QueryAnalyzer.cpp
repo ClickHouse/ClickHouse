@@ -528,6 +528,10 @@ void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePt
         }
     }
 
+    /// Every place that sets one of the two flags checks them, but the exception can be thrown inside an expression
+    /// that handles exceptions of its analysis. The flags stay, so the restriction holds for the whole analysis.
+    checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
+
     restoreReplacedTableStoragesIfNeeded(node);
     validateCorrelatedSubqueries(node, scope.context);
     inlineMaterializedCTEIfNeeded(node, context);
