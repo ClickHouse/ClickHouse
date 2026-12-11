@@ -24,7 +24,9 @@ run()
     if out=$($CLICKHOUSE_CLIENT "$@" 2>&1); then
         if [ -n "$out" ]; then echo "$out"; fi
     else
-        grep -m1 '^Code: ' <<< "$out" | grep -oE '\([A-Z][A-Z0-9_]+\)' | tail -1 | tr -d '()'
+        local name
+        name=$(grep -m1 '^Code: ' <<< "$out" | grep -oE '\([A-Z][A-Z0-9_]+\)' | tail -1 | tr -d '()')
+        echo "${name:-unknown error}"
     fi
 }
 
@@ -51,8 +53,8 @@ print(json.dumps(m))" | write_object "$2/metadata/$3"
 create_table()
 {
     $CLICKHOUSE_CLIENT --allow_insert_into_iceberg 1 -q "
-        CREATE TABLE t_$1 (s String) ENGINE = IcebergS3(s3_conn, filename = '$DIR/$2/');
-        INSERT INTO t_$1 VALUES ('$1');"
+        CREATE TABLE t_$1 (s String, n Int64) ENGINE = IcebergS3(s3_conn, filename = '$DIR/$2/');
+        INSERT INTO t_$1 VALUES ('$1', length('$1'));"
 }
 
 create_table secret secret
@@ -100,13 +102,14 @@ as_user -q "DESCRIBE $(f escape)"
 as_user -q "DESCRIBE viewIfPermitted(SELECT * FROM system.users ELSE $(f escape))"
 echo '-- the manifests, in the cache'
 as_user -q "SELECT count() FROM $(f m)"
+as_user -q "SELECT min(n), max(n) FROM $(f m) SETTINGS optimize_trivial_min_max_query = 1"
 echo '-- through a cluster'
 as_user -q "SELECT s FROM icebergS3Cluster('test_shard_localhost', '$URL/mine/escape/', 'test', 'testtest')"
 
 echo '-- an insert into a table whose metadata names a data directory elsewhere'
 edit_metadata mine/wpath mine/wpath v100.metadata.json "
 m.setdefault('properties', {})['write.data.path'] = m['location'].replace('/$DIR/mine/wpath', '/$DIR/outside')"
-as_user --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION $(f wpath) VALUES ('x')"
+as_user --allow_insert_into_iceberg 1 -q "INSERT INTO FUNCTION $(f wpath) VALUES ('x', 1)"
 run -q "SELECT count() FROM s3(s3_conn, filename = '$DIR/outside/**', format = One)"
 
 echo '-- local'

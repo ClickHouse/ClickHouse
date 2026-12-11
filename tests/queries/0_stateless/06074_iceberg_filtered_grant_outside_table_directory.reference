@@ -12,6 +12,7 @@ ACCESS_DENIED
 ACCESS_DENIED
 -- the manifests, in the cache
 ACCESS_DENIED
+ACCESS_DENIED
 -- through a cluster
 ACCESS_DENIED
 -- an insert into a table whose metadata names a data directory elsewhere
