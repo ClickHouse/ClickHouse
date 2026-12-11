@@ -53,6 +53,18 @@ Usa el tipo Arrow FIXED&#95;SIZE&#95;BINARY en lugar de Binary para las columnas
 
 Habilita el tipo LowCardinality de salida como tipo Diccionario de Arrow
 
+## output_format_arrow_max_record_batch_size_bytes {#output_format_arrow_max_record_batch_size_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="2147483646" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "2147483646"},{"label": "Nueva configuración que limita el tamaño de un batch de registros en la salida `Arrow` y `ArrowStream`. El valor predeterminado es el propio límite de direccionamiento de Arrow, por lo que no cambia el comportamiento."}]}]} />
+
+Cota superior para los búferes `Utf8`, `Binary` y `List` de un único batch de registros en los formatos de salida `Arrow` y `ArrowStream`, así como en los batches de registros de Arrow a partir de los cuales se escribe el formato de salida `Vortex`. Un bloque cuyas cadenas, valores binarios o elementos de lista superen este valor se escribe en varios batches de registros.
+
+A diferencia de [output&#95;format&#95;arrow&#95;record&#95;batch&#95;size&#95;bytes](/es/reference/settings/formats/output-format#output_format_arrow_record_batch_size_bytes), que es un objetivo que agrupa bloques pequeños, este es un límite que divide los grandes. El valor predeterminado es el mayor valor que Arrow puede direccionar, ya que representa los desplazamientos de esos búferes con enteros de 32 bits; un valor mayor no tiene ningún efecto.
+
+Solo se limitan los búferes mencionados anteriormente: una columna de un tipo de ancho fijo no tiene desplazamientos que puedan desbordarse y permanece en un único batch. Una fila individual tampoco se divide nunca, por lo que una fila que supere el límite sigue generando un batch que lo excede.
+
 ## output_format_arrow_record_batch_size {#output_format_arrow_record_batch_size}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
@@ -141,9 +153,28 @@ Usa siempre enteros de 64 bits para los índices de diccionario en formato Arrow
 
 Usar enteros con signo para los índices de diccionario en formato Arrow
 
+## output_format_arrow_uuid_as_fixed_byte_array {#output_format_arrow_uuid_as_fixed_byte_array}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración para escribir UUID como FixedSizeBinary(16) simple, sin el tipo de extensión `arrow.uuid`."}]}]} />
+
+Escribe los valores `UUID` como `FixedSizeBinary(16)` simple de Arrow, sin el tipo de extensión `arrow.uuid` en la metadata del campo.
+Úsela con lectores de Arrow que no admitan el tipo de extensión `arrow.uuid`.
+
+## output_format_arrow_variant_as_json_string {#output_format_arrow_variant_as_json_string}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración para escribir Variant como una cadena con su representación JSON en una columna Utf8 en lugar de una unión densa de Arrow."}]}]} />
+
+Escribe los valores `Variant` en una columna `Utf8` de Arrow que admite valores NULL y contiene la representación JSON de cada valor (como en el formato `JSONEachRow`,
+p. ej., un valor `String` se escribe entre comillas), en lugar de usar una unión densa de Arrow. Utilice esta opción con lectores de Arrow que no admitan uniones.
+Un valor `NULL` se escribe como un valor nulo de Arrow, excepto cuando es una clave de `Map`, ya que Arrow no permite claves nulas: en ese caso, se escribe como el valor `null` de JSON.
+
 ## output_format_avro_codec {#output_format_avro_codec}
 
-Códec de compresión utilizado para la salida. Valores posibles: &#39;null&#39;, &#39;deflate&#39;, &#39;snappy&#39;, &#39;zstd&#39;.
+Códec de compresión utilizado para la salida. Valores posibles: &#39;null&#39;, &#39;deflate&#39;, &#39;snappy&#39;, &#39;zstd&#39;, &#39;bzip2&#39;, &#39;xz&#39;.
 
 ## output_format_avro_confluent_subject {#output_format_avro_confluent_subject}
 
@@ -195,9 +226,11 @@ Utiliza el tipo String de BSON en lugar de Binary para las columnas String.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "3"},{"label": "Permite cambiar el nivel de compresión en la salida de la consulta"}]}]} />
 
-Nivel de compresión predeterminado si la salida de la consulta está comprimida. La configuración se aplica cuando la consulta `SELECT` incluye `INTO OUTFILE` o al escribir en las funciones de tabla `file`, `url`, `hdfs`, `s3` o `azureBlobStorage`.
+Nivel de compresión predeterminado si la salida de la consulta está comprimida. La configuración se aplica cuando la consulta `SELECT` incluye `INTO OUTFILE` o al escribir en las funciones de tabla `file`, `url`, `hdfs`, `s3` o `azureBlobStorage`. En la interfaz HTTP, se aplica cuando el cuerpo de la respuesta se comprime mediante el parámetro de configuración [compression](/es/reference/settings/session-settings/other#compression) o mediante una extensión de archivo en la ruta de la URL.
 
-Posibles valores: de `1` a `22`
+La configuración no se aplica a la compresión HTTP de la respuesta (el `Content-Encoding` elegido según el encabezado de solicitud `Accept-Encoding`; consulte [enable&#95;http&#95;compression](/es/reference/settings/session-settings/enable#enable_http_compression)): su nivel para `gzip` y `deflate` se establece mediante [http&#95;zlib&#95;compression&#95;level](/es/reference/settings/session-settings/http#http_zlib_compression_level).
+
+Valores posibles: de `1` a `22`
 
 ## output_format_compression_zstd_window_log {#output_format_compression_zstd_window_log}
 
@@ -731,8 +764,8 @@ Número aproximado de bits que se usarán para cada valor distinto en los filtro
 Dónde colocar los filtros bloom en el archivo Parquet. Los filtros bloom se escribirán en grupos de aproximadamente este tamaño. En concreto:
 
 * si es 0, los filtros bloom de cada grupo de filas se escriben inmediatamente después del grupo de filas;
-  * si es mayor que el tamaño total de todos los filtros bloom, los filtros bloom de todos los grupos de filas se acumularán en memoria y luego se escribirán juntos cerca del final del archivo;
-  * de lo contrario, los filtros bloom se acumularán en memoria y se escribirán cada vez que su tamaño total supere este valor.
+* si es mayor que el tamaño total de todos los filtros bloom, los filtros bloom de todos los grupos de filas se acumularán en memoria y luego se escribirán juntos cerca del final del archivo;
+* de lo contrario, los filtros bloom se acumularán en memoria y se escribirán cada vez que su tamaño total supere este valor.
 
 ## output_format_parquet_compression_method {#output_format_parquet_compression_method}
 
@@ -741,6 +774,14 @@ Dónde colocar los filtros bloom en el archivo Parquet. Los filtros bloom se esc
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.3"},{"label": "zstd"},{"label": "Parquet\/ORC\/Arrow admiten muchos métodos de compresión, incluidos lz4 y zstd. ClickHouse es compatible con todos ellos. Algunas herramientas menos capaces, como 'duckdb', no admiten el método de compresión `lz4`, que es más rápido; por eso usamos zstd de forma predeterminada."}]}, {"id": "row-2","items": [{"label": "23.3"},{"label": "lz4"},{"label": "Usar la compresión lz4 en el formato de salida Parquet de forma predeterminada"}]}]} />
 
 Método de compresión para el formato de salida Parquet. Códecs compatibles: snappy, lz4, brotli, zstd, gzip, none (sin comprimir)
+
+## output_format_parquet_data_page_row_limit {#output_format_parquet_data_page_row_limit}
+
+<SettingsInfoBlock type="UInt64" default_value="20000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "20000"},{"label": "Nueva configuración: cierra una página de datos de Parquet tras 20000 filas, como hacen parquet-mr y Arrow, para que el índice de páginas pueda omitir partes de columnas que se comprimen bien."}]}]} />
+
+Número máximo de filas en una página de datos, que se comprueba cada [output&#95;format&#95;parquet&#95;batch&#95;size](/es/reference/settings/formats/output-format#output_format_parquet_batch_size) valores; una página también se cierra al alcanzar [output&#95;format&#95;parquet&#95;data&#95;page&#95;size](/es/reference/settings/formats/output-format#output_format_parquet_data_page_size). Sin este límite, una columna que se comprime bien, como una columna ordenada, puede alojar un grupo de filas completo en una sola página, y el índice de páginas no puede omitir ninguna parte de ella. 0 significa sin límite.
 
 ## output_format_parquet_data_page_size {#output_format_parquet_data_page_size}
 
@@ -788,6 +829,14 @@ Usa el tipo Parquet FIXED&#95;LEN&#95;BYTE&#95;ARRAY en lugar de Binary para las
 
 Permite escribir información sobre columnas geo en los metadatos de Parquet y codificar las columnas en formato WKB.
 
+## output_format_parquet_geometry_logical_type {#output_format_parquet_geometry_logical_type}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración"}]}]} />
+
+Anota las columnas geo escritas como WKB (véase `output_format_parquet_geometadata`) con el tipo lógico `GEOMETRY` de Parquet y, en lugar de estadísticas min/max, escribe para ellas `GeospatialStatistics` (cuadro delimitador y tipos geométricos). Los lectores compatibles con este tipo lógico reconocen dichas columnas como geometrías aunque no exista la metadata `geo` de GeoParquet. No tiene efecto si `output_format_parquet_geometadata` está deshabilitado. Además, las columnas `Geometry` se describen en la metadata `geo` de GeoParquet con una lista vacía de tipos geométricos. Si está deshabilitado, estas columnas se escriben como `BYTE_ARRAY` sin anotación geoespacial y con estadísticas min/max, y las columnas `Geometry` no se describen en la metadata `geo`. Está deshabilitado de forma predeterminada porque los lectores que no reconocen este tipo lógico (p. ej., Arrow C++ y `pyarrow` en versiones anteriores a la 20) no pueden abrir el archivo en absoluto.
+
 ## output_format_parquet_max_dictionary_size {#output_format_parquet_max_dictionary_size}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
@@ -822,6 +871,22 @@ Tamaño objetivo del grupo de filas, en bytes, antes de la compresión.
 
 Use el tipo String de Parquet en lugar de Binary para las columnas String.
 
+## output_format_parquet_use_alp_encoding {#output_format_parquet_use_alp_encoding}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nuevo ajuste."}]}]} />
+
+Codifica las columnas `Float32` y `Float64` (`FLOAT` y `DOUBLE` de Parquet) con la codificación `ALP` (Adaptive Lossless floating-Point). `ALP` es una codificación sin pérdida y comprime los datos de coma flotante de tipo decimal (precios, mediciones, coordenadas) mucho mejor que `PLAIN`. Estas columnas se escriben sin diccionario, y las páginas en las que `ALP` ocuparía más que `PLAIN` se escriben con `PLAIN`. Esta codificación se incorporó hace poco al formato Parquet, por lo que aún no todos los lectores de Parquet la admiten: actívela solo si los archivos se van a leer con lectores compatibles.
+
+## output_format_parquet_use_data_page_v2 {#output_format_parquet_use_data_page_v2}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nuevo ajuste."}]}]} />
+
+Escribe las páginas de datos de Parquet como `DataPageV2` en lugar de `DataPage` (V1). `DataPageV2` almacena los niveles de repetición y de definición sin comprimir, de modo que los lectores pueden obtener los NULL y los tamaños de los arrays sin descomprimir los valores. Además, registra el número de filas y de NULL en el encabezado de la página y hace que cada página comience en un límite de fila. Algunos lectores de Parquet no admiten `DataPageV2`.
+
 ## output_format_parquet_wide_integer_as_decimal {#output_format_parquet_wide_integer_as_decimal}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -845,6 +910,16 @@ Escribe filtros bloom en archivos Parquet.
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "1"},{"label": "Nueva configuración."}]}]} />
 
 Incluye sumas de comprobación crc32 en los encabezados de página de Parquet.
+
+## output_format_parquet_write_file_logical_type {#output_format_parquet_write_file_logical_type}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Nueva configuración para escribir un `Tuple` con nombre cuyos campos pertenecen al tipo lógico `FILE` de Parquet como un grupo anotado con `FILE`."}]}]} />
+
+Escribe un `Tuple` con nombre cuyos nombres de elementos sean todos campos del tipo lógico `FILE` de Parquet (`uri`, `offset`, `size`, `content_type`, `checksum`, `inline`; cualquier subconjunto no vacío, en cualquier orden) como un grupo anotado con el tipo lógico `FILE`, que representa una referencia a un rango de bytes almacenado en línea o en un archivo externo. Los elementos `offset` y `size` deben ser enteros (se escriben como `INT64`), y los demás deben ser `String` o `FixedString` (`inline` se escribe como `BYTE_ARRAY` sin anotación; el resto, como `STRING`). Tal como exige la especificación, todos los campos se escriben como `OPTIONAL`. Los valores se escriben tal cual, sin comprobar que formen una referencia válida.
+
+Durante la lectura, un grupo anotado con `FILE` siempre se lee como un `Tuple` de este tipo con elementos `Nullable`.
 
 ## output_format_parquet_write_page_index {#output_format_parquet_write_page_index}
 
@@ -1113,6 +1188,39 @@ Solo surte efecto cuando `output_format_pretty_grid_charset` es `UTF-8`.
 
 Al serializar columnas Nullable con envolturas de Google, serializa los valores predeterminados como envolturas vacías. Si se desactiva, los valores predeterminados y los valores nulos no se serializan
 
+## output_format_puffin_blob_type {#output_format_puffin_blob_type}
+
+<SettingsInfoBlock type="String" default_value="deletion-vector-v1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "deletion-vector-v1"},{"label": "Nueva configuración para el formato de salida `Puffin`: el tipo de los blobs escritos."}]}]} />
+
+Tipo de los blobs que escribe el formato de salida `Puffin`. Valores posibles:
+
+* `deletion-vector-v1` - la entrada tiene dos columnas: el archivo de datos referenciado y las posiciones de las filas eliminadas; se escribe un blob de vector de eliminación por cada archivo de datos referenciado.
+* `apache-datasketches-theta-v1` - cada columna de entrada se convierte en un blob de sketch Theta de Apache DataSketches calculado sobre sus valores no nulos, con la propiedad `ndv` establecida en el número estimado de valores distintos, tal como Iceberg escribe las estadísticas de columna.
+
+## output_format_puffin_field_ids {#output_format_puffin_field_ids}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "Nueva configuración para el formato de salida `Puffin`: IDs de campo de Iceberg de las columnas para los blobs de sketches Theta."}]}]} />
+
+Lista separada por comas de los IDs de campo de Iceberg de las columnas de entrada, que el formato de salida `Puffin` escribe en los `fields` de los blobs `apache-datasketches-theta-v1`. Es obligatorio para escribir sketches Theta.
+
+## output_format_puffin_sequence_number {#output_format_puffin_sequence_number}
+
+<SettingsInfoBlock type="Int64" default_value="-1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "-1"},{"label": "Nueva configuración para el formato de salida `Puffin`: el número de secuencia de los blobs de sketches Theta."}]}]} />
+
+Número de secuencia de Iceberg que el formato de salida `Puffin` escribe en los blobs `apache-datasketches-theta-v1`: corresponde al número de secuencia de la instantánea a partir de la cual se calcularon las estadísticas. Es obligatorio para escribir sketches Theta.
+
+## output_format_puffin_snapshot_id {#output_format_puffin_snapshot_id}
+
+<SettingsInfoBlock type="Int64" default_value="-1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "-1"},{"label": "Nueva configuración para el formato de salida `Puffin`: el ID de la instantánea de los blobs de sketches Theta."}]}]} />
+
+ID de la instantánea de Iceberg que el formato de salida `Puffin` escribe en los blobs `apache-datasketches-theta-v1`: la instantánea a partir de la cual se calcularon las estadísticas. Es obligatorio para escribir sketches Theta.
+
 ## output_format_schema {#output_format_schema}
 
 La ruta del archivo donde se guardará el esquema generado automáticamente en los formatos [Cap&#39;n Proto](/es/reference/formats/CapnProto) o [Protobuf](/es/reference/formats/Protobuf/Protobuf).
@@ -1177,6 +1285,14 @@ Si se establece como true, el final de línea en formato TSV será \r\n en lugar
 
 Si es true, se escapa &#39; como &#39;&#39;; de lo contrario, se entrecomilla con \&#39;
 
+## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "Nueva configuración para escribir las columnas `String` del formato `Vortex` como `Utf8`, que Vortex comprime mejor que `Binary`."}]}]} />
+
+Escribe las columnas `String` del formato `Vortex` como `Utf8` en lugar de `Binary`. Vortex comprime mejor `Utf8`. Un valor `Utf8` debe ser UTF-8 válido y el escritor de Vortex no lo comprueba, por lo que ClickHouse verifica cada valor y lanza una excepción si alguno no es UTF-8 válido; desactive este parámetro de configuración para escribir esos datos como `Binary`. Las columnas `FixedString` siempre se escriben como `Binary`. Ambos tipos se vuelven a leer como `String`.
+
 ## output_format_write_statistics {#output_format_write_statistics}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1184,5 +1300,21 @@ Si es true, se escapa &#39; como &#39;&#39;; de lo contrario, se entrecomilla co
 Escribe estadísticas sobre las filas leídas, los bytes y el tiempo transcurrido en los formatos de salida apropiados.
 
 Activado de forma predeterminada
+
+## output_format_xlsx_sheet_name {#output_format_xlsx_sheet_name}
+
+<SettingsInfoBlock type="String" default_value="Sheet1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "Sheet1"},{"label": "Nueva configuración para el formato de salida `XLSX`: el nombre de la hoja."}]}]} />
+
+Nombre de la hoja en la salida `XLSX`. Si la salida tiene más filas de las que caben en una hoja, las hojas siguientes se nombran con un sufijo como ` (2)`.
+
+## output_format_xlsx_write_header {#output_format_xlsx_write_header}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para el formato de salida `XLSX`: escribe los nombres de columnas."}]}]} />
+
+Escribe los nombres de columnas en la primera fila de cada hoja de la salida `XLSX`.
 
 {/*AUTOGENERATED_END*/}

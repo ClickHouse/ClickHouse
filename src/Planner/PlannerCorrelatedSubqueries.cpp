@@ -1,4 +1,6 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
@@ -15,6 +17,7 @@
 #include <Core/QueryProcessingStage.h>
 #include <Core/Settings.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -199,6 +202,9 @@ struct DecorrelationContext
     /// Whether the optimizer will turn the referenced input subplan into an in-memory ChunkBuffer.
     /// Decided once here (see decorrelateQueryPlan); buildLogicalJoin uses it to pick the join kind.
     bool uses_in_memory_buffer = false;
+    /// Whether the correlated columns of the decorrelated plan may come from the distinct outer values, where `NULL`
+    /// is a value. Otherwise they are equal inner columns, which the retained `equals` filter never lets be `NULL`.
+    bool uses_correlated_domain = false;
 };
 
 /// How to convert an equivalent column to exactly the correlated column type.
@@ -239,7 +245,8 @@ std::optional<SubstitutionConversion> classifySubstitutionConversion(const DataT
     /// assume; the cross-base cast is unfaithful too (`accurateCastOrNull` into `Bool` maps every
     /// non-zero value to `true`). The custom name is load-bearing: reconstruction into `Bool`
     /// requires a `Bool` member.
-    if (isBool(correlated_base) && !isBool(member_base))
+    if ((isBool(correlated_base) || isSimpleAggregateFunctionOfBool(*correlated_base))
+        && member_base->getName() != correlated_base->getName())
         return std::nullopt;
 
     /// `IDataType::equals` compares the storage type and ignores semantically significant
@@ -302,7 +309,7 @@ const ActionsDAG::Node & addAccurateCastOrNull(
     auto type_name = target_type->getName();
     auto type_name_column = DataTypeString().createColumnConst(0, type_name);
     /// The name is prefixed to avoid a collision with a column of the subplan header.
-    const auto & type_name_node = dag.addColumn(std::move(type_name_column), std::make_shared<DataTypeString>(), "__correlated_cast_type_" + type_name);
+    const auto & type_name_node = dag.addColumn(std::move(type_name_column), make_intrusive<DataTypeString>(), "__correlated_cast_type_" + type_name);
     return dag.addFunction(FunctionFactory::instance().get("accurateCastOrNull", query_context), {&node, &type_name_node}, {});
 }
 
@@ -415,6 +422,7 @@ bool referencedInputUsesInMemoryBuffer(const DecorrelationContext & context)
 QueryPlan buildCorrelatedDomainPlan(DecorrelationContext & context)
 {
     context.uses_in_memory_buffer = referencedInputUsesInMemoryBuffer(context);
+    context.uses_correlated_domain = true;
     context.query_plan.addStep(std::make_unique<CommonSubplanStep>(context.query_plan.getCurrentHeader()));
 
     auto buffer_header = std::make_shared<Block>();
@@ -489,7 +497,7 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
             else
                 new_outputs.push_back(input);
         }
-        auto marker_type = std::make_shared<DataTypeUInt8>();
+        auto marker_type = make_intrusive<DataTypeUInt8>();
         new_outputs.push_back(&dag.materializeNode(dag.addColumn(marker_type->createColumnConst(0, 1u), marker_type, marker_name)));
         dag.getOutputs() = std::move(new_outputs);
 
@@ -522,10 +530,10 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
         lhs_plan_header->getColumnsWithTypeAndName(),
         rhs_plan_header->getColumnsWithTypeAndName());
 
-    std::vector<JoinActionRef> predicates;
+    VectorWithMemoryTracking<JoinActionRef> predicates;
     for (const auto & column_name : correlated_columns)
     {
-        std::vector<JoinActionRef> eq_arguments;
+        VectorWithMemoryTracking<JoinActionRef> eq_arguments;
         eq_arguments.push_back(join_expression_actions.findNode(get_lhs_column_name(column_name), /* is_input= */ true));
         eq_arguments.push_back(join_expression_actions.findNode(get_rhs_column_name(column_name), /* is_input= */ true));
         /// The keys identify a correlated domain tuple, where `NULL` is a value like any other (`DISTINCT` and
@@ -545,7 +553,7 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
         JoinOperator(join_kind, JoinStrictness::All, JoinLocality::Unspecified, std::move(predicates)),
         std::move(join_expression_actions),
         output_columns,
-        std::unordered_map<String, const ActionsDAG::Node *>{},
+        UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         /*use_nulls_=*/false,
         JoinSettings(settings, context.planner_context->getQueryContext()->getJoinAnalyzeMode()),
         SortingStep::Settings(settings));
@@ -553,7 +561,7 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
     makeInternalDecorrelationJoinUnbounded(*domain_join);
 
     QueryPlan result_plan;
-    std::vector<QueryPlanPtr> plans;
+    QueryPlanPtrs plans;
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(lhs_plan)));
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(rhs_plan)));
     result_plan.unitePlans(std::move(domain_join), {std::move(plans)});
@@ -746,7 +754,7 @@ QueryPlan decorrelateQueryPlan(
         if (lhs_plan.getCurrentHeader()->columns() == 0)
         {
             ActionsDAG marker_dag(lhs_plan.getCurrentHeader()->getNamesAndTypesList());
-            auto marker_type = std::make_shared<DataTypeUInt8>();
+            auto marker_type = make_intrusive<DataTypeUInt8>();
             auto marker_column = marker_type->createColumnConst(0, 0u);
             row_marker_name = "__correlated_subquery_row_marker_" + context.correlated_subquery.action_node_name;
             marker_dag.getOutputs() = { &marker_dag.materializeNode(marker_dag.addColumn(std::move(marker_column), marker_type, *row_marker_name)) };
@@ -779,7 +787,7 @@ QueryPlan decorrelateQueryPlan(
             JoinOperator(JoinKind::Cross),
             std::move(join_expression_actions),
             output_columns,
-            std::unordered_map<String, const ActionsDAG::Node *>{},
+            UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
             settings[Setting::join_use_nulls],
             JoinSettings(settings, context.planner_context->getQueryContext()->getJoinAnalyzeMode()),
             SortingStep::Settings(settings));
@@ -789,7 +797,7 @@ QueryPlan decorrelateQueryPlan(
         /// Add CROSS JOIN to combine data streams from left and right plans.
         QueryPlan result_plan;
 
-        std::vector<QueryPlanPtr> plans;
+        QueryPlanPtrs plans;
         plans.emplace_back(std::make_unique<QueryPlan>(std::move(lhs_plan)));
         plans.emplace_back(std::make_unique<QueryPlan>(std::move(rhs_plan)));
 
@@ -999,7 +1007,7 @@ QueryPlan decorrelateQueryPlan(
 
         /// A UnionStep can have any number of inputs; every arm must be decorrelated.
         SharedHeaders query_plans_headers;
-        std::vector<QueryPlanPtr> child_plans;
+        QueryPlanPtrs child_plans;
         query_plans_headers.reserve(node->children.size());
         child_plans.reserve(node->children.size());
         for (auto * child : node->children)
@@ -1076,13 +1084,16 @@ QueryPlan decorrelateQueryPlan(
             const auto * marker_node = &filter_dag.findInOutputs(marker_name);
             bool has_folded_filters = false;
 
-            auto marker_type = std::make_shared<DataTypeUInt8>();
+            auto marker_type = make_intrusive<DataTypeUInt8>();
             for (size_t aggregate_index = 0; aggregate_index < new_aggregates.size(); ++aggregate_index)
             {
                 auto & aggregate = new_aggregates[aggregate_index];
                 if (aggregate.function->getName().ends_with("If") && !aggregate.argument_names.empty())
                 {
                     const auto & filter_type = aggregate.function->getArgumentTypes().back();
+                    /// A `Nullable(Nothing)` condition passes no row, the filler rows included.
+                    if (filter_type->onlyNull())
+                        continue;
                     const auto & filter_node = filter_dag.findInOutputs(aggregate.argument_names.back());
                     const auto * combined = &filter_dag.addFunction(
                         FunctionFactory::instance().get("and", query_context), {&filter_node, marker_node}, {});
@@ -1223,6 +1234,7 @@ QueryPlan decorrelateQueryPlan(
 
         auto result_step = std::make_unique<LimitByStep>(
             input_header,
+            LimitByStep::Settings::forInternalStep(context.planner_context->getQueryContext()->getSettingsRef()),
             limit_step->getLimit(),
             limit_step->getOffset(),
             std::move(limit_by_columns),
@@ -1249,6 +1261,7 @@ QueryPlan decorrelateQueryPlan(
 
         auto result_step = std::make_unique<LimitByStep>(
             input_header,
+            LimitByStep::Settings::forInternalStep(context.planner_context->getQueryContext()->getSettingsRef()),
             std::numeric_limits<UInt64>::max(),
             offset_step->getOffset(),
             std::move(limit_by_columns));
@@ -1359,7 +1372,7 @@ void buildExistsResultExpression(
 )
 {
     ActionsDAG dag(query_plan.getCurrentHeader()->getNamesAndTypesList());
-    auto result_type = std::make_shared<DataTypeUInt8>();
+    auto result_type = make_intrusive<DataTypeUInt8>();
     auto column = result_type->createColumnConst(0, 1);
     const auto * exists_result = &dag.materializeNode(dag.addColumn(std::move(column), result_type, correlated_subquery.action_node_name));
 
@@ -1526,10 +1539,10 @@ QueryPlan buildLogicalJoinForLateral(
         lhs_plan_header->getColumnsWithTypeAndName(),
         rhs_plan_header->getColumnsWithTypeAndName());
 
-    std::vector<JoinActionRef> predicates;
+    VectorWithMemoryTracking<JoinActionRef> predicates;
     for (const auto & column_name : correlated_subquery.correlated_column_identifiers)
     {
-        std::vector<JoinActionRef> eq_arguments;
+        VectorWithMemoryTracking<JoinActionRef> eq_arguments;
         eq_arguments.push_back(join_expression_actions.findNode(get_lhs_column_name(column_name), /* is_input= */ true));
         eq_arguments.push_back(join_expression_actions.findNode(get_rhs_column_name(column_name), /* is_input= */ true));
         /// The keys match an outer row to its correlated domain tuple, not the user's `=` predicate: an outer row
@@ -1556,7 +1569,7 @@ QueryPlan buildLogicalJoinForLateral(
         JoinOperator(join_kind_to_use, JoinStrictness::All, JoinLocality::Unspecified, std::move(predicates)),
         std::move(join_expression_actions),
         output_columns,
-        std::unordered_map<String, const ActionsDAG::Node *>{},
+        UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         use_nulls,
         JoinSettings(settings, planner_context->getQueryContext()->getJoinAnalyzeMode()),
         SortingStep::Settings(settings));
@@ -1588,7 +1601,7 @@ QueryPlan buildLogicalJoinForLateral(
 
     QueryPlan result_plan;
 
-    std::vector<QueryPlanPtr> plans;
+    QueryPlanPtrs plans;
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(lhs_plan)));
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(rhs_plan)));
 
@@ -1601,7 +1614,8 @@ QueryPlan buildLogicalJoin(
     QueryPlan input_stream_plan,
     QueryPlan decorrelated_plan,
     const CorrelatedSubquery & correlated_subquery,
-    bool uses_in_memory_buffer
+    bool uses_in_memory_buffer,
+    bool uses_correlated_domain
 )
 {
     auto lhs_plan_header = decorrelated_plan.getCurrentHeader();
@@ -1658,13 +1672,17 @@ QueryPlan buildLogicalJoin(
         lhs_plan_header->getColumnsWithTypeAndName(),
         rhs_plan_header->getColumnsWithTypeAndName());
 
-    std::vector<JoinActionRef> predicates;
+    VectorWithMemoryTracking<JoinActionRef> predicates;
     for (const auto & column_name : correlated_subquery.correlated_column_identifiers)
     {
-        std::vector<JoinActionRef> eq_arguments;
+        VectorWithMemoryTracking<JoinActionRef> eq_arguments;
         eq_arguments.push_back(join_expression_actions.findNode(get_lhs_column_name(column_name), /* is_input= */ true));
         eq_arguments.push_back(join_expression_actions.findNode(get_rhs_column_name(column_name), /* is_input= */ true));
-        auto eq_node = JoinActionRef::transform(eq_arguments, JoinActionRef::AddFunction(JoinConditionOperator::Equals));
+        /// A `NULL` domain value has its own evaluation of the subquery, which must match the outer rows with `NULL`.
+        auto key_operator = uses_correlated_domain && isNullableOrLowCardinalityNullable(eq_arguments.front().getType())
+            ? JoinConditionOperator::NullSafeEquals
+            : JoinConditionOperator::Equals;
+        auto eq_node = JoinActionRef::transform(eq_arguments, JoinActionRef::AddFunction(key_operator));
         predicates.push_back(std::move(eq_node));
     }
 
@@ -1677,7 +1695,7 @@ QueryPlan buildLogicalJoin(
         JoinOperator(join_kind_to_use, JoinStrictness::Any, JoinLocality::Unspecified, std::move(predicates)),
         std::move(join_expression_actions),
         output_columns,
-        std::unordered_map<String, const ActionsDAG::Node *>{},
+        UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         /*join_use_nulls=*/false,
         JoinSettings(settings, planner_context->getQueryContext()->getJoinAnalyzeMode()),
         SortingStep::Settings(settings));
@@ -1715,7 +1733,7 @@ QueryPlan buildLogicalJoin(
 
     QueryPlan result_plan;
 
-    std::vector<QueryPlanPtr> plans;
+    QueryPlanPtrs plans;
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(lhs_plan)));
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(rhs_plan)));
 
@@ -1856,7 +1874,8 @@ void buildQueryPlanForCorrelatedSubquery(
                 std::move(context.query_plan),
                 std::move(decorrelated_plan),
                 correlated_subquery,
-                context.uses_in_memory_buffer);
+                context.uses_in_memory_buffer,
+                context.uses_correlated_domain);
             break;
         }
         case CorrelatedSubqueryKind::EXISTS:
@@ -1869,7 +1888,7 @@ void buildQueryPlanForCorrelatedSubquery(
             /// It may also result in non-correlated subquery plan
             /// Example:
             /// SELECT * FROM numbers(1) WHERE EXISTS (SELECT a = number FROM table)
-            if (optimizePlanForExists(correlated_query_plan))
+            if (optimizePlanForExists(correlated_query_plan, /*is_correlated=*/true))
             {
                 /// Subquery always produces at least 1 row.
                 buildExistsResultExpression(query_plan, correlated_subquery, /*project_only_correlated_columns=*/false);
@@ -1906,7 +1925,8 @@ void buildQueryPlanForCorrelatedSubquery(
                 std::move(context.query_plan),
                 std::move(decorrelated_plan),
                 correlated_subquery,
-                context.uses_in_memory_buffer);
+                context.uses_in_memory_buffer,
+                context.uses_correlated_domain);
             break;
         }
         case CorrelatedSubqueryKind::LATERAL_JOIN:

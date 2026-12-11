@@ -93,6 +93,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int SYNTAX_ERROR;
+    extern const int NO_DATA_TO_INSERT;
 }
 
 LocalConnection::LocalConnection(ContextPtr context_, ReadBuffer * in_, bool send_progress_, bool send_profile_events_, const String & server_display_name_)
@@ -268,6 +269,9 @@ void LocalConnection::sendQuery(
     const std::vector<String> & /*external_roles*/,
     std::function<void(const Progress &)> process_progress_callback)
 {
+    /// In case the client did not report releasing the output of the previous query.
+    finished_query_scope = {};
+
     /// Last query may not have been finished or cancelled due to exception on client side.
     if (state && !state->is_finished && !state->is_cancelled)
         sendCancel();
@@ -564,6 +568,12 @@ void LocalConnection::sendQuery(
         }
 
         chassert(in, "ReadBuffer should be initialized");
+        if (in->isCanceled())
+        {
+            /// Deliver the exception instead of the sample block, otherwise the client sends the data itself.
+            next_packet_type.reset();
+            throw Exception(ErrorCodes::NO_DATA_TO_INSERT, "No data to insert");
+        }
 
         auto source = context->getInputFormat(
             current_format,
@@ -668,6 +678,13 @@ void LocalConnection::sendQueryPlan(const QueryPlan &)
 
 void LocalConnection::sendData(const Block & block, const String &, bool)
 {
+    /// Data sent to the server always has columns.
+    if (block.columns() == 0 && block.rows() > 0)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot send a block of {} rows without columns as data to the server",
+            block.rows());
+
     if (block.empty())
         return;
 
@@ -749,8 +766,18 @@ void LocalConnection::finishQuery()
     }
 
     state->io.onFinish();
-    state.reset();
+    resetEndedQueryState();
     last_sent_snapshots.clear();
+}
+
+void LocalConnection::resetEndedQueryState()
+{
+    /// The state of the query is freed while the thread is still attached to it.
+    QueryScope query_scope = std::move(state->query_scope_holder);
+    const bool client_output_created = state->client_output_created;
+    state.reset();
+    if (client_output_created)
+        finished_query_scope = std::move(query_scope);
 }
 
 bool LocalConnection::poll(size_t)
@@ -1056,6 +1083,9 @@ Packet LocalConnection::receivePacket()
         {
             packet.exception.reset(state->exception->clone());
             next_packet_type.reset();
+            /// An exception is the last packet of the query, as `EndOfStream` is.
+            resetEndedQueryState();
+            last_sent_snapshots.clear();
             break;
         }
         case Protocol::Server::Progress:

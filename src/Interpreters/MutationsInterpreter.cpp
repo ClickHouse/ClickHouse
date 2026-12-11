@@ -1,5 +1,8 @@
+#include <set>
+
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
@@ -30,6 +33,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/CountAffectedRowsStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
@@ -47,9 +51,12 @@
 #include <Interpreters/PreparedSets.h>
 #include <Storages/MergeTree/MergeTreeSequentialSource.h>
 #include <Processors/Sources/ThrowingExceptionSource.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/HashUtils.h>
 #include <Analyzer/Identifier.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/QueryNode.h>
@@ -64,15 +71,17 @@
 #include <Planner/Planner.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/CollectTableExpressionData.h>
-#include <Planner/CollectMaterializedCTE.h>
 #include <Planner/Utils.h>
 #include <Interpreters/Context.h>
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Common/logger_useful.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <span>
+#include <unordered_set>
 
 namespace ProfileEvents
 {
@@ -87,10 +96,7 @@ namespace Setting
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
     extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsUInt64 interactive_delay;
-    extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsNonZeroUInt64 max_block_size;
-    extern const SettingsUInt64 max_rows_to_transfer;
-    extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsBool use_concurrency_control;
     extern const SettingsSetOperationMode union_default_mode;
     extern const SettingsSetOperationMode intersect_default_mode;
@@ -140,7 +146,9 @@ void checkNoRowPolicyForSetOperands(
             if (const auto * table_identifier = right_operand->as<ASTTableIdentifier>())
             {
                 auto resolved = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-                    Identifier(table_identifier->name_parts), context);
+                    Identifier(table_identifier->name_parts),
+                    context,
+                    /*allow_compound_table_identifier_qualification=*/ false); /// Read as the mutation will read them.
                 if (!resolved.resolved_identifier && throw_if_unresolved)
                     throw Exception(
                         ErrorCodes::UNKNOWN_TABLE,
@@ -197,7 +205,7 @@ ASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, co
     for (const MutationCommand & command : commands)
     {
         auto alter = command.ast();
-        if (ASTPtr condition = getPartitionAndPredicateExpressionForMutationCommand(alter.get(), storage, context))
+        if (ASTPtr condition = getPartitionAndPredicateExpressionForMutationCommand(alter.get(), command.partition_ids, storage, context))
             conditions.push_back(std::move(condition));
     }
 
@@ -218,19 +226,116 @@ ASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, co
 namespace
 {
 
-QueryTreeNodePtr prepareQueryAffectedQueryTree(const std::vector<MutationCommand> & commands, const StoragePtr & storage, ContextPtr context)
+/// Builds the expression that counts the rows deleted by each command: a map from the 1-based index of a command to the
+/// number of rows it deletes. A row is counted for the first command that deletes it, and a row already deleted by a
+/// lightweight delete is not counted. The expression is
+/// sumMap([multiIf(NOT isZeroOrNull(condition_1), 1, NOT isZeroOrNull(condition_2), 2, ..., 0)], [_row_exists])
+ASTPtr makeDeletedRowsByCommandsExpression(const std::vector<MutationCommand> & commands, const StoragePtr & storage, ContextPtr context)
+{
+    /// A condition equal to an earlier one deletes no row first, so it gets no branch, and its count stays 0. Otherwise many
+    /// mutations with the same condition would exceed `max_temporary_columns`, as each branch adds a constant.
+    SetWithMemoryTracking<IASTHash> seen_conditions;
+    auto multi_if = makeASTFunction("multiIf");
+    for (size_t i = 0; i < commands.size(); ++i)
+    {
+        const auto alter = commands[i].ast();
+        auto condition = getPartitionAndPredicateExpressionForMutationCommand(alter.get(), commands[i].partition_ids, storage, context);
+        if (!condition)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A DELETE mutation command has no condition");
+        if (!seen_conditions.emplace(condition->getTreeHash(/*ignore_aliases=*/ true)).second)
+            continue;
+
+        multi_if->arguments->children.push_back(makeASTFunction("not", makeASTFunction("isZeroOrNull", std::move(condition))));
+        multi_if->arguments->children.push_back(make_intrusive<ASTLiteral>(static_cast<UInt64>(i + 1)));
+    }
+    multi_if->arguments->children.push_back(make_intrusive<ASTLiteral>(static_cast<UInt64>(0)));
+
+    auto command_indices = makeASTFunction("array", std::move(multi_if));
+    auto existing_rows = makeASTFunction("array", make_intrusive<ASTIdentifier>(RowExistsColumn::name));
+    return makeASTFunction("sumMap", std::move(command_indices), std::move(existing_rows));
+}
+
+enum class QueryAffectedResult : uint8_t
+{
+    Count,
+    DeletedRowsByCommands,
+};
+
+/// Builds the query that reads the rows of the storage matched by any of the commands. It selects their number,
+/// or the rows deleted by each command if asked for.
+QueryTreeNodePtr prepareQueryAffectedQueryTree(
+    const std::vector<MutationCommand> & commands,
+    const StoragePtr & storage,
+    ContextPtr context,
+    QueryAffectedResult result = QueryAffectedResult::Count)
 {
     auto ast = prepareQueryAffectedAST(commands, storage, context);
+    if (result == QueryAffectedResult::DeletedRowsByCommands)
+        ast->as<ASTSelectQuery &>().select()->children = {makeDeletedRowsByCommandsExpression(commands, storage, context)};
     auto query_tree = buildQueryTree(ast, context);
 
     auto & query_node = query_tree->as<QueryNode &>();
     query_node.getJoinTreeNode() = std::make_shared<TableNode>(storage, context);
 
     QueryTreePassManager query_tree_pass_manager(context);
-    addQueryTreePasses(query_tree_pass_manager);
+    /// Mutation commands are stored SQL: read table names in them as written.
+    addQueryTreePasses(
+        query_tree_pass_manager,
+        /*only_analyze=*/ false,
+        /*positional_arguments_already_resolved=*/ false,
+        /*replaced_storage=*/ nullptr,
+        /*view_source_in_subqueries=*/ false,
+        /*allow_compound_table_identifier_qualification=*/ false);
     query_tree_pass_manager.run(query_tree);
 
     return query_tree;
+}
+
+/// Executes the query for the rows affected by the commands and returns its block of one row, or an empty block if the
+/// query returns no rows.
+Block executeQueryAffected(
+    const QueryTreeNodePtr & select_query_tree,
+    ContextPtr context,
+    const std::function<void(const Progress & value)> & check_operation_is_not_cancelled,
+    const std::function<void()> & on_exception)
+{
+    InterpreterSelectQueryAnalyzer interpreter(
+        select_query_tree, context, SelectQueryOptions().ignoreLimits().allowCompoundTableIdentifierQualification(false));
+    BlockIO io = interpreter.execute();
+
+    PullingAsyncPipelineExecutor executor(io.pipeline);
+    io.pipeline.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
+    /// It's actually not a progress callback, but a cancellation check.
+    io.pipeline.setProgressCallback(check_operation_is_not_cancelled);
+    executor.setExceptionCallback(on_exception);
+    /// Read progress is reported only by sources, so also poll the check while the pipeline works without reading.
+    executor.setCancelCallback(
+        [&executor, &check_operation_is_not_cancelled]
+        {
+            try
+            {
+                check_operation_is_not_cancelled(Progress{});
+            }
+            catch (...)
+            {
+                /// Stop and join the pipeline here: `cancel` rethrows the pipeline's pending exception, which the destructor would log.
+                executor.cancel();
+                throw;
+            }
+            return false;
+        },
+        std::max(UInt64(100), context->getSettingsRef()[Setting::interactive_delay] / 1000));
+
+    Block block;
+    while (block.rows() == 0 && executor.pull(block));
+
+    if (block.rows() > 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The query for the rows affected by a mutation returned {} rows, not 1", block.rows());
+
+    Block tmp_block;
+    while (executor.pull(tmp_block));
+
+    return block;
 }
 
 NameSet getColumnsRequiredToRecalculateTTL(const StorageInMemoryMetadata & metadata)
@@ -240,8 +345,13 @@ NameSet getColumnsRequiredToRecalculateTTL(const StorageInMemoryMetadata & metad
     auto add = [&](const TTLDescription & ttl)
     {
         for (const auto & column : ttl.expression_columns)
-            if (columns.hasPhysical(column.name))
-                res.insert(column.name);
+        {
+            /// The expression may read a subcolumn (`t.d`), which is stored as part of its parent column.
+            auto column_in_storage = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column.name);
+            const auto & name_in_storage = column_in_storage ? column_in_storage->getNameInStorage() : column.name;
+            if (columns.hasPhysical(name_in_storage))
+                res.insert(name_in_storage);
+        }
     };
 
     if (metadata.hasRowsTTL())
@@ -328,7 +438,15 @@ IsStorageTouched isStorageTouchedByMutations(
                 return all_rows;
             }
 
-            if (alter->partition)
+            /// The partitions of a scoped command were resolved when the mutation entry was created or
+            /// loaded; reading them here keeps this answer consistent with the filter the command is
+            /// executed with, and evaluates no user SQL.
+            if (command.partition_ids)
+            {
+                if (command.partition_ids->contains(source_part->info.getPartitionId()))
+                    all_commands_can_be_skipped = false;
+            }
+            else if (alter->partition)
             {
                 const String partition_id = storage_from_part->getPartitionIDFromQuery(ASTPtr(alter->partition), context);
                 if (partition_id == source_part->info.getPartitionId())
@@ -357,42 +475,9 @@ IsStorageTouched isStorageTouchedByMutations(
         return no_rows;
 
     auto select_query_tree = prepareQueryAffectedQueryTree(commands, storage_from_part, context);
-    InterpreterSelectQueryAnalyzer interpreter(select_query_tree, context, SelectQueryOptions().ignoreLimits());
-    BlockIO io = interpreter.execute();
-
-    PullingAsyncPipelineExecutor executor(io.pipeline);
-    io.pipeline.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
-    /// It's actually not a progress callback, but a cancellation check.
-    io.pipeline.setProgressCallback(check_operation_is_not_cancelled);
-    executor.setExceptionCallback(std::move(on_exception));
-    /// Read progress is reported only by sources, so also poll the check while the pipeline works without reading.
-    executor.setCancelCallback(
-        [&executor, &check_operation_is_not_cancelled]
-        {
-            try
-            {
-                check_operation_is_not_cancelled(Progress{});
-            }
-            catch (...)
-            {
-                /// Stop and join the pipeline here: `cancel` rethrows the pipeline's pending exception, which the destructor would log.
-                executor.cancel();
-                throw;
-            }
-            return false;
-        },
-        std::max(UInt64(100), context->getSettingsRef()[Setting::interactive_delay] / 1000));
-
-    Block block;
-    while (block.rows() == 0 && executor.pull(block));
-
+    const Block block = executeQueryAffected(select_query_tree, context, check_operation_is_not_cancelled, on_exception);
     if (!block.rows())
         return no_rows;
-    if (block.rows() != 1)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "count() expression returned {} rows, not 1", block.rows());
-
-    Block tmp_block;
-    while (executor.pull(tmp_block));
 
     auto count = (*block.getByName("count()").column)[0].safeGet<UInt64>();
     ProfileEvents::increment(ProfileEvents::MutationAffectedRowsUpperBound, count);
@@ -403,14 +488,180 @@ IsStorageTouched isStorageTouchedByMutations(
     return result;
 }
 
+/// Counts the rows deleted by each command without reading the part, for a part whose existing rows are all
+/// deleted. This is possible for one command, or when the conditions up to the first true one are literals. Returns nothing
+/// otherwise. The conditions are not evaluated.
+static std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsWithoutReadingPart(UInt64 rows_count, const std::vector<MutationCommand> & commands)
+{
+    chassert(std::ranges::all_of(commands, [](const auto & command) { return command.type == MutationCommand::DELETE; }), "Only DELETE commands can be counted");
+
+    VectorWithMemoryTracking<UInt64> deleted_rows_by_command(commands.size(), 0);
+    if (commands.empty())
+        return deleted_rows_by_command;
+
+    if (commands.size() == 1)
+    {
+        deleted_rows_by_command[0] = rows_count;
+        return deleted_rows_by_command;
+    }
+
+    /// The first true literal, e.g. `WHERE 1`, deletes all rows, and the commands after it delete none, whatever their conditions are.
+    /// Only literals are looked at, so that counting cannot fail the mutation.
+    std::optional<size_t> first_deleting_command;
+    for (size_t i = 0; i < commands.size() && !first_deleting_command; ++i)
+    {
+        const auto alter = commands[i].ast();
+        const auto * literal = (alter->partition || alter->partitions) ? nullptr : typeid_cast<const ASTLiteral *>(alter->predicate);
+        if (!literal)
+            return std::nullopt;
+
+        /// A literal condition is an integer, a boolean, NULL or a floating-point number: with any other type the mutation fails
+        /// before it gets here. A row is deleted unless the condition is zero or NULL, so NULL deletes no rows and NaN deletes all.
+        const Field & value = literal->value;
+        switch (value.getType())
+        {
+            case Field::Types::Null: break;
+            case Field::Types::UInt64: if (value.safeGet<UInt64>() != 0) first_deleting_command = i; break;
+            case Field::Types::Int64: if (value.safeGet<Int64>() != 0) first_deleting_command = i; break;
+            case Field::Types::Float64: if (value.safeGet<Float64>() != 0) first_deleting_command = i; break;
+            case Field::Types::Bool: if (value.safeGet<bool>()) first_deleting_command = i; break;
+            default: return std::nullopt;
+        }
+    }
+
+    if (first_deleting_command)
+        deleted_rows_by_command[*first_deleting_command] = rows_count;
+    return deleted_rows_by_command;
+}
+
+/// Counts the rows deleted by each command by reading the part with one more query. Rows already deleted by a lightweight
+/// delete are not counted. Returns nothing if the rows cannot be counted.
+static std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsByReadingPart(
+    MergeTreeData::DataPartPtr source_part,
+    MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
+    const std::vector<MutationCommand> & commands,
+    ContextPtr context,
+    const std::function<void(const Progress & value)> & check_operation_is_not_cancelled)
+{
+    chassert(std::ranges::all_of(commands, [](const auto & command) { return command.type == MutationCommand::DELETE; }), "Only DELETE commands can be counted");
+
+    /// The query evaluates the conditions again, after the check that all rows of the part are deleted. A nondeterministic
+    /// condition, e.g. with `rand` or a subquery, may match other rows each time, so the counts could disagree with the rows
+    /// that are deleted.
+    for (const auto & command : commands)
+    {
+        const auto nondeterministic = findFirstNonDeterministicFunction(command, context);
+        if (nondeterministic.nondeterministic_function_name || nondeterministic.subquery)
+            return std::nullopt;
+    }
+
+    VectorWithMemoryTracking<UInt64> deleted_rows_by_command(commands.size(), 0);
+
+    auto storage_from_part = std::make_shared<StorageFromMergeTreeDataPart>(source_part, mutations_snapshot);
+    auto select_query_tree
+        = prepareQueryAffectedQueryTree(commands, storage_from_part, context, QueryAffectedResult::DeletedRowsByCommands);
+    Block block;
+    try
+    {
+        /// Nothing is done on an exception: a failure of the count must not cancel the mutation.
+        block = executeQueryAffected(select_query_tree, context, check_operation_is_not_cancelled, /*on_exception=*/ [] {});
+    }
+    catch (...)
+    {
+        /// A condition can throw for a row that another command deletes anyway, and the caller evaluates no condition
+        /// if the rows are not counted. The same holds for any other failure of the count, e.g. a memory limit or
+        /// a read error. A cancelled operation and a logical error are still thrown.
+        check_operation_is_not_cancelled(Progress{});
+        if (getCurrentExceptionCode() == ErrorCodes::LOGICAL_ERROR)
+            throw;
+
+        tryLogCurrentException(
+            getLogger("MutationsInterpreter"),
+            fmt::format("Cannot count the rows deleted from part {} by each mutation command, they are not counted", source_part->name),
+            LogsLevel::warning);
+        return std::nullopt;
+    }
+
+    if (!block.rows())
+        return deleted_rows_by_command;
+
+    const auto deleted_rows_map = (*block.getByPosition(0).column)[0].safeGet<Tuple>();
+    const auto & command_indices = deleted_rows_map[0].safeGet<Array>();
+    const auto & deleted_rows = deleted_rows_map[1].safeGet<Array>();
+    for (size_t i = 0; i < command_indices.size(); ++i)
+    {
+        const auto command_index = command_indices[i].safeGet<UInt64>();
+        if (command_index == 0 || command_index > commands.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected index {} of a DELETE command, there are {} commands", command_index, commands.size());
+        deleted_rows_by_command[command_index - 1] = deleted_rows[i].safeGet<UInt64>();
+    }
+    return deleted_rows_by_command;
+}
+
+std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsOfFullyDeletedPart(
+    MergeTreeData::DataPartPtr source_part,
+    MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
+    const AlterConversions & alter_conversions,
+    const std::vector<MutationCommand> & commands,
+    ContextPtr context,
+    const std::function<void(const Progress & value)> & check_operation_is_not_cancelled)
+{
+    /// With a lightweight delete, the row count of the part includes the rows that are already deleted, so the part has to be read.
+    const bool has_lightweight_delete = source_part->hasLightweightDelete() || alter_conversions.hasLightweightDelete();
+    if (!has_lightweight_delete)
+    {
+        if (auto deleted_rows_by_command = tryCountDeletedRowsWithoutReadingPart(source_part->rows_count, commands))
+            return deleted_rows_by_command;
+    }
+
+    return tryCountDeletedRowsByReadingPart(source_part, mutations_snapshot, commands, context, check_operation_is_not_cancelled);
+}
+
 ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
     const ASTAlterCommand * alter,
+    const std::optional<NameSet> & resolved_partition_ids,
     const StoragePtr & storage,
     ContextPtr context
 )
 {
     ASTPtr partition_predicate_as_ast_func;
-    if (alter && alter->partitions)
+
+    /// The partitions of a command scoped with `IN PARTITION` are resolved exactly once, when the
+    /// mutation entry is created or loaded (`MergeTreeData::resolvePartitionIdsOfScopedCommands`), and
+    /// they are the source of truth here. A partition expression is arbitrary user SQL, so evaluating it
+    /// again would let the rows the mutation touches drift from the ones the pending on-the-fly reads
+    /// have already been answering from, and the expression may even contain a subquery over the table
+    /// that is being read. The expression is evaluated below only for an entry left unresolved.
+    if (resolved_partition_ids)
+    {
+        /// Ordered, so that the built filter does not depend on the iteration order of the set.
+        const std::set<String> partition_ids(resolved_partition_ids->begin(), resolved_partition_ids->end());
+
+        if (partition_ids.empty())
+        {
+            /// Unreachable, as `isCommandScopedToPartitions` requires at least one partition; an engaged
+            /// but empty set matches no partition here, as it does in the other consumers of the ids.
+            partition_predicate_as_ast_func = make_intrusive<ASTLiteral>(Field(UInt8(0)));
+        }
+        else if (partition_ids.size() == 1)
+        {
+            partition_predicate_as_ast_func = makeASTOperator("equals",
+                        make_intrusive<ASTIdentifier>("_partition_id"),
+                        make_intrusive<ASTLiteral>(*partition_ids.begin())
+            );
+        }
+        else
+        {
+            auto func = makeASTFunction("in");
+            func->arguments->children.push_back(make_intrusive<ASTIdentifier>("_partition_id"));
+            auto tuple_func = makeASTFunction("tuple");
+            for (const auto & partition_id : partition_ids)
+                tuple_func->arguments->children.push_back(make_intrusive<ASTLiteral>(partition_id));
+            func->arguments->children.push_back(std::move(tuple_func));
+            partition_predicate_as_ast_func = std::move(func);
+        }
+    }
+    else if (alter && alter->partitions)
     {
         auto resolved_storage = resolveStorageProxyLoading(storage);
         auto storage_merge_tree = castStorage<MergeTreeData>(resolved_storage, DeferredTable::Load);
@@ -632,8 +883,14 @@ MutationsInterpreter::MutationsInterpreter(
     auto persistent_virtuals = metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList();
     NameSet available_columns_set(available_columns.begin(), available_columns.end());
 
+    /// `CLEAR COLUMN` of `_block_number` / `_block_offset` removes both of them from the part, so a rewrite of the part must not keep their stored values.
+    const bool clears_block_columns = std::ranges::any_of(commands, [&](const MutationCommand & command) { return command.isClearOfBlockColumns(*metadata_snapshot); });
+
     for (const auto & column : persistent_virtuals)
     {
+        if (clears_block_columns && (column.name == BlockNumberColumn::name || column.name == BlockOffsetColumn::name))
+            continue;
+
         if (part_columns.has(column.name) && !available_columns_set.contains(column.name))
             available_columns.push_back(column.name);
     }
@@ -661,6 +918,14 @@ MutationsInterpreter::MutationsInterpreter(
     /// Mutation source reads build a synthetic `SELECT` without a table expression,
     /// so parallel replicas must not be used for them.
     new_context->setSetting("enable_parallel_replicas", Field(0));
+    /// Mutation commands are stored SQL: read table names in them as written.
+    new_context->setAllowCompoundTableIdentifierQualification(false);
+    /// A mutation runs locally, its set subqueries too.
+    new_context->setSetting("make_distributed_plan", Field(0));
+    /// `JOIN` -> `IN` in a set subquery would make the right side of the join the source of a new set,
+    /// which index analysis can build before the subquery materializes the CTEs and builds the sets that
+    /// the source reads.
+    new_context->setSetting("query_plan_convert_join_to_in", Field(0));
 
     context = std::move(new_context);
 }
@@ -683,9 +948,6 @@ static NameSet getKeyColumns(const MutationsInterpreter::Source & source, const 
     if (!merge_tree_data->merging_params.sign_column.empty())
         key_columns.insert(merge_tree_data->merging_params.sign_column);
 
-    if (!merge_tree_data->merging_params.version_column.empty())
-        key_columns.insert(merge_tree_data->merging_params.version_column);
-
     return key_columns;
 }
 
@@ -703,7 +965,7 @@ static void validateUpdateColumns(
     const auto & storage_columns = storage_snapshot->metadata->columns;
     const auto & virtual_columns = storage_snapshot->metadata->virtuals;
 
-    /// The sign and version columns may be subcolumns, so recomputing the column they belong to changes them as well.
+    /// The sign column may be a subcolumn, so recomputing the column it belongs to changes it as well.
     for (const auto & key_column : key_columns)
     {
         if (auto column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, key_column))
@@ -829,7 +1091,9 @@ void MutationsInterpreter::prepare(bool dry_run)
     /// first command scan so their MATERIALIZED closure can be seeded into dependency analysis
     /// below, before the per-command stage loop runs.
     NameSet clear_column_names;
-    bool materialize_ttl_recalculate_only = source.materializeTTLRecalculateOnly();
+    bool materialize_ttl_recalculate_only = settings.merge_tree_settings
+        ? (*settings.merge_tree_settings)[MergeTreeSetting::materialize_ttl_recalculate_only]
+        : source.materializeTTLRecalculateOnly();
     bool has_lightweight_delete_materialization = false;
     bool has_rewrite_parts = false;
     bool has_clear_column = false;
@@ -845,7 +1109,7 @@ void MutationsInterpreter::prepare(bool dry_run)
         if (command.type == MutationCommand::REWRITE_PARTS)
             has_rewrite_parts = true;
 
-        if (command.type == MutationCommand::DROP_COLUMN && command.clear)
+        if (command.type == MutationCommand::DROP_COLUMN && command.clear && !command.isClearOfBlockColumns(*metadata_snapshot))
         {
             has_clear_column = true;
             clear_column_names.insert(command.column_name);
@@ -1129,7 +1393,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             }
 
             auto alter = command.ast();
-            if (auto filter = getPartitionAndPredicateExpressionForMutationCommand(alter.get()))
+            if (auto filter = getPartitionAndPredicateExpressionForMutationCommand(alter.get(), command.partition_ids))
                 all_filters.push_back(std::move(filter));
         }
 
@@ -1161,9 +1425,12 @@ void MutationsInterpreter::prepare(bool dry_run)
             if (!settings.return_mutated_rows)
             {
                 auto alter = command.ast();
-                auto predicate = getPartitionAndPredicateExpressionForMutationCommand(alter.get());
+                auto predicate = getPartitionAndPredicateExpressionForMutationCommand(alter.get(), command.partition_ids);
                 predicate = makeASTFunction("isZeroOrNull", predicate);
                 stages.back().filters.push_back(predicate);
+
+                if (command.command_identifier)
+                    stages.back().affected_rows_counting.addDeleteCommand(*command.command_identifier);
             }
 
             /// ALTER DELETE can change the number of rows in the part, so we need to rebuild indexes and projection
@@ -1188,7 +1455,11 @@ void MutationsInterpreter::prepare(bool dry_run)
             /// For a single command with returned mutated rows it is already checked by the prefilter.
             ASTPtr base_condition = condition_checked_by_prefilter
                 ? nullptr
-                : getPartitionAndPredicateExpressionForMutationCommand(alter.get());
+                : getPartitionAndPredicateExpressionForMutationCommand(alter.get(), command.partition_ids);
+
+            /// The stage has no other update commands: a stage with updated columns is followed by a new stage.
+            if (!settings.return_mutated_rows && command.command_identifier)
+                stages.back().affected_rows_counting.addUpdateCommand(*command.command_identifier, base_condition->clone());
 
             for (const auto & [column_name, update_expr] : column_to_update)
             {
@@ -1480,9 +1751,10 @@ void MutationsInterpreter::prepare(bool dry_run)
                 throw Exception(ErrorCodes::INCORRECT_QUERY, "Cannot MATERIALIZE TTL as there is no TTL set for table {}", source.getStorage()->getStorageID().getNameForLogs());
 
             mutation_kind.set(MutationKind::MUTATE_OTHER);
-            bool suitable_for_ttl_optimization = source.getMergeTreeData()
-                && (*source.getMergeTreeData()->getSettings())[MergeTreeSetting::ttl_only_drop_parts]
-                && metadata_snapshot->hasOnlyRowsTTL();
+            const bool ttl_only_drop_parts = settings.merge_tree_settings
+                ? (*settings.merge_tree_settings)[MergeTreeSetting::ttl_only_drop_parts]
+                : source.getMergeTreeData() && (*source.getMergeTreeData()->getSettings())[MergeTreeSetting::ttl_only_drop_parts];
+            const bool suitable_for_ttl_optimization = ttl_only_drop_parts && metadata_snapshot->hasOnlyRowsTTL();
 
             if (materialize_ttl_recalculate_only || suitable_for_ttl_optimization)
             {
@@ -1647,6 +1919,13 @@ void MutationsInterpreter::prepare(bool dry_run)
                     }
                 }
             }
+        }
+        else if (command.isClearOfBlockColumns(*metadata_snapshot))
+        {
+            /// `MutateTask` removes `_block_number` and `_block_offset` from the part, together with the indices and
+            /// projections that use them. Rebuilding them with the default value of the column, as below, would make
+            /// them wrong: the part reads the columns as `min_block` and `_part_offset`.
+            continue;
         }
         else if (command.type == MutationCommand::DROP_COLUMN && command.clear)
         {
@@ -1874,6 +2153,19 @@ void MutationsInterpreter::prepare(bool dry_run)
             materialized_projections.insert(projection.name);
     }
 
+    /// A mutation that does not rewrite the whole part keeps the lightweight-deleted rows in it,
+    /// so a rebuilt projection needs `_row_exists` to leave them out.
+    const auto & source_part = source.getMergeTreeDataPart();
+    const bool projections_see_deleted_mask = settings.return_all_columns
+        || std::ranges::any_of(stages, [](const Stage & stage)
+            { return stage.affects_all_columns || stage.column_to_updated.contains(RowExistsColumn::name); });
+    if (!materialized_projections.empty() && source_part && source_part->hasLightweightDelete() && !projections_see_deleted_mask)
+    {
+        auto & stage = stages.emplace_back(context);
+        stage.is_readonly = true;
+        stage.column_to_updated.emplace(RowExistsColumn::name, make_intrusive<ASTIdentifier>(RowExistsColumn::name));
+    }
+
     /// Every column emitted by a non-readonly stage is written into the new part at its current
     /// metadata type, so its statistics have to be recomputed rather than carried over from the
     /// source part. `updated_columns` and `changed_columns` do not cover all emitters: MATERIALIZE
@@ -1930,6 +2222,39 @@ void MutationsInterpreter::addStageIfNeeded(std::optional<UInt64> mutation_versi
         auto & stage = stages.emplace_back(context);
         stage.mutation_version = mutation_version;
     }
+}
+
+namespace
+{
+
+/// The index of a command in a stage, from 0 to the number of commands.
+QueryTreeNodePtr makeCommandIndexNode(size_t command_index)
+{
+    return std::make_shared<ConstantNode>(Field(static_cast<UInt64>(command_index)), make_intrusive<DataTypeUInt32>());
+}
+
+/// Returns `multiIf(NOT filter_1, 1, NOT filter_2, 2, ..., 0)`: the 1-based index of the first filter that deletes the row,
+/// or 0 if the row is kept. `multiIf` may evaluate a filter only for the rows kept by the previous filters.
+QueryTreeNodePtr makeDeletingCommandIndexNode(
+    std::span<const QueryTreeNodePtr> filters, const ContextPtr & context)
+{
+    /// A filter equal to an earlier one deletes no row first, so it gets no branch: its index is never returned,
+    /// and its count stays 0. This keeps the number of distinct constants within the number of distinct filters,
+    /// e.g. many mutations with the same condition do not exceed `max_temporary_columns`.
+    QueryTreeNodePtrWithHashSet seen_filters;
+    QueryTreeNodes multi_if_arguments;
+    for (size_t i = 0; i < filters.size(); ++i)
+    {
+        if (!seen_filters.emplace(filters[i]).second)
+            continue;
+
+        multi_if_arguments.push_back(createResolvedFunction(context, "not", {filters[i]}));
+        multi_if_arguments.push_back(makeCommandIndexNode(i + 1));
+    }
+    multi_if_arguments.push_back(makeCommandIndexNode(0));
+    return createResolvedFunction(context, "multiIf", std::move(multi_if_arguments));
+}
+
 }
 
 void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_stages, bool dry_run)
@@ -1991,6 +2316,17 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         }
     }
 
+    /// Since stage loop goes backward, we find the first stage that applies a lightweight delete here
+    std::optional<size_t> first_lightweight_delete_stage;
+    for (size_t i = 0; i < prepared_stages.size(); ++i)
+    {
+        if (prepared_stages[i].column_to_updated.contains(RowExistsColumn::name))
+        {
+            first_lightweight_delete_stage = i;
+            break;
+        }
+    }
+
     /// Now, calculate the chain of actions for each stage except the first.
     /// Do it backwards to propagate information about columns required as input for a stage to the previous stage.
     for (int64_t i = prepared_stages.size() - 1; i >= 0; --i)
@@ -2005,9 +2341,27 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         for (const auto & kv : stage.column_to_updated)
             all_asts->children.push_back(kv.second);
 
+        /// The condition for the rows counted as updated by the update command of the stage.
+        const ASTPtr counted_update_condition = getCountedUpdateCondition(stage);
+
+        /// Add it, so that resolving the expression list keeps the columns it uses among the source columns.
+        if (counted_update_condition)
+            all_asts->children.push_back(counted_update_condition);
+
         /// Add all output columns, so that resolving the expression list keeps them among the source columns.
         for (const auto & column : stage.output_columns)
             all_asts->children.push_back(make_intrusive<ASTIdentifier>(column));
+
+        /// The rows deleted by a lightweight delete of a previous stage are still in this stage, because the deleted mask
+        /// is applied only while reading the part. Such rows are deleted, but they are not counted, so `_row_exists`
+        /// is added to be resolved with the expression list.
+        std::optional<size_t> row_exists_position;
+        if (stage.affected_rows_counting.needToCountDeletedRows() && first_lightweight_delete_stage
+            && static_cast<size_t>(i) > *first_lightweight_delete_stage)
+        {
+            row_exists_position = all_asts->children.size();
+            all_asts->children.push_back(make_intrusive<ASTIdentifier>(RowExistsColumn::name));
+        }
 
         /// Executing scalar subquery on that stage can lead to deadlock
         /// e.g. ALTER referencing the same table in scalar subquery
@@ -2095,7 +2449,32 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             /// correspond 1:1 to all_asts->children.
             /// First num_filters children are the filter expressions.
             QueryTreeNodePtr filter_node;
-            if (num_filters == 1)
+            QueryTreeNodePtr deleting_command_index_node;
+            const auto & affected_rows_counting = stage.affected_rows_counting;
+            if (affected_rows_counting.needToCount() && affected_rows_counting.getNumDeleteCommands() != num_filters)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The number of counted DELETE commands ({}) does not match the number of filters ({}) of a mutation stage",
+                    affected_rows_counting.getNumDeleteCommands(), num_filters);
+
+            if (affected_rows_counting.needToCountDeletedRows())
+            {
+                /// Keep the rows with `deleting_command_index = 0`. The index is 1-based to reserve 0 for the kept rows:
+                /// the filter is a comparison with a constant, and the rows are counted into an array by the index
+                /// without a branch.
+                const auto zero = makeCommandIndexNode(0);
+                const auto & expression_nodes = expression->getChildren();
+
+                deleting_command_index_node
+                    = makeDeletingCommandIndexNode({expression_nodes.data(), num_filters}, execution_context);
+                filter_node = createResolvedFunction(execution_context, "equals", {deleting_command_index_node, zero});
+
+                /// The rows deleted by a lightweight delete of a previous stage are not counted as deleted again,
+                /// so the index is `if(_row_exists, multiIf(NOT filter_1, 1, ..., 0), 0)`. The filter still deletes them.
+                if (row_exists_position)
+                    deleting_command_index_node = createResolvedFunction(
+                        execution_context, "if", {expression_nodes[*row_exists_position], deleting_command_index_node, zero});
+            }
+            else if (num_filters == 1)
             {
                 filter_node = expression->getChildren()[0];
             }
@@ -2125,6 +2504,18 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             auto [expression_nodes, correlated_subtrees] = actions_visitor.visit(filter_actions->dag, filter_node);
             correlated_subtrees.assertEmpty("in mutation filter");
             chassert(expression_nodes.size() == 1);
+
+            /// Retrieve the pointer to the node that contains the index of the first filter that deletes the row
+            const ActionsDAG::Node * deleting_command_index_dag_node = nullptr;
+            if (deleting_command_index_node)
+            {
+                /// The visitor reuses the nodes already added for the filter expression.
+                auto [deleting_command_index_nodes, deleting_command_index_correlated_subtrees]
+                    = actions_visitor.visit(filter_actions->dag, deleting_command_index_node);
+                deleting_command_index_correlated_subtrees.assertEmpty("in mutation filter");
+                chassert(deleting_command_index_nodes.size() == 1);
+                deleting_command_index_dag_node = deleting_command_index_nodes[0];
+            }
 
             /// Build a map from the current outputs for O(1) lookup,
             /// then keep only columns in stage.output_columns + the filter.
@@ -2156,6 +2547,13 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                     if (auto it = output_map.find(name); it != output_map.end())
                         dag_outputs.push_back(it->second);
             }
+
+            if (deleting_command_index_dag_node)
+            {
+                dag_outputs.push_back(deleting_command_index_dag_node);
+                stage.affected_rows_counting.deleting_command_index_column_name = deleting_command_index_dag_node->result_name;
+            }
+
             dag_outputs.push_back(expression_nodes[0]);
 
             stage.filter_column_names.push_back(expression_nodes[0]->result_name);
@@ -2170,21 +2568,42 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 ? actions_chain.getLastStepAvailableOutputColumns()
                 : input_columns;
 
-            /// Build a combined expression list for all update expressions.
-            auto update_expr_list = make_intrusive<ASTExpressionList>();
-            for (const auto & kv : stage.column_to_updated)
-                update_expr_list->children.push_back(kv.second);
-
-            auto update_tree = buildQueryTree(update_expr_list, execution_context);
-            QueryAnalyzer update_analyzer(/*only_analyze=*/!execute_scalar_subqueries);
-            update_analyzer.resolve(update_tree, table_node, execution_context);
-            collectSetsAndSourceColumns(update_tree, planner_context, true);
+            /// Reuse the resolved expressions whose sets were collected above. Resolving the ASTs
+            /// again produces unaliased subqueries with different set keys, registering and building
+            /// a second copy of each set. The update expressions follow the filters in the expression list,
+            /// and the condition of the counted update command, if any, follows them as the last child.
+            const auto & expression_nodes = expression->getChildren();
+            auto updates_begin = expression_nodes.begin() + num_filters;
+            auto update_tree = std::make_shared<ListNode>(QueryTreeNodes(
+                updates_begin, updates_begin + stage.column_to_updated.size() + (counted_update_condition ? 1 : 0)));
 
             auto update_actions = std::make_shared<ActionsAndProjectInputsFlag>();
             update_actions->dag = ActionsDAG(available_columns_for_step);
             PlannerActionsVisitor update_visitor(planner_context, empty_correlated_columns, false);
             auto [update_expression_nodes, update_correlated_subtrees] = update_visitor.visit(update_actions->dag, update_tree);
             update_correlated_subtrees.assertEmpty("in mutation update");
+
+            /// Retrieve the pointer to the node that contains the index of the update command for the rows it updates.
+            const ActionsDAG::Node * updating_command_index_dag_node = nullptr;
+            if (counted_update_condition)
+            {
+                /// To count the updated rows, calculate `updating_command_index = if(condition, index, 0)`,
+                /// where `index` is the 1-based index of the update command among the counted commands.
+                const size_t num_commands = stage.affected_rows_counting.command_identifiers.size();
+                const auto updating_command_index_node = createResolvedFunction(
+                    execution_context,
+                    "if",
+                    {update_tree->getChildren().back(),
+                     makeCommandIndexNode(num_commands),
+                     makeCommandIndexNode(0)});
+
+                /// The visitor reuses the nodes already added for the condition.
+                auto [updating_command_index_nodes, updating_command_index_correlated_subtrees]
+                    = update_visitor.visit(update_actions->dag, updating_command_index_node);
+                updating_command_index_correlated_subtrees.assertEmpty("in mutation update");
+                chassert(updating_command_index_nodes.size() == 1);
+                updating_command_index_dag_node = updating_command_index_nodes[0];
+            }
 
             /// Add aliases: expression result name -> target column name.
             size_t idx = 0;
@@ -2233,6 +2652,12 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                     continue;
                 if (auto it = update_output_map.find(kv.first); it != update_output_map.end())
                     update_dag_outputs.push_back(it->second);
+            }
+
+            if (updating_command_index_dag_node)
+            {
+                update_dag_outputs.push_back(updating_command_index_dag_node);
+                stage.affected_rows_counting.updating_command_index_column_name = updating_command_index_dag_node->result_name;
             }
 
             actions_chain.addStep(
@@ -2304,6 +2729,10 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         if (i == 0 && actions_chain.getStepsSize() > 0)
             actions_chain[0]->getActions()->project_input = false;
 
+        if (stage.affected_rows_counting.needToCount())
+            stage.affected_rows_counting.counter
+                = std::make_shared<AffectedRowsCounter>(stage.affected_rows_counting.command_identifiers.size());
+
         /// 8. Store prepared sets (aliasing shared_ptr keeps planner_context alive).
         stage.new_prepared_sets = std::shared_ptr<PreparedSets>(
             planner_context, &planner_context->getPreparedSets());
@@ -2324,26 +2753,25 @@ MutationsInterpreter::Stage::~Stage() = default;
 MutationsInterpreter::Stage::Stage(Stage &&) noexcept = default;
 MutationsInterpreter::Stage & MutationsInterpreter::Stage::operator=(Stage &&) noexcept = default;
 
-/// Build QueryPlans for subquery sets (IN subqueries) on the analyzer path,
-/// then add a DelayedCreatingSetsStep to the plan. This mirrors
-/// addBuildSubqueriesForSetsStepIfNeeded from the Planner.
-static void buildSubqueryPlansForSetsAndAdd(QueryPlan & query_plan, const PreparedSetsPtr & prepared_sets, ContextPtr context_)
+/// Plan the subqueries of the sets (IN subqueries) of a stage and add the sets that are not built yet
+/// to `subqueries`. The mutation plan does not build them: see `addStreamsForLaterStages`.
+static void planSubqueriesForSets(
+    const PreparedSetsPtr & prepared_sets,
+    const ContextPtr & context_,
+    PreparedSets::Subqueries & subqueries,
+    std::unordered_set<const FutureSetFromSubquery *> & seen_subqueries)
 {
     if (!prepared_sets)
         return;
 
-    auto subqueries = prepared_sets->getSubqueries();
-    if (subqueries.empty())
-        return;
-
-    /// Materialized CTEs referenced by each planned set subquery.
-    std::vector<OrderedMaterializedCTEs> materialized_ctes_per_subquery;
-
-    for (auto & subquery : subqueries)
+    for (auto & subquery : prepared_sets->getSubqueries())
     {
-        if (subquery->get())
+        if (subquery->get() || !seen_subqueries.insert(subquery.get()).second)
             continue;
 
+        subqueries.push_back(subquery);
+
+        /// Without a query tree the subquery is planned already.
         auto query_tree = subquery->detachQueryTree();
         if (!query_tree)
             continue;
@@ -2358,9 +2786,7 @@ static void buildSubqueryPlansForSetsAndAdd(QueryPlan & query_plan, const Prepar
         createUniqueAliasesIfNecessary(query_tree, context_);
 
         auto subquery_options = SelectQueryOptions{}.subquery();
-        /// Sets may use Materialized CTEs; mirror the regular planner path
-        /// (`addBuildSubqueriesForSetsStepIfNeeded`) so CTE materialization is
-        /// preserved when the IN subquery references one.
+        /// The set is built by a pipeline of its own, so its plan must materialize the CTEs it reads.
         subquery_options.forceMaterializeCTE();
         subquery_options.ignore_limits = false;
         Planner subquery_planner(
@@ -2368,36 +2794,46 @@ static void buildSubqueryPlansForSetsAndAdd(QueryPlan & query_plan, const Prepar
             subquery_options,
             std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}));
         subquery_planner.buildQueryPlanIfNeeded();
-
-        /// The subquery planner has built the plans of the CTEs it references, so the collector
-        /// admits them here (`hasPlanOrBuilt`). They are planted below, after the sets step.
-        materialized_ctes_per_subquery.push_back(collectMaterializedCTEs(query_tree, SelectQueryOptions{}));
-
-        auto subquery_plan = std::move(subquery_planner).extractQueryPlan();
-        /// The set source is kept aside, so its contexts must follow this plan's distributed-plan decision.
-        query_plan.takeContextsFrom(subquery_plan);
-        subquery->setQueryPlan(std::make_unique<QueryPlan>(std::move(subquery_plan)));
+        subquery->setQueryPlan(std::make_unique<QueryPlan>(std::move(subquery_planner).extractQueryPlan()));
     }
+}
 
-    const auto & settings = context_->getSettingsRef();
-    SizeLimits network_transfer_limits(
-        settings[Setting::max_rows_to_transfer],
-        settings[Setting::max_bytes_to_transfer],
-        settings[Setting::transfer_overflow_mode]);
-    auto prepared_sets_cache = context_->getPreparedSetsCache();
+void MutationsInterpreter::Stage::AffectedRowsCounting::addAffectedRowsTo(AffectedRowsByMutationCommandsMap & affected_rows) const
+{
+    if (!needToCount())
+        return;
 
-    auto step = std::make_unique<DelayedCreatingSetsStep>(
-        query_plan.getCurrentHeader(),
-        std::move(subqueries),
-        network_transfer_limits,
-        prepared_sets_cache);
-    query_plan.addStep(std::move(step));
+    /// The index 0 counts the rows not affected by any command.
+    const auto & rows_by_command_index = counter->get();
+    for (size_t i = 0; i < command_identifiers.size(); ++i)
+        addAffectedRows(affected_rows, command_identifiers[i], rows_by_command_index[i + 1]);
+}
 
-    /// `DelayedCreatingSetsStep::makePlansForSets` strips the safety-net `DelayedMaterializingCTEsStep`
-    /// from a set plan built at run time and relies on the outer plan to gate the CTE readers, which
-    /// the `Planner` provides for a `SELECT`. This plan is assembled here, so plant that step here.
-    for (const auto & materialized_ctes : materialized_ctes_per_subquery)
-        addBuildSubqueriesForMaterializedCTEsIfNeeded(query_plan, SelectQueryOptions{}, materialized_ctes);
+AffectedRowsByMutationCommandsMap MutationsInterpreter::getAffectedRows() const
+{
+    AffectedRowsByMutationCommandsMap result;
+    for (const auto & stage : stages)
+        stage.affected_rows_counting.addAffectedRowsTo(result);
+    return result;
+}
+
+ASTPtr MutationsInterpreter::getCountedUpdateCondition(const Stage & stage) const
+{
+    ASTPtr condition = stage.affected_rows_counting.update_condition;
+    if (!condition)
+        return nullptr;
+
+    /// The rows deleted by a lightweight delete stay in the part with `_row_exists = 0`, unless the deleted mask
+    /// is applied while reading the part. Such rows are updated, but they are not counted.
+    /// The mask is either persisted in the part or stored in patch parts.
+    const auto part = source.getMergeTreeDataPart();
+    const auto & alter_conversions = source.getAlterConversions();
+    const bool has_lightweight_delete = part
+        && (part->hasLightweightDelete() || (alter_conversions && alter_conversions->hasLightweightDelete()));
+    if (deleted_mask_updated || (!settings.apply_deleted_mask && has_lightweight_delete))
+        condition = makeASTOperator("and", std::move(condition), make_intrusive<ASTIdentifier>(RowExistsColumn::name));
+
+    return condition;
 }
 
 std::optional<ActionsDAG> MutationsInterpreter::createFilterDAGForStage(const Stage & stage)
@@ -2538,12 +2974,14 @@ void MutationsInterpreter::initQueryPlan(Stage & first_stage, QueryPlan & plan)
     plan.setConcurrencyControl(false);
 
     source.read(first_stage, plan, metadata_snapshot, context, settings);
-
-    buildSubqueryPlansForSetsAndAdd(plan, first_stage.new_prepared_sets, context);
 }
 
 QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::vector<Stage> & prepared_stages, QueryPlan & plan) const
 {
+    /// The sets of each stage, in the order of the stages.
+    std::vector<PreparedSets::Subqueries> subqueries_per_stage;
+    std::unordered_set<const FutureSetFromSubquery *> seen_subqueries;
+
     for (const Stage & stage : prepared_stages)
     {
         const auto & chain_steps = stage.new_actions_chain->getSteps();
@@ -2557,22 +2995,51 @@ QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::v
             if (step->getActions()->project_input)
                 dag.appendInputsForUnusedColumns(*plan.getCurrentHeader());
 
-            if (i < stage.filter_column_names.size())
+            const auto & affected_rows_counting = stage.affected_rows_counting;
+            if (i < stage.filter_column_names.size() && affected_rows_counting.needToCountDeletedRows())
+            {
+                /// Calculate the filter, count the rows deleted by each filter, and only then remove them.
+                plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(dag)));
+                plan.addStep(std::make_unique<CountAffectedRowsStep>(
+                    plan.getCurrentHeader(), affected_rows_counting.deleting_command_index_column_name, affected_rows_counting.counter));
+                plan.addStep(std::make_unique<FilterStep>(
+                    plan.getCurrentHeader(), ActionsDAG(plan.getCurrentHeader()->getColumnsWithTypeAndName()),
+                    stage.filter_column_names[i], false));
+            }
+            else if (i < stage.filter_column_names.size())
                 plan.addStep(std::make_unique<FilterStep>(
                     plan.getCurrentHeader(), std::move(dag),
                     stage.filter_column_names[i], false));
             else
                 plan.addStep(std::make_unique<ExpressionStep>(
                     plan.getCurrentHeader(), std::move(dag)));
+
+            /// The update step follows the filter step, count the rows updated by it.
+            if (i == stage.filter_column_names.size() && affected_rows_counting.needToCountUpdatedRows())
+                plan.addStep(std::make_unique<CountAffectedRowsStep>(
+                    plan.getCurrentHeader(), affected_rows_counting.updating_command_index_column_name, affected_rows_counting.counter));
         }
 
-        buildSubqueryPlansForSetsAndAdd(plan, stage.new_prepared_sets, context);
+        planSubqueriesForSets(stage.new_prepared_sets, context, subqueries_per_stage.emplace_back(), seen_subqueries);
     }
 
+    /// The stages of the mutation plan must keep their shape, so the plan is not optimized.
     QueryPlanOptimizationSettings do_not_optimize_plan_settings(context);
     do_not_optimize_plan_settings.optimize_plan = false;
+    auto builder = plan.buildQueryPipeline(do_not_optimize_plan_settings, BuildQueryPipelineSettings(context));
 
-    auto pipeline = std::move(*plan.buildQueryPipeline(do_not_optimize_plan_settings, BuildQueryPipelineSettings(context)));
+    /// The set subqueries are ordinary reads, so they are not in the plan: each set is built by a pipeline
+    /// of its own, from a fully optimized plan (e.g. its filter moves to `PREWHERE`), before any row reaches
+    /// the stages. A set that the read has already built for index analysis is skipped.
+    /// Each stage has sets of its own, so two stages can have different sets with the same key in the
+    /// `PreparedSetsCache`. If they are built at the same time, the second one waits for the first in the
+    /// same executor, which a mutation runs with one thread. So the sets of each stage get their own
+    /// `CreatingSets`: an outer one builds its sets before the inner one starts.
+    for (auto & subqueries : subqueries_per_stage)
+        if (!subqueries.empty())
+            builder = addCreatingSetsTransform(std::move(builder), std::move(subqueries), context);
+
+    auto pipeline = std::move(*builder);
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
@@ -2737,6 +3204,8 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
             for (const auto & name_resolution_settings : name_resolution_settings_variants)
             {
                 auto analysis_context = Context::createCopy(context);
+                /// Read table names in the mutation as written, like its execution does.
+                analysis_context->setAllowCompoundTableIdentifierQualification(false);
                 analysis_context->setSetting("analyzer_compatibility_prefer_alias_over_subcolumn", name_resolution_settings.prefer_alias_over_subcolumn);
                 analysis_context->setSetting("prefer_column_name_to_alias", name_resolution_settings.prefer_column_name_to_alias);
 
@@ -2949,9 +3418,10 @@ std::optional<SortDescription> MutationsInterpreter::getStorageSortDescriptionIf
     return sort_description;
 }
 
-ASTPtr MutationsInterpreter::getPartitionAndPredicateExpressionForMutationCommand(const ASTAlterCommand * alter) const
+ASTPtr MutationsInterpreter::getPartitionAndPredicateExpressionForMutationCommand(
+    const ASTAlterCommand * alter, const std::optional<NameSet> & resolved_partition_ids) const
 {
-    return DB::getPartitionAndPredicateExpressionForMutationCommand(alter, source.getStorage(), context);
+    return DB::getPartitionAndPredicateExpressionForMutationCommand(alter, resolved_partition_ids, source.getStorage(), context);
 }
 
 bool MutationsInterpreter::Stage::isAffectingAllColumns(const Names & storage_columns) const
