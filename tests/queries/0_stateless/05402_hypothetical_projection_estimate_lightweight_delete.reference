@@ -1,0 +1,27 @@
+--- a part whose rows are mostly, then all deleted ---
+status: applicable
+empirical_status: unsupported
+empirical_reason: The projection scan hit the read limit of the query (max_rows_to_read / max_bytes_to_read)
+status: applicable
+reason: the same 0 marks would be read, and the projection order serves no ORDER BY
+empirical_status: ok
+--- a part with every row deleted next to a live part ---
+marks: 20
+rows: 2000
+marks: 3
+rows: 300
+verdict: chosen
+real marks: 3
+--- a mostly deleted part with a byte-driven granularity ---
+marks: 239
+rows: 10000
+marks: 7
+rows: 301
+verdict: chosen
+real marks: 7
+--- a projection that stores _row_exists on a part with deleted rows ---
+marks: 10
+rows: 1000
+status: applicable
+marks: 2
+rows: 200

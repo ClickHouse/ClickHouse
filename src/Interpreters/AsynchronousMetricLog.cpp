@@ -22,50 +22,44 @@ ColumnsDescription AsynchronousMetricLogElement::getColumnsDescription()
     {
         {
             "hostname",
-            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-            parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
             "Hostname of the server executing the query."
         },
         {
             "clickhouse_version",
-            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-            parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
             "Version of the ClickHouse server that produced the row."
         },
         {
             "system_processor",
-            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-            parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
             "CPU architecture of the ClickHouse server that produced the row."
         },
         {
             "event_date",
-            std::make_shared<DataTypeDate>(),
-            parseQuery(codec_parser, "(Delta(2), ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+            make_intrusive<DataTypeDate>(),
+            parseQuery(codec_parser, "(Delta(2), Default)", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Event date."
         },
         {
             "event_time",
-            std::make_shared<DataTypeDateTime>(),
-            parseQuery(codec_parser, "(Delta(4), ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+            make_intrusive<DataTypeDateTime>(),
+            parseQuery(codec_parser, "(Delta(4), Default)", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
             "Event time."
         },
         {
             "metric",
-            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-            parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
             "Metric name."
         },
         {
             "key",
-            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-            parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
             "The key of a key-value metric, e.g. the CPU core number or the block device name. Empty for scalar metrics."
         },
         {
             "value",
-            std::make_shared<DataTypeFloat64>(),
-            parseQuery(codec_parser, "(ZSTD(3))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+            make_intrusive<DataTypeFloat64>(),
             "Metric value."
         }
     };

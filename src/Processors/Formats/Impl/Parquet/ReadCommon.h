@@ -62,8 +62,8 @@ struct ReadOptions
     bool schema_inference_force_not_nullable = false;
 
     /// Use dictionary filter if the dictionary page is at most this size (the maximum is inclusive)
-    /// and all values in the column chunk are dictionary-encoded. This takes precedence over bloom
-    /// filter. 0 to disable.
+    /// and all values in the column chunk are dictionary-encoded. Applied only to the row groups that
+    /// the bloom filters did not rule out. 0 to disable.
     size_t dictionary_filter_limit_bytes = 0;
 
     size_t min_bytes_for_seek = 64 << 10;
@@ -80,6 +80,12 @@ struct ReadOptions
 
     /// Null if the columns cache is not used.
     std::shared_ptr<const ColumnsCacheOptions> columns_cache;
+
+    NameSet map_columns_read_by_keys;
+    NameSet map_columns_read_by_values;
+
+    /// See `IInputFormat::setBytesPerRowAddedAfterReading`.
+    size_t bytes_per_row_added_after_reading = 0;
 };
 
 struct SharedResourcesExt
@@ -274,7 +280,7 @@ struct PruningMemoryReservation
 
     /// Reserve `bytes` against the shared budget. Returns true and charges the counter if it fits;
     /// otherwise charges nothing and returns false (skip pruning). Unbounded reservations always fit.
-    bool tryReserve(size_t bytes) const
+    [[nodiscard]] bool tryReserve(size_t bytes) const
     {
         if (stage_memory == nullptr || watermark == 0)
             return true;

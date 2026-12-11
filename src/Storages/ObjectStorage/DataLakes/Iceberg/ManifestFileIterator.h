@@ -56,24 +56,24 @@ public:
     {
         using FilesPtr = std::shared_ptr<const std::vector<ProcessedManifestFileEntryPtr>>;
 
-        const std::vector<ProcessedManifestFileEntryPtr> & getFilesWithoutDeleted(FileContentType content_type) const;
+        [[nodiscard]] const std::vector<ProcessedManifestFileEntryPtr> & getFilesWithoutDeleted(FileContentType content_type) const;
 
-        bool areAllDataFilesSortedBySortOrderID(Int32 sort_order_id) const;
+        [[nodiscard]] bool areAllDataFilesSortedBySortOrderID(Int32 sort_order_id) const;
 
         /// Whether LIMIT lazy materialization can re-read every data file of this manifest
         /// by physical row numbers: all data files are Parquet, none of them needs schema
         /// evolution, and there are no equality deletes (both schema evolution and equality
         /// deletes force reading all physical columns, see IcebergMetadata::getInitialSchemaByPath).
-        bool areAllDataFilesEligibleForLazyMaterialization(Int32 table_schema_id) const;
+        [[nodiscard]] bool areAllDataFilesEligibleForLazyMaterialization(Int32 table_schema_id) const;
 
         /// Sum of the file-level `record_count` over the live files of the given content type.
         /// Returns std::nullopt if any file carries a malformed (negative) record count.
-        std::optional<UInt64> getRowsCountInAllFilesExcludingDeleted(FileContentType content) const;
+        [[nodiscard]] std::optional<UInt64> getRowsCountInAllFilesExcludingDeleted(FileContentType content) const;
 
-        std::optional<Int64> getBytesCountInAllDataFilesExcludingDeleted() const;
+        [[nodiscard]] std::optional<Int64> getBytesCountInAllDataFilesExcludingDeleted() const;
 
         /// nullptr if the partition spec has no usable field. Kept in the handle so files can be pruned after the iterator is gone.
-        const DB::KeyDescription * getPartitionKeyDescription() const { return partition_key.get(); }
+        [[nodiscard]] const DB::KeyDescription * getPartitionKeyDescription() const { return partition_key.get(); }
 
     private:
         friend class ManifestFileIterator;
@@ -96,6 +96,10 @@ public:
         std::shared_ptr<const DB::KeyDescription> partition_key;
     };
 
+    /// `table_format_version_` is the `format-version` of the metadata.json that the manifest is read for: a manifest whose
+    /// own format version is newer is refused.
+    /// `legacy_schema_scope_` is the one of the same metadata.json, see `IcebergSchemaProcessor::LegacySchemaScope`.
+    /// Without it, a manifest that names no schema is not read with the legacy `schema`.
     static std::shared_ptr<ManifestFileIterator> create(
         std::shared_ptr<AvroForIcebergDeserializer> manifest_file_deserializer,
         const IcebergPathFromMetadata & path_to_manifest_file,
@@ -104,10 +108,12 @@ public:
         Int64 inherited_sequence_number,
         Int64 inherited_snapshot_id,
         std::optional<UInt64> inherited_first_row_id,
+        Int32 partition_spec_id,
         DB::ContextPtr context,
         std::shared_ptr<const ActionsDAG> filter_dag_,
         Int32 table_snapshot_schema_id_,
-        const std::atomic<bool> * stop_flag = nullptr);
+        Int32 table_format_version_,
+        IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope_ = nullptr);
 
     ManifestFileEntriesHandle getFilesWithoutDeletedHandle() const;
 
@@ -141,13 +147,16 @@ private:
         std::optional<UInt64> inherited_first_row_id,
         DB::ContextPtr context,
         Int32 manifest_schema_id,
+        bool manifest_schema_covers_all_entries,
+        IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope,
         std::shared_ptr<const PartitionSpecification> common_partition_specification,
         std::optional<DB::KeyDescription> partition_key_description,
         size_t partition_spec_fields_count,
+        std::vector<std::optional<size_t>> partition_value_positions,
+        size_t partition_record_fields_count,
         size_t total_rows,
         std::shared_ptr<const ActionsDAG> filter_dag,
-        Int32 table_snapshot_schema_id,
-        const std::atomic<bool> * stop_flag);
+        Int32 table_snapshot_schema_id);
 
     ProcessedManifestFileEntryPtr processRow(size_t row_index);
 
@@ -162,15 +171,20 @@ private:
     std::vector<std::optional<UInt64>> entry_first_row_ids;
     const DB::ContextPtr context;
     const Int32 manifest_schema_id;
+    /// Whether `manifest_schema_id` is the schema of every entry, not only of those added by `inherited_snapshot_id`.
+    const bool manifest_schema_covers_all_entries;
+    /// Set if `manifest_schema_id` is the legacy `schema` of a table without `schemas`: the snapshots whose entries have it too.
+    const IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope;
     const std::shared_ptr<const PartitionSpecification> common_partition_specification;
     const std::shared_ptr<const DB::KeyDescription> partition_key_description;
     const size_t partition_spec_fields_count;
+    /// Position in the partition record of the value of each spec field, nullopt for NULL. Empty if no reordering is needed.
+    const std::vector<std::optional<size_t>> partition_value_positions;
+    const size_t partition_record_fields_count;
     const Int32 table_snapshot_schema_id;
 
     /// Iteration state
     const size_t total_rows;
-    /// When set and observed true, `next` gives up between rows and returns nullptr as on EOF.
-    const std::atomic<bool> * const stop_flag;
     std::atomic<size_t> current_row_index{0};
     std::atomic<bool> fully_initialized{false};
     std::atomic<size_t> active_fetchers{0};
@@ -199,6 +213,15 @@ using ManifestIteratorPtr = std::shared_ptr<ManifestFileIterator>;
 std::unordered_map<Int32, DB::Range> getDataFileHyperrectangles(
     const ProcessedManifestFileEntry & entry,
     const std::unordered_map<Int32, DB::DataTypePtr> & column_types,
+    const IcebergPathFromMetadata & path_to_manifest_file);
+
+/// Lower and upper bound of the column with field id `column_id` in a data file, exactly as its manifest declares them,
+/// decoded as `column_type`, the column's type in the schema with which the file was written. nullopt for a delete file
+/// or when the bounds are missing or do not decode.
+std::optional<std::pair<DB::Field, DB::Field>> getDataFileColumnBounds(
+    const ProcessedManifestFileEntry & entry,
+    Int32 column_id,
+    const DB::DataTypePtr & column_type,
     const IcebergPathFromMetadata & path_to_manifest_file);
 }
 

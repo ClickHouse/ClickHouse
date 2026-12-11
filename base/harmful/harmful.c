@@ -1,12 +1,14 @@
 /** This library provides runtime instrumentation (hardening)
   * that ensures no "harmful" functions from libc are called
   * (by terminating the program immediately).
+  *
+  * It works in every build type. Our musl (contrib/musl) does not have these functions at all,
+  * so with musl the traps are the only definitions and are linked into every executable
+  * (see cmake/linux/default_libs.cmake). What musl needs for its own purposes
+  * (for example, `mbsrtowcs` in `getaddrinfo` and `wctomb` in `iconv`) is hidden inside of it.
   */
 
 #include <base/sanitizer_defs.h>
-
-/// We check for "harmful" functions if it's a debug build or with a sanitizer.
-#if defined(DEBUG_OR_SANITIZER_BUILD)
 
 #pragma clang diagnostic ignored "-Wincompatible-library-redeclaration"
 
@@ -29,8 +31,7 @@ TRAP(argp_state_help)
 TRAP(argp_usage)
 TRAP(asctime)
 TRAP(clearenv)
-// Redefined at contrib/libbcrypt/crypt_blowfish/wrapper.c:186
-// TRAP(crypt)
+TRAP(crypt)
 TRAP(ctime)
 TRAP(cuserid)
 TRAP(drand48)
@@ -118,9 +119,7 @@ TRAP(mblen)
 TRAP(mbrlen)
 TRAP(mbrtowc)
 TRAP(mbsnrtowcs)
-#if !defined(USE_MUSL)
-TRAP(mbsrtowcs) // musl libc uses it internally in getaddrinfo()
-#endif
+TRAP(mbsrtowcs)
 //TRAP(mbtowc) // Used by Standard C++ library
 TRAP(mcheck)
 TRAP(mprobe)
@@ -143,7 +142,7 @@ TRAP(setfsent)
 TRAP(setgrent)
 TRAP(sethostid)
 TRAP(setkey)
-//TRAP(setlocale) // Used by replxx at startup
+//TRAP(setlocale) // Referenced by third-party libraries (libpq, flatbuffers)
 TRAP(setnetent)
 TRAP(setnetgrent)
 TRAP(setpwent)
@@ -155,6 +154,7 @@ TRAP(sigpause)
 TRAP(sigsuspend)
 #if !USE_FUZZING_MODE
 TRAP(sleep) // Used by libFuzzer
+TRAP(system) // Used by libFuzzer to run the subprocesses of `-merge=1` and `-fork`
 #endif
 TRAP(srand48)
 //TRAP(strerror) // Used by RocksDB and many other libraries, unfortunately.
@@ -185,7 +185,9 @@ TRAP(dbm_firstkey)
 TRAP(dbm_nextkey)
 TRAP(dbm_open)
 TRAP(dbm_store)
-TRAP(dirname)
+#if !USE_FUZZING_MODE
+TRAP(dirname) // Used by libFuzzer to check the directory of `-artifact_prefix`
+#endif
 // TRAP(dlerror) // It is not thread-safe. But it is used by dynamic linker to load some name resolution plugins. Also used by TSan.
 /// Note: we should better get rid of glibc, dynamic linking and all that sort of annoying garbage altogether.
 TRAP(ftw)
@@ -206,7 +208,6 @@ TRAP(putc_unlocked)
   * - man readdir
   */
 //TRAP(readdir)
-TRAP(system)
 TRAP(wcstombs)
 TRAP(ether_aton)
 TRAP(ether_ntoa)
@@ -281,9 +282,6 @@ TRAP(tss_get)
 TRAP(tss_set)
 TRAP(tss_delete)
 
-#ifndef USE_MUSL
-/// These produce duplicate symbol errors when statically linking with musl.
-/// Maybe we can remove them from the musl fork.
 TRAP(endhostent)
 TRAP(endprotoent)
 TRAP(endutxent)
@@ -297,6 +295,3 @@ TRAP(setlogmask)
 TRAP(rand)
 TRAP(getmntent)
 TRAP(getlogin)
-#endif
-
-#endif

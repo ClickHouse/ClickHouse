@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <map>
+#include <optional>
 #include <vector>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -21,7 +22,7 @@ using namespace DB;
 namespace
 {
 
-/// The parallel single-level merge (`Aggregator::mergeSingleLevelPartitionAndConvertToChunk`) combines
+/// The parallel single-level merge (`Aggregator::mergeSingleLevelPartitionsAndConvertToChunk`) combines
 /// the per-thread hash tables partition by partition, where a key's partition is its two-level bucket modulo the
 /// partition count. Each test builds several tables through `executeOnBlock`, merges every partition, and
 /// asserts that the partitions partition the keys and that their union equals a serial reference
@@ -72,10 +73,14 @@ Aggregator::Params makeParams(const Names & keys, const AggregateDescriptions & 
         /*enable_producing_buckets_out_of_order_in_aggregation_=*/false,
         /*serialize_string_with_zero_byte_=*/false,
         /*enable_parallel_single_level_merge_=*/true,
+        /*enable_parallel_single_level_merge_by_index_=*/true,
         /*enable_packed_string_keys_=*/true,
+        /*enable_fixed_and_packed_string_keys_=*/true,
         /*enable_adaptive_aggregator_=*/false,
         /*adaptive_aggregator_freeze_threshold_=*/0,
         /*adaptive_aggregator_freeze_threshold_bytes_=*/0,
+        /*adaptive_aggregator_disable_thaw_=*/false,
+        /*adaptive_aggregator_combine_arg_min_max_=*/false,
         /*use_aggregation_memory_tracker_=*/true);
 }
 
@@ -127,6 +132,9 @@ struct Scenario
         return variants;
     }
 
+    /// Hands out no partition after the first, so that a chunk holds one partition.
+    static std::optional<size_t> claimNothing(size_t /*rows*/) { return std::nullopt; }
+
     /// Merges `sources` partition by partition and returns the union, asserting the partitions are key-disjoint.
     std::map<String, String> mergePartitions(std::vector<AggregatedDataVariantsPtr> sources, size_t num_partitions) const
     {
@@ -143,8 +151,9 @@ struct Scenario
         std::map<String, String> united;
         for (size_t partition = 0; partition < num_partitions; ++partition)
         {
-            auto agg_chunk = aggregator.mergeSingleLevelPartitionAndConvertToChunk(
-                prepared, /*final=*/true, partition, num_partitions, max_table_size, cancelled, /*updater=*/nullptr);
+            auto agg_chunk = aggregator.mergeSingleLevelPartitionsAndConvertToChunk(
+                prepared, /*final=*/true, num_partitions, partition, claimNothing, max_table_size / num_partitions,
+                aggregator.parallelMergeThreshold(/*session=*/nullptr, /*workers=*/1), cancelled, /*updater=*/nullptr);
             for (const auto & [key, value] : renderChunk(agg_chunk.chunk, params.keys_size))
             {
                 EXPECT_TRUE(united.emplace(key, value).second) << "key " << key << " produced by two partitions";
@@ -168,8 +177,9 @@ struct Scenario
         std::map<String, String> united;
         for (size_t partition = 0; partition < num_partitions; ++partition)
         {
-            auto agg_chunk = aggregator.mergeSingleLevelPartitionAndConvertToChunk(
-                prepared, /*final=*/false, partition, num_partitions, max_table_size, cancelled, /*updater=*/nullptr);
+            auto agg_chunk = aggregator.mergeSingleLevelPartitionsAndConvertToChunk(
+                prepared, /*final=*/false, num_partitions, partition, claimNothing, max_table_size / num_partitions,
+                aggregator.parallelMergeThreshold(/*session=*/nullptr, /*workers=*/1), cancelled, /*updater=*/nullptr);
             const size_t rows = agg_chunk.chunk.getNumRows();
             auto columns = agg_chunk.chunk.detachColumns();
             for (size_t i = params.keys_size; i < columns.size(); ++i)
@@ -205,8 +215,8 @@ protected:
     }
 };
 
-const DataTypePtr uint64_type = std::make_shared<DataTypeUInt64>();
-const DataTypePtr string_type = std::make_shared<DataTypeString>();
+const DataTypePtr uint64_type = DB::make_intrusive<DataTypeUInt64>();
+const DataTypePtr string_type = DB::make_intrusive<DataTypeString>();
 
 Block makeHeader(const DataTypePtr & key_type)
 {
@@ -360,7 +370,7 @@ TEST_F(AggregatorParallelPartitionMerge, Keys128)
 /// belongs to partition 0. NULL rows from several tables must combine into exactly one output row.
 TEST_F(AggregatorParallelPartitionMerge, NullableKeyNullSlot)
 {
-    const DataTypePtr nullable_type = std::make_shared<DataTypeNullable>(uint64_type);
+    const DataTypePtr nullable_type = DB::make_intrusive<DataTypeNullable>(uint64_type);
     Scenario scenario(makeHeader(nullable_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     auto make_block = [&](size_t offset)
@@ -390,7 +400,7 @@ TEST_F(AggregatorParallelPartitionMerge, NullableKeyNullSlot)
 /// The low-cardinality string key method.
 TEST_F(AggregatorParallelPartitionMerge, LowCardinalityStringKey)
 {
-    const DataTypePtr lc_type = std::make_shared<DataTypeLowCardinality>(string_type);
+    const DataTypePtr lc_type = DB::make_intrusive<DataTypeLowCardinality>(string_type);
     Scenario scenario(makeHeader(lc_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     auto make_block = [&](size_t offset)
@@ -486,7 +496,7 @@ TEST_F(AggregatorParallelPartitionMerge, Key64Void)
 /// presence in the dedicated slot of partition 0 travels from the sources to the result.
 TEST_F(AggregatorParallelPartitionMerge, NullableKeyVoidNullSlot)
 {
-    const DataTypePtr nullable_type = std::make_shared<DataTypeNullable>(uint64_type);
+    const DataTypePtr nullable_type = DB::make_intrusive<DataTypeNullable>(uint64_type);
     Scenario scenario(makeHeader(nullable_type), makeParams({"k"}, {}));
 
     auto make_block = [&](size_t offset)
