@@ -50,7 +50,6 @@ set (SRCS
     src/DateTimeFormat.cpp
     src/DateTimeFormatter.cpp
     src/DateTimeParser.cpp
-    src/Debugger.cpp
     src/DeflatingStream.cpp
     src/DirectoryIterator.cpp
     src/Environment.cpp
