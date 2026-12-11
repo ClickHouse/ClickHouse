@@ -1,7 +1,6 @@
 #include <Processors/Transforms/GroupLimitSpillLayout.h>
 
 #include <algorithm>
-#include <numeric>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
@@ -12,6 +11,7 @@
 #include <Processors/Merges/Algorithms/GroupLimitSortedAlgorithm.h>
 #include <Common/ColumnsHashing.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -67,7 +67,7 @@ String uniqueColumnName(const Block & header, String name)
 }
 
 template <typename T>
-ColumnPtr clampSeenRows(const ColumnUInt64::Container & counts, UInt64 group_limit_end)
+ColumnPtr clampSeenRows(ColumnUInt64::ContainerView counts, UInt64 group_limit_end)
 {
     auto column = ColumnVector<T>::create(counts.size());
     auto & data = column->getData();
@@ -176,7 +176,7 @@ Chunk GroupLimitSpillLayout::prepareInputChunk(Chunk chunk, UInt64 first_arrival
     if (arrival_number_column_pos)
     {
         auto arrival_numbers = ColumnUInt64::create(num_rows);
-        std::iota(arrival_numbers->getData().begin(), arrival_numbers->getData().end(), first_arrival_number);
+        iota(arrival_numbers->getData().data(), arrival_numbers->getData().size(), first_arrival_number);
         columns.emplace_back(std::move(arrival_numbers));
     }
 
