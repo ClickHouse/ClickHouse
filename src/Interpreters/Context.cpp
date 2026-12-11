@@ -3964,7 +3964,6 @@ StoragePtr Context::executeTableFunction(
         key += '/' + toString(settings_hash.get128());
     }
 
-    /// A table function of a row policy sees other tables than the same call in the query.
     const bool isolated = execution_context->areExternalTablesIsolated();
     if (isolated)
         key += "/isolated";

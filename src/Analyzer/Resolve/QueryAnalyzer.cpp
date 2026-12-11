@@ -1757,7 +1757,6 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     auto * union_node = cte_node->as<UnionNode>();
 
     bool is_materialized_cte = (query_node && query_node->isMaterialized()) || (union_node && union_node->isMaterialized());
-    /// The table of a materialized CTE would be a temporary table of the query, which a row policy does not see: inline it.
     if (is_materialized_cte && !scope.context->areExternalTablesIsolated())
     {
         if (scope.context->getSettingsRef()[Setting::enable_materialized_cte])
@@ -6529,7 +6528,6 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         }
     }
 
-    /// A table function or a parameterized view in a row policy must not see the external and temporary tables of the query either.
     if (scope_context->areExternalTablesIsolated() && !execution_context->areExternalTablesIsolated())
         execution_context = makeContextForRowPolicyFilter(execution_context);
 
@@ -7955,7 +7953,6 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
                     return;
         }
 
-        /// The wrapper query owns the context the filter is analyzed in.
         auto wrapper_context = makeContextForRowPolicyFilter(scope.context);
 
         /// Resolve the row policy filter expression against result_node's columns.

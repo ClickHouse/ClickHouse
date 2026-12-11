@@ -706,8 +706,7 @@ protected:
     /// False in contexts of stored definitions such as view bodies and mutations: table names in them are read as written.
     /// The analyzer can also take the restriction as an argument (`QueryAnalysisPass`); then only nested query contexts get it.
     bool allow_compound_table_identifier_qualification = true;
-    /// True in the context of a row policy and in the contexts made from it: only the temporary tables created in this
-    /// context are visible, not the external and temporary tables of the query and the session, which the reader supplies.
+    /// Set in row policy contexts and their copies: only the temporary tables created here are visible, not the query's or session's.
     bool isolate_external_tables = false;
     /// False in contexts that analyze a stored definition (a default, a projection, a TTL), which was checked against the settings
     /// of the query that defined it: the aggregates in it are not checked against the settings of the current query
@@ -2212,7 +2211,6 @@ public:
     void setAllowCompoundTableIdentifierQualification(bool value) { allow_compound_table_identifier_qualification = value; }
 
     bool areExternalTablesIsolated() const { return isolate_external_tables; }
-    /// Drops the external tables copied into this context and hides those of the query and the session.
     void isolateExternalTables();
 
     /// Whether the aggregates analyzed in this context are checked against its settings (`IAggregateFunction::checkAllowedBySettings`).

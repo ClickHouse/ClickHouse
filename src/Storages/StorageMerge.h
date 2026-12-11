@@ -342,7 +342,6 @@ private:
 
         void addCreatingSetsStep(QueryPlan &, ContextPtr) const;
 
-        /// The context the policy is analyzed in; the plan that uses the policy keeps it alive.
         ContextPtr getContext() const { return policy_context; }
 
     private:
