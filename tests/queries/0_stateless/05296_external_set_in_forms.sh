@@ -72,7 +72,7 @@ SELECT 'dictionary', dictGetOrDefault('dict', 'v', toUInt64(9), 0), dictGetOrDef
 SETTINGS log_comment = 'dictionary';
 
 SELECT 'old analyzer', countIf(number IN (SELECT number * 3 FROM numbers(10000))), countIf(number IN keys) FROM numbers(30000)
-SETTINGS log_comment = 'old analyzer';
+SETTINGS enable_analyzer = 0, log_comment = 'old analyzer';
 
 -- The conversion of `JOIN` to `IN` replaces the hash join by a set.
 SELECT 'join to in', count(), sum(l.number) FROM numbers(1000) AS l ANY INNER JOIN (SELECT number * 3 AS n FROM numbers(1000)) AS r
@@ -129,14 +129,13 @@ cat "${LOCAL_DIR}/mutations-1.out"
 tail -n 1 "${LOCAL_DIR}/mutations-0.out"
 
 # The set of lazy `FINAL` serves only index analysis, which needs its values, so it stays in memory with a
-# threshold of 1 byte and lazy `FINAL` applies. The parts are never merged. The implicit minmax index on `v`
-# would already skip the granules by `v < 500`, and lazy `FINAL` would not be worth applying.
+# threshold of 1 byte and lazy `FINAL` applies. The parts are never merged.
 for threshold in 0 1; do
     ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/lazy-final-${threshold}" --max_bytes_before_external_set "${threshold}" \
         --send_logs_level trace --multiquery > "${LOCAL_DIR}/lazy-final-${threshold}.out" \
         2> "${LOCAL_DIR}/lazy-final-${threshold}.log" <<'SQL'
 CREATE TABLE r (k UInt64, v UInt64) ENGINE = ReplacingMergeTree ORDER BY k
-SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1, add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1;
 INSERT INTO r SELECT number, number FROM numbers(100000);
 INSERT INTO r SELECT number, number + 1 FROM numbers(1000);
 SELECT 'lazy final', count(), sum(v) FROM r FINAL WHERE v < 500 SETTINGS query_plan_optimize_lazy_final = 1;

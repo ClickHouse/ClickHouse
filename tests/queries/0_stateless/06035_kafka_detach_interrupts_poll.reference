@@ -1,6 +1,0 @@
---- kafka: the message is read ---
-1
---- kafka: the table is detached without waiting for the poll ---
---- kafka2: the message is read ---
-1
---- kafka2: the table is detached without waiting for the poll ---

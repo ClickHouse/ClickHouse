@@ -171,7 +171,7 @@ size_t ColumnIndex::getIndexAt(size_t row) const
     return index;
 }
 
-void ColumnIndex::setIndexesWhereMaskZero(IColumn::FilterView mask, UInt64 value, size_t offset)
+void ColumnIndex::setIndexesWhereMaskZero(const IColumn::Filter & mask, UInt64 value, size_t offset)
 {
     if (offset + mask.size() != size())
         throw Exception(
@@ -362,7 +362,7 @@ std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_d
     return filter;
 }
 
-size_t ColumnIndex::compactIndexes(IColumn::FilterView filter, size_t indexed_data_size)
+size_t ColumnIndex::compactIndexes(const IColumn::Filter & filter, size_t indexed_data_size)
 {
     size_t result_size = 0;
     auto adjust_indexes = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
@@ -446,7 +446,7 @@ ColumnIndex::CompactIndexedColumnsResult ColumnIndex::buildCompactIndexedColumns
     return {compact_column_index.getIndexes(), filtered_columns};
 }
 
-void ColumnIndex::getIndexesByMask(IColumn::Offsets & result_indexes, PaddedSpan<const UInt8> mask, size_t start, size_t end) const
+void ColumnIndex::getIndexesByMask(IColumn::Offsets & result_indexes, const PaddedPODArray<UInt8> & mask, size_t start, size_t end) const
 {
     auto create_filter = [&](auto cur_type)
     {
@@ -465,9 +465,6 @@ void ColumnIndex::getIndexesByMask(IColumn::Offsets & result_indexes, PaddedSpan
 
 void ColumnIndex::insertIndexesRange(size_t start, size_t length)
 {
-    if (length == 0)
-        return;
-
     size_t max_index = start + length - 1;
     while (max_index > getMaxIndexForCurrentType())
         expandType();
@@ -538,7 +535,7 @@ bool ColumnIndex::containsDefault() const
 }
 
 void ColumnIndex::computeHashInto(
-    PaddedSpan<const UInt32> dict_hash, size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const
+    const PaddedPODArray<UInt32> & dict_hash, size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const
 {
     const UInt32 * dict_hash_data = dict_hash.data();
 
@@ -559,7 +556,7 @@ void ColumnIndex::computeHashInto(
 }
 
 void ColumnIndex::collectSerializedValueSizes(
-    PaddedPODArray<UInt64> & sizes, PaddedSpan<const UInt64> dict_sizes) const
+    PaddedPODArray<UInt64> & sizes, const PaddedPODArray<UInt64> & dict_sizes) const
 {
     auto func = [&](auto x)
     {
@@ -573,7 +570,7 @@ void ColumnIndex::collectSerializedValueSizes(
     callForType(std::move(func), size_of_type);
 }
 
-void ColumnIndex::expand(IColumn::FilterView mask, bool inverted)
+void ColumnIndex::expand(const IColumn::Filter & mask, bool inverted)
 {
     indexes->expand(mask, inverted);
 }

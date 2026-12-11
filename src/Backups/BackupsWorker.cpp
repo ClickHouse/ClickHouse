@@ -6,7 +6,6 @@
 #include <Backups/BackupCoordinationStage.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupFactory.h>
-#include <Backups/BackupFileInfo.h>
 #include <Backups/BackupInMemory.h>
 #include <Backups/BackupInfo.h>
 #include <Backups/BackupSettings.h>
@@ -16,15 +15,14 @@
 #include <Backups/RestoreCoordinationOnCluster.h>
 #include <Backups/RestoreSettings.h>
 #include <Backups/RestorerFromBackup.h>
+#include <Backups/getBackupDataFileName.h>
 #include <Core/UUID.h>
 #if CLICKHOUSE_CLOUD
 #include <Backups/BackupsHelper.h>
 #endif
 #include <Common/FailPoint.h>
-#include <Access/ContextAccess.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/DDLWorker.h>
 #include <Interpreters/BackupLog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTBackupQuery.h>
@@ -45,13 +43,11 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
-#include <base/insertAtEnd.h>
 
 #include <boost/range/adaptor/map.hpp>
 
 
 #include <Parsers/ASTAlterQuery.h>
-#include <base/sanitizer_defs.h>
 
 namespace CurrentMetrics
 {
@@ -80,7 +76,6 @@ namespace ServerSetting
 namespace FailPoints
 {
     extern const char backup_pause_on_start[];
-    extern const char backups_hold_registration_until_ddl_worker_stops[];
     extern const char backups_pause_before_publishing_progress[];
     extern const char restore_pause_before_publishing_final_progress[];
     extern const char restore_pause_on_start[];
@@ -91,7 +86,6 @@ namespace ErrorCodes
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
-    extern const int NOT_IMPLEMENTED;
     extern const int QUERY_WAS_CANCELLED;
     extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
     extern const int UNFINISHED;
@@ -159,69 +153,6 @@ namespace
         return status == BackupStatus::RESTORING;
     }
 
-    /// Lets other hosts know that the current host has finished its work successfully.
-    /// The initiator waits for other hosts first, and then removes the coordination info.
-    void finishCoordinationOnSuccess(IBackupOrRestoreCoordination & coordination, bool is_internal)
-    {
-        if (!is_internal)
-            coordination.waitOtherHostsFinish(/* throw_if_error = */ true);
-
-        /// Let other hosts know that the current host has finished its work.
-        coordination.finish(/* throw_if_error = */ true);
-
-        if (!is_internal)
-        {
-            /// All the hosts working on this backup or restore have finished their work, so we can remove the coordination info now.
-            if (!coordination.allHostsFinished())
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "All hosts should have finished their work by this point");
-            coordination.cleanup(/* throw_if_error = */ true);
-        }
-    }
-
-    /// Lets other hosts know that the current host has encountered an error and has finished its work.
-    void reportErrorAndFinish(IBackupOrRestoreCoordination & coordination, std::exception_ptr exception, bool is_internal)
-    {
-        /// Let other hosts know we got an error.
-        coordination.setError(std::move(exception), /* throw_if_error = */ false);
-
-        /// Let other hosts know that the current host has finished its work.
-        /// We do that only if the error is set to prevent other hosts from thinking that the current host has finished successfully.
-        if (coordination.isErrorSet())
-        {
-            if (!is_internal && coordination.isQuerySentToOtherHosts())
-                coordination.waitOtherHostsFinish(/* throw_if_error = */ false);
-            coordination.finish(/* throw_if_error = */ false);
-        }
-    }
-
-    /// Returns true if the backup or restore has failed and the current host is the last host which was working on it,
-    /// so it's fine to remove what it has left behind.
-    bool mayCleanupAfterError(const IBackupOrRestoreCoordination & coordination)
-    {
-        return coordination.isErrorSet()
-            && (coordination.isQuerySentToOtherHosts() ? coordination.allHostsFinished() : coordination.finished());
-    }
-
-    /// A host fills the unqualified names from its address's `default_database`, or else from its own
-    /// default database, so without an address default they are resolved here, as `executeDDLQueryOnCluster` does.
-    void setCurrentDatabaseForOtherHosts(
-        ASTBackupQuery & query, const Cluster & cluster, size_t shard_num, size_t replica_num, const String & current_database)
-    {
-        bool with_default_database = false;
-        bool without_default_database = false;
-        for (const auto * address : cluster.filterAddressesByShardOrReplica(shard_num, replica_num))
-            (address->default_database.empty() ? without_default_database : with_default_database) = true;
-
-        if (!without_default_database)
-            return;
-
-        if (with_default_database
-            && std::ranges::any_of(query.elements, [](const auto & element) { return element.hasEmptyDatabaseNames(); }))
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Mixed local default DB and shard default DB in DDL query");
-
-        query.setCurrentDatabase(current_database);
-    }
-
     /// A base backup is only ever opened for reading, lazily, and an internal leg's context has no user,
     /// so an explicitly requested one is authorized here: as the real user, before the query is
     /// distributed.
@@ -242,16 +173,6 @@ namespace
             backup_info.copyS3CredentialsTo(effective_base_backup_info, context);
 
         BackupFactory::instance().checkSourceAccess(effective_base_backup_info, context, IBackup::OpenMode::READ);
-    }
-
-    /// The hosts of `RESTORE ON CLUSTER` open the base backups with no user, so the initiator opens the chain, authorizing each base.
-    void openBaseBackupChain(const BackupPtr & backup, const QueryStatusPtr & process_list_element)
-    {
-        for (auto base_backup = backup->getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
-        {
-            if (process_list_element)
-                process_list_element->checkTimeLimit();
-        }
     }
 
     /// We use slightly different read and write settings for backup/restore
@@ -449,8 +370,8 @@ private:
 
 BackupsWorker::BackupsWorker(ContextMutablePtr global_context, size_t num_backup_threads, size_t num_restore_threads)
     : thread_pools(std::make_unique<ThreadPools>(num_backup_threads, num_restore_threads))
-    , allow_concurrent_backups(global_context->getConfigRef().getBool("backups.allow_concurrent_backups", false))
-    , allow_concurrent_restores(global_context->getConfigRef().getBool("backups.allow_concurrent_restores", false))
+    , allow_concurrent_backups(global_context->getConfigRef().getBool("backups.allow_concurrent_backups", true))
+    , allow_concurrent_restores(global_context->getConfigRef().getBool("backups.allow_concurrent_restores", true))
     , shutdown_wait_backups_and_restores(global_context->getServerSettings()[ServerSetting::shutdown_wait_backups_and_restores])
     , remove_backup_files_after_failure(global_context->getConfigRef().getBool("backups.remove_backup_files_after_failure", true))
     , test_randomize_order(global_context->getConfigRef().getBool("backups.test_randomize_order", false))
@@ -540,34 +461,6 @@ struct BackupsWorker::BackupStarter
 
         on_cluster = !backup_query->cluster.empty() || is_internal_backup;
 
-        /// BackupCoordinationOnCluster doesn't pass the packing settings on, so packing would silently do nothing.
-        if (on_cluster && backup_settings.backup_use_packed_format)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "backup_use_packed_format is not supported with ON CLUSTER yet");
-
-        /// A lightweight snapshot stores files by object_key, which packing has no path for.
-        if (backup_settings.backup_use_packed_format && backup_settings.experimental_lightweight_snapshot)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "backup_use_packed_format is not supported with experimental_lightweight_snapshot");
-
-        /// deduplicate_files=0 has no data_file_index to pack by.
-        if (backup_settings.backup_use_packed_format && !backup_settings.deduplicate_files)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "backup_use_packed_format is not supported with deduplicate_files=0");
-
-        /// A file below backup_pack_min_size fits in one pack, which can exceed backup_pack_size by at most one index header and entry.
-        if (backup_settings.backup_use_packed_format && backup_settings.backup_pack_min_size > backup_settings.backup_pack_size)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "backup_pack_min_size ({}) must not exceed backup_pack_size ({})",
-                backup_settings.backup_pack_min_size, backup_settings.backup_pack_size);
-
-#if CLICKHOUSE_CLOUD
-        /// Covers the resumable `BACKUP FROM SNAPSHOT` too, which would write all packs again in every batch.
-        if (backup_settings.backup_use_packed_format && backup_settings.base_snapshot_info)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "backup_use_packed_format is not supported with `BACKUP FROM SNAPSHOT`");
-#endif
-
         if (!backup_settings.backup_uuid)
             backup_settings.backup_uuid = UUIDHelpers::generateV4();
 
@@ -624,58 +517,6 @@ struct BackupsWorker::BackupStarter
             backup_query->cluster = backup_context->getMacros()->expand(backup_query->cluster);
             cluster = backup_context->getCluster(backup_query->cluster);
             backup_settings.cluster_host_ids = cluster->getHostIDs();
-            setCurrentDatabaseForOtherHosts(*backup_query, *cluster, backup_settings.shard_num, backup_settings.replica_num, backup_context->getCurrentDatabase());
-
-            /// With `backup_named_collections` unset, a DATABASE or ALL element exports the named
-            /// collections only if the user may read their values. That decision belongs to the
-            /// initiating user, but with the default `distributed_ddl_use_initial_user_and_roles = false`
-            /// the other hosts execute the dispatched query with full access and would always export, so
-            /// it is taken here. A refusal is applied by excluding the table from the dispatched wildcard
-            /// elements through `EXCEPT TABLES`, not by forwarding a resolved
-            /// `backup_named_collections = false`: every host understands the long-established EXCEPT
-            /// clause, while a host predating the setting would reject a query carrying it (e.g. during
-            /// a rolling upgrade). The hosts executing the dispatched query trust the elements to carry
-            /// this decision only when the initiator's backup coordination version shows it was taken;
-            /// a query dispatched by an older initiator, which checks none of the rights the export
-            /// requires, never exports the collections (see `backupNamedCollections`).
-            if (!backup_settings.backup_named_collections.has_value()
-                && BackupUtils::wildcardSelectionExportsSystemNamedCollections(backup_query->elements))
-            {
-                /// An element explicitly naming the table (without excluding its data) keeps its hard
-                /// access requirement (see `getRequiredAccessToBackup`) whether or not the wildcard
-                /// elements are rewritten, so the query is about to fail the access check: skip the
-                /// warning and the rewrite. The element may be written unqualified, so it is checked
-                /// against the effective database of every selected address, the same way the access
-                /// check resolves it.
-                bool explicitly_selected = false;
-                for (const auto * address : cluster->filterAddressesByShardOrReplica(backup_settings.shard_num, backup_settings.replica_num))
-                {
-                    auto elements = backup_query->elements;
-                    ASTBackupQuery::setCurrentDatabase(
-                        elements, address->default_database.empty() ? backup_context->getCurrentDatabase() : address->default_database);
-                    if (BackupUtils::explicitSelectionExportsSystemNamedCollections(elements))
-                    {
-                        explicitly_selected = true;
-                        break;
-                    }
-                }
-
-                if (!explicitly_selected)
-                {
-                    auto access = query_context->getAccess();
-                    if (!access->isGranted(AccessFlags{AccessType::SHOW_NAMED_COLLECTIONS} | AccessFlags{AccessType::SHOW_NAMED_COLLECTIONS_SECRETS})
-                        || !access->isGranted(AccessType::displaySecretsInShowAndSelect))
-                    {
-                        LOG_WARNING(
-                            log,
-                            "Not exporting the named collections to the backup: the initiating user has no rights to read "
-                            "their values (`SHOW NAMED COLLECTIONS`, `SHOW NAMED COLLECTIONS SECRETS` and "
-                            "`displaySecretsInShowAndSelect`). Set backup_named_collections = 1 to make this an error, or "
-                            "backup_named_collections = 0 to silence this warning");
-                        BackupUtils::excludeSystemNamedCollectionsFromWildcardSelection(backup_query->elements);
-                    }
-                }
-            }
         }
 
         /// Check access rights before opening the backup destination (e.g., S3).
@@ -684,7 +525,7 @@ struct BackupsWorker::BackupStarter
         if (!on_cluster)
         {
             backup_query->setCurrentDatabase(backup_context->getCurrentDatabase());
-            auto required_access = BackupUtils::getRequiredAccessToBackup(backup_query->elements, backup_settings.backup_named_collections, backup_settings.backup_create_database_for_tables);
+            auto required_access = BackupUtils::getRequiredAccessToBackup(backup_query->elements);
             query_context->checkAccess(required_access);
         }
 
@@ -698,7 +539,19 @@ struct BackupsWorker::BackupStarter
         backups_worker.doBackup(backup, backup_query, backup_id, backup_settings, backup_coordination, backup_context,
                                 on_cluster, cluster);
 
-        finishCoordinationOnSuccess(*backup_coordination, is_internal_backup);
+        if (!is_internal_backup)
+            backup_coordination->waitOtherHostsFinish(/* throw_if_error = */ true);
+
+        /// Let other hosts know that the current host has finished its work.
+        backup_coordination->finish(/* throw_if_error = */ true);
+
+        if (!is_internal_backup)
+        {
+            /// All the hosts working on this backup have finished their work, so we can remove the coordination info now.
+            if (!backup_coordination->allHostsFinished())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "All hosts should have finished their work by this point");
+            backup_coordination->cleanup(/* throw_if_error = */ true);
+        }
 
         backup.reset();
         backup_coordination.reset();
@@ -717,23 +570,32 @@ struct BackupsWorker::BackupStarter
 
         bool backup_is_corrupted = (backup && backup->setIsCorrupted());
 
+        /// Let other hosts know we got an error.
         if (backup_coordination)
-            reportErrorAndFinish(*backup_coordination, std::current_exception(), is_internal_backup);
+            backup_coordination->setError(std::current_exception(), /* throw_if_error = */ false);
+
+        /// Let other hosts know that the current host has finished its work.
+        /// We do that only if the error is set to prevent other hosts from thinking that the current host has finished successfully.
+        if (backup_coordination && backup_coordination->isErrorSet())
+        {
+            if (!is_internal_backup && backup_coordination->isBackupQuerySentToOtherHosts())
+                backup_coordination->waitOtherHostsFinish(/* throw_if_error = */ false);
+            backup_coordination->finish(/* throw_if_error = */ false);
+        }
 
         /// Remove files of the corrupted backup.
-        bool can_remove_files_in_backup = backup && backup_is_corrupted
-            && backup_coordination && mayCleanupAfterError(*backup_coordination);
+        bool should_remove_files_in_backup = backup && backup_is_corrupted && backups_worker.remove_backup_files_after_failure
+            && backup_coordination && backup_coordination->isErrorSet() &&
+            (backup_coordination->isBackupQuerySentToOtherHosts() ? backup_coordination->allHostsFinished() : backup_coordination->finished());
 
-        if (can_remove_files_in_backup && backups_worker.remove_backup_files_after_failure)
+        if (should_remove_files_in_backup)
             backup->tryRemoveAllFiles();
-        /// Files are kept, but a lock with nothing else to keep would fence the destination against every retry.
-        else if (can_remove_files_in_backup && !on_cluster)
-            backup->tryRemoveLockFileIfNothingWritten();
 
         backup.reset();
 
         /// It's fine to remove the coordination info if the current host is the last host which was working on this backup.
-        bool should_cleanup_coordination = backup_coordination && mayCleanupAfterError(*backup_coordination);
+        bool should_cleanup_coordination = backup_coordination && backup_coordination->isErrorSet() &&
+            (backup_coordination->isBackupQuerySentToOtherHosts() ? backup_coordination->allHostsFinished() : backup_coordination->finished());
 
         if (should_cleanup_coordination)
             backup_coordination->cleanup(/* throw_if_error = */ false);
@@ -819,8 +681,9 @@ BackupMutablePtr BackupsWorker::openBackupForWriting(
     backup_create_params.s3_storage_class = backup_settings.s3_storage_class;
     backup_create_params.is_internal_backup = backup_settings.internal;
     backup_create_params.is_lightweight_snapshot = backup_settings.experimental_lightweight_snapshot;
-    backup_create_params.backup_use_packed_format = backup_settings.backup_use_packed_format;
     backup_create_params.data_file_name_generator = backup_settings.data_file_name_generator;
+    chassert(backup_settings.data_file_name_prefix_length);
+    backup_create_params.data_file_name_prefix_length = *backup_settings.data_file_name_prefix_length;
     backup_create_params.backup_coordination = backup_coordination;
     backup_create_params.backup_uuid = backup_settings.backup_uuid;
     /// The logical backup id, not BackupStarter's `-internal-` suffixed infos-map key -- internal ON CLUSTER
@@ -855,7 +718,7 @@ void BackupsWorker::doBackup(
     if (backup_settings.experimental_lightweight_snapshot)
     {
         auto zookeeper = context->getGlobalContext()->getZooKeeper();
-        if (zookeeper->exists(zkutil::joinZooKeeperPath(LIGHTWEIGHT_SNAPSHOT_COMMIT_PATH, backup_id)))
+        if (zookeeper->exists(fs::path(LIGHTWEIGHT_SNAPSHOT_COMMIT_PATH) / backup_id))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Backup ID {} has existed. Please unlock this backup or change another name", backup_id);
     }
 
@@ -893,40 +756,19 @@ void BackupsWorker::doBackup(
     /// Write the backup.
     if (on_cluster && !is_internal_backup)
     {
-        /// On a cluster whose addresses set `default_database`, the elements are sent to the other hosts
-        /// unresolved, and each host fills empty database names in from its address's default database
-        /// (see `DDLTask::setClusterInfo`), so an element written unqualified can select a different table
-        /// on each host. Compute the required access per effective database, resolving the elements the
-        /// way the addresses will, and authorize the union - the same way `doRestore` checks the restore
-        /// rights per address. The hosts cannot be relied upon for these checks: with the default
-        /// `distributed_ddl_use_initial_user_and_roles = false` they execute the query with full access.
-        std::set<String> effective_databases;
-        auto addresses = cluster->filterAddressesByShardOrReplica(backup_settings.shard_num, backup_settings.replica_num);
-        for (const auto * address : addresses)
-            effective_databases.insert(
-                address->default_database.empty() ? context->getCurrentDatabase() : address->default_database);
-
-        AccessRightsElements required_access;
-        for (const auto & effective_database : effective_databases)
-        {
-            auto elements = backup_query->elements;
-            ASTBackupQuery::setCurrentDatabase(elements, effective_database);
-            insertAtEnd(required_access, BackupUtils::getRequiredAccessToBackup(elements, backup_settings.backup_named_collections, backup_settings.backup_create_database_for_tables));
-        }
+        auto required_access = BackupUtils::getRequiredAccessToBackup(backup_query->elements);
 
         /// Send the BACKUP query to other hosts.
         backup_settings.copySettingsToQuery(*backup_query);
         sendQueryToOtherHosts(*backup_query, cluster, backup_settings.shard_num, backup_settings.replica_num,
                               context, required_access, backup_coordination->getOnClusterInitializationKeeperRetriesInfo());
-        context->onQueryExecutionStarted();
-        backup_coordination->setQueryIsSentToOtherHosts();
+        backup_coordination->setBackupQueryIsSentToOtherHosts();
 
         /// Wait until all the hosts have written their backup entries.
         backup_coordination->waitOtherHostsFinish(/* throw_if_error = */ true);
     }
     else
     {
-        context->onQueryExecutionStarted();
         backup_query->setCurrentDatabase(context->getCurrentDatabase());
 
         auto read_settings = getReadSettingsForBackup(context, backup_settings);
@@ -990,7 +832,7 @@ void BackupsWorker::doBackup(
     if (backup_settings.experimental_lightweight_snapshot && !is_internal_backup)
     {
         auto zookeeper = context->getGlobalContext()->getZooKeeper();
-        zookeeper->create(zkutil::joinZooKeeperPath(LIGHTWEIGHT_SNAPSHOT_COMMIT_PATH, backup_id), "", zkutil::CreateMode::Persistent);
+        zookeeper->create(fs::path(LIGHTWEIGHT_SNAPSHOT_COMMIT_PATH) / backup_id, "", zkutil::CreateMode::Persistent);
         LOG_INFO(log, "Snapshot {} has been created", backup_id);
     }
 #endif
@@ -1033,9 +875,6 @@ void BackupsWorker::writeBackupEntries(
 
     std::atomic_bool failed = false;
 
-    /// Groups the packed members by pack; the pack pass below writes them.
-    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> member_indices_by_pack_id = selectPackMembers(file_infos);
-
     bool always_single_threaded = !backup->supportsWritingInMultipleThreads();
     auto & thread_pool = getThreadPool(thread_pool_id);
 
@@ -1065,10 +904,6 @@ void BackupsWorker::writeBackupEntries(
         }
 
         const auto & file_info = file_infos[index];
-
-        /// The pack pass below still needs this entry to read the member's bytes, so don't move it.
-        if (file_info.pack_id >= 0)
-            continue;
 
         /// Using references here is fine as the variables reference objects either belonging to `this` or passed as references in the
         /// function. The exception is file_info, which is itself a reference to `file_infos`, created before the runner (so it will be
@@ -1111,60 +946,7 @@ void BackupsWorker::writeBackupEntries(
         /// An entry with nothing to write - the base backup has it, it is empty, or it is a reference - only updates
         /// the counters, so it runs inline: the runner keeps every task until the end, and an incremental backup is
         /// mostly such entries.
-        if (always_single_threaded || !file_info.hasDataToWrite())
-        {
-            job();
-            continue;
-        }
-
-        runner.enqueueAndKeepTrack(std::move(job));
-    }
-
-    /// One job per pack: packs share no state and write distinct objects, so they run in parallel with each
-    /// other and with the own-object writes above. Members within a pack stay serial (one writer per object).
-    for (size_t pack_id = 0; pack_id != member_indices_by_pack_id.size(); ++pack_id)
-    {
-        if (failed)
-            break;
-
-        const auto & member_indices = member_indices_by_pack_id[pack_id];
-
-        auto job = [&failed, &process_list_element, &backup, &file_infos, &backup_entries, this, is_internal_backup,
-                    &backup_id, pack_id, member_indices, current_component = Coordination::getCurrentComponent()]()
-        {
-            auto local_component_guard = Coordination::setCurrentComponent(current_component);
-            if (failed)
-                return;
-            try
-            {
-                if (process_list_element)
-                    process_list_element->checkTimeLimit();
-
-                IBackup::PackMembers members;
-                members.reserve(member_indices.size());
-                for (size_t index : member_indices)
-                    members.emplace_back(&file_infos[index], backup_entries[index]);
-
-                backup->writeFilePack(pack_id, members);
-
-                if (!is_internal_backup)
-                    setNumFilesAndSize(
-                        backup_id,
-                        backup->getNumFiles(),
-                        backup->getTotalSize(),
-                        backup->getNumEntries(),
-                        backup->getUncompressedSize(),
-                        backup->getCompressedSize(),
-                        0, 0);
-            }
-            catch (...)
-            {
-                failed = true;
-                throw;
-            }
-        };
-
-        if (always_single_threaded)
+        if (always_single_threaded || file_info.data_file_name.empty() || entry->isReference())
         {
             job();
             continue;
@@ -1287,7 +1069,6 @@ struct BackupsWorker::RestoreStarter
             restore_query->cluster = restore_context->getMacros()->expand(restore_query->cluster);
             cluster = restore_context->getCluster(restore_query->cluster);
             restore_settings.cluster_host_ids = cluster->getHostIDs();
-            setCurrentDatabaseForOtherHosts(*restore_query, *cluster, restore_settings.shard_num, restore_settings.replica_num, restore_context->getCurrentDatabase());
         }
         restore_coordination = backups_worker.makeRestoreCoordination(on_cluster, restore_settings, restore_context);
         restore_coordination->startup();
@@ -1295,7 +1076,19 @@ struct BackupsWorker::RestoreStarter
         backups_worker.doRestore(restore_query, restore_id, backup_info, restore_settings, restore_coordination, restore_context,
                                  on_cluster, cluster);
 
-        finishCoordinationOnSuccess(*restore_coordination, is_internal_restore);
+        if (!is_internal_restore)
+            restore_coordination->waitOtherHostsFinish(/* throw_if_error = */ true);
+
+        /// Let other hosts know that the current host has finished its work.
+        restore_coordination->finish(/* throw_if_error = */ true);
+
+        if (!is_internal_restore)
+        {
+            /// All the hosts working on this backup have finished their work, so we can remove the coordination info now.
+            if (!restore_coordination->allHostsFinished())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "All hosts should have finished their work by this point");
+            restore_coordination->cleanup(/* throw_if_error = */ true);
+        }
 
         restore_coordination.reset();
 
@@ -1308,11 +1101,22 @@ struct BackupsWorker::RestoreStarter
         /// Something bad happened, some data were not restored.
         tryLogCurrentException(backups_worker.log, fmt::format("Failed to restore from {} {}", (is_internal_restore ? "internal backup" : "backup"), backup_name_for_logging));
 
+        /// Let other hosts know we got an error.
         if (restore_coordination)
-            reportErrorAndFinish(*restore_coordination, std::current_exception(), is_internal_restore);
+            restore_coordination->setError(std::current_exception(), /* throw_if_error = */ false);
+
+        /// Let other hosts know that the current host has finished its work.
+        /// We do that only if the error is set to prevent other hosts from thinking that the current host has finished successfully.
+        if (restore_coordination && restore_coordination->isErrorSet())
+        {
+            if (!is_internal_restore && restore_coordination->isRestoreQuerySentToOtherHosts())
+                restore_coordination->waitOtherHostsFinish(/* throw_if_error = */ false);
+            restore_coordination->finish(/* throw_if_error = */ false);
+        }
 
         /// It's fine to remove the coordination info if the current host is the last host which was working on this restore.
-        bool should_cleanup_coordination = restore_coordination && mayCleanupAfterError(*restore_coordination);
+        bool should_cleanup_coordination = restore_coordination && restore_coordination->isErrorSet() &&
+            (restore_coordination->isRestoreQuerySentToOtherHosts() ? restore_coordination->allHostsFinished() : restore_coordination->finished());
 
         if (should_cleanup_coordination)
             restore_coordination->cleanup(/* throw_if_error = */ false);
@@ -1440,8 +1244,6 @@ void BackupsWorker::doRestore(
             RestorerFromBackup dummy_restorer{restore_elements, restore_settings, nullptr, backup, context, getThreadPool(ThreadPoolId::RESTORE), {}};
             dummy_restorer.run(RestorerFromBackup::CHECK_ACCESS_ONLY);
         }
-
-        openBaseBackupChain(backup, context->getProcessListElement());
     }
 
     /// Do RESTORE.
@@ -1451,8 +1253,7 @@ void BackupsWorker::doRestore(
         restore_settings.copySettingsToQuery(*restore_query);
         sendQueryToOtherHosts(*restore_query, cluster, restore_settings.shard_num, restore_settings.replica_num,
                               context, {}, restore_coordination->getOnClusterInitializationKeeperRetriesInfo());
-        context->onQueryExecutionStarted();
-        restore_coordination->setQueryIsSentToOtherHosts();
+        restore_coordination->setRestoreQueryIsSentToOtherHosts();
 
         /// Wait until all the hosts have done with their restoring work.
         restore_coordination->waitOtherHostsFinish(/* throw_if_error = */ true);
@@ -1587,15 +1388,6 @@ std::pair<bool, BackupStatus> BackupsWorker::addInfo(const OperationID & id, con
                                                      const String & query_id, bool internal, QueryStatusPtr process_list_element,
                                                      BackupStatus status, std::map<String, String> settings)
 {
-    /// Outside `infos_mutex`, so that the hold does not block the shutdown wait.
-    /// During shutdown the DDL worker is stopped only after `ProcessList::killAllQueries`.
-    fiu_do_on(FailPoints::backups_hold_registration_until_ddl_worker_stops,
-    {
-        const auto & ddl_worker = Context::getGlobalContextInstance()->getDDLWorker();
-        while (fiu_fail(FailPoints::backups_hold_registration_until_ddl_worker_stops) && ddl_worker.isCurrentlyActive())
-            sleepForMilliseconds(10);
-    });
-
     ExtendedOperationInfo extended_info;
     auto & info = extended_info.info;
     info.id = id;
@@ -1664,7 +1456,6 @@ std::pair<bool, BackupStatus> BackupsWorker::addInfo(const OperationID & id, con
 }
 
 
-NO_SANITIZE_UNSIGNED_OVERFLOW
 void BackupsWorker::setStatus(const String & id, BackupStatus status, bool throw_if_error)
 {
     std::lock_guard lock{infos_mutex};

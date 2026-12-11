@@ -90,7 +90,6 @@ public:
     /// subcolumn no longer matches an index defined on the original expression). Same as IStorageCluster.
     bool supportsOptimizationToSubcolumns() const override { return false; }
     bool supportsColumnsWithDynamicStructure() const override { return true; }
-    bool supportsQuantizedCodec() const override { return true; }
     StoragePolicyPtr getStoragePolicy() const override;
 
     /// Do not apply moving to PREWHERE optimization for distributed tables,
@@ -140,8 +139,6 @@ public:
     void drop() override;
 
     bool storesDataOnDisk() const override { return data_volume != nullptr; }
-    /// The local background `INSERT` queue is a transient send buffer, not data of this table.
-    bool hasUnreplicatedTableDataOnDisk() const override { return false; }
     Strings getDataPaths() const override;
 
     ActionLock getActionLock(StorageActionBlockType type) override;
@@ -150,8 +147,6 @@ public:
     std::string getRemoteDatabaseName() const { return remote_database; }
     std::string getRemoteTableName() const { return remote_table; }
     ClusterPtr getCluster() const;
-    /// Returns nullptr instead of throwing if the cluster is not known, e.g. before cluster discovery has started.
-    ClusterPtr tryGetCluster() const;
 
     /// Used by InterpreterSystemQuery
     void flushClusterNodesAllData(ContextPtr context, const SettingsChanges & settings_changes);
@@ -261,7 +256,7 @@ private:
 
     const DistributedSettings & getDistributedSettingsRef() const { return *distributed_settings; }
 
-    void delayInsertOrThrowIfNeeded(const std::function<bool()> & is_cancelled) const;
+    void delayInsertOrThrowIfNeeded() const;
 
     std::optional<QueryPipeline>
     distributedWriteFromClusterStorage(IStorageCluster & src_storage_cluster, const ASTInsertQuery & query, ContextPtr context) const;

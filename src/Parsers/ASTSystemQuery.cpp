@@ -13,8 +13,6 @@
 #include <Interpreters/InstrumentationManager.h>
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -28,11 +26,11 @@ namespace ErrorCodes
 
 namespace
 {
-    VectorWithMemoryTracking<std::string> getTypeIndexToTypeName()
+    std::vector<std::string> getTypeIndexToTypeName()
     {
         constexpr std::size_t types_size = magic_enum::enum_count<ASTSystemQuery::Type>();
 
-        VectorWithMemoryTracking<std::string> type_index_to_type_name;
+        std::vector<std::string> type_index_to_type_name;
         type_index_to_type_name.resize(types_size);
 
         auto entries = magic_enum::enum_entries<ASTSystemQuery::Type>();
@@ -52,7 +50,7 @@ const char * ASTSystemQuery::typeToString(Type type)
     /** During parsing if SystemQuery is not parsed properly it is added to Expected variants as description check IParser.h.
       * Description string must be statically allocated.
       */
-    static VectorWithMemoryTracking<std::string> type_index_to_type_name = getTypeIndexToTypeName();
+    static std::vector<std::string> type_index_to_type_name = getTypeIndexToTypeName();
     const auto & type_name = type_index_to_type_name[static_cast<UInt64>(type)];
     return type_name.data();
 }
@@ -166,7 +164,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
     print_keyword("SYSTEM") << " ";
     print_keyword(typeToString(type));
 
-    UnorderedSetWithMemoryTracking<Type> queries_with_on_cluster_at_end = {
+    std::unordered_set<Type> queries_with_on_cluster_at_end = {
         Type::CLEAR_FILESYSTEM_CACHE,
         Type::CLEAR_DISTRIBUTED_CACHE,
         Type::SYNC_FILESYSTEM_CACHE,
@@ -403,15 +401,6 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             }
             break;
         }
-        case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
-        {
-            if (table)
-            {
-                print_keyword(" FOR TABLE ");
-                print_database_table();
-            }
-            break;
-        }
         case Type::UNFREEZE:
         {
             print_keyword(" WITH NAME ");
@@ -576,42 +565,6 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             break;
         }
 
-        case Type::DROP_AMBER_NODE:
-        {
-            if (if_exists)
-                print_keyword(" IF EXISTS");
-            ostr << ' ' << quoteString(amber_params->node_name);
-            break;
-        }
-
-        case Type::ALLOCATE_AMBER_VOLUME:
-        {
-            ostr << ' ';
-            print_keyword("IN CLUSTER");
-            ostr << ' ' << amber_params->cluster_id;
-            break;
-        }
-
-        case Type::CREATE_AMBER_VOLUME:
-        {
-            ostr << ' ' << amber_params->volume_id << ' ';
-            print_keyword("IN CLUSTER");
-            ostr << ' ' << amber_params->cluster_id << ' ';
-            print_keyword("SHARDS");
-            ostr << ' ' << amber_params->shard_count << ' ';
-            print_keyword("SEGMENTS");
-            ostr << ' ' << amber_params->segment_count;
-            break;
-        }
-
-        case Type::DROP_AMBER_VOLUME:
-        {
-            ostr << ' ' << amber_params->volume_id << ' ';
-            print_keyword("FROM CLUSTER");
-            ostr << ' ' << amber_params->cluster_id;
-            break;
-        }
-
 #if USE_XRAY
         case Type::INSTRUMENT_ADD:
         {
@@ -673,7 +626,6 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::CLEAR_CONNECTIONS_CACHE:
         case Type::CLEAR_MMAP_CACHE:
         case Type::CLEAR_QUERY_CONDITION_CACHE:
-        case Type::CLEAR_AI_CALL_RESULT_CACHE:
         case Type::CLEAR_ENCRYPTION_HEADERS_CACHE:
         case Type::CLEAR_MARK_CACHE:
         case Type::CLEAR_PRIMARY_INDEX_CACHE:
@@ -682,6 +634,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::CLEAR_COLUMNS_CACHE:
         case Type::CLEAR_UNCOMPRESSED_CACHE:
         case Type::CLEAR_INDEX_UNCOMPRESSED_CACHE:
+        case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
         case Type::CLEAR_TEXT_INDEX_TOKENS_CACHE:
         case Type::CLEAR_TEXT_INDEX_HEADER_CACHE:
         case Type::CLEAR_TEXT_INDEX_POSTINGS_CACHE:
@@ -782,19 +735,6 @@ void ASTSystemQuery::writeJSON(WriteBuffer & out) const
         w.writeUInt("seconds", seconds);
     if (untracked_memory_size != 0)
         w.writeUInt("untracked_memory_size", untracked_memory_size);
-    if (amber_params)
-    {
-        if (!amber_params->node_name.empty())
-            w.writeString("amber_node_name", amber_params->node_name);
-        if (amber_params->cluster_id != 0)
-            w.writeUInt("amber_cluster_id", amber_params->cluster_id);
-        if (amber_params->volume_id != 0)
-            w.writeUInt("amber_volume_id", amber_params->volume_id);
-        if (amber_params->shard_count != 0)
-            w.writeUInt("amber_shard_count", amber_params->shard_count);
-        if (amber_params->segment_count != 0)
-            w.writeUInt("amber_segment_count", amber_params->segment_count);
-    }
     if (query_result_cache_tag.has_value())
         w.writeString("query_result_cache_tag", *query_result_cache_tag);
     if (!filesystem_cache_name.empty())
@@ -976,17 +916,6 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     disk = r.getString("disk");
     seconds = r.getUInt("seconds");
     untracked_memory_size = r.getUInt("untracked_memory_size");
-    if (type == Type::DROP_AMBER_NODE || type == Type::ALLOCATE_AMBER_VOLUME || type == Type::CREATE_AMBER_VOLUME
-        || type == Type::DROP_AMBER_VOLUME)
-    {
-        AmberParams params;
-        params.node_name = r.getString("amber_node_name");
-        params.cluster_id = r.getUInt("amber_cluster_id");
-        params.volume_id = r.getUInt("amber_volume_id");
-        params.shard_count = r.getUInt("amber_shard_count");
-        params.segment_count = r.getUInt("amber_segment_count");
-        amber_params = std::make_shared<const AmberParams>(std::move(params));
-    }
     if (r.has("query_result_cache_tag"))
         query_result_cache_tag = r.getString("query_result_cache_tag");
     filesystem_cache_name = r.getString("filesystem_cache_name");
