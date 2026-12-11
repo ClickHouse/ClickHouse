@@ -122,9 +122,10 @@ void AllocationRateLimit::approveDecrease()
     decrease = nullptr;
     child->approveDecrease();
     decrease = child->decrease;
-    // Child's increase request might have changed without propagation (e.g. reordering of pending allocations)
+    // Child's increase request might have changed without propagation (e.g. reordering of pending allocations).
+    // Publish the next decrease with it: ancestors cleared their decrease while descending here.
     if (setIncrease(child->increase) && parent)
-        propagate(Update().setIncrease(increase));
+        propagate(Update().setIncrease(increase).setDecrease(decrease));
 }
 
 void AllocationRateLimit::propagateUpdate(ISpaceSharedNode & from_child, Update && update)
