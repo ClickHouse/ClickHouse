@@ -17,7 +17,9 @@ USE {CLICKHOUSE_DATABASE_1:Identifier};
 
 INSERT INTO {CLICKHOUSE_DATABASE:Identifier}.t (p) VALUES (1), (2);
 INSERT INTO {CLICKHOUSE_DATABASE:Identifier}.t (p) SELECT 3;
-INSERT INTO {CLICKHOUSE_DATABASE:Identifier}.t SETTINGS input_format_defaults_for_omitted_fields = 1 FORMAT JSONEachRow {"p":1} {"p":2}
+-- The server has to parse the data: `clickhouse-client` evaluates the defaults of the omitted fields itself,
+-- and it has no access to the tables of the server.
+INSERT INTO {CLICKHOUSE_DATABASE:Identifier}.t SETTINGS input_format_defaults_for_omitted_fields = 1, send_table_structure_on_insert_with_inline_data = 0, async_insert = 0 FORMAT JSONEachRow {"p":1} {"p":2}
 
 SELECT p, f, g FROM {CLICKHOUSE_DATABASE:Identifier}.t ORDER BY p, f, g;
 
