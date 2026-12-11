@@ -1,0 +1,34 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <log_queries>1</log_queries>
+    </settings>
+    <create_query>CREATE TABLE concat_ignore_nulls_short (a String, b String) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO concat_ignore_nulls_short SELECT repeat(toString(n % 10), 8), repeat(toString((n + 1) % 10), 8) FROM (SELECT number AS n FROM numbers(1048576))</fill_query>
+    <query>SELECT sum(length(concatWithSeparatorIgnoreNulls('|', a, b))) FROM concat_ignore_nulls_short</query>
+    <drop_query>DROP TABLE IF EXISTS concat_ignore_nulls_short SYNC</drop_query>
+    <create_query>CREATE TABLE concat_ignore_nulls_long (a String, b String) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO concat_ignore_nulls_long SELECT repeat(toString(n % 10), 512), repeat(toString((n + 1) % 10), 512) FROM (SELECT number AS n FROM numbers(1048576))</fill_query>
+    <query>SELECT sum(length(concatWithSeparatorIgnoreNulls('|', a, b))) FROM concat_ignore_nulls_long</query>
+    <drop_query>DROP TABLE IF EXISTS concat_ignore_nulls_long SYNC</drop_query>
+    <create_query>CREATE TABLE concat_ignore_nulls_mixed (a String, b FixedString(16)) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO concat_ignore_nulls_mixed SELECT repeat(toString(n % 10), 8), toFixedString(repeat(toString((n + 1) % 10), 8), 16) FROM (SELECT number AS n FROM numbers(1048576))</fill_query>
+    <query>SELECT sum(length(concatWithSeparatorIgnoreNulls('|', a, b, 'tag', 42))) FROM concat_ignore_nulls_mixed</query>
+    <drop_query>DROP TABLE IF EXISTS concat_ignore_nulls_mixed SYNC</drop_query>
+    <create_query>CREATE TABLE concat_ignore_nulls_null25 (a Nullable(String), b Nullable(String)) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO concat_ignore_nulls_null25 SELECT if(n % 4 = 0, NULL, repeat(toString(n % 10), 8)), if((n + 1) % 4 = 0, NULL, repeat(toString((n + 1) % 10), 8)) FROM (SELECT number AS n FROM numbers(1048576))</fill_query>
+    <query>SELECT sum(length(concatWithSeparatorIgnoreNulls('|', a, b))) FROM concat_ignore_nulls_null25</query>
+    <drop_query>DROP TABLE IF EXISTS concat_ignore_nulls_null25 SYNC</drop_query>
+    <create_query>CREATE TABLE concat_ignore_nulls_null90 (a Nullable(String), b Nullable(String)) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO concat_ignore_nulls_null90 SELECT if(n % 10 != 0, NULL, repeat(toString(n % 10), 8)), if((n + 1) % 10 != 0, NULL, repeat(toString((n + 1) % 10), 8)) FROM (SELECT number AS n FROM numbers(1048576))</fill_query>
+    <query>SELECT sum(length(concatWithSeparatorIgnoreNulls('|', a, b))) FROM concat_ignore_nulls_null90</query>
+    <drop_query>DROP TABLE IF EXISTS concat_ignore_nulls_null90 SYNC</drop_query>
+    <create_query>CREATE TABLE concat_ignore_nulls_int (i1 Int32, i2 UInt64, i3 Int64, i4 UInt16) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO concat_ignore_nulls_int SELECT n - 500000, n * 7, -toInt64(n * 9), n % 65536 FROM (SELECT number AS n FROM numbers(1048576))</fill_query>
+    <query>SELECT sum(length(concatWithSeparatorIgnoreNulls('|', i1, i2, i3, i4))) FROM concat_ignore_nulls_int</query>
+    <drop_query>DROP TABLE IF EXISTS concat_ignore_nulls_int SYNC</drop_query>
+    <create_query>CREATE TABLE concat_ignore_nulls_null_num (m1 Nullable(Int32), m2 Nullable(Float64)) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO concat_ignore_nulls_null_num SELECT if(n % 10 != 0, NULL, toInt32(n)), if((n + 1) % 10 != 0, NULL, n / 3.) FROM (SELECT number AS n FROM numbers(1048576))</fill_query>
+    <query>SELECT sum(length(concatWithSeparatorIgnoreNulls('|', m1, m2))) FROM concat_ignore_nulls_null_num</query>
+    <drop_query>DROP TABLE IF EXISTS concat_ignore_nulls_null_num SYNC</drop_query>
+</test>
