@@ -152,6 +152,21 @@ assert set(obj) == fields and obj['code'] == 395 and obj['query_id'] == query_id
 assert obj['formatted_message'].startswith('Code: 395.'), obj
 assert obj['query'].endswith('... (truncated)'), obj['query'][-100:]
 assert long_query.startswith(obj['query'].removesuffix('... (truncated)')), obj['query'][:100]
+# With `JSONEachRow` the exception object cannot be mistaken for a row: the marker and tag lines,
+# which are not JSON, precede it, and line breaks (including U+2028 and U+2029) and ASCII NUL
+# in its strings are escaped, so it is a single line.
+special_query = query + ' /* a\nb\rc d e\0f */'
+_, body, status = http(special_query, dict(settings, default_format='JSONEachRow'))
+assert status == 18, (status, body)
+rows, block = body.split(b'\r\n__exception__\r\n', 1)
+assert [json.loads(row)['number'] for row in rows.splitlines()] == list(range(10)), rows
+tag, message, tail = block.split(b'\r\n', 2)
+assert len(tag) == 16 and tail.startswith(b'__exception__\r\n'), block
+message, length_line = message.split(b'\n')
+assert length_line == str(len(message) + 1).encode() + b' ' + tag, block
+for byte in (b'\r', b'\0', ' '.encode(), ' '.encode()):
+    assert byte not in message, message
+check(message, special_query, 395)
 _, body, status = http('SELECT 42')
 assert body.strip() == b'42' and status == 0, body
 print('HTTP late and buffered execution errors: OK')
