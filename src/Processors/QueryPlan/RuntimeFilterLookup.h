@@ -237,6 +237,8 @@ private:
 
     Set & getExactValues();
     [[nodiscard]] const Set & getExactValues() const;
+    /// The bytes of the set that `bytes_limit` bounds.
+    [[nodiscard]] size_t getSetBytes() const;
     /// The keys of the filter from the elements of the set.
     [[nodiscard]] ColumnPtr fromSetElements(const Columns & set_elements) const;
     /// The keys of the set for the keys of the filter: the elements of a tuple key if `unpack_tuple`, else the key itself.

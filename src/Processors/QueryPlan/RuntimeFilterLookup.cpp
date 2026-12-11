@@ -458,9 +458,48 @@ bool isTupleHashedByElements(const DataTypePtr & data_type)
 /// and the join matches a NULL inside a tuple to another NULL at the same position.
 constexpr UInt64 NULL_TUPLE_ELEMENT_HASH = 0x9E3779B97F4A7C15ULL;
 
+/// The hash of an element of a tuple key, see `hashTupleKeys`.
+///
+/// A long element is hashed by its size, its first bytes and its last bytes instead of all its bytes. Equal elements
+/// still get equal hashes, so the filter never rejects a row that has a match; elements that differ only in the middle
+/// get the same hash, which can only make the filter pass more rows. The filter on the tuple is built in addition to
+/// the filters on the single keys, which do hash every byte, so without this a JOIN on a long `String` and another
+/// key would read every long value twice on each side.
+struct TupleElementHashPolicy
+{
+    using Hash = UInt64;
+
+    static constexpr size_t MAX_BYTES_HASHED_AT_EACH_END = 128;
+
+    static Hash hash(const char * data, size_t size, UInt64 seed)
+    {
+        if (size <= 2 * MAX_BYTES_HASHED_AT_EACH_END)
+            return SingleHashPolicy::hash(data, size, seed);
+
+        const UInt64 first_bytes_hash = CityHash_v1_0_2::CityHash64WithSeed(data, MAX_BYTES_HASHED_AT_EACH_END, seed);
+        /// The size is the seed of the second hash.
+        const UInt64 last_bytes_hash = CityHash_v1_0_2::CityHash64WithSeed(
+            data + size - MAX_BYTES_HASHED_AT_EACH_END, MAX_BYTES_HASHED_AT_EACH_END, size);
+        return CityHash_v1_0_2::Hash128to64(CityHash_v1_0_2::uint128(first_bytes_hash, last_bytes_hash));
+    }
+
+    static void hashFixedSize(const char * raw_data, size_t value_size, size_t row_count, UInt64 seed, Hash * out_hashes)
+    {
+        if (value_size <= 2 * MAX_BYTES_HASHED_AT_EACH_END)
+        {
+            SingleHashPolicy::hashFixedSize(raw_data, value_size, row_count, seed, out_hashes);
+            return;
+        }
+
+        for (size_t row = 0; row < row_count; ++row)
+            out_hashes[row] = hash(raw_data + row * value_size, value_size, seed);
+    }
+};
+
 /// The keys of a tuple whose elements all have a fixed size, as one fixed-size value per tuple: the elements side by
 /// side. Equal tuples give equal values, and different tuples different ones. Returns nullptr if an element has no
-/// fixed size. `elements` are full columns, so what is returned depends only on the type of the tuple.
+/// fixed size, or if the values would be long. `elements` are full columns, so what is returned depends only on the
+/// type of the tuple.
 ColumnPtr tryPackTupleKeys(const Columns & elements, size_t rows)
 {
     size_t packed_size = 0;
@@ -470,6 +509,10 @@ ColumnPtr tryPackTupleKeys(const Columns & elements, size_t rows)
             return nullptr;
         packed_size += element->sizeOfValueIfFixed();
     }
+
+    /// Long values (of `FixedString` elements) are not copied and hashed as a whole, see `TupleElementHashPolicy`.
+    if (packed_size > 2 * TupleElementHashPolicy::MAX_BYTES_HASHED_AT_EACH_END)
+        return nullptr;
 
     /// Up to 8 bytes make a number, which is hashed as an integer; more bytes make a fixed string.
     const bool is_number = packed_size <= sizeof(UInt64);
@@ -541,7 +584,7 @@ ColumnPtr hashTupleKeys(const Columns & elements, size_t rows)
             null_map = nullable_element->getNullMapData();
         const IColumn & element_keys = nullable_element ? nullable_element->getNestedColumn() : *element;
 
-        forEachColumnHashBatch<SingleHashPolicy>(
+        forEachColumnHashBatch<TupleElementHashPolicy>(
             element_keys,
             BLOOM_FILTER_SEED,
             [&](const UInt64 * hashes, size_t count, size_t start_row)
@@ -729,12 +772,55 @@ size_t ExactSetRuntimeFilter<negate>::insert(ColumnPtr values)
         return 0;
 
     auto & set = getExactValues();
-    size_t rows_taken = 0;
+
+    /// The keys as the set stores them, as full columns: the set makes these conversions otherwise, and the bytes
+    /// of a `LowCardinality` column would count its whole dictionary, which may have more keys than the block.
+    Columns keys = toSetKeys(values);
+    for (auto & key : keys)
+        key = recursiveRemoveLowCardinality(key->convertToFullIfWrapped());
+
     /// A full positive set is dropped, while `NOT IN` filters by every key it took.
-    set.insertFromColumns(toSetKeys(values), negate ? std::numeric_limits<size_t>::max() : exact_values_limit, rows_taken);
-    const size_t set_bytes = bound_key_bytes ? set.getSetElementsBytes() : set.getTotalByteCount();
-    is_full = set.getTotalRowCount() > exact_values_limit || set_bytes > bytes_limit;
+    size_t max_keys = negate ? std::numeric_limits<size_t>::max() : exact_values_limit;
+
+    if constexpr (!negate)
+    {
+        /// The bytes of the set are known only after a block is inserted, so a block of long keys could put up to
+        /// `exact_values_limit` of them into the set before the set is found to be full, and a full set is dropped:
+        /// all these keys would be hashed and copied in vain. So the set takes no more keys of a block than the
+        /// bytes it has left can hold, by the average size of a key in the block.
+        const size_t rows = values->size();
+        size_t block_bytes = 0;
+        for (const auto & key : keys)
+            block_bytes += key->byteSize();
+
+        const size_t set_bytes = getSetBytes();
+        const size_t bytes_left = bytes_limit > set_bytes ? bytes_limit - set_bytes : 0;
+        if (rows && block_bytes > bytes_left)
+        {
+            const size_t average_key_bytes = std::max<size_t>(1, block_bytes / rows);
+            max_keys = std::min<size_t>(max_keys, set.getTotalRowCount() + bytes_left / average_key_bytes);
+        }
+    }
+
+    size_t rows_taken = 0;
+    set.insertFromColumns(keys, max_keys, rows_taken);
+    is_full = set.getTotalRowCount() > std::min<size_t>(max_keys, exact_values_limit) || getSetBytes() > bytes_limit;
     return rows_taken;
+}
+
+template <bool negate>
+size_t ExactSetRuntimeFilter<negate>::getSetBytes() const
+{
+    const auto & set = getExactValues();
+    if (bound_key_bytes)
+        return set.getSetElementsBytes();
+
+    /// The hash table of a set with a key per element of a tuple can hold the hashes of the keys instead of the keys.
+    /// Long keys take no room in such a table, but they do in the elements that the set keeps.
+    if (unpack_tuple)
+        return std::max(set.getTotalByteCount(), set.getSetElementsBytes());
+
+    return set.getTotalByteCount();
 }
 
 template <bool negate>
