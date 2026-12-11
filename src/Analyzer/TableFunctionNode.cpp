@@ -280,6 +280,33 @@ ASTPtr TableFunctionNode::getUnionOfConstantsQueries(const UnionOfConstantsColum
     return list_of_selects;
 }
 
+static ASTPtr makeQueryOfUnionAll(ASTPtr list_of_selects)
+{
+    auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
+    select_with_union_query->union_mode = SelectUnionMode::UNION_ALL;
+    select_with_union_query->is_normalized = true;
+    select_with_union_query->children.push_back(std::move(list_of_selects));
+    select_with_union_query->list_of_selects = select_with_union_query->children.back();
+    return select_with_union_query;
+}
+
+ASTPtr TableFunctionNode::getUnionOfConstantsAsQuery(const Names & names) const
+{
+    UnionOfConstantsColumns columns;
+    columns.reserve(names.size());
+    for (const auto & name : names)
+    {
+        auto column_index = tryGetUnionOfConstantsColumnIndex(name);
+        if (!column_index)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Table function {} does not stand for a chain of UNION of constants with a column {}", table_function_name, name);
+
+        columns.push_back({.column_index = *column_index, .expression = nullptr, .alias = name});
+    }
+
+    return makeQueryOfUnionAll(getUnionOfConstantsQueries(columns));
+}
+
 ASTPtr TableFunctionNode::getUnionOfConstantsAsSubquery() const
 {
     if (!union_of_constants)
@@ -294,15 +321,7 @@ ASTPtr TableFunctionNode::getUnionOfConstantsAsSubquery() const
     for (size_t index = 0; index < column_names.size(); ++index)
         columns.push_back({.column_index = index, .expression = nullptr, .alias = column_names[index]});
 
-    auto list_of_selects = getUnionOfConstantsQueries(columns);
-
-    auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-    select_with_union_query->union_mode = SelectUnionMode::UNION_ALL;
-    select_with_union_query->is_normalized = true;
-    select_with_union_query->children.push_back(std::move(list_of_selects));
-    select_with_union_query->list_of_selects = select_with_union_query->children.back();
-
-    return make_intrusive<ASTSubquery>(std::move(select_with_union_query));
+    return make_intrusive<ASTSubquery>(makeQueryOfUnionAll(getUnionOfConstantsQueries(columns)));
 }
 
 ASTPtr TableFunctionNode::toASTImpl(const ConvertToASTOptions & options) const

@@ -3,6 +3,8 @@
 #include <Common/SettingsChanges.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <Core/Names.h>
+
 #include <Storages/IStorage_fwd.h>
 #include <Storages/TableLockHolder.h>
 #include <Storages/StorageSnapshot.h>
@@ -230,6 +232,10 @@ public:
     ///     ...
     /// The literals are copies of the literals of the chain, and the `SETTINGS` clause of the chain is left out.
     [[nodiscard]] ASTPtr getUnionOfConstantsQueries(const UnionOfConstantsColumns & columns) const;
+
+    /// The chain as a query of `UNION ALL` that selects the columns of the table function with these names, under these names:
+    ///     SELECT 1 AS c1, 'a' AS c2 UNION ALL SELECT 2, 'b' UNION ALL ...
+    [[nodiscard]] ASTPtr getUnionOfConstantsAsQuery(const Names & names) const;
 
     /// The chain as a subquery of `UNION ALL`, whose columns are named as the columns of the table function:
     ///     (SELECT 1 AS c1, 'a' AS c2 UNION ALL SELECT 2, 'b' UNION ALL ...)

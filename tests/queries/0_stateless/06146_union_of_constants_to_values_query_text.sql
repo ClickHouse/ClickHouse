@@ -16,9 +16,14 @@ SELECT a, b FROM view(SELECT * FROM (SELECT 1, 'a' UNION ALL SELECT 2, 'b' UNION
 SELECT b FROM remote('127.0.0.{2,3}', view(WITH t (a, b) AS (SELECT 1, 'a' UNION ALL SELECT 2, 'b' UNION ALL SELECT 3, 'c') SELECT * FROM t)) ORDER BY b;
 SELECT count() FROM view(SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS max_threads = 1);
 
-SELECT '-- So it is in a query plan that is sent to another server instead of the text of the query: the rows of the chain are not data that the query reads there either';
+SELECT '-- A query plan that is sent to another server instead of the text of the query has the plan of the chain: its rows are not data that the query reads there either';
 SELECT count() FROM remote('127.0.0.{2,3}', system.one) WHERE toString(dummy) IN (SELECT '0' UNION ALL SELECT 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' UNION ALL SELECT 'cccccccccccccccccccccccccccccccc') SETTINGS max_bytes_to_read = 10, serialize_query_plan = 1;
 SELECT dummy, y FROM remote('127.0.0.{2,3}', system.one) AS o JOIN (SELECT 0 AS x, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' AS y, 5 AS z UNION ALL SELECT 0, 'b', 5 UNION ALL SELECT 2, 'c', 5) AS u ON o.dummy = u.x ORDER BY ALL SETTINGS max_bytes_to_read = 10, serialize_query_plan = 1;
+
+SELECT '-- The chain is planned with the settings of its query and of the queries around it, which the other server does not have';
+SELECT count() FROM remote('127.0.0.{2,3}', numbers(3)) WHERE number IN (SELECT 0 UNION ALL SELECT 1 UNION ALL SELECT 2 SETTINGS additional_table_filters = {}) SETTINGS additional_table_filters = {'system.one': 'dummy != 0'}, serialize_query_plan = 1;
+SELECT count() FROM remote('127.0.0.{2,3}', numbers(3)) WHERE number IN (SELECT x FROM (SELECT 0 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) SETTINGS additional_table_filters = {}) SETTINGS additional_table_filters = {'system.one': 'dummy != 0'}, serialize_query_plan = 1;
+SELECT number, y FROM remote('127.0.0.{2,3}', numbers(3)) AS n JOIN (SELECT x, y FROM (SELECT 0 AS x, 'a' AS y, 7 AS z UNION ALL SELECT 1, 'b', 7 UNION ALL SELECT 2, 'c', 7) SETTINGS additional_table_filters = {}) AS u ON n.number = u.x ORDER BY ALL SETTINGS additional_table_filters = {'system.one': 'dummy != 0'}, serialize_query_plan = 1;
 
 SELECT '-- It is written as a UNION, so it is a UNION there as well: IN is not replaced by GLOBAL IN in a view';
 SELECT count() FROM view(SELECT dummy FROM remote('127.0.0.{2,3}', system.one) WHERE dummy IN (SELECT 0 AS x UNION ALL SELECT 1 UNION ALL SELECT 2)) SETTINGS prefer_global_in_and_join = 1, max_rows_to_transfer = 1;

@@ -3077,18 +3077,49 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
                         query_plan.addStep(std::move(reading_from_table));
                     }
+                    else if (table_function_node && table_function_node->isUnionOfConstants())
+                    {
+                        /// The plan is for another server to execute (`serialize_query_plan`), and a read from a table function
+                        /// is sent in it as the text of the table function. The table function that a chain of `UNION` of constants
+                        /// is replaced with (see `TableFunctionNode::isUnionOfConstants`) would be an ordinary `values` there,
+                        /// whose rows are data that the query reads: the limits on reading would apply to them.
+                        ///
+                        /// So the plan of the chain itself is sent, the one that is built for a chain that is not replaced.
+                        /// It is built here, in the context of this query, and not by the other server from the text of the chain,
+                        /// because the settings of this query and of the queries around it decide what the chain reads
+                        /// (`additional_table_filters`), and the other server executes the plan with the settings of the outermost query.
+                        auto chain = table_function_node->getUnionOfConstantsAsQuery(columns_names);
+
+                        /// The chain is not replaced again.
+                        auto chain_context = Context::createCopy(query_context);
+                        chain_context->setSetting("optimize_min_union_of_constants_chain_length", Field(UInt64(0)));
+
+                        /// The queries of the chain are at the depth of this query, which stands for them, see `max_subquery_depth`.
+                        auto chain_options = select_query_options.subquery();
+                        chain_options.subquery_depth = select_query_options.subquery_depth;
+
+                        InterpreterSelectQueryAnalyzer interpreter(chain, chain_context, chain_options);
+                        query_plan = std::move(interpreter).extractQueryPlan();
+                        query_plan.addInterpreterContext(chain_context);
+
+                        /// The columns of the table function are the columns of the chain.
+                        const auto & chain_header = *query_plan.getCurrentHeader();
+                        bool same_columns = chain_header.columns() == sample_block->columns();
+                        for (size_t i = 0; same_columns && i < chain_header.columns(); ++i)
+                        {
+                            const auto & chain_column = chain_header.getByPosition(i);
+                            const auto & table_function_column = sample_block->getByPosition(i);
+                            same_columns = chain_column.name == table_function_column.name && chain_column.type->equals(*table_function_column.type);
+                        }
+
+                        if (!same_columns)
+                            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                                "The columns of a chain of UNION of constants ({}) are not the columns of the table function that it is replaced with ({})",
+                                chain_header.dumpStructure(), sample_block->dumpStructure());
+                    }
                     else if (table_function_node)
                     {
-                        /// A chain of `UNION` of constants is sent as the chain, in the `view` table function, as it is written
-                        /// into the text of a query (see `TableFunctionNode::isUnionOfConstants`). The table function
-                        /// that the chain is replaced with would be an ordinary `values` for the server that executes the plan,
-                        /// and it is read differently: its rows are data that the query reads, so the limits on reading apply
-                        /// to them. That server builds the chain again and replaces it by itself.
-                        ASTPtr table_function_ast;
-                        if (table_function_node->isUnionOfConstants())
-                            table_function_ast = makeASTFunction("view", table_function_node->getUnionOfConstantsAsSubquery()->children.at(0));
-                        else
-                            table_function_ast = table_function_node->toAST();
+                        auto table_function_ast = table_function_node->toAST();
                         table_function_ast->setAlias({});
 
                         WriteBufferFromOwnString out;
