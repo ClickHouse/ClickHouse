@@ -28,23 +28,23 @@ constexpr uint8_t UTF32_BE_BOM[] = {0x00, 0x00, 0xFE, 0xFF};
 
 constexpr uint32_t REPLACEMENT_CHARACTER = 0xFFFD;
 
-/// UTF-16 surrogate ranges
-constexpr uint32_t HIGH_SURROGATE_START = 0xD800;
-constexpr uint32_t HIGH_SURROGATE_END = 0xDBFF;
-constexpr uint32_t LOW_SURROGATE_START = 0xDC00;
-constexpr uint32_t LOW_SURROGATE_END = 0xDFFF;
+/// UTF-16 surrogate ranges. Prefixed to avoid clashing with the `HIGH_SURROGATE_START` and similar macros from `winnls.h` on Windows.
+constexpr uint32_t UTF16_HIGH_SURROGATE_START = 0xD800;
+constexpr uint32_t UTF16_HIGH_SURROGATE_END = 0xDBFF;
+constexpr uint32_t UTF16_LOW_SURROGATE_START = 0xDC00;
+constexpr uint32_t UTF16_LOW_SURROGATE_END = 0xDFFF;
 
 /// Maximum valid Unicode code point
 constexpr uint32_t MAX_UNICODE = 0x10FFFF;
 
 bool isHighSurrogate(uint16_t code_unit)
 {
-    return code_unit >= HIGH_SURROGATE_START && code_unit <= HIGH_SURROGATE_END;
+    return code_unit >= UTF16_HIGH_SURROGATE_START && code_unit <= UTF16_HIGH_SURROGATE_END;
 }
 
 bool isLowSurrogate(uint16_t code_unit)
 {
-    return code_unit >= LOW_SURROGATE_START && code_unit <= LOW_SURROGATE_END;
+    return code_unit >= UTF16_LOW_SURROGATE_START && code_unit <= UTF16_LOW_SURROGATE_END;
 }
 
 /// Combine UTF-16 surrogate pair into a code point
@@ -334,7 +334,7 @@ bool UTFConvertingReadBuffer::readUTF32CodePoint(uint32_t & code_point)
 size_t UTFConvertingReadBuffer::encodeUTF8(uint32_t code_point, char * output) const
 {
     /// Validate code point
-    if (code_point > MAX_UNICODE || (code_point >= HIGH_SURROGATE_START && code_point <= LOW_SURROGATE_END))
+    if (code_point > MAX_UNICODE || (code_point >= UTF16_HIGH_SURROGATE_START && code_point <= UTF16_LOW_SURROGATE_END))
     {
         if (replace_invalid_sequences)
         {
