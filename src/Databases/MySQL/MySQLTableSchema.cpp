@@ -249,78 +249,78 @@ DataTypePtr getClickHouseType(const ColumnDataType & type, bool nullable)
     switch (type.kind)
     {
         case Kind::TinyInt:
-            res = type.is_unsigned ? DataTypePtr(std::make_shared<DataTypeUInt8>()) : DataTypePtr(std::make_shared<DataTypeInt8>());
+            res = type.is_unsigned ? DataTypePtr(make_intrusive<DataTypeUInt8>()) : DataTypePtr(make_intrusive<DataTypeInt8>());
             break;
         case Kind::SmallInt:
-            res = type.is_unsigned ? DataTypePtr(std::make_shared<DataTypeUInt16>()) : DataTypePtr(std::make_shared<DataTypeInt16>());
+            res = type.is_unsigned ? DataTypePtr(make_intrusive<DataTypeUInt16>()) : DataTypePtr(make_intrusive<DataTypeInt16>());
             break;
         case Kind::MediumInt:
         case Kind::Int:
-            res = type.is_unsigned ? DataTypePtr(std::make_shared<DataTypeUInt32>()) : DataTypePtr(std::make_shared<DataTypeInt32>());
+            res = type.is_unsigned ? DataTypePtr(make_intrusive<DataTypeUInt32>()) : DataTypePtr(make_intrusive<DataTypeInt32>());
             break;
         case Kind::BigInt:
-            res = type.is_unsigned ? DataTypePtr(std::make_shared<DataTypeUInt64>()) : DataTypePtr(std::make_shared<DataTypeInt64>());
+            res = type.is_unsigned ? DataTypePtr(make_intrusive<DataTypeUInt64>()) : DataTypePtr(make_intrusive<DataTypeInt64>());
             break;
         case Kind::Float:
-            res = std::make_shared<DataTypeFloat32>();
+            res = make_intrusive<DataTypeFloat32>();
             break;
         case Kind::Double:
-            res = std::make_shared<DataTypeFloat64>();
+            res = make_intrusive<DataTypeFloat64>();
             break;
         case Kind::Decimal:
             res = createDecimal<DataTypeDecimal>(type.precision, type.scale);
             break;
         case Kind::Date:
-            res = std::make_shared<DataTypeDate32>();
+            res = make_intrusive<DataTypeDate32>();
             break;
         case Kind::DateTime:
             /// A value of `DATETIME` is a date and a time of day without a time zone. It is kept as it is written:
             /// with the UTC time zone the text of the value in ClickHouse is the same as in MySQL
             /// whatever the time zone of the server and of the session is.
-            res = std::make_shared<DataTypeDateTime64>(type.scale, "UTC");
+            res = make_intrusive<DataTypeDateTime64>(type.scale, "UTC");
             break;
         case Kind::Timestamp:
             /// A value of `TIMESTAMP` is a point in time.
             if (type.scale == 0)
-                res = std::make_shared<DataTypeDateTime>();
+                res = make_intrusive<DataTypeDateTime>();
             else
-                res = std::make_shared<DataTypeDateTime64>(type.scale);
+                res = make_intrusive<DataTypeDateTime64>(type.scale);
             break;
         case Kind::Time:
             if (type.scale == 0)
-                res = std::make_shared<DataTypeTime>();
+                res = make_intrusive<DataTypeTime>();
             else
-                res = std::make_shared<DataTypeTime64>(type.scale);
+                res = make_intrusive<DataTypeTime64>(type.scale);
             break;
         case Kind::Year:
-            res = std::make_shared<DataTypeUInt16>();
+            res = make_intrusive<DataTypeUInt16>();
             break;
         case Kind::Binary:
             if (type.length > 0)
-                res = std::make_shared<DataTypeFixedString>(type.length);
+                res = make_intrusive<DataTypeFixedString>(type.length);
             else
-                res = std::make_shared<DataTypeString>();
+                res = make_intrusive<DataTypeString>();
             break;
         case Kind::Bit:
-            res = std::make_shared<DataTypeUInt64>();
+            res = make_intrusive<DataTypeUInt64>();
             break;
         case Kind::Enum:
             /// The values of `ENUM` are kept as strings: the list of the values can be changed in MySQL at any time.
             if (nullable)
-                return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
-            return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+                return make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
+            return make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
         case Kind::Vector:
             /// An array cannot be nullable: `NULL` is an empty array. Nothing else is an empty array: neither MySQL
             /// nor MariaDB stores a vector without elements (MySQL 9.7 and MariaDB 13.0 refuse it).
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>());
         case Kind::UUID:
-            res = std::make_shared<DataTypeUUID>();
+            res = make_intrusive<DataTypeUUID>();
             break;
         case Kind::Inet4:
-            res = std::make_shared<DataTypeIPv4>();
+            res = make_intrusive<DataTypeIPv4>();
             break;
         case Kind::Inet6:
-            res = std::make_shared<DataTypeIPv6>();
+            res = make_intrusive<DataTypeIPv6>();
             break;
         case Kind::Char:
         case Kind::VarChar:
@@ -330,12 +330,12 @@ DataTypePtr getClickHouseType(const ColumnDataType & type, bool nullable)
         case Kind::Set:
         case Kind::JSON:
         case Kind::Geometry:
-            res = std::make_shared<DataTypeString>();
+            res = make_intrusive<DataTypeString>();
             break;
     }
 
     if (nullable)
-        res = std::make_shared<DataTypeNullable>(res);
+        res = make_intrusive<DataTypeNullable>(res);
     return res;
 }
 

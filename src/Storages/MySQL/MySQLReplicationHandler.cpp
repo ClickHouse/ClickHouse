@@ -1021,8 +1021,8 @@ MySQLReplicationHandler::TableBuffer & MySQLReplicationHandler::getBuffer(const 
     ColumnsWithTypeAndName header_columns;
     for (const auto & column : schema.columns)
         header_columns.emplace_back(getClickHouseType(column.type, column.nullable), column.name);
-    header_columns.emplace_back(std::make_shared<DataTypeUInt8>(), is_deleted_column_name);
-    header_columns.emplace_back(std::make_shared<DataTypeUInt64>(), version_column_name);
+    header_columns.emplace_back(make_intrusive<DataTypeUInt8>(), is_deleted_column_name);
+    header_columns.emplace_back(make_intrusive<DataTypeUInt64>(), version_column_name);
     buffer.header = Block(std::move(header_columns));
     buffer.columns = buffer.header.cloneEmptyColumns();
 
@@ -1565,8 +1565,8 @@ void MySQLReplicationHandler::dumpTable(Connection & connection, const String & 
             select_list += ", ";
         select_list += converter.getSelectExpression();
     }
-    header_columns.emplace_back(std::make_shared<DataTypeUInt8>(), is_deleted_column_name);
-    header_columns.emplace_back(std::make_shared<DataTypeUInt64>(), version_column_name);
+    header_columns.emplace_back(make_intrusive<DataTypeUInt8>(), is_deleted_column_name);
+    header_columns.emplace_back(make_intrusive<DataTypeUInt64>(), version_column_name);
     const Block header(std::move(header_columns));
 
     /// All the rows which are read have one version: the changes from the binary log have larger ones.

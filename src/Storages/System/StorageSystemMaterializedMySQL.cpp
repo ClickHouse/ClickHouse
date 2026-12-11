@@ -61,38 +61,38 @@ ColumnsDescription StorageSystemMaterializedMySQLDatabases::getColumnsDescriptio
 {
     return ColumnsDescription
     {
-        {"database", std::make_shared<DataTypeString>(), "The name of the database."},
-        {"status", std::make_shared<DataTypeString>(),
+        {"database", make_intrusive<DataTypeString>(), "The name of the database."},
+        {"status", make_intrusive<DataTypeString>(),
             "The state of the replication: `Starting`, `Connecting`, `Snapshot` (the tables are read from MySQL), "
             "`Replicating`, `Failed` (an error has happened, the replication will be started again) or `Stopped`."},
-        {"mysql_host", std::make_shared<DataTypeString>(), "The host of the MySQL server."},
-        {"mysql_port", std::make_shared<DataTypeUInt16>(), "The port of the MySQL server."},
-        {"mysql_database", std::make_shared<DataTypeString>(), "The name of the database in MySQL."},
-        {"mysql_version", std::make_shared<DataTypeString>(), "The version of the MySQL server."},
-        {"use_gtid", std::make_shared<DataTypeUInt8>(),
+        {"mysql_host", make_intrusive<DataTypeString>(), "The host of the MySQL server."},
+        {"mysql_port", make_intrusive<DataTypeUInt16>(), "The port of the MySQL server."},
+        {"mysql_database", make_intrusive<DataTypeString>(), "The name of the database in MySQL."},
+        {"mysql_version", make_intrusive<DataTypeString>(), "The version of the MySQL server."},
+        {"use_gtid", make_intrusive<DataTypeUInt8>(),
             "Whether the position of the replication is a set of global transaction identifiers (otherwise it is a position in the files of the binary log)."},
-        {"position", std::make_shared<DataTypeString>(),
+        {"position", make_intrusive<DataTypeString>(),
             "The position of the binary log of MySQL up to which the changes are in the tables, except the tables of `broken_tables`."},
-        {"last_event_time", std::make_shared<DataTypeDateTime>(),
+        {"last_event_time", make_intrusive<DataTypeDateTime>(),
             "The time, by the clock of the MySQL server, of the last change from the binary log which is in the tables."},
-        {"last_synchronized_time", std::make_shared<DataTypeDateTime>(),
+        {"last_synchronized_time", make_intrusive<DataTypeDateTime>(),
             "The last time when everything which was read from the binary log was in the tables. "
             "It does not change while `broken_tables` is not empty."},
-        {"broken_tables", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"broken_tables", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "The tables whose replication has stopped (the tables with the `broken` status in `system.materialized_mysql_tables`): "
             "they do not have the changes up to `position`. Only the tables which the user is allowed to see are listed."},
-        {"events_read", std::make_shared<DataTypeUInt64>(), "The number of the events which were read from the binary log since the start of the server."},
-        {"bytes_read", std::make_shared<DataTypeUInt64>(), "The size of the events which were read from the binary log since the start of the server."},
-        {"transactions", std::make_shared<DataTypeUInt64>(), "The number of the transactions which were read from the binary log since the start of the server."},
-        {"rows_written", std::make_shared<DataTypeUInt64>(), "The number of the rows which were written to the tables from the binary log since the start of the server."},
-        {"ignored_statements", std::make_shared<DataTypeUInt64>(),
+        {"events_read", make_intrusive<DataTypeUInt64>(), "The number of the events which were read from the binary log since the start of the server."},
+        {"bytes_read", make_intrusive<DataTypeUInt64>(), "The size of the events which were read from the binary log since the start of the server."},
+        {"transactions", make_intrusive<DataTypeUInt64>(), "The number of the transactions which were read from the binary log since the start of the server."},
+        {"rows_written", make_intrusive<DataTypeUInt64>(), "The number of the rows which were written to the tables from the binary log since the start of the server."},
+        {"ignored_statements", make_intrusive<DataTypeUInt64>(),
             "The number of the statements from the binary log which could change the replicated tables and were not applied: "
             "the statements which change the rows and are written as statements, and the statements which could not be interpreted."},
-        {"last_error", std::make_shared<DataTypeString>(),
+        {"last_error", make_intrusive<DataTypeString>(),
             "The message of the last error of the replication. It can have the names of the tables and the statements "
             "from the binary log with the values of the rows, so it is shown to the users who have `SELECT` on the database and no row policy "
             "on it or on its tables."},
-        {"last_error_time", std::make_shared<DataTypeDateTime>(), "The time of the last error of the replication."},
+        {"last_error_time", make_intrusive<DataTypeDateTime>(), "The time of the last error of the replication."},
     };
 }
 
@@ -140,19 +140,19 @@ ColumnsDescription StorageSystemMaterializedMySQLTables::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"database", std::make_shared<DataTypeString>(), "The name of the database."},
-        {"table", std::make_shared<DataTypeString>(), "The name of the table."},
-        {"status", std::make_shared<DataTypeString>(),
+        {"database", make_intrusive<DataTypeString>(), "The name of the database."},
+        {"table", make_intrusive<DataTypeString>(), "The name of the table."},
+        {"status", make_intrusive<DataTypeString>(),
             "The state of the replication of the table: `replicating`, `snapshot` (the table is to be read from MySQL), "
             "`broken` (the replication of the table has stopped, see `message`) or `skipped` (the table cannot be replicated, see `message`)."},
-        {"message", std::make_shared<DataTypeString>(),
+        {"message", make_intrusive<DataTypeString>(),
             "Why the table is broken or skipped, or why it is read from MySQL again. It can name other tables and have "
             "the statements from the binary log with the values of the rows, so it is shown to the users who have `SELECT` "
             "on the database and no row policy on it or on its tables."},
-        {"rows_read", std::make_shared<DataTypeUInt64>(),
+        {"rows_read", make_intrusive<DataTypeUInt64>(),
             "The number of the rows which the last reading of the whole table from MySQL has read since the start of the server: "
             "it grows while the table is in the `snapshot` state."},
-        {"rows_written", std::make_shared<DataTypeUInt64>(), "The number of the rows which were written to the table from the binary log since the start of the server."},
+        {"rows_written", make_intrusive<DataTypeUInt64>(), "The number of the rows which were written to the table from the binary log since the start of the server."},
     };
 }
 
