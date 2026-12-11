@@ -29,6 +29,7 @@
 #include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/pem.h>
+#include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
@@ -534,8 +535,14 @@ void Context::init(const Params& params)
 		SSL_CTX_set_session_cache_mode(_pSSLContext, SSL_SESS_CACHE_OFF);
 
 		/// A server context that verifies the peer needs a session ID context, or OpenSSL fails every resumption.
+		/// A random one keeps a session from resuming on another context.
 		if (isForServerUse())
-			enableSessionCache(false, "Poco");
+		{
+			unsigned char sessionIdContext[SSL_MAX_SID_CTX_LENGTH];
+			if (RAND_bytes(sessionIdContext, sizeof(sessionIdContext)) != 1)
+				throw SSLContextException("Cannot generate session ID context", Utility::getLastError());
+			enableSessionCache(false, std::string(reinterpret_cast<const char*>(sessionIdContext), sizeof(sessionIdContext)));
+		}
 
 		initDH(params.dhParamsFile);
 		initECDH(params.ecdhCurve);

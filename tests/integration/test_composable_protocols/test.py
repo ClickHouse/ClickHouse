@@ -105,8 +105,9 @@ def offer_single_tls13_suite(port, suite):
     return f"Ciphersuite: {suite}" in result
 
 
-def resume_tls_session(port, version):
-    """Run `SELECT 1` over two TLS connections to `port`, the second offering the session of the first.
+def resume_tls_session(port, version, second_port=None):
+    """Run `SELECT 1` over two TLS connections, to `port` and then to `second_port` (default: `port`),
+    the second offering the session of the first.
 
     Returns whether each connection resumed a session, and the two results.
     """
@@ -116,7 +117,7 @@ def resume_tls_session(port, version):
     context.minimum_version = version
     context.maximum_version = version
 
-    def request(session):
+    def request(port, session):
         with socket.create_connection(
             (server.ip_address, port), timeout=30
         ) as connection:
@@ -135,8 +136,8 @@ def resume_tls_session(port, version):
                     response.split(b"\r\n\r\n", 1)[1],
                 )
 
-    session, first_reused, first = request(None)
-    _, second_reused, second = request(session)
+    session, first_reused, first = request(port, None)
+    _, second_reused, second = request(second_port or port, session)
     return first_reused, first, second_reused, second
 
 
@@ -247,6 +248,25 @@ def test_tls13_cipher_suites_per_endpoint():
 )
 def test_tls_session_resumption(port, version):
     assert resume_tls_session(port, version) == (False, b"1\n", True, b"1\n")
+
+
+@pytest.mark.parametrize(
+    "port, second_port",
+    [
+        # From the default server context to an endpoint with its own certificate, and back.
+        (8443, 8445),
+        (8445, 8443),
+        # Between two endpoints with their own certificates.
+        (8445, 8447),
+    ],
+)
+def test_tls_session_not_resumed_on_another_endpoint(port, second_port):
+    assert resume_tls_session(port, ssl.TLSVersion.TLSv1_2, second_port) == (
+        False,
+        b"1\n",
+        False,
+        b"1\n",
+    )
 
 
 # tests when using PROXYv1 with enabled auth_use_forwarded_address that forwarded address is used for authentication and query's source address
