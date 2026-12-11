@@ -23,10 +23,6 @@ GROUP BY
 0	8
 -2	1
 -1	0
-0		0
-0	0	0
-1		1
-1	1	1
 0	0
 1	0
 2	0
@@ -47,6 +43,9 @@ GROUP BY
 1	0
 2	0
 0	1
+0
+1
+2
 arithmetic in aggregate functions
 0	0
 2	2

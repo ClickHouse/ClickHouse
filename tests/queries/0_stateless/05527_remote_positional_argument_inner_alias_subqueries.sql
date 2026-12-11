@@ -23,6 +23,9 @@ SELECT x FROM (SELECT negate(number + 1 AS a) AS x FROM remote('127.0.0.2', numb
 WITH cte AS (SELECT negate(number + 1 AS a) AS x FROM remote('127.0.0.2', numbers(3)) ORDER BY 1 LIMIT 2) SELECT x FROM cte ORDER BY x;
 SELECT x FROM (SELECT negate(number + 1 AS a) AS x FROM d1 ORDER BY 1 LIMIT 1 UNION ALL SELECT negate(number + 2 AS a) AS x FROM d1 ORDER BY 1 LIMIT 1) ORDER BY x;
 SELECT x FROM v ORDER BY x SETTINGS analyzer_inline_views = 1;
+SELECT x FROM v ORDER BY x SETTINGS analyzer_inline_views = 0;
+SELECT x FROM view(SELECT negate(number + 1 AS a) AS x FROM remote('127.0.0.2', numbers(2)) ORDER BY 1) ORDER BY x;
+SELECT (SELECT negate(number + 1 AS a) AS x FROM remote('127.0.0.2', numbers(2)) ORDER BY 1 LIMIT 1);
 SELECT number FROM remote('127.0.0.2', numbers(4)) WHERE -number IN (SELECT negate(number + 1 AS a) AS x FROM numbers(3) ORDER BY 1 LIMIT 2) ORDER BY number;
 
 SELECT 'Distributed over Distributed';
@@ -30,6 +33,8 @@ SELECT negate(number + 1 AS a) AS x, count() FROM d2 GROUP BY 1 ORDER BY 1;
 
 SELECT 'parallel replicas';
 WITH number + 1 AS a SELECT negate(a) AS x, count() FROM t WHERE a > 1 GROUP BY 1 ORDER BY 1 SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_local_plan = 0, parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_min_number_of_rows_per_replica = 0, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
+-- The custom key refers to the column, not to the alias.
+SELECT t.k % 2 AS x, max(intDiv(t.k, 2) AS k) AS y, count() FROM cluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase(), t) AS t GROUP BY x ORDER BY 2, 1 SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'k % 2', prefer_localhost_replica = 0;
 
 SELECT 'the remote server folds the expression and its aliases';
 SELECT multiIf(1, 5, number + 1 AS a) AS x FROM remote('127.0.0.2', numbers(2)) ORDER BY 1;
