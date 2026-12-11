@@ -115,6 +115,7 @@ public:
     /// the context: a function built while analyzing a subquery can be executed after that context is gone.
     explicit FunctionGetClientInfo(const ContextPtr & context_)
         : client_info(context_->getClientInfo())
+        , is_distributed(context_->isDistributed())
     {
     }
 
@@ -122,6 +123,13 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
+
+    /// The client info differs between the servers of a distributed query (`query_id`, `is_initial_query`,
+    /// `distributed_depth`, `address`, ...), so the function must be evaluated on each of them, as `hostName` is,
+    /// instead of being folded to a constant on the initiator and sent to the shards as a literal.
+    [[nodiscard]] bool isServerConstant() const override { return true; }
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return !is_distributed; }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
 
     [[nodiscard]] String getSignatureString() const override { return "(const String) -> String"; }
@@ -155,6 +163,7 @@ private:
     }
 
     const ClientInfo client_info;
+    const bool is_distributed;
 };
 
 }
@@ -184,7 +193,16 @@ Fields that are not applicable to the interface of the query are returned as an 
 Fields that can contain credentials or other private data, such as HTTP headers, are not available.
 To read an HTTP header, use [`getClientHTTPHeader`](#getClientHTTPHeader).
 
+In a distributed query, the function is evaluated on each server and returns the values of the query on that server,
+the same as in `system.query_log` of that server: for example, `query_id` is the ID of the query on the shard, and `is_initial_query` is `0` there.
+
 A typical use is a column with a default expression that records where the inserted rows came from.
+
+<Note title="Asynchronous inserts">
+With [asynchronous inserts](/reference/settings/session-settings/async-insert#async_insert) (`async_insert = 1`, the default), the data is parsed and the default expressions are calculated later, when the buffered data is flushed.
+The flush does not keep the properties of the client that sent the data, so most of the fields, such as `client_hostname`, `client_name`, `interface` or `http_user_agent`, are empty or have default values there.
+To record them in a default expression, use synchronous inserts (`async_insert = 0`), or send the values in the inserted data.
+</Note>
 )";
     FunctionDocumentation::Syntax syntax = "getClientInfo(field)";
     FunctionDocumentation::Arguments arguments = {
@@ -213,6 +231,8 @@ CREATE TABLE events
 )
 ENGINE = MergeTree
 ORDER BY tuple();
+
+INSERT INTO events (message) SETTINGS async_insert = 0 VALUES ('hello');
             )",
             ""
         }
