@@ -25,142 +25,142 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"resource", std::make_shared<DataTypeString>(), "Resource name"},
+        {"resource", make_intrusive<DataTypeString>(), "Resource name"},
 
         // ISchedulerNode (common for all nodes)
-        {"path", std::make_shared<DataTypeString>(), "Path to a scheduling node within this resource scheduling hierarchy"},
-        {"type", std::make_shared<DataTypeString>(), "Type of a scheduling node."},
-        {"weight", std::make_shared<DataTypeFloat64>(), "Weight of a node, used by a parent node of `fair` type."},
-        {"priority", std::make_shared<DataTypeInt64>(), "Priority of a node, used by a parent node of 'priority' type (Lower value means higher priority)."},
-        {"precedence", std::make_shared<DataTypeInt64>(), "Precedence of a node, used by space-shared parent nodes (memory reservations and query slots) to order admission and eviction (Lower value means higher precedence)."},
+        {"path", make_intrusive<DataTypeString>(), "Path to a scheduling node within this resource scheduling hierarchy"},
+        {"type", make_intrusive<DataTypeString>(), "Type of a scheduling node."},
+        {"weight", make_intrusive<DataTypeFloat64>(), "Weight of a node, used by a parent node of `fair` type."},
+        {"priority", make_intrusive<DataTypeInt64>(), "Priority of a node, used by a parent node of 'priority' type (Lower value means higher priority)."},
+        {"precedence", make_intrusive<DataTypeInt64>(), "Precedence of a node, used by space-shared parent nodes (memory reservations and query slots) to order admission and eviction (Lower value means higher precedence)."},
 
         // ITimeSharedNode
-        {"is_active", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()),
+        {"is_active", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()),
             "Whether this node is currently active - has resource requests to be dequeued and constraints satisfied."},
-        {"active_children", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"active_children", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "The number of children in active state."},
-        {"dequeued_requests", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"dequeued_requests", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "The total number of resource requests dequeued from this node."},
-        {"canceled_requests", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"canceled_requests", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "The total number of resource requests canceled from this node."},
-        {"rejected_requests", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"rejected_requests", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "The total number of resource requests rejected from this node."},
-        {"dequeued_cost", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"dequeued_cost", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "The sum of costs (e.g. size in bytes) of all requests dequeued from this node."},
-        {"canceled_cost", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"canceled_cost", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "The sum of costs (e.g. size in bytes) of all requests canceled from this node."},
-        {"rejected_cost", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"rejected_cost", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "The sum of costs (e.g. size in bytes) of all requests rejected from this node."},
-        {"busy_periods", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"busy_periods", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "The total number of deactivations of this node."},
-        {"throughput", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
+        {"throughput", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
             "Current average throughput (dequeued cost per second)."},
 
         // FairPolicy
-        {"vruntime", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
+        {"vruntime", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
             "For children of `fair` nodes only. Virtual runtime of a node used by SFQ algorithm to select the next child to process in a max-min fair manner."},
-        {"system_vruntime", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
+        {"system_vruntime", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
             "For `fair` nodes only. Virtual runtime showing `vruntime` of the last processed resource request. "
             "Used during child activation as the new value of `vruntime`."
         },
 
         // RequestQueue and AllocationQueue
-        {"queue_length", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"queue_length", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For `request_queue` and `allocation_queue` nodes. Current number of resource requests residing in the queue."
         },
-        {"queue_cost", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"queue_cost", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For `request_queue` and `allocation_queue` nodes. Sum of costs (e.g. size in bytes) of all requests residing in the queue."
         },
 
         // RequestQueue
-        {"budget", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"budget", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For `request_queue` nodes. The number of available 'cost units' for new resource requests. "
             "Can appear in case of discrepancy of estimated and real costs of resource requests (e.g. after read/write failure)"
         },
 
         // ISchedulerConstraint
-        {"is_satisfied", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()),
+        {"is_satisfied", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()),
             "For constraint nodes only (e.g. `inflight_limit`). Equals to `1` if all the constraint of this node are satisfied."
         },
 
         // SemaphoreConstraint
-        {"inflight_requests", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"inflight_requests", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For `inflight_limit` nodes only. The number of resource requests dequeued from this node, that are currently in consumption state."
         },
-        {"inflight_cost", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"inflight_cost", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For `inflight_limit` nodes only. "
             "The sum of costs (e.g. bytes) of all resource requests dequeued from this node, that are currently in consumption state."
         },
-        {"max_requests", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"max_requests", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For `inflight_limit` nodes only. Upper limit for inflight_requests leading to constraint violation."
         },
-        {"max_cost", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"max_cost", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For `inflight_limit` nodes, upper limit for inflight_cost leading to constraint violation. For `allocation_limit` nodes, upper limit for `allocated`."
         },
 
         // ThrottlerConstraint
-        {"max_speed", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
+        {"max_speed", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
             "For `bandwidth_limit` and `allocation_rate_limit` nodes only. Upper limit for speed in tokens per second (queries per second for a `QUERY` resource)."
         },
-        {"max_burst", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
+        {"max_burst", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
             "For `bandwidth_limit` and `allocation_rate_limit` nodes only. Upper limit for tokens available in token-bucket throttler."
         },
-        {"throttling_us", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"throttling_us", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For `bandwidth_limit` and `allocation_rate_limit` nodes only. Total number of microseconds this node was in throttling state."
         },
-        {"tokens", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()),
+        {"tokens", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()),
             "For `bandwidth_limit` and `allocation_rate_limit` nodes only. Number of tokens currently available in token-bucket throttler."
         },
 
         // ISpaceSharedNode
-        {"allocated", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"allocated", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For space-shared nodes only. The currently allocated amount of resource under this node."
         },
-        {"reclaimable", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"reclaimable", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For space-shared nodes only. Memory available for new spill requests under this node. "
             "For each allocation, outstanding requests are subtracted from its reported reclaimable memory and the result is clamped at zero before summing."
         },
-        {"reclaiming", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"reclaiming", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For space-shared nodes only. Memory requested for spilling but not yet settled under this node, including requests that have not started executing. "
             "Settlement retires the requested amount independently of the amount actually freed."
         },
-        {"allocations", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"allocations", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For space-shared nodes only. The current number of running resource allocations under this node."
         },
-        {"updates", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"updates", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For space-shared nodes only. The total number of updates propagated through this node."
         },
-        {"increases", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"increases", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For space-shared nodes only. The total number of increase requests approved by this node."
         },
-        {"decreases", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"decreases", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For space-shared nodes only. The total number of decrease requests approved by this node."
         },
-        {"admits", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"admits", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For space-shared nodes only. The total number of allocations admitted by this node."
         },
-        {"removes", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"removes", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For space-shared nodes only. The total number of allocations removed from this node."
         },
-        {"killers", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"killers", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For space-shared nodes only. The total number of evictions initiated due to increase requests by this node."
         },
-        {"victims", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"victims", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For space-shared nodes only. The total number of allocations that were evicted from this node."
         },
-        {"spills", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"spills", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For space-shared nodes only. The total number of spill requests issued by this node due to its soft memory limit being exceeded."
         },
         // AllocationLimit
-        {"soft_limit", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
+        {"soft_limit", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For `allocation_limit` nodes only. The effective soft memory limit above which reclaimable allocations are asked to spill "
             "(the smaller of `max_memory_before_spill` and `max_memory_to_spill_ratio * max_memory`). Values not below the hard limit mean spilling is disabled."
         },
         // AllocationQueue
-        {"rejects", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"rejects", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For `allocation_queue` nodes only. The total number of resource allocations rejected from this node."
         },
-        {"pending", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"pending", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For `allocation_queue` nodes only. The current number of pending resource allocations in this node."
         },
     };

@@ -40,6 +40,7 @@ public:
 
 private:
     bool setIncrease(IncreaseRequest * new_increase, bool reapply_constraint);
+    void kill(IncreaseRequest & killer, ResourceAllocation & victim, const String & details);
     bool setDecrease(DecreaseRequest * new_decrease);
 
     /// Must run without a queue mutex held. Pending decreases defer evaluation until their approval.

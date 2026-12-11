@@ -152,14 +152,24 @@ def load_ignore_list():
         for line in f:
             line = line.strip()
             if line and not line.startswith("#"):
-                ignored.append(line)
+                ignored.append(line.lower())
     return ignored
+
+
+def split_lines(text):
+    """The lines of `text`, separated by a line feed only.
+
+    `str.splitlines` also splits on the other line boundaries of Unicode (U+2028, U+2029, U+0085)
+    and on a few control characters. A diff can contain them inside a line, and JSON does not
+    escape U+2028, so a JSON document on one line would be cut in the middle.
+    """
+    return [line.removesuffix("\r") for line in text.split("\n")]
 
 
 def added_lines_from_unified_diff(text):
     """Yield (path, line) for every added line of a `git diff` output."""
     path = None
-    for line in text.splitlines():
+    for line in split_lines(text):
         if line.startswith("+++ "):
             target = line[4:]
             path = target[2:] if target.startswith("b/") else None
@@ -169,7 +179,7 @@ def added_lines_from_unified_diff(text):
 
 def added_lines_from_patch(path, patch):
     """Yield (path, line) for every added line of a per-file patch from the GitHub API."""
-    for line in patch.splitlines():
+    for line in split_lines(patch):
         if line.startswith("+"):
             yield path, line[1:]
 
@@ -184,7 +194,7 @@ def collect_urls(added_lines):
         for url in extract_urls(path, line):
             if url in urls or not is_checkable(url):
                 continue
-            if any(url.startswith(prefix) for prefix in ignored):
+            if any(url.lower().startswith(prefix) for prefix in ignored):
                 continue
             # A link to a file of this repository that the change itself adds.
             same_repo = SAME_REPO_FILE_RE.match(url)
@@ -310,7 +320,7 @@ def check_pr(repo_name, pr_number):
         strict=True,
     )
     added_lines = []
-    for line in out.splitlines():
+    for line in split_lines(out):
         if not line.strip():
             continue
         entry = json.loads(line)
