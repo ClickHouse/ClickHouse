@@ -162,7 +162,7 @@ void checkNoRowPolicyForSetOperands(
 
                 auto * table_node = resolved.resolved_identifier ? resolved.resolved_identifier->as<TableNode>() : nullptr;
                 if (auto * storage_set = table_node ? castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load).get() : nullptr)
-                    storage_set->checkNoRowPolicy(context);
+                    storage_set->checkNoRowPolicy(context, table_node->getStorageID());
             }
         }
 

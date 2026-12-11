@@ -88,7 +88,7 @@ public:
 
         if (storage_set)
         {
-            storage_set->checkNoRowPolicy(planner_context.getQueryContext());
+            storage_set->checkNoRowPolicy(planner_context.getQueryContext(), second_argument_table->getStorageID());
 
             /// Handle storage_set as ready set.
             auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
