@@ -141,7 +141,7 @@ ColumnWithTypeAndName unwrapNullableTuple(const ColumnWithTypeAndName & column)
 
     const auto & col_nullable = assert_cast<const ColumnNullable &>(*column.column);
 
-    const auto * null_map_data = col_nullable.tryGetNullMapData();
+    auto null_map_data = col_nullable.tryGetNullMapData();
     bool has_nulls = null_map_data && !memoryIsZero(null_map_data->data(), 0, null_map_data->size());
 
     if (!has_nulls)
@@ -710,7 +710,7 @@ const NestedColumnExtractHelper::Subcolumns & NestedColumnExtractHelper::subcolu
 }
 
 std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::resolveSubcolumn(
-    const ColumnWithTypeAndName & root, const String & subcolumn_name, const String & result_name) const
+    const ColumnWithTypeAndName & root, const String & subcolumn_name, const String & result_name, String * name_in_block) const
 {
     String declared_name = subcolumn_name;
     if (case_insentive)
@@ -740,13 +740,19 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::resolveSubcolumn
     if (!subcolumn_type)
         return {};
 
+    if (name_in_block)
+        *name_in_block = Nested::concatenateName(root.name, declared_name);
     return ColumnWithTypeAndName{root.type->getSubcolumn(declared_name, root.column), subcolumn_type, result_name};
 }
 
-std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(const String & column_name)
+std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(const String & column_name, String * name_in_block)
 {
-    if (block.has(column_name, case_insentive))
-        return {block.getByName(column_name, case_insentive)};
+    if (const auto * column = block.findByName(column_name, case_insentive))
+    {
+        if (name_in_block)
+            *name_in_block = column->name;
+        return *column;
+    }
 
     const auto nested_names = Nested::splitName(column_name);
     const auto * root = block.findByName(nested_names.first, case_insentive);
@@ -755,7 +761,7 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(co
 
     const auto & subcolumns = subcolumnsOf(*root);
     if (!subcolumns.complete)
-        return resolveSubcolumn(*root, nested_names.second, column_name);
+        return resolveSubcolumn(*root, nested_names.second, column_name, name_in_block);
 
     /// A spelling that is itself a subcolumn name resolves to it, as it does in
     /// `IDataType::getSubcolumnData`; only one that names none is matched case-insensitively.
@@ -774,6 +780,8 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(co
         return {};
 
     const auto subcolumn_data = ISerialization::createFromPath(it->second, it->second.size());
+    if (name_in_block)
+        *name_in_block = Nested::concatenateName(root->name, it->first);
     return ColumnWithTypeAndName{subcolumn_data.column, subcolumn_data.type, column_name};
 }
 

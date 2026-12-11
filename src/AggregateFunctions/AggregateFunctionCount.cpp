@@ -71,7 +71,7 @@ public:
         ssize_t if_argument_pos) const override
     {
         const auto & nc = assert_cast<const ColumnNullable &>(*columns[0]);
-        const auto * null_map = nc.tryGetNullMapData();
+        auto null_map = nc.tryGetNullMapData();
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();

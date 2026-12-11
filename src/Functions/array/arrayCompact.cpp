@@ -48,7 +48,7 @@ struct ArrayCompactImpl
         if (!src_values_column || !check_values_column)
             return false;
 
-        const IColumn::Offsets & src_offsets = array.getOffsets();
+        IColumn::OffsetsView src_offsets = array.getOffsets();
 
         const auto & src_values = src_values_column->getData();
         const auto & check_values = check_values_column->getData();
@@ -105,7 +105,7 @@ struct ArrayCompactImpl
         /// Zeros if the column has no null map.
         const UInt8 * null_map = check_nullable_column.getNullMapRawDataOrZeros();
         const char * check_values = check_nullable_column.getNestedColumn().getRawData().data();
-        const IColumn::Offsets & src_offsets = array.getOffsets();
+        IColumn::OffsetsView src_offsets = array.getOffsets();
 
         IColumn::Filter keep(check_nullable_column.size());
 
@@ -166,7 +166,7 @@ struct ArrayCompactImpl
 
     static void executeGeneric(const ColumnPtr & mapped, const ColumnArray & array, ColumnPtr & res_ptr)
     {
-        const IColumn::Offsets & src_offsets = array.getOffsets();
+        IColumn::OffsetsView src_offsets = array.getOffsets();
 
         const auto & src_values = array.getData();
         auto res_values_column = src_values.cloneEmpty();
@@ -180,7 +180,7 @@ struct ArrayCompactImpl
         /// so the null map is read once instead of on every comparison.
         const auto * mapped_nullable = typeid_cast<const ColumnNullable *>(mapped.get());
         const IColumn & mapped_values = mapped_nullable ? mapped_nullable->getNestedColumn() : *mapped;
-        const NullMap * mapped_null_map = mapped_nullable ? mapped_nullable->tryGetNullMapData() : nullptr;
+        std::optional<NullMapView> mapped_null_map = mapped_nullable ? mapped_nullable->tryGetNullMapData() : std::nullopt;
 
         auto is_different = [&](size_t lhs, size_t rhs)
         {

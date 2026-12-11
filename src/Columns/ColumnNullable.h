@@ -8,6 +8,8 @@
 
 #include "config.h"
 
+#include <optional>
+
 
 class Collator;
 
@@ -16,7 +18,6 @@ namespace DB
 
 using NullMap = ColumnUInt8::Container;
 using NullMapView = ColumnUInt8::ContainerView;
-using ConstNullMapPtr = const NullMap *;
 
 /// Class that specifies nullable columns. A nullable column represents
 /// a column, which may have any type, provided with the possibility of
@@ -101,8 +102,8 @@ public:
 
     bool isNullAt(size_t n) const final
     {
-        const auto * map = tryGetNullMapData();
-        return map && (*map)[n] != 0;
+        const auto * map = tryGetNullMapColumn();
+        return map && map->getData()[n] != 0;
     }
     Field operator[](size_t n) const override;
     void get(size_t n, Field & res) const override;
@@ -184,6 +185,7 @@ public:
 #endif
 
     int compareAtWithCollation(size_t n, size_t m, const IColumn & rhs, int null_direction_hint, const Collator &) const override;
+    void compareColumn(const IColumn & rhs, size_t rhs_row_num, PaddedPODArray<UInt64> * row_indexes, PaddedPODArray<Int8> & compare_results, int direction, int nan_direction_hint) const override;
     size_t getEqualRangeEndAssumeSorted(size_t begin, size_t end, int nan_direction_hint) const override;
     void getPermutation(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                         size_t limit, int null_direction_hint, Permutation & res) const override;
@@ -305,10 +307,12 @@ public:
         return hasNullMap() ? &assert_cast<const ColumnUInt8 &>(*null_map) : nullptr;
     }
 
-    [[nodiscard]] ConstNullMapPtr tryGetNullMapData() const
+    /// Return the data of the null map, or `std::nullopt` if the column has no null map (and so has no NULLs).
+    [[nodiscard]] std::optional<NullMapView> tryGetNullMapData() const
     {
-        const auto * map = tryGetNullMapColumn();
-        return map ? &map->getData() : nullptr;
+        if (const auto * map = tryGetNullMapColumn())
+            return map->getData();
+        return std::nullopt;
     }
 
     /// Return the data of the null map, or a pointer to zeros if the column has no null map.

@@ -3,6 +3,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -45,8 +47,8 @@ public:
 
     static SerializationPtr create();
 
-    /// Write a granule of the null map. `null_map` is nullptr if there are no NULLs.
-    static void serializeGranule(const PaddedPODArray<UInt8> * null_map, size_t offset, size_t limit, WriteBuffer & ostr);
+    /// Write a granule of the null map. `null_map` is `std::nullopt` if there are no NULLs.
+    static void serializeGranule(std::optional<ColumnUInt8::ContainerView> null_map, size_t offset, size_t limit, WriteBuffer & ostr);
 
     /// Read up to `limit` rows of the null map. Returns the number of read rows and the read null map,
     /// which is nullptr if the read rows have no NULLs.

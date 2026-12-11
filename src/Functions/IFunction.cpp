@@ -89,7 +89,7 @@ bool anyArgumentHasNullRows(const ColumnsWithTypeAndName & args, size_t input_ro
             continue;
         }
 
-        const auto * null_map = assert_cast<const ColumnNullable &>(*arg.column).tryGetNullMapData();
+        auto null_map = assert_cast<const ColumnNullable &>(*arg.column).tryGetNullMapData();
         if (null_map && !memoryIsZero(null_map->data(), 0, input_rows_count))
             return true;
     }
@@ -276,7 +276,7 @@ void patchNullSlots(
             continue;
         }
 
-        const auto * null_map_ptr = assert_cast<const ColumnNullable &>(*args[i].column).tryGetNullMapData();
+        auto null_map_ptr = assert_cast<const ColumnNullable &>(*args[i].column).tryGetNullMapData();
         if (!null_map_ptr)
             continue;
         const auto & null_map = *null_map_ptr;
@@ -434,7 +434,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                 {
                     MutableColumnPtr mut = IColumn::mutate(std::move(result_null_map));
                     auto & result_null_map_data = assert_cast<ColumnUInt8 &>(*mut).getData();
-                    const auto & null_map = *arg_nullable.tryGetNullMapData();
+                    NullMapView null_map = *arg_nullable.tryGetNullMapData();
                     for (size_t i = 0; i < input_rows_count; ++i)
                         result_null_map_data[i] |= null_map[i];
                     result_null_map = std::move(mut);
@@ -952,6 +952,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & arguments) const
 {
     checkAccessOnBuild();
+    checkArgumentsAccessOnBuild(arguments);
 
     FunctionBasePtr base;
 

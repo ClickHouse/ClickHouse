@@ -304,10 +304,10 @@ private:
     const ColumnType * getRawColumnPtr() const { return assert_cast<const ColumnType *>(column_holder.get()); }
 
     /// `src` must be `ColumnType` or `Nullable(ColumnType)`.
-    std::pair<const ColumnType *, const NullMap *> getValuesAndNullMap(const IColumn & src) const;
+    std::pair<const ColumnType *, std::optional<NullMapView>> getValuesAndNullMap(const IColumn & src) const;
 
     /// The NULL and default value rules of `uniqueInsertRangeFrom`. Returns nothing for any other value.
-    ALWAYS_INLINE std::optional<size_t> getSpecialValueIndex(const ColumnType & src, const NullMap * null_map, size_t row) const;
+    ALWAYS_INLINE std::optional<size_t> getSpecialValueIndex(const ColumnType & src, std::optional<NullMapView> null_map, size_t row) const;
 
     template <typename IndexType>
     MutableColumnPtr uniqueInsertRangeImpl(
@@ -561,10 +561,10 @@ void ColumnUnique<ColumnType>::uniqueInsertRowsFrom(const IColumn & src, std::sp
 }
 
 template <typename ColumnType>
-std::pair<const ColumnType *, const NullMap *> ColumnUnique<ColumnType>::getValuesAndNullMap(const IColumn & src) const
+std::pair<const ColumnType *, std::optional<NullMapView>> ColumnUnique<ColumnType>::getValuesAndNullMap(const IColumn & src) const
 {
     const ColumnType * src_column = nullptr;
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
 
     if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&src))
     {
@@ -582,7 +582,7 @@ std::pair<const ColumnType *, const NullMap *> ColumnUnique<ColumnType>::getValu
 }
 
 template <typename ColumnType>
-std::optional<size_t> ColumnUnique<ColumnType>::getSpecialValueIndex(const ColumnType & src, const NullMap * null_map, size_t row) const
+std::optional<size_t> ColumnUnique<ColumnType>::getSpecialValueIndex(const ColumnType & src, std::optional<NullMapView> null_map, size_t row) const
 {
     if (null_map && (*null_map)[row])
         return getNullValueIndex();

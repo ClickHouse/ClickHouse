@@ -271,7 +271,7 @@ void addColumn(
 {
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
-        const auto * nullable_map = nullable->tryGetNullMapData();
+        auto nullable_map = nullable->tryGetNullMapData();
         if (!nullable_map || !outer_null_map)
         {
             const UInt8 * null_map = nullable_map ? nullable_map->data() + offset : outer_null_map;

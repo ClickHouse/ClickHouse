@@ -43,6 +43,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/isValidUTF8.h>
 #include <Common/re2.h>
+#include <Common/iota.h>
 #include <base/arithmeticOverflow.h>
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
@@ -51,7 +52,6 @@
 #include <bit>
 #include <cstring>
 #include <memory>
-#include <numeric>
 #include <optional>
 
 #include <fmt/format.h>
@@ -1101,7 +1101,7 @@ ColumnPtr convertDynamicToVariant(const ColumnPtr & dynamic, const DataTypeVaria
     return ColumnVariant::create(written_variant.getLocalDiscriminatorsPtr(), written_variant.getOffsetsPtr(), variants, local_to_global);
 }
 
-const ColumnString & unwrapLeaf(const IColumn & column, const NullMap *& out_null_map)
+const ColumnString & unwrapLeaf(const IColumn & column, std::optional<NullMapView> & out_null_map)
 {
     const IColumn * inner = &column;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
@@ -1544,7 +1544,7 @@ private:
     void encodeObject(const VectorWithMemoryTracking<std::string_view> & names, WriteValue && write_value, String & out)
     {
         VectorWithMemoryTracking<size_t> order(names.size());
-        std::iota(order.begin(), order.end(), 0);
+        iota(order.data(), order.size(), size_t{0});
         std::sort(order.begin(), order.end(), [&](size_t left, size_t right) { return names[left] < names[right]; });
 
         VectorWithMemoryTracking<UInt32> ids(order.size());
@@ -1673,10 +1673,10 @@ void decodeVariantColumn(
         return;
     }
 
-    const NullMap * metadata_nulls = nullptr;
+    std::optional<NullMapView> metadata_nulls;
     const ColumnString & metadata_strings = unwrapLeaf(metadata, metadata_nulls);
 
-    const NullMap * value_nulls = nullptr;
+    std::optional<NullMapView> value_nulls;
     const ColumnString & value_strings = unwrapLeaf(value, value_nulls);
 
     VariantValueDecoder decoder(output_type, column_name, settings);

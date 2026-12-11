@@ -139,8 +139,8 @@ public:
             if (!col_json_string)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {}", arg_json->getName());
 
-            const ColumnString::Chars & chars = col_json_string->getChars();
-            const ColumnString::Offsets & offsets = col_json_string->getOffsets();
+            ColumnString::CharsView chars = col_json_string->getChars();
+            ColumnString::OffsetsView offsets = col_json_string->getOffsets();
 
             size_t num_index_arguments = Impl<JSONParser>::getNumberOfIndexArguments(arguments);
             VectorWithMemoryTracking<Move> moves = prepareMoves(Name::name, arguments, 1, num_index_arguments);
@@ -599,7 +599,7 @@ constexpr bool functionIgnoresAllowSimdjson()
 /// meaningful: `nullIf(x, x)` keeps `x`, and a null key is an empty string, which is a valid key in JSON.
 static ColumnPtr replaceNullRowsWithDefaults(const ColumnPtr & result, const ColumnsWithTypeAndName & args, size_t input_rows_count)
 {
-    VectorWithMemoryTracking<const NullMap *> null_maps;
+    VectorWithMemoryTracking<NullMapView> null_maps;
     for (const auto & arg : args)
     {
         /// A constant argument can be left wrapped in `ColumnConst` when other arguments are not constant.
@@ -615,8 +615,8 @@ static ColumnPtr replaceNullRowsWithDefaults(const ColumnPtr & result, const Col
         }
         else if (const auto * nullable = typeid_cast<const ColumnNullable *>(arg.column.get()))
         {
-            if (const auto * null_map = nullable->tryGetNullMapData())
-                null_maps.push_back(null_map);
+            if (auto null_map = nullable->tryGetNullMapData())
+                null_maps.push_back(*null_map);
         }
     }
 
@@ -625,9 +625,9 @@ static ColumnPtr replaceNullRowsWithDefaults(const ColumnPtr & result, const Col
 
     auto is_null_row = [&](size_t row)
     {
-        for (const auto * null_map : null_maps)
+        for (auto null_map : null_maps)
         {
-            if ((*null_map)[row])
+            if (null_map[row])
                 return true;
         }
         return false;

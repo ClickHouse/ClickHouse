@@ -169,7 +169,7 @@ public:
 
         auto col_res = ColumnString::create();
         const ColumnNullable * col_nullable = checkAndGetColumn<ColumnNullable>(&col_arr.getData());
-        if (const auto * null_map = col_nullable ? col_nullable->tryGetNullMapData() : nullptr)
+        if (auto null_map = col_nullable ? col_nullable->tryGetNullMapData() : std::nullopt)
             executeInternal(col_string, col_arr, delimiter, *col_res, null_map->data());
         else
             executeInternal(col_string, col_arr, delimiter, *col_res);

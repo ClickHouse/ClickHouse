@@ -134,7 +134,7 @@ public:
         const size_t num_steps = values_offsets[row_num] - values_begin;
 
         const IColumn * values_nested = &values_column.getData();
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(values_nested))
         {
             null_map = nullable->tryGetNullMapData();

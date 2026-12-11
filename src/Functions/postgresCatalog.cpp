@@ -210,7 +210,7 @@ public:
         {
             ColumnPtr full_column;
             const IColumn * values = nullptr;
-            const NullMap * null_map = nullptr;
+            std::optional<NullMapView> null_map;
 
             [[nodiscard]] bool isNull(size_t row) const { return !values || (null_map && (*null_map)[row]); }
         };

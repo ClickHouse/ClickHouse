@@ -1,3 +1,4 @@
+#include <optional>
 #include <string_view>
 
 #include <Columns/ColumnArray.h>
@@ -192,7 +193,7 @@ public:
 
         const auto * input_nullable = checkAndGetColumn<ColumnNullable>(arguments[1].column.get());
         ColumnsWithTypeAndName effective_arguments = arguments;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (input_nullable)
         {
             effective_arguments[1].column = input_nullable->getNestedColumnPtr();
@@ -251,7 +252,7 @@ public:
 
         const auto * input_nullable = checkAndGetColumn<ColumnNullable>(arguments[1].column.get());
         ColumnsWithTypeAndName effective_arguments = arguments;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (input_nullable)
         {
             effective_arguments[1].column = input_nullable->getNestedColumnPtr();
@@ -328,7 +329,7 @@ public:
 
         const auto * input_nullable = checkAndGetColumn<ColumnNullable>(arguments[1].column.get());
         ColumnsWithTypeAndName effective_arguments = arguments;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (input_nullable)
         {
             effective_arguments[1].column = input_nullable->getNestedColumnPtr();

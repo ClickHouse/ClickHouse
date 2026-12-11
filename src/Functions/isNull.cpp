@@ -19,7 +19,7 @@ namespace
 {
 
 template <typename IndexType>
-void vectorIndexEquals(const PaddedPODArray<IndexType> & indexes, size_t null_index, PaddedPODArray<UInt8> & res)
+void vectorIndexEquals(PaddedSpan<const IndexType> indexes, size_t null_index, PaddedPODArray<UInt8> & res)
 {
     const IndexType null_position = static_cast<IndexType>(null_index);
     const IndexType * __restrict src = indexes.data();
@@ -96,7 +96,7 @@ ColumnPtr FunctionIsNull::executeImpl(const ColumnsWithTypeAndName & arguments, 
 
         /// A null map byte only has to be non-zero to mean NULL, so it cannot be returned as the result.
         auto res_column = ColumnUInt8::create(input_rows_count);
-        const auto & null_map = *nullable->tryGetNullMapData();
+        NullMapView null_map = *nullable->tryGetNullMapData();
         auto & res_data = res_column->getData();
         for (size_t i = 0; i < input_rows_count; ++i)
             res_data[i] = null_map[i] != 0;

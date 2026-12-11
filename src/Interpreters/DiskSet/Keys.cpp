@@ -4,6 +4,8 @@
 #include <Common/RadixSort.h>
 #include <base/unaligned.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -59,7 +61,7 @@ void callWithOrderedBits(const IColumn & column, size_t size, F && f)
 }
 
 template <typename Key>
-ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, ConstNullMapPtr null_map)
+ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, std::optional<NullMapView> null_map)
 {
     ColumnRawPtrs value_columns(key_columns.size());
     std::vector<const UInt8 *> null_maps(key_columns.size());
@@ -123,14 +125,14 @@ ColumnPtr encodeFixedSizeKeys(const ColumnRawPtrs & key_columns, const Sizes & k
     return keys;
 }
 
-template ColumnPtr encodeFixedSizeKeys<UInt8>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
-template ColumnPtr encodeFixedSizeKeys<UInt16>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
-template ColumnPtr encodeFixedSizeKeys<UInt32>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
-template ColumnPtr encodeFixedSizeKeys<UInt64>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
-template ColumnPtr encodeFixedSizeKeys<UInt128>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
-template ColumnPtr encodeFixedSizeKeys<UInt256>(const ColumnRawPtrs &, const Sizes &, size_t, ConstNullMapPtr);
+template ColumnPtr encodeFixedSizeKeys<UInt8>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
+template ColumnPtr encodeFixedSizeKeys<UInt16>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
+template ColumnPtr encodeFixedSizeKeys<UInt32>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
+template ColumnPtr encodeFixedSizeKeys<UInt64>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
+template ColumnPtr encodeFixedSizeKeys<UInt128>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
+template ColumnPtr encodeFixedSizeKeys<UInt256>(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
 
-ColumnPtr computePrefixedHashes(const IColumn & column, size_t rows, ConstNullMapPtr null_map)
+ColumnPtr computePrefixedHashes(const IColumn & column, size_t rows, std::optional<NullMapView> null_map)
 {
     auto keys = ColumnVector<UInt128>::create();
     keys->reserve(rows);
@@ -143,10 +145,10 @@ ColumnPtr computePrefixedHashes(const IColumn & column, size_t rows, ConstNullMa
     return keys;
 }
 
-ColumnPtr computeHashedKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, ConstNullMapPtr null_map)
+ColumnPtr computeHashedKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, std::optional<NullMapView> null_map)
 {
     using HashedMethod = decltype(SetVariants::hashed)::element_type;
-    HashedMethod::State state(key_columns, key_sizes, nullptr, {.skips_rows = null_map != nullptr});
+    HashedMethod::State state(key_columns, key_sizes, nullptr, {.skips_rows = null_map.has_value()});
     Arena pool;
     auto keys = ColumnVector<HashedMethod::Key>::create();
     keys->reserve(rows);

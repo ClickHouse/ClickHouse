@@ -4,6 +4,8 @@
 #include <Functions/GatherUtils/Sources.h>
 #include <base/TypeLists.h>
 
+#include <optional>
+
 
 namespace DB::ErrorCodes
 {

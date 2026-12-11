@@ -398,7 +398,7 @@ public:
 
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(full_column.get()))
             {
-                if (const auto * row_null_map = nullable->tryGetNullMapData())
+                if (auto row_null_map = nullable->tryGetNullMapData())
                 {
                     if (key_row_is_null.empty())
                         key_row_is_null.resize_fill(row_null_map->size(), 0);

@@ -46,7 +46,7 @@ SELECT * FROM icebergS3('http://test.s3.amazonaws.com/clickhouse-bucket/test_tab
 ```
 
 <Warning>
-  ClickHouse は現在、`icebergS3`、`icebergAzure`、`icebergHDFS`、`icebergLocal` の各テーブル関数、および `IcebergS3`、`IcebergAzure`、`IcebergHDFS`、`IcebergLocal` の各テーブルエンジンを通じて、Iceberg フォーマットの v1 と v2 の読み取りに対応しています。v3 のサポートは限定的であり、削除ベクターの読み取りはサポートされていますが、マニフェストのコンパクションはサポートされていません。
+  ClickHouse は現在、`icebergS3`、`icebergAzure`、`icebergHDFS`、`icebergLocal` の各テーブル関数、および `IcebergS3`、`IcebergAzure`、`IcebergHDFS`、`IcebergLocal` の各テーブルエンジンを通じて、Iceberg フォーマットの v1 と v2 の読み取りに対応しています。v3 のサポートは限定的であり、削除ベクターはサポートされていますが、マニフェストのコンパクションはサポートされていません。
 </Warning>
 
 ## named collection を定義する {#defining-a-named-collection}
@@ -126,7 +126,7 @@ ClickHouse は Iceberg テーブルでのタイムトラベルをサポートし
 
 ClickHouse は、[position deletes](https://iceberg.apache.org/spec/#position-delete-files) および [equality deletes](https://iceberg.apache.org/spec/#equality-delete-files) を持つ Iceberg テーブルをサポートしています。equality deletes は v25.8 からサポートされています。
 
-ClickHouse は [削除ベクター](https://iceberg.apache.org/spec/#deletion-vectors) (v3 で導入) の読み取りもサポートしています。このサポートは読み取り専用です。ClickHouse は削除ベクターの書き込み、更新、コンパクションを行わず、Iceberg フォーマットバージョン 3 のテーブルでは `ALTER TABLE ... DELETE` および `ALTER TABLE ... UPDATE` はサポートされていません。
+ClickHouse は [削除ベクター](https://iceberg.apache.org/spec/#deletion-vectors) (v3 で導入) もサポートしており、その読み取りが可能です。`ALTER TABLE ... DELETE` および `ALTER TABLE ... UPDATE` を使用するには、書き込みフォーマットが `Parquet` であり、かつ現在のスナップショット内のデータファイルが `Parquet` である必要があります。format-version 2 のテーブルでは position delete ファイルが、format-version 3 のテーブルでは削除ベクターが書き込まれます。ClickHouse は削除ベクターのコンパクションを行いません。
 
 ### 基本的な使い方 {#basic-usage}
 
@@ -316,6 +316,8 @@ ClickHouseで`iceberg`テーブル関数を使用する場合、システムはI
 * バージョン番号が最も大きいファイルが選択されます
 
 * (バージョンは、`V.metadata.json` または `V-uuid.metadata.json` 形式のファイル名では `V` として表されます)
+
+* 読み取り時には、名前にバージョン番号が含まれていないファイル (`v<N>.metadata.json`、`v<N>-<uuid>.metadata.json`、`<N>-<uuid>.metadata.json` のいずれにも当てはまらない名前のファイル) はスキップされます
 
 **注**: ここで言及している設定は、`iceberg_list_only_v_prefixed_metadata_files` を除きすべてテーブル関数の設定 (グローバル設定やクエリレベルの設定ではありません) であり、以下に示すとおりに指定する必要があります。
 

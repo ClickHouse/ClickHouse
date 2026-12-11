@@ -103,7 +103,7 @@ namespace
             if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(arguments[0].column.get()))
             {
                 const auto & nested_column = col_nullable->getNestedColumn();
-                const auto * null_map_ptr = col_nullable->tryGetNullMapData();
+                auto null_map_ptr = col_nullable->tryGetNullMapData();
                 if (!null_map_ptr)
                 {
                     for (size_t i = 0; i < input_rows_count; ++i)

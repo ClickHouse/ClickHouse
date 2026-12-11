@@ -93,7 +93,7 @@ public:
         {
             ColumnPtr full = argument.column->convertToFullColumnIfConst();
             const IColumn * source = full.get();
-            const NullMap * source_nulls = nullptr;
+            std::optional<NullMapView> source_nulls;
             const bool source_is_nullable = source->isNullable();
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(source))
             {
@@ -140,7 +140,7 @@ public:
 
         ColumnPtr full = argument.column->convertToFullColumnIfConst();
         const IColumn * source = full.get();
-        const NullMap * source_nulls = nullptr;
+        std::optional<NullMapView> source_nulls;
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(source))
         {
             source_nulls = nullable->tryGetNullMapData();

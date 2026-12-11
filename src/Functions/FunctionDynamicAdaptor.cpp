@@ -15,11 +15,14 @@
 #include <Interpreters/Context.h>
 #include <IO/ReadBufferFromMemory.h>
 
+#include <optional>
+
 namespace DB
 {
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NO_COMMON_TYPE;
 }
@@ -301,7 +304,7 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         /// If the result of nested function is not Dynamic, we create Dynamic column with variant of this type.
         auto variant = nested_result;
         auto variant_type = nested_result_type;
-        const NullMap * null_map_ptr = nullptr;
+        std::optional<NullMapView> null_map_ptr;
         /// If the result of nested function is Nullable, we create a null-mask and use it during Dynamic column creation,
         /// also the nested column inside Nullable will be filtered by this mask (inside Dynamic we don't store default values in rows with NULLs).
         const auto * column_nullable = typeid_cast<const ColumnNullable *>(variant.get());
@@ -312,7 +315,7 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         }
         else if (column_nullable)
         {
-            const auto & null_map = *column_nullable->tryGetNullMapData();
+            NullMapView null_map = *column_nullable->tryGetNullMapData();
             /// Create filter for nested column from null-map and calculate result size hint.
             PaddedPODArray<UInt8> nested_filter;
             nested_filter.reserve(null_map.size());
@@ -333,7 +336,7 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
 
             variant = column_nullable->getNestedColumnPtr()->filter(nested_filter, size_hint);
             variant_type = removeNullable(nested_result_type);
-            null_map_ptr = &null_map;
+            null_map_ptr = null_map;
         }
 
         auto result = result_type->createColumn();
@@ -411,6 +414,15 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
             ReadBufferFromMemory buf(value);
             auto type = decodeDataType(buf);
             auto type_name = type->getName();
+
+            /// A type is stored either as a regular variant or in the shared variant, never in both:
+            /// the offsets of such rows would refer to two different columns.
+            if (variant_info.variant_name_to_discriminator.contains(type_name))
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Dynamic column stores type {} both as a regular variant and in the shared variant, cannot execute function {}",
+                    type_name,
+                    getName());
 
             /// Check if we already allocated selector index for this variant type.
             /// If not, append it to list of variants and remember its index.

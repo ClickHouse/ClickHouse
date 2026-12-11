@@ -199,7 +199,7 @@ void SerializationNullable::serializeBinaryBulkWithMultipleStreams(
                     limit = size - offset;
                 SerializationCompactNullMap::serializeGranule(col.tryGetNullMapData(), offset, limit, *stream);
             }
-            else if (const auto * null_map = col.tryGetNullMapData())
+            else if (auto null_map = col.tryGetNullMapData())
             {
                 SerializationNumber<UInt8>::serializeBinaryBulk(*null_map, *stream, offset, limit);
             }
@@ -383,7 +383,7 @@ void SerializationNullable::serializeForHashCalculation(const IColumn & column, 
 }
 
 template <typename ReturnType>
-ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
+ALWAYS_INLINE ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
 {
     /// The row is already inserted into the nested column.
     /// A column without a null map has no NULLs, so the map is created only on the first NULL.

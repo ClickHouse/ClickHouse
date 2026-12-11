@@ -326,9 +326,9 @@ struct SpecializedSingleNullableColumnSortCursor : SortCursorHelper<SpecializedS
 
         const auto & lhs_column = assert_cast<const ColumnNullable &>(*lhs_columns[0]);
         const auto & rhs_column = assert_cast<const ColumnNullable &>(*rhs_columns[0]);
-        /// nullptr if the column has no null map, which means it has no NULLs.
-        const auto * lhs_nullmap = lhs_column.tryGetNullMapData();
-        const auto * rhs_nullmap = rhs_column.tryGetNullMapData();
+        /// `std::nullopt` if the column has no null map, which means it has no NULLs.
+        auto lhs_nullmap = lhs_column.tryGetNullMapData();
+        auto rhs_nullmap = rhs_column.tryGetNullMapData();
         const auto & denull_lhs_column = assert_cast<const ColumnType &>(lhs_column.getNestedColumn());
         const auto & denull_rhs_column = assert_cast<const ColumnType &>(rhs_column.getNestedColumn());
 

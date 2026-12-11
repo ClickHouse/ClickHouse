@@ -24,7 +24,7 @@ SerializationPtr SerializationCompactNullMap::create()
     return ISerialization::pooled(hash.get128(), [] { return new SerializationCompactNullMap(); });
 }
 
-void SerializationCompactNullMap::serializeGranule(const PaddedPODArray<UInt8> * null_map, size_t offset, size_t limit, WriteBuffer & ostr)
+void SerializationCompactNullMap::serializeGranule(std::optional<ColumnUInt8::ContainerView> null_map, size_t offset, size_t limit, WriteBuffer & ostr)
 {
     if (limit == 0)
         return;
@@ -125,7 +125,7 @@ void SerializationCompactNullMap::serializeBinaryBulkWithMultipleStreams(
         limit = size - offset;
 
     if (auto * stream = settings.getter(settings.path))
-        serializeGranule(&null_map, offset, limit, *stream);
+        serializeGranule(null_map, offset, limit, *stream);
 }
 
 void SerializationCompactNullMap::deserializeBinaryBulkStatePrefix(

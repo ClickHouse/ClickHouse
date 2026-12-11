@@ -155,7 +155,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "First argument of function {} must be an Array column", getName());
 
         const IColumn & nested = col_array->getData();
-        const ColumnArray::Offsets & offsets = col_array->getOffsets();
+        ColumnArray::OffsetsView offsets = col_array->getOffsets();
         WhichDataType which_nested(checkAndGetDataType<DataTypeArray>(arguments[0].type.get())->getNestedType());
 
         /// Compute in Float32 for Float32/BFloat16 inputs and in Float64 for Float64 inputs;

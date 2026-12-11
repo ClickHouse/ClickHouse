@@ -54,7 +54,7 @@ struct KeyMatcherVector
 {
     using T = typename ColumnType::ValueType;
 
-    const typename ColumnType::Container & data;
+    typename ColumnType::ContainerView data;
     T key_value;
 
     [[nodiscard]] bool match(size_t keys_row) const
@@ -70,8 +70,8 @@ struct KeyMatcherVector
 /// using size check + memcmp, avoiding virtual dispatch and assert_cast.
 struct KeyMatcherString
 {
-    const ColumnString::Chars & chars;
-    const ColumnString::Offsets & string_offsets;
+    ColumnString::CharsView chars;
+    ColumnString::OffsetsView string_offsets;
     const char * key_data;
     size_t key_size;
 
@@ -89,7 +89,7 @@ struct KeyMatcherString
 /// directly using memcmpSmallAllowOverflow15.
 struct KeyMatcherFixedString
 {
-    const ColumnFixedString::Chars & chars;
+    ColumnFixedString::CharsView chars;
     size_t n;
     const UInt8 * key_data;
 
@@ -324,7 +324,7 @@ void extractValuesVector(
     const ColumnType & values_column,
     ColumnType & result,
     PaddedSpan<const size_t> matched_positions,
-    const NullMap * src_null_map = nullptr,
+    std::optional<NullMapView> src_null_map = std::nullopt,
     NullMap * dst_null_map = nullptr)
 {
     using T = typename ColumnType::ValueType;
@@ -362,7 +362,7 @@ void extractValuesString(
     const ColumnString & values_column,
     ColumnString & result,
     PaddedSpan<const size_t> matched_positions,
-    const NullMap * src_null_map = nullptr,
+    std::optional<NullMapView> src_null_map = std::nullopt,
     NullMap * dst_null_map = nullptr)
 {
     const auto & src_chars = values_column.getChars();
@@ -420,7 +420,7 @@ void extractValuesFixedString(
     const ColumnFixedString & values_column,
     ColumnFixedString & result,
     PaddedSpan<const size_t> matched_positions,
-    const NullMap * src_null_map = nullptr,
+    std::optional<NullMapView> src_null_map = std::nullopt,
     NullMap * dst_null_map = nullptr)
 {
     size_t n = values_column.getN();
@@ -463,7 +463,7 @@ void extractValuesDispatch(
     /// Unwrap Nullable if present to get the underlying data column and null maps.
     const IColumn * data_column = &values_column;
     IColumn * result_data_column = &result;
-    const NullMap * src_null_map = nullptr;
+    std::optional<NullMapView> src_null_map;
     NullMap * dst_null_map = nullptr;
 
     if (const auto * nullable_values = typeid_cast<const ColumnNullable *>(&values_column))

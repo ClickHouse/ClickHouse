@@ -90,7 +90,7 @@ std::pair<DataTypePtr, MutableColumnPtr> makeIndexColumn(
 
 template <typename T>
 void mapIndexesToGlobal(
-    const PaddedPODArray<T> & local_indexes, PaddedSpan<const Int64> local_to_global,
+    PaddedSpan<const T> local_indexes, PaddedSpan<const Int64> local_to_global,
     PaddedPODArray<Int64> & out, PaddedPODArray<UInt8> * out_null_map)
 {
     for (size_t row = 0; row < local_indexes.size(); ++row)

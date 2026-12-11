@@ -404,6 +404,11 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
                 /// wrappers `header` declares, at any depth. Restore them before appending it.
                 const auto & result_column_type = header.getByName(it.column_name).type;
                 auto & column_with_type = agg_block.getByName(it.expression_result_column_name);
+
+                /// The expression can be a constant although it has an aggregate function,
+                /// e.g. `max(x) + NULL` or `toTypeName(count())`, while the rows are appended to a full column.
+                column_with_type.column = column_with_type.column->convertToFullColumnIfConst();
+
                 if (!column_with_type.type->equals(*result_column_type)
                     && recursiveRemoveLowCardinality(result_column_type)->equals(*column_with_type.type))
                 {

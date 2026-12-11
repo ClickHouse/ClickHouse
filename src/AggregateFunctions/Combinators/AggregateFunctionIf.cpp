@@ -175,7 +175,7 @@ public:
             const ColumnNullable * nullable_column = assert_cast<const ColumnNullable *>(filter_column);
             filter_column = nullable_column->getNestedColumnPtr().get();
             /// nullptr if the filter has no null map, which means it has no NULLs.
-            if (const auto * map = nullable_column->tryGetNullMapData())
+            if (auto map = nullable_column->tryGetNullMapData())
                 filter_null_map = map->data();
         }
 
@@ -462,9 +462,12 @@ public:
             if (is_nullable[arg])
             {
                 const ColumnNullable & nullable_col = assert_cast<const ColumnNullable &>(*columns[arg]);
-                const UInt8 * col_null_map = nullable_col.getNullMapRawDataOrZeros();
-                for (size_t row = row_begin; row < row_end; ++row)
-                    final_null_flags[row] |= col_null_map[row];
+                if (auto col_null_map_data = nullable_col.tryGetNullMapData())
+                {
+                    const UInt8 * col_null_map = col_null_map_data->data();
+                    for (size_t row = row_begin; row < row_end; ++row)
+                        final_null_flags[row] |= col_null_map[row];
+                }
                 nested_columns[arg] = &nullable_col.getNestedColumn();
             }
             else

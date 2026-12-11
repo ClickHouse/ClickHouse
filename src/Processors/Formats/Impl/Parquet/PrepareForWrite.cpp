@@ -582,7 +582,7 @@ void prepareColumnNullable(
     const ColumnNullable * column_nullable = assert_cast<const ColumnNullable *>(column.get());
     ColumnPtr nested_column = column_nullable->getNestedColumnPtr();
     DataTypePtr nested_type = assert_cast<const DataTypeNullable *>(type.get())->getNestedType();
-    const NullMap * null_map = column_nullable->tryGetNullMapData();
+    std::optional<NullMapView> null_map = column_nullable->tryGetNullMapData();
 
     size_t child_states_begin = states.size();
     size_t child_schema_idx = schemas.size();
@@ -1171,25 +1171,28 @@ void prepareColumnForWrite(
 
     ColumnChunkWriteStates states;
     SchemaElements schemas;
-    bool is_geometry = false;
+    bool is_wkb = false;
     if (options.write_geometadata)
-        is_geometry = prepareGeoColumn(column, type) && options.write_geometry_logical_type;
+        is_wkb = prepareGeoColumn(column, type);
     prepareColumnRecursive(column, type, name, options, states, schemas, column_field_ids, name, iceberg_optionality);
 
-    if (is_geometry)
+    if (is_wkb)
     {
-        /// The WKB column is a single `BYTE_ARRAY` leaf (`String` or `Nullable(String)`). Replace the
-        /// `STRING` annotation that `output_format_parquet_string_as_string` may have put on it by
-        /// `GEOMETRY` with the default CRS (`OGC:CRS84`, i.e. longitude/latitude), which has no
-        /// `ConvertedType` counterpart.
+        /// The WKB column is a single `BYTE_ARRAY` leaf (`String` or `Nullable(String)`). WKB is binary, so it must not
+        /// keep the `STRING` annotation that `output_format_parquet_string_as_string` puts on a `String` column.
         if (schemas.size() != 1 || schemas[0].type != parq::Type::BYTE_ARRAY)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected Parquet schema for geo column '{}'", name);
-        parq::LogicalType logical_type;
-        logical_type.__set_GEOMETRY({});
-        schemas[0].__set_logicalType(logical_type);
+        schemas[0].__isset.logicalType = false;
         schemas[0].__isset.converted_type = false;
-        for (auto & s : states)
-            s.is_geometry = true;
+        if (options.write_geometry_logical_type)
+        {
+            /// `GEOMETRY` with the default CRS (`OGC:CRS84`, i.e. longitude/latitude) has no `ConvertedType` counterpart.
+            parq::LogicalType logical_type;
+            logical_type.__set_GEOMETRY({});
+            schemas[0].__set_logicalType(logical_type);
+            for (auto & s : states)
+                s.is_geometry = true;
+        }
     }
 
     if (out_columns_to_write)

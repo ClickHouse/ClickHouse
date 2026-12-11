@@ -165,7 +165,7 @@ public:
             if (const auto * n = checkAndGetColumn<ColumnNullable>(col.get()))
             {
                 any_nullable = true;
-                if (const auto * src = n->tryGetNullMapData())
+                if (auto src = n->tryGetNullMapData())
                 {
                     for (size_t i = 0; i < input_rows_count; ++i)
                         null_map_data[i] |= (*src)[i];

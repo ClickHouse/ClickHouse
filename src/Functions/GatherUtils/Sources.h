@@ -48,8 +48,8 @@ struct NumericArraySource : public ArraySourceImpl<NumericArraySource<T>>
     using SinkType = NumericArraySink<T>;
 
     const ColVecType & column;
-    const typename ColVecType::Container & elements;
-    const typename ColumnArray::Offsets & offsets;
+    typename ColVecType::ContainerView elements;
+    typename ColumnArray::OffsetsView offsets;
 
     size_t row_num = 0;
     ColumnArray::Offset prev_offset = 0;
@@ -81,7 +81,7 @@ struct NumericArraySource : public ArraySourceImpl<NumericArraySource<T>>
         return row_num;
     }
 
-    [[nodiscard]] const typename ColumnArray::Offsets & getOffsets() const override
+    [[nodiscard]] ColumnArray::OffsetsView getOffsets() const override
     {
         return offsets;
     }
@@ -339,8 +339,8 @@ struct StringSource
 
     using SinkType = StringSink;
 
-    const typename ColumnString::Chars & elements;
-    const typename ColumnString::Offsets & offsets;
+    typename ColumnString::CharsView elements;
+    typename ColumnString::OffsetsView offsets;
 
     size_t row_num = 0;
     ColumnString::Offset prev_offset = 0;
@@ -419,7 +419,7 @@ struct StringSource
         return {&elements[prev_offset + elem_size - offset], std::min(length, offset)};
     }
 
-    [[nodiscard]] const ColumnString::Chars & getElements() const { return elements; }
+    [[nodiscard]] ColumnString::CharsView getElements() const { return elements; }
 };
 
 /// Treats Enum values as Strings, modeled after StringSource
@@ -431,7 +431,7 @@ struct EnumSource
 
     using SinkType = StringSink;
 
-    const typename Column::Container & data;
+    typename Column::ContainerView data;
     const EnumDataType & data_type;
 
     size_t row_num = 0;
@@ -616,7 +616,7 @@ struct FixedStringSource
     const UInt8 * pos;
     const UInt8 * end;
     size_t string_size;
-    const typename ColumnString::Chars & elements;
+    typename ColumnString::CharsView elements;
 
     size_t row_num = 0;
     size_t column_size = 0;
@@ -693,7 +693,7 @@ struct FixedStringSource
         return {pos + string_size - offset, std::min(length, offset)};
     }
 
-    [[nodiscard]] const ColumnString::Chars & getElements() const { return elements; }
+    [[nodiscard]] ColumnString::CharsView getElements() const { return elements; }
 };
 
 
@@ -746,7 +746,7 @@ struct GenericArraySource : public ArraySourceImpl<GenericArraySource>
     using SinkType = GenericArraySink;
 
     const IColumn & elements;
-    const typename ColumnArray::Offsets & offsets;
+    typename ColumnArray::OffsetsView offsets;
 
     size_t row_num = 0;
     ColumnArray::Offset prev_offset = 0;
@@ -778,7 +778,7 @@ struct GenericArraySource : public ArraySourceImpl<GenericArraySource>
         return row_num;
     }
 
-    [[nodiscard]] const typename ColumnArray::Offsets & getOffsets() const override
+    [[nodiscard]] ColumnArray::OffsetsView getOffsets() const override
     {
         return offsets;
     }

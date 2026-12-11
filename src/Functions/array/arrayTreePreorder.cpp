@@ -20,6 +20,7 @@
 #include <Common/PODArray.h>
 
 #include <limits>
+#include <optional>
 
 
 namespace DB
@@ -95,8 +96,8 @@ public:
 
         const IColumn * ids_data = &ids.getData();
         const IColumn * parents_data = &parents.getData();
-        const NullMap * ids_null_map = nullptr;
-        const NullMap * parents_null_map = nullptr;
+        std::optional<NullMapView> ids_null_map;
+        std::optional<NullMapView> parents_null_map;
 
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(ids_data))
         {
@@ -161,11 +162,11 @@ private:
 
     struct Input
     {
-        const ColumnArray::Offsets & offsets;
+        ColumnArray::OffsetsView offsets;
         const IColumn & ids_data;
         const IColumn & parents_data;
-        const NullMap * ids_null_map;
-        const NullMap * parents_null_map;
+        std::optional<NullMapView> ids_null_map;
+        std::optional<NullMapView> parents_null_map;
     };
 
     struct Result

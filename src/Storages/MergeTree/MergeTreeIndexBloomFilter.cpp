@@ -225,7 +225,7 @@ bool maybeTrueOnBloomFilter(const IColumn * hash_column, const BloomFilterPtr & 
                                  hash_functions);
     }
 
-    const ColumnUInt64::Container & hashes = non_const_column->getData();
+    ColumnUInt64::ContainerView hashes = non_const_column->getData();
 
     if (match_all)
     {
@@ -1019,7 +1019,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
         const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
         if (nullable_column && !index_type->isNullable())
         {
-            const auto * null_map = nullable_column->tryGetNullMapData();
+            auto null_map = nullable_column->tryGetNullMapData();
             if (null_map && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
                 return false;
         }
@@ -1215,9 +1215,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
     /// A NULL of a set, e.g. inside a tuple element, does not cast to a non-`Nullable` element type and matches no element.
     const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
-    const NullMap * set_null_map = nullable_column ? nullable_column->tryGetNullMapData() : nullptr;
-    if (set_null_map && !canContainNull(*array_nested_type)
-        && std::ranges::any_of(*set_null_map, [](UInt8 is_null) { return is_null != 0; }))
+    auto null_map = nullable_column ? nullable_column->tryGetNullMapData() : std::nullopt;
+    if (null_map && !canContainNull(*array_nested_type)
+        && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
         return false;
 
     const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, array_nested_type);

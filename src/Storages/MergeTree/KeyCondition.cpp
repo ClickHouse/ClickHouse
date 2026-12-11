@@ -55,6 +55,7 @@
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
 #include <Core/Settings.h>
@@ -62,6 +63,7 @@
 #include <Interpreters/Set.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <base/itoa.h>
@@ -1607,11 +1609,13 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     arg = &cloneDAGWithInversionPushDown(*arg, inverted_dag, inputs_mapping, context, false, child_boolean_context);
 
                 auto it = inverse_relations.find(name);
-                if (it != inverse_relations.end()
+                /// Only an inversion needs another function; otherwise the relation is cloned below like any other function.
+                if (need_inversion
+                    && it != inverse_relations.end()
                     && canFoldToInverseRelation(name, children)
-                    && !(need_inversion && isFloatComparison(name, children)))
+                    && !isFloatComparison(name, children))
                 {
-                    const auto & func_name = need_inversion ? it->second : it->first;
+                    const auto & func_name = it->second;
                     auto function_builder = FunctionFactory::instance().get(func_name, context);
                     res = &inverted_dag.addFunction(function_builder, children, "");
                     /// `res` is a non-inverted condition over wrapper-free arguments; rewrite it so a later pass keeps the same RPN layout.
@@ -2269,7 +2273,7 @@ static bool applyFunctionChainToColumn(
         /// plain `ColumnNullable`.
         result_column = result_column->convertToFullColumnIfConst();
         const auto & result_column_nullable = assert_cast<const ColumnNullable &>(*result_column);
-        if (const auto * null_map_data = result_column_nullable.tryGetNullMapData())
+        if (auto null_map_data = result_column_nullable.tryGetNullMapData())
         {
             for (char8_t i : *null_map_data)
             {
@@ -2405,7 +2409,7 @@ static bool applyFunctionChainToColumn(
         if (result_column->isNullable())
         {
             const auto & result_column_nullable = assert_cast<const ColumnNullable &>(*result_column);
-            if (const auto * null_map_data = result_column_nullable.tryGetNullMapData())
+            if (auto null_map_data = result_column_nullable.tryGetNullMapData())
             {
                 for (char8_t i : *null_map_data)
                 {
@@ -2456,29 +2460,68 @@ bool KeyCondition::isFunctionReallyMonotonic(const IFunctionBase & func, const I
 
 /// Converts a text constant into a `DateTime` or `DateTime64` transform input with no explicit time zone.
 /// Such a type stores its construction-time zone, while comparison parses text through its serialization
-/// using the session's zone. Constants of other types retain their original columns and type information.
+/// using the session's zone. Tuple elements are converted by position, as the comparison pairs them.
+/// Other values keep their original columns: a `Dynamic` or `Variant` rebuilt from a `Field` loses its type.
 static bool tryNormalizeTextConstantForZonelessDateTimeInput(
     const DataTypePtr & transform_input_type, ColumnWithTypeAndName & constant)
 {
-    if (!isStringOrFixedString(removeLowCardinalityAndNullable(constant.type)))
-        return true;
-
     const auto input_type = removeLowCardinalityAndNullable(transform_input_type);
-    bool input_time_zone_is_implicit = false;
-    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(input_type.get()))
-        input_time_zone_is_implicit = !date_time->hasExplicitTimeZone();
-    else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(input_type.get()))
-        input_time_zone_is_implicit = !date_time64->hasExplicitTimeZone();
+    const auto constant_type = removeLowCardinalityAndNullable(constant.type);
+    if (isStringOrFixedString(constant_type))
+    {
+        bool input_time_zone_is_implicit = false;
+        if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(input_type.get()))
+            input_time_zone_is_implicit = !date_time->hasExplicitTimeZone();
+        else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(input_type.get()))
+            input_time_zone_is_implicit = !date_time64->hasExplicitTimeZone();
 
-    if (!input_time_zone_is_implicit)
+        if (!input_time_zone_is_implicit)
+            return true;
+
+        Field converted = tryConvertFieldToType((*constant.column)[0], *input_type);
+        if (converted.isNull())
+            return false;
+
+        auto converted_column = input_type->createColumn();
+        converted_column->insert(converted);
+        constant.column = std::move(converted_column);
+        constant.type = input_type;
+        return true;
+    }
+
+    const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get());
+    const auto * input_tuple = typeid_cast<const DataTypeTuple *>(input_type.get());
+    const auto * column_tuple = typeid_cast<const ColumnTuple *>(removeNullable(constant.column).get());
+    if (!constant_tuple || !input_tuple || !column_tuple || constant.column->isNullAt(0)
+        || constant_tuple->getElements().size() != input_tuple->getElements().size())
         return true;
 
-    Field converted = tryConvertFieldToType((*constant.column)[0], *input_type);
-    if (converted.isNull())
+    Columns element_columns = column_tuple->getColumnsCopy();
+    DataTypes element_types = constant_tuple->getElements();
+
+    bool changed = false;
+    for (size_t i = 0; i < element_types.size(); ++i)
+    {
+        ColumnWithTypeAndName element{element_columns[i], element_types[i], {}};
+        if (!tryNormalizeTextConstantForZonelessDateTimeInput(input_tuple->getElements()[i], element))
+            return false;
+        changed |= element.type != element_types[i];
+        element_columns[i] = std::move(element.column);
+        element_types[i] = std::move(element.type);
+    }
+
+    if (!changed)
+        return true;
+
+    /// A cast between named tuples pairs elements by name, while the comparison pairs them by position.
+    if (constant_tuple->hasExplicitNames() && input_tuple->hasExplicitNames()
+        && constant_tuple->getElementNames() != input_tuple->getElementNames())
         return false;
 
-    constant.column = input_type->createColumnConst(1, converted);
-    constant.type = input_type;
+    constant.column = ColumnTuple::create(element_columns);
+    constant.type = constant_tuple->hasExplicitNames()
+        ? std::make_shared<DataTypeTuple>(element_types, constant_tuple->getElementNames())
+        : std::make_shared<DataTypeTuple>(element_types);
     return true;
 }
 
@@ -2953,7 +2996,7 @@ static bool finalizeTransformedColumn(ColumnPtr & column, DataTypePtr & type)
     if (column->isNullable())
     {
         const auto & n = assert_cast<const ColumnNullable &>(*column);
-        if (const auto * null_map = n.tryGetNullMapData())
+        if (auto null_map = n.tryGetNullMapData())
             for (char8_t b : *null_map)
                 if (b)
                     return false;
@@ -3002,6 +3045,24 @@ static ColumnPtr tryCastColumnAccurateOrNull(const ColumnWithTypeAndName & colum
         if (isQueryOuterGuardError(e.code()))
             throw;
         return nullptr;
+    }
+}
+
+
+/// Where `CAST` has no conversion (`Int128` into a `Decimal`, an `Enum` or `IPv4`), `accurateOrNull` writes NULL for
+/// every value instead of throwing; an accurate cast of no rows throws only then.
+static bool castConversionExists(const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    try
+    {
+        castColumnAccurate({from_type->createColumn(), from_type, ""}, to_type);
+        return true;
+    }
+    catch (const Exception & e)
+    {
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return false;
     }
 }
 
@@ -3141,7 +3202,7 @@ static bool castColumnWithoutNulls(
     const auto & n = assert_cast<const ColumnNullable &>(*probe_column);
 
     /// If we have any NULLs after cast, that means cast could not be applied accurately for all values
-    if (const auto * null_map = n.tryGetNullMapData())
+    if (auto null_map = n.tryGetNullMapData())
         for (char8_t b : *null_map)
             if (b)
                 return false;
@@ -3173,9 +3234,25 @@ static bool castColumnWithoutNulls(
 }
 
 
+/// Whether `column` holds a NULL, at the top level or inside a `Tuple`, `Array` or `Map`.
+static bool columnHoldsNull(const IColumn & column, const IDataType & type)
+{
+    if (!anyInTypeTree(type, [](const IDataType & node) { return canContainNull(node); }))
+        return false;
+
+    /// A `Null` field also carries the `-inf`/`+inf` stand-ins of a key range, so ask for a real NULL.
+    auto is_null = [](const Field & field) { return field.isNull() && !field.isPositiveInfinity() && !field.isNegativeInfinity(); };
+    for (size_t i = 0; i < column.size(); ++i)
+        if (anyFieldSatisfies(column[i], is_null))
+            return true;
+    return false;
+}
+
+
 /// Converts `in_column` to the type the transform DAG consumes and writes it to `out_column`/`out_type`,
 /// so the value the transform will see is observable before the transform runs.
-/// Returns false when the conversion cannot be applied accurately to every value in `in_column`.
+/// Returns false when the conversion cannot be applied accurately to every value in `in_column`, or when
+/// `in_column` holds a NULL and the transform reads the value stored under a NULL.
 static bool convertColumnForDeterministicDag(
     const ColumnPtr & in_column,
     const DataTypePtr & in_type,
@@ -3185,6 +3262,12 @@ static bool convertColumnForDeterministicDag(
     bool & out_cast_is_exact)
 {
     out_cast_is_exact = true;
+
+    /// A NULL stands for every NULL row, while a key expression such as `assumeNotNull` gives each such row the
+    /// value stored under its own NULL.
+    if (QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(dag.actions->getActionsDAG())
+        && columnHoldsNull(*in_column, *in_type))
+        return false;
 
     ColumnPtr input_column = in_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     DataTypePtr input_type = removeLowCardinality(in_type);
@@ -3235,7 +3318,7 @@ static bool executeDeterministicDag(
     /// however, there could be other functions that can throw on some inputs.
     try
     {
-        dag.actions->execute(block, false, true);
+        dag.actions->execute(block, false, true, nullptr, true);
     }
     catch (const Exception & e)
     {
@@ -3765,6 +3848,32 @@ static bool isTextOfElementValues(const std::vector<FunctionBasePtr> & chain, co
         && source_date_time->getTimeZone().hasFixedOffset();
 }
 
+/// `IN` casts a `String` key into the `FixedString` element type, padding a shorter value with zero bytes and refusing a
+/// longer one, so an element that does not end in a zero byte is matched by exactly its own bytes.
+static bool fixedStringElementsMatchOneString(const ColumnPtr & set_column)
+{
+    const ColumnPtr full_column = set_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    const IColumn * column = full_column.get();
+    std::optional<NullMapView> null_map;
+    if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(column))
+    {
+        null_map = nullable_column->tryGetNullMapData();
+        column = &nullable_column->getNestedColumn();
+    }
+
+    const auto * fixed_string_column = typeid_cast<const ColumnFixedString *>(column);
+    if (!fixed_string_column || fixed_string_column->getN() == 0)
+        return false;
+
+    const size_t n = fixed_string_column->getN();
+    const auto & chars = fixed_string_column->getChars();
+    for (size_t i = 0; i < fixed_string_column->size(); ++i)
+        if ((!null_map || !(*null_map)[i]) && chars[i * n + n - 1] == 0)
+            return false;
+
+    return true;
+}
+
 bool KeyCondition::tryPrepareSetColumnsForIndex(
     Columns & set_columns,
     DataTypes & set_types,
@@ -3852,7 +3961,12 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// `JSON` accepts only objects, a `Variant` infers an alternative from the spelling (`CAST('42',
         /// 'Variant(Date)')` throws), and a `Dynamic` does so under `cast_string_to_dynamic_use_inference` -
         /// so the full scan may match another spelling or raise a conversion error that pruning would hide.
-        if (membership_compares_carriers)
+        const bool fixed_string_set_matches_string_key = membership_compares_carriers && !mapping.set_transform
+            && mapping.index_mapping.functions.empty()
+            && isString(removeLowCardinalityAndNullable(key_column_type))
+            && isFixedString(removeLowCardinalityAndNullable(set_element_type))
+            && fixedStringElementsMatchOneString(set_column);
+        if (membership_compares_carriers && !fixed_string_set_matches_string_key)
         {
             const DataTypePtr predicate_column_type
                 = removeLowCardinalityAndNullable(mapping.set_transform ? mapping.set_transform->input_type : key_column_type);
@@ -3919,7 +4033,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// Marks the elements that are NULL in the set itself, e.g. the NULL in `notHas([1, NULL], x)`
         /// or a NULL row of a subquery set. Stays nullptr when the set element type is not Nullable.
         /// `Nothing` is another representation of an all-NULL literal array and is handled below.
-        const NullMap * source_null_map = nullptr;
+        std::optional<NullMapView> source_null_map;
         bool source_is_nullable = false;
         const bool source_is_nothing = WhichDataType(*set_element_type).isNothing();
 
@@ -3949,8 +4063,16 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         if (!cast_nullable_column)
             return false;
 
-        const NullMap * cast_failure_null_map = cast_nullable_column->tryGetNullMapData();
+        std::optional<NullMapView> cast_failure_null_map = cast_nullable_column->tryGetNullMapData();
         size_t set_size = cast_nullable_column->size();
+
+        /// `Set::execute` casts the key into the set's type, so an element the cast above leaves NULL matches no key
+        /// only if a conversion between the two types exists: without one, every element is NULL.
+        bool cast_failed = false;
+        for (size_t i = 0; i < set_size && !cast_failed; ++i)
+            cast_failed = cast_failure_null_map && (*cast_failure_null_map)[i] && !(source_null_map && (*source_null_map)[i]);
+        if (cast_failed && !source_is_nothing && !castConversionExists(set_element_type, key_column_type))
+            return false;
 
         const bool key_is_nullable = key_column_type->isNullable();
 
@@ -3982,7 +4104,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
             if (cast_failure_null_map)
             {
                 auto cast_failure_null_map_copy = ColumnUInt8::create();
-                cast_failure_null_map_copy->getData().assign(*cast_failure_null_map);
+                cast_failure_null_map_copy->getData().assign(cast_failure_null_map->begin(), cast_failure_null_map->end());
                 null_map = std::move(cast_failure_null_map_copy);
             }
             auto nullable_set_column = ColumnNullable::create(cast_nullable_column->getNestedColumn().cloneResized(set_size), std::move(null_map));
@@ -4787,6 +4909,26 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChain(
     return true;
 }
 
+/// Whether the node is `CAST(x, T)` where `T` is the type of `x` without `LowCardinality`, which keeps every value.
+/// `optimize_rewrite_has_to_in` adds such a cast to a `LowCardinality` needle. `Bool` and `SimpleAggregateFunction(f, Bool)`
+/// are excluded: the cast normalizes a raw byte other than 0 or 1 (e.g. from `reinterpret`) to 1.
+static bool isCastDroppingLowCardinality(const RPNBuilderFunctionTreeNode & node)
+{
+    const auto function_name = node.getFunctionName();
+    if ((function_name != "CAST" && function_name != "_CAST") || node.getArgumentsSize() != 2)
+        return false;
+
+    const auto & argument_type = node.getArgumentAt(0).getDAGNode()->result_type;
+    if (!argument_type->lowCardinality())
+        return false;
+
+    const auto values_type = removeLowCardinalityAndNullable(argument_type);
+    if (isBool(values_type) || isSimpleAggregateFunctionOfBool(*values_type))
+        return false;
+
+    return removeLowCardinality(argument_type)->getName() == node.getDAGNode()->result_type->getName();
+}
+
 bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
     const RPNBuilderTreeNode & node,
     const BuildInfo & info,
@@ -4849,6 +4991,17 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
         /// ("Not-ready Set").
         if (functionIsInOrGlobalInOperator(function_node.getFunctionName()))
             return false;
+
+        /// The key column under such a cast is matched as the key column itself: the monotonicity of the cast
+        /// is not known for every type, e.g. for `FixedString`, `UUID` or `Nullable(String)`.
+        if (isCastDroppingLowCardinality(function_node) && key_columns.contains(function_node.getArgumentAt(0).getColumnName()))
+            return tryMatchKeyColumnThroughMonotonicChainImpl(
+                function_node.getArgumentAt(0),
+                info,
+                out_key_column_num,
+                out_argument_num_of_space_filling_curve,
+                out_key_column_type,
+                out_functions_chain);
 
         size_t arguments_size = function_node.getArgumentsSize();
         if (arguments_size > 2 || arguments_size == 0)
@@ -6389,6 +6542,19 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                     return std::nullopt;
                 }
 
+                if (const auto * fixed_key = typeid_cast<const DataTypeFixedString *>(key_expr_type_not_null.get()))
+                {
+                    auto & bytes = const_value.safeGet<String>();
+                    /// With a `Nullable` operand, `isNotDistinctFrom` compares a `FixedString` without its trailing zero bytes.
+                    if (func_name == "isNotDistinctFrom" && !candidate.const_is_fixed_string && bytes.ends_with('\0'))
+                        return std::nullopt;
+
+                    /// `FixedString(N)` compares with a longer string as if zero-padded: zero bytes past N do not change the result.
+                    const size_t n = fixed_key->getN();
+                    if (bytes.size() > n && bytes.find_first_not_of('\0', n) == String::npos)
+                        bytes.resize(n);
+                }
+
                 /// A string that does not parse as the key type, such as `'2026-07-16T12:30:45.123Z'` for a
                 /// `DateTime64` key, cannot supply a comparison bound. The comparison itself may still accept
                 /// it (for example, with `cast_string_to_date_time_mode = 'best_effort'`), so the index
@@ -6410,10 +6576,13 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
             if (float_literal_was_rewritten
                 && (float_rewrite_element.function == RPNElement::ALWAYS_TRUE || float_rewrite_element.function == RPNElement::ALWAYS_FALSE))
             {
-                /// A transformed constant already has the type of its key column, so only an untransformed
-                /// constant, which describes the predicate exactly, can fold here. A relaxed fold to
-                /// `ALWAYS_TRUE` would claim that every row matches.
-                chassert(!is_relaxed);
+                /// Only a constant that describes the predicate exactly can fold here. A transformed constant
+                /// usually has the type of its key column, but not always: with the key
+                /// `if(isNotNull(1), b, toStringCutToZero(1))` for `b UInt64`, the analyzer folds the key to `b`,
+                /// while the same expression applied to `b = 1e20` gives a `Float64`. A relaxed candidate
+                /// only implies the predicate, so a fold of it to a constant is not sound: decline it.
+                if (is_relaxed)
+                    return std::nullopt;
 
                 /// The comparison folded to a constant. Return it directly so `atom_map` does not
                 /// overwrite its `ALWAYS_TRUE` or `ALWAYS_FALSE` function.

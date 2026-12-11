@@ -99,7 +99,7 @@ ColumnWithTypeAndName prepareForCast(
         ColumnWithTypeAndName nested{from_null_column.getNestedColumnPtr(), from_null->getNestedType(), from.name};
         const DataTypePtr to_nested = removeNullable(to);
         /// A column without a null map has no NULLs.
-        const NullMap * null_map = from_null_column.tryGetNullMapData();
+        std::optional<NullMapView> null_map = from_null_column.tryGetNullMapData();
         const bool has_nulls = null_map && !memoryIsZero(null_map->data(), 0, null_map->size());
         const bool strip_nullable = !to_can_be_null
             && (settings.null_as_default || (settings.null_tuple_as_default && isTuple(nested.type) && isTuple(to)));
