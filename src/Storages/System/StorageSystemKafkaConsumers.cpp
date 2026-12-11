@@ -50,7 +50,7 @@ ColumnsDescription StorageSystemKafkaConsumers::getColumnsDescription()
         {"num_rebalance_assignments", std::make_shared<DataTypeUInt64>(), "Number of times the consumer was assigned to Kafka cluster."},
         {"is_currently_used", std::make_shared<DataTypeUInt8>(), "The flag which shows whether the consumer is in use."},
         {"last_used", std::make_shared<DataTypeDateTime64>(6), "The last time this consumer was in use."},
-        {"rdkafka_stat", std::make_shared<DataTypeString>(), "The statistics of the Kafka client as JSON, in the structure of the statistics of librdkafka (the subset that the client has). Set statistics_interval_ms to 0 to disable, default is 3000 (once in three seconds)."},
+        {"rdkafka_stat", std::make_shared<DataTypeString>(), "Kafka client statistics as JSON, using a subset of the `librdkafka` fields. Consumers refresh the snapshot when they poll, at most once per `statistics_interval_ms` (default: 3000; 0 disables it). For offsets stored in Keeper, `consumer_lag` is the difference between the last observed high watermark and the reader position. It is -1 if the watermark is unknown."},
         {"dependencies", std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())), "Transitive database dependencies."},
         {"missing_dependencies", std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())), "Missing transitive database dependencies."},
     };
