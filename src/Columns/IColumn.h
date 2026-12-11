@@ -9,6 +9,7 @@
 #include <Common/PODArray_fwd.h>
 #include <Common/PaddedSpan.h>
 #include <Common/typeid_cast.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 
 #include "config.h"
 
@@ -37,7 +38,6 @@ class Block;
 class ReadBuffer;
 struct StoredBlock;
 class RowDataStore;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using IColumnPermutation = PaddedPODArray<size_t>;
 using IColumnFilter = PaddedPODArray<UInt8>;
 /// The code that only reads a permutation or a filter should take them as spans (by value) instead of references to the arrays.
@@ -792,10 +792,12 @@ public:
 
     struct Patch
     {
-        struct Source
+        /// It is an aggregate with a reference and a span, so it cannot be created without its members,
+        /// while the check proposes to initialize the span with `{}`.
+        struct Source /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         {
             const IColumn & column;
-            const Versions & versions;
+            PaddedSpan<const Version> versions;
         };
 
         VectorWithMemoryTracking<Source> sources;

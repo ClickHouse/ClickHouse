@@ -102,7 +102,7 @@ static std::optional<EvaluateConstantExpressionColumnResult> evaluateConstantExp
     if (ASTLiteral * literal = node->as<ASTLiteral>())
         return from_literal(literal);
 
-    NamesAndTypesList source_columns = {{ "_dummy", std::make_shared<DataTypeUInt8>() }};
+    NamesAndTypesList source_columns = {{ "_dummy", make_intrusive<DataTypeUInt8>() }};
 
     auto ast = node->clone();
 
@@ -638,7 +638,7 @@ namespace
             ColumnPtr column;
             /// Owns `null_map` when the elements were cast to a `Nullable` type.
             ColumnPtr cast_column = nullptr;
-            const NullMap * null_map = nullptr;
+            std::optional<NullMapView> null_map;
         };
         std::vector<Component> components;
 
@@ -655,9 +655,9 @@ namespace
             else
             {
                 column = ColumnTuple::create(std::move(elements));
-                type = std::make_shared<DataTypeTuple>(std::move(types));
+                type = make_intrusive<DataTypeTuple>(std::move(types));
             }
-            components.push_back({node, std::move(column), nullptr, nullptr});
+            components.push_back({node, std::move(column), nullptr, std::nullopt});
             types = {std::move(type)};
         }
         else if (key->type == ActionsDAG::ActionType::FUNCTION
@@ -673,7 +673,7 @@ namespace
             {
                 if (const auto * component_node = findMatch(key->children[i], matches))
                 {
-                    components.push_back({component_node, elements[i], nullptr, nullptr});
+                    components.push_back({component_node, elements[i], nullptr, std::nullopt});
                     component_types.push_back(types[i]);
                 }
             }
@@ -708,7 +708,7 @@ namespace
             if (!component.cast_column)
                 return {};
             const auto & col_nullable = assert_cast<const ColumnNullable &>(*component.cast_column);
-            component.null_map = &col_nullable.getNullMapData();
+            component.null_map = col_nullable.getNullMapData();
             component.column = col_nullable.getNestedColumnPtr();
         }
 

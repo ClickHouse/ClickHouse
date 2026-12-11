@@ -43,7 +43,7 @@ static ColumnPtr castColumn(
         arg,
         {
             DataTypeString().createColumnConst(arg.column->size(), to_name),
-            std::make_shared<DataTypeString>(),
+            make_intrusive<DataTypeString>(),
             ""
         }
     };
@@ -99,7 +99,7 @@ ColumnPtr castColumnAccurateSkipNulls(
     if (values.type->equals(*type))
         return values.column;
 
-    const NullMap & null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
+    NullMapView null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
     const size_t rows = arg.column->size();
     const size_t not_null_rows = rows - countBytesInFilter(null_map);
     if (not_null_rows == 0)
@@ -129,7 +129,7 @@ ColumnPtr castColumnAccurateOrNullSkipNulls(
 
     /// A column of NULLs has no value to convert, and its cast could fail on the types alone, e.g. for
     /// tuples of different sizes.
-    const NullMap & null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
+    NullMapView null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
     const size_t rows = arg.column->size();
     if (countBytesInFilter(null_map) == rows)
         return makeNullable(type->createColumn()->cloneResized(rows));
@@ -155,7 +155,7 @@ ColumnPtr CastColumnToType::operator()(const ColumnWithTypeAndName & arg)
 
     const size_t rows = arg.column->size();
     if (!type_name.column || type_name.column->size() != rows)
-        type_name = {DataTypeString().createColumnConst(rows, type->getName()), std::make_shared<DataTypeString>(), ""};
+        type_name = {DataTypeString().createColumnConst(rows, type->getName()), make_intrusive<DataTypeString>(), ""};
 
     ColumnsWithTypeAndName arguments{arg, type_name};
     PreparedCast & cast = casts[arg.type->getName()];

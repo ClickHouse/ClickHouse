@@ -28,7 +28,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/ProcessorsProfileLog.h>
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/ProfileEvents.h>
@@ -48,7 +47,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_RESULT_OF_SCALAR_SUBQUERY;
-    extern const int UNSUPPORTED_METHOD;
 }
 
 namespace Setting
@@ -101,18 +99,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                                 || (union_node != nullptr && union_node->isCorrelated());
     if (is_correlated_subquery)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot evaluate correlated scalar subquery");
-
-    /// A scalar subquery is evaluated once, during analysis, while the tables of a `USING KEY` recursive CTE
-    /// are still empty. Reject reads of them instead of folding a constant that ignores the iterations.
-    for (const auto & [recursive_cte_storage, recursive_cte_table_name] : keyed_recursive_cte_tables_in_resolve_process)
-    {
-        if (isStorageUsedInTree(recursive_cte_storage, node.get()))
-            throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                "Scalar subquery or EXISTS cannot read the table {} of a recursive CTE with USING KEY, "
-                "because it is evaluated once before the recursion starts. Use a JOIN or IN instead. In scope {}",
-                recursive_cte_table_name,
-                scope.scope_node->formatASTForErrorMessage());
-    }
 
     /// The subquery is executed now, so decide here whether its replaced tables read with parallel replicas.
     restoreReplacedTableStoragesIfNeeded(node);
@@ -266,7 +252,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 makeUniqueColumnNamesInBlock(block);
                 block = Block({{
                         ColumnTuple::create(block.getColumns()),
-                        std::make_shared<DataTypeTuple>(block.getDataTypes(), block.getNames()),
+                        make_intrusive<DataTypeTuple>(block.getDataTypes(), block.getNames()),
                         "tuple"
                     }});
             }
@@ -359,13 +345,13 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             {
                 DataTypePtr type;
                 if (execute_for_exists)
-                    type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
+                    type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
                 else
                 {
                     const auto & sample_block = interpreter->getSampleBlock();
                     auto types = sample_block->getDataTypes();
                     if (types.size() != 1)
-                        types = {std::make_shared<DataTypeTuple>(types)};
+                        types = {make_intrusive<DataTypeTuple>(types)};
 
                     type = types[0];
                     if (!type->isNullable())
@@ -401,7 +387,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
 
                 if (execute_for_exists)
                 {
-                    auto type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
+                    auto type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
                     auto scalar_column = type->createColumn();
                     scalar_column->insert(1);
                     scalar_block.insert({std::move(scalar_column), type, "exists"});
@@ -419,8 +405,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                     scalar_block = std::move(block);
                 }
             }
-
-            logProcessorProfile(context, io.pipeline);
         }
 
         scalars_cache.emplace(node_with_hash, scalar_block);
@@ -482,7 +466,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
 
     std::string get_scalar_function_name = "__getScalar";
 
-    auto scalar_query_hash_constant_node = std::make_shared<ConstantNode>(std::move(scalar_query_hash_string), std::make_shared<DataTypeString>());
+    auto scalar_query_hash_constant_node = std::make_shared<ConstantNode>(std::move(scalar_query_hash_string), make_intrusive<DataTypeString>());
 
     auto get_scalar_function_node = std::make_shared<FunctionNode>(get_scalar_function_name);
     get_scalar_function_node->getArguments().getNodes().push_back(std::move(scalar_query_hash_constant_node));

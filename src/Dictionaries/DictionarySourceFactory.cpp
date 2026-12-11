@@ -29,7 +29,7 @@ namespace
 
         if (dict_struct.id)
         {
-            block.insert(ColumnWithTypeAndName{ColumnUInt64::create(1, 0), std::make_shared<DataTypeUInt64>(), dict_struct.id->name});
+            block.insert(ColumnWithTypeAndName{ColumnUInt64::create(1, 0), make_intrusive<DataTypeUInt64>(), dict_struct.id->name});
         }
         else if (dict_struct.key)
         {
@@ -46,7 +46,7 @@ namespace
         {
             for (const auto & attribute : {dict_struct.range_min, dict_struct.range_max})
             {
-                const auto & type = std::make_shared<DataTypeNullable>(removeSimpleAggregateFunction(attribute->type));
+                const auto & type = make_intrusive<DataTypeNullable>(removeSimpleAggregateFunction(attribute->type));
                 auto column = type->createColumn();
                 column->insertDefault();
 

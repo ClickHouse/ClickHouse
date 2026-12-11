@@ -65,7 +65,7 @@ template <LeastSupertypeOnError on_error, typename DataTypes>
 DataTypePtr throwOrReturn(const DataTypes & types, std::string_view message_suffix, int error_code)
 {
     if constexpr (on_error == LeastSupertypeOnError::String)
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
 
     if constexpr (on_error == LeastSupertypeOnError::Null)
         return nullptr;
@@ -163,11 +163,11 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
         {
             size_t min_mantissa_bits = std::max(min_bit_width_of_integer, max_mantissa_bits_of_floating);
             if (min_mantissa_bits <= 8)
-                return std::make_shared<DataTypeBFloat16>();
+                return make_intrusive<DataTypeBFloat16>();
             else if (min_mantissa_bits <= 24)
-                return std::make_shared<DataTypeFloat32>();
+                return make_intrusive<DataTypeFloat32>();
             if (min_mantissa_bits <= 53)
-                return std::make_shared<DataTypeFloat64>();
+                return make_intrusive<DataTypeFloat64>();
             return throwOrReturn<on_error>(
                 types,
                 " because some of them are integers and some are floating point,"
@@ -179,19 +179,19 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
         if (max_bits_of_signed_integer)
         {
             if (min_bit_width_of_integer <= 8)
-                return std::make_shared<DataTypeInt8>();
+                return make_intrusive<DataTypeInt8>();
             if (min_bit_width_of_integer <= 16)
-                return std::make_shared<DataTypeInt16>();
+                return make_intrusive<DataTypeInt16>();
             if (min_bit_width_of_integer <= 32)
-                return std::make_shared<DataTypeInt32>();
+                return make_intrusive<DataTypeInt32>();
             if (min_bit_width_of_integer <= 64)
-                return std::make_shared<DataTypeInt64>();
+                return make_intrusive<DataTypeInt64>();
             if (min_bit_width_of_integer <= 128)
-                return std::make_shared<DataTypeInt128>();
+                return make_intrusive<DataTypeInt128>();
             if (min_bit_width_of_integer <= 256)
-                return std::make_shared<DataTypeInt256>();
+                return make_intrusive<DataTypeInt256>();
             if (min_bit_width_of_integer <= 512 && has_512_bit_integer)
-                return std::make_shared<DataTypeInt512>();
+                return make_intrusive<DataTypeInt512>();
             return throwOrReturn<on_error>(
                 types,
                 " because some of them are signed integers and some are unsigned integers,"
@@ -202,19 +202,19 @@ DataTypePtr getNumericType(const TypeIndexSet & types)
         /// All unsigned.
         {
             if (min_bit_width_of_integer <= 8)
-                return std::make_shared<DataTypeUInt8>();
+                return make_intrusive<DataTypeUInt8>();
             if (min_bit_width_of_integer <= 16)
-                return std::make_shared<DataTypeUInt16>();
+                return make_intrusive<DataTypeUInt16>();
             if (min_bit_width_of_integer <= 32)
-                return std::make_shared<DataTypeUInt32>();
+                return make_intrusive<DataTypeUInt32>();
             if (min_bit_width_of_integer <= 64)
-                return std::make_shared<DataTypeUInt64>();
+                return make_intrusive<DataTypeUInt64>();
             if (min_bit_width_of_integer <= 128)
-                return std::make_shared<DataTypeUInt128>();
+                return make_intrusive<DataTypeUInt128>();
             if (min_bit_width_of_integer <= 256)
-                return std::make_shared<DataTypeUInt256>();
+                return make_intrusive<DataTypeUInt256>();
             if (min_bit_width_of_integer <= 512 && has_512_bit_integer)
-                return std::make_shared<DataTypeUInt512>();
+                return make_intrusive<DataTypeUInt512>();
             return throwOrReturn<on_error>(
                 types,
                 " but as all data types are unsigned integers, we must have found maximum unsigned integer type",
@@ -365,12 +365,12 @@ DataTypePtr getLeastSuperTypeForTuple(const DataTypes & types)
 
     DataTypePtr result_type;
     if (element_names.empty())
-        result_type = std::make_shared<DataTypeTuple>(commont_element_types);
+        result_type = make_intrusive<DataTypeTuple>(commont_element_types);
     else
-        result_type = std::make_shared<DataTypeTuple>(commont_element_types, element_names);
+        result_type = make_intrusive<DataTypeTuple>(commont_element_types, element_names);
 
     if (have_nullable && result_type->canBeInsideNullable())
-        result_type = std::make_shared<DataTypeNullable>(result_type);
+        result_type = make_intrusive<DataTypeNullable>(result_type);
 
     return result_type;
 }
@@ -383,7 +383,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
     /// Trivial cases
 
     if (types.empty())
-        return std::make_shared<DataTypeNothing>();
+        return make_intrusive<DataTypeNothing>();
 
     if (types.size() == 1)
         return types[0];
@@ -419,7 +419,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
         }
 
         if (have_dynamic)
-            return std::make_shared<DataTypeDynamic>(max_dynamic_types);
+            return make_intrusive<DataTypeDynamic>(max_dynamic_types);
     }
 
     /// Recursive rules
@@ -467,7 +467,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             if (!nested_type)
                 return nullptr;
 
-            return std::make_shared<DataTypeArray>(nested_type);
+            return make_intrusive<DataTypeArray>(nested_type);
         }
     }
 
@@ -527,7 +527,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             if (!keys_common_type || !values_common_type)
                 return nullptr;
 
-            return std::make_shared<DataTypeMap>(keys_common_type, values_common_type);
+            return make_intrusive<DataTypeMap>(keys_common_type, values_common_type);
         }
     }
 
@@ -566,7 +566,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             /// nested_type will be nullptr, we should return nullptr in this case.
             if (!nested_type)
                 return nullptr;
-            return std::make_shared<DataTypeLowCardinality>(nested_type);
+            return make_intrusive<DataTypeLowCardinality>(nested_type);
         }
     }
 
@@ -600,7 +600,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             /// Common type for Nullable(Nothing) and Variant(...) is Variant(...)
             if (isVariant(nested_type))
                 return nested_type;
-            return std::make_shared<DataTypeNullable>(removeSimpleAggregateFunction(nested_type));
+            return make_intrusive<DataTypeNullable>(removeSimpleAggregateFunction(nested_type));
         }
     }
 
@@ -691,7 +691,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             /// A dropped typed path takes its SHARED mark with it.
             std::erase_if(merged_shared_typed_paths, [&](const String & path) { return !merged_typed_paths.contains(path); });
 
-            return std::make_shared<DataTypeObject>(
+            return make_intrusive<DataTypeObject>(
                 schema_format,
                 std::move(merged_typed_paths),
                 std::unordered_set<String>(merged_paths_to_skip.begin(), merged_paths_to_skip.end()),
@@ -722,7 +722,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             if (!all_compatible_with_string)
                 return throwOrReturn<on_error>(types, "because some of them are String/FixedString/Enum and some of them are not", ErrorCodes::NO_COMMON_TYPE);
 
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
     }
 
@@ -753,7 +753,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             if (!have_date && !have_date32 && !have_datetime && !have_datetime64)
             {
                 if (!have_time64)
-                    return std::make_shared<DataTypeTime>();
+                    return make_intrusive<DataTypeTime>();
 
                 UInt8 max_scale = 0;
                 size_t max_scale_time64_index = 0;
@@ -771,7 +771,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                 }
 
                 if (have_time && have_time64)
-                    return std::make_shared<DataTypeTime64>(max_scale);
+                    return make_intrusive<DataTypeTime64>(max_scale);
                 return types[max_scale_time64_index];
             }
 
@@ -783,7 +783,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                     if (isDate32(type))
                         return type;
                 }
-                return std::make_shared<DataTypeDate>();
+                return make_intrusive<DataTypeDate>();
             }
 
             /// Time/Time64 mixed with DateTime/DateTime64: promote to DateTime/DateTime64
@@ -798,14 +798,14 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                     if (isDateTime(type))
                         return type;
                 }
-                return std::make_shared<DataTypeDateTime>();
+                return make_intrusive<DataTypeDateTime>();
             }
 
             /// For Datetime and Date32, the common type is Datetime64
             if (have_datetime == 1 && have_date32 == 1 && have_datetime64 == 0
                 && !have_time && !have_time64)
             {
-                return std::make_shared<DataTypeDateTime64>(0);
+                return make_intrusive<DataTypeDateTime64>(0);
             }
 
             /// Find max scale across DateTime64 and Time64 types
@@ -844,12 +844,12 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             for (const auto & type : types)
             {
                 if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(type.get()))
-                    return std::make_shared<DataTypeDateTime64>(max_scale, *dt64);
+                    return make_intrusive<DataTypeDateTime64>(max_scale, *dt64);
                 if (const auto * dt = typeid_cast<const DataTypeDateTime *>(type.get()))
-                    return std::make_shared<DataTypeDateTime64>(max_scale, *dt);
+                    return make_intrusive<DataTypeDateTime64>(max_scale, *dt);
             }
 
-            return std::make_shared<DataTypeDateTime64>(max_scale);
+            return make_intrusive<DataTypeDateTime64>(max_scale);
         }
     }
 
@@ -919,14 +919,14 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                                 ErrorCodes::NO_COMMON_TYPE);
 
             if (have_decimal512)
-                return std::make_shared<DataTypeDecimal<Decimal512>>(DataTypeDecimal<Decimal512>::maxPrecision(), max_scale);
+                return make_intrusive<DataTypeDecimal<Decimal512>>(static_cast<UInt32>(DataTypeDecimal<Decimal512>::maxPrecision()), max_scale);
             if (have_decimal256 || min_precision > DataTypeDecimal<Decimal128>::maxPrecision())
-                return std::make_shared<DataTypeDecimal<Decimal256>>(DataTypeDecimal<Decimal256>::maxPrecision(), max_scale);
+                return make_intrusive<DataTypeDecimal<Decimal256>>(static_cast<UInt32>(DataTypeDecimal<Decimal256>::maxPrecision()), max_scale);
             if (have_decimal128 || min_precision > DataTypeDecimal<Decimal64>::maxPrecision())
-                return std::make_shared<DataTypeDecimal<Decimal128>>(DataTypeDecimal<Decimal128>::maxPrecision(), max_scale);
+                return make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DataTypeDecimal<Decimal128>::maxPrecision()), max_scale);
             if (have_decimal64 || min_precision > DataTypeDecimal<Decimal32>::maxPrecision())
-                return std::make_shared<DataTypeDecimal<Decimal64>>(DataTypeDecimal<Decimal64>::maxPrecision(), max_scale);
-            return std::make_shared<DataTypeDecimal<Decimal32>>(DataTypeDecimal<Decimal32>::maxPrecision(), max_scale);
+                return make_intrusive<DataTypeDecimal<Decimal64>>(static_cast<UInt32>(DataTypeDecimal<Decimal64>::maxPrecision()), max_scale);
+            return make_intrusive<DataTypeDecimal<Decimal32>>(static_cast<UInt32>(DataTypeDecimal<Decimal32>::maxPrecision()), max_scale);
         }
     }
 
@@ -979,7 +979,7 @@ DataTypePtr getLeastSupertype<LeastSupertypeOnError::Variant>(const DataTypes & 
         }
     }
 
-    return std::make_shared<DataTypeVariant>(variants);
+    return make_intrusive<DataTypeVariant>(variants);
 }
 
 DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types)
@@ -1027,12 +1027,12 @@ DataTypePtr tryGetLossyNumericSupertype(const DataTypes & types)
     if (!has_float)
         return nullptr;
 
-    DataTypePtr result = std::make_shared<DataTypeFloat64>();
+    DataTypePtr result = make_intrusive<DataTypeFloat64>();
     if (has_nullable)
         result = makeNullable(result);
     /// LowCardinality wraps Nullable (never the reverse), matching the regular resolver.
     if (all_low_cardinality)
-        result = std::make_shared<DataTypeLowCardinality>(result);
+        result = make_intrusive<DataTypeLowCardinality>(result);
     return result;
 }
 }
@@ -1056,6 +1056,11 @@ DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy
         if (auto lossy_type = tryGetLossyNumericSupertype(types))
             return lossy_type;
     return getLeastSupertype<LeastSupertypeOnError::Variant>(types);
+}
+
+bool usesLossyNumericSupertype(const DataTypes & types)
+{
+    return !getLeastSupertype<LeastSupertypeOnError::Null>(types) && tryGetLossyNumericSupertype(types);
 }
 
 String getNumericVariantSupertypeHint(const DataTypePtr & type)
@@ -1088,30 +1093,30 @@ DataTypePtr getLeastSupertype<LeastSupertypeOnError::Dynamic>(const DataTypes & 
     auto common_type = getLeastSupertype<LeastSupertypeOnError::Null>(types);
     if (common_type)
         return common_type;
-    return std::make_shared<DataTypeDynamic>();
+    return make_intrusive<DataTypeDynamic>();
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr getLeastSupertype(const TypeIndexSet & types)
 {
     if (types.empty())
-        return std::make_shared<DataTypeNothing>();
+        return make_intrusive<DataTypeNothing>();
 
     if (types.size() == 1)
     {
         WhichDataType which(*types.begin());
         if (which.isNothing())
-            return std::make_shared<DataTypeNothing>();
+            return make_intrusive<DataTypeNothing>();
 
     #define DISPATCH(TYPE) \
         if (which.idx == TypeIndex::TYPE) \
-            return std::make_shared<DataTypeNumber<TYPE>>(); /// NOLINT
+            return make_intrusive<DataTypeNumber<TYPE>>(); /// NOLINT
 
         FOR_NUMERIC_TYPES(DISPATCH)
     #undef DISPATCH
 
         if (which.isString())
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
 
         return throwOrReturn<on_error>(types, "because cannot get common type by type indexes with non-simple types", ErrorCodes::NO_COMMON_TYPE);
     }
@@ -1122,7 +1127,7 @@ DataTypePtr getLeastSupertype(const TypeIndexSet & types)
         if (!only_string)
             return throwOrReturn<on_error>(types, "because some of them are String and some of them are not", ErrorCodes::NO_COMMON_TYPE);
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     auto numeric_type = getNumericType<on_error>(types);

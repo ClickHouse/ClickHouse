@@ -33,7 +33,7 @@ public:
     [[nodiscard]] DataTypePtr promoteNumericType() const override
     {
         using PromotedType = DataTypeNumber<NearestFieldType<T>>;
-        return std::make_shared<PromotedType>();
+        return make_intrusive<PromotedType>();
     }
 
     [[nodiscard]] SerializationPtr doGetSerialization(const SerializationInfoSettings &) const override

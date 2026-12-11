@@ -222,7 +222,7 @@ DataTypePtr removeSimpleAggregateFunction(const DataTypePtr & type, const DataTy
     DataTypePtr result = getSimpleAggregateFunctionStorageType(type);
     if (result != type && isBool(result) && !isSimpleAggregateFunctionOfBool(*type)
         && !(from_type && isStringOrFixedString(removeLowCardinalityAndNullable(from_type))))
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     return result;
 }
 
