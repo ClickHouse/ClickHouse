@@ -281,3 +281,17 @@ OPTIMIZE TABLE t_ttl_subquery FINAL;
 SELECT arraySort(groupArray(id)) FROM t_ttl_subquery;
 
 DROP TABLE t_ttl_subquery;
+
+-- Case 15: a projection can read an ephemeral virtual column (`_part_offset`), so a type change of its key column
+-- resolves the projection over the virtual columns too.
+DROP TABLE IF EXISTS t_projection_part_offset;
+CREATE TABLE t_projection_part_offset (id UInt64, x Int64, PROJECTION p (SELECT _part_offset WHERE _part_offset > 0 ORDER BY x))
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_projection_part_offset SELECT number, number FROM numbers(4);
+ALTER TABLE t_projection_part_offset MODIFY COLUMN x Int32 SETTINGS mutations_sync = 2;
+
+SELECT groupArray(x) FROM (SELECT x FROM t_projection_part_offset ORDER BY x);
+
+DROP TABLE t_projection_part_offset;

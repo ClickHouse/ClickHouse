@@ -1124,6 +1124,23 @@ void MutationsInterpreter::prepare(bool dry_run)
             columns_for_analysis.add(virtual_column);
     }
 
+    /// A projection query is planned over all virtual columns, ephemeral ones (`_part_offset`) too. Built on first use.
+    std::optional<ColumnsDescription> projection_columns_for_analysis;
+    auto get_projection_columns_for_analysis = [&]() -> const ColumnsDescription &
+    {
+        if (!projection_columns_for_analysis)
+        {
+            projection_columns_for_analysis = columns_desc;
+            for (const auto & virtual_column :
+                 metadata_snapshot->virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All))
+            {
+                if (!projection_columns_for_analysis->has(virtual_column.name))
+                    projection_columns_for_analysis->add(virtual_column);
+            }
+        }
+        return *projection_columns_for_analysis;
+    };
+
     /// The columns a skip index is computed from, resolved to the columns they are stored in, so a change of
     /// a column is matched against an index over its subcolumn (`t.a`) or over an ALIAS. Memoised, as each
     /// resolution runs the query analyzer.
@@ -2022,17 +2039,19 @@ void MutationsInterpreter::prepare(bool dry_run)
                             /// The key of an aggregate projection is over its own columns (`GROUP BY f(x)` gives
                             /// the key `f(x)`), so take the group expressions.
                             if (const auto * select = projection.query_ast->as<ASTSelectQuery>())
-                                affecting_columns = expressionSourceColumnsInStorage(select->groupBy(), columns_for_analysis, context);
+                                affecting_columns = expressionSourceColumnsInStorage(
+                                    select->groupBy(), get_projection_columns_for_analysis(), context);
                         }
                         else if (const auto & primary_key = projection.metadata->getPrimaryKey(); primary_key.expression_list_ast)
                         {
-                            affecting_columns
-                                = expressionSourceColumnsInStorage(primary_key.expression_list_ast, columns_for_analysis, context);
+                            affecting_columns = expressionSourceColumnsInStorage(
+                                primary_key.expression_list_ast, get_projection_columns_for_analysis(), context);
                         }
 
                         if (projection.where_clause_ast)
                         {
-                            auto where_columns = expressionSourceColumnsInStorage(projection.where_clause_ast, columns_for_analysis, context);
+                            auto where_columns = expressionSourceColumnsInStorage(
+                                projection.where_clause_ast, get_projection_columns_for_analysis(), context);
                             affecting_columns.insert(affecting_columns.end(), where_columns.begin(), where_columns.end());
                         }
                         if (std::ranges::find(affecting_columns, command.column_name) != affecting_columns.end())
