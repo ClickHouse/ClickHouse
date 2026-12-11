@@ -10,6 +10,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <bitset>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -150,6 +151,11 @@ public:
     /// For a caller that creates a codec chain without the full validation, e.g. `estimateCompressionRatio`.
     void checkCodecChainIsEnabled(const ASTPtr & ast, const CodecValidationSettings & validation_settings) const;
 
+    /// Throws `SUPPORT_IS_DISABLED` if `byte_code` is the method byte of a codec family gated by a setting (experimental
+    /// or beta), unless `allow_gated` is true. For compressed data received from a client or another server, whose
+    /// decoder is selected by the method byte of the data: ClickHouse sends only generally available codecs.
+    void checkMethodByteIsNotGated(uint8_t byte_code, bool allow_gated) const;
+
     /// Names of the dedicated settings gating registered codec families and their variants.
     [[nodiscard]] Strings getGateSettingNames() const;
 
@@ -231,6 +237,9 @@ private:
 
     CompressionCodecsDictionary family_name_with_codec;
     CompressionCodecsCodeDictionary family_code_with_codec;
+    /// The family name of each method byte, and the method bytes of the families gated by a setting. See `checkMethodByteIsNotGated`.
+    UnorderedMapWithMemoryTracking<uint8_t, String> family_code_with_name;
+    std::bitset<256> gated_family_codes;
     /// The source file where each codec family was registered, keyed by family name. See `getCodecDocumentations`.
     UnorderedMapWithMemoryTracking<String, const char *> family_name_with_source;
     /// The properties declared by each codec family at registration, keyed by family name.

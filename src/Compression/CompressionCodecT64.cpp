@@ -120,6 +120,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_CODEC_PARAMETER;
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -1363,6 +1364,14 @@ UInt32 CompressionCodecT64::doDecompressData(const char * src, UInt32 src_size, 
     UInt8 bit_flag = cookie >> 7;
     UInt8 mask_flag = (cookie >> 5) & 0x2;
     auto saved_variant = static_cast<Variant>(bit_flag | mask_flag);
+    /// The variant is chosen by the data, not by the codec, so the gate of the variants is checked here.
+    if (refuse_gated_codecs && isMaskVariant(saved_variant))
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "The 'byte_mask' and 'bit_mask' variants of codec T64 are not accepted in compressed data received from a client or "
+            "another server, because they are gated by the '{}' setting. You can allow them with the "
+            "'allow_experimental_codecs_in_received_data' setting",
+            MASK_VARIANTS_GATE_SETTING_NAME);
     TypeIndex saved_type_id = deserializeTypeId(cookie & 0x3F);
 
     switch (baseType(saved_type_id))

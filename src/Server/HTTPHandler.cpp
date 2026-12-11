@@ -84,6 +84,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool add_http_cors_header;
+    extern const SettingsBool allow_experimental_codecs_in_received_data;
     extern const SettingsBool cancel_http_readonly_queries_on_client_close;
     extern const SettingsBool enable_http_compression;
     extern const SettingsUInt64 http_headers_progress_interval_ms;
@@ -1023,6 +1024,8 @@ void HTTPHandler::processQuery(
         /// Apply the checksum policy before any body read, including the path-upload eof() probe.
         if (settings[Setting::http_native_compression_disable_checksumming_on_decompress])
             compressed_body->disableChecksumming();
+        if (!settings[Setting::allow_experimental_codecs_in_received_data])
+            compressed_body->refuseGatedCodecs();
         in_post_maybe_compressed = std::move(compressed_body);
     }
     else

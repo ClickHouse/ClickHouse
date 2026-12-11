@@ -79,6 +79,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool allow_experimental_codecs_in_received_data;
+}
+
 namespace FailPoints
 {
     extern const char receive_timeout_on_table_status_response[];
@@ -1120,6 +1125,7 @@ void Connection::sendQuery(
     socket->setSendTimeout(timeouts.send_timeout);
 
     compression_codec = chooseNetworkCompressionCodec(settings);
+    allow_gated_codecs_in_received_data = settings && (*settings)[Setting::allow_experimental_codecs_in_received_data];
 
     query_id = query_id_;
 
@@ -1837,8 +1843,14 @@ void Connection::initMaybeCompressedInput()
     if (!maybe_compressed_in)
     {
         if (compression == Protocol::Compression::Enable)
+        {
             // Different codecs in this case are the default (e.g. LZ4) and codec NONE to skip compression in case of ColumnBLOB.
-            maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /*allow_different_codec=*/true);
+            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /*allow_different_codec=*/true);
+            /// A server sends only generally available codecs, see `chooseNetworkCompressionCodec`.
+            if (!allow_gated_codecs_in_received_data)
+                compressed_in->refuseGatedCodecs();
+            maybe_compressed_in = std::move(compressed_in);
+        }
         else
             maybe_compressed_in = in;
     }

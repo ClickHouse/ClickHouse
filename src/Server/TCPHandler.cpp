@@ -105,6 +105,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_codecs_in_received_data;
     extern const SettingsBool async_insert;
     extern const SettingsUInt64 async_insert_max_data_size;
     extern const SettingsBool calculate_text_stack_trace;
@@ -3211,7 +3212,13 @@ bool TCPHandler::skipDataPacket(QueryState & state)
 
     std::shared_ptr<ReadBuffer> maybe_compressed_in;
     if (state.compression == Protocol::Compression::Enable)
-        maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+    {
+        auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+        /// For every query kind: `query_kind` is declared by the client.
+        if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
+            compressed_in->refuseGatedCodecs();
+        maybe_compressed_in = std::move(compressed_in);
+    }
     else
         maybe_compressed_in = in;
 
@@ -3236,7 +3243,13 @@ void TCPHandler::initBlockInput(QueryState & state)
         /// with another codec that the rest of the data. Example: data sent by Distributed tables.
 
         if (state.compression == Protocol::Compression::Enable)
-            state.maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+        {
+            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+            /// For every query kind: `query_kind` is declared by the client. Other servers send only generally available codecs.
+            if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
+                compressed_in->refuseGatedCodecs();
+            state.maybe_compressed_in = std::move(compressed_in);
+        }
         else
             state.maybe_compressed_in = in;
 
