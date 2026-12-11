@@ -13,6 +13,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
 
 namespace DB
@@ -39,7 +40,11 @@ bool isDeterministicFunctionOfColumns(const QueryTreeNodePtr & expression)
         switch (node->getNodeType())
         {
             case QueryTreeNodeType::COLUMN:
+                break;
             case QueryTreeNodeType::CONSTANT:
+                /// A constant like `hostName()` is calculated again on every server that runs the subquery.
+                if (!node->as<const ConstantNode &>().isDeterministic())
+                    return false;
                 break;
             case QueryTreeNodeType::FUNCTION:
             {
@@ -133,6 +138,31 @@ bool hasCorrelatedSubquery(const QueryNode & query)
     return false;
 }
 
+/// Whether the query adds rows with `WITH FILL`. Such rows have the defaults of the columns
+/// that are not filled, in place of the values that the query calculates.
+bool hasFill(const QueryNode & query)
+{
+    if (query.hasInterpolate())
+        return true;
+
+    if (!query.hasOrderBy())
+        return false;
+
+    for (const auto & sort_node : query.getOrderBy().getNodes())
+        if (sort_node->as<const SortNode &>().withFill())
+            return true;
+
+    return false;
+}
+
+/// Whether two values of the type can be one group although a function tells them apart.
+/// The keys `0.` and `-0.` are one group, and so are the NaN values with different bits, but `reinterpretAsUInt64`
+/// or `1 / x` of them differ. A value of `Dynamic`, `Variant` or `JSON` can be a floating point number.
+bool equalKeysCanDiffer(const DataTypePtr & type)
+{
+    return hasTypeThatCanContainFloat(type) || hasRuntimeTypedType(type);
+}
+
 /** A key that the subquery in FROM calculates from other keys is not seen as a function of them:
   *
   * SELECT k, x, count() FROM (SELECT k, k + 1 AS x FROM t) GROUP BY k, x
@@ -152,9 +182,10 @@ void replaceKeysCalculatedInSubquery(QueryNode & query)
     if (!subquery)
         return;
 
-    /// The rows of totals and of subtotals keep the defaults of the keys in place of the calculated values.
+    /// The rows of totals and of subtotals keep the defaults of the keys in place of the calculated values,
+    /// and so do the rows that `WITH FILL` adds: the expression does not describe such rows.
     if (subquery->isGroupByWithTotals() || subquery->isGroupByWithRollup() || subquery->isGroupByWithCube()
-        || subquery->isGroupByWithGroupingSets())
+        || subquery->isGroupByWithGroupingSets() || hasFill(*subquery) || hasFill(query))
         return;
 
     const auto & projection_columns = subquery->getProjectionColumns();
@@ -182,7 +213,7 @@ void replaceKeysCalculatedInSubquery(QueryNode & query)
 
         bool sorted_by_keys = true;
         for (size_t i = 0; i < size && sorted_by_keys; ++i)
-            sorted_by_keys = order_by_nodes[i]->as<SortNode &>().getExpression()->isEqual(*group_by_nodes[i], {.compare_aliases = false});
+            sorted_by_keys = order_by_nodes[i]->as<SortNode &>().getExpression()->isEqualLocal(*group_by_nodes[i], {.compare_aliases = false});
 
         if (sorted_by_keys)
             num_ranked_keys = size;
@@ -195,8 +226,9 @@ void replaceKeysCalculatedInSubquery(QueryNode & query)
     };
     VectorWithMemoryTracking<Key> keys;
 
-    /// The keys that are plain columns inside the subquery, by that column.
-    QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> inner_column_to_key;
+    /// The keys that are plain columns inside the subquery, by that column. The columns are told apart by
+    /// their sources, not by the contents of the sources: the two sides of a join of a table with itself differ.
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> inner_column_to_key;
 
     for (size_t i = 0; i < group_by_nodes.size(); ++i)
     {
@@ -223,13 +255,16 @@ void replaceKeysCalculatedInSubquery(QueryNode & query)
     for (const auto & [key_node, expression] : keys)
     {
         QueryTreeNodePtr replacement;
-        if (expression->as<ConstantNode>())
+        if (const auto * constant = expression->as<ConstantNode>())
         {
+            if (!constant->isDeterministic())
+                continue;
             replacement = expression->clone();
         }
         else if (expression->as<FunctionNode>() && isDeterministicFunctionOfColumns(expression))
         {
-            /// Every column that the expression reads has to be a key of the outer query.
+            /// Every column that the expression reads has to be a key of the outer query,
+            /// of a type whose equal keys are the same value for every function.
             replacement = expression->clone();
             bool all_columns_are_keys = true;
 
@@ -242,7 +277,7 @@ void replaceKeysCalculatedInSubquery(QueryNode & query)
                 if (node->as<ColumnNode>())
                 {
                     auto it = inner_column_to_key.find(node);
-                    if (it == inner_column_to_key.end())
+                    if (it == inner_column_to_key.end() || equalKeysCanDiffer(node->getResultType()))
                     {
                         all_columns_are_keys = false;
                     }

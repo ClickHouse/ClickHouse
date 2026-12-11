@@ -55,6 +55,30 @@ SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN SELECT x, k, c
 SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN SELECT k, x, count() FROM (SELECT k, k + 1 AS x FROM t_keys_in_subquery) GROUP BY k, x ORDER BY k LIMIT 3) WHERE explain LIKE '%Keys:%';
 SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN SELECT x, k, count() AS c FROM (SELECT k, k + 1 AS x FROM t_keys_in_subquery) GROUP BY x, k ORDER BY c DESC, x LIMIT 3) WHERE explain LIKE '%Keys:%';
 
+SELECT '-- the two sides of a join of a table with itself are different columns';
+SELECT k, x, count() FROM (SELECT l.number AS k, r.number + 1 AS x FROM numbers(2) AS l CROSS JOIN numbers(2) AS r) GROUP BY k, x ORDER BY k, x;
+SELECT k, x, y, count() FROM (SELECT l.number AS k, r.number AS x, l.number + 1 AS y FROM numbers(2) AS l CROSS JOIN numbers(2) AS r) GROUP BY k, x, y ORDER BY k, x;
+SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN SELECT k, x, count() FROM (SELECT l.k AS k, r.k + 1 AS x FROM t_keys_in_subquery AS l INNER JOIN t_keys_in_subquery AS r ON l.v = r.v) GROUP BY k, x) WHERE explain LIKE '%Keys:%';
+SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN SELECT k, x, count() FROM (SELECT l.k AS k, l.k + 1 AS x FROM t_keys_in_subquery AS l INNER JOIN t_keys_in_subquery AS r ON l.v = r.v) GROUP BY k, x) WHERE explain LIKE '%Keys:%';
+
+SELECT '-- the rows that WITH FILL adds are not calculated by the expression';
+SELECT k, x, count() FROM (SELECT number AS k, number + 10 AS x FROM numbers(1) ORDER BY x WITH FILL FROM 10 TO 13) GROUP BY k, x ORDER BY k, x;
+SELECT k, x, count() FROM (SELECT number AS k, number + 10 AS x FROM numbers(1) ORDER BY k WITH FILL FROM 0 TO 3) GROUP BY k, x ORDER BY k, x;
+SELECT k, x, count() FROM (SELECT number AS k, number + 10 AS x FROM numbers(1) ORDER BY k WITH FILL FROM 0 TO 3 INTERPOLATE (x AS 7)) GROUP BY k, x ORDER BY k, x;
+SELECT k, x, count() FROM (SELECT number AS k, number + 10 AS x FROM numbers(1)) GROUP BY k, x ORDER BY x WITH FILL FROM 10 TO 13;
+
+SELECT '-- the keys 0 and -0 of a floating point type are one group, but a function tells them apart';
+SELECT k, x, count() FROM (SELECT k, reinterpretAsUInt64(k) AS x FROM (SELECT arrayJoin([-0., 0.]) AS k)) GROUP BY k, x ORDER BY x;
+SELECT k, x, count() FROM (SELECT k, 1 / k AS x FROM (SELECT arrayJoin([-0., 0.]) AS k)) GROUP BY k, x ORDER BY x;
+SELECT k.1, x, count() FROM (SELECT k, reinterpretAsUInt64(k.1) AS x FROM (SELECT arrayJoin([(-0., 1), (0., 1)]) AS k)) GROUP BY k, x ORDER BY x;
+SELECT k, x, count() FROM (SELECT k, reinterpretAsUInt64(assumeNotNull(k)) AS x FROM (SELECT arrayJoin([-0., 0., NULL]) AS k)) GROUP BY k, x ORDER BY x, k;
+SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN SELECT f, x, count() FROM (SELECT f, f + 1 AS x FROM (SELECT toFloat64(k) AS f FROM t_keys_in_subquery)) GROUP BY f, x) WHERE explain LIKE '%Keys:%';
+
+SELECT '-- a constant that every server calculates is not a constant of the subquery';
+SELECT h = hostName(), k, count() FROM (SELECT hostName() AS h, k FROM t_keys_in_subquery) GROUP BY h, k ORDER BY k LIMIT 2;
+SELECT explain LIKE '%Keys: %, k' AS two_keys FROM (EXPLAIN SELECT h, k, count() FROM (SELECT hostName() AS h, k FROM t_keys_in_subquery) GROUP BY h, k) WHERE explain LIKE '%Keys:%';
+SELECT explain LIKE '%Keys: %, k' AS two_keys FROM (EXPLAIN SELECT h, k, count() FROM (SELECT concat(toString(k), hostName()) AS h, k FROM t_keys_in_subquery) GROUP BY h, k) WHERE explain LIKE '%Keys:%';
+
 SELECT '-- totals keep the defaults of the keys';
 SELECT k, x, count() FROM (SELECT *, k + 1 AS x FROM t_keys_in_subquery WHERE k < 2) GROUP BY k, x WITH TOTALS ORDER BY k;
 SELECT k, x, sum(c) FROM (SELECT k, k + 1 AS x, count() AS c FROM t_keys_in_subquery WHERE k < 2 GROUP BY k WITH TOTALS) GROUP BY k, x ORDER BY k;
