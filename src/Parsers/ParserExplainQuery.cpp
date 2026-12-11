@@ -1525,7 +1525,7 @@ EXPLAIN ESTIMATE SELECT * FROM ttt;
 
 ### EXPLAIN WHATIF {#explain-whatif}
 
-Estimates the benefit a hypothetical skip index would have on a `SELECT` query, *without* materializing the index on disk. Define one or more candidates with [`CREATE HYPOTHETICAL INDEX`](/reference/statements/hypothetical-index#create-hypothetical-index), then run `EXPLAIN WHATIF SELECT ...` to see, for each candidate: applicability, estimated marks read, estimated bytes, and skip ratio.
+Estimates the benefit a hypothetical skip index would have on a `SELECT` query, *without* materializing the index on disk. Define one or more candidates with [`CREATE HYPOTHETICAL INDEX`](/reference/statements/hypothetical-index#create-hypothetical-index), then run `EXPLAIN WHATIF SELECT ...` to see whether each candidate applies. An estimate that reads granules also gives the estimated marks read, estimated bytes and skip ratio. An estimate from column statistics gives `row_selectivity` instead.
 
 On large tables the index estimate reads a sample of index windows (see `index_scan_budget_rows`). A window is the `GRANULARITY` granules that one index granule covers. The estimate scales the sampled count to the baseline, and `marks_span` gives the range that the sampling error allows.
 
@@ -1579,11 +1579,11 @@ Estimation:
 - `source` — how the estimate was produced.
   - `empirical`: built the index in memory over the baseline-pruned granules and counted the granules the index would skip. This is an upper bound — see the limitations in [`CREATE HYPOTHETICAL INDEX`](/reference/statements/hypothetical-index#limitations).
   - `statistical`: derived from column statistics. Used when empirical is disabled (`empirical = 0`) or empirical couldn't produce a result, and column statistics are defined on the relevant columns. It reports `row_selectivity` and no `marks`, `est_bytes` or `skip_ratio`.
-  - `applicability_only`: the index is applicable to the predicate but neither empirical nor statistical estimation produced a result (e.g. `empirical = 0` and no column statistics defined). Reports no `marks`, `est_bytes` or `skip_ratio`, because nothing was measured.
+  - `applicability_only`: the index is applicable to the predicate but neither empirical nor statistical estimation produced a result (e.g. `empirical = 0` and no column statistics defined). Since version 26.12, it reports no `marks`, `est_bytes` or `skip_ratio`, because nothing was measured.
 - `empirical_reason` — why the empirical estimate could not run. Shown only with `empirical_status: unsupported`. For example, a non-zero `merge_tree_min_rows_for_seek` or `merge_tree_min_bytes_for_seek` makes a real read coalesce mark ranges, which the per-granule count does not model, so the estimate falls back to `statistical` or `applicability_only`.
 - `row_selectivity`: the share of the rows of the selected parts that pass the filter, from column statistics. It is not a share of granules: the rows that pass can lie in any number of granules. Shown only with `source: statistical`. Since version 26.12, the `statistical` source reports `row_selectivity` in place of `marks`, `est_bytes` and `skip_ratio`.
 - `sampled_parts` / `sampled_marks` — `<baseline-pruned> / <total in the table>`. Shows what fraction of the table survived PK, partition, and existing-index pruning, i.e. the input to the hypothetical index. For an index estimate from a sample, the first number of `sampled_marks` counts only the baseline marks in the sampled windows. Thus it is below the baseline `marks`. For a projection, `sampled_marks` is `<marks read> / <marks in the parts the query reads>`, and a first number below the second means the estimate used a sample.
-- `est_bytes` — an estimate of the bytes read, derived from the table's average row size, so it is approximate and varies with storage and compression. The baseline line appears only when the query reads rows; the per-candidate line only when the candidate has `marks` and the baseline byte estimate is known.
+- `est_bytes`: an estimate of the bytes read, derived from the table's average row size, so it is approximate and varies with storage and compression. The baseline line appears only when the query reads rows; the per-candidate line only when the candidate has `marks` and the baseline byte estimate is known.
 
 The setting is written inline between `WHATIF` and the `SELECT` — there is no `SETTINGS` keyword (this matches how other `EXPLAIN` variants accept their options).
 
