@@ -1,4 +1,4 @@
-serialization: single_stream, min_bytes_for_wide_part: 0
+serialization: with_size_stream, min_bytes_for_wide_part: 0
 100000	730189927624170700	16890292400156110536	13633440712186004888	12281053319878244641	13208221454530403984
 value_0	2703	run_0	phrase 80	32133
 value_1	2703	run_0	phrase 80	32134
@@ -71,42 +71,6 @@ value_1	second
 0abcd	270000	20
 1abcd	270009	20
 2abcd	270018	20
-The results with the deduplication are identical
-Most of the values are deduplicated
-0
-The match finder is given up within a block
-TOO_MANY_BYTES
-TOO_MANY_BYTES
-100000	5983449078321363512
-100000	5983449078321363512
-66667	6969227183277084220
-66667	6969227183277084220
-serialization: with_size_stream, min_bytes_for_wide_part: 0
-The results are the same as of the first variant
-The results with the deduplication are identical
-Most of the values are deduplicated
-0
-The match finder is given up within a block
-TOO_MANY_BYTES
-TOO_MANY_BYTES
-100000	5983449078321363512
-100000	5983449078321363512
-66667	6969227183277084220
-66667	6969227183277084220
-serialization: single_stream, min_bytes_for_wide_part: 1000000000000
-The results are the same as of the first variant
-The results with the deduplication are identical
-Most of the values are deduplicated
-0
-The match finder is given up within a block
-TOO_MANY_BYTES
-TOO_MANY_BYTES
-100000	5983449078321363512
-100000	5983449078321363512
-66667	6969227183277084220
-66667	6969227183277084220
-serialization: with_size_stream, min_bytes_for_wide_part: 1000000000000
-The results are the same as of the first variant
 The results with the deduplication are identical
 Most of the values are deduplicated
 0
