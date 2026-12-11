@@ -135,13 +135,13 @@ public:
 
     void update(UInt8 cur_rank, UInt8 new_rank)
     {
-        denominator -= static_cast<T>(1.0) / (1ULL << cur_rank);
-        denominator += static_cast<T>(1.0) / (1ULL << new_rank);
+        denominator -= static_cast<T>(1.0) / static_cast<T>(1ULL << cur_rank);
+        denominator += static_cast<T>(1.0) / static_cast<T>(1ULL << new_rank);
     }
 
     void update(UInt8 rank)
     {
-        denominator += static_cast<T>(1.0) / (1ULL << rank);
+        denominator += static_cast<T>(1.0) / static_cast<T>(1ULL << rank);
     }
 
     void clear()
@@ -149,7 +149,7 @@ public:
         denominator = 0;
     }
 
-    DenominatorType get() const
+    [[nodiscard]] DenominatorType get() const
     {
         return denominator;
     }
