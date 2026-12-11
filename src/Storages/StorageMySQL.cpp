@@ -119,8 +119,8 @@ StorageMySQL::StorageMySQL(
 VirtualColumnsDescription StorageMySQL::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -684,6 +684,7 @@ void registerStorageMySQL(StorageFactory & factory)
         .supports_settings = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::MYSQL,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = MySQLSettings::hasBuiltin,
         /// A query sent to the external database as text.
         .is_expression_argument_fn = [](const ASTs & arguments, size_t position) { return position == 2 && arguments[2]->as<ASTSubquery>(); },
