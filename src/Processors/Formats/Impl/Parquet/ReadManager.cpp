@@ -1,6 +1,7 @@
 #include <Processors/Formats/Impl/Parquet/ReadManager.h>
 
 #include <Common/BitHelpers.h>
+#include <Common/FailPoint.h>
 #include <Common/Logger.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
@@ -12,6 +13,7 @@
 #include <Processors/TopKThresholdTracker.h>
 #include <Common/logger_useful.h>
 #include <base/scope_guard.h>
+#include <base/sleep.h>
 
 #include <limits>
 #include <mutex>
@@ -22,9 +24,15 @@
 
 namespace DB::ErrorCodes
 {
+    extern const int FAULT_INJECTED;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
+}
+
+namespace DB::FailPoints
+{
+    extern const char parquet_read_manager_throw_after_row_group_read[];
 }
 
 namespace ProfileEvents
@@ -731,6 +739,15 @@ void ReadManager::finishRowSubgroupStage(size_t row_group_idx, size_t row_subgro
             /// since we scheduled ColumnData prefetches for all of them and must release the memory.
             for (size_t i = 0; i < reader.primitive_columns.size(); ++i)
                 clearColumnChunk(row_group.columns.at(i), diff);
+
+            fiu_do_on(FailPoints::parquet_read_manager_throw_after_row_group_read,
+            {
+                /// Throw only after read() saw every row group done and started joining the tasks.
+                if (!parser_shared_resources->parsing_runner.isManual())
+                    for (size_t i = 0; i < 1000 && !shutdown->shutdown_requested(); ++i)
+                        sleepForMilliseconds(10);
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault after reading a row group");
+            });
 
             reader.flushColumnsCacheWrites(row_group);
 
@@ -1602,6 +1619,10 @@ ReadManager::ReadResult ReadManager::read()
                     lock.unlock();
                     shutdown->shutdown();
                     lock.lock();
+
+                    /// A task that failed after its row group was read did not flush its accounting.
+                    if (exception)
+                        std::rethrow_exception(copyMutableException(exception));
 
                     for (const RowGroup & row_group : reader.row_groups)
                     {
