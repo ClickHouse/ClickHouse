@@ -31,7 +31,7 @@ struct SelectivityEstimate
     bool has_equi = false;
 
     /// An equi join without reliable NDV is estimated by assuming that the key of one side is unique.
-    bool assumesUniqueKey() const { return has_equi && !reliable; }
+    [[nodiscard]] bool assumesUniqueKey() const { return has_equi && !reliable; }
 };
 
 using SelectivityCache = UnorderedMapWithMemoryTracking<JoinActionRef, SelectivityEstimate>;
