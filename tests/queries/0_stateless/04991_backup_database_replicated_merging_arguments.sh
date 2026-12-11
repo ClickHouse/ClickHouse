@@ -13,7 +13,7 @@ DROP DATABASE IF EXISTS $BACKUP_DATABASE_NAME;
 CREATE DATABASE $BACKUP_DATABASE_NAME;
 
 CREATE TABLE $BACKUP_DATABASE_NAME.test_table (k UInt64, version UInt64, value String)
-ENGINE = ReplicatedReplacingMergeTree(version) ORDER BY k;
+ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/test_table', 'r1', version) ORDER BY k;
 
 SYSTEM STOP MERGES $BACKUP_DATABASE_NAME.test_table;
 INSERT INTO $BACKUP_DATABASE_NAME.test_table VALUES (1, 2, 'correct');
