@@ -51,3 +51,24 @@ SELECT id, v FROM t_merge_block_columns ORDER BY id;
 
 DROP TABLE t_merge_block_columns;
 DROP TABLE t_merge_block_columns_src;
+
+-- In a table with only one of the columns enabled, a merged part stores that column, and a new part stores none
+-- and counts as having both. So a new part is merged only with other new parts.
+DROP TABLE IF EXISTS t_merge_block_columns_single;
+
+CREATE TABLE t_merge_block_columns_single (id UInt64) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 0;
+
+INSERT INTO t_merge_block_columns_single VALUES (1);
+INSERT INTO t_merge_block_columns_single VALUES (2);
+
+OPTIMIZE TABLE t_merge_block_columns_single FINAL SETTINGS optimize_throw_if_noop = 1;
+
+INSERT INTO t_merge_block_columns_single VALUES (3);
+
+OPTIMIZE TABLE t_merge_block_columns_single FINAL SETTINGS optimize_throw_if_noop = 1; -- { serverError CANNOT_ASSIGN_OPTIMIZE }
+
+SELECT 'only one column enabled', count() FROM system.parts
+WHERE database = currentDatabase() AND table = 't_merge_block_columns_single' AND active;
+
+DROP TABLE t_merge_block_columns_single;
