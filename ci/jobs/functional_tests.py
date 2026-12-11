@@ -57,6 +57,19 @@ def collect_stacktrace_logs(cwd):
     ]
 
 
+def stateless_memory_limit(source):
+    """Per-test cgroup memory limit (`clickhouse-test --memory-limit`) for a run
+    identified by `source` (a build type, job-parameter string, or job name).
+
+    Sanitizer clients are memory-heavy (~500 MiB RSS each), so a test running
+    ~10 concurrent clients needs 10 GiB or the per-test cgroup OOM-kills them
+    mid-test. Every sanitizer build gets 10 GiB, others 5 GiB. Match via
+    `SANITIZERS`, not the literal `asan_ubsan` substring: the `tsan`/`msan` lanes
+    (and the private `amd_ubsan` lane, an ASan+UBSan binary) lack that substring.
+    """
+    return 10 * 2**30 if any(san in source for san in SANITIZERS) else 5 * 2**30
+
+
 # Fraction of the job budget one stateful-prep statement may take. Derived from
 # the budget rather than fixed so it follows a retuned job timeout.
 STATEFUL_PREP_STEP_TIMEOUT_RATIO = 0.35
@@ -158,6 +171,7 @@ def run_tests(
     rerun_count=1,
     random_order=False,
     global_time_limit=0,
+    build_type=None,
 ):
     test_output_file = f"{temp_dir}/test_result.txt"
     if batch_num and batch_total:
@@ -169,6 +183,11 @@ def run_tests(
     if "--no-zookeeper" not in extra_args:
         extra_args += " --zookeeper"
     # Remove --report-logs-stats, it hides sanitizer errors in def reportLogStats(args): clickhouse_execute(args, "SYSTEM FLUSH LOGS")
+    # Bugfix validation runs several builds per job, so size the limit from the
+    # tested `build_type` over the job name (else a master-side memory-limit
+    # failure would be inverted as a reproduced bug).
+    limit_source = build_type if build_type is not None else Info().job_name
+    memory_limit = stateless_memory_limit(limit_source)
     # Hand the time budget to `clickhouse-test` itself via `--global_time_limit`
     # so it stops *gracefully* between tests and exits with
     # `GLOBAL_TIME_LIMIT_EXIT_CODE` - reported as a benign "time limit reached"
@@ -190,7 +209,7 @@ def run_tests(
     # `set -o pipefail` is required so that the pipeline's exit code reflects
     # `clickhouse-test`'s exit code rather than `tee`'s. Without it, a non-zero
     # exit from `clickhouse-test` is silently swallowed by `tee` returning 0.
-    command = f"set -o pipefail; clickhouse-test --testname --check-zookeeper-session --hung-check --trace \
+    command = f"set -o pipefail; clickhouse-test --testname --check-zookeeper-session --hung-check --memory-limit {memory_limit} --trace \
                 --capture-client-stacktrace --queries ./tests/queries --test-runs {rerun_count}{global_time_limit_arg} \
                 {extra_args} \
                 --queries ./tests/queries {('--order=random' if random_order else '')} {test_list_arg} | ts '%Y-%m-%d %H:%M:%S' \
@@ -1451,6 +1470,7 @@ def main():
                 random_order=is_bugfix_validation,
                 rerun_count=rerun_count,
                 global_time_limit=global_time_limit,
+                build_type=build_types[0] if is_bugfix_validation else None,
             )
 
         # These checks run an explicit list of tests, and `clickhouse-test` can
@@ -1633,6 +1653,7 @@ def main():
                         extra_args=runner_options,
                         random_order=True,
                         rerun_count=1,
+                        build_type=bugfix_bt,
                     )
                     bt_result = ft_res_processor_bt.run(
                         runner_exit_code=bt_runner_exit_code,
@@ -1722,6 +1743,7 @@ def main():
                 ).set_timing(stopwatch=diag_stopwatch)
             )
         elif failed_tests:
+            memory_limit = stateless_memory_limit(Info().job_name)
             # Rerun in the same mode as the main run. Without these flags a
             # failure specific to `DBReplicated` or to the s3/azure/encrypted
             # disk passes every rerun and is wrongly diagnosed as flaky.
@@ -1732,7 +1754,7 @@ def main():
             )
             diag_command = (
                 f"clickhouse-test --testname --check-zookeeper-session --hung-check"
-                f" --trace --capture-client-stacktrace"
+                f" --memory-limit {memory_limit} --trace --capture-client-stacktrace"
                 f" --queries ./tests/queries --shard --zookeeper"
                 f" --diagnose-random-settings"
                 f" --random-settings-diagnostics-dir {diagnostics_dir}"
