@@ -23,6 +23,8 @@ SELECT x, count() FROM as_string GROUP BY x ORDER BY x;
 SELECT s FROM as_string ORDER BY s;
 INSERT INTO as_string VALUES ('c', 'c');
 SELECT x, length(x) FROM as_string ORDER BY s;
+-- One stream reads the blocks of both types.
+SELECT x, length(x) FROM as_string ORDER BY s SETTINGS max_threads = 1, max_streams_to_max_threads_ratio = 1;
 
 SELECT 'A type that cannot be converted';
 CREATE TABLE as_array (x Array(String), s String) ENGINE = StripeLog;
