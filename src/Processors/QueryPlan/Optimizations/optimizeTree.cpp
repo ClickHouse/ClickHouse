@@ -107,6 +107,7 @@ static Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimization
         optimization_settings.lower_array_join_function,
         optimization_settings.enable_lazy_columns_replication,
         optimization_settings.filter_push_down_below_limit_by,
+        optimization_settings.split_filter,
     };
 }
 
@@ -502,11 +503,18 @@ void optimizeTreeSecondPass(
     /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down
     if (optimization_settings.optimize_prewhere)
     {
+        VectorWithMemoryTracking<QueryPlan::Node *> filters_to_split;
         traverseQueryPlan(stack, root,
             [&](auto & frame_node)
             {
-                optimizePrewhere(frame_node, optimization_settings.remove_unused_columns);
+                if (optimizePrewhere(frame_node, optimization_settings.remove_unused_columns))
+                    filters_to_split.push_back(&frame_node);
             });
+
+        /// Split after the traversal, so that the new inner filter is not given to `optimizePrewhere` again.
+        if (optimization_settings.split_filter)
+            for (auto * node : filters_to_split)
+                trySplitFilter(node, nodes, extra_settings);
     }
 
     /// Some plans are optimized more than once (e.g. StorageMerge child plans, set subplans). The

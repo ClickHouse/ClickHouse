@@ -63,3 +63,35 @@ INSERT INTO t_04545_coalescing SELECT number % 100, 3 FROM numbers(100);
 SELECT k FROM t_04545_coalescing FINAL WHERE k GROUP BY k, s ORDER BY k LIMIT 5;
 
 DROP TABLE t_04545_coalescing;
+
+-- Issue #139899: a moved condition over a computed key expression. The expression, or the condition column itself,
+-- must not reach the merge (it was summed: x came back as 20, c as 2, and with 256 parts c summed to 0 dropped the row).
+DROP TABLE IF EXISTS t_04545_computed;
+
+CREATE TABLE t_04545_computed (k UInt64, v UInt64) ENGINE = SummingMergeTree ORDER BY k;
+
+SYSTEM STOP MERGES t_04545_computed;
+INSERT INTO t_04545_computed SELECT 1, 1;
+INSERT INTO t_04545_computed SELECT 1, 2;
+
+SELECT k * 10 AS x, v FROM t_04545_computed FINAL WHERE x > 5;
+SELECT k * 10 > 5 AS c, v FROM t_04545_computed FINAL WHERE c;
+SELECT k * 10 > 5 AS c, v FROM t_04545_computed FINAL WHERE c AND v > 0;
+SELECT (k * 10 > 5 AND toUInt8(1)) AS c, v FROM t_04545_computed FINAL WHERE c;
+
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT k * 10 AS x, v FROM t_04545_computed FINAL WHERE x > 5)
+WHERE explain ILIKE '%Prewhere filter column:%';
+
+DROP TABLE t_04545_computed;
+
+DROP TABLE IF EXISTS t_04545_computed_parts;
+
+CREATE TABLE t_04545_computed_parts (k UInt64, d UInt64, v UInt64) ENGINE = SummingMergeTree ORDER BY (k, d);
+
+SYSTEM STOP MERGES t_04545_computed_parts;
+INSERT INTO t_04545_computed_parts SELECT 1, 0, 1 FROM numbers(256)
+SETTINGS max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+
+SELECT k, v FROM t_04545_computed_parts FINAL WHERE k * 10 > 5 AND v > 0;
+
+DROP TABLE t_04545_computed_parts;
