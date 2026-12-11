@@ -7,7 +7,7 @@
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/EnabledQuota.h>
 #include <Columns/IColumn.h>
-#include <Common/ServerOwnedMemory.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ThreadStatus.h>
 #include <Common/assert_cast.h>
@@ -83,8 +83,6 @@ namespace DB
 namespace FailPoints
 {
     extern const char async_insert_pause_before_schedule[];
-    extern const char async_insert_throw_before_schedule[];
-    extern const char async_insert_flush_pause_after_set_user[];
 }
 
 namespace Setting
@@ -99,7 +97,6 @@ namespace Setting
     extern const SettingsMilliseconds async_insert_poll_timeout_ms;
     extern const SettingsBool async_insert_use_adaptive_busy_timeout;
     extern const SettingsBool empty_result_for_aggregation_by_empty_set;
-    extern const SettingsBool implicit_transaction;
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsString insert_deduplication_token;
     extern const SettingsUInt64Auto insert_quorum;
@@ -112,7 +109,6 @@ namespace Setting
     extern const SettingsString parallel_replicas_custom_key;
     extern const SettingsUInt64 parallel_replicas_custom_key_range_lower;
     extern const SettingsUInt64 parallel_replica_offset;
-    extern const SettingsBool throw_on_unsupported_query_inside_transaction;
 }
 
 namespace ErrorCodes
@@ -122,14 +118,12 @@ namespace ErrorCodes
     extern const int UNKNOWN_FORMAT;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
-    extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int INVALID_SETTING_VALUE;
-    extern const int NOT_IMPLEMENTED;
     extern const int USER_EXPIRED;
     extern const int UNSUPPORTED_PARAMETER;
 }
 
-[[clang::no_destroy]] static const NameSet settings_to_skip
+static const NameSet settings_to_skip
 {
     /// We don't consider this setting because it is only for deduplication,
     /// which means we can put two inserts with different tokens in the same block safely.
@@ -149,10 +143,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     const String & authenticated_user_,
     const String & quota_key_,
     const Settings & settings_,
-    AsynchronousInsertQueueDataKind data_kind_,
-    const String & quota_client_address_,
-    const String & quota_forwarded_address_,
-    std::optional<UInt64> quota_normalized_query_hash_)
+    AsynchronousInsertQueueDataKind data_kind_)
     : query(query_->clone())
     , query_str_with_secrets(query->formatWithSecretsOneLine())
     , user_id(user_id_)
@@ -164,9 +155,6 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     , initial_user(initial_user_)
     , authenticated_user(authenticated_user_)
     , quota_key(quota_key_)
-    , quota_client_address(quota_client_address_)
-    , quota_forwarded_address(quota_forwarded_address_)
-    , quota_normalized_query_hash(quota_normalized_query_hash_)
     , settings(std::make_unique<Settings>(settings_))
     , data_kind(data_kind_)
 {
@@ -208,15 +196,11 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
 
     /// Length-prefix each field: update(String) streams only bytes and the queue is keyed
     /// by hash alone, so otherwise "a"/"a"/"aaa" and "aa"/"aa"/"a" would collide.
-    for (const String & identity_field : {current_user, initial_user, authenticated_user, quota_key, quota_client_address, quota_forwarded_address})
+    for (const String & identity_field : {current_user, initial_user, authenticated_user, quota_key})
     {
         siphash.update(identity_field.size());
         siphash.update(identity_field);
     }
-
-    /// Unset (the common case) contributes nothing, so it does not change the hash of existing keys.
-    if (quota_normalized_query_hash)
-        siphash.update(*quota_normalized_query_hash);
 
     setting_changes = settings->changes();
     for (auto it = setting_changes.begin(); it != setting_changes.end();)
@@ -249,9 +233,6 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     initial_user = other.initial_user;
     authenticated_user = other.authenticated_user;
     quota_key = other.quota_key;
-    quota_client_address = other.quota_client_address;
-    quota_forwarded_address = other.quota_forwarded_address;
-    quota_normalized_query_hash = other.quota_normalized_query_hash;
     settings = std::make_unique<Settings>(*other.settings);
     data_kind = other.data_kind;
     hash = other.hash;
@@ -274,9 +255,6 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         initial_user = other.initial_user;
         authenticated_user = other.authenticated_user;
         quota_key = other.quota_key;
-        quota_client_address = other.quota_client_address;
-        quota_forwarded_address = other.quota_forwarded_address;
-        quota_normalized_query_hash = other.quota_normalized_query_hash;
         settings = std::make_unique<Settings>(*other.settings);
         data_kind = other.data_kind;
         hash = other.hash;
@@ -340,25 +318,9 @@ void AsynchronousInsertQueue::InsertData::Entry::resetChunk()
         return;
     }
 
-    ServerOwnedMemoryScope queued_data_not_charged_to_the_flush;
+    MemoryTrackerBlockerInThread queued_data_not_charged_to_the_flush;
     chunk = {};
     query_parameters.clear();
-}
-
-void AsynchronousInsertQueue::InsertData::Entry::runOnSuccess()
-{
-    if (!on_success)
-        return;
-
-    try
-    {
-        on_success();
-    }
-    catch (...)
-    {
-        tryLogCurrentException("AsynchronousInsertQueue", "Failed to run the callback of a successful asynchronous insert");
-    }
-    on_success = {};
 }
 
 void AsynchronousInsertQueue::InsertData::Entry::finish(ResultProgress result)
@@ -377,14 +339,6 @@ void AsynchronousInsertQueue::InsertData::Entry::finish(std::exception_ptr excep
 
     resetChunk();
     promise.set_exception(exception_);
-    countFailure();
-}
-
-void AsynchronousInsertQueue::InsertData::Entry::countFailure()
-{
-    if (failure_counted.exchange(true))
-        return;
-
     ProfileEvents::increment(ProfileEvents::FailedAsyncInsertQuery, 1);
 }
 
@@ -514,6 +468,8 @@ void AsynchronousInsertQueue::clear()
 void AsynchronousInsertQueue::scheduleDataProcessingJob(
     const InsertQuery & key, InsertDataPtr data, ContextPtr global_context, size_t shard_num, ThreadGroupPtr current_query_thread_group)
 {
+    FailPointInjection::pauseFailPoint(FailPoints::async_insert_pause_before_schedule);
+
     /// Intuitively it seems reasonable to process first inserted blocks first.
     /// We add new chunks in the end of entries list, so they are automatically ordered by creation time
     chassert(!data->entries.empty());
@@ -523,26 +479,26 @@ void AsynchronousInsertQueue::scheduleDataProcessingJob(
     /// Doing it in one place keeps the metrics correct for all the flush triggers.
     discountFromQueueMetrics(*data);
 
-    /// Owned by `data` or `data_shared`, both alive in the `catch` below.
-    auto & entries = data->entries;
-    std::shared_ptr<InsertDataPtr> data_shared;
+    /// Wrap 'unique_ptr' with 'shared_ptr' to make this
+    /// lambda copyable and allow to save it to the thread pool.
+    auto data_shared = std::make_shared<InsertDataPtr>(std::move(data));
+
+    /// The job's own copy of the key outlives the pushing query and is freed on a flush thread that can't
+    /// uncharge it, so allocate and release it the same way, charged to neither side.
+    std::shared_ptr<const InsertQuery> job_key;
+    {
+        MemoryTrackerBlockerInThread queue_bookkeeping_not_charged_to_the_query;
+        job_key = std::shared_ptr<const InsertQuery>(
+            new InsertQuery(key),
+            [](const InsertQuery * ptr)
+            {
+                MemoryTrackerBlockerInThread queue_bookkeeping_not_charged_to_the_flush;
+                delete ptr;
+            });
+    }
+
     try
     {
-        FailPointInjection::pauseFailPoint(FailPoints::async_insert_pause_before_schedule);
-
-        /// Wrap 'unique_ptr' with 'shared_ptr' to make this
-        /// lambda copyable and allow to save it to the thread pool.
-        data_shared = std::make_shared<InsertDataPtr>(std::move(data));
-
-        fiu_do_on(FailPoints::async_insert_throw_before_schedule,
-        {
-            throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Injected memory limit exceeded while scheduling an asynchronous insert flush");
-        });
-
-        /// The job's own copy of the key outlives the pushing query and is freed on a flush thread that can't
-        /// uncharge it, so allocate and release it the same way, charged to neither side.
-        std::shared_ptr<const InsertQuery> job_key = makeServerOwned<InsertQuery>(key);
-
         pool.scheduleOrThrowOnError(
             [this, job_key, global_context, current_query_thread_group, shard_num, my_data = data_shared]() mutable
             {
@@ -557,9 +513,7 @@ void AsynchronousInsertQueue::scheduleDataProcessingJob(
     }
     catch (...)
     {
-        /// The batch has left the queue and never reaches `processData`, so release what it would have.
-        CurrentMetrics::sub(CurrentMetrics::PendingAsyncInsert, entries.size());
-        for (auto & entry : entries)
+        for (auto & entry : (**data_shared).entries)
             entry->finish(std::current_exception());
     }
 }
@@ -701,11 +655,7 @@ AsynchronousInsertQueue::pushQueryWithInlinedData(ASTPtr query, ContextPtr query
 }
 
 AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
-    ASTPtr query,
-    Block && block,
-    ContextPtr query_context,
-    std::unique_ptr<MemoryTracker> queued_data_tracker,
-    std::function<void()> on_success)
+    ASTPtr query, Block && block, ContextPtr query_context, std::unique_ptr<MemoryTracker> queued_data_tracker)
 {
     /// The flush copies queued blocks into full columns with `insertRangeFrom`, whose `assert_cast` would misread a
     /// wrapped column (`Sparse`, `Replicated`, ...) at any nesting depth. Every producer materializes before queuing.
@@ -720,8 +670,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
 
     query = query->clone();
     preprocessInsertQuery(query, query_context);
-    return pushDataChunk(
-        std::move(query), std::move(block), std::move(query_context), std::move(queued_data_tracker), std::move(on_success));
+    return pushDataChunk(std::move(query), std::move(block), std::move(query_context), std::move(queued_data_tracker));
 }
 
 std::vector<std::string> AsynchronousInsertQueue::getInsertQueryIds(InsertData & data)
@@ -733,11 +682,7 @@ std::vector<std::string> AsynchronousInsertQueue::getInsertQueryIds(InsertData &
 }
 
 AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
-    ASTPtr query,
-    DataChunk && chunk,
-    ContextPtr query_context,
-    std::unique_ptr<MemoryTracker> queued_data_tracker,
-    std::function<void()> on_success)
+    ASTPtr query, DataChunk && chunk, ContextPtr query_context, std::unique_ptr<MemoryTracker> queued_data_tracker)
 {
     const auto & settings = query_context->getSettingsRef();
     validateSettings(settings, log);
@@ -764,7 +709,6 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         settings[Setting::insert_deduplication_token],
         insert_query.format,
         std::move(queued_data_tracker));
-    entry->on_success = std::move(on_success);
 
     /// If data is parsed on client we don't care of format which is written
     /// in INSERT query. Replace it to put all such queries into one bucket in queue.
@@ -783,25 +727,6 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     }
 
     const auto & client_info = query_context->getClientInfo();
-
-    /// The flush runs in a context of its own, which only has the client address restored if a quota needs it.
-    String quota_client_address;
-    String quota_forwarded_address;
-    /// The flush computes the normalized hash of its own (rewritten) statement, which differs from the hash of the
-    /// submitted `INSERT` the quotas keyed by `normalized_query_hash` were checked against, so it is kept as well.
-    std::optional<UInt64> quota_normalized_query_hash;
-    if (auto quota = query_context->getQuota())
-    {
-        if (quota->isKeyedByClientAddress())
-        {
-            if (client_info.current_address)
-                quota_client_address = client_info.current_address->host().toString();
-            quota_forwarded_address = client_info.getLastForwardedForHost();
-        }
-        if (quota->isKeyedByNormalizedQueryHash())
-            quota_normalized_query_hash = query_context->getNormalizedQueryHash();
-    }
-
     InsertQuery key{
         query,
         query_context->getUserID(),
@@ -814,10 +739,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         client_info.authenticated_user,
         client_info.quota_key,
         settings,
-        data_kind,
-        quota_client_address,
-        quota_forwarded_address,
-        quota_normalized_query_hash};
+        data_kind};
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
 
@@ -829,7 +751,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
 
         /// The queue's own bookkeeping (the `InsertQuery` key, `InsertData` holder, map/list nodes) outlives
         /// this query, freed by a flush thread; entries stay charged to it until it ends, then to the server total.
-        ServerOwnedMemoryScope queue_bookkeeping_not_charged_to_the_query;
+        MemoryTrackerBlockerInThread queue_bookkeeping_not_charged_to_the_query;
 
         auto [it, inserted] = shard.iterators.try_emplace(key.hash);
         auto now = std::chrono::steady_clock::now();
@@ -1031,21 +953,6 @@ void AsynchronousInsertQueue::validateSettings(const Settings & settings, Logger
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "Setting 'async_insert_busy_timeout_decrease_rate' must be greater than zero");
 }
 
-bool AsynchronousInsertQueue::checkInsideTransaction(const ContextPtr & query_context)
-{
-    const auto & settings = query_context->getSettingsRef();
-    if (!query_context->getCurrentTransaction() && !settings[Setting::implicit_transaction])
-        return false;
-
-    if (settings[Setting::throw_on_unsupported_query_inside_transaction])
-    {
-        if (settings[Setting::implicit_transaction])
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Async inserts with 'implicit_transaction' are not supported");
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Async inserts inside transactions are not supported");
-    }
-    return true;
-}
-
 void AsynchronousInsertQueue::flush(const std::vector<StorageID> & tables)
 {
     if (tables.empty())
@@ -1072,7 +979,7 @@ void AsynchronousInsertQueue::flush(const std::vector<StorageID> & tables)
 
             /// Moving the buckets out of the queue frees its nodes and keys, which were allocated without
             /// charging the pushing query, so this must not credit whoever asked for the flush either.
-            ServerOwnedMemoryScope queue_bookkeeping_not_charged_to_the_flush;
+            MemoryTrackerBlockerInThread queue_bookkeeping_not_charged_to_the_flush;
 
             for (auto it = queue.begin(); it != queue.end();)
             {
@@ -1118,7 +1025,7 @@ void AsynchronousInsertQueue::flush(const std::vector<StorageID> & tables)
         /// What is left of the buckets is the queue's own bookkeeping, allocated without charging the pushing
         /// query, so it is released the same way rather than credited to the query asking for the flush.
         {
-            ServerOwnedMemoryScope queue_bookkeeping_not_charged_to_the_flush;
+            MemoryTrackerBlockerInThread queue_bookkeeping_not_charged_to_the_flush;
             queues_to_flush.clear();
         }
 
@@ -1154,12 +1061,12 @@ void AsynchronousInsertQueue::flushAll()
     /// As in `flush`: the queue's nodes and keys were allocated without charging the pushing query, so moving
     /// them out and releasing them must not credit this one.
     SCOPE_EXIT({
-        ServerOwnedMemoryScope queue_bookkeeping_not_charged_to_the_flush;
+        MemoryTrackerBlockerInThread queue_bookkeeping_not_charged_to_the_flush;
         queues_to_flush.clear();
     });
 
     {
-        ServerOwnedMemoryScope queue_bookkeeping_not_charged_to_the_flush;
+        MemoryTrackerBlockerInThread queue_bookkeeping_not_charged_to_the_flush;
         for (size_t i = 0; i < pool_size; ++i)
         {
             std::lock_guard lock(queue_shards[i].mutex);
@@ -1255,7 +1162,7 @@ void AsynchronousInsertQueue::processBatchDeadlines(size_t shard_num) TSA_NO_THR
                 NOEXCEPT_SCOPE({
                     /// The only exception that is possible here is MEMORY_LIMIT_EXCEEDED, by blocking them it is highly unlikely that we will fail here.
                     /// Besides it is not possible to write exception safe code here even with proper rollback, since the object can be moved out already (we can do copy, but this is more costly)
-                    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+                    MemoryTrackerBlockerInThread lock_memory_tracker;
 
                     shard.iterators.erase(it->second.key.hash);
 
@@ -1337,6 +1244,18 @@ try
 
     const auto & insert_query = assert_cast<const ASTInsertQuery &>(*key.query);
 
+    /// Fail closed if the authentication method that queued this insert has expired between enqueue
+    /// and flush. The synchronous path re-checks per query in `Session::checkIfUserIsStillValid`; the
+    /// deferred flush has no session, so without this a token could enqueue data just before expiry
+    /// and have the server flush it afterwards. The per-method expiry is part of the batching key, so
+    /// every entry in this batch shares it and they all fail closed together. 0 means no expiry.
+    if (key.authentication_valid_until != 0)
+    {
+        const time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        if (now > key.authentication_valid_until)
+            throw Exception(ErrorCodes::USER_EXPIRED, "Authentication method used to submit the deferred insert has expired");
+    }
+
     bool internal = true;
     bool async_insert = true;
 
@@ -1359,48 +1278,23 @@ try
     /// Created before the scope exists, so nothing charged the flush for it; release it the same way, before
     /// the scope ends, so what it accumulated while attached is settled with the flush instead.
     SCOPE_EXIT_SAFE({
-        ServerOwnedMemoryScope flush_context_not_charged_to_the_flush;
+        MemoryTrackerBlockerInThread flush_context_not_charged_to_the_flush;
         insert_context.reset();
     });
 
-    /// Rethrown first in the guarded block below, so a failed identity restore is logged and inserts nothing.
-    std::exception_ptr identity_exception;
-    try
+    /// Access rights must be checked for the user who executed the initial INSERT query.
+    if (key.user_id)
     {
-        /// Fail closed if the authentication method that queued this insert has expired between enqueue
-        /// and flush. The synchronous path re-checks per query in `Session::checkIfUserIsStillValid`; the
-        /// deferred flush has no session, so without this a token could enqueue data just before expiry
-        /// and have the server flush it afterwards. The per-method expiry is part of the batching key, so
-        /// every entry in this batch shares it and they all fail closed together. 0 means no expiry.
-        if (key.authentication_valid_until != 0)
-        {
-            const time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-            if (now > key.authentication_valid_until)
-                throw Exception(ErrorCodes::USER_EXPIRED, "Authentication method used to submit the deferred insert has expired");
-        }
-
-        /// Access rights must be checked for the user who executed the initial INSERT query.
-        if (key.user_id)
-        {
-            /// Replay the whole originating identity in one call: the external (pushed) roles, the
-            /// credential grant limit and its expiry are restored together with the user, so a limited
-            /// credential does not regain the full user's rights and a pushed-role session does not fail
-            /// role revalidation.
-            insert_context->setUser(*key.user_id, key.external_roles, key.authentication_grants, key.authentication_valid_until);
-            FailPointInjection::pauseFailPoint(FailPoints::async_insert_flush_pause_after_set_user);
-            /// `current_roles` are the session's *effective* current roles, which already include the
-            /// external roles restored above. Re-apply them without the grant check: external roles are not
-            /// locally granted, so a checked re-apply would throw `SET_NON_GRANTED_ROLE`; the locally
-            /// granted current roles are kept and the external ones come from `setUser`.
-            insert_context->setCurrentRoles(key.current_roles, /*check_grants=*/ false);
-        }
-    }
-    catch (...)
-    {
-        identity_exception = std::current_exception();
-        /// A partially restored identity must not be used to log the failure.
-        insert_context = Context::createCopy(global_context);
-        insert_context->makeQueryContext();
+        /// Replay the whole originating identity in one call: the external (pushed) roles, the
+        /// credential grant limit and its expiry are restored together with the user, so a limited
+        /// credential does not regain the full user's rights and a pushed-role session does not fail
+        /// role revalidation.
+        insert_context->setUser(*key.user_id, key.external_roles, key.authentication_grants, key.authentication_valid_until);
+        /// `current_roles` are the session's *effective* current roles, which already include the
+        /// external roles restored above. Re-apply them without the grant check: external roles are not
+        /// locally granted, so a checked re-apply would throw `SET_NON_GRANTED_ROLE`; the locally
+        /// granted current roles are kept and the external ones come from `setUser`.
+        insert_context->setCurrentRoles(key.current_roles, /*check_grants=*/ false);
     }
 
     /// Context::setUser only restores the access-control identity, not the ClientInfo user
@@ -1412,11 +1306,6 @@ try
     insert_context->setAuthenticatedUserName(key.authenticated_user);
     /// Restore the quota key so `KEYED BY client_key` quotas bill the originating bucket.
     insert_context->setQuotaClientKey(key.quota_key);
-    /// Restore the client address so `KEYED BY ip_address` / `forwarded_ip_address` quotas bill the originating bucket.
-    if (!key.quota_client_address.empty())
-        insert_context->setCurrentAddress(Poco::Net::SocketAddress(key.quota_client_address, 0));
-    if (!key.quota_forwarded_address.empty())
-        insert_context->setForwardedFor(key.quota_forwarded_address);
 
     insert_context->setSettings(*key.settings);
 
@@ -1462,9 +1351,7 @@ try
     /// and the `CountingTransform` built from this context. The normal query path does this in `executeQuery`,
     /// but async insert flushes build the interpreter directly, so without this every async insert
     /// pattern would charge `WRITTEN_ROWS`/`WRITTEN_BYTES` to hash `0` and share a single bucket.
-    /// For quotas keyed by `normalized_query_hash`, the hash of the submitted `INSERT`s is used instead, so that the flush
-    /// is charged to the bucket they were checked against (see `chargesQuotaProfileEvents` for the quotas over profile events).
-    insert_context->setNormalizedQueryHash(key.quota_normalized_query_hash.value_or(normalized_query_hash));
+    insert_context->setNormalizedQueryHash(normalized_query_hash);
 
     /// We add it to the process list so
     /// a) it appears in system.processes
@@ -1565,9 +1452,6 @@ try
 
     try
     {
-        if (identity_exception)
-            std::rethrow_exception(identity_exception);
-
         interpreter = std::make_unique<InterpreterInsertQuery>(
             key.query,
             insert_context,
@@ -1601,9 +1485,6 @@ try
     }
     catch (...)
     {
-        /// The entries are finished with the exception only later, in `finishWithException`,
-        /// so count their failure now, before the snapshot of the profile events charged to the quotas.
-        countFailureOfUnfinishedEntries(*data);
         logExceptionBeforeStart(query_for_logging, normalized_query_hash, insert_context, key.query, query_span, start_watch.elapsedMilliseconds(), internal, /*log_as_internal=*/ internal);
 
         if (async_insert_log)
@@ -1628,14 +1509,6 @@ try
 
         LOG_DEBUG(log, "Flushed {} rows, {} bytes", num_rows, num_bytes);
         queue_shard_flush_time_history.updateWithCurrentTime();
-
-        /// Run the success callbacks before the profile counters are snapshotted by `logQueryFinish`,
-        /// so that the events they increment are attributed to this flush in `system.query_log`.
-        for (const auto & entry : data->entries)
-        {
-            if (!entry->isFinished())
-                entry->runOnSuccess();
-        }
 
         LOG_DEBUG(log, "Asynchronous insert query logQueryFinish query_kind '{}', 'query_id {}'", query_log_elem.query_kind, query_log_elem.client_info.current_query_id);
         logQueryFinish(query_log_elem, insert_context, key.query, std::move(pileline_), /*pulling_pipeline=*/false, query_span, QueryResultCacheUsage::None, internal, /*log_as_internal=*/ internal);
@@ -1688,8 +1561,6 @@ try
     }
     catch (...)
     {
-        /// See the comment above about `countFailureOfUnfinishedEntries`.
-        countFailureOfUnfinishedEntries(*data);
         bool log_error = true;
         logQueryException(query_log_elem, insert_context, start_watch, key.query, query_span, internal, /*log_as_internal=*/ internal, log_error);
         if (!log_elements.empty())
@@ -1731,15 +1602,14 @@ Chunk AsynchronousInsertQueue::processEntriesWithParsing(
     InsertData::EntryPtr current_entry;
     String current_exception;
 
-    auto create_format = [&] { return getInputFormatFromASTInsertQuery(key.query, false, header, insert_context, nullptr); };
-    StreamingFormatExecutor::TransformCreator create_adding_defaults_transform;
+    auto format = getInputFormatFromASTInsertQuery(key.query, false, header, insert_context, nullptr);
+    std::shared_ptr<ISimpleTransform> adding_defaults_transform;
 
     if (insert_context->getSettingsRef()[Setting::input_format_defaults_for_omitted_fields] && insert_context->hasInsertionTableColumnsDescription())
     {
-        auto columns = insert_context->getInsertionTableColumnsDescription();
-        if (columns->hasDefaults())
-            create_adding_defaults_transform = [columns, shared_header = std::make_shared<const Block>(header), insert_context](IInputFormat & format)
-            { return std::make_shared<AddingDefaultsTransform>(shared_header, *columns, format, insert_context); };
+        const auto & columns = *insert_context->getInsertionTableColumnsDescription();
+        if (columns.hasDefaults())
+            adding_defaults_transform = std::make_shared<AddingDefaultsTransform>(std::make_shared<const Block>(header), columns, *format, insert_context);
     }
 
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
@@ -1757,11 +1627,11 @@ Chunk AsynchronousInsertQueue::processEntriesWithParsing(
 
     StreamingFormatExecutor executor(
         header,
-        std::move(create_format),
+        format,
         std::move(on_error),
         data->size_in_bytes,
         data->entries.size(),
-        std::move(create_adding_defaults_transform),
+        std::move(adding_defaults_transform),
         [query_status = insert_context->getProcessListElement()] { return query_status && query_status->isKilled(); });
 
     auto deduplication_info = DeduplicationInfo::create(/*async_insert=*/true);
@@ -1859,15 +1729,6 @@ Chunk AsynchronousInsertQueue::processPreprocessedEntries(
     Chunk chunk(std::move(result_columns), total_rows);
     chunk.getChunkInfos().add(std::move(deduplication_info));
     return chunk;
-}
-
-void AsynchronousInsertQueue::countFailureOfUnfinishedEntries(const InsertData & data)
-{
-    for (const auto & entry : data.entries)
-    {
-        if (!entry->isFinished())
-            entry->countFailure();
-    }
 }
 
 template <typename E>

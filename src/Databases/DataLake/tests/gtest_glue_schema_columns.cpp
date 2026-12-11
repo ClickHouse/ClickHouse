@@ -127,8 +127,8 @@ TEST(GlueSchemaColumns, ColumnCommentWithinGlueConstraints)
     ASSERT_EQ(columns.size(), 4u);
 
     EXPECT_EQ(columns[0].GetComment(), "first line  second\tline ");
-    EXPECT_EQ(columns[1].GetComment(), Aws::String(255, 'a'));
-    EXPECT_EQ(columns[2].GetComment(), Aws::String(254, 'b'));
+    EXPECT_EQ(columns[1].GetComment(), String(255, 'a'));
+    EXPECT_EQ(columns[2].GetComment(), String(254, 'b'));
     EXPECT_EQ(columns[3].GetComment(), "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82");
 }
 
@@ -175,21 +175,6 @@ TEST(GlueSchemaColumns, CurrentSchemaSelection)
 
     EXPECT_TRUE(GlueCatalog::glueColumnsFromIcebergSchema(nullptr).empty());
     EXPECT_TRUE(GlueCatalog::getCurrentSchema(nullptr).isNull());
-}
-
-TEST(GlueSchemaColumns, CurrentSchemaLegacyV1WithoutSchemaId)
-{
-    /// Format version 1 metadata with only the legacy `schema`, which has no `schema-id`.
-    auto metadata = parseObject(R"json({"format-version": 1,
-        "schema": {"type": "struct", "fields": [{"id": 1, "name": "ts", "required": false, "type": "timestamptz"}]}})json");
-
-    auto schema = GlueCatalog::getCurrentSchema(metadata);
-    DB::Iceberg::IcebergSchemaProcessor processor(/*allow_geo_parser=*/false);
-    processor.addIcebergTableSchema(schema);
-    auto columns = processor.getClickHouseTableSchemaById(schema->getValue<Int32>("schema-id"));
-    ASSERT_EQ(columns->size(), 1u);
-    EXPECT_EQ(columns->front().name, "ts");
-    EXPECT_FALSE(metadata->getObject("schema")->has("schema-id"));
 }
 
 /// Without a metadata location, the Glue reader can still parse ordinary nested types.
