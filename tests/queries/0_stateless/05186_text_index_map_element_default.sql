@@ -2,10 +2,12 @@
 
 -- A key the row does not have reads as the map value type's default, so a `mapKeys` / `mapValues`
 -- bloom filter index must not prune a granule when the predicate accepts that default.
+-- `optimize_empty_string_comparisons = 0` keeps `x = ''` an `equals`, since its `empty(x)` rewrite is not an index atom.
+-- A table read through both spellings uses `with_buckets`: with only `basic`, `m[k]` is never read as `m.key_<k>`.
 
 DROP TABLE IF EXISTS tab_ip;
 CREATE TABLE tab_ip (m Map(String, IPv6), INDEX idx mapKeys(m) TYPE ngrambf_v1(3, 512, 3, 0))
-ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, map_serialization_version = 'with_buckets';
 INSERT INTO tab_ip VALUES (map('abc', toIPv6('2001:db8:1:2:3:4:5:6')));
 
 SELECT '-- absent key reads as the IPv6 default, arrayElement spelling';
@@ -46,7 +48,7 @@ DROP TABLE tab_ip;
 
 DROP TABLE IF EXISTS tab_str;
 CREATE TABLE tab_str (m Map(String, String), INDEX idx mapKeys(m) TYPE ngrambf_v1(3, 512, 3, 0))
-ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, map_serialization_version = 'with_buckets';
 INSERT INTO tab_str VALUES (map('abc', 'hello'));
 
 SELECT '-- the whole predicate decides, not equality with the default';
@@ -79,7 +81,7 @@ SELECT '-- a LowCardinality predicate result is evaluated like a plain one';
 SELECT count() FROM tab_str WHERE toLowCardinality(m['abc']) = 'hello' SETTINGS optimize_functions_to_subcolumns = 0, force_data_skipping_indices = 'idx';
 SELECT count() FROM tab_str WHERE toLowCardinality(m['abc']) = 'hello' SETTINGS optimize_functions_to_subcolumns = 1, force_data_skipping_indices = 'idx';
 SELECT count() FROM tab_str WHERE toLowCardinality(m['nokey']) = '';
-SELECT count() FROM tab_str WHERE toLowCardinality(m['nokey']) = '' SETTINGS force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
+SELECT count() FROM tab_str WHERE toLowCardinality(m['nokey']) = '' SETTINGS force_data_skipping_indices = 'idx', optimize_empty_string_comparisons = 0; -- { serverError INDEX_NOT_USED }
 
 SELECT '-- a set inside the subscript is prepared, not executed unready';
 SELECT count() FROM tab_str WHERE m[if(0 IN (SELECT number FROM numbers(1)), 'abc', 'zzz')] = 'hello';
@@ -88,7 +90,7 @@ DROP TABLE tab_str;
 
 DROP TABLE IF EXISTS tab_key_escape;
 CREATE TABLE tab_key_escape (m Map(String, Nullable(String)), INDEX idx mapKeys(m) TYPE ngrambf_v1(3, 512, 3, 0))
-ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, map_serialization_version = 'with_buckets';
 INSERT INTO tab_key_escape VALUES (map('abc\\+def', ''));
 
 SELECT '-- a map key is a literal, not a pattern';
@@ -96,17 +98,21 @@ SELECT count() FROM tab_key_escape WHERE m['abc\\+def'] LIKE '' SETTINGS optimiz
 SELECT count() FROM tab_key_escape WHERE m['abc\\+def'] LIKE '' SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT count() FROM tab_key_escape WHERE match(m['abc\\+def'], '') SETTINGS optimize_functions_to_subcolumns = 0, force_data_skipping_indices = 'idx';
 SELECT count() FROM tab_key_escape WHERE match(m['abc\\+def'], '') SETTINGS optimize_functions_to_subcolumns = 1, force_data_skipping_indices = 'idx';
+SELECT count() FROM tab_key_escape WHERE fullMatch(m['abc\\+def'], '') SETTINGS optimize_functions_to_subcolumns = 0, force_data_skipping_indices = 'idx';
+SELECT count() FROM tab_key_escape WHERE fullMatch(m['abc\\+def'], '') SETTINGS optimize_functions_to_subcolumns = 1, force_data_skipping_indices = 'idx';
 
 DROP TABLE tab_key_escape;
 
 DROP TABLE IF EXISTS tab_key_escape_str;
 CREATE TABLE tab_key_escape_str (m Map(String, String), INDEX idx mapKeys(m) TYPE ngrambf_v1(3, 512, 3, 0))
-ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, map_serialization_version = 'with_buckets';
 INSERT INTO tab_key_escape_str VALUES (map('abc\\+def', 'zzz'));
 
 SELECT '-- and the same key under a pattern the value satisfies';
 SELECT count() FROM tab_key_escape_str WHERE m['abc\\+def'] LIKE '%zzz%' SETTINGS optimize_functions_to_subcolumns = 0, force_data_skipping_indices = 'idx';
 SELECT count() FROM tab_key_escape_str WHERE m['abc\\+def'] LIKE '%zzz%' SETTINGS optimize_functions_to_subcolumns = 1, force_data_skipping_indices = 'idx';
+SELECT count() FROM tab_key_escape_str WHERE fullMatch(m['abc\\+def'], 'zzz') SETTINGS optimize_functions_to_subcolumns = 0, force_data_skipping_indices = 'idx';
+SELECT count() FROM tab_key_escape_str WHERE fullMatch(m['abc\\+def'], 'zzz') SETTINGS optimize_functions_to_subcolumns = 1, force_data_skipping_indices = 'idx';
 
 DROP TABLE tab_key_escape_str;
 
@@ -130,14 +136,14 @@ INSERT INTO tab_null VALUES (map('abc', 'hello'));
 SELECT '-- a NULL default is not a match, so the index stays usable';
 SELECT count() FROM tab_null WHERE m['nokey'] = '';
 SELECT count() FROM tab_null WHERE m['nokey'] = '' SETTINGS ignore_data_skipping_indices = 'idx';
-SELECT count() FROM tab_null WHERE m['nokey'] = '' SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM tab_null WHERE m['nokey'] = '' SETTINGS force_data_skipping_indices = 'idx', optimize_empty_string_comparisons = 0;
 SELECT count() FROM tab_null WHERE m['abc'] = 'hello' SETTINGS force_data_skipping_indices = 'idx';
 
 DROP TABLE tab_null;
 
 DROP TABLE IF EXISTS tab_ip_key;
 CREATE TABLE tab_ip_key (m Map(IPv6, Nullable(String)), INDEX idx mapKeys(m) TYPE ngrambf_v1(3, 512, 3, 0))
-ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, map_serialization_version = 'with_buckets';
 INSERT INTO tab_ip_key VALUES (map(toIPv6('2001:db8:1:2:3:4:5:6'), ''));
 
 -- The subcolumn spelling probes for the key serialized as text and that text is converted back into
@@ -151,10 +157,10 @@ SELECT count() FROM tab_ip_key WHERE m[toIPv6('2001:db8:1:2:3:4:5:6')] = '' SETT
 -- An absent key reads as NULL for a `Nullable(String)` map value, and `= ''` does not hold for NULL,
 -- so the row does not match and pruning its granule keeps the unindexed answer.
 SELECT '-- the subcolumn probe keeps the present key and answers 0 for an absent one';
-SELECT count() FROM tab_ip_key WHERE m[toIPv6('2001:db8:1:2:3:4:5:6')] = '' SETTINGS force_data_skipping_indices = 'idx', optimize_functions_to_subcolumns = 0; -- { serverError INDEX_NOT_USED }
-SELECT count() FROM tab_ip_key WHERE m[toIPv6('2001:db8:1:2:3:4:5:6')] = '' SETTINGS force_data_skipping_indices = 'idx', optimize_functions_to_subcolumns = 1;
-SELECT count() FROM tab_ip_key WHERE m[toIPv6('dead:beef::1')] = '' SETTINGS force_data_skipping_indices = 'idx', optimize_functions_to_subcolumns = 0; -- { serverError INDEX_NOT_USED }
-SELECT count() FROM tab_ip_key WHERE m[toIPv6('dead:beef::1')] = '' SETTINGS force_data_skipping_indices = 'idx', optimize_functions_to_subcolumns = 1;
+SELECT count() FROM tab_ip_key WHERE m[toIPv6('2001:db8:1:2:3:4:5:6')] = '' SETTINGS force_data_skipping_indices = 'idx', optimize_functions_to_subcolumns = 0, optimize_empty_string_comparisons = 0; -- { serverError INDEX_NOT_USED }
+SELECT count() FROM tab_ip_key WHERE m[toIPv6('2001:db8:1:2:3:4:5:6')] = '' SETTINGS force_data_skipping_indices = 'idx', optimize_functions_to_subcolumns = 1, optimize_empty_string_comparisons = 0;
+SELECT count() FROM tab_ip_key WHERE m[toIPv6('dead:beef::1')] = '' SETTINGS force_data_skipping_indices = 'idx', optimize_functions_to_subcolumns = 0, optimize_empty_string_comparisons = 0; -- { serverError INDEX_NOT_USED }
+SELECT count() FROM tab_ip_key WHERE m[toIPv6('dead:beef::1')] = '' SETTINGS force_data_skipping_indices = 'idx', optimize_functions_to_subcolumns = 1, optimize_empty_string_comparisons = 0;
 SELECT count() FROM tab_ip_key WHERE m[toIPv6('dead:beef::1')] = '' SETTINGS use_skip_indexes = 0, optimize_functions_to_subcolumns = 1;
 
 DROP TABLE tab_ip_key;
@@ -173,6 +179,8 @@ SELECT count() FROM tab_ip_key_pattern WHERE m.`key_2001:db8::abcd:1` LIKE '%v%'
 SELECT count() FROM tab_ip_key_pattern WHERE m.`key_2001:db8::abcd:1` LIKE '%v%' SETTINGS ignore_data_skipping_indices = 'idx';
 SELECT count() FROM tab_ip_key_pattern WHERE match(m.`key_2001:db8::abcd:1`, 'v') SETTINGS force_data_skipping_indices = 'idx';
 SELECT count() FROM tab_ip_key_pattern WHERE match(m.`key_2001:db8::abcd:1`, 'v') SETTINGS ignore_data_skipping_indices = 'idx';
+SELECT count() FROM tab_ip_key_pattern WHERE fullMatch(m.`key_2001:db8::abcd:1`, 'v') SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM tab_ip_key_pattern WHERE fullMatch(m.`key_2001:db8::abcd:1`, 'v') SETTINGS ignore_data_skipping_indices = 'idx';
 
 -- A substring or token atom tokenizes its needle, which describes the substituted key only while the
 -- index holds it as text, so such an atom declines a binary key instead of mispruning it.
@@ -200,7 +208,7 @@ DROP TABLE tab_ip_key_array;
 
 DROP TABLE IF EXISTS tab_fs_key;
 CREATE TABLE tab_fs_key (m Map(FixedString(4), String), INDEX idx mapKeys(m) TYPE ngrambf_v1(3, 512, 3, 0))
-ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, map_serialization_version = 'with_buckets';
 INSERT INTO tab_fs_key VALUES (map(toFixedString('abcd', 4), 'hello'));
 
 -- A key filling the whole `FixedString(4)` is the same byte string in the probe and in the index.
@@ -233,7 +241,7 @@ DROP TABLE tab_values;
 
 DROP TABLE IF EXISTS tab_values_ip;
 CREATE TABLE tab_values_ip (m Map(String, IPv6), INDEX idx mapValues(m) TYPE ngrambf_v1(3, 512, 3, 0))
-ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, map_serialization_version = 'with_buckets';
 INSERT INTO tab_values_ip VALUES (map('abc', toIPv6('2001:db8:1:2:3:4:5:6')));
 
 -- The constant spells the IPv6 default as 15 characters, so the probe has trigrams to build. `'::'`

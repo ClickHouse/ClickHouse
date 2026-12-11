@@ -43,7 +43,11 @@
 1
 1
 1
+1
+1
 -- and the same key under a pattern the value satisfies
+1
+1
 1
 1
 -- hasAny and hasAll reach the same substitution
@@ -64,6 +68,8 @@
 0
 0
 -- a pattern atom over a non-String map key keeps the matching row
+1
+1
 1
 1
 1

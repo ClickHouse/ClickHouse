@@ -813,7 +813,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     /// that tokenize a substring or token of the needle's text therefore cannot describe a key that is not text.
     if (substituted_map_key && !indexedKeyIsTextComparable(index_data_types[*key_index])
         && function_name != "equals" && function_name != "notEquals" && function_name != "like"
-        && function_name != "notLike" && function_name != "match")
+        && function_name != "notLike" && function_name != "match" && function_name != "fullMatch")
         return false;
 
     const auto lowercase_key_index = getKeyIndex(fmt::format("lower({})", column_name));
@@ -939,7 +939,8 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     }
     /// The `mapKeys` probe is the map key, a literal. A pattern tokenizer would consume its escape
     /// characters and build a probe the index cannot hold, pruning the granule that has the key.
-    if (substituted_map_key && (function_name == "like" || function_name == "notLike" || function_name == "match"))
+    if (substituted_map_key
+        && (function_name == "like" || function_name == "notLike" || function_name == "match" || function_name == "fullMatch"))
     {
         String value;
         if (!convertConstantToIndexDomain(index_data_types[*key_index], const_source_type, const_value, value))
