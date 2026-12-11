@@ -106,7 +106,6 @@ struct QueryPlanOptimizationSettings
     bool propagate_predicate_across_join;
     bool fuse_filter_into_array_join;
     bool lower_array_join_function;
-    bool legacy_array_join_function_nondeterministic_evaluation;
     bool enable_lazy_columns_replication;
     bool short_circuit_function_evaluation_disabled;
     bool push_down_volume_reducing_functions;
@@ -138,6 +137,7 @@ struct QueryPlanOptimizationSettings
     bool top_k_through_array_join;
     bool min_max_from_files;
     bool remove_unused_columns;
+    bool remove_unused_subcolumns;
     bool enable_group_by_top_k_optimization;
     bool enable_group_by_top_k_dynamic_filtering;
     bool aggregation_having_prefilter;
@@ -327,12 +327,15 @@ struct QueryPlanOptimizationSettings
     size_t max_parallel_replicas = 1;
     size_t automatic_parallel_replicas_mode;
     size_t min_bytes_per_task_for_reading;
-    /// Testing only: ignore the cap on how many threads a read can usefully occupy, which otherwise
-    /// decides a small read before the cost model is consulted. It does not touch
-    /// `automatic_parallel_replicas_min_bytes_per_replica`, which still applies on its own.
+    /// Testing only: ignore what otherwise decides a small read before the cost model is consulted, the cap on how
+    /// many threads a read can usefully occupy and the automatic
+    /// `automatic_parallel_replicas_min_bytes_per_replica`. A threshold set explicitly still applies.
     bool automatic_parallel_replicas_ignore_thresholds;
+    /// The threshold in force, 0 if there is none. The automatic one is
+    /// `automatic_parallel_replicas_min_bytes_per_replica_thread` for each of `max_threads`.
     size_t automatic_parallel_replicas_min_bytes_per_replica;
     float automatic_parallel_replicas_max_duplicated_read_ratio;
+    size_t automatic_parallel_replicas_max_counted_ranges;
     float automatic_parallel_replicas_statistics_drift_ratio;
     bool automatic_parallel_replicas_remember_boundary = true;
     UInt64 automatic_parallel_replicas_undecided_retry_after_executions = 0;

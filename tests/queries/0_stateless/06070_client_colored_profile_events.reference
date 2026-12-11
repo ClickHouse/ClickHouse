@@ -1,0 +1,13 @@
+answer on a terminal      76193340
+answer on a pipe          76193340
+row on a terminal         [covgap_host] <date time> [ 0 ] SelectedRows: 12345 (increment)
+row on a pipe             [covgap_host] <date time> [ 0 ] SelectedRows: 12345 (increment)
+gauge row on a terminal   [covgap_host] <date time> [ 0 ] TemporaryDataOnDiskUsage: 0 (gauge)
+colored fields 1={covgap_host} 2={0} 3={SelectedRows} 4={increment}
+color escapes 8, of them resets 4
+every color is a 24-bit rgb escape True
+the four colors of a row are distinct True
+one host color on every row True
+two event names get two colors True
+two event types get two colors True
+on a pipe the row carries no color escape True

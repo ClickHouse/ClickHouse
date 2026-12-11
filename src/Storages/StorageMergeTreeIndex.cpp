@@ -22,6 +22,7 @@
 #include <Common/HashTable/HashSet.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
+#include <Common/iota.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -121,7 +122,7 @@ protected:
                     /// is allowed and does not rewrite parts that already exist.
                     DataTypePtr index_column_type = removeLowCardinality(column_type);
                     if (index_column->lowCardinality())
-                        index_column_type = std::make_shared<DataTypeLowCardinality>(index_column_type);
+                        index_column_type = make_intrusive<DataTypeLowCardinality>(index_column_type);
 
                     if (!index_column_type->equals(*column_type))
                         index_column = recursiveLowCardinalityTypeConversion(index_column, index_column_type, column_type);
@@ -162,7 +163,7 @@ protected:
                 auto & data = assert_cast<ColumnUInt64 &>(*column).getData();
 
                 data.resize(num_rows);
-                std::iota(data.begin(), data.end(), 0);
+                iota(data.data(), data.size(), UInt64{0});
 
                 result_columns[pos] = std::move(column);
             }
@@ -291,9 +292,9 @@ private:
     size_t part_index = 0;
 };
 
-const ColumnWithTypeAndName StorageMergeTreeIndex::part_name_column{std::make_shared<DataTypeString>(), "part_name"};
-const ColumnWithTypeAndName StorageMergeTreeIndex::mark_number_column{std::make_shared<DataTypeUInt64>(), "mark_number"};
-const ColumnWithTypeAndName StorageMergeTreeIndex::rows_in_granule_column{std::make_shared<DataTypeUInt64>(), "rows_in_granule"};
+const ColumnWithTypeAndName StorageMergeTreeIndex::part_name_column{make_intrusive<DataTypeString>(), "part_name"};
+const ColumnWithTypeAndName StorageMergeTreeIndex::mark_number_column{make_intrusive<DataTypeUInt64>(), "mark_number"};
+const ColumnWithTypeAndName StorageMergeTreeIndex::rows_in_granule_column{make_intrusive<DataTypeUInt64>(), "rows_in_granule"};
 const Block StorageMergeTreeIndex::virtuals_sample_block{part_name_column, mark_number_column, rows_in_granule_column};
 
 StorageMergeTreeIndex::StorageMergeTreeIndex(
@@ -322,7 +323,7 @@ StorageMergeTreeIndex::StorageMergeTreeIndex(
     {
         Block minmax_block;
         for (const auto & column : MergeTreeData::getMinMaxColumns(*source_metadata_snapshot, merge_tree->getSettings()))
-            minmax_block.insert({nullptr, std::make_shared<DataTypeTuple>(DataTypes{makeNullableSafe(column.type), makeNullableSafe(column.type)}), fmt::format("minmax_{}", column.name)});
+            minmax_block.insert({nullptr, make_intrusive<DataTypeTuple>(DataTypes{makeNullableSafe(column.type), makeNullableSafe(column.type)}), fmt::format("minmax_{}", column.name)});
         minmax_sample_block = std::make_shared<const Block>(std::move(minmax_block));
     }
 
@@ -335,8 +336,8 @@ StorageMergeTreeIndex::StorageMergeTreeIndex(
 VirtualColumnsDescription StorageMergeTreeIndex::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -380,7 +381,7 @@ void ReadFromMergeTreeIndex::applyFilters(ActionDAGNodes added_filter_nodes)
     {
         Block block_to_filter
         {
-            { {}, std::make_shared<DataTypeString>(), StorageMergeTreeIndex::part_name_column.name },
+            { {}, make_intrusive<DataTypeString>(), StorageMergeTreeIndex::part_name_column.name },
         };
 
         auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);

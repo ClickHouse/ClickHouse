@@ -66,6 +66,7 @@ void callWithType(TypeIndex type, F && f)
     DISPATCH(Decimal64)
     DISPATCH(Decimal128)
     DISPATCH(Decimal256)
+    DISPATCH(Decimal512)
     DISPATCH(DateTime64)
 #undef DISPATCH
 
@@ -292,8 +293,11 @@ size_t StoredBlock::allocatedBytes() const
     if (hasRowStore())
         allocated_bytes = row_store->allocatedBytes();
 
-    for (const auto & column : columns)
-        allocated_bytes += column->allocatedBytes();
+    /// Aliases can retain the same column at several positions. Avoid allocating a set here:
+    /// `HashJoin` also recomputes this size when shrinking a block fails under memory pressure.
+    for (auto it = columns.begin(); it != columns.end(); ++it)
+        if (std::find(columns.begin(), it, *it) == it)
+            allocated_bytes += (*it)->allocatedBytes();
 
     return allocated_bytes * selector.size() / row_nums;
 }
@@ -620,6 +624,7 @@ std::optional<TypeIndex> SortedLookupVectorBase::getTypeSize(const IColumn & aso
     DISPATCH(Decimal64)
     DISPATCH(Decimal128)
     DISPATCH(Decimal256)
+    DISPATCH(Decimal512)
     DISPATCH(DateTime64)
 #undef DISPATCH
 
