@@ -105,6 +105,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int DATALAKE_DATABASE_ERROR;
+    extern const int ICEBERG_COMMIT_REJECTED;
     extern const int NOT_IMPLEMENTED;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
     extern const int INCORRECT_DATA;
@@ -1373,7 +1374,7 @@ IcebergStorageSink::~IcebergStorageSink()
 {
     cancelBuffers();
     /// Covers every way an insert can stop without committing, including cancellation, which skips `onException`.
-    if (!committed)
+    if (!committed && !commit_outcome_unknown)
         removeDataFilesAndManifests();
 }
 
@@ -1612,13 +1613,14 @@ bool IcebergStorageSink::initializeMetadata()
         refresh_cursor);
     auto storage_manifest_list_name = resolver.resolve(manifest_list_path);
 
-    auto cleanup = [&] (bool retry_because_of_metadata_conflict)
+    auto prepareRetryAfterMetadataConflict = [&]
     {
         auto best_effort_remove = [&](const String & path)
         {
             try
             {
                 object_storage->removeObjectIfExists(StoredObject(path));
+                std::erase(manifest_entries_in_storage, path);
             }
             catch (...)
             {
@@ -1627,60 +1629,54 @@ bool IcebergStorageSink::initializeMetadata()
         };
 
         /// A commit conflict keeps the data files and the manifests for the next attempt. Only the manifest list depends on the attempt.
-        if (!retry_because_of_metadata_conflict)
-            removeDataFilesAndManifests();
-
         best_effort_remove(storage_manifest_list_name);
 
-        if (retry_because_of_metadata_conflict)
+        /// When retrying after a metadata conflict, we must read the actual latest
+        /// metadata version, not the explicitly specified one. If a table was created
+        /// with iceberg_metadata_file_path (e.g. for time-travel reads), the retry
+        /// loop must still discover the real latest version to advance past it.
+        /// Otherwise the loop keeps regenerating the same target version and fails.
+        auto [last_version, metadata_path, compression_method, catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
+            object_storage,
+            catalog,
+            table_id.getTableName(),
+            persistent_table_components.table_path,
+            *data_lake_settings,
+            persistent_table_components.metadata_cache,
+            context,
+            getLogger("IcebergWrites").get(),
+            persistent_table_components.table_uuid,
+            persistent_table_components.metadata_compression_method,
+            /* ignore_metadata_pointer_overrides */ true);
+        base_catalog_metadata_location = std::move(catalog_metadata_location);
+
+        LOG_DEBUG(log, "Rereading metadata file {} with version {}", metadata_path, last_version);
+
+        metadata_compression_method = compression_method;
+        filename_generator.setBaseMetadataFile(last_version, metadata_path);
+
+        metadata = deepCopy(getMetadataJSONObject(
+            metadata_path,
+            object_storage,
+            persistent_table_components.metadata_cache,
+            context,
+            getLogger("IcebergWrites"),
+            compression_method,
+            persistent_table_components.table_uuid));
+
+        auto new_schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);
+        if (new_schema_id != current_schema_id)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Metadata changed during write operation, try again");
+
+        auto schemas = metadata->getArray(Iceberg::f_schemas);
+        for (size_t i = 0; i < schemas->size(); ++i)
         {
-            /// When retrying after a metadata conflict, we must read the actual latest
-            /// metadata version, not the explicitly specified one. If a table was created
-            /// with iceberg_metadata_file_path (e.g. for time-travel reads), the retry
-            /// loop must still discover the real latest version to advance past it.
-            /// Otherwise the loop keeps regenerating the same target version and fails.
-            auto [last_version, metadata_path, compression_method, catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
-                object_storage,
-                catalog,
-                table_id.getTableName(),
-                persistent_table_components.table_path,
-                *data_lake_settings,
-                persistent_table_components.metadata_cache,
-                context,
-                getLogger("IcebergWrites").get(),
-                persistent_table_components.table_uuid,
-                persistent_table_components.metadata_compression_method,
-                /* ignore_metadata_pointer_overrides */ true);
-            base_catalog_metadata_location = std::move(catalog_metadata_location);
-
-            LOG_DEBUG(log, "Rereading metadata file {} with version {}", metadata_path, last_version);
-
-            metadata_compression_method = compression_method;
-            filename_generator.setBaseMetadataFile(last_version, metadata_path);
-
-            metadata = deepCopy(getMetadataJSONObject(
-                metadata_path,
-                object_storage,
-                persistent_table_components.metadata_cache,
-                context,
-                getLogger("IcebergWrites"),
-                compression_method,
-                persistent_table_components.table_uuid));
-
-            auto new_schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);
-            if (new_schema_id != current_schema_id)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Metadata changed during write operation, try again");
-
-            auto schemas = metadata->getArray(Iceberg::f_schemas);
-            for (size_t i = 0; i < schemas->size(); ++i)
+            if (schemas->getObject(static_cast<UInt32>(i))->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
             {
-                if (schemas->getObject(static_cast<UInt32>(i))->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
-                {
-                    current_schema = schemas->getObject(static_cast<UInt32>(i));
-                }
+                current_schema = schemas->getObject(static_cast<UInt32>(i));
             }
-            /// The partition spec stays as on the first attempt. The manifests are already written with it.
         }
+        /// The partition spec stays as on the first attempt. The manifests are already written with it.
     };
 
     try
@@ -1792,35 +1788,28 @@ bool IcebergStorageSink::initializeMetadata()
                 write_manifest();
         }
         {
+            manifest_entries_in_storage.push_back(storage_manifest_list_name);
             auto buffer_manifest_list = object_storage->writeObject(
                 StoredObject(storage_manifest_list_name), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, context->getWriteSettings());
 
-            try
-            {
-                generateManifestList(
-                    persistent_table_components.path_resolver,
-                    metadata, object_storage, context,
-                    manifest_entries,
-                    new_snapshot,
-                    manifest_entry_sizes,
-                    *buffer_manifest_list,
-                    Iceberg::FileContentType::DATA,
-                    /* use_previous_snapshots = */ true,
-                    /* per_entry_content_types = */ {},
-                    /* entry_counts = */ {},
-                    /* carry_forward_manifest_paths = */ {},
-                    /// Explicit, because after a conflict the default spec may differ from the one the manifests were written with.
-                    std::vector<Int64>(manifest_entries.size(), partition_spec_id),
-                    entry_partition_summaries,
-                    manifest_entry_row_counts,
-                    manifest_entry_file_counts);
-                buffer_manifest_list->finalize();
-            }
-            catch (...)
-            {
-                cleanup(false);
-                throw;
-            }
+            generateManifestList(
+                persistent_table_components.path_resolver,
+                metadata, object_storage, context,
+                manifest_entries,
+                new_snapshot,
+                manifest_entry_sizes,
+                *buffer_manifest_list,
+                Iceberg::FileContentType::DATA,
+                /* use_previous_snapshots = */ true,
+                /* per_entry_content_types = */ {},
+                /* entry_counts = */ {},
+                /* carry_forward_manifest_paths = */ {},
+                /// Explicit, because after a conflict the default spec may differ from the one the manifests were written with.
+                std::vector<Int64>(manifest_entries.size(), partition_spec_id),
+                entry_partition_summaries,
+                manifest_entry_row_counts,
+                manifest_entry_file_counts);
+            buffer_manifest_list->finalize();
         }
 
         {
@@ -1846,7 +1835,7 @@ bool IcebergStorageSink::initializeMetadata()
                         (*data_lake_settings)[DataLakeStorageSetting::iceberg_use_version_hint]))
                 {
                     LOG_DEBUG(log, "Failed to write metadata {}, retrying", metadata_info.path);
-                    cleanup(true);
+                    prepareRetryAfterMetadataConflict();
                     return false;
                 }
                 LOG_DEBUG(log, "Metadata file {} written", metadata_info.path);
@@ -1857,14 +1846,35 @@ bool IcebergStorageSink::initializeMetadata()
                 auto catalog_filename = resolver.resolveForCatalog(metadata_info.path);
 
                 const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
-                if (!catalog->updateMetadata(namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot, metadata))
+                bool updated = false;
+                /// From here on the outcome is unknown, and the files are kept.
+                commit_outcome_unknown = true;
+                try
+                {
+                    updated = catalog->updateMetadata(
+                        namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot, metadata);
+                }
+                catch (const Exception & e)
+                {
+                    if (e.code() == ErrorCodes::ICEBERG_COMMIT_REJECTED)
+                    {
+                        commit_outcome_unknown = false;
+                        if (!catalog_writes_metadata_file)
+                            removeRejectedMetadataFile(persistent_table_components.path_resolver, metadata_info, object_storage);
+                    }
+                    throw;
+                }
+                commit_outcome_unknown = false;
+
+                if (!updated)
                 {
                     if (!catalog_writes_metadata_file)
                         removeRejectedMetadataFile(persistent_table_components.path_resolver, metadata_info, object_storage);
-                    cleanup(true);
+                    prepareRetryAfterMetadataConflict();
                     return false;
                 }
             }
+            committed = true;
         }
 
         /// Invalidate the cache so the next reader gets the latest version, which a concurrent catalog update may have changed.
@@ -1872,8 +1882,9 @@ bool IcebergStorageSink::initializeMetadata()
     }
     catch (...)
     {
-        /// TODO: keep the files when the catalog reports an unknown commit outcome (`CommitStateUnknownException` or a 5xx), because the snapshot may already reference them.
-        cleanup(false);
+        /// The snapshot that references the files is published, or may be.
+        if (!committed && !commit_outcome_unknown)
+            removeDataFilesAndManifests();
         throw;
     }
     return true;
