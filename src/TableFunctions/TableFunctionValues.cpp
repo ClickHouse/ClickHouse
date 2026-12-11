@@ -17,6 +17,7 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 
 #include <Interpreters/convertColumnToType.h>
+#include <Formats/FormatFactory.h>
 #include <Core/ConstantValue.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
@@ -39,6 +40,10 @@ namespace
 
 void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const Block & sample_block, size_t start, ContextPtr context)
 {
+    /// The query's format settings, so that a constant outside the window of a `DateTime64` / `Time64` column
+    /// follows `date_time_overflow_behavior` exactly as the same constant does in `INSERT ... VALUES`.
+    const FormatSettings format_settings = getFormatSettings(context);
+
     if (res_columns.size() == 1) /// Parsing arguments as single values
     {
         for (size_t i = start; i < args.size(); ++i)
@@ -48,7 +53,7 @@ void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const
             const auto & value_type = value.getType();
 
             ColumnPtr converted = convertColumnToTypeOrThrow(
-                *value_column, value_type, sample_block.getByPosition(0).type, {}, /*convert_inexact_floats=*/true);
+                *value_column, value_type, sample_block.getByPosition(0).type, format_settings, /*convert_inexact_floats=*/true);
             res_columns[0]->insertRangeFrom(*converted, 0, 1);
         }
     }
@@ -76,7 +81,7 @@ void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const
             for (size_t j = 0; j < value_types_tuple.size(); ++j)
             {
                 ColumnPtr converted = convertColumnToTypeOrThrow(
-                    value_tuple.getColumn(j), value_types_tuple[j], sample_block.getByPosition(j).type, {}, /*convert_inexact_floats=*/true);
+                    value_tuple.getColumn(j), value_types_tuple[j], sample_block.getByPosition(j).type, format_settings, /*convert_inexact_floats=*/true);
                 res_columns[j]->insertRangeFrom(*converted, 0, 1);
             }
         }
@@ -135,12 +140,16 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     if (args.empty())
         throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Table function '{}' requires at least 1 argument", getName());
 
+    /// A stored definition was validated on creation, do not apply the settings of the attaching query to it: neither to the types
+    /// in its structure nor to the expressions in it (the defaults of the structure, the values that the types are inferred from).
+    ContextPtr types_context = arguments_from_stored_definition ? createContextForStoredDefinition(context) : context;
+
     if constexpr (interpret_first_argument_as_structure)
     {
         const auto & literal = args[0]->as<const ASTLiteral>();
         String value;
         String error;
-        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, context, error))
+        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, types_context, error))
         {
             has_structure_in_arguments = true;
             return;
@@ -148,10 +157,10 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     }
 
     has_structure_in_arguments = false;
-    DataTypes data_types = getTypesFromArgument(args[0], context);
+    DataTypes data_types = getTypesFromArgument(args[0], types_context);
     for (size_t i = 1; i < args.size(); ++i)
     {
-        auto arg_types = getTypesFromArgument(args[i], context);
+        auto arg_types = getTypesFromArgument(args[i], types_context);
         if (data_types.size() != arg_types.size())
             throw Exception(
                 ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,

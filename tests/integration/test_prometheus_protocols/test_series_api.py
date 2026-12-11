@@ -82,14 +82,6 @@ def setup():
     try:
         cluster.start()
         node.query("CREATE TABLE prometheus ENGINE=TimeSeries")
-        node.query(
-            "CREATE TABLE prometheus_no_bounds ENGINE=TimeSeries "
-            "SETTINGS store_min_time_and_max_time = 0"
-        )
-        node.query(
-            "INSERT INTO prometheus_no_bounds (metric_name, tags, samples) VALUES "
-            "('cpu_usage', {'host': 'server1'}, [(toDateTime64(1000, 3), 0.5)])"
-        )
         send_test_data()
         assert_eq_with_retry(node, "SELECT count() > 0 FROM timeSeriesData(prometheus)", "1")
         yield cluster
@@ -213,20 +205,21 @@ def test_series_rejects_an_invalid_selector_in_a_repeated_request():
 
 
 def test_series_time_range():
-    # All test samples are within [1000, 1030].
+    # All test samples are within [1000, 1030], so every time series belongs to the time bucket [0, 86400) of the tags table.
+    # The time range selects time series by their buckets (a superset is allowed by Prometheus).
     path = "/api/v1/series?match[]=cpu_usage"
     assert len(get_json_from_api(f"{path}&start=990&end=1040")["data"]) == 2
-    assert get_json_from_api(f"{path}&start=2000&end=3000")["data"] == []
-    assert get_json_from_api(f"{path}&start=0&end=500")["data"] == []
+    assert len(get_json_from_api(f"{path}&start=2000&end=3000")["data"]) == 2
+    assert get_json_from_api(f"{path}&start=86400&end=90000")["data"] == []
 
 
 def test_series_time_range_is_inclusive_and_supports_one_sided_bounds():
     path = "/api/v1/series?match[]=cpu_usage"
-    # The range [end of the series, ...) and (..., start of the series] both overlap the series.
-    assert len(get_json_from_api(f"{path}&start=1030")["data"]) == 2
-    assert len(get_json_from_api(f"{path}&end=1000")["data"]) == 2
-    assert get_json_from_api(f"{path}&start=1031")["data"] == []
-    assert get_json_from_api(f"{path}&end=999")["data"] == []
+    # The range [end of the bucket, ...) and (..., start of the bucket] both overlap the bucket of the series.
+    assert len(get_json_from_api(f"{path}&start=86399")["data"]) == 2
+    assert len(get_json_from_api(f"{path}&end=0")["data"]) == 2
+    assert get_json_from_api(f"{path}&start=86400")["data"] == []
+    assert get_json_from_api(f"{path}&end=-1")["data"] == []
 
 
 def test_series_rejects_inverted_time_range():
@@ -236,12 +229,6 @@ def test_series_rejects_inverted_time_range():
 def test_series_empty_time_range_parameters_are_ignored():
     data = get_json_from_api("/api/v1/series?match[]=cpu_usage&start=&end=")["data"]
     assert len(data) == 2
-
-
-def test_series_time_range_is_ignored_without_stored_time_bounds():
-    # Without stored min_time/max_time the time range is ignored (a superset is allowed by Prometheus).
-    data = get_json_from_api("/no_bounds/api/v1/series?match[]=cpu_usage&start=2000&end=3000")["data"]
-    assert data == [{"__name__": "cpu_usage", "host": "server1"}]
 
 
 def test_series_limit_reports_truncation():
