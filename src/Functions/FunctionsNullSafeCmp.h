@@ -124,14 +124,14 @@ public:
         const DataTypePtr & right_ele_type = arguments[1];
 
         if (containsNothing(left_ele_type) || containsNothing(right_ele_type))
-            return std::make_shared<DataTypeNothing>();
+            return make_intrusive<DataTypeNothing>();
 
         if ((isMap(left_ele_type) && right_ele_type->onlyNull())
                 || (left_ele_type->onlyNull() && isMap(right_ele_type))
                 || (isArray(left_ele_type) && right_ele_type->onlyNull())
                 || (left_ele_type->onlyNull() && isArray(right_ele_type)))
         {
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
         }
 
         if (!tryGetLeastSupertype(arguments))
@@ -173,7 +173,7 @@ public:
             }
         }
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr ALWAYS_INLINE executeForVariantOrDynamicAndNull(const ColumnWithTypeAndName & variant_or_dynamic_col) const

@@ -51,7 +51,7 @@ struct MultiMatchAnyImpl
 
     static auto getReturnType()
     {
-        return std::make_shared<DataTypeNumber<ResultType>>();
+        return make_intrusive<DataTypeNumber<ResultType>>();
     }
 
     static void vectorConstant(

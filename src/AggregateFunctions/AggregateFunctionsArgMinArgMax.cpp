@@ -202,7 +202,7 @@ public:
         if (return_both_)
         {
             DataTypes types = {argument_types_[0], argument_types_[1]};
-            return std::make_shared<DataTypeTuple>(std::move(types));
+            return make_intrusive<DataTypeTuple>(std::move(types));
         }
         return argument_types_[0];
     }
@@ -215,7 +215,7 @@ public:
         normalized_argument_types.reserve(this->argument_types.size());
         for (const auto & arg : this->argument_types)
             normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
     }
 
     void create(AggregateDataPtr __restrict place) const override /// NOLINT

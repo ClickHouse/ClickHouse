@@ -265,7 +265,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeNumber<typename Impl::ResultType>>();
+        return make_intrusive<DataTypeNumber<typename Impl::ResultType>>();
     }
 
     /// A value in `value_to_index` (see `buildEnumHaystackDictionary`) that marks a slot which does
@@ -401,7 +401,7 @@ public:
             }
 
             if (!enum_needs_transform)
-                column_haystack = castColumn(haystack_argument, std::make_shared<DataTypeString>());
+                column_haystack = castColumn(haystack_argument, make_intrusive<DataTypeString>());
         }
 
         ColumnPtr column_needle_rewritten;
