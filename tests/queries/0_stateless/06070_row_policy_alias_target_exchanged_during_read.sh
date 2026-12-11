@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
-# no-parallel: the failpoint pauses the first read through any `Alias` on the server.
+# Tags: no-parallel, no-fasttest
+# no-parallel, no-fasttest: the failpoint pauses the first read through any `Alias` on the server.
 
 # The row policies of an `Alias` include those of the tables it reads through, found by the name of its target.
 # If `EXCHANGE TABLES` changes what the target name refers to while a query reads the `Alias`, the query must still
