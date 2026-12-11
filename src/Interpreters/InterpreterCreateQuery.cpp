@@ -4868,7 +4868,7 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
 
     if (storage->isMergeTree() && storage->supportsReplication())
     {
-        /// A replica took these columns from ZooKeeper, which checks all their attributes on every load.
+        /// A replica took these columns from ZooKeeper, which compares them (codecs included) with the local ones on every load.
         auto metadata = storage->getInMemoryMetadataPtr(getContext(), false);
         if (!create.columns_list)
             create.set(create.columns_list, make_intrusive<ASTColumns>());
