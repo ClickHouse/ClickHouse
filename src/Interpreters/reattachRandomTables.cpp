@@ -338,16 +338,15 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         /// and must be attached back: `ATTACH` waits until the old instance is released by whoever still holds it.
         try
         {
+            /// Renaming an `Ordinary` view does not rename its detached inner table, so the view is looked up before the `DETACH`.
+            late_owner = tryGetOwnerStorage(database, table_name, context);
             const UUID uuid = detachLocked(database, table_name, context, query_context);
             ddl_guard.reset();
 
             /// The detached table cannot be found by name anymore, so only a query which already holds it can add a lock.
             late_action_types = action_locks_manager->getActionTypes(table);
-            if (auto owner = tryGetOwnerStorage(database, table_name, context))
-            {
+            if (auto owner = late_owner.lock())
                 late_owner_action_types = action_locks_manager->getActionTypes(owner);
-                late_owner = owner;
-            }
             /// Otherwise the wait below would never finish.
             table.reset();
 
