@@ -219,13 +219,14 @@ public:
         bool eager_arguments_reordered,
         FunctionExecutionProfile * profile) const;
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return !Impl::specialImplementationForNulls(); }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeUInt8>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeUInt8>(); }
 
     /// `and`/`or` accept 2+ NativeNumber arguments, optionally Nullable or a NULL literal
     /// (they have `specialImplementationForNulls`); `xor` accepts only non-Nullable
@@ -335,7 +336,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override;
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeUInt8>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeUInt8>(); }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
@@ -343,6 +344,8 @@ public:
 
     /// `not` accepts only numbers, so the result is defined for any input values.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
 
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
 

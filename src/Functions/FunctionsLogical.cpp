@@ -1077,7 +1077,7 @@ DataTypePtr FunctionUnaryLogical<Impl, Name>::getReturnTypeImpl(const DataTypes 
             arguments[0]->getName(),
             getName());
 
-    return isBool(arguments[0]) ? DataTypeFactory::instance().get("Bool") : std::make_shared<DataTypeUInt8>();
+    return isBool(arguments[0]) ? DataTypeFactory::instance().get("Bool") : make_intrusive<DataTypeUInt8>();
 }
 
 template <template <typename> class Impl, typename T>

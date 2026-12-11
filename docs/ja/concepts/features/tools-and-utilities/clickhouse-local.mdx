@@ -264,13 +264,14 @@ $ ./clickhouse local --structure "table_structure" --input-format "format_of_inc
 
 ### 設定ファイル {#configuration-files}
 
-`clickhouse-local` は、同じホストにインストールされた ClickHouse サーバーの設定を使用しません。独自のメイン設定ファイルを探し、次のうち最初に見つかったものを使用します。
+`--config-file` を指定した場合、`clickhouse-local` はそのパスを使用し、ファイルが存在しなければエラーで終了します。
 
-1. `--config-file` で渡されたパス
-2. `./config.xml`、`./config.yaml` または `./config.yml`
-3. `./clickhouse-local.xml`、`./clickhouse-local.yaml` または `./clickhouse-local.yml`
-4. `~/.clickhouse-local/config.xml`、`~/.clickhouse-local/config.yaml` または `~/.clickhouse-local/config.yml`
-5. `/etc/clickhouse-local/config.xml`、`/etc/clickhouse-local/config.yaml` または `/etc/clickhouse-local/config.yml`
+`--config-file` を省略した場合、`clickhouse-local` は次の順序で探索し、最初に見つかった設定ファイルを使用します。
+
+1. `./config.xml`、`./config.yaml` または `./config.yml`
+2. `./clickhouse-local.xml`、`./clickhouse-local.yaml` または `./clickhouse-local.yml`
+3. `~/.clickhouse-local/config.xml`、`~/.clickhouse-local/config.yaml` または `~/.clickhouse-local/config.yml`
+4. `/etc/clickhouse-local/config.xml`、`/etc/clickhouse-local/config.yaml` または `/etc/clickhouse-local/config.yml`
 
 `clickhouse-server` と同様に、メイン設定ファイルと同じ場所にあるマージ用ディレクトリ内の `.xml`、`.yaml`、`.yml`、`.conf` ファイルがメイン設定ファイルにマージされます。`config.xml` であれば `config.d` と `conf.d`、`clickhouse-local.yaml` であれば `clickhouse-local.d` と `conf.d`、といった具合です。
 

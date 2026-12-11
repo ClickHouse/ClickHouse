@@ -850,14 +850,14 @@ private:
             const DataTypeMap & type = static_cast<const DataTypeMap &>(*arg.type);
             const auto & key_type = type.getKeyType();
             const auto & value_type = type.getValueType();
-            key_columns[i + 1] = {key_cols[i], std::make_shared<DataTypeArray>(key_type), {}};
-            value_columns[i + 1] = {value_cols[i], std::make_shared<DataTypeArray>(value_type), {}};
+            key_columns[i + 1] = {key_cols[i], make_intrusive<DataTypeArray>(key_type), {}};
+            value_columns[i + 1] = {value_cols[i], make_intrusive<DataTypeArray>(value_type), {}};
         }
 
         /// Calculate function corresponding keys and values in map
         const DataTypeMap & map_result_type = static_cast<const DataTypeMap &>(*result_type);
-        auto key_result_type = std::make_shared<DataTypeArray>(map_result_type.getKeyType());
-        auto value_result_type = std::make_shared<DataTypeArray>(map_result_type.getValueType());
+        auto key_result_type = make_intrusive<DataTypeArray>(map_result_type.getKeyType());
+        auto value_result_type = make_intrusive<DataTypeArray>(map_result_type.getValueType());
         ColumnPtr key_result = executeImpl(key_columns, key_result_type, input_rows_count);
         ColumnPtr value_result = executeImpl(value_columns, value_result_type, input_rows_count);
 
@@ -1147,19 +1147,19 @@ private:
                     then_is_nullable
                         ? recursiveGetNullMapFromNullable(arg_then.column)
                         : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
-                    std::make_shared<DataTypeUInt8>(),
+                    make_intrusive<DataTypeUInt8>(),
                     ""
                 },
                 {
                     else_is_nullable
                         ? recursiveGetNullMapFromNullable(arg_else.column)
                         : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
-                    std::make_shared<DataTypeUInt8>(),
+                    make_intrusive<DataTypeUInt8>(),
                     ""
                 }
             });
 
-            result_null_mask = executeImpl(temporary_columns, std::make_shared<DataTypeUInt8>(), input_rows_count);
+            result_null_mask = executeImpl(temporary_columns, make_intrusive<DataTypeUInt8>(), input_rows_count);
         }
 
         ColumnPtr result_nested_column;
@@ -1439,7 +1439,7 @@ public:
         auto const is_string2 = isString(arguments[2].type);
         if (is_string1 && is_string2)
         {
-            result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+            result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
         }
         else
         {
@@ -1458,7 +1458,7 @@ public:
             auto const has_string_value1 = is_string1 || (is_nullable_string1 && !arguments[1].column->isNullAt(0));
             auto const has_string_value2 = is_string2 || (is_nullable_string2 && !arguments[2].column->isNullAt(0));
             if ((is_string_like1 || is_null1) && (is_string_like2 || is_null2) && (has_string_value1 || has_string_value2))
-                result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+                result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
         }
 
         if (!result_type)
@@ -1722,12 +1722,12 @@ public:
         bool uint64_to_int64 = false;
         if (isNativeInteger(left_type) && isUInt64ThatCanBeInt64(right_type))
         {
-            right_type = std::make_shared<DataTypeInt64>();
+            right_type = make_intrusive<DataTypeInt64>();
             uint64_to_int64 = true;
         }
         else if (isNativeInteger(right_type) && isUInt64ThatCanBeInt64(left_type))
         {
-            left_type = std::make_shared<DataTypeInt64>();
+            left_type = make_intrusive<DataTypeInt64>();
             uint64_to_int64 = true;
         }
 

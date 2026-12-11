@@ -413,7 +413,7 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
         Columns columns;
         columns.emplace_back(std::move(col));
         Chunk chunk(std::move(columns), 1);
-        SharedHeader header = std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnString::create(), std::make_shared<DataTypeString>(), "filename")});
+        SharedHeader header = std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnString::create(), make_intrusive<DataTypeString>(), "filename")});
         auto filename_source = std::make_shared<SourceFromSingleChunk>(std::move(header), std::move(chunk));
         BlockIO result;
         result.pipeline = QueryPipeline(filename_source);

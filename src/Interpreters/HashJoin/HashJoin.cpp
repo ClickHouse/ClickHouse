@@ -2130,7 +2130,7 @@ void HashJoin::validateAdditionalFilterExpression(ExpressionActionsPtr additiona
     }
 
     auto type = removeNullable(expression_sample_block.getByPosition(0).type);
-    if (!type->equals(*std::make_shared<DataTypeUInt8>()))
+    if (!type->equals(*make_intrusive<DataTypeUInt8>()))
     {
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
