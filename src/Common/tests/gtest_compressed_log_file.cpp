@@ -87,7 +87,7 @@ struct DecodedFrame
     bool complete = false;
 };
 
-DecodedFrame decodeFrame(const std::filesystem::path & path)
+DecodedFrame decodeFrame(const std::filesystem::path & path, bool all_frames = false)
 {
     std::ifstream in(path, std::ios::binary);
     const std::string compressed((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -118,7 +118,9 @@ DecodedFrame decodeFrame(const std::filesystem::path & path)
         if (ret == 0)
         {
             frame.complete = true;
-            break;
+            if (!all_frames || pos == compressed.size())
+                break;
+            frame.complete = false;
         }
         if (src_size == 0 && dst_size == 0)
             break;
@@ -186,4 +188,34 @@ TEST(CompressedLogFile, CloseAndReopenWhenFileCannotGrow)
     const auto current = decodeFrame(guard.dir / "server.log.lz4");
     EXPECT_EQ(marker + "\n", current.text);
     EXPECT_TRUE(current.complete);
+}
+
+TEST(CompressedLogFile, RecoverAfterPartialWrite)
+{
+    struct rlimit original_limit{};
+    ASSERT_EQ(0, getrlimit(fsize_resource, &original_limit));
+    TestEnvironmentGuard guard{makeTestDirectory("recover"), original_limit, std::signal(SIGXFSZ, SIG_IGN)};
+    const auto path = guard.dir / "server.log.lz4";
+
+    auto channel = makeChannel(guard.dir);
+    ASSERT_NO_THROW(channel->open());
+    ASSERT_NO_THROW(channel->log(makeMessage("before")));
+
+    /// The message is cut in the middle of a block, and the file stays open.
+    ASSERT_EQ(0, setFileSizeLimit(std::filesystem::file_size(path) + 100, original_limit));
+    EXPECT_NO_THROW(channel->log(makeMessage(makeIncompressiblePayload(100 * 1024))));
+    ASSERT_EQ(0, setrlimit(fsize_resource, &original_limit));
+
+    /// Messages are dropped for a second after a failed write.
+    EXPECT_NO_THROW(channel->log(makeMessage("dropped")));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+
+    const std::string marker = "logged after the file can grow again";
+    EXPECT_NO_THROW(channel->log(makeMessage(marker)));
+    channel->close();
+
+    /// The partial block is cut, the frame is ended and a new one starts with a newline.
+    const auto decoded = decodeFrame(path, /* all_frames= */ true);
+    EXPECT_EQ("before\n\n" + marker + "\n", decoded.text);
+    EXPECT_TRUE(decoded.complete);
 }
