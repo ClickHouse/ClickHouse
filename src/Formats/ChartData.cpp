@@ -19,12 +19,12 @@
 #include <Common/UTF8Helpers.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <numeric>
 
 
 namespace DB
@@ -126,7 +126,7 @@ struct NumericColumn
 {
     ColumnPtr holder;
     const IColumn * nested = nullptr;
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
     bool is_float = false;
 
     explicit NumericColumn(const ColumnPtr & column)
@@ -135,7 +135,7 @@ struct NumericColumn
     {
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(nested))
         {
-            null_map = &nullable->getNullMapData();
+            null_map = nullable->getNullMapData();
             nested = &nullable->getNestedColumn();
         }
 
@@ -492,7 +492,7 @@ void sortByX(ChartSeries & series)
         return;
 
     VectorWithMemoryTracking<size_t> permutation(series.x.size());
-    std::iota(permutation.begin(), permutation.end(), 0);
+    iota(permutation.data(), permutation.size(), size_t(0));
     std::stable_sort(permutation.begin(), permutation.end(), [&](size_t a, size_t b) { return series.x[a] < series.x[b]; });
 
     VectorWithMemoryTracking<Float64> x(series.x.size());
