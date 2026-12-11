@@ -348,7 +348,7 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
     template <typename F>
     ALWAYS_INLINE void forEachRowOfNewPosition(size_t row_begin, size_t row_end, F && f)
     {
-        const auto for_each_row = [&]<typename Index>(const PaddedPODArray<Index> & indexes)
+        const auto for_each_row = [&]<typename Index>(PaddedSpan<const Index> indexes)
         {
             const Index * index_data = indexes.data();
             const VisitValue * visited = visit_cache.data();
