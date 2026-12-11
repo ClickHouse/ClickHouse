@@ -796,8 +796,8 @@ ConditionTemplate<KeyCondition>::Ptr MergeTreeDataSelectExecutor::buildKeyCondit
     if (!filter_dag || !filter_dag->predicate)
         return nullptr;
 
-    auto part_offset_type = std::make_shared<DataTypeUInt64>();
-    auto part_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto part_offset_type = make_intrusive<DataTypeUInt64>();
+    auto part_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     Block sample
         = {ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_offset"),
            ColumnWithTypeAndName(part_type->createColumn(), part_type, "_part")};
@@ -834,7 +834,7 @@ ConditionTemplate<KeyCondition>::Ptr MergeTreeDataSelectExecutor::buildKeyCondit
     if (!filter_dag || !filter_dag->predicate)
         return nullptr;
 
-    auto part_offset_type = std::make_shared<DataTypeUInt64>();
+    auto part_offset_type = make_intrusive<DataTypeUInt64>();
     Block sample
         = {ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_offset"),
            ColumnWithTypeAndName(part_offset_type->createColumn(), part_offset_type, "_part_starting_offset")};
@@ -3137,7 +3137,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 
     /// For _part_offset and _part virtual columns
     DataTypes part_offset_types
-        = {std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
+        = {make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
     std::vector<FieldRef> part_offset_left(2);
     std::vector<FieldRef> part_offset_right(2);
 
