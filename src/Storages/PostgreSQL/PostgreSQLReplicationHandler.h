@@ -131,7 +131,8 @@ private:
 
     /// An existing publication may only be resumed through when its definition matches what ClickHouse creates:
     /// all operation types are published, no `FOR ALL TABLES`, and, since PostgreSQL 15, no row filter, no schema-level
-    /// membership, and no column list other than the ones `materialized_postgresql_tables_list` requests.
+    /// membership, and no column list on a replicated table other than the ones `materialized_postgresql_tables_list`
+    /// requests.
     /// Otherwise the replication stream is silently filtered, and the filtered-out changes cannot be recovered later.
     /// Returns a human-readable reason when the definition does not match, or an empty string when it does.
     String publicationDefinitionConflict(pqxx::nontransaction & tx) const;

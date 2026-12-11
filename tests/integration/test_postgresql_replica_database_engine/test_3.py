@@ -5251,23 +5251,27 @@ def test_explicit_tables_list_backup_with_shared_publication(started_cluster):
     # Two databases with explicit tables lists and unique replication consumer identifiers have separate
     # replication slots, but share the publication. `ATTACH TABLE` on one of them adds the table to the
     # shared publication. It is not a table of the other database, so after a restart the backup of the
-    # other database must not be refused because of it.
+    # other database must not be refused because of it. Likewise, a column list that the second database
+    # requests for a table that the first database does not replicate must not stop the first database
+    # after a restart.
     good = "shared_publication_good"
     later = "shared_publication_later"
-    for table in (good, later):
+    column_subset = "shared_publication_column_subset"
+    for table in (good, later, column_subset):
         pg_manager.create_postgres_table(table)
         instance.query(
             f"INSERT INTO postgres_database.{table} SELECT number, number FROM numbers(5)"
         )
 
     databases = ("shared_publication_db1", "shared_publication_db2")
-    for database in databases:
+    tables_lists = (good, f"{good},{column_subset}(key)")
+    for database, tables_list in zip(databases, tables_lists):
         pg_manager.create_materialized_db(
             ip=started_cluster.postgres_ip,
             port=started_cluster.postgres_port,
             materialized_database=database,
             settings=[
-                f"materialized_postgresql_tables_list = '{good}'",
+                f"materialized_postgresql_tables_list = '{tables_list}'",
                 "materialized_postgresql_use_unique_replication_consumer_identifier = 1",
             ],
         )
@@ -5277,6 +5281,9 @@ def test_explicit_tables_list_backup_with_shared_publication(started_cluster):
     check_tables_are_synchronized(instance, later, materialized_database=databases[0])
 
     instance.restart_clickhouse()
+    instance.query(
+        f"INSERT INTO postgres_database.{good} SELECT number, number FROM numbers(5, 5)"
+    )
     for database in databases:
         check_tables_are_synchronized(instance, good, materialized_database=database)
 
@@ -5286,7 +5293,7 @@ def test_explicit_tables_list_backup_with_shared_publication(started_cluster):
 
     for database in databases:
         pg_manager.drop_materialized_db(database)
-    for table in (good, later):
+    for table in (good, later, column_subset):
         pg_manager.execute(f"DROP TABLE {table}")
 
 
