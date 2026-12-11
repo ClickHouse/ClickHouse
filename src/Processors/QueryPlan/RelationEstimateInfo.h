@@ -4,6 +4,8 @@
 #include <string_view>
 #include <base/types.h>
 #include <fmt/format.h>
+#include <Storages/Statistics/ConditionSelectivityEstimator.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -15,7 +17,8 @@ enum class RowEstimateSource : UInt8
     NoSource,
     /// Real column statistics (or an exact row count).
     Statistics,
-    /// Estimated from the primary index because column statistics are missing.
+    /// Estimated from the primary index because column statistics are missing: the rows of the selected granules, an upper bound.
+    /// A step whose output can exceed the count turns it into `NoStatistics`.
     PrimaryIndex,
     /// No estimate could be derived at all while column statistics are missing.
     NoStatistics,
@@ -69,11 +72,13 @@ struct RelationEstimateInfo
     std::optional<UInt64> estimated_rows = {};
     RowEstimateSource source = RowEstimateSource::NoSource;
     bool imprecise_estimate = false;
+    bool rows_exact = false;
     /// A relation composed of sub-joins is rendered as the chain only, without its own estimate.
     bool composite = false;
+    UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};
 
     /// `name[source~rows]`, e.g. `a[no_stats~1000]`, `b[100]`, `c[hint~?]`.
-    String displayName() const
+    [[nodiscard]] String displayName() const
     {
         if (composite)
             return name;

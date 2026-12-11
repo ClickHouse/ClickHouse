@@ -2,6 +2,7 @@
 
 #if USE_ARROW
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/Formats/Impl/ArrowIPC/MessageReader.h>
 #include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
@@ -14,10 +15,8 @@
 #include <Formats/SchemaInferenceUtils.h>
 #include <IO/ReadBuffer.h>
 #include <IO/SeekableReadBuffer.h>
-#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WithFileSize.h>
-#include <IO/WriteBufferFromString.h>
 #include <IO/copyData.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
@@ -52,9 +51,9 @@ DataTypePtr wrapNothingInNullable(const DataTypePtr & type)
     if (type->hasCustomName())
         return type;
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(wrapNothingInNullable(array->getNestedType()));
+        return make_intrusive<DataTypeArray>(wrapNothingInNullable(array->getNestedType()));
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return std::make_shared<DataTypeMap>(map->getKeyType(), wrapNothingInNullable(map->getValueType()));
+        return make_intrusive<DataTypeMap>(map->getKeyType(), wrapNothingInNullable(map->getValueType()));
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
         DataTypes elements;
@@ -62,8 +61,8 @@ DataTypePtr wrapNothingInNullable(const DataTypePtr & type)
         for (const auto & element : tuple->getElements())
             elements.push_back(wrapNothingInNullable(element));
         if (tuple->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, tuple->getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, tuple->getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     }
     if (const auto * variant = typeid_cast<const DataTypeVariant *>(type.get()))
     {
@@ -72,7 +71,7 @@ DataTypePtr wrapNothingInNullable(const DataTypePtr & type)
         alternatives.reserve(variant->getVariants().size());
         for (const auto & alternative : variant->getVariants())
             alternatives.push_back(removeNullable(wrapNothingInNullable(alternative)));
-        return std::make_shared<DataTypeVariant>(alternatives);
+        return make_intrusive<DataTypeVariant>(alternatives);
     }
     return type;
 }
@@ -96,10 +95,10 @@ NamesAndTypesList ArrowIPCSchemaReader::readSchema()
     {
         /// The file format keeps its schema in the footer, which needs random access. Use the input
         /// directly only when it is genuinely seekable, the size is known, and `input_format_allow_seeks`
-        /// is not disabled (mirroring `asArrowFile` in the library reader); otherwise load it into memory.
+        /// is not disabled; otherwise load it into memory.
         SeekableReadBuffer * seekable = format_settings.seekable_read ? dynamic_cast<SeekableReadBuffer *>(&in) : nullptr;
-        std::unique_ptr<ReadBufferFromMemory> memory_buffer;
-        String file_data;
+        std::unique_ptr<ArrowIPC::InMemoryFile> file_data;
+        std::unique_ptr<SeekableReadBuffer> memory_buffer;
         size_t file_size = 0;
         std::optional<size_t> known_size;
         if (seekable)
@@ -118,13 +117,13 @@ NamesAndTypesList ArrowIPCSchemaReader::readSchema()
             in.readStrict(magic, sizeof(magic));
             if (std::string_view(magic, sizeof(magic)) != ARROW_FILE_MAGIC)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Not an Arrow file: the leading {} magic is missing", ARROW_FILE_MAGIC);
-            file_data.assign(magic, sizeof(magic));
-            WriteBufferFromString out(file_data, AppendModeTag{});
-            copyData(in, out);
-            out.finalize();
-            file_size = file_data.size();
-            memory_buffer = std::make_unique<ReadBufferFromMemory>(file_data.data(), file_data.size());
-            seekable = memory_buffer.get(); /// `ReadBufferFromMemory` is a `SeekableReadBuffer` (implicit upcast).
+            file_data = std::make_unique<ArrowIPC::InMemoryFile>();
+            file_data->write(magic, sizeof(magic));
+            copyData(in, *file_data);
+            file_data->finalize();
+            file_size = file_data->count();
+            memory_buffer = file_data->getSeekableReadBuffer();
+            seekable = memory_buffer.get();
         }
         ArrowIPC::ArrowFileFooter footer = ArrowIPC::readArrowFileFooter(*seekable, file_size);
         schema = std::move(footer.schema);
@@ -157,8 +156,18 @@ NamesAndTypesList ArrowIPCSchemaReader::readSchema()
         num_rows_in_file = total_rows;
     }
 
+    return ArrowIPC::inferColumns(schema, format_settings);
+}
+
+DataTypePtr ArrowIPC::removeNullableForInference(const DataTypePtr & type, const FormatSettings & format_settings)
+{
+    return wrapNothingInNullable(removeNullableRecursively(type, format_settings));
+}
+
+NamesAndTypesList ArrowIPC::inferColumns(const ArrowSchema & schema, const FormatSettings & format_settings)
+{
     /// GeoParquet geometry columns are inferred as their geo type (when the parser is enabled).
-    std::unordered_map<String, GeoColumnMetadata> geo_columns; // STYLE_CHECK_ALLOW_STD_CONTAINERS
+    UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> geo_columns;
     if (format_settings.parquet.allow_geoparquet_parser)
     {
         auto geo_it = schema.custom_metadata.find("geo");
@@ -205,13 +214,13 @@ NamesAndTypesList ArrowIPCSchemaReader::readSchema()
 
         /// A dictionary-encoded Arrow column is inferred as LowCardinality of its value type.
         if (field.dictionary && type->canBeInsideLowCardinality())
-            type = std::make_shared<DataTypeLowCardinality>(type);
+            type = make_intrusive<DataTypeLowCardinality>(type);
 
         /// `fieldToCHType` only applies the nullability mode to the top-level field; for `0`/`1` apply it
         /// recursively to nested types too, mirroring the library reader (which would otherwise infer a
         /// different nested schema for the same file and cache it under the same key).
         if (make_columns_nullable == 0)
-            type = wrapNothingInNullable(removeNullableRecursively(type, format_settings));
+            type = ArrowIPC::removeNullableForInference(type, format_settings);
         else if (make_columns_nullable == 1)
             type = makeNullableRecursively(type, format_settings);
 

@@ -2,6 +2,7 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterExplainQuery.h>
 
+#include <Analyzer/Utils.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <QueryPipeline/BlockIO.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -33,11 +34,15 @@
 #include <Functions/FunctionFactory.h>
 #include <Parsers/parseQuery.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Access/ContextAccess.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageView.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/Fragments/FragmentGraph.h>
+#include <Processors/QueryPlan/Fragments/FragmentGraphExplain.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
@@ -56,7 +61,9 @@
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/QueryPlan/Profiling/Analysis/AnalyzePlanStats.h>
+#include <Processors/QueryPlan/Profiling/Analysis/PlanAnalysisSnapshot.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
+#include <Processors/QueryPlan/Profiling/Capture/PlanWalk.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <QueryPipeline/printPipeline.h>
 
@@ -69,10 +76,12 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
+#include <Common/maskURIPassword.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
-#include <Interpreters/HypotheticalObjectStore.h>
-#include <Storages/MergeTree/WhatIfEstimator.h>
+#include <Interpreters/WhatIf/HypotheticalObjectStore.h>
+#include <Storages/MergeTree/WhatIf/WhatIfEstimator.h>
 
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
@@ -93,6 +102,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool explain_syntax_single_record;
+    extern const SettingsBool use_skip_indexes_on_data_read;
     extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool use_concurrency_control;
@@ -178,24 +188,17 @@ namespace
             if (TableFunctionFactory::instance().isTableFunctionName(func->name))
                 return;
 
-            String database_name = query_context->getCurrentDatabase();
-            String table_name = func->name;
-            if (func->isCompoundName())
+            auto is_parameterized_view = [](const StoragePtr & candidate)
             {
-                std::vector<std::string> parts;
-                splitInto<'.'>(parts, func->name);
-                if (parts.size() != 2)
-                    return;
-                database_name = parts[0];
-                table_name = parts[1];
-            }
+                const auto * view = candidate ? candidate->as<StorageView>() : nullptr;
+                return view && view->isParameterizedView();
+            };
 
-            auto storage = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, query_context);
-            if (!storage)
-                return;
-
-            const auto * storage_view = storage->as<StorageView>();
-            if (!storage_view || !storage_view->isParameterizedView())
+            auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(func->name, func->isCompoundName(), query_context);
+            StoragePtr storage;
+            if (!table_name.empty())
+                storage = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, query_context);
+            if (!is_parameterized_view(storage))
                 return;
 
             auto metadata = storage->getInMemoryMetadataPtr(query_context, false);
@@ -206,6 +209,11 @@ namespace
             /// `EXPLAIN SYNTAX` would fail for users that can query the view but not its inner
             /// tables. Leave the original parameterized call intact in that case.
             if (metadata->sql_security_type && metadata->sql_security_type != SQLSecurityType::INVOKER)
+                return;
+
+            /// The inlined body is the view definition, which needs `SHOW COLUMNS` on the view, as `SHOW CREATE` does.
+            const auto view_id = storage->getStorageID();
+            if (!query_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, view_id.getDatabaseName(), view_id.getTableName()))
                 return;
 
             auto view_query = metadata->getSelectQuery().inner_query->clone();
@@ -527,11 +535,11 @@ Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind
     if (kind == ASTExplainQuery::ExplainKind::QueryEstimates)
     {
         auto cols = NamesAndTypes{
-            {"database", std::make_shared<DataTypeString>()},
-            {"table", std::make_shared<DataTypeString>()},
-            {"parts", std::make_shared<DataTypeUInt64>()},
-            {"rows", std::make_shared<DataTypeUInt64>()},
-            {"marks", std::make_shared<DataTypeUInt64>()},
+            {"database", make_intrusive<DataTypeString>()},
+            {"table", make_intrusive<DataTypeString>()},
+            {"parts", make_intrusive<DataTypeUInt64>()},
+            {"rows", make_intrusive<DataTypeUInt64>()},
+            {"marks", make_intrusive<DataTypeUInt64>()},
         };
         return Block({
             {cols[0].type->createColumn(), cols[0].type, cols[0].name},
@@ -545,7 +553,7 @@ Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind
     Block res;
     ColumnWithTypeAndName col;
     col.name = "explain";
-    col.type = std::make_shared<DataTypeString>();
+    col.type = make_intrusive<DataTypeString>();
     col.column = col.type->createColumn();
     res.insert(col);
     return res;
@@ -644,6 +652,8 @@ struct QueryPlanSettings
             {"json", json},
             {"sorting", query_plan_options.sorting},
             {"distributed", query_plan_options.distributed},
+            {"fragments", query_plan_options.fragments},
+            {"tree", query_plan_options.tree},
             {"keep_logical_steps", keep_logical_steps},
             {"input_headers", query_plan_options.input_headers},
             {"column_structure", query_plan_options.column_structure},
@@ -712,17 +722,17 @@ struct ExplainSettings : public Settings
     using Settings::boolean_settings;
     using Settings::integer_settings;
 
-    bool has(const std::string & name_) const
+    [[nodiscard]] bool has(const std::string & name_) const
     {
         return hasBooleanSetting(name_) || hasIntegerSetting(name_);
     }
 
-    bool hasBooleanSetting(const std::string & name_) const
+    [[nodiscard]] bool hasBooleanSetting(const std::string & name_) const
     {
         return boolean_settings.count(name_) > 0;
     }
 
-    bool hasIntegerSetting(const std::string & name_) const
+    [[nodiscard]] bool hasIntegerSetting(const std::string & name_) const
     {
         return integer_settings.count(name_) > 0;
     }
@@ -745,7 +755,7 @@ struct ExplainSettings : public Settings
         it->second.get() = value;
     }
 
-    std::string getSettingsList() const
+    [[nodiscard]] std::string getSettingsList() const
     {
         std::string res;
         for (const auto & setting : boolean_settings)
@@ -1032,8 +1042,8 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
     result->query_plan_options = analyze_settings.query_plan_options;
     result->time = analyze_settings.query_plan_options.time;
 
-    /// This is the only place that turns join statistics on, and it must happen before any interpreter
-    /// is built. Every join of the query reads the mode from the context, so joins in nested plans get it as well.
+    /// Turns join statistics on for this query. It must happen before any interpreter is built: every
+    /// join of the query reads the mode from the context, so joins in nested plans get it as well.
     planning_context->setJoinAnalyzeMode(
         result->query_plan_options.matches ? JoinAnalyzeMode::Exact : JoinAnalyzeMode::Derived);
 
@@ -1097,7 +1107,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
     if (ast.getKind() != ASTExplainQuery::Analyze)
     {
-        explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
+        /// `EXPLAIN WHATIF` turns the setting off only for its baseline plan: the optimizer weighs a projection as the query runs
+        if (ast.getKind() != ASTExplainQuery::WhatIf)
+            explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
         explain_query_context->setSetting("use_query_condition_cache", false);
     }
 
@@ -1114,7 +1126,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 ExpandParameterizedViewsMatcher::Data expand_views_data(query_context);
                 ExpandParameterizedViewsVisitor(expand_views_data).visit(query);
 
-                ExplainAnalyzedSyntaxVisitor::Data data(query_context, /*run_passes=*/ true, /*passes=*/ -1, /*only_analyze=*/ true);
+                ExplainAnalyzedSyntaxVisitor::Data data(query_context, /*run_passes=*/ true, /*passes=*/ -1, /*only_analyze=*/ false);
                 ExplainAnalyzedSyntaxVisitor(data).visit(query);
             }
 
@@ -1198,6 +1210,46 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
             auto settings = checkAndGetSettings<QueryPlanSettings>(ast_settings, pretty_version);
 
+            if (settings.query_plan_options.tree)
+            {
+                if (settings.query_plan_options.fragments)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Option 'tree' is not supported with option 'fragments'");
+                if (settings.json)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Option 'tree' is not supported with option 'json'");
+                if (settings.query_plan_options.distributed)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Option 'tree' is not supported with option 'distributed'");
+                if (!settings.optimize)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option 'tree' requires option 'optimize'");
+            }
+
+            if (settings.query_plan_options.fragments)
+            {
+                if (settings.query_plan_options.distributed)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Option 'fragments' is not supported with option 'distributed'");
+                if (!settings.optimize)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option 'fragments' requires option 'optimize'");
+            }
+
+            /// The `json = 1` document: a one-element array holding `element`, written as one record. `fragments = 1`
+            /// writes its keys in camelCase, the keys of the steps too, so a reader of it sees one style.
+            const auto write_json = [&](std::unique_ptr<JSONBuilder::JSONMap> element, bool camel_case_keys)
+            {
+                auto plan_array = std::make_unique<JSONBuilder::JSONArray>();
+                plan_array->add(std::move(element));
+
+                auto format_settings = getFormatSettings(query_context);
+                format_settings.json.quote_64bit_integers = false;
+                /// Unescaped, so that the masking of the output recognizes the URLs in it.
+                format_settings.json.escape_forward_slashes = false;
+
+                JSONBuilder::FormatSettings json_format_settings{.settings = format_settings, .camel_case_keys = camel_case_keys};
+                JSONBuilder::FormatContext format_context{.out = buf};
+
+                plan_array->format(json_format_settings, format_context);
+
+                single_record = true;
+            };
+
             QueryPlan plan;
 
             ContextPtr context;
@@ -1218,8 +1270,40 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 auto optimization_settings = QueryPlanOptimizationSettings(context);
                 optimization_settings.keep_logical_steps = settings.keep_logical_steps;
                 optimization_settings.is_explain = true;
+                optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
                 plan.optimize(optimization_settings);
+
+                if (settings.query_plan_options.fragments || settings.query_plan_options.tree)
+                {
+                    const size_t max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
+                    const auto build_explain = [&](const FragmentGraph & graph)
+                    {
+                        if (settings.json)
+                            write_json(explainAsFragmentsJSON(graph, settings.query_plan_options), /*camel_case_keys=*/ true);
+                        else if (settings.query_plan_options.tree)
+                            explainAsTree(graph, buf, settings.query_plan_options, max_step_description_length);
+                        else
+                            explainAsFragments(graph, buf, settings.query_plan_options, max_step_description_length);
+                    };
+                    if (plan.staysDistributed())
+                    {
+                        /// The distributed_plan_cut consumes the plan since `EXPLAIN` owns this plan and discards it after printing.
+                        /// `distributed_plan_cut` must outlive `graph`, whose fragments point to the plans of its stages.
+                        auto distributed_plan_cut = plan.cutIntoDistributedPlan(optimization_settings);
+                        auto query_plan_as_fragment_graph = buildFragmentGraph(distributed_plan_cut.distributed_plan);
+                        build_explain(query_plan_as_fragment_graph);
+                    }
+                    else
+                    {
+                        std::optional<String> fallback_reason;
+                        if (plan.didFallBackToLocal())
+                            fallback_reason = plan.getDistributedPlanFallbackReason();
+                        auto query_plan_as_fragment_graph = buildSingleFragmentGraph(plan, std::move(fallback_reason));
+                        build_explain(query_plan_as_fragment_graph);
+                    }
+                    break;
+                }
             }
 
             if (settings.json)
@@ -1230,18 +1314,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 /// Add extra layers to make plan look more like from postgres.
                 auto plan_map = std::make_unique<JSONBuilder::JSONMap>();
                 plan_map->add("Plan", plan.explainPlan(settings.query_plan_options));
-                auto plan_array = std::make_unique<JSONBuilder::JSONArray>();
-                plan_array->add(std::move(plan_map));
-
-                auto format_settings = getFormatSettings(query_context);
-                format_settings.json.quote_64bit_integers = false;
-
-                JSONBuilder::FormatSettings json_format_settings{.settings = format_settings};
-                JSONBuilder::FormatContext format_context{.out = buf};
-
-                plan_array->format(json_format_settings, format_context);
-
-                single_record = true;
+                write_json(std::move(plan_map), /*camel_case_keys=*/ false);
             }
             else
                 plan.explainPlan(buf, settings.query_plan_options, 0, query_context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
@@ -1266,6 +1339,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
                 auto optimization_settings = QueryPlanOptimizationSettings(context);
                 optimization_settings.is_explain = true;
+                optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
                 auto pipeline = plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
 
@@ -1304,6 +1378,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                     /* no_destination */ false,
                     /* async_insert */ false,
                     is_initial_insert);
+                insert.setExplainOnly(true);
                 auto io = insert.execute();
                 printPipeline(io.pipeline.getProcessors(), buf);
                 // we do not need it anymore, it would not be executed
@@ -1334,7 +1409,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             // Collect the selected marks, rows, parts during build query pipeline.
             // Hold on to the returned QueryPipelineBuilderPtr because `plan` may have pointers into
             // it (through QueryPlanResourceHolder).
-            auto builder = plan.buildQueryPipeline(QueryPlanOptimizationSettings(context), BuildQueryPipelineSettings(context));
+            auto optimization_settings = QueryPlanOptimizationSettings(context);
+            optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
+            auto builder = plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
 
             plan.explainEstimate(res_columns);
             insert_buf = false;
@@ -1393,7 +1470,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             /// previously done here), so invalid settings are still rejected, just without re-parsing.
             /// EXPLAIN ANALYZE executes the inner SELECT, so quota and result limits must follow the same
             /// rules as running that SELECT directly; the inner interpreter resolves the effective
-            /// ignore_quota / ignore_limits during planning (e.g. exempt system tables such as `system.one`).
+            /// ignore_quota / ignore_limits during planning (e.g. `system.one` is exempt from the quota).
             auto & analyzed = getAnalyzedInnerQuery();
 
             /// A query that fell back to local execution is a plain local query and is analyzable.
@@ -1433,7 +1510,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             /// Build the per-plan pretty-names registry now: buildQueryPipeline below moves the ActionsDAGs
             /// out of the plan steps, so the names must be snapshotted before the pipeline consumes the plan.
             /// EXPLAIN ANALYZE rejects distributed plans above, so this covers the whole plan tree.
-            PrettyNamesPerPlan precomputed_pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(plan);
+            PrettyNamesPerPlan precomputed_pretty_names
+                = QueryPlanFormat::buildPrettyNamesPerPlan(plan, /*only_built_child_plans=*/ false);
 
             plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
 
@@ -1482,7 +1560,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
                 planning_ns += watch.elapsed();
 
-                step_profiler = std::make_shared<StepProfiler>(plan, analyzed.time);
+                const PlanWalk walk = PlanWalk::of(plan, /*only_built_child_plans=*/ false);
+                chassert(!walk.has_step_without_index, "a step of a query was built outside of its thread group");
+                step_profiler = std::make_shared<StepProfiler>(walk, analyzed.time);
                 pipeline.setStepProfiler(step_profiler);
 
                 CompletedPipelineExecutor executor(pipeline);
@@ -1503,7 +1583,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             UInt64 read_bytes  = analyze_thread_group->performance_counters[ProfileEvents::SelectedBytes];
             Int64  peak_memory = analyze_thread_group->memory_tracker.getPeak();
 
-            AnalyzeStepsStats steps_to_stats(pipeline, plan, *step_profiler, watch.getStart(), execute_ns);
+            AnalyzeStepsStats steps_to_stats(pipeline, *step_profiler, watch.getStart(), execute_ns);
 
             formatHeaderExplainAnalyze(
                 total_time_ns, planning_ns, execute_ns, steps_to_stats.executionTimeBreakdown(), read_rows, read_bytes, peak_memory, buf);
@@ -1521,10 +1601,26 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     buf.finalize();
     if (insert_buf)
     {
+        /// The visitors above hide declared secrets. Credentials anywhere else, like in a URL
+        /// that a plan step prints, and the text that `query_masking_rules` match are hidden
+        /// like in an exception message: the configured rules first, then the built-in masking.
+        std::optional<String> masked;
+        if (!canDisplaySecrets(query_context))
+        {
+            if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(buf.str()))
+            {
+                masked = buf.str();
+                masker->wipeSensitiveData(*masked);
+                maskCredentialsInText(*masked);
+            }
+            else
+                masked = maskCredentialsInText(std::string_view(buf.str()));
+        }
+        const String & text = masked ? *masked : buf.str();
         if (single_record)
-            res_columns[0]->insertData(buf.str().data(), buf.str().size());
+            res_columns[0]->insertData(text.data(), text.size());
         else
-            fillColumn(*res_columns[0], buf.str());
+            fillColumn(*res_columns[0], text);
     }
 
     return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(sample_block.cloneWithColumns(std::move(res_columns)))));

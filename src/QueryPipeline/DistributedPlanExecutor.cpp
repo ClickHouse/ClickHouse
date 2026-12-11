@@ -17,6 +17,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
+#include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation.h>
@@ -25,6 +26,7 @@
 #include <QueryPipeline/printPipeline.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/TemporaryFiles.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
@@ -51,9 +53,11 @@
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Processors/Transforms/MergeRuntimeFiltersTransform.h>
 #include <Interpreters/Cluster.h>
+#include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QuerySchedulingGroup.h>
 #include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/executeQuery.h>
 #include <Common/Exception.h>
@@ -99,10 +103,12 @@ namespace Setting
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsUInt64 distributed_plan_workers_num;
+    extern const SettingsUInt64 distributed_plan_exchange_max_held_state_packet_bytes;
     extern const SettingsString distributed_plan_worker_cluster;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsBool use_concurrency_control;
+    extern const SettingsMaxThreads max_threads;
 }
 
 namespace ErrorCodes
@@ -132,7 +138,7 @@ public:
     {
     }
 
-    Field getParameter(const String & name) const override
+    [[nodiscard]] Field getParameter(const String & name) const override
     {
         auto it = parameters.parameters.find(name);
         if (it == parameters.parameters.end())
@@ -611,7 +617,7 @@ public:
     }
 
 private:
-    IExchangeLookup & lookupFor(const String & exchange_id) const
+    [[nodiscard]] IExchangeLookup & lookupFor(const String & exchange_id) const
     {
         auto it = exchanges.find(exchange_id);
         if (it == exchanges.end())
@@ -629,7 +635,7 @@ private:
     ExchangeLookupPtr streaming_exchange_lookup;
 };
 
-/// Cleans up temporary files produced by distributed query execution.
+/// Removes the temporary files of a distributed query when the query pipeline is destroyed.
 class TemporaryFilesInObjectStorageCleaner : public ICustomResourceHolder
 {
 public:
@@ -643,28 +649,17 @@ public:
 
     ~TemporaryFilesInObjectStorageCleaner() override
     {
-        /// TODO: add them to some background cleanup queue to avoid garbage in case of exceptions?
         try
         {
-            cleanup();
+            StoredObjects objects;
+            for (const auto & file_name : temporary_files)
+                objects.emplace_back(object_storage_path + "/" + file_name, file_name);
+            DistributedQueryTemporaryFilesRemover::instance().remove(object_storage, object_storage_path, std::move(objects));
         }
         catch (...)
         {
             tryLogCurrentException(__PRETTY_FUNCTION__);
         }
-    }
-
-    void cleanup()
-    {
-        StoredObjects all_objects;
-        for (const auto & file_name : temporary_files)
-        {
-            StoredObject object(object_storage_path + "/" + file_name, file_name);
-            all_objects.emplace_back(std::move(object));
-        }
-        LOG_TRACE(getLogger("TemporaryFilesInObjectStorageCleaner"), "Removing temporary files at path {} : [{}]",
-            object_storage_path, fmt::join(temporary_files, ", "));
-        object_storage->removeObjectsIfExist(all_objects);
     }
 
 private:
@@ -783,7 +778,8 @@ ExchangeLookupPtr createExchangeLookup(
     /// the query context (empty when connection authentication is not configured).
     auto streaming_exchanges = createStreamingExchangeLookup(
         query_id, ExchangeConnections::instance(), sources_with_ports, std::move(cancellation), /*auth_token=*/ String{},
-        streamingExchangeCompressionCodec(context->getSettingsRef()));
+        streamingExchangeCompressionCodec(context->getSettingsRef()),
+        context->getSettingsRef()[Setting::distributed_plan_exchange_max_held_state_packet_bytes]);
     return std::make_shared<AllKindsExchangeLookup>(exchanges_, persisted_exchanges, streaming_exchanges);
 #else
     UNUSED(exchange_stream_sources, context, cancellation);
@@ -831,9 +827,8 @@ public:
         try
         {
             branch->thread = ThreadFromGlobalPool(
-                [branch, filter_name, thread_group = CurrentThread::getGroup(), log = logger]
+                attachedJob(ThreadName::DISTRIBUTED_QUERY_TASK, [branch, filter_name, log = logger]
                 {
-                    ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
                     try
                     {
                         fiu_do_on(FailPoints::distributed_plan_runtime_filter_receive_branch_fails_before_connect,
@@ -853,7 +848,7 @@ public:
                                 "Receive branch for runtime filter '{}' failed; the filter is skipped and rows pass unfiltered",
                                 filter_name));
                     }
-                });
+                }));
         }
         catch (...)
         {
@@ -998,6 +993,14 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     {
         QueryPlan query_plan = deserializeQueryPlan(task_description.serialized_query_plan, context);
 
+        if (context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis] && !task.runtime_filter_descriptors.empty())
+        {
+            NameSet delivered_filter_ids;
+            for (const auto & descriptor : task.runtime_filter_descriptors)
+                delivered_filter_ids.insert(descriptor.filter_key);
+            QueryPlanOptimizations::collectDeliveredJoinRuntimeFilters(*query_plan.getRootNode(), delivered_filter_ids);
+        }
+
         /// A deserialized plan carries neither the thread limit nor the concurrency-control flag,
         /// so both come from the query's settings.
         query_plan.setMaxThreads(pipeline_settings.max_threads);
@@ -1116,34 +1119,72 @@ static String getTemporaryFilesPath(const String & unique_temp_file_path, Contex
     return unique_temp_file_path;
 }
 
+/// All queries share one object storage, so one removal request can hold the files of several queries. It is made
+/// with the global context: the settings of one query must not change the storage of the other queries.
+/// The global context also owns it. A global variable must not: it would be destroyed at exit, after the AWS SDK
+/// is shut down, and the storage can be S3.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context)
 {
     const auto & config = context->getConfigRef();
     String config_prefix = "distributed_query.temporary_files_storage";
     String object_storage_path = getTemporaryFilesPath(unique_temp_file_path, context);
-    if (config.has(config_prefix))
+    if (!config.has(config_prefix))
+        return {nullptr, object_storage_path};
+
+    auto global_context = context->getGlobalContext();
+    auto object_storage = global_context->getOrCreateDistributedQueryTemporaryFilesStorage([&]
     {
-        ObjectStoragePtr object_storage = ObjectStorageFactory::instance().create("distributed_query_temp_files", config, config_prefix, context, /*run_access_check=*/true, /*run_local_paths_check=*/false, RemoteHostFilterCheck::None);
-        return {object_storage, object_storage_path};
-    }
-    return {nullptr, object_storage_path};
+        return ObjectStorageFactory::instance().create(
+            "distributed_query_temp_files", config, config_prefix, global_context,
+            /*run_access_check=*/true, /*run_local_paths_check=*/false, RemoteHostFilterCheck::None);
+    });
+    return {object_storage, object_storage_path};
 }
 
 /// `initial_query_id` is shared by every fragment of a plan, and is empty when the client itself sent a secondary query.
+/// The settings a task runs with on a worker. `max_threads` describes the initiator's machine when it is `auto` or
+/// comes from the user's settings profile, so then the worker uses its own; only a value the user set over the
+/// profile caps the worker.
+static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
+{
+    SettingsChanges changes = context->getSettingsRef().changes();
+    const auto & max_threads = context->getSettingsRef()[Setting::max_threads];
+
+    bool user_capped_max_threads = !max_threads.is_auto;
+    if (user_capped_max_threads)
+    {
+        for (const auto & change : context->getAccess()->getDefaultSettings())
+            if (change.name == "max_threads")
+                user_capped_max_threads = SettingFieldMaxThreads(change.value).value != max_threads.value;
+    }
+
+    if (!user_capped_max_threads)
+        std::erase_if(changes, [](const SettingChange & change) { return change.name == "max_threads"; });
+    return changes;
+}
+
 static String logicalQueryId(const ClientInfo & client_info)
 {
     return client_info.initial_query_id.empty() ? client_info.current_query_id : client_info.initial_query_id;
+}
+
+ContextMutablePtr makeLocalTaskContext(const ContextPtr & context)
+{
+    /// Run each task as an independent query fragment with its own query context and thread group,
+    /// matching the worker path. Attaching the task context to this thread (instead of sharing the
+    /// initiator's) gives the task its own per-query state, such as the runtime filter lookup.
+    auto task_context = Context::createCopy(context);
+    task_context->makeQueryContext();
+    /// The task is a part of the initiator's query, so it is scheduled together with it.
+    task_context->setParentSchedulingGroup(context->getSchedulingGroup());
+    return task_context;
 }
 
 static void executeTask(const UUID & unique_query_id, const DistributedQueryTaskDescription & task, ContextPtr context, DistributedQueryCancellationPtr cancellation)
 {
     auto [object_storage, object_storage_path] = getObjectStorageForTemporaryFiles(toString(unique_query_id), context);
 
-    /// Run each task as an independent query fragment with its own query context and thread group,
-    /// matching the worker path. Attaching the task context to this thread (instead of sharing the
-    /// initiator's) gives the task its own per-query state, such as the runtime filter lookup.
-    auto task_context = Context::createCopy(context);
-    task_context->makeQueryContext();
+    auto task_context = makeLocalTaskContext(context);
 
     {
         ClientInfo client_info = task_context->getClientInfo();
@@ -1300,7 +1341,7 @@ protected:
 
     /// Merge tasks end soon after their inputs here, so waiting for them is cheap and reports
     /// their errors.
-    bool waitsForFilterOnlyStages() const override { return true; }
+    [[nodiscard]] bool waitsForFilterOnlyStages() const override { return true; }
 
 private:
     /// Rethrow the exception of any already-finished failed task across all stages, without blocking.
@@ -1832,6 +1873,12 @@ protected:
                     if (task_status.status == "Failing")
                         recordTaskFailureOnce(task, task_status);
                 }
+                catch (const Poco::TimeoutException &)
+                {
+                    /// A cleanup poll has a short receive timeout, so a slow worker is expected to exceed it.
+                    tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("waitForTaskTerminal {} on {}", task.task_id, task.endpoint_uri), LogsLevel::warning);
+                    return std::nullopt;
+                }
                 catch (...)
                 {
                     tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("waitForTaskTerminal {} on {}", task.task_id, task.endpoint_uri));
@@ -2027,7 +2074,7 @@ protected:
         task_description.initial_query_id = logicalQueryId(context->getClientInfo());
         task_description.serialized_query_plan = serializeQueryPlan(stage.query_plan_fragment, context);
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
-        task_description.settings_changes = context->getSettingsRef().changes();
+        task_description.settings_changes = getTaskSettingsChanges(context);
 
         /// Ask for worker logs only when the initiator has a queue to receive them (e.g. not over
         /// HTTP without a framing format); the worker attaches its log collector accordingly.

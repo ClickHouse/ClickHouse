@@ -26,30 +26,30 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionSeriesOutliersDetectTukey>(); }
 
-    std::string getName() const override { return name; }
+    [[nodiscard]] std::string getName() const override { return name; }
 
-    bool isVariadic() const override { return true; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
 
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "(Array, [const Float, const Float, const NativeNumber]) -> Array(Float64)";
     }
 
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3}; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3}; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         ColumnPtr col = arguments[0].column;
         const ColumnArray & col_arr = checkAndGetColumn<ColumnArray>(*col);
 
         const IColumn & arr_data = col_arr.getData();
-        const ColumnArray::Offsets & arr_offsets = col_arr.getOffsets();
+        ColumnArray::OffsetsView arr_offsets = col_arr.getOffsets();
 
         ColumnPtr col_res;
         if (input_rows_count == 0)
@@ -98,7 +98,7 @@ private:
     template <typename T>
     bool executeNumber(
         const IColumn & arr_data,
-        const ColumnArray::Offsets & arr_offsets,
+        ColumnArray::OffsetsView arr_offsets,
         Float64 min_percentile,
         Float64 max_percentile,
         Float64 k,
@@ -108,7 +108,7 @@ private:
         if (!src_data_concrete)
             return false;
 
-        const PaddedPODArray<T> & src_vec = src_data_concrete->getData();
+        PaddedSpan<const T> src_vec = src_data_concrete->getData();
 
         auto outliers = ColumnFloat64::create();
         auto & outlier_data = outliers->getData();

@@ -18,6 +18,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -49,6 +50,13 @@ Field convertFieldTo(const Field & src)
 template <is_decimal DecimalT>
 Field convertFieldTo(const Field & src, UInt32 scale)
 {
+    /// The scale comes from the type name as text, which is not checked by `DataTypeFactory`. An
+    /// out-of-range scale later overruns a fixed-size buffer in `writeDecimalFractional`, so reject
+    /// it here, matching `readDecimalFieldBinary` and `DataTypeDecimalBase`.
+    if (scale > DecimalUtils::max_precision<DecimalT>)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale {} is out of bounds (max scale: {})",
+                        scale, DecimalUtils::max_precision<DecimalT>);
+
     if (src.getType() == Field::TypeToEnum<DecimalField<DecimalT>>::value
         && src.safeGet<DecimalField<DecimalT>>().getScale() == scale)
         return src;
@@ -80,6 +88,8 @@ Field parseLiteralCastedTo(const Field & literal_value, std::string_view type_na
         return convertFieldTo<Decimal128>(literal_value, scale);
     if (tryParseDecimalTypeName(type_name, "Decimal256", scale))
         return convertFieldTo<Decimal256>(literal_value, scale);
+    if (tryParseDecimalTypeName(type_name, "Decimal512", scale))
+        return convertFieldTo<Decimal512>(literal_value, scale);
 
     if (type_name == "Bool")
         return convertFieldTo<bool>(literal_value);
@@ -100,6 +110,10 @@ Field parseLiteralCastedTo(const Field & literal_value, std::string_view type_na
         return convertFieldTo<Int256>(literal_value);
     if (type_name == "UInt256")
         return convertFieldTo<UInt256>(literal_value);
+    if (type_name == "Int512")
+        return convertFieldTo<Int512>(literal_value);
+    if (type_name == "UInt512")
+        return convertFieldTo<UInt512>(literal_value);
 
     if (type_name == "UUID")
         return convertFieldTo<UUID>(literal_value);

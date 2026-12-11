@@ -1,4 +1,5 @@
 #include <Processors/Formats/Impl/TemplateRowInputFormat.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/verbosePrintString.h>
 #include <Formats/EscapingRuleUtils.h>
@@ -72,7 +73,7 @@ TemplateRowInputFormat::TemplateRowInputFormat(SharedHeader header_, std::unique
       format_reader(std::make_unique<TemplateFormatReader>(*buf, ignore_spaces_, format, row_format, row_between_delimiter, settings))
 {
     /// Validate format string for rows
-    std::vector<UInt8> column_in_format(header_->columns(), false);
+    VectorWithMemoryTracking<UInt8> column_in_format(header_->columns(), false);
     for (size_t i = 0; i < row_format.columnsCount(); ++i)
     {
         const auto & column_index = row_format.format_idx_to_column_idx[i];
@@ -227,7 +228,7 @@ bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & col
         else
         {
             static const String skipped_column_str = "<SKIPPED COLUMN>";
-            static const DataTypePtr skipped_column_type = std::make_shared<DataTypeNothing>();
+            static const DataTypePtr skipped_column_type = make_intrusive<DataTypeNothing>();
             static const MutableColumnPtr skipped_column = skipped_column_type->createColumn();
             if (!deserializeFieldAndPrintDiagnosticInfo(skipped_column_str, skipped_column_type, *skipped_column, out, i))
                 return false;
@@ -295,6 +296,8 @@ void TemplateRowInputFormat::resetParser()
     RowInputFormatWithDiagnosticInfo::resetParser();
     end_of_stream = false;
     row_between_delimiter_already_skipped = false;
+    settings.csv.delimiter = default_csv_delimiter;
+    settings.csv.custom_delimiter.clear();
 }
 
 void TemplateRowInputFormat::setReadBuffer(ReadBuffer & in_)
@@ -345,6 +348,8 @@ TemplateFormatReader::TemplateFormatReader(
                 format.throwInvalidFormat("XML deserialization is not supported", i);
         }
     }
+    if (!has_data)
+        format.throwInvalidFormat("${data} must occur in the format string for result set", format.columnsCount());
 
     /// Validate format string for rows
     for (size_t i = 0; i < row_format.columnsCount(); ++i)
@@ -610,7 +615,7 @@ void registerInputFormatTemplate(FormatFactory & factory)
                 fillResultSetFormat(settings),
                 fillRowFormat(settings, idx_getter, true),
                 settings.template_settings.row_between_delimiter);
-        });
+        }, /*supports_reset_parser=*/ true);
     }
 
     factory.setDocumentation("Template", Documentation{
@@ -907,7 +912,7 @@ void registerTemplateSchemaReader(FormatFactory & factory)
             ParsedTemplateFormatString row_format;
             if (!settings.template_settings.row_format.empty())
                 row_format = fillRowFormat(settings, idx_getter, false);
-            std::unordered_set<FormatSettings::EscapingRule> visited_escaping_rules;
+            UnorderedSetWithMemoryTracking<FormatSettings::EscapingRule> visited_escaping_rules;
             String result = fmt::format("row_format={}, resultset_format={}, row_between_delimiter={}",
                 settings.template_settings.row_format,
                 settings.template_settings.resultset_format,

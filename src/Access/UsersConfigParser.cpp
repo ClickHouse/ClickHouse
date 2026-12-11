@@ -13,11 +13,14 @@
 #include <Dictionaries/IDictionary.h>
 #include <Common/Config/ConfigReloader.h>
 #include <Common/Logger.h>
+#include <Common/MD5.h>
 #include <Common/logger_useful.h>
 #include <Common/SSHWrapper.h>
+#include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Common/transformEndianness.h>
+#include <IO/ReadHelpers.h>
 #include <Core/Settings.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/Access/ASTGrantQuery.h>
@@ -25,13 +28,15 @@
 #include <Parsers/Access/ParserGrantQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Poco/MD5Engine.h>
+#include <Poco/Util/XMLConfiguration.h>
+#include <Poco/String.h>
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
 #include <cstring>
 #include <base/FnTraits.h>
 #include <base/range.h>
+#include <optional>
 #include <string_view>
 #include <unordered_set>
 #include <boost/container/flat_set.hpp>
@@ -50,6 +55,51 @@ namespace ErrorCodes
 
 namespace
 {
+    /// The name of an access entity (and of a database or a table in a row policy) comes from a config key.
+    /// The keys returned by `Poco::Util::AbstractConfiguration::keys` are escaped, because a dot, an opening square bracket,
+    /// and a backslash have a special meaning in a key (see `Poco::Util::XMLConfiguration::escapeKey`).
+    /// This function removes the escaping to get the name.
+    String getNameFromConfigKey(const String & key)
+    {
+        return Poco::Util::XMLConfiguration::unescapeKey(key);
+    }
+
+    /// The key of a repeated element ends with its index (`name[1]`), which is not a part of the name of the element.
+    /// Returns the key without the index. An escaped square bracket is a part of the name.
+    String removeIndexFromConfigKey(const String & key)
+    {
+        for (size_t pos = 0; pos < key.size(); ++pos)
+        {
+            if (key[pos] == '\\')
+                ++pos;
+            else if (key[pos] == '[')
+                return key.substr(0, pos);
+        }
+        return key;
+    }
+
+    /// Resolves a reference to an entity defined in `users.xml` against the set of IDs of such entities.
+    /// Entities are now stored under their names, but a config written for an older server may
+    /// reference them by the old name (e.g. `<profile>my\.profile</profile>`, see `UsersConfigParser::getLegacyName`)
+    /// as a work-around for the previously-stored escaped name. To stay backward compatible we accept both spellings:
+    /// the name first, then the old name. Returns `std::nullopt` when neither spelling is present in `allowed_ids`.
+    std::optional<UUID> resolveIDFromUsersConfig(
+        AccessEntityType type, const String & name, const std::unordered_set<UUID> & allowed_ids)
+    {
+        auto id = UsersConfigParser::generateID(type, name);
+        if (allowed_ids.contains(id))
+            return id;
+
+        if (auto actual_name = UsersConfigParser::tryGetNameFromLegacyName(name))
+        {
+            id = UsersConfigParser::generateID(type, *actual_name);
+            if (allowed_ids.contains(id))
+                return id;
+        }
+
+        return std::nullopt;
+    }
+
     template <typename T>
     void parseGrant(T & entity, const String & string_query, const std::unordered_set<UUID> & role_ids_from_users_config, const AccessControl & access_control, LoggerPtr log)
     {
@@ -81,7 +131,26 @@ namespace
         for (auto & element : query.access_rights_elements)
         {
             if (query.is_revoke)
-                entity.access.revoke(element);
+            {
+                try
+                {
+                    entity.access.revoke(element);
+                }
+                catch (const Exception & e)
+                {
+                    /// Such a filter can't be revoked separately: revoke without it, as before, so existing configs keep their meaning.
+                    if (!element.hasFilter() || e.code() != ErrorCodes::BAD_ARGUMENTS)
+                        throw;
+                    LOG_WARNING(
+                        log,
+                        "Grant query '{}' of {}: {}. Revoking without the filter",
+                        string_query,
+                        entity.formatTypeWithName(),
+                        e.message());
+                    element.filter.clear();
+                    entity.access.revoke(element);
+                }
+            }
             else
                 entity.access.grant(element);
         }
@@ -94,13 +163,19 @@ namespace
 
             for (const auto & role_name : role_names)
             {
-                auto role_id = UsersConfigParser::generateID(AccessEntityType::ROLE, role_name);
-                if (!role_ids_from_users_config.contains(role_id))
+                UUID role_id;
+                if (auto resolved_id = resolveIDFromUsersConfig(AccessEntityType::ROLE, role_name, role_ids_from_users_config))
                 {
-                    if (const auto role = access_control.find<Role>(role_name))
-                        role_id = *role;
-                    else
-                        LOG_WARNING(log, "Role {} is not defined and will be ignored for grant query '{}'.", role_name, string_query);
+                    role_id = *resolved_id;
+                }
+                else if (const auto role = access_control.find<Role>(role_name))
+                {
+                    role_id = *role;
+                }
+                else
+                {
+                    role_id = UsersConfigParser::generateID(AccessEntityType::ROLE, role_name);
+                    LOG_WARNING(log, "Role {} is not defined and will be ignored for grant query '{}'.", role_name, string_query);
                 }
 
                 roles_to_grant.push_back(role_id);
@@ -122,7 +197,7 @@ namespace
     {
         static const std::unordered_set<std::string_view> auth_type_keys = {
             "no_password", "password", "password_sha256_hex", "password_scram_sha256_hex",
-            "password_double_sha1_hex", "ldap", "kerberos", "ssl_certificates",
+            "password_double_sha1_hex", "password_bcrypt_hash", "ldap", "kerberos", "ssl_certificates",
             "ssh_keys", "http_authentication"
         };
         Poco::Util::AbstractConfiguration::Keys user_keys;
@@ -173,6 +248,9 @@ namespace
         const auto password_double_sha1_hex_config = auth_method_path + ".password_double_sha1_hex";
         bool has_password_double_sha1_hex = config.has(password_double_sha1_hex_config);
 
+        const auto password_bcrypt_hash_config = auth_method_path + ".password_bcrypt_hash";
+        bool has_password_bcrypt_hash = config.has(password_bcrypt_hash_config);
+
         const auto ldap_config = auth_method_path + ".ldap";
         bool has_ldap = config.has(ldap_config);
 
@@ -189,7 +267,8 @@ namespace
         bool has_http_auth = config.has(http_auth_config);
 
         size_t num_authentication_types = has_no_password + has_password_plaintext + has_password_sha256_hex + has_password_double_sha1_hex
-            + has_ldap + has_kerberos + has_certificates + has_ssh_keys + has_http_auth + has_scram_password_sha256_hex;
+            + has_password_bcrypt_hash + has_ldap + has_kerberos + has_certificates + has_ssh_keys + has_http_auth
+            + has_scram_password_sha256_hex;
 
         if (num_authentication_types > 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -198,8 +277,9 @@ namespace
 
         if (num_authentication_types < 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "At least one authentication type (one of 'password', "
-                "'password_sha256_hex', 'password_scram_sha256_hex', 'password_double_sha1_hex', 'no_password', 'ldap', 'kerberos', "
-                "'ssl_certificates', 'ssh_keys', 'http_authentication') must be specified for user {} in path {}.", user_name, auth_method_path);
+                "'password_sha256_hex', 'password_scram_sha256_hex', 'password_double_sha1_hex', 'password_bcrypt_hash', 'no_password', "
+                "'ldap', 'kerberos', 'ssl_certificates', 'ssh_keys', 'http_authentication') must be specified for user {} in path {}.",
+                user_name, auth_method_path);
 
         AuthenticationData auth_data;
 
@@ -230,6 +310,12 @@ namespace
         {
             const auto password = config.getString(password_double_sha1_hex_config);
             auth_data = createPasswordAuthData(AuthenticationType::DOUBLE_SHA1_PASSWORD, password, otp_secret, validate, true);
+        }
+        else if (has_password_bcrypt_hash)
+        {
+            const auto hash = config.getString(password_bcrypt_hash_config);
+            auth_data = AuthenticationData(AuthenticationType::BCRYPT_PASSWORD);
+            auth_data.setPasswordHashBinary(AuthenticationData::Util::stringToDigest(hash), otp_secret, validate);
         }
         else if (has_ldap)
         {
@@ -404,24 +490,15 @@ namespace
         }
     }
 
-    UserPtr parseUser(
+    /// The authentication methods of the user at `user_config`: the one given by the fields of the user itself, or
+    /// the ones under `auth_methods`, each with the one-time password of the user, if it has one.
+    std::vector<AuthenticationData> parseUserAuthMethods(
         const Poco::Util::AbstractConfiguration & config,
-        String user_name,
-        const std::unordered_set<UUID> & allowed_profile_ids,
-        const std::unordered_set<UUID> & role_ids_from_users_config,
-        const AccessControl & access_control,
+        const String & user_name,
+        const String & user_config,
         bool allow_no_password,
-        bool allow_plaintext_password,
-        LoggerPtr log)
+        bool allow_plaintext_password)
     {
-        auto user = std::make_shared<User>();
-        String user_config = "users." + user_name;
-
-        /// If the user name contains a dot, it is escaped with a backslash when parsed from the config file.
-        /// We need to remove the backslash to get the correct user name.
-        Poco::replaceInPlace(user_name, "\\.", ".");
-        user->setName(user_name);
-
         const auto auth_methods_config = user_config + ".auth_methods";
         bool has_auth_methods = config.has(auth_methods_config);
 
@@ -445,6 +522,7 @@ namespace
             otp_secret.emplace(otp_secret_key, OneTimePasswordParams(num_digits, period, algorithm_name));
         }
 
+        std::vector<AuthenticationData> authentication_methods;
         if (has_auth_methods)
         {
             validateNoFlatAuthFields(config, user_config, user_name);
@@ -458,10 +536,10 @@ namespace
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "'time_based_one_time_password' cannot be specified inside an individual authentication method for user {}. "
                         "It must be configured at the user level, outside of 'auth_methods'.", user_name);
-                user->authentication_methods.emplace_back(parseUserAuthMethod(config, user_name, auth_method_path, otp_secret));
+                authentication_methods.emplace_back(parseUserAuthMethod(config, user_name, auth_method_path, otp_secret));
             }
 
-            if (user->authentication_methods.empty())
+            if (authentication_methods.empty())
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "'auth_methods' must contain at least one authentication method for user {}.", user_name);
@@ -469,22 +547,41 @@ namespace
         }
         else
         {
-            user->authentication_methods.emplace_back(parseUserAuthMethod(config, user_name, user_config, otp_secret));
+            authentication_methods.emplace_back(parseUserAuthMethod(config, user_name, user_config, otp_secret));
         }
 
-        chassert(!user->authentication_methods.empty());
+        chassert(!authentication_methods.empty());
 
-        validateUserAuthenticationMethods(user->authentication_methods, user_name, allow_no_password, allow_plaintext_password, otp_secret);
+        validateUserAuthenticationMethods(authentication_methods, user_name, allow_no_password, allow_plaintext_password, otp_secret);
+        return authentication_methods;
+    }
+
+    UserPtr parseUser(
+        const Poco::Util::AbstractConfiguration & config,
+        String user_name,
+        const std::unordered_set<UUID> & allowed_profile_ids,
+        const std::unordered_set<UUID> & role_ids_from_users_config,
+        const AccessControl & access_control,
+        bool allow_no_password,
+        bool allow_plaintext_password,
+        LoggerPtr log)
+    {
+        auto user = std::make_shared<User>();
+        String user_config = "users." + user_name;
+
+        user->setName(getNameFromConfigKey(user_name));
+
+        user->authentication_methods = parseUserAuthMethods(config, user_name, user_config, allow_no_password, allow_plaintext_password);
 
         const auto profile_name_config = user_config + ".profile";
         if (config.has(profile_name_config))
         {
             auto profile_name = config.getString(profile_name_config);
-            auto profile_id = UsersConfigParser::generateID(AccessEntityType::SETTINGS_PROFILE, profile_name);
-            if (!allowed_profile_ids.contains(profile_id))
+            auto profile_id = resolveIDFromUsersConfig(AccessEntityType::SETTINGS_PROFILE, profile_name, allowed_profile_ids);
+            if (!profile_id)
                 throw Exception(ErrorCodes::THERE_IS_NO_PROFILE, "Profile {} was not found", profile_name);
             SettingsProfileElement profile_element;
-            profile_element.parent_profile = profile_id;
+            profile_element.parent_profile = *profile_id;
             user->settings.push_back(std::move(profile_element));
         }
 
@@ -614,7 +711,6 @@ namespace
         return user;
     }
 
-
     RolePtr parseRole(
         const Poco::Util::AbstractConfiguration & config,
         const String & role_name,
@@ -623,9 +719,9 @@ namespace
         LoggerPtr log)
     {
         auto role = std::make_shared<Role>();
-        role->setName(role_name);
-
         String role_config = "roles." + role_name;
+
+        role->setName(getNameFromConfigKey(role_name));
 
         const auto grants_config = role_config + ".grants";
         if (config.has(grants_config))
@@ -646,7 +742,6 @@ namespace
     QuotaPtr parseQuota(const Poco::Util::AbstractConfiguration & config, const String & quota_name, const std::vector<UUID> & user_ids)
     {
         auto quota = std::make_shared<Quota>();
-        quota->setName(quota_name);
 
         auto parse_prefix_bits = [&](const String & path, UInt8 max_bits) -> std::optional<MaskBits>
         {
@@ -663,6 +758,8 @@ namespace
         };
 
         String quota_config = "quotas." + quota_name;
+
+        quota->setName(getNameFromConfigKey(quota_name));
         if (config.has(quota_config + ".keyed_by_ip"))
         {
             quota->key_type = QuotaKeyType::IP_ADDRESS;
@@ -716,6 +813,40 @@ namespace
                 auto value = config.getString(interval_config + "." + type_info.name, "0");
                 if (value != "0")
                     limits.max[static_cast<size_t>(quota_type)] = type_info.stringToValue(value);
+            }
+
+            /// Any other tag inside the interval defines a limit over the profile event with
+            /// that name, e.g. <S3GetObject>1000</S3GetObject>. Like for the predefined
+            /// resource types, 0 means "unlimited".
+            Poco::Util::AbstractConfiguration::Keys limit_keys;
+            config.keys(interval_config, limit_keys);
+            for (const String & limit_key : limit_keys)
+            {
+                if (limit_key == "duration" || limit_key == "randomize" || limit_key.starts_with('@'))
+                    continue;
+
+                bool is_predefined = false;
+                for (auto quota_type : collections::range(QuotaType::MAX))
+                    is_predefined |= (QuotaTypeInfo::get(quota_type).name == limit_key);
+                if (is_predefined)
+                    continue;
+
+                if (!ProfileEvents::tryGetByName(limit_key))
+                {
+                    /// Unknown tags inside the interval have always been ignored, so a typo can't
+                    /// break the server startup; but it deserves a warning.
+                    LOG_WARNING(getLogger("UsersConfigParser"),
+                        "Quota {}: unknown limit {}: neither a predefined resource type nor a profile event (see the `system.events` table). This limit is ignored",
+                        backQuote(quota_name), backQuote(limit_key));
+                    continue;
+                }
+
+                /// Parse the value with the same rules as the DDL path, so that byte- and
+                /// time-valued events accept the size suffixes (e.g. `100G`). An explicitly
+                /// written tag always creates an entry, even with the value 0, which means
+                /// "track this event but do not limit it".
+                auto value = trim(config.getString(interval_config + "." + limit_key, "0"), isWhitespaceASCII);
+                limits.profile_events_max[limit_key] = parseWithSizeSuffix<QuotaValue>(value);
             }
         }
 
@@ -796,8 +927,9 @@ namespace
         const AccessControl & access_control)
     {
         auto profile = std::make_shared<SettingsProfile>();
-        profile->setName(profile_name);
         String profile_config = "profiles." + profile_name;
+
+        profile->setName(getNameFromConfigKey(profile_name));
 
         Poco::Util::AbstractConfiguration::Keys keys;
         config.keys(profile_config, keys);
@@ -807,11 +939,11 @@ namespace
             if (key == "profile" || key.starts_with("profile["))
             {
                 String parent_profile_name = config.getString(profile_config + "." + key);
-                auto parent_profile_id = UsersConfigParser::generateID(AccessEntityType::SETTINGS_PROFILE, parent_profile_name);
-                if (!allowed_parent_profile_ids.contains(parent_profile_id))
+                auto parent_profile_id = resolveIDFromUsersConfig(AccessEntityType::SETTINGS_PROFILE, parent_profile_name, allowed_parent_profile_ids);
+                if (!parent_profile_id)
                     throw Exception(ErrorCodes::THERE_IS_NO_PROFILE, "Parent profile '{}' was not found", parent_profile_name);
                 SettingsProfileElement profile_element;
-                profile_element.parent_profile = parent_profile_id;
+                profile_element.parent_profile = *parent_profile_id;
                 profile->elements.emplace_back(std::move(profile_element));
                 continue;
             }
@@ -844,19 +976,56 @@ UsersConfigParser::UsersConfigParser(AccessControl & access_control_)
 
 UUID UsersConfigParser::generateID(AccessEntityType type, const String & name)
 {
-    Poco::MD5Engine md5;
-    md5.update(name);
+    MD5Hasher md5;
+    if (type == AccessEntityType::ROLE || type == AccessEntityType::QUOTA || type == AccessEntityType::SETTINGS_PROFILE)
+    {
+        /// Roles, quotas, and settings profiles from `users.xml` used to be stored under their old names
+        /// (e.g. `my\.role`, see `getLegacyName`), and their IDs were generated from these names. Keep generating
+        /// the IDs from the very same strings, so that the references to these entities persisted in other access storages
+        /// (by ID) still resolve. The names of users have been un-escaped earlier, and their IDs are generated from the names.
+        md5.update(getLegacyName(name));
+    }
+    else
+    {
+        md5.update(name);
+    }
     char type_storage_chars[] = " USRSXML";
     type_storage_chars[0] = AccessEntityTypeInfo::get(type).unique_char;
     md5.update(type_storage_chars, strlen(type_storage_chars));
+    const auto digest = md5.finalize();
     UUID result;
-    memcpy(&result, md5.digest().data(), md5.digestLength());
+    static_assert(sizeof(result) == MD5Hasher::DIGEST_SIZE);
+    memcpy(&result, digest.data(), digest.size());
     transformEndianness<std::endian::native, std::endian::little>(result);
     return result;
 }
 
 UUID UsersConfigParser::generateID(const IAccessEntity & entity) { return generateID(entity.getType(), entity.getName()); }
 
+String UsersConfigParser::getLegacyName(const String & name)
+{
+    return Poco::replace(name, ".", "\\.");
+}
+
+std::optional<String> UsersConfigParser::tryGetNameFromLegacyName(const String & legacy_name)
+{
+    /// The inverse of `getLegacyName`: an old name has a backslash before every dot.
+    String name = Poco::replace(legacy_name, "\\.", ".");
+    if (name == legacy_name || getLegacyName(name) != legacy_name)
+        return {};
+    return name;
+}
+
+
+std::vector<AuthenticationData> UsersConfigParser::parseUserAuthenticationMethods(
+    const Poco::Util::AbstractConfiguration & config, const String & user_name)
+{
+    /// The name of an element is escaped in the key (see `getNameFromConfigKey`).
+    const String user_config = "users." + Poco::Util::XMLConfiguration::escapeKey(user_name);
+    if (!config.has(user_config))
+        return {};
+    return parseUserAuthMethods(config, user_name, user_config, /* allow_no_password = */ true, /* allow_plaintext_password = */ true);
+}
 
 std::vector<AccessEntityPtr> UsersConfigParser::parseUsers(
     const Poco::Util::AbstractConfiguration & config,
@@ -915,13 +1084,22 @@ std::vector<AccessEntityPtr> UsersConfigParser::parseRoles(
 
 std::vector<AccessEntityPtr> UsersConfigParser::parseQuotas(const Poco::Util::AbstractConfiguration & config) const
 {
+    const auto quota_ids = getAllowedIDs(config, "quotas", AccessEntityType::QUOTA);
+
     Poco::Util::AbstractConfiguration::Keys user_names;
     config.keys("users", user_names);
-    std::unordered_map<String, std::vector<UUID>> quota_to_user_ids;
+    std::unordered_map<UUID, std::vector<UUID>> quota_to_user_ids;
     for (const auto & user_name : user_names)
     {
         if (config.has("users." + user_name + ".quota"))
-            quota_to_user_ids[config.getString("users." + user_name + ".quota")].push_back(generateID(AccessEntityType::USER, user_name));
+        {
+            /// The `<quota>` value is a plain text reference to a quota by its name. It is resolved the same way as
+            /// a reference to a settings profile or a role: both the name and the old name used as a work-around
+            /// (e.g. `<quota>my\.quota</quota>`) refer to the quota.
+            String quota_name = config.getString("users." + user_name + ".quota");
+            if (auto quota_id = resolveIDFromUsersConfig(AccessEntityType::QUOTA, quota_name, quota_ids))
+                quota_to_user_ids[*quota_id].push_back(generateID(AccessEntityType::USER, getNameFromConfigKey(user_name)));
+        }
     }
 
     Poco::Util::AbstractConfiguration::Keys quota_names;
@@ -934,7 +1112,8 @@ std::vector<AccessEntityPtr> UsersConfigParser::parseQuotas(const Poco::Util::Ab
     {
         try
         {
-            auto it = quota_to_user_ids.find(quota_name);
+            /// `quota_name` is a config key, while `quota_to_user_ids` is keyed by the ID of the quota.
+            auto it = quota_to_user_ids.find(generateID(AccessEntityType::QUOTA, getNameFromConfigKey(quota_name)));
             const std::vector<UUID> & quota_users = (it != quota_to_user_ids.end()) ? std::move(it->second) : std::vector<UUID>{};
             quotas.push_back(parseQuota(config, quota_name, quota_users));
         }
@@ -973,10 +1152,8 @@ std::vector<AccessEntityPtr> UsersConfigParser::parseRowPolicies(const Poco::Uti
                 String database_name;
                 if (((database_key == "database") || (database_key.starts_with("database["))) && config.has(database_config + "[@name]"))
                     database_name = config.getString(database_config + "[@name]");
-                else if (size_t bracket_pos = database_key.find('['); bracket_pos != std::string::npos)
-                    database_name = database_key.substr(0, bracket_pos);
                 else
-                    database_name = database_key;
+                    database_name = getNameFromConfigKey(removeIndexFromConfigKey(database_key));
 
                 Poco::Util::AbstractConfiguration::Keys table_keys;
                 config.keys(database_config, table_keys);
@@ -988,10 +1165,8 @@ std::vector<AccessEntityPtr> UsersConfigParser::parseRowPolicies(const Poco::Uti
                     String table_name;
                     if (((table_key == "table") || (table_key.starts_with("table["))) && config.has(table_config + "[@name]"))
                         table_name = config.getString(table_config + "[@name]");
-                    else if (size_t bracket_pos = table_key.find('['); bracket_pos != std::string::npos)
-                        table_name = table_key.substr(0, bracket_pos);
                     else
-                        table_name = table_key;
+                        table_name = getNameFromConfigKey(removeIndexFromConfigKey(table_key));
 
                     String filter_config = table_config + ".filter";
                     all_filters_map[{database_name, table_name}][user_name] = config.getString(filter_config);
@@ -1019,10 +1194,14 @@ std::vector<AccessEntityPtr> UsersConfigParser::parseRowPolicies(const Poco::Uti
                 filter = "1";
             }
 
+            /// The user name comes from a config key, so it is escaped.
+            /// The user entity is stored under the un-escaped name, so we must use the un-escaped name here as well.
+            String unescaped_user_name = getNameFromConfigKey(user_name);
+
             auto policy = std::make_shared<RowPolicy>();
-            policy->setFullName(user_name, database, table_name);
+            policy->setFullName(unescaped_user_name, database, table_name);
             policy->filters[static_cast<size_t>(RowPolicyFilterType::SELECT_FILTER)] = filter;
-            policy->to_roles.add(generateID(AccessEntityType::USER, user_name));
+            policy->to_roles.add(generateID(AccessEntityType::USER, unescaped_user_name));
             policies.push_back(policy);
         }
     }
@@ -1065,7 +1244,7 @@ std::unordered_set<UUID> UsersConfigParser::getAllowedIDs(
     config.keys(configuration_key, keys);
     std::unordered_set<UUID> ids;
     for (const auto & key : keys)
-        ids.emplace(generateID(type, key));
+        ids.emplace(generateID(type, getNameFromConfigKey(key)));
     return ids;
 }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-parallel-replicas
 # - no-fasttest: needs Iceberg (USE_AVRO)
 # - no-parallel: other tests drop the query condition cache, which would remove the entries checked here
+# - no-parallel-replicas: asserts on `ProfileEvents` of the initial query, but with parallel replicas the replicas use the query condition cache
 
 # TopN dynamic filtering is not applied to the files of an Iceberg table sorted by an identity partition
 # column (the partition value comes from the manifest, not from the file). Such files are read as without
@@ -28,9 +29,9 @@ ${CLICKHOUSE_CLIENT} --query "
 "
 
 # No Iceberg pruning by the manifests, which would skip the files of the second insert before the cache.
-SETTINGS="use_iceberg_partition_pruning = 0, use_query_condition_cache = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1,
+SETTINGS="use_iceberg_partition_pruning = 0, use_query_condition_cache = 1, optimize_move_to_prewhere = 1,
     use_top_k_dynamic_filtering = 1, query_plan_max_limit_for_top_k_optimization = 1000,
-    input_format_parquet_use_native_reader_v3 = 1, input_format_parquet_filter_push_down = 1,
+    input_format_parquet_filter_push_down = 1,
     max_threads = 1, max_parsing_threads = 1"
 
 ${CLICKHOUSE_CLIENT} --log_comment "05320_write" --query "
