@@ -34,6 +34,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
+    extern const SettingsUInt64 automatic_parallel_replicas_mode;
     extern const SettingsBool enable_multiple_prewhere_read_steps;
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool optimize_move_to_prewhere_if_final;
@@ -373,18 +374,16 @@ void optimizePrewhere(
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
 
-    /// A read of the probe plan of automatic parallel replicas has no index analysis of its own, which would size the
-    /// conditions over whole parts and could order them unlike the single-node read it stands for: then the plans would
-    /// not match. It orders them by what that read ordered its own by.
-    const bool is_analyzed = read_from_merge_tree_step
+    /// A read analyzed by indexes sizes the conditions over the parts left. A read of the probe plan of automatic parallel
+    /// replicas has no index analysis of its own: sized over whole parts, its conditions could come out unlike those of
+    /// the single-node read it stands for, and the plans would not match, so it takes what that read ordered its own by.
+    /// Any other read keeps the column sizes of the whole table.
+    const bool use_pruned_parts = read_from_merge_tree_step
         && (read_from_merge_tree_step->getIndexes() || read_from_merge_tree_step->getAnalyzedResult());
     std::shared_ptr<const ReadFromMergeTree::PrewhereSizing> single_node_sizing;
-    if (read_from_merge_tree_step && !is_analyzed && find_single_node_read && *find_single_node_read)
+    if (read_from_merge_tree_step && !use_pruned_parts && find_single_node_read && *find_single_node_read)
         if (const auto * single_node_read = (*find_single_node_read)(*read_from_merge_tree_step))
             single_node_sizing = single_node_read->getPrewhereSizing();
-
-    /// Otherwise a read without index analysis keeps the column sizes of the whole table.
-    const bool use_pruned_parts = is_analyzed && !single_node_sizing;
     ReadFromMergeTree::PartsForPrewhere prewhere_parts;
     if (use_pruned_parts)
         prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(has_multiple_conditions ? &queried_columns : nullptr);
@@ -433,7 +432,8 @@ void optimizePrewhere(
             selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimator(queried_columns, prewhere_parts.parts);
     }
 
-    if (read_from_merge_tree_step && !single_node_sizing)
+    /// Only the probe plan of automatic parallel replicas reads it.
+    if (use_pruned_parts && settings[Setting::automatic_parallel_replicas_mode] != 0)
         read_from_merge_tree_step->setPrewhereSizing(
             std::make_shared<ReadFromMergeTree::PrewhereSizing>(column_compressed_sizes, selectivity_estimator));
 
