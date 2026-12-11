@@ -87,6 +87,15 @@ ContextMutablePtr makeParsingContext(const ContextMutablePtr & context, const St
 std::optional<FormatSettings> makeParsingFormatSettings(
     const ContextPtr & context, const StorageInMemoryMetadata & metadata, bool takes_definer_key_from_named_collection);
 
+/// The same for an engine that builds the format settings of the table itself rather than taking them from `context`,
+/// such as `S3Queue`: returns `table_format_settings`, with the definer attached for the schema query of
+/// `format_schema_source = 'query'` when the data is parsed with a definer.
+FormatSettings makeParsingFormatSettings(
+    FormatSettings table_format_settings,
+    const ContextPtr & context,
+    const StorageInMemoryMetadata & metadata,
+    bool takes_definer_key_from_named_collection);
+
 /// Returns the "SQL security" section of the documentation of an engine, with `engine` as its arguments in the syntax.
 String documentation(std::string_view engine);
 

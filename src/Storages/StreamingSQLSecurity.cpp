@@ -187,13 +187,21 @@ std::optional<FormatSettings> makeParsingFormatSettings(
     if (metadata.sql_security_type != SQLSecurityType::DEFINER || takes_definer_key_from_named_collection)
         return std::nullopt;
 
-    auto format_settings = getFormatSettings(context);
+    return makeParsingFormatSettings(getFormatSettings(context), context, metadata, takes_definer_key_from_named_collection);
+}
 
+FormatSettings makeParsingFormatSettings(
+    FormatSettings table_format_settings,
+    const ContextPtr & context,
+    const StorageInMemoryMetadata & metadata,
+    bool takes_definer_key_from_named_collection)
+{
     /// A schema query of `format_schema_source = 'query'` runs as the definer, like the rest of the parsing.
-    if (format_settings.schema.format_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
-        format_settings.schema.definer_context = metadata.getSQLSecurityOverriddenContext(context);
+    if (metadata.sql_security_type == SQLSecurityType::DEFINER && !takes_definer_key_from_named_collection
+        && table_format_settings.schema.format_schema_source == FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
+        table_format_settings.schema.definer_context = metadata.getSQLSecurityOverriddenContext(context);
 
-    return format_settings;
+    return table_format_settings;
 }
 
 }

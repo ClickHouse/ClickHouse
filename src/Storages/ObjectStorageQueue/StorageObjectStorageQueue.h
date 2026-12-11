@@ -222,6 +222,7 @@ private:
         std::shared_ptr<ObjectStorageQueueMetadata> metadata,
         size_t max_block_size,
         ContextPtr local_context,
+        const std::optional<FormatSettings> & source_format_settings,
         bool commit_once_processed,
         bool is_direct_select,
         size_t max_processed_files_override = 0);

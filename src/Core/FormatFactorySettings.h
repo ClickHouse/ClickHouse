@@ -1581,7 +1581,7 @@ When `format_schema_source` is set to 'query', the following conditions apply:
 - In addition to local cache files, Protobuf messages are also cached in memory. Even after clearing the local cache files, the in-memory cache must be cleared using `SYSTEM DROP FORMAT SCHEMA CACHE [FOR Protobuf]` to fully refresh the schema.
 - Run the query `SYSTEM DROP FORMAT SCHEMA CACHE` to clear the cache for both cache files and Protobuf messages schemas at once.
 - The query is executed on behalf of the user running it, so it is subject to that user's access rights, and its cached result is reused only for the same user. It cannot be executed where there is no user: in a background task, such as a streaming engine consumer, or when `INSERT` data is parsed on the client side. Use `format_schema_source` set to `file` or `string` there.
-- A `Kafka` table can name the user its background consumer runs the query as, with [`DEFINER = user SQL SECURITY DEFINER`](/reference/engines/table-engines/integrations/kafka#sql-security).
+- A table of a streaming engine, such as `Kafka` or `S3Queue`, can name the user its background consumer runs the query as, with [`DEFINER = user SQL SECURITY DEFINER`](/reference/engines/table-engines/integrations/kafka#sql-security).
 )", 0, \
         {"25.6", "file", "file", "New setting"}) \
     DECLARE(String, format_schema, "", R"(

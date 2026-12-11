@@ -73,4 +73,11 @@ std::optional<FormatSettings> IStreamingStorage::makeParsingFormatSettings(const
     return StreamingSQLSecurity::makeParsingFormatSettings(context, metadata, takesDefinerKeyFromNamedCollection());
 }
 
+FormatSettings IStreamingStorage::makeParsingFormatSettings(
+    FormatSettings table_format_settings, const ContextPtr & context, const StorageInMemoryMetadata & metadata) const
+{
+    return StreamingSQLSecurity::makeParsingFormatSettings(
+        std::move(table_format_settings), context, metadata, takesDefinerKeyFromNamedCollection());
+}
+
 }

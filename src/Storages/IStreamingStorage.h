@@ -51,6 +51,10 @@ public:
     /// hands the result to the format explicitly, together with the parsing context from `makeParsingContext`.
     std::optional<FormatSettings> makeParsingFormatSettings(const ContextPtr & context, const StorageInMemoryMetadata & metadata) const;
 
+    /// The same on top of the format settings that the table built itself, for an engine that doesn't keep them in `context`.
+    FormatSettings makeParsingFormatSettings(
+        FormatSettings table_format_settings, const ContextPtr & context, const StorageInMemoryMetadata & metadata) const;
+
     /// STOP/PAUSE: block future cycles
     ActionLock getActionLock(StorageActionBlockType action_type) override
     {
