@@ -105,7 +105,10 @@ SQLQueryPiece applyAggregationOperatorCountValues(
     SQLQueryPiece res = vector_argument;
     res.node = operator_node;
     if (label_name == kMetricName)
+    {
         res.metric_name_dropped = false;
+        res.single_metric_name = false;
+    }
 
     /// Step 1: unroll each per-series values array into one row per non-null grid point.
     ASTPtr unrolled_query;
@@ -161,6 +164,8 @@ SQLQueryPiece applyAggregationOperatorCountValues(
 
         builder.select_list.push_back(
             transformGroup(operator_node, make_intrusive<ASTIdentifier>(SET_GROUP), label_name, res.metric_name_dropped));
+        if (res.metric_name_dropped)
+            res.single_metric_name = false;
         builder.select_list.back()->setAlias(ColumnNames::NewGroup);
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(TIME_INDEX));
         builder.select_list.push_back(makeASTFunction("count"));

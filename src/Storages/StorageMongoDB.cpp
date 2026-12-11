@@ -12,6 +12,7 @@
 #include <Analyzer/TableNode.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
@@ -710,6 +711,8 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereNode(
     const QueryTreeNodePtr & where_node,
     const JoinNode * join_node)
 {
+    checkStackSize();
+
     if (const auto * func = where_node->as<FunctionNode>())
         return visitWhereFunction(context, func, join_node);
 
@@ -1041,6 +1044,7 @@ void registerStorageMongoDB(StorageFactory & factory)
     mongoDBSecretArguments(),
     {
         .source_access_type = AccessTypeObjects::Source::MONGO,
+        .named_collection_argument = true,
     },
     Documentation{
         .description = R"DOCS_MD(
