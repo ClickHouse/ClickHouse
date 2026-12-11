@@ -20,8 +20,8 @@ instruction TLB on small blocks.
 the same link command again: the command reads the list of the functions with `--symbol-ordering-file` from a file in
 the build directory, which `generate.py` has rewritten in between; for the build system, the list is a byproduct of the
 link. The second link takes the native objects of ThinLTO from the cache of the first one, so in a build with ThinLTO it
-takes about a minute and a half, and the trace about ten seconds. If the trace or the second link fails, `link.py`
-removes the binary of the first link.
+takes about a minute and a half, and the trace about ten seconds. If a link or the trace fails, `link.py` removes the
+binary of the first link and the list, so that the next build links again.
 
 The list comes from the binary that it orders, because `--symbol-ordering-file` needs the exact names of the
 functions, and other builds name and inline functions differently:

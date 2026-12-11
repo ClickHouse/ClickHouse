@@ -51,6 +51,7 @@ def terminate(signum, frame):
 
 signal.signal(signal.SIGTERM, terminate)
 
+succeeded = False
 try:
     # The first link can use any order, e.g. the one of the previous build: the trace does not depend on it.
     if not os.path.exists(order_file):
@@ -62,7 +63,12 @@ try:
     for suffix in TIME_TRACE_SUFFIXES:
         if os.path.exists(unordered + suffix):
             os.replace(unordered + suffix, output + suffix)
+    succeeded = True
 finally:
+    # After a failure, the build system relinks only if an output is missing or older than the inputs: the order file,
+    # created or replaced above, could make the previous binary look up to date.
+    if not succeeded and os.path.exists(order_file):
+        os.remove(order_file)
     for path in (unordered, traced, *(unordered + suffix for suffix in TIME_TRACE_SUFFIXES)):
         if os.path.exists(path):
             os.remove(path)

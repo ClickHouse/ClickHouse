@@ -66,9 +66,10 @@ def free_ports(count):
 
 
 def clean_environment(**variables):
-    """The environment without the settings of ClickHouse (e.g. `CLICKHOUSE_USER` of the client): the trace runs in the
-    build, and its result must not depend on them."""
-    env = {name: value for name, value in os.environ.items() if not name.startswith("CLICKHOUSE_")}
+    """The environment without the settings of ClickHouse (e.g. `CLICKHOUSE_USER` of the client) and the directories of
+    the user (e.g. `XDG_DATA_HOME`, where `clickhouse local` keeps its data): the trace runs in the build, and its result
+    must not depend on them."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("CLICKHOUSE_", "XDG_"))}
     env.update(variables)
     return env
 
@@ -77,7 +78,12 @@ def trace_local(binary, workdir):
     """`clickhouse local` running a trivial query."""
     home = os.path.join(workdir, "local")
     os.makedirs(home)
-    return trace(binary, ["local", "--query", "SELECT 1"], env=clean_environment(HOME=home), cwd=home)
+    # Without it, `clickhouse local` would read the configuration of the system (`/etc/clickhouse-local`).
+    config = os.path.join(home, "config.xml")
+    with open(config, "w") as f:
+        f.write("<clickhouse></clickhouse>\n")
+    return trace(binary, ["local", "--config-file", config, "--query", "SELECT 1"], env=clean_environment(HOME=home),
+                 cwd=home)
 
 
 def trace_server(binary, workdir, config_source):
@@ -117,6 +123,9 @@ def trace_server(binary, workdir, config_source):
     <!-- The breakpoints of the tracer modify the code. -->
     <skip_binary_checksum_checks>true</skip_binary_checksum_checks>
     <mlock_executable>false</mlock_executable>
+    <!-- The isolation runs a child process, and can run the server in it: the tracer follows only the threads of the
+         process that it starts, and the child would inherit the breakpoints. -->
+    <filesystem_isolation>disabled</filesystem_isolation>
 </clickhouse>
 """)
 
@@ -162,10 +171,20 @@ def trace_server(binary, workdir, config_source):
     order = trace(binary, ["server", "--config-file", os.path.join(config_dir, "config.xml")],
                   env=env, cwd=root, on_started=drive)
     if not ready:
-        raise RuntimeError(f"the server did not start, see the logs in {root}/log")
+        raise RuntimeError(f"the server did not start{error_log_tail(root)}")
     if errors:
-        raise RuntimeError(f"a training query failed: {errors[0]}, see the logs in {root}/log")
+        raise RuntimeError(f"a training query failed: {errors[0]}{error_log_tail(root)}")
     return order
+
+
+def error_log_tail(root, lines=50):
+    """The end of the error log of the server: its directory is removed with the temporary directory of the trace."""
+    path = os.path.join(root, "log", "clickhouse-server.err.log")
+    if not os.path.exists(path):
+        return ", the server wrote no error log"
+    with open(path, errors="replace") as f:
+        tail = f.readlines()[-lines:]
+    return ", the end of its error log:\n" + "".join(tail)
 
 
 def main():
