@@ -428,7 +428,7 @@ void FileChannel::archiveCorrupted(const std::string& path)
 				istr.seekg(-4, std::ios_base::end);
 				istr.read(buffer.begin(), 4);
 
-				if (istr.gcount() != size)
+				if (istr.gcount() != 4)
 					err = true;
 
 				if (std::memcmp(buffer.begin(), "\0\0\0\0", 4) != 0)
