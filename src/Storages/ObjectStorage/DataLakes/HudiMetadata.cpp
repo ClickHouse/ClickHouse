@@ -489,7 +489,7 @@ void addDroppedPartitionColumns(
         throw Exception(
             ErrorCodes::INCORRECT_DATA, "Only some of the partition columns of Hudi table {} are in the schema of its commit", table_path);
     for (const auto & name : partition_columns)
-        columns.emplace_back(name, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+        columns.emplace_back(name, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
 }
 
 #endif
@@ -969,7 +969,7 @@ HudiMetadata::getTableSchemaForFormatSettings(ContextPtr local_context, const st
     const bool has_meta_fields = populate_meta_fields == properties->end() || Poco::toLower(populate_meta_fields->second) == "true";
     if (has_meta_fields)
         for (const auto & field : meta_fields)
-            columns.emplace_back(String(field), std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+            columns.emplace_back(String(field), make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
     auto data_columns = getColumnsOfHudiAvroSchema(schema, table_path, format_settings, local_context);
     addDroppedPartitionColumns(data_columns, *properties, table_path);
     for (auto & column : data_columns)
