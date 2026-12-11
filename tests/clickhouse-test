@@ -2913,6 +2913,7 @@ class MergeTreeSettingsRandomizer:
         # Disable for now, issue found: with compress_per_column_in_compact_parts = 0 a mutation
         # writes a Compact part whose Array offsets substream cannot be read back.
         #"enable_adaptive_codec_selection": lambda: random.random() < 0.3,
+        "merge_text_indexes_and_projections_on_delete_only_merges": lambda: random.randint(0, 1),
         "map_serialization_version": lambda: random.choice(["basic", "with_buckets"]),
         "map_serialization_version_for_zero_level_parts": lambda: random.choice(["basic", "with_buckets"]),
         "max_buckets_in_map": lambda: random.randint(1, 100),

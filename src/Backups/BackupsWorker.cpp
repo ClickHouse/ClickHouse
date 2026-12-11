@@ -43,6 +43,7 @@
 #include <Common/formatReadable.h>
 #include <Common/ThrottlerArray.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/iota.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <base/insertAtEnd.h>
@@ -1044,7 +1045,7 @@ void BackupsWorker::writeBackupEntries(
     {
         /// Randomize the order in which we write backup entries to the backup.
         writing_order.resize(backup_entries.size());
-        std::iota(writing_order.begin(), writing_order.end(), 0);
+        iota(writing_order.data(), writing_order.size(), size_t{0});
         std::shuffle(writing_order.begin(), writing_order.end(), thread_local_rng);
     }
 

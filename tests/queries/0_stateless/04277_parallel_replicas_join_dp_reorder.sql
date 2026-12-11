@@ -44,7 +44,7 @@ SELECT ProfileEvents['ParallelReplicasQueryCount'] > 0, ProfileEvents['JoinReord
 FROM system.query_log
 WHERE log_comment = '04277_dp_reorder' AND type = 'QueryFinish'
   AND current_database = currentDatabase() AND is_initial_query
-  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE
+  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
 ORDER BY event_time_microseconds DESC LIMIT 1;
 
 DROP TABLE pr_dp_a;

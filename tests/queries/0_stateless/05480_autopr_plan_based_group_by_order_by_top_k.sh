@@ -95,11 +95,11 @@ INNER JOIN
 (
     SELECT query_id, log_comment
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
         AND (current_database = currentDatabase()) AND startsWith(log_comment, 'q05480_remote_')
         AND (type = 'QueryFinish') AND is_initial_query
 ) AS q ON r.initial_query_id = q.query_id
-WHERE (r.event_date >= yesterday()) AND (r.event_time >= NOW() - INTERVAL '15 MINUTES')
+WHERE (r.event_date >= yesterday()) AND (r.event_time >= NOW() - INTERVAL '10 MINUTES')
     AND (r.type = 'QueryFinish') AND NOT r.is_initial_query
 GROUP BY q.log_comment
 ORDER BY q.log_comment;
@@ -108,7 +108,7 @@ SELECT log_comment,
        ProfileEvents['AutoParallelReplicasPlansNotComparable'] AS not_comparable,
        ProfileEvents['AutoParallelReplicasNoStatistics'] AS no_statistics
 FROM system.query_log
-WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
     AND (current_database = currentDatabase()) AND startsWith(log_comment, 'q05480_match_')
     AND (type = 'QueryFinish') AND is_initial_query
 ORDER BY log_comment;
@@ -120,11 +120,11 @@ INNER JOIN
 (
     SELECT query_id, log_comment, ProfileEvents['AutoParallelReplicasApplied'] AS applied
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
         AND (current_database = currentDatabase()) AND startsWith(log_comment, 'q05480_priced_')
         AND (type = 'QueryFinish') AND is_initial_query
 ) AS q ON r.initial_query_id = q.query_id
-WHERE (r.event_date >= yesterday()) AND (r.event_time >= NOW() - INTERVAL '15 MINUTES') AND (r.type = 'QueryFinish')
+WHERE (r.event_date >= yesterday()) AND (r.event_time >= NOW() - INTERVAL '10 MINUTES') AND (r.type = 'QueryFinish')
 GROUP BY q.log_comment
 ORDER BY q.log_comment;
 
@@ -135,7 +135,7 @@ DROP TABLE t_05480;
 $CLICKHOUSE_CLIENT -q "
     SELECT log_comment, query_id
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
         AND (current_database = currentDatabase()) AND startsWith(log_comment, 'q05480_priced_') AND (type = 'QueryFinish')
         AND is_initial_query
     ORDER BY log_comment" | while read -r log_comment query_id; do

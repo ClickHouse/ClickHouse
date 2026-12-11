@@ -46,7 +46,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q1'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- 2 rows in exact set
@@ -68,7 +68,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q2'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- 3 rows in bloom filter
@@ -90,7 +90,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q3'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- Too many rows in bloom filter
@@ -110,7 +110,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q4'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- ANTI JOIN with 1 row
@@ -130,7 +130,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q5'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- ANTI JOIN with exact set
@@ -150,7 +150,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q6'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- Change pass ratio to >1 to turn of auto-disabling
@@ -172,4 +172,4 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q7'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;

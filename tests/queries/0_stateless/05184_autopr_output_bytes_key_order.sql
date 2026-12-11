@@ -61,7 +61,7 @@ SYSTEM FLUSH LOGS query_log;
 WITH stats AS (
     SELECT log_comment AS lc, ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] AS output_bytes
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
       AND (current_database = currentDatabase()) AND (log_comment LIKE 'okey_%') AND (type = 'QueryFinish')
 )
 SELECT format('in_order={} hash={}', in_order, hash)
