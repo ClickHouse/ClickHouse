@@ -161,3 +161,24 @@ $CLICKHOUSE_CLIENT --query "
                 AND query_id = '$SCHEDULE_FAULT_ID') AS all_batches_accepted
     SETTINGS output_format_pretty_row_numbers = 0
     FORMAT PrettyCompactMonoBlock"
+
+# The teardown cancels the query and polls it for the final statuses, and those polls renew its lease of 1 s: a reader that fails
+# and frees its resources for 5 s is waited for until the teardown gives up after 3 s, long after the lease would have ended.
+SHORT_LEASE_ID="${CASE_RUN}_short_lease"
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT distributed_plan_delay_failed_task_release"
+$CLICKHOUSE_CLIENT --query_id "$SHORT_LEASE_ID" --query "SELECT v, count() FROM t_status_polls
+    WHERE NOT throwIf(v = 777, 'reading task fails') GROUP BY v FORMAT Null
+    SETTINGS $DISTRIBUTED_PLAN_SETTINGS, distributed_plan_force_exchange_kind = 'Streaming', distributed_plan_default_reader_bucket_count = 3,
+        distributed_plan_default_shuffle_join_bucket_count = 3, distributed_plan_max_rows_to_broadcast = 0, send_logs_level = 'none',
+        distributed_plan_worker_query_lease_ms = 1000" > /dev/null 2>&1
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT distributed_plan_delay_failed_task_release"
+SHORT_LEASE_UNIQUE_ID=$(unique_id_of "$SHORT_LEASE_ID")
+
+echo "-- short_lease: the teardown's polls keep the cancelled query alive on the worker, so the teardown waits for the held reader"
+echo "-- until it gives up (waited_for_reader = 1)."
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS text_log"
+$CLICKHOUSE_CLIENT --query "
+    SELECT countIf(message LIKE 'Task $SHORT_LEASE_UNIQUE_ID::% did not reach a terminal state after cancellation%') > 0 AS waited_for_reader
+    FROM $TEXT_LOG
+    SETTINGS output_format_pretty_row_numbers = 0
+    FORMAT PrettyCompactMonoBlock"

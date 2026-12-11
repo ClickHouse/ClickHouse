@@ -261,8 +261,8 @@ String StatelessTaskExecutor::openQuery(const String & unique_query_id, UInt64 l
 void StatelessTaskExecutor::renewLocked(QueryEntry & query)
 {
     const auto now = std::chrono::steady_clock::now();
-    /// An expired query is not revived: `startTasks` already refuses it, and the next `expireQueries` cancels it.
-    if (query.open && now < query.expires_at)
+    /// An expired query is not revived: the next `expireQueries` cancels it.
+    if (now < query.expires_at)
         query.expires_at = now + std::chrono::milliseconds(query.lease_ms);
 }
 
@@ -661,6 +661,7 @@ void StatelessTaskExecutor::cancelQuery(const String & unique_query_id, const St
         return;
     }
     const size_t cancelled = closeQueryLocked(*query);
+    renewLocked(*query);
     LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelled the {} tasks of query {} under token {}", cancelled, unique_query_id, token);
 }
 

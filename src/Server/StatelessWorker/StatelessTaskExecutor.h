@@ -199,7 +199,7 @@ private:
         bool open = true;
         /// Cleaned up by the coordinator: unknown to requests, and dropped once its tasks have ended.
         bool released = false;
-        /// Renewed by every request under the token while it is open.
+        /// Renewed by every request under the token.
         std::chrono::steady_clock::time_point expires_at;
         UInt64 lease_ms = 0;
         /// Every task started under the token, kept until the cleanup, so a repeated start is ignored also once the task is erased.

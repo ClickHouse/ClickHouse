@@ -23,3 +23,8 @@
 ┌─error──────────┬─all_batches_accepted─┐
 │ FAULT_INJECTED │                    1 │
 └────────────────┴──────────────────────┘
+-- short_lease: the teardown's polls keep the cancelled query alive on the worker, so the teardown waits for the held reader
+-- until it gives up (waited_for_reader = 1).
+┌─waited_for_reader─┐
+│                 1 │
+└───────────────────┘
