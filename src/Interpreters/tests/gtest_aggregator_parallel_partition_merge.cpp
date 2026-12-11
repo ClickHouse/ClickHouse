@@ -80,6 +80,7 @@ Aggregator::Params makeParams(const Names & keys, const AggregateDescriptions & 
         /*adaptive_aggregator_freeze_threshold_=*/0,
         /*adaptive_aggregator_freeze_threshold_bytes_=*/0,
         /*adaptive_aggregator_disable_thaw_=*/false,
+        /*adaptive_aggregator_combine_arg_min_max_=*/false,
         /*use_aggregation_memory_tracker_=*/true);
 }
 
@@ -214,8 +215,8 @@ protected:
     }
 };
 
-const DataTypePtr uint64_type = std::make_shared<DataTypeUInt64>();
-const DataTypePtr string_type = std::make_shared<DataTypeString>();
+const DataTypePtr uint64_type = DB::make_intrusive<DataTypeUInt64>();
+const DataTypePtr string_type = DB::make_intrusive<DataTypeString>();
 
 Block makeHeader(const DataTypePtr & key_type)
 {
@@ -369,7 +370,7 @@ TEST_F(AggregatorParallelPartitionMerge, Keys128)
 /// belongs to partition 0. NULL rows from several tables must combine into exactly one output row.
 TEST_F(AggregatorParallelPartitionMerge, NullableKeyNullSlot)
 {
-    const DataTypePtr nullable_type = std::make_shared<DataTypeNullable>(uint64_type);
+    const DataTypePtr nullable_type = DB::make_intrusive<DataTypeNullable>(uint64_type);
     Scenario scenario(makeHeader(nullable_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     auto make_block = [&](size_t offset)
@@ -399,7 +400,7 @@ TEST_F(AggregatorParallelPartitionMerge, NullableKeyNullSlot)
 /// The low-cardinality string key method.
 TEST_F(AggregatorParallelPartitionMerge, LowCardinalityStringKey)
 {
-    const DataTypePtr lc_type = std::make_shared<DataTypeLowCardinality>(string_type);
+    const DataTypePtr lc_type = DB::make_intrusive<DataTypeLowCardinality>(string_type);
     Scenario scenario(makeHeader(lc_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     auto make_block = [&](size_t offset)
@@ -495,7 +496,7 @@ TEST_F(AggregatorParallelPartitionMerge, Key64Void)
 /// presence in the dedicated slot of partition 0 travels from the sources to the result.
 TEST_F(AggregatorParallelPartitionMerge, NullableKeyVoidNullSlot)
 {
-    const DataTypePtr nullable_type = std::make_shared<DataTypeNullable>(uint64_type);
+    const DataTypePtr nullable_type = DB::make_intrusive<DataTypeNullable>(uint64_type);
     Scenario scenario(makeHeader(nullable_type), makeParams({"k"}, {}));
 
     auto make_block = [&](size_t offset)

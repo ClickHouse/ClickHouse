@@ -1,0 +1,6 @@
+<test>
+    <query>SELECT sum(stringJaccardIndex(toString(number), repeat('0123456789', 100))) FROM numbers(8000000)</query>
+    <query>SELECT sum(stringJaccardIndexUTF8(toString(number), repeat('0123456789', 100))) FROM numbers(1000000)</query>
+    <query>SELECT sum(stringJaccardIndexUTF8(toString(number), '42')) FROM numbers(10000000)</query>
+    <query>SELECT sum(editDistanceUTF8(repeat('é', 500), materialize(''))) FROM numbers(500000)</query>
+</test>

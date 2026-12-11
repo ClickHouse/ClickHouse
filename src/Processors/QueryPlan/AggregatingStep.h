@@ -105,7 +105,19 @@ public:
         params.bucket_top_k_rank_index = rank_index;
     }
 
-    void disableBucketTopK() { params.bucket_top_k = 0; }
+    void enableResultBucketTopK(size_t n, int direction, int nulls_direction, size_t rank_index)
+    {
+        params.result_bucket_top_k = n;
+        params.result_bucket_top_k_direction = direction;
+        params.result_bucket_top_k_nulls_direction = nulls_direction;
+        params.result_bucket_top_k_rank_index = rank_index;
+    }
+
+    void disableBucketTopK()
+    {
+        params.bucket_top_k = 0;
+        params.result_bucket_top_k = 0;
+    }
 
     /// See `Aggregator::Params::having_prefilter_op`; called by the plan optimization.
     void enableHavingPrefilter(Aggregator::Params::HavingPrefilterOp op, UInt64 threshold, size_t count_index)
