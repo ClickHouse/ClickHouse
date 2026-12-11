@@ -190,6 +190,10 @@ copy_store()
         (cd "$stage" && find . -path ./objects -prune -o -type f -links +1 -exec sh -c '
             for f do cp -p "$f" "$f.unshare" && mv -f "$f.unshare" "$f" || exit 1; done' sh {} +)
     fi
+    # A `*.lock` file is the pending write of a git command that runs in the main checkout now: the file it protects is
+    # still the old complete version. No process owns the copy of the lock, so every git command in this submodule of
+    # the worktree would fail with "File exists". Delete these copies; on Linux only the hardlink of the copy goes away.
+    (cd "$stage" && find . -type f -name '*.lock' -exec rm -f {} +)
     : > "$stage/$INCOMPLETE"
     mv "$stage" "$2"
 }
