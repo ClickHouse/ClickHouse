@@ -2013,6 +2013,19 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         return result_projection_names;
     }
 
+    /** The functions `if` and `multiIf` below can be replaced by the chosen argument. If it is a column, its node is shared
+      * with the other uses of the column in the query. When the choice depends on a scalar subquery, the function gets
+      * a node of its own, so that only the function is known to depend on the subquery, and not the column everywhere:
+      * see `scalar_subquery_dependency_events`.
+      */
+    const size_t scalar_subquery_dependency_events_before_if = scalar_subquery_dependency_events;
+    auto copy_column_chosen_by_scalar_subquery = [&](QueryTreeNodePtr & chosen_argument)
+    {
+        if (scalar_subquery_dependency_events != scalar_subquery_dependency_events_before_if
+            && chosen_argument->getNodeType() == QueryTreeNodeType::COLUMN)
+            chosen_argument = chosen_argument->clone();
+    };
+
     if (is_special_function_if && !function_node_ptr->getArguments().getNodes().empty())
     {
         checkFunctionNodeHasEmptyNullsAction(*function_node_ptr);
@@ -2070,6 +2083,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     false /*allow_lambda_expression*/,
                     false /*allow_table_expression*/,
                     allow_niladic_functions);
+                copy_column_chosen_by_scalar_subquery(constant_if_result_node);
                 node = std::move(constant_if_result_node);
                 return result_projection_names;
             }
@@ -2210,6 +2224,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         false /*allow_lambda_expression*/,
                         false /*allow_table_expression*/,
                         allow_niladic_functions);
+                    copy_column_chosen_by_scalar_subquery(live_branch_copy);
                     node = std::move(live_branch_copy);
                     return result_projection_names;
                 }

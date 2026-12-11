@@ -106,6 +106,7 @@ CREATE TABLE static_if_from_query ENGINE = Memory AS WITH multiIf((SELECT number
 SELECT '-- And through an argument of a lambda: an expression that was resolved before the lambda is called, and the type of an argument of a higher-order function';
 WITH (x -> staticIf(x = 1, 42, 'text')) AS f SELECT f(multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent)); -- { serverError BAD_ARGUMENTS }
 WITH (x -> staticIf(toTypeName(x) = 'UInt64', 42, 'text')) AS f SELECT f(multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent)) FROM numbers(1); -- { serverError BAD_ARGUMENTS }
+WITH (x -> staticIf(toTypeName(x) = 'UInt64', 42, 'text')) AS f SELECT f(if((SELECT number = 0 FROM numbers(1)), number, nonexistent)) FROM numbers(1); -- { serverError BAD_ARGUMENTS }
 WITH (x -> staticIf(x = 1, 42, 'text')) AS f SELECT f((SELECT 1)); -- { serverError BAD_ARGUMENTS }
 WITH (x -> staticIf(x = 1, 42, 'text')) AS f, (y -> f(y + 0)) AS g SELECT g(multiIf((SELECT number = 0 FROM numbers(1)), 1, 1, 0, nonexistent)); -- { serverError BAD_ARGUMENTS }
 WITH (x -> staticIf(x.1 = 1, 42, 'text')) AS f SELECT f(multiIf((SELECT number = 0 FROM numbers(1)), (1, 2), 1, (0, 2), nonexistent)); -- { serverError BAD_ARGUMENTS }
@@ -136,7 +137,7 @@ SELECT staticIf(toTypeName(tuple(*)) = 'Tuple(UInt64)', 42, 'text') FROM (SELECT
 SELECT staticIf(toTypeName(x.1) = 'UInt64', 42, 'text') FROM (SELECT multiIf((SELECT number = 0 FROM numbers(1)), (number, 1), 1, ('text', 1), nonexistent) AS x FROM numbers(1)); -- { serverError BAD_ARGUMENTS }
 SELECT arrayMap(y -> staticIf(toTypeName(x) = 'UInt64', y, 'text'), [1]) FROM (SELECT multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent) AS x FROM numbers(1)); -- { serverError BAD_ARGUMENTS }
 SELECT staticIf(toTypeName(x) = 'UInt8', x + 1, concat(x, '!')) FROM (SELECT (SELECT 'a') AS x); -- { serverError BAD_ARGUMENTS }
-SELECT number AS n, multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent) AS x FROM numbers(3) ORDER BY n WITH FILL TO 5 INTERPOLATE (x AS staticIf(toTypeName(x) = 'UInt64', x + 1, x)); -- { serverError BAD_ARGUMENTS }
+SELECT n, x FROM (SELECT number AS n, multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent) AS x FROM numbers(3)) ORDER BY n WITH FILL TO 5 INTERPOLATE (x AS staticIf(toTypeName(x) = 'UInt64', x + 1, x)); -- { serverError BAD_ARGUMENTS }
 WITH RECURSIVE t AS (SELECT multiIf((SELECT number = 0 FROM numbers(1)), toUInt64(1), 1, 'text', nonexistent) AS x UNION ALL SELECT staticIf(toTypeName(x) = 'UInt64', x + 1, x) FROM t WHERE x < 3) SELECT * FROM t; -- { serverError BAD_ARGUMENTS }
 CREATE VIEW static_if_view AS SELECT staticIf(toTypeName(x) = 'UInt64', 42, 'text') AS r FROM (SELECT multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent) AS x FROM numbers(1)); -- { serverError BAD_ARGUMENTS }
 
@@ -150,6 +151,9 @@ WITH ((x, y) -> staticIf(y = 1, x, 'text')) AS f SELECT f(multiIf((SELECT number
 SELECT staticIf(toTypeName(y) = 'UInt8', 42, 'text') AS r, toTypeName(r) FROM (SELECT multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent) AS x, 1 AS y FROM numbers(1));
 SELECT staticIf(toTypeName(y) = 'UInt8', 42, 'text') AS r, toTypeName(r) FROM (SELECT * FROM (SELECT multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent) AS x, 1 AS y FROM numbers(1)));
 SELECT staticIf(toTypeName(y) = 'UInt8', 42, 'text') AS r, toTypeName(r) FROM (SELECT 1 AS y FROM numbers(1) WHERE number = (SELECT 0));
+SELECT staticIf(toTypeName(n) = 'UInt64', 42, 'text') AS r, toTypeName(r) FROM (SELECT number AS n, multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent) AS x FROM numbers(1));
+SELECT multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent) AS x, staticIf(toTypeName(number) = 'UInt64', 42, 'text') AS r, toTypeName(r) FROM numbers(1);
+SELECT n, x FROM (SELECT number AS n, multiIf((SELECT number = 0 FROM numbers(1)), number, 1, 'text', nonexistent) AS x FROM numbers(2)) ORDER BY n WITH FILL TO 4 INTERPOLATE (x AS staticIf(toTypeName(n) = 'UInt64', x + 1, x));
 SELECT staticIf(toTypeName(b) = 'UInt8', 42, 'text') AS r, toTypeName(r) FROM numbers(1) ARRAY JOIN [(SELECT 1)] AS a, [2] AS b;
 SELECT staticIf(toTypeName(y) = 'UInt8', 42, 'text') AS r, toTypeName(r) FROM (SELECT 1 AS y) AS a JOIN (SELECT (SELECT 1) AS z, 1 AS y) AS b USING (y);
 SELECT staticIf(toTypeName(number) = 'UInt64', 42, 'text') AS r, toTypeName(r) FROM numbers(assumeNotNull((SELECT 1)));

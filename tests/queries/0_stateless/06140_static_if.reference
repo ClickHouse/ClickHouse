@@ -52,6 +52,12 @@ Aggregates: sum(k)
 42	UInt8
 42	UInt8
 42	UInt8
+0	42	UInt8
+0	0
+1	1
+2	2
+3	3
+42	UInt8
 42	UInt8
 42	UInt8
 1	1
