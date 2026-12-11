@@ -871,9 +871,9 @@ def test_slow_view_does_not_duplicate_with_single_broker_worker(rabbitmq_cluster
             )
             channel = connection.channel()
             channel.confirm_delivery()
+            start = time.monotonic()
             channel.basic_publish(exchange="slow_view", routing_key="", body=json.dumps({"key": 1}))
             connection.close()
-            start = time.monotonic()
 
             wait_for(
                 lambda: list(rabbitmq_connections(rabbitmq_cluster, vhost).values()) == [5],

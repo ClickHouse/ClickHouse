@@ -1058,7 +1058,7 @@ def test_rabbitmq_heartbeats(rabbitmq_cluster, db, unique):
             assert_stable(check_held, 20)
 
             # A frozen server sends no heartbeats: the broker closes its connection and delivers the messages again.
-            with rabbitmq_cluster.pause_container("instance"):
+            with rabbitmq_cluster.pause_container_using_signal("instance"):
                 wait_for(lambda: queue_messages() == (10, 0), "the messages of the frozen server were not returned to the queue")
 
             # The server discards the block of the closed connection, so the messages are inserted once.
