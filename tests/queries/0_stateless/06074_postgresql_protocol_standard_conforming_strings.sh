@@ -74,6 +74,10 @@ run_psql -c "SELECT 'a'
 'y' AS c, X'1F'
 '2A' = x'1F2A' AS bits"
 
+# A vertical tab before the newline is horizontal whitespace for PostgreSQL 17.
+echo "> string constant continued after a vertical tab and a newline"
+run_psql -c "$(printf "SELECT 'a'\v\n'b' AS s")"
+
 echo "> PREPARE and EXECUTE"
 run_psql <<'SQL'
 PREPARE p AS SELECT concat($1, 'x\y') AS v;

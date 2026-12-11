@@ -133,7 +133,7 @@ size_t findContinuationQuote(std::string_view query, size_t pos)
             newline_seen = true;
             ++pos;
         }
-        else if (c == ' ' || c == '\t' || c == '\f' || (newline_seen && c == '\v'))
+        else if (c == ' ' || c == '\t' || c == '\f' || c == '\v')
             ++pos;
         else if (c == '-' && pos + 1 < query.size() && query[pos + 1] == '-')
             pos = std::min(query.find_first_of("\r\n", pos), query.size());

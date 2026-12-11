@@ -60,6 +60,9 @@ number
 > string constants continued on the next line
 s|e|c|bits
 ab|firstit's|xy|1
+> string constant continued after a vertical tab and a newline
+s
+ab
 > PREPARE and EXECUTE
 v
 a\bx\y
