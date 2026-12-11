@@ -18,8 +18,8 @@ INSERT INTO seen SELECT 2, x FROM gen LIMIT 1 SETTINGS max_threads = 1;
 SELECT 'reattached', uniqExact(x) = 2 FROM seen;
 
 SYSTEM FLUSH LOGS query_log;
--- Only the tables of the current database are listed, not those of `system` for each checked table.
-SELECT 'tables enumerated', ProfileEvents['DatabaseTablesEnumerated'] < (SELECT count() FROM system.tables WHERE database = 'system')
+-- The tables of the current database are listed once, to choose the tables to reattach, and nothing else is.
+SELECT 'tables enumerated', ProfileEvents['DatabaseTablesEnumerated']
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND query LIKE 'SELECT \'reattach\' FORMAT Null%';

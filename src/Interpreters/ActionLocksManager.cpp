@@ -95,7 +95,11 @@ void ActionLocksManager::remove(const StoragePtr & table, StorageActionBlockType
     std::lock_guard lock(mutex);
 
     if (auto it = storage_locks.find(key.get()); it != storage_locks.end())
+    {
         it->second.locks.erase(action_type);
+        if (it->second.locks.empty())
+            storage_locks.erase(it);
+    }
 }
 
 bool ActionLocksManager::hasAny(const StoragePtr & table) const
