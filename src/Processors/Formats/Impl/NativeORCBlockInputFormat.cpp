@@ -3930,6 +3930,20 @@ static void eraseOverlappingSubcolumns(
     subcolumns = std::move(kept);
 }
 
+/// Whether the subcolumn path `subpath` below `orc_type` is the null map of a struct (or of the structs of a list), not a field:
+/// it ends with `null` and the struct has no field named exactly `null`.
+static bool isORCStructNullMap(const String & subpath, const ORC::Type & orc_type, DataTypePtr type, bool ignore_case)
+{
+    const size_t dot = subpath.rfind('.');
+    if (std::string_view(subpath).substr(dot == String::npos ? 0 : dot + 1) != "null")
+        return false;
+    const auto * parent
+        = dot == String::npos ? &orc_type : traverseDownORCTypeByName(subpath.substr(0, dot), &orc_type, type, ignore_case);
+    if (parent && parent->getKind() == ORC::LIST)
+        parent = parent->getSubtype(0);
+    return parent && parent->getKind() == ORC::STRUCT && !findORCStructFieldByName(parent, "null", /*ignore_case=*/false);
+}
+
 void ORCColumnToCHColumn::orcColumnsToCHChunk(
     Chunk & res,
     NameToColumnPtr & name_to_column_ptr,
@@ -4004,7 +4018,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                         else
                         {
                             /// The requests under every spelling of the file's struct share this read, except a column of the
-                            /// file, which is read itself, and the null map of the struct, unless a field is named exactly `null`.
+                            /// file, which is read itself, and a null map, which is not a field.
                             for (const auto & name_and_type : header.getNamesAndTypesList())
                             {
                                 const String table = Nested::extractTableName(name_and_type.name);
@@ -4012,7 +4026,8 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                                     || find_orc_column(table) != orc_nested_column_it)
                                     continue;
                                 String subpath = name_and_type.name.substr(table.size() + 1);
-                                if (subpath == "null" && !findORCStructFieldByName(orc_column_with_type.second, subpath, /*ignore_case=*/false))
+                                if (isORCStructNullMap(
+                                        subpath, *orc_column_with_type.second, name_and_type.type, case_insensitive_matching))
                                     continue;
                                 subcolumns.emplace_back(std::move(subpath), name_and_type.type);
                             }

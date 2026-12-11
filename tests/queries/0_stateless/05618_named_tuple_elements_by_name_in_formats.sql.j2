@@ -106,6 +106,12 @@ SELECT * FROM file(currentDatabase() || '_05618_same.ORC', 'ORC', 'id UInt64, `t
 SELECT * FROM file(currentDatabase() || '_05618_same.ORC', 'ORC', 'id UInt64, `t.C.null` DateTime(\'UTC\')') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 INSERT INTO FUNCTION file(currentDatabase() || '_05618_top.ORC', 'ORC') SELECT 5 AS `S.x`, tuple(tuple(toDate32('2200-01-01')))::Tuple(x Tuple(z Date32)) AS s;
 SELECT * FROM file(currentDatabase() || '_05618_top.ORC', 'ORC', '`S.x` UInt8, `s.x.z` DateTime(\'UTC\')') SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+INSERT INTO FUNCTION file(currentDatabase() || '_05618_nested_null.ORC', 'ORC') SELECT number AS id,
+    CAST(([tuple(toDate32('2200-01-01')), NULL][number + 1], [tuple(toDate32('2200-01-01')), NULL]), 'Tuple(n Nullable(Tuple(`Null` Date32)), a Array(Nullable(Tuple(`Null` Date32))))') AS s
+FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_05618_nested_null.ORC', 'ORC', 'id UInt64, `s.n.null` UInt8, `s.n.Null` DateTime(\'UTC\')') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_05618_nested_null.ORC', 'ORC', 'id UInt64, `s.a.null` Array(UInt8), `s.a.Null` Array(DateTime(\'UTC\'))') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_05618_nested_null.ORC', 'ORC', 'id UInt64, `s.n.null` UInt8, `s.n.Null` Date32, `s.a.null` Array(UInt8)') ORDER BY id SETTINGS input_format_orc_case_insensitive_column_matching = 1;
 SELECT count() FROM file(currentDatabase() || '_05618_null.Parquet', 'Parquet', 'e2 Enum8(\'a\' = 1, \'b\' = 2)') WHERE e2 = 'a' SETTINGS input_format_parquet_dictionary_filter_push_down = 0;
 SELECT count() FROM file(currentDatabase() || '_05618_null.Parquet', 'Parquet', 'e2 Enum8(\'a\' = 1, \'b\' = 2)') WHERE e2 = 'a' SETTINGS input_format_parquet_dictionary_filter_push_down = 1048576;
 
