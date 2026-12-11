@@ -18,7 +18,7 @@ SETTINGS join_algorithm = 'hash', log_comment = '06070_join', query_plan_join_sw
 
 -- Written with the table to build first: swapping the inputs makes it the build side all the same.
 SELECT count() FROM t_right AS r INNER JOIN t_left AS l ON l.k = r.k
-SETTINGS join_algorithm = 'hash', log_comment = '06070_swap', query_plan_join_swap_table = 1 FORMAT Null;
+SETTINGS join_algorithm = 'hash', log_comment = '06070_swap', query_plan_join_swap_table = 1, query_plan_optimize_join_order_limit = 10 FORMAT Null;
 
 SELECT count() FROM t_left AS l INNER JOIN t_right AS r ON l.k = r.k
 SETTINGS join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4, log_comment = '06070_grace', query_plan_join_swap_table = 0 FORMAT Null;
