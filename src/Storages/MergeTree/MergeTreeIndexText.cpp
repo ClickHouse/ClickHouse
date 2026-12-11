@@ -598,11 +598,14 @@ constexpr size_t PATTERN_SCAN_TOKEN_COST_IN_COLUMN_BYTES = 100;
 /// per-byte cost of the tokens. Each dictionary block starts a new compressed block, so the scanned bytes are the
 /// differences of the blocks' offsets in the dictionary file; compressed bytes are a lower bound of the bytes the
 /// matcher reads. The cost of the rows is their uncompressed bytes, estimated from the sizes of the indexed columns,
-/// which are known only for wide parts. Returns false when the readable rows or a size are unknown.
+/// which are known only for wide parts. The scan reads and decodes each token once for all `num_pattern_queries`
+/// queries, while the filter evaluates each of these queries on the rows separately, so the cost of the rows is
+/// multiplied by their number. Returns false when the readable rows or a size are unknown.
 bool isPatternScanCostlierThanReadableRows(
     const DictionarySparseIndex & sparse_index,
     const DictionaryBlockRanges & block_ranges,
-    const MergeTreeIndexDeserializationState & state)
+    const MergeTreeIndexDeserializationState & state,
+    size_t num_pattern_queries)
 {
     if (!state.readable_ranges)
         return false;
@@ -653,9 +656,10 @@ bool isPatternScanCostlierThanReadableRows(
         readable_rows += index_granularity.getRowsCountInRange(range);
 
     const double readable_bytes = static_cast<double>(indexed_columns_bytes) * static_cast<double>(readable_rows) / static_cast<double>(total_rows);
+    const double filter_cost = readable_bytes * static_cast<double>(std::max<size_t>(num_pattern_queries, 1));
     const double scan_cost = static_cast<double>(tokens_to_scan) * PATTERN_SCAN_TOKEN_COST_IN_COLUMN_BYTES
         + static_cast<double>(dictionary_bytes_to_scan);
-    return scan_cost > readable_bytes;
+    return scan_cost > filter_cost;
 }
 
 /// Unique identifier of the text index of a data part in the text index caches.
@@ -941,7 +945,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     /// to match, the scan cannot pay off: skip it and let the filter evaluate the patterns on the readable rows.
     /// The automaton walk may skip blocks inside the ranges, so its cost is not estimated here.
     /// Not cached in the pattern bypass cache: the decision depends on the readable ranges of the query.
-    if (!intersect_dictionary && isPatternScanCostlierThanReadableRows(sparse_index, block_ranges, state))
+    if (!intersect_dictionary && isPatternScanCostlierThanReadableRows(sparse_index, block_ranges, state, analyzer->getNumPatternQueries()))
     {
         analyzer->bypassPatternQueries();
         ProfileEvents::increment(ProfileEvents::TextIndexPatternScanSkippedByCost);
