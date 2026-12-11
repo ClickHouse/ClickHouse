@@ -516,7 +516,13 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
     /// after the CTE was replaced by a temporary table here. The replicas analyze it again, and the identifiers
     /// of the sets and columns do not match the header of the initiator: `NOT_FOUND_COLUMN_IN_BLOCK`,
     /// see https://github.com/ClickHouse/ClickHouse/issues/120179. So automatic materialization is not used then.
-    if (context->mayUseTaskBasedParallelReplicas() || context->canUseParallelReplicasCustomKey())
+    /// A nested query can enable parallel replicas with its own `SETTINGS` clause; this is checked for every query below.
+    auto may_use_parallel_replicas = [](const ContextPtr & query_context)
+    {
+        return query_context && (query_context->mayUseTaskBasedParallelReplicas() || query_context->canUseParallelReplicasCustomKey());
+    };
+
+    if (may_use_parallel_replicas(context))
     {
         for (const auto & [materialized_cte, _] : use_count)
             if (materialized_cte->is_automatic)
@@ -596,8 +602,16 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
             if (table_node->isMaterializedCTE() && table_node->getMaterializedCTE()->is_automatic)
                 subqueries[table_node->getMaterializedCTE().get()] = table_node->getMaterializedCTESubquery();
         }
+        else if (const auto * union_node = current_node->as<UnionNode>())
+        {
+            if (may_use_parallel_replicas(union_node->getContext()))
+                inline_references_inside(current_node);
+        }
         else if (const auto * query_node = current_node->as<QueryNode>())
         {
+            /// The context of a query node includes the settings of its own `SETTINGS` clause and of the enclosing queries.
+            if (may_use_parallel_replicas(query_node->getContext()))
+                inline_references_inside(current_node);
             if (query_node->hasPrewhere())
                 check_filter(query_node->getPrewhere());
             if (query_node->hasWhere())
