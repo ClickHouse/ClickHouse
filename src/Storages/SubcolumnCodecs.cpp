@@ -109,8 +109,7 @@ bool isLossyCodec(const ASTPtr & codec, const DataTypePtr & type)
     return is_lossy;
 }
 
-/// The generic compression and encryption stages that `codec` applies to the first stream of a column of `type` it encrypts,
-/// or nullptr if it encrypts none. Each stream resolves `codec` as `MergeTreeDataPartWriterOnDisk::getSubstreamCodec` does.
+/// The generic and encryption stages that `codec` applies to the first encrypted stream of a column of `type`, or nullptr.
 ASTPtr getEncryptionStages(const ASTPtr & codec, const DataTypePtr & type)
 {
     ASTPtr stages;
@@ -134,12 +133,11 @@ ASTPtr getEncryptionCodecForPart(const ASTPtr & codec, const DataTypePtr & type,
     auto stages = getEncryptionStages(codec, type);
     if (!stages)
         return nullptr;
-    /// The values of another type, e.g. in a patch written before the type changed, may not fit the stages that interpret them.
-    /// A lossy stage would round the values a projection sorts by or a patch applies, so these parts keep them exact.
+    /// Another type may not fit the type-specific stages, and a lossy stage would round the values the part sorts by or applies.
     return same_type && !isLossyCodec(codec, type) ? codec->clone() : stages;
 }
 
-/// True if the subcolumn at `path` is the subcolumn `name` or inside it. The prefixes of the path are compared, not of the name.
+/// True if the subcolumn at `path` is the subcolumn `name` or inside it.
 bool isInsideSubcolumn(const ISerialization::SubstreamPath & path, const String & name)
 {
     for (size_t prefix_len = 1; prefix_len <= path.size(); ++prefix_len)
@@ -148,8 +146,7 @@ bool isInsideSubcolumn(const ISerialization::SubstreamPath & path, const String 
     return false;
 }
 
-/// The generic and encryption stages for the subcolumn `subcolumn_name` of `column` that a part stores as a column of its own:
-/// of the column codec, or of a subcolumn codec declared around or inside it. nullptr if none of them encrypts.
+/// The generic and encryption stages of the column codec or of a subcolumn codec around or inside `subcolumn_name`, or nullptr.
 ASTPtr getEncryptionStagesForSubcolumn(const ColumnDescription & column, const String & subcolumn_name)
 {
     if (column.codec)

@@ -28,9 +28,8 @@ void validateColumnCodecs(ColumnsDescription & columns, const CodecValidationSet
 /// enumerate it.
 ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substream_path, const ColumnDescription & column);
 
-/// Gives each column of `part_columns`, the own columns of a projection or a patch part, the codecs of the table column it stores
-/// if they encrypt; only their generic and encryption stages if the types differ or the codecs are lossy.
-/// `get_table_name` maps a part column to the table column.
+/// Gives each column of a projection or a patch part (`part_columns`) the encrypting codecs of the table column it stores,
+/// reduced to their generic and encryption stages if the types differ or a stage is lossy. `get_table_name` maps the names.
 void copyEncryptionCodecs(
     ColumnsDescription & part_columns,
     const ColumnsDescription & table_columns,
