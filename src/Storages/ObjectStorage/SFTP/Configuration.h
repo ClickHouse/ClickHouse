@@ -104,7 +104,10 @@ public:
     [[nodiscard]] String getURIForAccessCheck(const String & /* write_path */) const override { return endpoint; }
 
     [[nodiscard]] String getNamespace() const override { return ""; }
-    [[nodiscard]] String getDataSourceDescription() const override { return endpoint; }
+    /// It identifies the files for the caches of schemas, numbers of rows and contents. A path relative to the home directory
+    /// is not enough for that: a server can choose a different directory for each key of the same user. So the description
+    /// of such a path has the identity of the credentials, see `credentials_identity`.
+    [[nodiscard]] String getDataSourceDescription() const override;
 
     [[nodiscard]] StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const override;
     [[nodiscard]] SettingsChanges getSettingsToForceOnClusterNodes() const override;
@@ -139,6 +142,8 @@ private:
     SecretString private_key;
     SecretString private_key_passphrase;
     String host_key;
+    /// A keyed hash of the credentials, with a key that is random for every process, so it tells nothing about them.
+    String credentials_identity;
 };
 
 }

@@ -3,6 +3,8 @@
 #if USE_SSH
 
 #include <Common/RemoteHostFilter.h>
+#include <Common/SipHash.h>
+#include <Common/randomSeed.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
@@ -477,6 +479,17 @@ void StorageSFTPConfiguration::initializeFromParsedArguments(const SFTPStoragePa
     path = parsed_url.path;
     setPaths({path});
 
+    {
+        static const std::pair<UInt64, UInt64> credentials_hash_key{randomSeed(), randomSeed()};
+        SipHash hash(credentials_hash_key.first, credentials_hash_key.second);
+        for (const std::string_view credential : {std::string_view(password), std::string_view(private_key)})
+        {
+            hash.update(credential.size());
+            hash.update(credential);
+        }
+        credentials_identity = getHexUIntLowercase(hash.get128());
+    }
+
     LOG_TRACE(getLogger("StorageSFTPConfiguration"), "Using SFTP server {}, path: {}", endpoint, path.path);
 }
 
@@ -492,6 +505,14 @@ void StorageSFTPConfiguration::fromNamedCollection(const NamedCollection & colle
     SFTPStorageParsedArguments parsed_arguments;
     parsed_arguments.fromNamedCollection(collection, context);
     initializeFromParsedArguments(parsed_arguments);
+}
+
+String StorageSFTPConfiguration::getDataSourceDescription() const
+{
+    /// The paths that start with `/~/` (the repeated separators are already replaced with one).
+    if (path.path.starts_with("/~/") || path.path == "/~")
+        return endpoint + "#credentials=" + credentials_identity;
+    return endpoint;
 }
 
 void StorageSFTPConfiguration::check(ContextPtr context)
