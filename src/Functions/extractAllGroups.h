@@ -132,16 +132,12 @@ public:
                         pos - begin, current_row.size(), RE2::UNANCHORED,
                         matched_groups.data(), static_cast<int>(matched_groups.size())))
                 {
-                    size_t copied = 0;
                     // 1 is to exclude group #0 which is whole re match.
                     for (size_t group = 1; group <= groups_count; ++group)
-                    {
                         data_col->insertData(matched_groups[group].data(), matched_groups[group].size());
-                        copied += matched_groups[group].size();
-                    }
 
                     const auto * match_end = matched_groups[0].data() + matched_groups[0].size();
-                    budget.chargeUnits(1 + groups_count + (static_cast<size_t>(match_end - pos) + copied) / CancellationBudget::bytes_per_unit);
+                    budget.chargeUnits(1 + groups_count + static_cast<size_t>(match_end - pos) / CancellationBudget::bytes_per_unit);
 
                     /// If match is empty - it's technically Ok but we have to shift one character nevertheless
                     /// to avoid infinite loop.
@@ -251,16 +247,17 @@ public:
             for (const auto matches_per_row : number_of_matches_per_row)
             {
                 const size_t next_row_offset = row_offset + matches_per_row * groups_count;
+                const size_t row_chars_begin = data_col->getChars().size();
                 for (size_t group_id = 0; group_id < groups_count; ++group_id)
                 {
                     for (size_t i = row_offset + group_id; i < next_row_offset && i < all_matches.size(); i += groups_count)
                     {
                         const auto & match = all_matches[i];
                         data_col->insertData(match.data(), match.length());
-                        budget.charge(match.length());
                     }
                     nested_offsets_col->insertValue(data_col->size());
                 }
+                budget.chargeUnits(1 + (next_row_offset - row_offset) + (data_col->getChars().size() - row_chars_begin) / CancellationBudget::bytes_per_unit);
                 root_offsets_col->insertValue(nested_offsets_col->size());
                 row_offset = next_row_offset;
             }
