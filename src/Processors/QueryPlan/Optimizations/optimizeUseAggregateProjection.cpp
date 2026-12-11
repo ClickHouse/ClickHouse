@@ -48,6 +48,8 @@
 #include <Planner/PlannerProjection.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Interpreters/GatherFunctionQuantileVisitor.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/ProjectionsDescription.h>
@@ -210,8 +212,6 @@ static bool doesQueryFilterImplyProjectionWhere(
         {
             if (projection_select->with())
                 return false;
-            if (projection_select->select() && containsAliases(projection_select->select()))
-                return false;
         }
     }
 
@@ -314,16 +314,11 @@ struct AggregateProjectionInfo
 /// Ideally, this should be pre-calculated and stored inside ProjectionDescription.
 static AggregateProjectionInfo getAggregatingProjectionInfo(
     const ProjectionDescription & projection,
+    const StorageInMemoryMetadata & table_metadata,
     const ContextPtr & context,
-    const StorageMetadataPtr & metadata_snapshot,
     const Block & key_virtual_columns)
 {
-    auto source_columns = metadata_snapshot->getColumns().getByNames(
-        GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), projection.required_columns);
-    /// a projection that only counts rows can need no column, but the planner needs a table with a column
-    if (source_columns.empty())
-        source_columns = metadata_snapshot->getColumns().getAllPhysical();
-    ProjectionPlanner projection_planner(projection.query_ast, ColumnsDescription(std::move(source_columns)), context);
+    ProjectionPlanner projection_planner(projection.query_ast, projection.createQuerySource(table_metadata), createContextForStoredDefinition(context));
 
     AggregateProjectionInfo info;
     info.context = projection_planner.getContext();
@@ -361,15 +356,16 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
 {
     AggregateFunctionMatches res;
 
-    /// Index (projection agg function name) -> pos
+    /// Index (projection agg function name) -> pos. The singular and plural
+    /// spellings of a quantile function share a state, and so share a key.
     UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<size_t>> projection_aggregate_functions;
     for (size_t i = 0; i < info.aggregates.size(); ++i)
-        projection_aggregate_functions[info.aggregates[i].function->getName()].push_back(i);
+        projection_aggregate_functions[GatherFunctionQuantileData::toFusedNameOrSelf(info.aggregates[i].function->getName())].push_back(i);
 
     for (const auto & aggregate : aggregates)
     {
         /// Get a list of candidates by name first.
-        auto it = projection_aggregate_functions.find(aggregate.function->getName());
+        auto it = projection_aggregate_functions.find(GatherFunctionQuantileData::toFusedNameOrSelf(aggregate.function->getName()));
         if (it == projection_aggregate_functions.end())
             return {};
 
@@ -389,9 +385,9 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
             /// In some cases it's possible only to check that states are equal,
             /// e.g. for quantile(0.3)(...) and quantile(0.5)(...).
             ///
-            /// Note we already checked that aggregate function names are equal,
-            /// so that functions sum(...) and sumIf(...) with equal states will
-            /// not match.
+            /// Note we already checked that aggregate function names are equal
+            /// (or are spellings of one quantile function), so that functions
+            /// sum(...) and sumIf(...) with equal states will not match.
             if (!candidate.function->getStateType()->equals(*aggregate.function->getStateType()))
                 continue;
 
@@ -472,9 +468,14 @@ static void appendAggregateFunctions(
         const auto & match = matched_aggregates[i];
         auto type = std::make_shared<DataTypeAggregateFunction>(aggregate.function, match.argument_types, aggregate.parameters);
 
+        /// The type of the state stored in the projection, as the aggregation header builds it. It can differ from the
+        /// query's (e.g. `quantile(0.3)` in projection and `quantile(0.5)` in query), and then the cast below makes
+        /// the states carry the function of the query.
         auto & input = inputs[match.description];
         if (!input)
-            input = &proj_dag.addInput(match.description->column_name, type);
+            input = &proj_dag.addInput(
+                match.description->column_name,
+                std::make_shared<DataTypeAggregateFunction>(match.description->function, match.argument_types, match.description->parameters));
 
         const auto * node = input;
 
@@ -816,7 +817,7 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
 
 /// The implicit `minmax_count` projection aggregates only with `min`, `max` and `count`
 /// (`ProjectionDescription::getMinMaxCountProjection`), and `matchAggregateFunctions` pairs a query
-/// aggregate with a projection one by exact function name, so no other name can ever match.
+/// aggregate with a projection one by function name (merging only quantile spellings), so no other name can ever match.
 static bool canMinMaxCountProjectionMatchAggregates(const AggregateDescriptions & aggregates)
 {
     for (const auto & aggregate : aggregates)
@@ -873,7 +874,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     if (can_use_minmax_projection)
     {
         const auto * projection = &*(metadata->minmax_count_projection);
-        auto info = getAggregatingProjectionInfo(*projection, context, metadata, key_virtual_columns);
+        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
         if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
@@ -937,7 +938,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             if (projection->where_clause_ast && dag.filter_node && dag.dag)
                 dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
-            auto info = getAggregatingProjectionInfo(*projection, context, metadata, key_virtual_columns);
+            auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
             if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
             {
                 AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
@@ -1021,7 +1022,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         if (projection->where_clause_ast && dag.filter_node && dag.dag)
             dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
-        auto info = getAggregatingProjectionInfo(*projection, context, metadata, key_virtual_columns);
+        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
         if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
@@ -1638,7 +1639,10 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
                 if (candidate.projection == hypothetical_projection)
+                {
                     hypothetical->outcome.forced = relax_projection_checks && candidate.sum_marks > parent_reading_marks;
+                    hypothetical->outcome.parent_marks = parent_reading_marks;
+                }
                 if (!relax_projection_checks && candidate.sum_marks > parent_reading_marks)
                 {
                     auto message = PreformattedMessage::create(

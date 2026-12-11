@@ -33,6 +33,8 @@ const DB::Strings codecs
        "ZSTD",
        "ZXC",
        "GDeflate",
+       "MinLZ",
+       "MISA77",
        "Delta",
        "DoubleDelta",
        "Gorilla",
@@ -41,6 +43,7 @@ const DB::Strings codecs
        "GCD",
        "ALP",
        "PCO",
+       "Wallaby",
        "AES_128_GCM_SIV",
        "AES_256_GCM_SIV",
        "NONE"};
