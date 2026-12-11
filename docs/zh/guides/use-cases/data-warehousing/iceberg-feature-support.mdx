@@ -149,16 +149,6 @@ doc_type: 'reference'
 | 元数据日志和 `write.metadata.previous-versions-max` |  v1 |  ✅  |  ✅  | 元数据日志的长度受表属性或设置 `iceberg_metadata_previous_versions_max` (自 26.12 起提供) 限制。                                      |
 | 已压缩的元数据文件                                     |  v1 |  ✅  |  ⚠️ | 支持读取已压缩的 `metadata.json` 文件。写入 gzip 压缩的元数据目前为实验性功能 (`iceberg_metadata_compression_method`) 。                    |
 
-## 表维护 {#maintenance}
-
-| 功能             |  只读 |  写入 | 说明                                                                                                                                                                                                                                                                                                 |
-| -------------- | :-: | :-: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 快照过期清理         |  —  |  ⚠️ | Experimental：使用 `ALTER TABLE ... EXECUTE expire_snapshots(...)`，并设置 `allow_expire_snapshots = 1`。会遵循分支和标签的保留期限以及 `history.expire.*` 表属性。参见 [快照过期清理](/zh/reference/functions/table-functions/iceberg#iceberg-expire-snapshots)。                                                                        |
-| 删除孤立文件         |  —  |  ⚠️ | Experimental：使用 `ALTER TABLE ... EXECUTE remove_orphan_files(...)`，并设置 `allow_iceberg_remove_orphan_files = 1`。参见 [删除孤立文件](/zh/reference/functions/table-functions/iceberg#iceberg-remove-orphan-files)。                                                                                              |
-| 重写 manifest    |  —  |  ⚠️ | Experimental：使用 `OPTIMIZE TABLE ... MANIFEST`，并设置 `allow_experimental_iceberg_compaction = 1`。仅适用于版本 2 的表。参见 [manifest 文件合并整理](/zh/reference/engines/table-engines/integrations/iceberg#manifest-compaction)。                                                                                         |
-| 重写数据文件 (合并整理)  |  —  |  ⚠️ | Experimental：设置 `allow_experimental_iceberg_compaction = 1` 后，`OPTIMIZE TABLE` 会将位置删除应用到数据文件。仅适用于版本 2 的表，不适用于目录中的表。参见 [合并整理](/zh/reference/functions/table-functions/iceberg#iceberg-writes-compaction)。                                                                                              |
-| 表属性            |  ⚠️ |  ❌  | ClickHouse 会遵循 `history.expire.*`、`write.data.path`、`write.metadata.previous-versions-max` 和 `write.metadata.compression-codec`，但不会修改 Iceberg 表属性。`write.target-file-size-bytes`、`write.parquet.compression-codec`、`write.metadata.metrics.*` 和 `write.metadata.delete-after-commit.enabled` 不会生效。 |
-
 ## 统计信息与查询优化 {#statistics}
 
 | 功能                                  | 规范 |  只读 |  写入 | 说明                                                                                                                                                                                           |
@@ -223,16 +213,3 @@ doc_type: 'reference'
 | 仅加载被引用的快照              |  ✅  | 数据库设置 `snapshot_loading_mode = 'refs'` (自 26.11 起) 。                     |
 | 远程签名、表注册、凭证刷新端点        |  ❌  |                                                                          |
 | `rest` 目录类型的 AWS SigV4 |  ❌  | SigV4 用于 `s3tables` 目录类型。                                                |
-
-### 内置 Iceberg REST 目录服务器 {#rest-catalog-server}
-
-ClickHouse 本身即可充当 Iceberg REST 目录，供 Spark、Trino 和 PyIceberg 等其他引擎使用。这是一项实验性功能，需通过服务器设置 `enable_iceberg_rest_catalog` 以及配置键 `iceberg_rest_catalog.port` 或 `iceberg_rest_catalog.secure_port` 启用 (自 26.10 起) 。
-
-| 功能                    | 已支持 | 说明                                         |
-| --------------------- | :-: | ------------------------------------------ |
-| 配置、命名空间及命名空间属性        |  ✅  | 列出、创建、加载、更新属性以及删除空命名空间 (删除自 26.12 起) 。     |
-| 表                     |  ✅  | 列出、创建 (包括暂存创建) 、加载、提交、重命名和删除 (自 26.11 起) 。 |
-| 多表提交                  |  ✅  | 自 26.11 起。                                 |
-| 仓库                    |  ✅  | 自 26.11 起。                                 |
-| 在提交中演进 schema 和分区规范   |  ❌  |                                            |
-| 注册表、凭证下发、远程签名、扫描规划、视图 |  ❌  |                                            |
