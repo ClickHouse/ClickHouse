@@ -42,6 +42,11 @@ SELECT count() FROM t_wide_const WHERE tm IN (toUInt512(2), toUInt512(4294967298
 SELECT count() FROM t_wide_const WHERE ip IN (toUInt128(2), toUInt128(4294967298));
 SELECT count() FROM t_wide_const WHERE e IN (toUInt256(1), toUInt256(2));
 
+SELECT 'Time range';
+SELECT toInt32(c) FROM values('c Time', toUInt128(3599999), toInt256(-3599999));
+SELECT c FROM values('c Time', toUInt512(3600000)); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT c FROM values('c Time', toInt128(-3600000)); -- { serverError ARGUMENT_OUT_OF_BOUND }
+
 SELECT 'Enum INSERT';
 INSERT INTO t_wide_const (d, e) VALUES (toDateTime(4, 'UTC'), toUInt128(2));
 SELECT count() FROM t_wide_const WHERE e = 'b';

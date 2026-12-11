@@ -1079,7 +1079,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return convertNumericType<UInt16>(src, type, strict, convert_inexact_floats);
         }
 
-        /// `Int64` is not accepted: it is also the `Field` of a `Date32` or `Time` value, which is not a number of seconds.
+        /// `Int64` is not accepted: it is also the `Field` of a `Date32` or `Time` value, which is not a number of seconds since the epoch.
         if (which_type.isDateTime() && (src.getType() == Field::Types::UInt64 || isWideIntegerFieldType(src.getType())))
         {
             /// `DateTime` stores `UInt32` under the hood, so `UInt64` is the canonical `Field` type,
@@ -1089,8 +1089,19 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return convertNumericType<UInt32>(src, type, strict, convert_inexact_floats);
         }
 
-        if (which_type.isTime()
-            && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64 || isWideIntegerFieldType(src.getType())))
+        if (which_type.isTime() && isWideIntegerFieldType(src.getType()))
+        {
+            /// A `Time` value is within `[-MAX_TIME_TIMESTAMP, MAX_TIME_TIMESTAMP]` seconds.
+            Field converted = convertNumericType<Int32>(src, type, strict, convert_inexact_floats);
+            if (converted.isNull())
+                return {};
+            const Int64 seconds = converted.safeGet<Int64>();
+            if (seconds < -static_cast<Int64>(MAX_TIME_TIMESTAMP) || seconds > static_cast<Int64>(MAX_TIME_TIMESTAMP))
+                return {};
+            return converted;
+        }
+
+        if (which_type.isTime() && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
         {
             /// `Time` stores `Int32` under the hood; convert through `Int32` to produce the canonical
             /// `Int64` `Field` matching what `Time` part loading produces, and to range-check the input
