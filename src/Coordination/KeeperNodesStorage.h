@@ -17,10 +17,6 @@
 namespace DB
 {
 
-/// Throws `LOGICAL_ERROR`: a node that must exist (for example, a child from the list of children of
-/// a node) is not found. Used by the code that looks up many children, for in-memory and other storages.
-[[noreturn]] void throwNodeDoesNotExist(std::string_view path);
-
 /// The digest of the storage is a rolling sum of the digests of its nodes. Nodes are added and
 /// removed in an arbitrary order, so the sum is taken modulo 2^64 and wraps around on purpose.
 inline void NO_SANITIZE_UNSIGNED_OVERFLOW addToDigest(uint64_t & digest, uint64_t node_digest)
@@ -67,6 +63,10 @@ struct KeeperStorageStats
 };
 
 [[noreturn]] void onStorageInconsistency(std::string_view message);
+
+/// Throws `LOGICAL_ERROR`: a node that must exist (for example, a child from the list of children of
+/// a node) is not found. Used by the code that looks up many children, for in-memory and other storages.
+[[noreturn]] void throwNodeDoesNotExist(std::string_view path);
 
 /// Interface for a thing storing the bulk of keeper server's data: nodes.
 /// The dispatch between two implementations uses virtual for some things and template for others.

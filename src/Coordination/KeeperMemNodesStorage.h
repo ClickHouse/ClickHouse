@@ -141,29 +141,33 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
             prefetchAddress(it->value.data.get());
     }
 
-    /// The largest group of read requests whose nodes `KeeperStorageImpl::processLocalRequests` prefetches together.
+    /// The largest group of read requests whose nodes `KeeperStorageImpl::processLocalRequests` prefetches together,
+    /// and the largest batch of children of a list that `forEachCommittedNode` looks up together.
     static constexpr size_t max_read_prefetch_batch_size = 64;
 
-    /// The `read_prefetch_batch_size` setting, at most `max_read_prefetch_batch_size`. 0 and 1 mean no prefetching.
+    /// The `read_prefetch_batch_size` setting, at most `max_read_prefetch_batch_size`. It is the size of a group of
+    /// read requests and of a batch of children of a list. 0 and 1 mean no prefetching.
     size_t getReadPrefetchBatchSize() const;
 
     /// Calls `callback(suffix, path, node)` for each `suffix` in `suffixes`, in order, where `path` is
     /// `prefix` + "/" + `suffix` (without a double slash when `prefix` is "/") and `node` is the
-    /// committed node with this path (`const Node *`, never null). `path` is valid only during the call.
+    /// committed node with this path (`const Node *`, never null). `suffix` and `path` are valid only
+    /// during the call of `callback`: they are views into a buffer that the next batch reuses.
     /// Stops and returns false when `callback` returns false, otherwise returns true.
     /// Throws `LOGICAL_ERROR` if a node does not exist.
     ///
     /// Looks the nodes up in batches of `batch_size` (the `read_prefetch_batch_size` setting, see
-    /// `getReadPrefetchBatchSize`; it must be more than 1 and at most `max_read_prefetch_batch_size`): first
+    /// `getReadPrefetchBatchSize`; a value outside of `[1, max_read_prefetch_batch_size]` is clamped): first
     /// computes and prefetches the hashes of the whole batch, then finds the nodes and prefetches them (and
     /// their data if `prefetch_data`), and only then calls the callbacks. This lets the CPU overlap the cache
-    /// misses of consecutive nodes. (The pointers to the nodes and the views of the names are kept for the
-    /// whole batch, which is safe because the caller holds `storage_mutex`.)
+    /// misses of consecutive nodes. (The pointers to the nodes are kept for the whole batch, which is safe
+    /// because the caller holds `storage_mutex`.)
     ///
-    /// `Suffixes` is a forward range of elements convertible to `std::string_view`. Requirements:
-    ///  * The elements must be references to strings or views (not temporaries): the helper keeps the
-    ///    views of the suffixes of a batch until the callbacks of this batch are done.
-    ///  * The callback must not modify `suffixes` or the strings that they point to.
+    /// `Suffixes` is a forward range of elements convertible to `std::string_view`. The suffixes of a batch are
+    /// copied into the buffer of paths before any callback of this batch, so the elements can be temporaries.
+    /// Requirements:
+    ///  * The callback must not modify `suffixes` or the strings that they point to (the range is read again
+    ///    for the next batch).
     ///  * `prefix` is read again for each batch, so it must not point into a container that the callback
     ///    can reallocate.
     template <typename Suffixes, typename Callback>
@@ -175,59 +179,52 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
         if (it == end)
             return true;
 
-        static_assert(std::is_reference_v<decltype(*it)>, "Suffixes must be references to strings or views, not temporaries");
+        batch_size = std::clamp<size_t>(batch_size, 1, max_read_prefetch_batch_size);
 
-        chassert(batch_size > 1 && batch_size <= max_read_prefetch_batch_size);
-
-        /// A list call can be short, so the arrays of trivial types are not zeroed: only the first `batch_count`
-        /// entries are written, and then read.
-        std::array<std::string_view, max_read_prefetch_batch_size> batch_suffixes;
-        /// `offsets` is the start of each path in `buffer`, and the end of the last one.
-        std::array<size_t, max_read_prefetch_batch_size + 1> offsets; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first `batch_count` entries are read
-        std::array<std::string_view, max_read_prefetch_batch_size> paths;
+        /// A list call can be short, so these arrays are not zeroed: only the first `batch_count` entries are
+        /// written, and then read. (Arrays of `std::string_view` would be zeroed by their constructors, so the
+        /// views of the paths are made from `offsets` when they are needed.)
+        std::array<size_t, max_read_prefetch_batch_size + 1> offsets; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first `batch_count` + 1 entries are read. Start of each path in `buffer`, and the end of the last one
         std::array<size_t, max_read_prefetch_batch_size> hashes; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first `batch_count` entries are read
         std::array<const Node *, max_read_prefetch_batch_size> nodes; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first `batch_count` entries are read
 
         const std::string_view separator = prefix == "/" ? "" : "/";
+        const size_t suffix_offset = prefix.size() + separator.size();
 
-        /// The paths of a batch are built one after another in one buffer.
+        /// The paths of a batch are built one after another in one buffer. The buffer is reused by every batch,
+        /// so only the first batch can grow it. The sizes of the other suffixes are not known before they are
+        /// appended, so the first suffix gives the estimate (it is a hint: appending grows the buffer as needed).
         std::string buffer;
+        buffer.reserve((suffix_offset + std::string_view{*it}.size()) * batch_size);
 
         while (it != end)
         {
+            buffer.clear();
             size_t batch_count = 0;
-            size_t suffixes_size = 0;
             for (; it != end && batch_count < batch_size; ++it, ++batch_count)
             {
-                batch_suffixes[batch_count] = std::string_view{*it};
-                suffixes_size += batch_suffixes[batch_count].size();
-            }
-
-            buffer.clear();
-            buffer.reserve(batch_count * (prefix.size() + separator.size()) + suffixes_size);
-            for (size_t i = 0; i < batch_count; ++i)
-            {
-                offsets[i] = buffer.size();
+                offsets[batch_count] = buffer.size();
                 buffer.append(prefix);
                 buffer.append(separator);
-                buffer.append(batch_suffixes[i]);
+                buffer.append(std::string_view{*it});
             }
             offsets[batch_count] = buffer.size();
 
-            /// `buffer` must not change from here until the end of the batch: `paths` point into it.
+            /// `buffer` must not change from here until the end of the batch: the paths point into it.
             const std::string_view buffer_view{buffer};
+            const auto path_of = [&](size_t i) { return buffer_view.substr(offsets[i], offsets[i + 1] - offsets[i]); };
+
             for (size_t i = 0; i < batch_count; ++i)
             {
-                paths[i] = buffer_view.substr(offsets[i], offsets[i + 1] - offsets[i]);
-                hashes[i] = container.hash(paths[i]);
+                hashes[i] = container.hash(path_of(i));
                 container.prefetchCell(hashes[i]);
             }
 
             for (size_t i = 0; i < batch_count; ++i)
             {
-                auto node_it = container.find(paths[i], hashes[i]);
+                auto node_it = container.find(path_of(i), hashes[i]);
                 if (node_it == container.end())
-                    throwNodeDoesNotExist(paths[i]);
+                    throwNodeDoesNotExist(path_of(i));
                 nodes[i] = &node_it->value;
                 prefetchAddress(nodes[i]);
                 /// The node spans more than one cache line: `stats` is at the start, and the `data` pointer follows it.
@@ -245,7 +242,8 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
             for (size_t i = 0; i < batch_count; ++i)
             {
-                if (!callback(batch_suffixes[i], paths[i], nodes[i]))
+                const std::string_view path = path_of(i);
+                if (!callback(path.substr(suffix_offset), path, nodes[i]))
                     return false;
             }
         }

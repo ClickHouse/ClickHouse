@@ -1147,9 +1147,14 @@ static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperS
 template <typename Storage, typename Suffixes, typename Callback>
 static bool forEachCommittedChild(Storage & storage, std::string_view prefix, const Suffixes & suffixes, bool prefetch_data, Callback && callback)
 {
+    /// (A leaf in a recursive listing has no children: do not read the setting and do not allocate a path.)
+    if (std::begin(suffixes) == std::end(suffixes))
+        return true;
+
     if constexpr (std::is_same_v<Storage, KeeperMemoryStorage>)
     {
-        /// Read once per call, so that a hot reload of the setting cannot change the batch size in the middle of a list.
+        /// Read once per call, so a hot reload of the setting applies from the next call: the children of one
+        /// parent are always looked up with the same batch size.
         const size_t batch_size = storage.nodes.getReadPrefetchBatchSize();
         if (batch_size > 1)
             return storage.nodes.forEachCommittedNode(prefix, suffixes, batch_size, prefetch_data, callback);
@@ -1430,7 +1435,7 @@ static Coordination::ZooKeeperResponsePtr processLocal(
     struct FrontierEntry
     {
         String path;
-        std::remove_cv_t<decltype(root)> node;
+        const typename Storage::Node * node = nullptr;
     };
     std::vector<FrontierEntry> frontier;
     frontier.push_back({zk_request.path, is_memory_storage ? root : nullptr});
@@ -1492,7 +1497,9 @@ static Coordination::ZooKeeperResponsePtr processLocal(
                     response->data.reserve(expected_size);
             }
 
-            return forEachCommittedChild(storage, parent_path, children, zk_request.options.with_data, visit_child);
+            /// With a shuffled recursive listing, `visit_child` only collects the paths: the data is read in the second pass.
+            return forEachCommittedChild(
+                storage, parent_path, children, zk_request.options.with_data && !materialize_shuffled_subtree, visit_child);
         };
 
         bool completed = false;

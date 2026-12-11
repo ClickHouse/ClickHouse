@@ -1809,7 +1809,8 @@ TEST_P(CoordinationTest, TestListChildrenAcrossLookupBatches)
 
         /// 100 children are more than one lookup batch for every batch size below 100, and not a multiple of any
         /// batch size of the sweep (7, 16, 64).
-        /// Every third child is ephemeral, some have empty data, and 40 persistent ones have 2 children each.
+        /// Every third child is ephemeral, some have empty data, `c001` has 1 child (the single-element mode of
+        /// `CompactChildrenSet`, where the iterator owns the view), and 39 other persistent ones have 2 children each.
         struct ExpectedNode
         {
             String data;
@@ -1826,7 +1827,7 @@ TEST_P(CoordinationTest, TestListChildrenAcrossLookupBatches)
             ExpectedNode node;
             node.data = i % 7 == 0 ? "" : fmt::format("data-{}-{}", i, String(i % 5 * 9, 'x'));
             node.ephemeral = i % 3 == 0;
-            node.num_children = (!node.ephemeral && i < 60) ? 2 : 0;
+            node.num_children = i == 1 ? 1 : (!node.ephemeral && i < 60) ? 2 : 0;
             create("/p/" + name, node.data, node.ephemeral);
             for (int32_t j = 0; j < node.num_children; ++j)
             {
@@ -1899,6 +1900,11 @@ TEST_P(CoordinationTest, TestListChildrenAcrossLookupBatches)
             }
         }
 
+        /// The names-only `List` is the code that the batched lookups replace, so they must keep its order. (The LSMT
+        /// storage builds a new hash set for every listing, so its order can differ between two calls.)
+        if (!this->use_lsmt_storage)
+            EXPECT_EQ(list("/p", ListRequestType::ALL, true, true).names, list("/p", ListRequestType::ALL, false, false).names);
+
         for (const auto type : {ListRequestType::PERSISTENT_ONLY, ListRequestType::EPHEMERAL_ONLY})
         {
             SCOPED_TRACE(fmt::format("List type {} without stat and data", static_cast<int>(type)));
@@ -1911,7 +1917,9 @@ TEST_P(CoordinationTest, TestListChildrenAcrossLookupBatches)
             options.filter = ListRequestType::PERSISTENT_ONLY;
             options.with_stat = true;
             options.with_data = true;
-            check_result(children, list_with_options("/p", options), options.filter, true, true);
+            const auto response = list_with_options("/p", options);
+            check_result(children, response, options.filter, true, true);
+            EXPECT_FALSE(response.truncated);
         }
 
         {
@@ -1931,10 +1939,14 @@ TEST_P(CoordinationTest, TestListChildrenAcrossLookupBatches)
             options.recursive = true;
             options.with_stat = true;
             options.with_data = true;
-            check_result(subtree, list_with_options("/p", options), ListRequestType::ALL, true, true);
+            const auto response = list_with_options("/p", options);
+            check_result(subtree, response, ListRequestType::ALL, true, true);
+            EXPECT_FALSE(response.truncated);
 
             options.filter = ListRequestType::EPHEMERAL_ONLY;
-            check_result(subtree, list_with_options("/p", options), options.filter, true, true);
+            const auto filtered_response = list_with_options("/p", options);
+            check_result(subtree, filtered_response, options.filter, true, true);
+            EXPECT_FALSE(filtered_response.truncated);
         }
 
         {
@@ -1955,7 +1967,9 @@ TEST_P(CoordinationTest, TestListChildrenAcrossLookupBatches)
             options.shuffle = true;
             options.with_stat = true;
             options.with_data = true;
-            check_result(subtree, list_with_options("/p", options), ListRequestType::ALL, true, true);
+            const auto unlimited_response = list_with_options("/p", options);
+            check_result(subtree, unlimited_response, ListRequestType::ALL, true, true);
+            EXPECT_FALSE(unlimited_response.truncated);
 
             options.max_results = 70;
             const auto response = list_with_options("/p", options);
@@ -1969,7 +1983,34 @@ TEST_P(CoordinationTest, TestListChildrenAcrossLookupBatches)
             options.shuffle = true;
             options.with_stat = true;
             options.with_data = true;
-            check_result(children, list_with_options("/p", options), ListRequestType::ALL, true, true);
+            const auto response = list_with_options("/p", options);
+            check_result(children, response, ListRequestType::ALL, true, true);
+            EXPECT_FALSE(response.truncated);
+        }
+
+        {
+            /// Exactly 64 children: the limit is reached by the last child, which is not a truncation.
+            SCOPED_TRACE("ListWithOptions: 64 children");
+            std::map<String, ExpectedNode> q_children;
+            create("/q");
+            for (size_t i = 0; i < 64; ++i)
+            {
+                const String name = fmt::format("q{:02}", i);
+                create("/q/" + name, fmt::format("q-data-{}", i));
+                q_children.emplace(name, ExpectedNode{fmt::format("q-data-{}", i), false, 0});
+            }
+
+            ListOptions options;
+            options.with_stat = true;
+            options.max_results = 64;
+            const auto exact = list_with_options("/q", options);
+            check_result(q_children, exact, ListRequestType::ALL, true, false, 64);
+            EXPECT_FALSE(exact.truncated);
+
+            options.max_results = 48;
+            const auto limited = list_with_options("/q", options);
+            check_result(q_children, limited, ListRequestType::ALL, true, false, 48);
+            EXPECT_TRUE(limited.truncated);
         }
 
         {
@@ -1997,6 +2038,7 @@ TEST_P(CoordinationTest, TestListChildrenAcrossLookupBatches)
             options.with_stat = true;
             const auto options_response = list_with_options("/", options);
             check_result(root_children, options_response, ListRequestType::ALL, true, false, {}, /*allow_extra_names=*/true);
+            EXPECT_FALSE(options_response.truncated);
             EXPECT_EQ(std::unordered_set<String>(options_response.names.begin(), options_response.names.end()), all_names);
         }
 
@@ -2051,6 +2093,7 @@ TEST_P(CoordinationTest, TestListChildrenAcrossLookupBatches)
             options.recursive = true;
             const auto skipped = list_with_options("/acl", options, other_session_id);
             ASSERT_EQ(skipped.error, Error::ZOK);
+            EXPECT_FALSE(skipped.truncated);
             EXPECT_EQ(skipped.names.size(), 69);
             EXPECT_EQ(skipped.stats.size(), 69);
             EXPECT_TRUE(std::ranges::find(skipped.names, "a50") == skipped.names.end());

@@ -648,6 +648,11 @@ void KeeperStorage::UncommittedState::forEachAuthInSession(int64_t session_id, s
     std::terminate();
 }
 
+[[noreturn]] void throwNodeDoesNotExist(std::string_view path)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Node '{}' does not exist", path);
+}
+
 /// Get current committed zxid
 int64_t KeeperStorage::getZXID() const
 {
