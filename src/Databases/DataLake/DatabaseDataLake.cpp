@@ -219,15 +219,15 @@ DataTypePtr setTimezoneForTimestamptz(const DataTypePtr & type, const String & t
     if (const auto * datetime = typeid_cast<const DataTypeDateTime64 *>(type.get()))
     {
         if (datetime->hasExplicitTimeZone() && datetime->getTimeZone().getTimeZone() == "UTC")
-            return std::make_shared<DataTypeDateTime64>(datetime->getScale(), timezone);
+            return make_intrusive<DataTypeDateTime64>(datetime->getScale(), timezone);
         return type;
     }
     if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
         return makeNullable(setTimezoneForTimestamptz(nullable->getNestedType(), timezone));
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(setTimezoneForTimestamptz(array->getNestedType(), timezone));
+        return make_intrusive<DataTypeArray>(setTimezoneForTimestamptz(array->getNestedType(), timezone));
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return std::make_shared<DataTypeMap>(
+        return make_intrusive<DataTypeMap>(
             setTimezoneForTimestamptz(map->getKeyType(), timezone), setTimezoneForTimestamptz(map->getValueType(), timezone));
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
@@ -235,8 +235,8 @@ DataTypePtr setTimezoneForTimestamptz(const DataTypePtr & type, const String & t
         for (const auto & element : tuple->getElements())
             elements.push_back(setTimezoneForTimestamptz(element, timezone));
         if (tuple->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, tuple->getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, tuple->getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     }
     return type;
 }
@@ -708,6 +708,8 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalogOrLeaveUnavai
     }
 }
 
+static DatabaseDataLakeStorageType toDataLakeStorageType(ObjectStorageType type);
+
 std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfiguration(
     DatabaseDataLakeStorageType type,
     DataLakeStorageSettingsPtr storage_settings,
@@ -741,6 +743,17 @@ std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfigur
         }
     }
 #endif
+
+    /// A configuration chosen by the storage type of the table is built from the disk, so the disk must be of that type.
+    if (type != DatabaseDataLakeStorageType::Other && (*storage_settings)[DataLakeStorageSetting::disk].changed)
+    {
+        const auto & disk_name = (*storage_settings)[DataLakeStorageSetting::disk].value;
+        const auto disk_type = Context::getGlobalContextInstance()->getDisk(disk_name)->getObjectStorage()->getType();
+        if (toDataLakeStorageType(disk_type) != type)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Disk '{}' is backed by {} object storage, so it cannot read a table that the catalog places in {} storage",
+                disk_name, disk_type, type);
+    }
 
     switch (catalog_type)
     {

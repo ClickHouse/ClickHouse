@@ -691,6 +691,7 @@
 
     <!-- Policy from the <storage_configuration> for the temporary files.
          If not set <tmp_path> is used, otherwise <tmp_path> is ignored.
+         With <temporary_data_in_cache>, the policy takes the temporary data that the cache has no space for.
 
          Notes:
          - move_factor              is ignored
@@ -919,6 +920,14 @@
              When set to true, you can grant READ and WRITE separately for sources
              instead of a single grant covering both. By default, false. -->
         <enable_read_write_grants>false</enable_read_write_grants>
+
+        <!-- By default, for backward compatibility a dictionary with the ClickHouse source that reads from this server
+             and has no "user" and "password" authenticates as the "default" user with an empty password.
+             If it's set to true, such a dictionary reads the source without authentication, with the privileges set by
+             its SQL SECURITY clause: "CREATE DICTIONARY" writes "DEFINER = CURRENT_USER SQL SECURITY DEFINER" to the definition
+             when the clause is omitted, so the dictionary reads with the privileges of the user who created it;
+             a dictionary from a configuration file reads without a user. The dictionaries created before that are not affected. -->
+        <dictionaries_without_credentials_use_sql_security>false</dictionaries_without_credentials_use_sql_security>
     </access_control_improvements>
 
     <!-- Default profile of settings. -->
@@ -1070,6 +1079,13 @@
 
                  And also (and which is more important), the initial_user will
                  be used as current user for the query.
+
+                 Plan-based parallel replicas (parallel_replicas_plan_based) need it for the cluster
+                 in cluster_for_parallel_replicas, or for the cluster of a Distributed table or of the
+                 cluster table function that they read: the replicas accept the plan fragments of the
+                 initiator only over a connection authenticated with the secret (or with the server
+                 setting process_query_plan_packet). Use a value of your own: whoever knows it can
+                 run queries as any user.
 
                  Right now the protocol is pretty simple, and it only takes into account:
                  - cluster name

@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnVector.h>
+#include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/IDataType.h>
 #include <Common/assert_cast.h>
@@ -34,6 +35,14 @@ inline bool isExactNumber(const IDataType & type)
     return isInteger(type) || isDecimal(type);
 }
 
+/// The exact arithmetic here is done in `Int256`: a 512-bit value takes part in it only when it fits.
+inline Int256 narrowToInt256(const Int512 & value)
+{
+    if (value > Int512(std::numeric_limits<Int256>::max()) || value < Int512(std::numeric_limits<Int256>::min()))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "A 512-bit value outside of the Int256 range cannot be counted exactly");
+    return Int256(value);
+}
+
 /// The unscaled integer value of an integer of any width, or of a decimal: `12.34` with
 /// scale 2 reads as `1234`.
 inline Int256 unscaledValue(const IColumn & column, const IDataType & type, size_t row)
@@ -61,6 +70,17 @@ inline Int256 unscaledValue(const IColumn & column, const IDataType & type, size
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "A UInt256 value above the largest Int256 cannot be counted exactly");
             return Int256(value);
         }
+        case TypeIndex::Decimal512:
+            return narrowToInt256(assert_cast<const ColumnDecimal<Decimal512> &>(column).getData()[row].value);
+        case TypeIndex::Int512:
+            return narrowToInt256(assert_cast<const ColumnInt512 &>(column).getData()[row]);
+        case TypeIndex::UInt512:
+        {
+            const UInt512 value = assert_cast<const ColumnUInt512 &>(column).getData()[row];
+            if (value > UInt512(std::numeric_limits<Int256>::max()))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "A UInt512 value above the largest Int256 cannot be counted exactly");
+            return Int256(value);
+        }
         default:
             return isNativeUInt(type) ? Int256(column.getUInt(row)) : Int256(column.getInt(row));
     }
@@ -74,6 +94,10 @@ inline UInt32 scaleOf(const IDataType & type)
 
 inline Int256 powerOfTen(UInt32 exponent)
 {
+    /// A `Decimal512` can have a scale that is too large for `Int256`.
+    if (exponent > DecimalUtils::max_precision<Decimal256>)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "A scale of {} is too large to count exactly", exponent);
+
     Int256 result = 1;
     for (UInt32 i = 0; i < exponent; ++i)
         result *= 10;
