@@ -309,8 +309,7 @@ StorageRabbitMQ::StorageRabbitMQ(
         getStorageID(), "RabbitMQPublisherCleanupTask", [this]{ publisherCleanupFunc(); });
     publisher_cleanup_task->deactivate();
 
-    /// Not in the pool of the streaming tasks: a streaming task keeps its thread while it reads and inserts a block, so the
-    /// heartbeats would stop while streaming tasks take all of its threads.
+    /// Not on the message broker pool: streaming tasks can hold all of its threads while they read and insert blocks.
     consumers_keepalive_task = getContext()->getSchedulePool()->createTask(
         getStorageID(), "RabbitMQConsumersKeepAliveTask", [this]{ consumersKeepAliveFunc(); });
     consumers_keepalive_task->deactivate();

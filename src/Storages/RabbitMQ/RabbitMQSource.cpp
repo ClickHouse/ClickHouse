@@ -179,7 +179,6 @@ Chunk RabbitMQSource::generate()
         consumer = storage.popConsumer(timeout);
     }
 
-    /// Between the calls (e.g. while the rest of the pipeline processes the block), the storage keeps the connection alive.
     std::unique_lock<std::mutex> consumer_lock;
     if (consumer)
         consumer_lock = consumer->lockForUse();
@@ -307,8 +306,7 @@ Chunk RabbitMQSource::generateImpl(std::unique_lock<std::mutex> & consumer_lock)
             if (auto buf = consumer->consume())
             {
                 consumed = true;
-                /// Parsing can take long (e.g. a slow schema registry, a large message), and it uses only the message that
-                /// `consume` returned, which `keepAlive` does not touch: meanwhile the storage keeps the connection alive.
+                /// The parsing uses only the message that `consume` returned, so `keepAlive` can send heartbeats meanwhile.
                 consumer_lock.unlock();
                 try
                 {

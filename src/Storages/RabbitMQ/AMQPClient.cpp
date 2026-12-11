@@ -638,7 +638,6 @@ bool Connection::waitForInput(Clock::time_point deadline)
     static constexpr size_t READ_SIZE = 65536;
     while (input_pos == input.size())
     {
-        /// Every read waits here, so heartbeats are sent also while a long call reads.
         sendHeartbeatIfNeeded();
 
         input.resize(READ_SIZE);
@@ -656,7 +655,6 @@ bool Connection::waitForInput(Clock::time_point deadline)
         if (rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_WRITE)
             mode = Poco::Net::Socket::SELECT_WRITE;
 #endif
-        /// Wakes up in time to send the next heartbeat, and then waits again.
         auto wait_until = deadline;
         if (heartbeat_interval && error.empty())
             wait_until = std::min(deadline, last_sent + heartbeat_half_interval);
@@ -898,8 +896,7 @@ bool Connection::processIncoming(Poco::Timespan timeout)
             continue;
         }
 
-        /// The broker sends heartbeats too. Its silence for two intervals means that the connection is lost.
-        /// Checked only when nothing is there to read, as a connection that was not used for a while has unread heartbeats.
+        /// Checked only when nothing is left to read, as an unused connection has unread heartbeats of the broker.
         const auto now = Clock::now();
         if (heartbeat_interval && now - last_received > 2 * std::chrono::seconds(heartbeat_interval))
             fail(fmt::format("no data was received for {} seconds", 2 * heartbeat_interval));
@@ -1042,7 +1039,6 @@ void Connection::openChannel()
 
 void Connection::close(Poco::Timespan timeout)
 {
-    /// No heartbeat follows `connection.close`.
     heartbeat_interval = 0;
 
     if (error.empty())
@@ -1273,7 +1269,6 @@ std::optional<Delivery> Connection::receiveDelivery(Poco::Timespan timeout)
     }
     else
     {
-        /// Taking buffered deliveries does not read, which would send heartbeats otherwise.
         sendHeartbeatIfNeeded();
     }
 

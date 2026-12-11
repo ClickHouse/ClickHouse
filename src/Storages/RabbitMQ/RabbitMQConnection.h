@@ -38,7 +38,6 @@ struct RabbitMQConfiguration
 class RabbitMQConnection
 {
 public:
-    /// `heartbeats`: see `AMQP::ConnectionSettings::heartbeats`.
     RabbitMQConnection(const RabbitMQConfiguration & configuration_, LoggerPtr log_, bool heartbeats_ = false);
     ~RabbitMQConnection();
 

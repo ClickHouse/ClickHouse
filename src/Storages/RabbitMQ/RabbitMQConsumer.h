@@ -17,9 +17,7 @@ namespace DB
 static constexpr auto SANITY_TIMEOUT = 1000 * 60 * 10; /// 10min.
 
 /// A consumer of the table's queues with its own connection and channel. Deliveries are read from the socket
-/// only while the consumer is used. A consumer has a single owner at a time: the storage while it is in its pool,
-/// or the source that took it out with `popConsumer`. Whoever uses it holds `lockForUse`, so that the storage can
-/// send heartbeats with `keepAlive` in between, e.g. while a materialized view processes the block of the source.
+/// only while the consumer is used, and whoever uses it holds `lockForUse`.
 /// Only `stop` and `keepAlive` can be called concurrently with the other methods.
 class RabbitMQConsumer
 {
@@ -65,7 +63,6 @@ public:
     void stop();
     bool isConsumerStopped() const { return stopped.load(); }
 
-    /// Held while the consumer is used.
     [[nodiscard]] std::unique_lock<std::mutex> lockForUse() { return std::unique_lock(use_mutex); }
 
     /// Sends a heartbeat if it is due, unless the consumer is in use right now. Does not throw.

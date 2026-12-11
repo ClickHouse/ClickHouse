@@ -38,7 +38,6 @@ public:
     Chunk generate() override;
 
     bool hasPendingMessages() const { return consumer && consumer->hasPendingMessages(); }
-    /// Held by the commit after the block was inserted.
     [[nodiscard]] std::unique_lock<std::mutex> lockConsumer() { return consumer ? consumer->lockForUse() : std::unique_lock<std::mutex>{}; }
     bool needChannelUpdate();
     void updateChannel();
