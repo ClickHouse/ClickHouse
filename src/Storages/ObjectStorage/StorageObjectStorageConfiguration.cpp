@@ -349,17 +349,24 @@ std::optional<String> whyImplicitHiveCanNotTakePartitionKey(
     NameSet key_columns;
     for (const auto & key_element : key_elements)
     {
-        /// As in the analyzed key, an element names a column by its result name: `toString(k)` names a column `toString(k)`.
-        const auto name = key_element->getColumnName();
-        const auto column = ordinary_columns.tryGetByName(name);
-        if (!column)
+        /// As in the analyzed key (`getAliasOrColumnName`), an element names a column by its alias, else by its result name:
+        /// `toString(k)` names a column `toString(k)`, and `toString(k) AS p` names a column `p`.
+        const auto name = key_element->getAliasOrColumnName();
+        if (!ordinary_columns.tryGetByName(name))
             return fmt::format("`{}` is not an ordinary column of the table", name);
 
-        /// The type of an expression is not known without analyzing it, so only the type of a column is checked.
-        const auto & type = column->type;
-        if (key_element->as<ASTIdentifier>()
-            && !isInteger(type) && !isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) && !isStringOrFixedString(type))
-            return fmt::format("column `{}` has type `{}`", name, type->getName());
+        /// The type of an expression is not known without analyzing it, so only the type of a column the element reads is
+        /// checked: in `k AS p` it is the type of `k`.
+        if (const auto * identifier = key_element->as<ASTIdentifier>())
+        {
+            const auto column = ordinary_columns.tryGetByName(identifier->name());
+            if (!column)
+                return fmt::format("`{}` is not an ordinary column of the table", identifier->name());
+
+            const auto & type = column->type;
+            if (!isInteger(type) && !isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) && !isStringOrFixedString(type))
+                return fmt::format("column `{}` has type `{}`", identifier->name(), type->getName());
+        }
 
         key_columns.insert(name);
     }

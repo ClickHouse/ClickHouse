@@ -26,5 +26,7 @@ BAD_ARGUMENTS
 3
 3
 -- startup with stored definitions that have no 'partition_strategy'
+t_alias	tuple(toString(k) AS p)	
+t_alias_column	tuple(k AS p)	
 t_nullable		
 t_string	k	

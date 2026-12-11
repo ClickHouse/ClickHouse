@@ -87,8 +87,14 @@ $CLICKHOUSE_LOCAL --path "$dir" -q "
     CREATE DATABASE d ENGINE = Atomic;
     SET file_like_engine_default_partition_strategy = 'wildcard';
     CREATE TABLE d.t_nullable (k Nullable(String), x UInt64) ENGINE = S3('$url/local_nullable.parquet', 'NOSIGN', 'Parquet') PARTITION BY k;
-    CREATE TABLE d.t_string (k String, x UInt64) ENGINE = S3('$url/local_string.parquet', 'NOSIGN', 'Parquet') PARTITION BY k;"
+    CREATE TABLE d.t_string (k String, x UInt64) ENGINE = S3('$url/local_string.parquet', 'NOSIGN', 'Parquet') PARTITION BY k;
+    CREATE TABLE d.t_alias (k UInt64, p String, x UInt64) ENGINE = S3('$url/local_alias', 'NOSIGN', 'Parquet') PARTITION BY k;
+    CREATE TABLE d.t_alias_column (k String, p Nullable(String), x UInt64) ENGINE = S3('$url/local_alias_column', 'NOSIGN', 'Parquet') PARTITION BY k;"
 sed -i --follow-symlinks "s/, partition_strategy = 'none'//" "$dir"/metadata/d/*.sql
+# `CREATE` refuses an alias in `PARTITION BY` since 26.11, but definitions stored before load as they are, and the
+# analyzed key names an element by its alias: `p`, read from `k`.
+sed -i --follow-symlinks 's/^PARTITION BY k$/PARTITION BY tuple(toString(k) AS p)/' "$dir"/metadata/d/t_alias.sql
+sed -i --follow-symlinks 's/^PARTITION BY k$/PARTITION BY tuple(k AS p)/' "$dir"/metadata/d/t_alias_column.sql
 $CLICKHOUSE_LOCAL --path "$dir" -q "$query_describe WHERE database = 'd' ORDER BY name"
 rm -rf "$dir"
 
