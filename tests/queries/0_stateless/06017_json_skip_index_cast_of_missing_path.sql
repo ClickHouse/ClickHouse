@@ -22,6 +22,12 @@ SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE isNotNull(CAST(data.x
 SELECT arraySort(groupArray(id)) FROM t_json_tokenbf_cast WHERE CAST(data.x.:`Array(Nullable(Int64))`, 'String') = '[]';
 SELECT arraySort(groupArray(id)) FROM t_json_tokenbf_cast WHERE isNotNull(CAST(data.x.:`Array(Nullable(Int64))`, 'Nullable(String)'));
 
+-- The null map of an absent type reads 1, not the default of its UInt8 type.
+SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE data.x.:`Int64`.null = 1;
+SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE CAST(data.x.:`Int64`.null, 'String') = '1';
+SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE CAST(data.x.:`Int64`.null, 'String') IN ('1', '2');
+SELECT arraySort(groupArray(id)) FROM t_json_tokenbf_cast WHERE CAST(data.x.:`Int64`.null, 'String') = '1';
+
 -- A value other than what a missing path reads keeps the index usable.
 SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE CAST(data.x.:`Array(Nullable(Int64))`, 'String') = '[1]' SETTINGS force_data_skipping_indices = 'idx';
 SELECT arraySort(groupArray(id)) FROM t_json_bf_cast WHERE CAST(data.x.:`Array(Nullable(Int64))`, 'String') IN ('[1]', 'z') SETTINGS force_data_skipping_indices = 'idx';

@@ -202,9 +202,18 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     return json_info;
 }
 
+/// The null map of a type-specific subcolumn (`json.a.:`Int64`.null`) reads `1` where the type is absent.
+static bool isTypeSpecificNullMapSubcolumn(std::string_view column_name)
+{
+    return column_name.find(".:`") != std::string_view::npos && column_name.ends_with("`.null");
+}
+
 Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node)
 {
     const auto & key_expression_type = key_node.getDAGNode()->result_type;
+
+    if (isTypeSpecificNullMapSubcolumn(key_node.getColumnName()))
+        return Field(UInt64(1));
 
     auto function = key_node.toFunctionNodeOrNull();
     if (function && (function->getFunctionName() == "CAST" || function->getFunctionName() == "_CAST")
@@ -214,10 +223,14 @@ Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node)
         const auto & source_type = function->getArgumentAt(0).getDAGNode()->result_type;
         if (!canContainNull(*source_type))
         {
+            const bool source_is_null_map = isTypeSpecificNullMapSubcolumn(function->getArgumentAt(0).getColumnName());
+            auto source_column = source_is_null_map ? source_type->createColumnConst(1, Field(UInt64(1)))
+                                                    : source_type->createColumnConstWithDefaultValue(1);
+
             auto type_argument = function->getArgumentAt(1).getConstantColumn();
             type_argument.column = type_argument.column->cloneResized(1);
             ColumnsWithTypeAndName arguments{
-                {source_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst(), source_type, ""},
+                {source_column->convertToFullColumnIfConst(), source_type, ""},
                 type_argument};
 
             try
