@@ -1,0 +1,20 @@
+-- `avg` returns `Float64`, so `plus`, `minus` and `multiply` with a constant of an integer type wider than 64 bits stay inside it.
+
+SET optimize_arithmetic_operations_in_aggregate_functions = 1;
+
+SELECT avg(toInt256(number) * toInt256(2)) FROM numbers(5);
+
+SELECT 'Int128', avg(number * toInt128(2)), avg(toInt128(2) * number), avg(number + toInt128(2)), avg(toInt128(2) + number), avg(number - toInt128(2)), avg(toInt128(2) - number) FROM numbers(5);
+SELECT 'UInt128', avg(number * toUInt128(2)), avg(toUInt128(2) * number), avg(number + toUInt128(2)), avg(toUInt128(2) + number), avg(number - toUInt128(2)), avg(toUInt128(2) - number) FROM numbers(5);
+SELECT 'Int256', avg(number * toInt256(2)), avg(toInt256(2) * number), avg(number + toInt256(2)), avg(toInt256(2) + number), avg(number - toInt256(2)), avg(toInt256(2) - number) FROM numbers(5);
+SELECT 'UInt256', avg(number * toUInt256(2)), avg(toUInt256(2) * number), avg(number + toUInt256(2)), avg(toUInt256(2) + number), avg(number - toUInt256(2)), avg(toUInt256(2) - number) FROM numbers(5);
+SELECT 'Int512', avg(number * toInt512(2)), avg(toInt512(2) * number), avg(number + toInt512(2)), avg(toInt512(2) + number), avg(number - toInt512(2)), avg(toInt512(2) - number) FROM numbers(5);
+SELECT 'UInt512', avg(number * toUInt512(2)), avg(toUInt512(2) * number), avg(number + toUInt512(2)), avg(toUInt512(2) + number), avg(number - toUInt512(2)), avg(toUInt512(2) - number) FROM numbers(5);
+
+SELECT avg(toNullable(number) * toInt256(2)), avg(number * toNullable(toInt256(2))), avg(number * toLowCardinality(toInt256(2))), AVG(number * toInt128(2)) FROM numbers(5);
+
+-- The rewrite is kept where the hoisted operation has a result.
+SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(toInt256(number) * 2) FROM numbers(5)) WHERE explain ILIKE 'SELECT multiply(avg(%';
+SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(number / toInt256(2)) FROM numbers(5)) WHERE explain ILIKE 'SELECT divide(avg(%';
+SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT sum(number * toInt256(2)) FROM numbers(5)) WHERE explain ILIKE 'SELECT multiply(sum(%';
+SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(number * toInt256(2)) FROM numbers(5)) WHERE explain ILIKE 'SELECT avg(multiply(%';

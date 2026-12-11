@@ -168,6 +168,12 @@ public:
             && !isFiniteNonZero(constant_node->getValue()))
             return;
 
+        /// `avg` returns `Float64`, and only a division has a result for a `Float64` and an integer wider than 64 bits.
+        const auto constant_type = removeNullable(removeLowCardinality(constant_node->getResultType()));
+        if (lower_aggregate_function_name == "avg" && arithmetic_function_name != "divide" && arithmetic_function_name != "divideExact"
+            && isInteger(constant_type) && !isNativeInteger(constant_type))
+            return;
+
         /** Need reverse max <-> min for:
           *
           * max(-1*value) -> -1*min(value)
