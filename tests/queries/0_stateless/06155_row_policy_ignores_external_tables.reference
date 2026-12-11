@@ -1,0 +1,59 @@
+-- A: the policy reads the table of the database catalog (t1)
+A1 sub: t1
+A1 tbl: t1
+A1 cte: t1
+A1 udf: t1
+A1 scalar: t1
+A1 ifscalar: t1
+A1 jg: t1
+A1 jgid: t1
+A1 glob: t1
+A1 tv: t1
+A1 tr: t1
+A1 ts: t1
+A1 mcte: t1
+A2 Native: t1
+A3 HTTP: t1
+A4 temporary table: t1
+A5 other current database: t3
+A6 recursive CTE: t1
+-- B: every form of the policy ignores the external table (t1)
+B tbl: t1
+B cte: t1
+B udf: t1
+B scalar: t1
+B ifscalar: t1
+B star: t1
+B jg: t1
+B jgid: t1
+-- C: a readonly reader (t1 t1 2)
+C Native: t1
+C HTTP: t1
+C own external table: 2
+-- D: every consumer of the policy ignores the external table (t1)
+D1 merge: t1
+D1b merge joinGet: t1
+D2 view, analyzer_inline_views = 1: t1
+D2 view, analyzer_inline_views = 0: t1
+D3 mergeTreeProjection: t1
+D4 remote, prefer_localhost_replica = 0: t1
+D4 remote, prefer_localhost_replica = 1: t1
+D5 parallel replicas, parallel_replicas_plan_based = 0: t1
+D5 parallel replicas, parallel_replicas_plan_based = 1: t1
+-- N: what the server and the reader's own query read is unchanged
+N1 the reader's external table (2 3): 2 3
+N2 the reader's own IN reads it, the policy does not (0): 0
+N3 the reader's temporary table (2): 2
+N4 GLOBAL IN in the policy, prefer_localhost_replica = 1 (t1): t1
+N4 GLOBAL IN in the policy, prefer_localhost_replica = 0 (t1): t1
+N5 GLOBAL IN of the reader, prefer_localhost_replica = 0 (t1): t1
+N5 GLOBAL IN of the reader, prefer_localhost_replica = 1 (t1): t1
+N6 parallel replicas, IN with a subquery (t1): t1
+N7 the shards ignore the external table shipped to them (t1): t1
+N8 a MATERIALIZED CTE in the policy (t1): t1
+-- T: table functions in the policy
+T1 view() (t1): t1
+T1 view() over an external table of another type (t1): t1
+T1 view() also called by the reader (t1): t1
+T2 remote(), whose query text the remote server resolves (t1): t1
+T3 timeSeriesTags() resolves its table name in the database (t1): t1

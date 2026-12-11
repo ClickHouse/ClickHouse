@@ -1128,6 +1128,7 @@ void updatePrewhereOutputsIfNeeded(SelectQueryInfo & table_expression_query_info
 std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & storage,
     SelectQueryInfo & table_expression_query_info,
     PlannerContextPtr & planner_context,
+    QueryPlan & query_plan,
     std::set<std::string> & used_row_policies,
     NameSet required_names_without_filter = {})
 {
@@ -1145,11 +1146,14 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
         used_row_policies.emplace(std::move(name));
     }
 
+    auto policy_context = makeContextForRowPolicyFilter(query_context);
+    query_plan.addInterpreterContext(policy_context);
+
     /// A row policy is a stored definition: read table names in it as written.
     auto filter_query_tree = buildFilterQueryTree(
         row_policy_filter->expression,
         table_expression_query_info.table_expression,
-        query_context,
+        policy_context,
         planner_context->isViewSourceInSubqueries(),
         /*check_access_rights=*/ false,
         /*allow_compound_table_identifier_qualification=*/ false);
@@ -2519,7 +2523,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 }
 
                 auto row_policy_filter_info = buildRowPolicyFilterIfNeeded(
-                    storage, table_expression_query_info, planner_context, used_row_policies, std::move(row_policy_required_names));
+                    storage, table_expression_query_info, planner_context, query_plan, used_row_policies, std::move(row_policy_required_names));
                 if (row_policy_filter_info)
                 {
                     /// The policy of a view is a filter above its plan, so the condition would see the rows that the policy hides.

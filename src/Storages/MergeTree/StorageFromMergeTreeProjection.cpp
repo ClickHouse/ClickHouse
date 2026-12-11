@@ -73,6 +73,9 @@ void StorageFromMergeTreeProjection::read(
             if (context->hasQueryContext())
                 context->getQueryContext()->addUsedRowPolicy(policy->getFullName().toString());
 
+        auto policy_context = makeContextForRowPolicyFilter(query_info.planner_context->getQueryContext());
+        query_plan.addInterpreterContext(policy_context);
+
         FilterDAGInfo filter_info;
         try
         {
@@ -81,7 +84,7 @@ void StorageFromMergeTreeProjection::read(
             auto filter_query_tree = buildFilterQueryTree(
                 row_policy_filter->expression->clone(),
                 query_info.table_expression,
-                query_info.planner_context->getQueryContext(),
+                policy_context,
                 query_info.planner_context->isViewSourceInSubqueries(),
                 /*check_access_rights=*/ false,
                 /*allow_compound_table_identifier_qualification=*/ false);

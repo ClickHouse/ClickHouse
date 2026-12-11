@@ -966,3 +966,27 @@ def test_unparsable_filter():
         assert "unparsable_filter_secret" not in error
 
     assert not node.contains_in_log("unparsable_filter_secret")
+
+
+def test_bare_table_name_in_filter_ignores_external_table():
+    copy_policy_xml("bare_table_name_filter.xml")
+    try:
+        for current_node in nodes:
+            current_node.query(
+                "CREATE TABLE mydb.allowed_a (a UInt8) ENGINE = Memory; INSERT INTO mydb.allowed_a VALUES (1);"
+            )
+
+        query = "SELECT a, b FROM filtered_table1 ORDER BY a, b"
+        assert node.query(query, database="mydb") == TSV([[1, 0], [1, 1]])
+
+        # An external table with the name of the table the filter reads does not replace it.
+        assert node.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"echo 0 | clickhouse client --database mydb --external --file=- --name=allowed_a --structure='a UInt8' --query '{query}'",
+            ]
+        ) == TSV([[1, 0], [1, 1]])
+    finally:
+        for current_node in nodes:
+            current_node.query("DROP TABLE IF EXISTS mydb.allowed_a")

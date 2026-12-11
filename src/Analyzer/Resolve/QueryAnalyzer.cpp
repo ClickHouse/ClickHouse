@@ -6919,6 +6919,9 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         overridden_context->setSetting("parallel_replicas_for_cluster_engines", false);
         execution_context = overridden_context;
     }
+    /// A table function in a row policy must not see the external and temporary tables of the query either.
+    if (scope_context->areExternalTablesIsolated() && !execution_context->areExternalTablesIsolated())
+        execution_context = makeContextForRowPolicyFilter(execution_context);
     auto table_function_storage = scope_context->getQueryContext()->executeTableFunction(table_function_ast, table_function_ptr, execution_context);
 
     /// `merge` with one argument or with a database that evaluates to '' reads the current database, which the servers this query
@@ -7950,16 +7953,19 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
                     return;
         }
 
+        /// The wrapper query owns the context the filter is analyzed in.
+        auto wrapper_context = makeContextForRowPolicyFilter(scope.context);
+
         /// Resolve the row policy filter expression against result_node's columns.
         /// A row policy is a stored definition: read table names in it as written.
-        auto filter_node = buildQueryTree(row_policy_filter->expression->clone(), scope.context);
+        auto filter_node = buildQueryTree(row_policy_filter->expression->clone(), wrapper_context);
         QueryAnalyzer filter_analyzer(
             this->only_analyze,
             /*positional_arguments_already_resolved_=*/ false,
             replaced_storage,
             view_source_in_subqueries,
             /*allow_compound_table_identifier_qualification_=*/ false);
-        filter_analyzer.resolve(filter_node, result_node, scope.context);
+        filter_analyzer.resolve(filter_node, result_node, wrapper_context);
 
         /// Build wrapper: SELECT <cols> FROM (result_node) WHERE <resolved_filter>
         auto result_columns = result_node->as<QueryNode>()
@@ -7977,7 +7983,6 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
             projection_columns.push_back(col);
         }
 
-        auto wrapper_context = Context::createCopy(scope.context);
         auto wrapper_query = std::make_shared<QueryNode>(std::move(wrapper_context));
         wrapper_query->getProjection().getNodes() = std::move(projection_nodes);
         wrapper_query->resolveProjectionColumns(std::move(projection_columns));

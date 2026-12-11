@@ -1,0 +1,14 @@
+<clickhouse>
+    <users>
+        <default>
+            <!-- A filter which reads a table named without a database -->
+            <databases>
+                <mydb>
+                    <filtered_table1>
+                        <filter>a IN (SELECT a FROM allowed_a)</filter>
+                    </filtered_table1>
+                </mydb>
+            </databases>
+        </default>
+    </users>
+</clickhouse>

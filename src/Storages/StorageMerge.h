@@ -342,7 +342,11 @@ private:
 
         void addCreatingSetsStep(QueryPlan &, ContextPtr) const;
 
+        /// The context the policy is analyzed in; the plan that uses the policy keeps it alive.
+        ContextPtr getContext() const { return policy_context; }
+
     private:
+        ContextPtr policy_context;
         std::string filter_column_name; // complex filter, may contain logic operations
         ActionsDAG actions_dag;
         ExpressionActionsPtr filter_actions;

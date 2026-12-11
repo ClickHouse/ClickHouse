@@ -152,6 +152,8 @@ public:
                 break;
 
             executor.reset();
+            /// Moving the next step's pipeline into `pipeline` would keep this step's resources: the assignment appends them.
+            pipeline.reset();
 
             if (read_rows_during_recursive_step == 0)
             {

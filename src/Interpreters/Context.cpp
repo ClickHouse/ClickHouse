@@ -3246,6 +3246,9 @@ Tables Context::getExternalTables() const
     for (const auto & table : external_tables_mapping)
         res[table.first] = table.second->getTable();
 
+    if (isolate_external_tables)
+        return res;
+
     auto query_context_ptr = query_context.lock();
     auto session_context_ptr = session_context.lock();
     if (query_context_ptr && query_context_ptr.get() != this)
@@ -3344,6 +3347,16 @@ std::shared_ptr<TemporaryTableHolder> Context::removeExternalTable(const String 
         external_tables_mapping.erase(iter);
     }
     return holder;
+}
+
+void Context::isolateExternalTables()
+{
+    if (isGlobalContext())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Global context cannot have external tables");
+
+    std::lock_guard lock(mutex);
+    external_tables_mapping.clear();
+    isolate_external_tables = true;
 }
 
 SessionQueryIdsHistory & Context::getSessionQueryIdsHistory() const
@@ -3951,6 +3964,11 @@ StoragePtr Context::executeTableFunction(
         key += '/' + toString(settings_hash.get128());
     }
 
+    /// A table function of a row policy sees other tables than the same call in the query.
+    const bool isolated = execution_context->areExternalTablesIsolated();
+    if (isolated)
+        key += "/isolated";
+
     StoragePtr res;
     {
         std::lock_guard lock(table_function_results.mutex);
@@ -3959,7 +3977,7 @@ StoragePtr Context::executeTableFunction(
         /// the other overload of executeTableFunction. That overload is used in
         /// executeQuery.cpp to pre-create StorageInput for INSERT...SELECT with
         /// inline data, and it caches the result under the bare AST hash key.
-        if (!res && key != bare_key)
+        if (!res && key != bare_key && !isolated)
             res = table_function_results.tables[bare_key];
     }
 
@@ -9987,17 +10005,20 @@ StorageID Context::resolveStorageIDImpl(StorageID storage_id, StorageNamespace w
         if (try_resolve(shared_from_this()))
             return resolved_id;
 
-        /// If not found and current context was created from some query context, look for temporary table in query context
-        auto query_context_ptr = query_context.lock();
-        bool is_local_context = query_context_ptr && query_context_ptr.get() != this;
-        if (is_local_context && try_resolve(query_context_ptr))
-            return resolved_id;
+        if (!isolate_external_tables)
+        {
+            /// If not found and current context was created from some query context, look for temporary table in query context
+            auto query_context_ptr = query_context.lock();
+            bool is_local_context = query_context_ptr && query_context_ptr.get() != this;
+            if (is_local_context && try_resolve(query_context_ptr))
+                return resolved_id;
 
-        /// If not found and current context was created from some session context, look for temporary table in session context
-        auto session_context_ptr = session_context.lock();
-        bool is_local_or_query_context = session_context_ptr && session_context_ptr.get() != this;
-        if (is_local_or_query_context && try_resolve(session_context_ptr))
-            return resolved_id;
+            /// If not found and current context was created from some session context, look for temporary table in session context
+            auto session_context_ptr = session_context.lock();
+            bool is_local_or_query_context = session_context_ptr && session_context_ptr.get() != this;
+            if (is_local_or_query_context && try_resolve(session_context_ptr))
+                return resolved_id;
+        }
     }
 
     /// Temporary table not found. It's table in current database.
