@@ -1,0 +1,35 @@
+<test>
+    <create_query>
+        CREATE TABLE squality_direct_float_source
+        (
+            k Float64,
+            part UInt8,
+            v UInt64
+        ) ENGINE = MergeTree ORDER BY (k, part)
+    </create_query>
+
+    <create_query>
+        CREATE DICTIONARY squality_direct_float_dictionary
+        (
+            k Float64,
+            part UInt8,
+            v UInt64 DEFAULT 99999999
+        )
+        PRIMARY KEY k, part
+        SOURCE(CLICKHOUSE(DB 'default' TABLE 'squality_direct_float_source'))
+        LAYOUT(COMPLEX_KEY_DIRECT())
+    </create_query>
+
+    <fill_query>
+        INSERT INTO squality_direct_float_source
+        SELECT toFloat64(number), toUInt8(1), number FROM numbers(1000000)
+    </fill_query>
+
+    <query>
+        SELECT dictGet('squality_direct_float_dictionary', 'v', (toFloat64(123456), toUInt8(1)))
+        FORMAT Null
+    </query>
+
+    <drop_query>DROP DICTIONARY IF EXISTS squality_direct_float_dictionary</drop_query>
+    <drop_query>DROP TABLE IF EXISTS squality_direct_float_source</drop_query>
+</test>

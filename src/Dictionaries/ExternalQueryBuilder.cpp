@@ -597,6 +597,14 @@ void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t r
                 default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected floating dictionary key type");
             }
         }
+        else if (method == CLICKHOUSE_INDEXED_FLOAT_IN_WITH_TUPLES && isFloat(type) && !key_columns[i]->isNullAt(row))
+        {
+            writeString("CAST(", out);
+            writeKeyValue(i, *key_columns[i], row, method, out);
+            writeString(" AS ", out);
+            writeString(type->getName(), out);
+            writeChar(')', out);
+        }
         else
             writeKeyValue(i, *key_columns[i], row, method, out);
     }
@@ -653,25 +661,37 @@ void ExternalQueryBuilder::composeKeysCondition(const Columns & key_columns, con
     if (method == CLICKHOUSE_NULL_IN_WITH_TUPLES)
     {
         VectorWithMemoryTracking<size_t> regular_rows;
+        VectorWithMemoryTracking<size_t> special_float_rows;
         VectorWithMemoryTracking<size_t> nullable_rows;
         for (const auto row : requested_rows)
         {
             bool has_null = false;
-            for (const auto & key_column : key_columns)
+            bool has_special_float = false;
+            for (size_t i = 0; i < key_columns.size(); ++i)
             {
-                if (key_column->isNullAt(row))
+                if (key_columns[i]->isNullAt(row))
                     has_null = true;
+                else if (isFloat(removeNullable(removeLowCardinality((*dict_struct.key)[i].type))))
+                {
+                    const auto value = key_columns[i]->getFloat64(row);
+                    has_special_float |= !std::isfinite(value) || value == 0;
+                }
             }
-            (has_null ? nullable_rows : regular_rows).push_back(row);
+            if (has_null)
+                nullable_rows.push_back(row);
+            else if (has_special_float)
+                special_float_rows.push_back(row);
+            else
+                regular_rows.push_back(row);
         }
 
-        if (regular_rows.empty() && nullable_rows.empty())
+        if (regular_rows.empty() && special_float_rows.empty() && nullable_rows.empty())
         {
             writeChar('0', out);
             return;
         }
 
-        auto write_null_in = [&](const VectorWithMemoryTracking<size_t> & rows, bool requires_null_policy)
+        auto write_null_in = [&](const VectorWithMemoryTracking<size_t> & rows, bool requires_null_policy, bool allow_indexed_float)
         {
             if (rows.empty())
                 return;
@@ -679,23 +699,62 @@ void ExternalQueryBuilder::composeKeysCondition(const Columns & key_columns, con
                 writeString(" OR ", out);
             if (requires_null_policy)
                 writeString("(getSetting('transform_null_in') AND ", out);
-            writeString("nullIn(", out);
-            composeKeyTupleDefinition(out, 0, key_columns.size(), true);
-            writeString(", (", out);
-            for (size_t index = 0; index < rows.size(); ++index)
+
+            /// The source type is constant during query analysis. Equal floating
+            /// types can use the indexed `nullIn` form for finite nonzero keys;
+            /// different widths and special values keep the bitwise predicate.
+            bool has_float_key = false;
+            if (allow_indexed_float)
             {
-                if (index)
+                for (const auto & key : *dict_struct.key)
+                {
+                    if (!isFloat(removeNullable(removeLowCardinality(key.type))))
+                        continue;
+                    writeString(has_float_key ? " AND " : "if(", out);
+                    writeString("toTypeName(", out);
+                    writeQuoted(key.name, out);
+                    writeString(") = '", out);
+                    writeString(key.type->getName(), out);
+                    writeChar('\'', out);
+                    has_float_key = true;
+                }
+                if (has_float_key)
                     writeString(", ", out);
-                composeKeyTuple(key_columns, rows[index], CLICKHOUSE_NULL_IN_WITH_TUPLES, out, 0, key_columns.size());
             }
-            writeString("))", out);
+
+            auto write_predicate = [&](bool reinterpret_float_keys)
+            {
+                writeString("nullIn(", out);
+                composeKeyTupleDefinition(out, 0, key_columns.size(), reinterpret_float_keys);
+                writeString(", (", out);
+                for (size_t index = 0; index < rows.size(); ++index)
+                {
+                    if (index)
+                        writeString(", ", out);
+                    composeKeyTuple(
+                        key_columns, rows[index],
+                        reinterpret_float_keys ? CLICKHOUSE_NULL_IN_WITH_TUPLES : CLICKHOUSE_INDEXED_FLOAT_IN_WITH_TUPLES,
+                        out, 0, key_columns.size());
+                }
+                writeString("))", out);
+            };
+
+            if (has_float_key)
+            {
+                write_predicate(false);
+                writeString(", ", out);
+            }
+            write_predicate(true);
+            if (has_float_key)
+                writeChar(')', out);
             if (requires_null_policy)
                 writeChar(')', out);
             first = false;
         };
 
-        write_null_in(regular_rows, false);
-        write_null_in(nullable_rows, true);
+        write_null_in(regular_rows, false, true);
+        write_null_in(special_float_rows, false, false);
+        write_null_in(nullable_rows, true, false);
 
         return;
     }
