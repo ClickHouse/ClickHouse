@@ -166,10 +166,10 @@ WorkerPool::WorkerPool(
     : pipeline(pipeline_)
     , options(options_)
     , max_threads(max_threads_)
-    , coordinator(*this, max_threads)
     , global_tasks(pipeline.size())
     , requested_threads(concurrency_control && ConcurrencyControl::instance().getLazyAllocation() ? 1 : max_threads)
     , cpu_slots(allocateCPU(concurrency_control, /*lazy_allocation=*/ requested_threads < max_threads))
+    , coordinator(*this, max_threads)
     , threads(max_threads)
 {
     Wyrd::setName(spawn_mutex, "pool.spawn_mutex");

@@ -74,8 +74,6 @@ private:
     const size_t max_threads;
 
     /// Scheduling state
-    DequeWithMemoryTracking<Worker> workers;
-    WorkersCoordinator coordinator;
     GlobalQueue global_tasks;
     AsyncWaitQueue async_wait_tasks;
 
@@ -84,7 +82,9 @@ private:
     SlotAllocationPtr cpu_slots;
     AcquiredSlotPtr single_slot;
 
-    /// Worker threads
+    /// Workers
+    WorkersCoordinator coordinator;
+    DequeWithMemoryTracking<Worker> workers;
     VectorWithMemoryTracking<std::optional<Wyrd::Thread>> threads;
     Wyrd::Mutex spawn_mutex;
     Wyrd::Atomic<size_t> workers_count = 0;
