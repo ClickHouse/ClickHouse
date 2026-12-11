@@ -42,10 +42,16 @@ constexpr size_t QUERY_HISTORY_LIMIT = 700;
 /// is pushed down into the read of the query log by `system.user_query_log`.
 constexpr size_t QUERY_HISTORY_DAYS = 30;
 
-/// How many predictions to give for the next token when nothing of it is typed yet, and when the
-/// beginning of it is typed.
-constexpr size_t NEXT_TOKEN_PREDICTIONS = 4;
+/// How many predictions to give for a token whose beginning is typed. They only reorder the words
+/// that complete what is typed, so the less probable ones are useful as well.
 constexpr size_t TYPED_TOKEN_PREDICTIONS = 10;
+
+/// When nothing of the next token is typed, a prediction is shown without being asked for, after
+/// every word break, so it must be right most of the time to be of use: the single most probable
+/// word is predicted, and only if the model gives it at least this probability. On a corpus of
+/// example queries, the most probable word was the next token at about one third of such
+/// positions, and at about nine out of ten of the positions where it had this probability.
+constexpr double NEXT_TOKEN_MIN_PROBABILITY = 0.8;
 
 /// The history is read from `system.user_query_log`: it shows only the current user's records of
 /// the query log (matching them by the initiating user, which is also correct for queries that
@@ -109,8 +115,12 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
 
     /// A quoted identifier that is not closed yet is a part of the token that is being typed, not
     /// of the context to predict from: the lexer cannot take it for a token at all.
-    std::string_view context = prefix;
+    /// The context is the query that is being typed: in a line with several queries, the one after
+    /// the last semicolon, because the model learns the queries one by one.
+    const char * context_begin = prefix.data();
+    const char * context_end = prefix.data() + prefix.size();
     std::string_view open_quoted_identifier;
+    bool context_is_empty = true;
     {
         Lexer lexer(prefix.data(), prefix.data() + prefix.size());
         while (true)
@@ -121,7 +131,7 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
 
             if (token.type == TokenType::ErrorBackQuoteIsNotClosed || token.type == TokenType::ErrorDoubleQuoteIsNotClosed)
             {
-                context = std::string_view(prefix.data(), token.begin - prefix.data());
+                context_end = token.begin;
                 open_quoted_identifier = std::string_view(token.begin, prefix.data() + prefix.size() - token.begin);
                 break;
             }
@@ -129,6 +139,14 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
             /// E.g. inside a string literal or a comment: there is nothing to predict.
             if (token.isError())
                 return {};
+
+            if (token.type == TokenType::Semicolon)
+            {
+                context_begin = token.end;
+                context_is_empty = true;
+            }
+            else if (token.isSignificant())
+                context_is_empty = false;
         }
     }
 
@@ -137,20 +155,27 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
     required_prefix += open_quoted_identifier;
     required_prefix += typed_word;
 
+    /// No prediction is shown on an empty line: it would be there at every prompt.
+    const bool unasked = required_prefix.empty();
+    if (unasked && context_is_empty)
+        return {};
+
     std::vector<AutocompleteModel::Prediction> predictions;
     {
-        Lexer lexer(context.data(), context.data() + context.size());
+        Lexer lexer(context_begin, context_end);
         std::lock_guard lock(mutex);
         if (!model)
             return {};
-        predictions = model->predictNextWords(
-            lexer, required_prefix, required_prefix.empty() ? NEXT_TOKEN_PREDICTIONS : TYPED_TOKEN_PREDICTIONS);
+        predictions = model->predictNextWords(lexer, required_prefix, unasked ? 1 : TYPED_TOKEN_PREDICTIONS);
     }
 
     std::vector<std::string> result;
     result.reserve(predictions.size());
     for (auto & prediction : predictions)
     {
+        if (unasked && prediction.probability < NEXT_TOKEN_MIN_PROBABILITY)
+            continue;
+
         /// The part of a quoted identifier that is in the text already is not repeated.
         if (prediction.word.size() > open_quoted_identifier.size())
             result.push_back(prediction.word.substr(open_quoted_identifier.size()));

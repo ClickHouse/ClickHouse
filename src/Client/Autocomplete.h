@@ -61,9 +61,13 @@ public:
 
     /// Predict the token that follows `prefix` (the text up to the cursor, without the word that
     /// is being typed), most likely first. Returns an empty list until the model is loaded or when
-    /// there is nothing to predict. `typed_word` is what is typed of that token already, if
-    /// anything: only the tokens that begin with it are predicted (the comparison ignores the case
-    /// if it has no upper case letters, like the completion does).
+    /// there is nothing to predict.
+    ///
+    /// `typed_word` is what is typed of that token already, if anything: only the tokens that begin
+    /// with it are predicted (the comparison ignores the case if it has no upper case letters, like
+    /// the completion does). If nothing is typed, the prediction is shown without being asked for,
+    /// so at most one token is predicted, and only if the model is confident in it; nothing is
+    /// predicted for an empty query.
     ///
     /// When `prefix` ends inside a quoted identifier that is not closed yet (`` SELECT `my ``), the
     /// predictions are the quoted identifiers that begin this way, without the part that is in

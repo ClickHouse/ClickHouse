@@ -146,7 +146,9 @@ private:
 
 
     const size_t order;
-    const long double discount = 0.1L;
+    /// The share of one observation of a word in a context that is given to the shorter context
+    /// (see `calcAlphaGamma`). The larger it is, the less the model trusts what it has seen once.
+    const long double discount = 0.5L;
     size_t timestamp = 1;
     std::vector<NGram> ngrams; // ngrams from the lowest context size (1) to highest (order - 1)
     std::set<WordWithCount> words_sorted_by_freq;
@@ -156,7 +158,6 @@ private:
 
     bool isContextNew(std::span<const std::string> context) const;
     std::pair<long double, long double> continuationCounts(const std::string & word, std::span<const std::string> context) const;
-    long double prefixTypesCounts(std::span<const std::string> context) const;
     long double prefixCounts(std::span<const std::string> context) const;
     std::pair<long double, long double> calcAlphaGamma(const std::string & word, std::span<const std::string> context) const;
     void updateUnigrams(NGram::UnigramsWithStats & unigrams, const std::string & word, size_t timestamp);

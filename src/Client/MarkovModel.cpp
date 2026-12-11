@@ -341,23 +341,6 @@ std::pair<long double, long double> KneserNey::continuationCounts(const std::str
     return {higher_order_ngrams_with_word_count, total};
 }
 
-long double KneserNey::prefixTypesCounts(std::span<const std::string> context) const
-{
-    long double result = 0;
-
-    if (context.empty() || context.size() + 1 > order)
-    {
-        throw std::invalid_argument("KneserNey::prefixCounts Context must have from 1 to order - 1 elements");
-    }
-
-    const auto & ngrams_map = ngrams[context.size() - 1];
-    if (ngrams_map.contains(context))
-    {
-        result = ngrams_map.at(context).getWeightedTypesCount();
-    }
-    return result;
-}
-
 long double KneserNey::prefixCounts(std::span<const std::string> context) const
 {
     long double result = 0;
@@ -392,8 +375,16 @@ std::pair<long double, long double> KneserNey::calcAlphaGamma(const std::string 
         word_continuation_count = pair.first;
         total_count = pair.second;
     }
-    long double alpha = std::max(word_continuation_count - discount, 0.0l) / total_count;
-    gamma = discount * prefixTypesCounts(context) / total_count;
+    /// What is taken from the word is the discount in the units of the word: the weight of the
+    /// counts of a word in a context is the square root of the time it was last seen in it, so a
+    /// constant taken from the weighted count would be next to nothing for a recent word, and one
+    /// observation of a word in a context would make the model sure of it. What is taken from all
+    /// the words of the context is exactly what is given to the shorter context, so the scores of
+    /// all the words sum to one, and a score is an estimate of a probability.
+    const auto & words_after_context = ngrams[context.size() - 1].at(context);
+    long double alpha
+        = std::max(word_continuation_count - discount * words_after_context.getWeightedWordTypesCount(word), 0.0l) / total_count;
+    gamma = discount * words_after_context.getWeightedTypesCount() / total_count;
     return {alpha, gamma};
 }
 
