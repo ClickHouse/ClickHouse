@@ -625,6 +625,18 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
     /// grid rounding `getOrSet` itself applies.
     CreateFileSegmentSettings create_settings;
     create_settings.temporary = cache_settings.cache_temporarily;
+
+    /// The read bounds in this object's offsets: the alignment does not create segments past the range the
+    /// reader stays within, so a narrow read does not download and cache the neighbours it rounds out to.
+    std::optional<FileSegment::Range> alignment_bounds;
+    if (read_bounds)
+    {
+        const size_t lo = read_bounds->first > object_file_offset ? read_bounds->first - object_file_offset : 0;
+        const size_t hi = read_bounds->second > object_file_offset ? std::min(read_bounds->second - object_file_offset, object_size) : 0;
+        if (lo < hi)
+            alignment_bounds.emplace(lo, hi - 1);
+    }
+
     auto got_holder = cache->getOrSet(
         resolved_key,
         ask_lo_obj,
@@ -633,7 +645,8 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
         create_settings,
         /*file_segments_limit=*/0,
         resolved_origin,
-        cache_settings.boundary_alignment);
+        cache_settings.boundary_alignment,
+        alignment_bounds);
 
     /// A miss over the segment's WHOLE extent, carrying an OPEN writer on the same single-segment
     /// holder as the prefix hit (a partial segment shares the holder). The writer appends from the
