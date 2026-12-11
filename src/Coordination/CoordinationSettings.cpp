@@ -6,6 +6,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/WriteIntText.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
+#include <Common/logger_useful.h>
 #include <base/sanitizer_defs.h>
 #include <base/unit.h>
 
@@ -72,6 +73,8 @@ namespace ErrorCodes
     DECLARE(Bool, compress_logs, false, "Write compressed coordination logs in ZSTD format", 0) \
     DECLARE(Bool, compress_snapshots_with_zstd_format, true, "Write compressed snapshots in ZSTD format (instead of custom LZ4)", 0) \
     DECLARE(Int64, snapshot_zstd_compression_level, DEFAULT_KEEPER_SNAPSHOT_ZSTD_COMPRESSION_LEVEL, "ZSTD compression level for snapshots. Lower levels use less CPU but produce larger snapshots. Used only when compress_snapshots_with_zstd_format is enabled.", 0) \
+    DECLARE(UInt64, snapshot_nodes_per_chunk, 100000, "Number of nodes in each independently compressed ZSTD frame of a written snapshot (a chunk also ends after about 32 MiB of uncompressed data). The frames are followed by a ZSTD skippable frame with an index of them, so that a snapshot can be loaded on several threads (see `snapshot_load_threads`). Any ZSTD decoder, also of older versions, reads such a snapshot as one stream. 0 writes the whole snapshot as one frame. Must be 0 or at least 1000. Used only when compress_snapshots_with_zstd_format is enabled.", 0) \
+    DECLARE(UInt64, snapshot_load_threads, 0, "Number of threads that load a snapshot: they read the chunks of a chunked snapshot (see `snapshot_nodes_per_chunk`) and build the in-memory tree. 0 = automatically use the number of CPU cores, at most 16. 1 = use one thread. At most 256.", 0) \
     DECLARE(UInt64, configuration_change_tries_count, 20, "How many times we will try to apply configuration change (add/remove server) to the cluster", 0) \
     DECLARE(UInt64, max_log_file_size, 50 * 1024 * 1024, "Max size of the Raft log file. If possible, each created log file will preallocate this amount of bytes on disk. Set to 0 to disable the limit", 0) \
     DECLARE(UInt64, log_file_overallocate_size, 50 * 1024 * 1024, "If max_log_file_size is not set to 0, this value will be added to it for preallocating bytes on disk. If a log record is larger than this value, it could lead to uncaught out-of-space issues so a larger value is preferred", 0) \
@@ -196,6 +199,23 @@ void CoordinationSettingsImpl::loadFromConfig(const String & config_elem, const 
         throw Exception(
             ErrorCodes::INVALID_CONFIG_PARAMETER,
             "The Keeper setting `snapshot_transfer_remote_disk_streaming` requires a nonzero `snapshot_transfer_chunk_size`");
+
+    /// One frame per handful of nodes would cost compression ratio and time for no gain.
+    if (const UInt64 nodes_per_chunk = (*this)[CoordinationSetting::snapshot_nodes_per_chunk]; nodes_per_chunk != 0 && nodes_per_chunk < 1000)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The Keeper setting `snapshot_nodes_per_chunk` must be 0 or at least 1000, got {}",
+            nodes_per_chunk);
+
+    if (const UInt64 load_threads = (*this)[CoordinationSetting::snapshot_load_threads]; load_threads > 256)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Keeper setting `snapshot_load_threads` must be at most 256, got {}", load_threads);
+
+    if ((*this)[CoordinationSetting::snapshot_nodes_per_chunk].changed && (*this)[CoordinationSetting::snapshot_nodes_per_chunk] != 0
+        && !(*this)[CoordinationSetting::compress_snapshots_with_zstd_format])
+        LOG_INFO(
+            getLogger("CoordinationSettings"),
+            "The Keeper setting `snapshot_nodes_per_chunk` is ignored, because `compress_snapshots_with_zstd_format` is disabled: "
+            "legacy LZ4 snapshots are never chunked");
 
 #if defined(MEMORY_SANITIZER)
     if ((*this)[CoordinationSetting::commit_profiler_real_time_period_ns].changed

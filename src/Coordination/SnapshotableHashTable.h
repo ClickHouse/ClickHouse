@@ -2,11 +2,14 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/ArenaUtils.h>
 #include <Common/logger_useful.h>
+#include <base/sanitizer_defs.h>
+#include <base/scope_guard.h>
 #include <algorithm>
 #include <atomic>
 #include <iterator>
 #include <list>
 #include <memory>
+#include <vector>
 
 namespace DB
 {
@@ -97,7 +100,57 @@ private:
     using ListElem = ListNode<V>;
     using List = std::list<ListElem>;
     using Mapped = typename List::iterator;
-    using IndexMap = HashMap<std::string_view, Mapped>;
+
+    /// The index, with the access to the cells that `insertBatchesParallel` needs.
+    struct IndexMap : public HashMap<std::string_view, Mapped>
+    {
+        using Base = HashMap<std::string_view, Mapped>;
+        using Cell = typename Base::cell_type;
+        using Base::Base;
+
+        [[nodiscard]] size_t sizeDegreeForLoad() const { return this->grower.sizeDegree(); }
+        [[nodiscard]] size_t placeForLoad(size_t hash_value) const { return this->grower.place(hash_value); }
+        [[nodiscard]] bool wouldOverflowForLoad(size_t new_elements) const { return this->grower.overflow(this->m_size + new_elements); }
+
+        enum class LoadEmplaceResult : uint8_t
+        {
+            Inserted,
+            /// The key is in the table already.
+            Duplicate,
+            /// The probe sequence reached `cell_end`, or the key is the zero key (stored out of the cells).
+            Deferred,
+        };
+
+        /// Linear probing, as in `emplace`, but only in the cells before `cell_end`. Does not change
+        /// `m_size` (see `addSizeForLoad`) and never resizes, so several threads can call it at the
+        /// same time for keys whose probe sequences start in disjoint ranges of cells.
+        LoadEmplaceResult emplaceInRangeForLoad(std::string_view key, size_t hash_value, size_t cell_end, Mapped mapped)
+        {
+            /// The same probe sequence as `emplace`, which holds only for plain linear probing.
+            using Grower = std::remove_cvref_t<decltype(this->grower)>;
+            static_assert(Grower::performs_linear_probing_with_single_step && !GrowerWithRobinHood<Grower>);
+
+            if (Cell::isZero(key, *this))
+                return LoadEmplaceResult::Deferred;
+
+            for (size_t place = this->grower.place(hash_value); place < cell_end; ++place)
+            {
+                Cell & cell = this->buf[place];
+                if (cell.isZero(*this))
+                {
+                    new (&cell) Cell(key, *this);
+                    cell.setHash(hash_value);
+                    cell.getMapped() = mapped;
+                    return LoadEmplaceResult::Inserted;
+                }
+                if (cell.keyEquals(key, hash_value, *this))
+                    return LoadEmplaceResult::Duplicate;
+            }
+            return LoadEmplaceResult::Deferred;
+        }
+
+        void addSizeForLoad(size_t inserted) { this->m_size += inserted; }
+    };
 
     List list;
     IndexMap map;
@@ -201,6 +254,35 @@ private:
             }
         }
         updateDataSize(INSERT_OR_REPLACE, key.size(), new_value_size, old_value_size, remove_old);
+    }
+
+    void checkCanLoad() const
+    {
+        if (!outstanding.empty())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot load elements into a hash table that has an outstanding read view");
+    }
+
+    /// Adds the element `it`, which is in `list` already, to the index. If the key is in the index
+    /// already, the indexed element takes the value of `it` and `it` is erased, as `insertOrReplace`
+    /// does for a duplicate key. `approximate_data_size` must count `it` already.
+    /// Returns false for a duplicate key.
+    bool indexLoadedElement(Mapped it, size_t hash_value)
+    {
+        typename IndexMap::LookupResult map_it;
+        bool inserted = false;
+        map.emplace(it->key, map_it, inserted, hash_value);
+        if (inserted)
+        {
+            map_it->getMapped() = it;
+            return true;
+        }
+
+        auto old_it = map_it->getMapped();
+        approximate_data_size.fetch_sub(it->key.size() + old_it->value.sizeInBytes(), std::memory_order_relaxed);
+        old_it->value = std::move(it->value);
+        arena.free(it->key.data(), it->key.size());
+        list.erase(it);
+        return false;
     }
 
 public:
@@ -363,6 +445,261 @@ public:
     {
         std::string_view key{key_data.release(), key_size};
         insertOrReplace(key, std::move(value), /*owns_key*/ true);
+    }
+
+    /// Loading a snapshot on several threads.
+    ///
+    /// The load threads parse the nodes into batches with `addToBatch`, each batch a range of
+    /// consecutive nodes of the snapshot. Then `insertBatch` or `insertBatchesParallel` moves the
+    /// elements into the table. The result is the same as `insertOrReplace` for each element, in the
+    /// order of the batches: a key that is in the table already keeps its list position and takes the
+    /// new value. The table must have no outstanding read view.
+
+    using Element = ListElem;
+
+    struct Batch
+    {
+        List list;
+        /// `hashKey` of each element of `list`, in the same order.
+        std::vector<size_t> hashes;
+        /// Key size plus value size of the elements, as `approximate_data_size` counts them.
+        uint64_t data_size = 0;
+
+        Batch() = default;
+        Batch(const Batch &) = delete;
+        Batch & operator=(const Batch &) = delete;
+
+        /// Frees the keys of the elements that did not go into a table, e.g. when the load failed.
+        ~Batch()
+        {
+            for (auto & elem : list)
+                GlobalArena{}.free(elem.key.data(), elem.key.size());
+        }
+    };
+
+    [[nodiscard]] size_t hashKey(std::string_view key) const { return map.hash(key); }
+
+    /// Appends an element to `batch` and takes the ownership of its key. Only reads the table, so
+    /// several threads can call it at the same time for different batches.
+    Element & addToBatch(Batch & batch, KeyPtr key, size_t key_size, V value, size_t hash_value) const
+    {
+        const uint64_t elem_data_size = key_size + value.sizeInBytes();
+        auto & elem = batch.list.emplace_back(std::string_view{key.get(), key_size}, std::move(value));
+        key.release();
+        elem.version = current_version;
+        batch.hashes.push_back(hash_value);
+        batch.data_size += elem_data_size;
+        return elem;
+    }
+
+    /// Moves the elements of `batch` into the table. Returns the number of duplicate keys.
+    size_t insertBatch(Batch & batch)
+    {
+        checkCanLoad();
+        if (batch.list.empty())
+            return 0;
+        chassert(batch.hashes.size() == batch.list.size());
+
+        /// The iterators stay valid after the splice.
+        auto it = batch.list.begin();
+        list.splice(list.end(), batch.list);
+        approximate_data_size.fetch_add(batch.data_size, std::memory_order_relaxed);
+        batch.data_size = 0;
+
+        size_t duplicates = 0;
+        for (size_t hash_value : batch.hashes)
+        {
+            auto next = std::next(it);
+            if (!indexLoadedElement(it, hash_value))
+                ++duplicates;
+            it = next;
+        }
+        batch.hashes.clear();
+        return duplicates;
+    }
+
+    /// The same as `insertBatch` for each batch in order, but the index is built on several threads.
+    /// `run_parallel(num_jobs, job)` must call `job(i)` for each i in [0, num_jobs), possibly at the
+    /// same time on different threads, wait for all of them, and rethrow the first exception.
+    ///
+    /// The cells are divided into ranges of at least 2^15 cells. The elements are scattered by the
+    /// range of their home cell, so that each range keeps the order of the batches. Then each range is
+    /// filled by one thread, with linear probing that stops at the end of the range. The elements
+    /// whose probe reaches the end of their range, the duplicate keys and the zero key are inserted
+    /// after that on one thread, in the order of the ranges and then of the batches.
+    ///
+    /// The result is a valid table: each key is in the first empty cell that its probe found when it
+    /// was inserted. Duplicates are resolved in the order of the batches: the probe of a key passes
+    /// the cell of an earlier copy of the key, or the earlier copy was deferred, which defers all
+    /// later copies too (they probe the same cells, which can only fill up).
+    ///
+    /// If it throws, the table can be inconsistent (elements in the list but not in the index) and
+    /// must be destroyed.
+    template <typename RunParallel>
+    size_t insertBatchesParallel(std::vector<Batch> & batches, size_t threads, RunParallel && run_parallel)
+    {
+        checkCanLoad();
+
+        size_t total = 0;
+        for (const auto & batch : batches)
+        {
+            chassert(batch.hashes.size() == batch.list.size());
+            total += batch.list.size();
+        }
+
+        static constexpr size_t min_range_degree = 15;
+        static constexpr size_t max_range_bits = 16;
+        const size_t degree = map.sizeDegreeForLoad();
+        if (threads <= 1 || batches.size() <= 1 || total == 0 || degree <= min_range_degree || map.wouldOverflowForLoad(total))
+        {
+            size_t duplicates = 0;
+            for (auto & batch : batches)
+                duplicates += insertBatch(batch);
+            return duplicates;
+        }
+
+        const size_t range_bits = std::min(degree - min_range_degree, max_range_bits);
+        const size_t num_ranges = 1ULL << range_bits;
+        const size_t range_shift = degree - range_bits;
+
+        /// The scatter works on units of consecutive batches, so that its tables do not grow with
+        /// the number of batches.
+        const size_t num_units = std::min(batches.size(), std::min(threads, batches.size()) * 4);
+        const auto unit_batches = [&](size_t unit)
+        {
+            return std::pair{unit * batches.size() / num_units, (unit + 1) * batches.size() / num_units};
+        };
+
+        /// The number of elements of each unit in each range, then the position of the first of them
+        /// in `items`. Indexed by [unit][range].
+        std::vector<size_t> offsets(num_units * num_ranges);
+        run_parallel(num_units, [&](size_t unit)
+        {
+            size_t * counts = &offsets[unit * num_ranges];
+            const auto [batch_begin, batch_end] = unit_batches(unit);
+            for (size_t batch_idx = batch_begin; batch_idx < batch_end; ++batch_idx)
+                for (size_t hash_value : batches[batch_idx].hashes)
+                    ++counts[map.placeForLoad(hash_value) >> range_shift];
+        });
+
+        /// Range-major positions, so that the elements of each range keep the order of the batches.
+        std::vector<size_t> range_begin(num_ranges + 1);
+        for (size_t unit = 0; unit < num_units; ++unit)
+            for (size_t range = 0; range < num_ranges; ++range)
+                range_begin[range + 1] += offsets[unit * num_ranges + range];
+        for (size_t range = 0; range < num_ranges; ++range)
+            range_begin[range + 1] += range_begin[range];
+        chassert(range_begin[num_ranges] == total);
+        {
+            std::vector<size_t> next_position(range_begin.begin(), range_begin.end() - 1);
+            for (size_t unit = 0; unit < num_units; ++unit)
+            {
+                for (size_t range = 0; range < num_ranges; ++range)
+                {
+                    size_t & offset = offsets[unit * num_ranges + range];
+                    const size_t count = offset;
+                    offset = next_position[range];
+                    next_position[range] += count;
+                }
+            }
+        }
+
+        struct Item
+        {
+            size_t hash_value;
+            Mapped it;
+        };
+        static_assert(std::is_trivially_destructible_v<Item>);
+        /// Not value-initialized: the scatter below constructs each item exactly once.
+        std::allocator<Item> item_allocator;
+        Item * items = item_allocator.allocate(total);
+        SCOPE_EXIT(item_allocator.deallocate(items, total));
+
+        run_parallel(num_units, [&](size_t unit)
+        {
+            size_t * next_position = &offsets[unit * num_ranges];
+            const auto [batch_begin, batch_end] = unit_batches(unit);
+            for (size_t batch_idx = batch_begin; batch_idx < batch_end; ++batch_idx)
+            {
+                auto hash_it = batches[batch_idx].hashes.begin();
+                for (auto it = batches[batch_idx].list.begin(); it != batches[batch_idx].list.end(); ++it, ++hash_it)
+                    std::construct_at(&items[next_position[map.placeForLoad(*hash_it) >> range_shift]++], Item{*hash_it, it});
+            }
+        });
+        std::vector<size_t>().swap(offsets);
+
+        /// The elements go to the end of `list` in the order of the batches. The iterators stay valid.
+        for (auto & batch : batches)
+        {
+            list.splice(list.end(), batch.list);
+            approximate_data_size.fetch_add(batch.data_size, std::memory_order_relaxed);
+            batch.data_size = 0;
+            std::vector<size_t>().swap(batch.hashes);
+        }
+
+        const size_t num_jobs = std::min(num_ranges, std::min(threads, num_ranges) * 4);
+        std::vector<std::vector<size_t>> deferred(num_jobs);
+        {
+            std::vector<size_t> inserted(num_jobs);
+            SCOPE_EXIT({
+                size_t inserted_total = 0;
+                for (size_t count : inserted)
+                    inserted_total += count;
+                map.addSizeForLoad(inserted_total);
+            });
+
+            run_parallel(num_jobs, [&](size_t job)
+            {
+                size_t job_inserted = 0;
+                SCOPE_EXIT(inserted[job] = job_inserted);
+                for (size_t range = job * num_ranges / num_jobs; range < (job + 1) * num_ranges / num_jobs; ++range)
+                {
+                    const size_t cell_end = (range + 1) << range_shift;
+                    for (size_t i = range_begin[range]; i < range_begin[range + 1]; ++i)
+                    {
+                        const Item & item = items[i];
+                        if (map.emplaceInRangeForLoad(item.it->key, item.hash_value, cell_end, item.it) == IndexMap::LoadEmplaceResult::Inserted)
+                            ++job_inserted;
+                        else
+                            deferred[job].push_back(i);
+                    }
+                }
+            });
+        }
+
+        size_t duplicates = 0;
+        for (const auto & job_deferred : deferred)
+            for (size_t i : job_deferred)
+                if (!indexLoadedElement(items[i].it, items[i].hash_value))
+                    ++duplicates;
+
+        chassert(map.size() == list.size());
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+        for (auto it = list.begin(); it != list.end(); ++it)
+        {
+            auto map_it = map.find(it->key);
+            chassert(map_it && map_it->getMapped() == it);
+        }
+#endif
+        return duplicates;
+    }
+
+    /// Finds an element to change its value in place, without copy-on-write. Only reads the index,
+    /// so several threads can call it at the same time. The table must have no outstanding read view.
+    Element * findMutableForLoad(std::string_view key, size_t hash_value)
+    {
+        chassert(outstanding.empty());
+        auto map_it = map.find(key, hash_value);
+        return map_it ? &*map_it->getMapped() : nullptr;
+    }
+
+    /// For changes of values made through `findMutableForLoad`.
+    void addApproximateDataSize(int64_t delta)
+    {
+        if (delta >= 0)
+            approximate_data_size.fetch_add(static_cast<uint64_t>(delta), std::memory_order_relaxed);
+        else
+            approximate_data_size.fetch_sub(static_cast<uint64_t>(-delta), std::memory_order_relaxed);
     }
 
     bool erase(std::string_view key)

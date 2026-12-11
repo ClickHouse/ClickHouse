@@ -11,6 +11,7 @@
 #include <functional>
 #include <libnuraft/nuraft.hxx>
 #include <IO/WriteBuffer.h>
+#include <unordered_map>
 #include <vector>
 
 #include <mutex>
@@ -57,19 +58,30 @@ struct KeeperSnapshotReader
         void readNodePathAndDataSize(char * out_path, size_t path_size, size_t & out_data_size);
         void readNodeDataAndStats(std::string_view path, char * out_data, size_t data_size, KeeperNodeStats & out_stats);
 
+        /// The index of the chunk of the last node that `readNodePathSize` started, for a chunked
+        /// stream. The nodes of a chunk are consecutive nodes of the snapshot, and the chunks are in
+        /// the order of the snapshot, so (chunk, order within the stream) gives the node order.
+        size_t currentChunk() const { return current_chunk; }
+
     private:
         friend struct KeeperSnapshotReader;
 
         KeeperSnapshotReader & parent;
         ReadBuffer * in = nullptr;
         size_t nodes_read = 0;
-        /// TODO: Deferred ACL usage updates, etc.
 
-        /// TODO: For chunked snapshots, readNodePathAndDataSize would lazily initialize `in`
-        ///       instead, by grabbing the next available chunk using an atomic counter in `parent`,
-        ///       advancing to next chunk when current one is exhausted, stopping only when the
-        ///       atomic counter reaches the end of the array of chunks.
-        explicit Stream(KeeperSnapshotReader & parent_) : parent(parent_), in(parent.in.get()) {}
+        /// A chunked stream takes the next chunk that no stream has taken yet (`parent.next_chunk`)
+        /// when its current chunk ends, and stops when there are no chunks left. It decompresses
+        /// the chunk directly from the snapshot buffer.
+        const bool chunked = false;
+        std::unique_ptr<ReadBuffer> chunk_in;
+        size_t current_chunk = 0;
+        size_t nodes_left_in_chunk = 0;
+        /// ACL usage of the nodes read by a chunked stream, added to `parent.acl_map` by
+        /// `finishStreams`, so that the streams do not contend for the map.
+        std::unordered_map<ACLId, uint64_t> acl_usage;
+
+        Stream(KeeperSnapshotReader & parent_, bool chunked_) : parent(parent_), in(chunked_ ? nullptr : parent.in.get()), chunked(chunked_) {}
     };
 
     KeeperSnapshotReader(std::unique_ptr<ReadBuffer> in_, KeeperContextPtr keeper_context_);
@@ -91,10 +103,9 @@ struct KeeperSnapshotReader
     /// path, each stream will see nodes sorted by path, but not necessarily consecutive.
     /// If you don't want to implement multithreaded loading, just use createStreams(1).
     ///
-    /// TODO: For chunked snapshots no API change should be needed, Stream would point either to
-    ///       the same main ReadBuffer as KeeperSnapshotReader (if not chunked) or to a Stream-owned
-    ///       ReadBuffer decompressing a Stream-owned memory buffer populated by
-    ///       KeeperSnapshotReader::compressed_file::readBigAt for the chunk's whole range, or something.
+    /// Several streams are created only for a chunked snapshot (see `KeeperStorageSnapshot::serializeChunked`),
+    /// whose nodes are in independent ZSTD frames. Each stream then reads whole chunks. Otherwise,
+    /// and also for createStreams(1), one stream reads all nodes sequentially from the main buffer.
 
     /// These must be called in exactly this order (as shown above) and can't be skipped (but you
     /// can stop early and destroy the KeeperSnapshotReader, e.g. just read metadata).
@@ -102,6 +113,8 @@ struct KeeperSnapshotReader
     void readACLMapAndNodeCount();
     /// Creates sub-readers that can be used from different threads in parallel.
     std::vector<std::unique_ptr<Stream>> createStreams(size_t n);
+    /// The number of chunks that the streams read, or 0 if the streams are not chunked.
+    size_t numStreamChunks() const { return chunked_streams ? chunks.size() : 0; }
     /// Finalizes acl_map.
     void finishStreams(std::vector<std::unique_ptr<Stream>> streams);
     void readSessionsAndClusterConfig(KeeperStorage & storage);
@@ -140,7 +153,29 @@ struct KeeperSnapshotReader
 private:
     friend class KeeperSnapshotManager;
 
+    /// Reads the chunk index of a chunked ZSTD snapshot in `buffer`. Returns false, and keeps the
+    /// snapshot sequential, if there is no index or if the index does not describe the frames of the
+    /// buffer exactly. Never throws because of the content of the buffer.
+    bool detectChunks(nuraft::ptr<nuraft::buffer> buffer);
+
     std::unique_ptr<ReadBuffer> in;
+
+    struct ChunkInfo
+    {
+        size_t offset = 0;
+        size_t compressed_size = 0;
+        size_t nodes = 0;
+    };
+
+    /// Set by `detectChunks` for a chunked snapshot.
+    nuraft::ptr<nuraft::buffer> source;
+    std::vector<ChunkInfo> chunks;
+    size_t tail_offset = 0;
+    size_t tail_compressed_size = 0;
+
+    /// Set by `createStreams`.
+    bool chunked_streams = false;
+    std::atomic<size_t> next_chunk{0};
 };
 
 /// Misc metadata from a snapshot
@@ -178,6 +213,11 @@ public:
     KeeperStorageSnapshot(KeeperStorageSnapshot &&) = default;
 
     static void serialize(const KeeperStorageSnapshot & snapshot, WriteBuffer & out, KeeperContextPtr keeper_context);
+
+    /// Writes the snapshot into `out` as a chunked ZSTD snapshot (see `KeeperSnapshotReader`), with
+    /// at most `nodes_per_chunk` nodes in each chunk. Returns the number of uncompressed bytes.
+    static size_t serializeChunked(
+        const KeeperStorageSnapshot & snapshot, WriteBuffer & out, KeeperContextPtr keeper_context, int zstd_level, size_t nodes_per_chunk);
 
     KeeperStorage * storage;
 

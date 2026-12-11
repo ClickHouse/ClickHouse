@@ -120,6 +120,42 @@ TEST(CoordinationSettingsValidation, RemoteDiskStreamingRequiresChunks)
     EXPECT_NO_THROW(load("<snapshot_transfer_chunk_size>4096</snapshot_transfer_chunk_size>"));
 }
 
+TEST(CoordinationSettingsValidation, SnapshotNodesPerChunk)
+{
+    auto load = [](const std::string & value)
+    {
+        std::istringstream stream( // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+            "<clickhouse><keeper_server><coordination_settings><snapshot_nodes_per_chunk>" + value
+            + "</snapshot_nodes_per_chunk></coordination_settings></keeper_server></clickhouse>");
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        DB::CoordinationSettings settings;
+        settings.loadFromConfig("keeper_server.coordination_settings", *config);
+    };
+
+    /// One frame per handful of nodes is rejected; 0 writes one frame.
+    EXPECT_NO_THROW(load("0"));
+    EXPECT_NO_THROW(load("1000"));
+    EXPECT_THROW(load("1"), DB::Exception);
+    EXPECT_THROW(load("999"), DB::Exception);
+}
+
+TEST(CoordinationSettingsValidation, SnapshotLoadThreads)
+{
+    auto load = [](const std::string & value)
+    {
+        std::istringstream stream( // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+            "<clickhouse><keeper_server><coordination_settings><snapshot_load_threads>" + value
+            + "</snapshot_load_threads></coordination_settings></keeper_server></clickhouse>");
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        DB::CoordinationSettings settings;
+        settings.loadFromConfig("keeper_server.coordination_settings", *config);
+    };
+
+    EXPECT_NO_THROW(load("0"));
+    EXPECT_NO_THROW(load("256"));
+    EXPECT_THROW(load("257"), DB::Exception);
+}
+
 TEST(CoordinationSettingsValidation, CommitProfilerRequiresSamplingProfiler)
 {
     auto load = [](const std::string & xml)

@@ -1,17 +1,31 @@
 #include <Coordination/KeeperMemNodesStorage.h>
 
 #include <Coordination/KeeperStorage.h>
+#include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperContext.h>
 #include <Coordination/KeeperSnapshotManager.h>
+#include <Common/CurrentMetrics.h>
+#include <Common/Stopwatch.h>
+#include <Common/ThreadPool.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
+#include <Common/setThreadName.h>
 
 #include <fmt/ranges.h>
 
+#include <atomic>
 #include <filesystem>
 #include <set>
 #include <unordered_set>
 #include <mutex>
+
+namespace CurrentMetrics
+{
+    extern const Metric KeeperSnapshotLoadThreads;
+    extern const Metric KeeperSnapshotLoadThreadsActive;
+    extern const Metric KeeperSnapshotLoadThreadsScheduled;
+}
 
 namespace DB
 {
@@ -20,6 +34,61 @@ namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
+}
+
+namespace CoordinationSetting
+{
+    extern const CoordinationSettingsUInt64 snapshot_load_threads;
+}
+
+namespace
+{
+
+/// A snapshot read by one stream is parsed into batches of this many nodes.
+constexpr size_t SNAPSHOT_LOAD_BATCH_NODES = 65536;
+constexpr size_t MAX_AUTO_SNAPSHOT_LOAD_THREADS = 16;
+/// The configuration rejects more, see `CoordinationSettings`. This also bounds the settings set
+/// in code, because the numbers of jobs are proportional to the number of threads.
+constexpr size_t MAX_SNAPSHOT_LOAD_THREADS = 256;
+/// Nodes per group of parents in the children connect, at least.
+constexpr size_t SNAPSHOT_LOAD_MIN_NODES_PER_PARENT_GROUP = 1024;
+
+size_t getSnapshotLoadThreads(const KeeperContext & keeper_context)
+{
+    if (const size_t threads = keeper_context.getCoordinationSettings()[CoordinationSetting::snapshot_load_threads])
+        return std::min(threads, MAX_SNAPSHOT_LOAD_THREADS);
+    return std::min<size_t>(getNumberOfCPUCoresToUse(), MAX_AUTO_SNAPSHOT_LOAD_THREADS);
+}
+
+/// Calls `job(i)` for each i in [0, num_jobs) on at most `threads` threads, and rethrows the first
+/// exception. The pool is local, so it joins all jobs before it returns, also when a scheduling
+/// throws: the state that the jobs use must be declared before the call.
+template <typename Job>
+void runParallel(size_t threads, size_t num_jobs, Job && job)
+{
+    if (threads <= 1 || num_jobs <= 1)
+    {
+        for (size_t i = 0; i < num_jobs; ++i)
+            job(i);
+        return;
+    }
+
+    ThreadPool pool(
+        CurrentMetrics::KeeperSnapshotLoadThreads,
+        CurrentMetrics::KeeperSnapshotLoadThreadsActive,
+        CurrentMetrics::KeeperSnapshotLoadThreadsScheduled,
+        std::min(threads, num_jobs),
+        /*max_free_threads_*/ 0,
+        /*queue_size_*/ 0);
+    for (size_t i = 0; i < num_jobs; ++i)
+        pool.scheduleOrThrowOnError(NamedJob{ThreadName::KEEPER_SNAPSHOT_LOAD, [&job, i]
+        {
+            setThreadName(ThreadName::KEEPER_SNAPSHOT_LOAD);
+            job(i);
+        }});
+    pool.wait();
+}
+
 }
 
 KeeperMemNode & KeeperMemNode::operator=(const KeeperMemNode & other)
@@ -329,36 +398,87 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
     /// whole load.
     std::lock_guard lock(*storage_mutex);
 
+    Stopwatch watch;
+    const size_t threads = getSnapshotLoadThreads(*keeper_context);
+
     container.reserve(reader.node_count);
-    auto streams = reader.createStreams(1);
-    chassert(streams.size() == 1);
-    size_t path_size = 0;
-    while (streams[0]->readNodePathSize(path_size))
+    auto streams = reader.createStreams(threads);
+
+    /// Parse the nodes into batches of consecutive nodes: one batch per chunk of a chunked snapshot,
+    /// one per `SNAPSHOT_LOAD_BATCH_NODES` nodes if the snapshot is read by one stream.
+    const size_t num_chunks = reader.numStreamChunks();
+    const size_t num_batches = num_chunks ? num_chunks : std::max<size_t>(1, (reader.node_count + SNAPSHOT_LOAD_BATCH_NODES - 1) / SNAPSHOT_LOAD_BATCH_NODES);
+    std::vector<Container::Batch> batches(num_batches);
+    /// The ephemeral, TTL and container nodes of each batch, for `KeeperStorage::nodeLoadedFromSnapshot`.
+    std::vector<std::vector<Container::Element *>> special_nodes(num_batches);
+    std::vector<uint64_t> stream_digests(streams.size());
+    runParallel(threads, streams.size(), [&](size_t stream_idx)
     {
-        auto path_data = container.allocateKey(path_size);
-        size_t data_size = 0;
-        streams[0]->readNodePathAndDataSize(path_data.get(), path_size, data_size);
-        std::string_view path{path_data.get(), path_size};
+        auto & stream = *streams[stream_idx];
+        uint64_t digest = 0;
+        size_t nodes_read = 0;
+        size_t path_size = 0;
+        while (stream.readNodePathSize(path_size))
+        {
+            const size_t batch_idx = num_chunks ? stream.currentChunk() : nodes_read / SNAPSHOT_LOAD_BATCH_NODES;
+            ++nodes_read;
 
-        Node node;
-        node.stats.data_size = static_cast<uint32_t>(data_size);
-        if (data_size != 0)
-            node.data = std::unique_ptr<char[]>(new char[node.stats.data_size]);
-        streams[0]->readNodeDataAndStats(path, node.data.get(), data_size, node.stats);
+            auto path_data = container.allocateKey(path_size);
+            size_t data_size = 0;
+            stream.readNodePathAndDataSize(path_data.get(), path_size, data_size);
+            std::string_view path{path_data.get(), path_size};
 
-        if (node.stats.getNumChildren() > 0)
-            node.getChildren().reserve(node.stats.getNumChildren());
+            Node node;
+            node.stats.data_size = static_cast<uint32_t>(data_size);
+            if (data_size != 0)
+                node.data = std::unique_ptr<char[]>(new char[node.stats.data_size]);
+            stream.readNodeDataAndStats(path, node.data.get(), data_size, node.stats);
 
-        if (storage)
-            storage->nodeLoadedFromSnapshot(path, node.stats);
+            if (node.stats.getNumChildren() > 0)
+                node.getChildren().reserve(node.stats.getNumChildren());
 
-        if (out_digest)
-            addToDigest(*out_digest, node.getDigest(path));
+            if (out_digest)
+                addToDigest(digest, node.getDigest(path));
 
-        container.insertOrReplace(std::move(path_data), path_size, std::move(node));
-    }
+            /// Keep in sync with the nodes that `KeeperStorage::nodeLoadedFromSnapshot` records.
+            const bool is_special = node.stats.isEphemeral() || node.stats.isTTL() || node.stats.isContainer();
+            auto & element = container.addToBatch(batches[batch_idx], std::move(path_data), path_size, std::move(node), container.hashKey(path));
+            if (is_special)
+                special_nodes[batch_idx].push_back(&element);
+        }
+        stream_digests[stream_idx] = digest;
+    });
 
     reader.finishStreams(std::move(streams));
+    const UInt64 parse_ms = watch.elapsedMilliseconds();
+
+    if (out_digest)
+        for (uint64_t digest : stream_digests)
+            addToDigest(*out_digest, digest);
+
+    /// In the order of the snapshot, as when the nodes were inserted one by one.
+    if (storage)
+        for (const auto & batch_special_nodes : special_nodes)
+            for (const auto * element : batch_special_nodes)
+                storage->nodeLoadedFromSnapshot(element->key, element->value.stats);
+    special_nodes = {};
+
+    /// The elements of each batch stay consecutive in `container` if there are no duplicate keys.
+    std::vector<std::pair<Container::iterator, size_t>> batch_ranges;
+    batch_ranges.reserve(num_batches);
+    size_t loaded_nodes = 0;
+    for (auto & batch : batches)
+    {
+        batch_ranges.emplace_back(batch.list.empty() ? container.end() : batch.list.begin(), batch.list.size());
+        loaded_nodes += batch.list.size();
+    }
+
+    const size_t duplicates = container.insertBatchesParallel(
+        batches, threads, [&](size_t num_jobs, auto && job) { runParallel(threads, num_jobs, job); });
+    batches.clear();
+    /// Then `container` is exactly the batches, in order.
+    const bool batches_are_container = duplicates == 0 && container.size() == loaded_nodes;
+    const UInt64 index_ms = watch.elapsedMilliseconds() - parse_ms;
 
     /// A snapshot that lost the root node `"/"` is catastrophically corrupted: every remaining node
     /// looks like an orphan, so orphan cleanup would delete the entire data tree, and
@@ -373,17 +493,111 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
             "orphaned and Keeper would start with an empty database. Restore Keeper from a valid snapshot or from the changelog",
             container.size());
 
+    /// Find the parent of each node on several threads. It is the common case of the loop that
+    /// detects orphaned nodes below, and the children connect then needs no lookups. The nodes are
+    /// grouped by a hash of their parent path, so that each parent gets its children on one thread,
+    /// in the order of the snapshot. A small snapshot has few groups, so it needs few threads.
+    const size_t num_parent_groups = std::clamp<size_t>(loaded_nodes / SNAPSHOT_LOAD_MIN_NODES_PER_PARENT_GROUP, 1, threads * 8);
+    std::vector<Container::Element *> parents;
+    std::vector<size_t> parent_group_offsets;
+    bool can_connect_in_parallel = batches_are_container;
+    if (can_connect_in_parallel)
+    {
+        std::vector<size_t> batch_offsets(num_batches + 1);
+        for (size_t i = 0; i < num_batches; ++i)
+            batch_offsets[i + 1] = batch_offsets[i] + batch_ranges[i].second;
+        parents.resize(batch_offsets[num_batches]);
+        parent_group_offsets.resize(num_batches * num_parent_groups);
+
+        std::atomic<bool> found_orphans = false;
+        runParallel(threads, num_batches, [&](size_t batch_idx)
+        {
+            auto it = batch_ranges[batch_idx].first;
+            size_t * group_sizes = &parent_group_offsets[batch_idx * num_parent_groups];
+            for (size_t i = batch_offsets[batch_idx]; i < batch_offsets[batch_idx + 1]; ++i, ++it)
+            {
+                if (it->key == "/")
+                    continue;
+                const auto parent_path = Coordination::parentNodePath(it->key);
+                const size_t parent_hash = container.hashKey(parent_path);
+                parents[i] = container.findMutableForLoad(parent_path, parent_hash);
+                if (!parents[i])
+                    found_orphans.store(true, std::memory_order_relaxed);
+                ++group_sizes[parent_hash % num_parent_groups];
+            }
+        });
+        can_connect_in_parallel = !found_orphans;
+
+        if (can_connect_in_parallel)
+        {
+            /// Group-major positions, so that each group keeps the order of the snapshot.
+            std::vector<size_t> group_begin(num_parent_groups + 1);
+            for (size_t batch_idx = 0; batch_idx < num_batches; ++batch_idx)
+                for (size_t group = 0; group < num_parent_groups; ++group)
+                    group_begin[group + 1] += parent_group_offsets[batch_idx * num_parent_groups + group];
+            for (size_t group = 0; group < num_parent_groups; ++group)
+                group_begin[group + 1] += group_begin[group];
+            {
+                std::vector<size_t> next_position(group_begin.begin(), group_begin.end() - 1);
+                for (size_t batch_idx = 0; batch_idx < num_batches; ++batch_idx)
+                {
+                    for (size_t group = 0; group < num_parent_groups; ++group)
+                    {
+                        size_t & offset = parent_group_offsets[batch_idx * num_parent_groups + group];
+                        const size_t count = offset;
+                        offset = next_position[group];
+                        next_position[group] += count;
+                    }
+                }
+            }
+
+            std::vector<std::pair<const Container::Element *, Container::Element *>> children(group_begin[num_parent_groups]);
+            runParallel(threads, num_batches, [&](size_t batch_idx)
+            {
+                auto it = batch_ranges[batch_idx].first;
+                size_t * next_position = &parent_group_offsets[batch_idx * num_parent_groups];
+                for (size_t i = batch_offsets[batch_idx]; i < batch_offsets[batch_idx + 1]; ++i, ++it)
+                    if (parents[i])
+                        children[next_position[container.hashKey(Coordination::parentNodePath(it->key)) % num_parent_groups]++]
+                            = {&*it, parents[i]};
+            });
+            parents = {};
+
+            LOG_TRACE(getLogger("KeeperMemNodeStorage"), "Building structure for children nodes");
+            std::vector<int64_t> data_size_deltas(num_parent_groups);
+            runParallel(threads, num_parent_groups, [&](size_t group)
+            {
+                int64_t delta = 0;
+                for (size_t i = group_begin[group]; i < group_begin[group + 1]; ++i)
+                {
+                    auto & [child, parent] = children[i];
+                    const auto size_before = static_cast<int64_t>(parent->value.sizeInBytes());
+                    parent->value.addChild(Coordination::getBaseNodeName(child->key));
+                    delta += static_cast<int64_t>(parent->value.sizeInBytes()) - size_before;
+                }
+                data_size_deltas[group] = delta;
+            });
+            for (int64_t delta : data_size_deltas)
+                container.addApproximateDataSize(delta);
+        }
+    }
+    parents = {};
+    parent_group_offsets = {};
+
     /// Detect orphaned nodes — nodes whose parent is absent from the snapshot. Without special
     /// handling, populating children sets below would fail with an opaque "Could not find key"
     /// error when trying to update the missing parent.
     std::unordered_set<std::string> orphan_paths;
-    for (const auto & itr : container)
+    if (!can_connect_in_parallel)
     {
-        if (itr.key != "/")
+        for (const auto & itr : container)
         {
-            auto parent_path = Coordination::parentNodePath(itr.key);
-            if (!container.contains(parent_path))
-                orphan_paths.insert(std::string(itr.key));
+            if (itr.key != "/")
+            {
+                auto parent_path = Coordination::parentNodePath(itr.key);
+                if (!container.contains(parent_path))
+                    orphan_paths.insert(std::string(itr.key));
+            }
         }
     }
 
@@ -526,18 +740,21 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
         orphans_removed = true;
     }
 
-    LOG_TRACE(getLogger("KeeperMemNodeStorage"), "Building structure for children nodes");
-
     /// Populate children sets.
-    for (const auto & itr : container)
+    if (!can_connect_in_parallel)
     {
-        if (itr.key != "/")
+        LOG_TRACE(getLogger("KeeperMemNodeStorage"), "Building structure for children nodes");
+        for (const auto & itr : container)
         {
-            auto parent_path = Coordination::parentNodePath(itr.key);
-            container.updateValue(
-                parent_path, [path = itr.key](Node & value) { value.addChild(Coordination::getBaseNodeName(path)); });
+            if (itr.key != "/")
+            {
+                auto parent_path = Coordination::parentNodePath(itr.key);
+                container.updateValue(
+                    parent_path, [path = itr.key](Node & value) { value.addChild(Coordination::getBaseNodeName(path)); });
+            }
         }
     }
+    const UInt64 children_ms = watch.elapsedMilliseconds() - parse_ms - index_ms;
 
     if (orphans_removed)
     {
@@ -567,33 +784,66 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
         }
     }
 
-    for (const auto & itr : container)
+    /// If the batches are still the whole container, a parallel scan finds whether the serial check
+    /// below has anything to report.
+    bool check_children_counters = true;
+    if (batches_are_container && !orphans_removed)
     {
-        if (itr.key != "/")
+        std::atomic<bool> found_mismatch = false;
+        runParallel(threads, num_batches, [&](size_t batch_idx)
         {
-            if (itr.value.stats.getNumChildren() != static_cast<int32_t>(itr.value.getChildren().size()))
+            auto it = batch_ranges[batch_idx].first;
+            for (size_t i = 0; i < batch_ranges[batch_idx].second; ++i, ++it)
+                if (it->key != "/" && it->value.stats.getNumChildren() != static_cast<int32_t>(it->value.getChildren().size()))
+                    found_mismatch.store(true, std::memory_order_relaxed);
+        });
+        check_children_counters = found_mismatch;
+    }
+
+    if (check_children_counters)
+    {
+        for (const auto & itr : container)
+        {
+            if (itr.key != "/")
             {
+                if (itr.value.stats.getNumChildren() != static_cast<int32_t>(itr.value.getChildren().size()))
+                {
 #ifdef NDEBUG
-                /// TODO (alesapin) remove this, it should be always CORRUPTED_DATA.
-                LOG_ERROR(
-                    getLogger("KeeperStorage"),
-                    "Children counter in stat.numChildren {}"
-                    " is different from actual children size {} for node {}",
-                    itr.value.stats.getNumChildren(),
-                    itr.value.getChildren().size(),
-                    itr.key);
+                    /// TODO (alesapin) remove this, it should be always CORRUPTED_DATA.
+                    LOG_ERROR(
+                        getLogger("KeeperStorage"),
+                        "Children counter in stat.numChildren {}"
+                        " is different from actual children size {} for node {}",
+                        itr.value.stats.getNumChildren(),
+                        itr.value.getChildren().size(),
+                        itr.key);
 #else
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "Children counter in stat.numChildren {}"
-                    " is different from actual children size {} for node {}",
-                    itr.value.stats.getNumChildren(),
-                    itr.value.getChildren().size(),
-                    itr.key);
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR,
+                        "Children counter in stat.numChildren {}"
+                        " is different from actual children size {} for node {}",
+                        itr.value.stats.getNumChildren(),
+                        itr.value.getChildren().size(),
+                        itr.key);
 #endif
+                }
             }
         }
     }
+
+    LOG_INFO(
+        getLogger("KeeperMemNodeStorage"),
+        "Loaded {} nodes from the snapshot in {} ms on {} threads ({} chunks, {} duplicate keys): "
+        "parse {} ms, index {} ms, children {} ms, check {} ms",
+        container.size(),
+        watch.elapsedMilliseconds(),
+        threads,
+        num_chunks,
+        duplicates,
+        parse_ms,
+        index_ms,
+        children_ms,
+        watch.elapsedMilliseconds() - parse_ms - index_ms - children_ms);
 }
 
 class KeeperMemNodesStorage::NodesReadView final : public KeeperNodesReadView
