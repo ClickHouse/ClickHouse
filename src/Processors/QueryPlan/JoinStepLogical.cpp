@@ -2446,6 +2446,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
     }
 
     VectorWithMemoryTracking<const ActionsDAG::Node *> required_residual_nodes;
+    /// A condition can share nodes (`x + x` in a chain), so each node is visited once: the number of paths is exponential.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited_condition_nodes;
     auto collect_required_input_nodes = [&](const JoinActionRef & condition)
     {
         if (!condition)
@@ -2456,6 +2458,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
         {
             const auto * node = stack.top();
             stack.pop();
+            if (!visited_condition_nodes.insert(node).second)
+                continue;
             if (node->type == ActionsDAG::ActionType::INPUT)
             {
                 if (actions_after_join_fold.contains(node))
@@ -2518,12 +2522,15 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 if (prepared_join_storage.storage_key_value)
                 {
                     /// The whole action is merged into the right-side DAG below, so the DAG gets only its inputs.
+                    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
                     StackWithMemoryTracking<const ActionsDAG::Node *> stack;
                     stack.push(action);
                     while (!stack.empty())
                     {
                         const auto * node = stack.top();
                         stack.pop();
+                        if (!visited.insert(node).second)
+                            continue;
                         if (node->type == ActionsDAG::ActionType::INPUT)
                             used_expressions.emplace_back(node, expression_actions);
                         for (const auto * child : node->children)
