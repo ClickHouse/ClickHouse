@@ -150,7 +150,6 @@
 #include <Server/CloudPlacementInfo.h>
 #include <Server/DistributedQuery/ExchangeConnections.h>
 #include <Server/DistributedQuery/ExchangeServer.h>
-#include <QueryPipeline/DistributedPlanExecutor.h>
 #include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <Server/HTTP/HTTPServer.h>
 #include <Server/HTTP/HTTPServerConnectionFactory.h>
@@ -3266,7 +3265,8 @@ try
             }
 
             global_context->updateStorageConfiguration(config());
-            resetObjectStorageForTemporaryFiles();
+            /// The object storage for the temporary files of distributed queries is created again from the new config.
+            global_context->resetDistributedQueryTemporaryFilesStorage();
             global_context->updateInterserverCredentials(config());
 
             {

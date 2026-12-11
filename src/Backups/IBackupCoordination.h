@@ -109,6 +109,11 @@ public:
     /// query may be executed with full access (see `backupNamedCollections`).
     [[nodiscard]] virtual bool doesInitiatorTakeNamedCollectionsExportDecision() const = 0;
 
+    /// Adds a path to a directory with SQL-defined handlers (`CREATE HANDLER`) inside the backup. `replication_id`
+    /// identifies the replicated (Keeper) storage for handlers the hosts share.
+    virtual void addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path) = 0;
+    [[nodiscard]] virtual Strings getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const = 0;
+
     /// Adds file information.
     /// If specified checksum+size are new for this IBackupContentsInfo the function sets `is_data_file_required`.
     virtual void addFileInfos(BackupFileInfos && file_infos) = 0;
