@@ -1,6 +1,5 @@
 #include <Common/parseGlobs.h>
 #include <Common/re2.h>
-#include <IO/WriteBufferFromString.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
@@ -51,6 +50,80 @@ constexpr size_t MAX_RANGE_GLOB_VALUES = 100000;
 /// bounds one range, not how many there are. RE2's own default memory budget is 8 MiB, so a larger
 /// regexp is not one it could compile.
 constexpr size_t MAX_REGEXP_BYTES = 8 * 1024 * 1024;
+
+/// What precedes the current position of the pattern, as far as the wildcards depend on it.
+struct WildcardContext
+{
+    /// The previous character is a `*`, not counting any `?` after it.
+    bool after_star = false;
+
+    /// At the beginning of the pattern or right after a `/`.
+    bool at_segment_start = true;
+
+    /// After a `(`, `|` or `)` made for a `{}` glob.
+    void reset()
+    {
+        after_star = false;
+        at_segment_start = false;
+    }
+};
+
+/// Appends the regexp for `text`: a part of the pattern outside of the `{}` globs, or one alternative
+/// of a `{a,b,c}` glob. The `*`, `?` and `**/` wildcards become regexps, and everything else is
+/// literal text.
+///
+/// Literal text is quoted with `RE2::QuoteMeta` instead of escaping a list of characters picked
+/// here: a character missing from such a list - as `$` and `^` were - keeps its meaning in the
+/// regexp, and the pattern silently matches nothing. It escapes every ASCII character other than
+/// letters, digits and `_`, so a `/` of the pattern is `\/` in the regexp.
+void appendTextAsRegexp(std::ostream & out, std::string_view text, WildcardContext & context)
+{
+    size_t i = 0;
+    while (i < text.size())
+    {
+        /// `**/` matches zero or more directory components, but only when `**` forms a whole
+        /// path segment: it must be bounded by `/` (or the start of the string) on the left and
+        /// by `/` on the right. This matches conventional glob semantics (e.g. Bash `globstar`,
+        /// where `**` is special only as a complete path component) and keeps this helper
+        /// consistent with the segment-by-segment local listing in `StorageFile`, which gives
+        /// zero-level semantics only to a path segment that is exactly `**`. A `**` adjacent to
+        /// other characters in a segment (e.g. `a**`, `?**`, or a run of 3+ stars like `***/`)
+        /// is not a globstar and keeps the legacy expansion below.
+        /// Use `[^/]` so directory names containing `{` or `}` are still matched.
+        if (context.at_segment_start && text.substr(i).starts_with("**/"))
+        {
+            out << "([^/]*/)*";
+            i += 3;
+            context.after_star = false;
+            continue;
+        }
+
+        if (text[i] == '*')
+        {
+            /// A `*` that follows another `*` also matches '/' (the legacy meaning of `**`).
+            out << (context.after_star ? "[^{}]*" : "[^/]*");
+            context.after_star = true;
+            context.at_segment_start = false;
+            ++i;
+        }
+        else if (text[i] == '?')
+        {
+            /// '?' is any symbol except '/'. It does not change `after_star`, so `*?*` matches '/'
+            /// as `**` does: the legacy regexp is preserved.
+            out << "[^/]";
+            context.at_segment_start = false;
+            ++i;
+        }
+        else
+        {
+            const size_t literal_end = std::min(text.find_first_of("*?", i), text.size());
+            out << RE2::QuoteMeta(text.substr(i, literal_end - i));
+            context.after_star = false;
+            context.at_segment_start = text[literal_end - 1] == '/';
+            i = literal_end;
+        }
+    }
+}
 }
 
 bool containsRangeGlob(const std::string & input)
@@ -106,29 +179,18 @@ bool canExpandSelectionGlobFirst(const std::string & input)
 /* Transforms string from grep-wildcard-syntax ("{N..M}", "{a,b,c}" as in remote table function and "*", "?") to perl-regexp for using re2 library for matching
  * with such steps:
  * 1) search intervals like {0..9} and enums like {abc,xyz,qwe} in {}, replace them by regexp with pipe (expr1|expr2|expr3),
- * 2) search and replace "*" and "?".
- * Before each search need to escape symbols that we would not search.
+ * 2) replace "*" and "?" in the text around them and in the alternatives of enums, and quote the rest of it,
+ *    which is literal text.
  *
  * There are few examples in unit tests.
  */
 std::string makeRegexpPatternFromGlobs(const std::string & initial_str_with_globs)
 {
-    /// FIXME make it better
-    WriteBufferFromOwnString buf_for_escaping;
-    /// Escaping only characters that not used in glob syntax
-    for (const auto & letter : initial_str_with_globs)
-    {
-        if ((letter == '[') || (letter == ']') || (letter == '|') || (letter == '+') || (letter == '-') || (letter == '(') || (letter == ')') || (letter == '\\') || (letter == '$') || (letter == '^'))
-            buf_for_escaping << '\\';
-        buf_for_escaping << letter;
-    }
-    std::string escaped_with_globs = buf_for_escaping.str();
-
     std::string_view matched;
-    std::string_view input(escaped_with_globs);
+    std::string_view input(initial_str_with_globs);
     std::ostringstream oss_for_replacing; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
     oss_for_replacing.exceptions(std::ios::failbit);
-    size_t current_index = 0;
+    WildcardContext context;
 
     /// We may find range and enum globs in any order, let's look for both types on each iteration.
     while (true)
@@ -147,9 +209,12 @@ std::string makeRegexpPatternFromGlobs(const std::string & initial_str_with_glob
         /// We matched a range, and range comes earlier than enum
         if (did_match_range && (!did_match_enum || matched_range.data() < matched_enum.data()))
         {
+            /// The text before the '{' of the glob.
+            const std::string_view text_before = input.substr(0, matched_range.data() - input.data() - 1);
             RE2::FindAndConsume(&input, Regexps::instance().range_regex, &matched);
             std::string buffer(matched);
-            oss_for_replacing << escaped_with_globs.substr(current_index, matched_range.data() - escaped_with_globs.data() - current_index - 1) << '(';
+            appendTextAsRegexp(oss_for_replacing, text_before, context);
+            oss_for_replacing << '(';
 
             size_t range_begin = 0;
             size_t range_end = 0;
@@ -199,80 +264,44 @@ std::string makeRegexpPatternFromGlobs(const std::string & initial_str_with_glob
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                 "The '{{}}' globs in the path expand to more than {} bytes of regexp.",
                                 MAX_REGEXP_BYTES);
-            current_index = input.data() - escaped_with_globs.data();
+            context.reset();
         }
         /// We matched enum, and it comes earlier than range.
         else if (did_match_enum && (!did_match_range || matched_enum.data() < matched_range.data()))
         {
+            /// The text before the '{' of the glob.
+            const std::string_view text_before = input.substr(0, matched_enum.data() - input.data() - 1);
             RE2::FindAndConsume(&input, Regexps::instance().enum_regex, &matched);
-            std::string buffer(matched);
 
-            oss_for_replacing << escaped_with_globs.substr(current_index, matched.data() - escaped_with_globs.data() - current_index - 1) << '(';
-            std::replace(buffer.begin(), buffer.end(), ',', '|');
+            appendTextAsRegexp(oss_for_replacing, text_before, context);
+            oss_for_replacing << '(';
+            context.reset();
 
-            oss_for_replacing << buffer;
+            /// Every comma separates two alternatives. An alternative is text with wildcards as well.
+            size_t alternative_begin = 0;
+            while (true)
+            {
+                const size_t comma = matched.find(',', alternative_begin);
+                appendTextAsRegexp(
+                    oss_for_replacing,
+                    matched.substr(alternative_begin, comma == std::string_view::npos ? comma : comma - alternative_begin),
+                    context);
+                if (comma == std::string_view::npos)
+                    break;
+                oss_for_replacing << '|';
+                context.reset();
+                alternative_begin = comma + 1;
+            }
+
             oss_for_replacing << ")";
-
-            current_index = input.data() - escaped_with_globs.data();
+            context.reset();
         }
         else
             break;
     }
 
-    oss_for_replacing << escaped_with_globs.substr(current_index);
-    std::string almost_res = oss_for_replacing.str();
-
-    WriteBufferFromOwnString buf_final_processing;
-    char previous = ' ';
-    for (size_t i = 0; i < almost_res.size();)
-    {
-        /// `**/` matches zero or more directory components, but only when `**` forms a whole
-        /// path segment: it must be bounded by `/` (or the start of the string) on the left and
-        /// by `/` on the right. This matches conventional glob semantics (e.g. Bash `globstar`,
-        /// where `**` is special only as a complete path component) and keeps this helper
-        /// consistent with the segment-by-segment local listing in `StorageFile`, which gives
-        /// zero-level semantics only to a path segment that is exactly `**`. A `**` adjacent to
-        /// other characters in a segment (e.g. `a**`, `?**`, or a run of 3+ stars like `***/`)
-        /// is not a globstar and keeps the legacy character-by-character expansion below.
-        /// Use `[^/]` so directory names containing `{` or `}` are still matched. We look at
-        /// `almost_res[i - 1]` directly rather than tracking the previous character, because the
-        /// `?` branch below uses `continue` and does not update `previous` — checking the source
-        /// string is robust against that.
-        if (i + 2 < almost_res.size()
-            && almost_res[i] == '*'
-            && almost_res[i + 1] == '*'
-            && almost_res[i + 2] == '/'
-            && (i == 0 || almost_res[i - 1] == '/'))
-        {
-            buf_final_processing << "([^/]*/)*";
-            i += 3;
-            previous = '/';
-            continue;
-        }
-
-        /// For every other case (including `**` not followed by `/`, and runs of 3+ stars),
-        /// keep the original character-by-character logic so the legacy regex is preserved.
-        const char letter = almost_res[i];
-        if (previous == '*' && letter == '*')
-        {
-            buf_final_processing << "[^{}]";
-        }
-        else if ((letter == '?') || (letter == '*'))
-        {
-            buf_final_processing << "[^/]"; /// '?' is any symbol except '/'
-            if (letter == '?')
-            {
-                ++i;
-                continue;
-            }
-        }
-        else if ((letter == '.') || (letter == '{') || (letter == '}'))
-            buf_final_processing << '\\';
-        buf_final_processing << letter;
-        previous = letter;
-        ++i;
-    }
-    return buf_final_processing.str();
+    appendTextAsRegexp(oss_for_replacing, input, context);
+    return oss_for_replacing.str();
 }
 
 namespace

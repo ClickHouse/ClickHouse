@@ -10,12 +10,12 @@ TEST(Common, makeRegexpPatternFromGlobs)
 {
     EXPECT_EQ(makeRegexpPatternFromGlobs("?"), "[^/]");
     EXPECT_EQ(makeRegexpPatternFromGlobs("*"), "[^/]*");
-    EXPECT_EQ(makeRegexpPatternFromGlobs("/?"), "/[^/]");
-    EXPECT_EQ(makeRegexpPatternFromGlobs("/*"), "/[^/]*");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("/?"), "\\/[^/]");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("/*"), "\\/[^/]*");
     EXPECT_EQ(makeRegexpPatternFromGlobs("{123}"), "(123)");
     EXPECT_EQ(makeRegexpPatternFromGlobs("{test}"), "(test)");
     EXPECT_EQ(makeRegexpPatternFromGlobs("{test.tar.gz}"), "(test\\.tar\\.gz)");
-    EXPECT_EQ(makeRegexpPatternFromGlobs("*_{{a,b,c,d}}/?.csv"), "[^/]*_\\{(a|b|c|d)\\}/[^/]\\.csv");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("*_{{a,b,c,d}}/?.csv"), "[^/]*_\\{(a|b|c|d)\\}\\/[^/]\\.csv");
     /* Regex Parsing for {..} can have three possible cases
        1) The left range width == the right range width
        2) The left range width > the right range width
@@ -59,11 +59,56 @@ TEST(Common, makeRegexpPatternFromGlobs)
         EXPECT_TRUE(RE2::FullMatch("a^b_1", re));
     }
 
+    /// Everything that is not glob syntax is literal text, whatever it means in a regexp: it is quoted
+    /// with `RE2::QuoteMeta`, which escapes every ASCII character other than letters, digits and `_`.
+    EXPECT_EQ(makeRegexpPatternFromGlobs("a b=c-d:e%f"), "a\\ b\\=c\\-d\\:e\\%f");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("(a|b)\\d+[c]$^"), "\\(a\\|b\\)\\\\d\\+\\[c\\]\\$\\^");
+    for (int code = 0; code < 128; ++code)
+    {
+        const char letter = static_cast<char>(code);
+        /// The wildcards, and the path separator, which they do not match.
+        if (letter == '*' || letter == '?' || letter == '/')
+            continue;
+
+        const std::string name = std::string("a") + letter + "b_1";
+        const std::string other_name = std::string("a") + (letter == 'x' ? 'y' : 'x') + "b_1";
+
+        /// Outside of a `{}` glob. A lone brace or a comma here is literal text as well.
+        {
+            re2::RE2 re(makeRegexpPatternFromGlobs(std::string("a") + letter + "b_*"));
+            ASSERT_TRUE(re.ok()) << code;
+            EXPECT_TRUE(RE2::FullMatch(name, re)) << code;
+            EXPECT_FALSE(RE2::FullMatch(other_name, re)) << code;
+            EXPECT_FALSE(RE2::FullMatch("ab_1", re)) << code;
+        }
+
+        /// Inside an alternative of a `{}` glob, where a brace or a comma is syntax.
+        if (letter != '{' && letter != '}' && letter != ',')
+        {
+            re2::RE2 re(makeRegexpPatternFromGlobs(std::string("{a") + letter + "b,cd}_*"));
+            ASSERT_TRUE(re.ok()) << code;
+            EXPECT_TRUE(RE2::FullMatch(name, re)) << code;
+            EXPECT_TRUE(RE2::FullMatch("cd_1", re)) << code;
+            EXPECT_FALSE(RE2::FullMatch(other_name, re)) << code;
+            EXPECT_FALSE(RE2::FullMatch("ab_1", re)) << code;
+        }
+    }
+    {
+        /// Not ASCII: left as is.
+        re2::RE2 re(makeRegexpPatternFromGlobs("a\xE2\x82\xAC" "b_*"));
+        EXPECT_TRUE(RE2::FullMatch("a\xE2\x82\xAC" "b_1", re));
+        EXPECT_FALSE(RE2::FullMatch("axb_1", re));
+    }
+
+    /// A group of one character is literal text, whatever the character is.
+    EXPECT_EQ(makeRegexpPatternFromGlobs("{a}"), "\\{a\\}");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("{+}"), "\\{\\+\\}");
+
     /// Wildcards keep their meaning inside an alternation: `{csv,csv.*}` is `.csv` or `.csv.<anything>`,
     /// which no single wildcard can spell (`.csv*` is a prefix match and also takes `.csvwithnames`).
     EXPECT_EQ(makeRegexpPatternFromGlobs("{a,b*}"), "(a|b[^/]*)");
     EXPECT_EQ(makeRegexpPatternFromGlobs("{a?,b}.csv"), "(a[^/]|b)\\.csv");
-    EXPECT_EQ(makeRegexpPatternFromGlobs("data/**/*.{csv,csv.*}"), "data/([^/]*/)*[^/]*\\.(csv|csv\\.[^/]*)");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("data/**/*.{csv,csv.*}"), "data\\/([^/]*/)*[^/]*\\.(csv|csv\\.[^/]*)");
     {
         re2::RE2 re(makeRegexpPatternFromGlobs("data/**.{csv,csv.*}"));
         EXPECT_TRUE(RE2::FullMatch("data/key=1/a.csv", re));
@@ -77,25 +122,25 @@ TEST(Common, makeRegexpPatternFromGlobs)
     /// `**` (double-star / globstar) tests
     /// `**/` matches zero or more directory components
     EXPECT_EQ(makeRegexpPatternFromGlobs("**/file.txt"), "([^/]*/)*file\\.txt");
-    EXPECT_EQ(makeRegexpPatternFromGlobs("data/**/file.txt"), "data/([^/]*/)*file\\.txt");
-    EXPECT_EQ(makeRegexpPatternFromGlobs("data/**/sub/**/file.txt"), "data/([^/]*/)*sub/([^/]*/)*file\\.txt");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("data/**/file.txt"), "data\\/([^/]*/)*file\\.txt");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("data/**/sub/**/file.txt"), "data\\/([^/]*/)*sub\\/([^/]*/)*file\\.txt");
     /// `**` at end (not followed by `/`) keeps old behavior
-    EXPECT_EQ(makeRegexpPatternFromGlobs("data/**"), "data/[^/]*[^{}]*");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("data/**"), "data\\/[^/]*[^{}]*");
 
     /// Runs of 3+ consecutive stars keep the legacy regex.
     /// The `**/` rewrite must not leak into these patterns, even when followed by `/`.
     EXPECT_EQ(makeRegexpPatternFromGlobs("***"), "[^/]*[^{}]*[^{}]*");
     EXPECT_EQ(makeRegexpPatternFromGlobs("a***b"), "a[^/]*[^{}]*[^{}]*b");
     EXPECT_EQ(makeRegexpPatternFromGlobs("****"), "[^/]*[^{}]*[^{}]*[^{}]*");
-    EXPECT_EQ(makeRegexpPatternFromGlobs("***/file.txt"), "[^/]*[^{}]*[^{}]*/file\\.txt");
-    EXPECT_EQ(makeRegexpPatternFromGlobs("a***/b"), "a[^/]*[^{}]*[^{}]*/b");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("***/file.txt"), "[^/]*[^{}]*[^{}]*\\/file\\.txt");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("a***/b"), "a[^/]*[^{}]*[^{}]*\\/b");
 
     /// `**` is a globstar only when it forms a whole path segment (bounded by `/` or string
     /// boundaries). A `**` adjacent to other characters in the segment (e.g. `?**`, `*?**`) is
     /// not a globstar: it keeps the legacy `*`-expansion. This matches the local file listing in
     /// `StorageFile`, which gives zero-level semantics only to a segment that is exactly `**`.
-    EXPECT_EQ(makeRegexpPatternFromGlobs("*?**/file.txt"), "[^/]*[^/][^{}]*[^{}]*/file\\.txt");
-    EXPECT_EQ(makeRegexpPatternFromGlobs("?**/file.txt"), "[^/][^/]*[^{}]*/file\\.txt");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("*?**/file.txt"), "[^/]*[^/][^{}]*[^{}]*\\/file\\.txt");
+    EXPECT_EQ(makeRegexpPatternFromGlobs("?**/file.txt"), "[^/][^/]*[^{}]*\\/file\\.txt");
 
     /// Verify that `**/` patterns actually match expected paths
     {
