@@ -401,7 +401,7 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
             }
         }
 
-        /// The view takes the lock of the reattached inner table, if it is still the same view in the catalog.
+        /// A lock taken through the view applies to its current inner table, i.e. the reattached one.
         if (auto owner = late_owner.lock(); owner && !late_owner_action_types.empty()
             && DatabaseCatalog::instance().tryGetTable(owner->getStorageID(), context) == owner)
         {

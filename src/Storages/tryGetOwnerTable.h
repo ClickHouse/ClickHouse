@@ -17,7 +17,7 @@ using DatabasePtr = std::shared_ptr<IDatabase>;
 /// `StorageMaterializedView::generateInnerTableName`, `getTimeSeriesInnerTableName`).
 StoragePtr tryGetOwnerStorage(const DatabasePtr & database, const String & table_name, const ContextPtr & context);
 
-/// The name of the table returned by tryGetOwnerStorage, or an empty string.
+/// The name of the table returned by `tryGetOwnerStorage`, or an empty string.
 String tryGetOwnerTable(const DatabasePtr & database, const String & table_name, const ContextPtr & context);
 
 }
