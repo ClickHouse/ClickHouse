@@ -102,7 +102,6 @@ bool getArgument(const IDataType & data_type, Argument & argument)
 
 /// Brings an argument of a comparison to the common integer type `To`.
 /// Returns the values, or nullptr for a constant, which is stored to `value`.
-/// Sets `fits` to false if a value does not fit into `To`; then the result is not usable.
 template <typename To>
 using PrepareArgument = const To * (*)(const IColumn & column, PaddedPODArray<To> & tmp, To & value, bool & fits);
 
@@ -280,8 +279,8 @@ ColumnPtr compareDecimalColumns(
 
     const bool exact = check_overflow || left_argument.is_decimal != right_argument.is_decimal;
 
-    /// First the type that `DecCompareInt` gives: the integer on the right side is brought to the type of the decimal even if it is wider.
-    /// If a value of the integer does not fit, the comparison is repeated in a type that holds every value of both arguments.
+    /// The same type as `DecCompareInt` gives. Note that it is not symmetric: the integer on the right side
+    /// is brought to the type of the decimal even if it is wider.
     const size_t size_of_common_type = (!right_argument.is_decimal || left_argument.size_of_value > right_argument.size_of_value)
         ? left_argument.size_of_value
         : right_argument.size_of_value;

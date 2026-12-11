@@ -109,7 +109,6 @@ inline ColumnPtr NO_INLINE createConstResult(size_t size, UInt8 value)
     return DataTypeUInt8().createColumnConst(size, Field(value));
 }
 
-/// Converts a value of an argument to the common integer type. Returns false if the value does not fit.
 template <typename To, typename From>
 ALWAYS_INLINE bool tryConvertForCompare(const From & from, To & to)
 {
@@ -388,10 +387,8 @@ inline constexpr DecimalComparisonKernels decimal_comparison_kernels
 /// Compares two columns, at least one of which is a decimal (`Decimal`, `DateTime64`, `Time64`), and another one
 /// is a decimal or an integer. Returns a column of `UInt8`, or nullptr if the types of the arguments are different.
 ///
-/// An integer and a decimal are compared exactly for every pair of values, whatever `check_overflow`. Two decimals
-/// with different scales are compared exactly with `check_overflow`; without it, the multiplication by the difference
-/// of the scales wraps around. It never throws `DECIMAL_OVERFLOW`.
-/// A 512-bit integer must be compared by `compare512BitIntegerWithDecimalColumns` instead (a large `UInt512` is a logical error here).
+/// An integer and a decimal are compared exactly. Two decimals with different scales are compared exactly with `check_overflow`,
+/// otherwise the scaling wraps around. A 512-bit integer must be compared by `compare512BitIntegerWithDecimalColumns` instead.
 ColumnPtr compareDecimalColumns(
     const DecimalComparisonKernels & kernels, const ColumnWithTypeAndName & left, const ColumnWithTypeAndName & right, bool check_overflow);
 

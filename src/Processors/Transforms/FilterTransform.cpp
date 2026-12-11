@@ -195,9 +195,8 @@ bool canReplaceColumnWithConstantAfterFilter(
     if (containsDateOrTime(result_type) && containsDateOrTime(constant_type) && !result_type->equals(*constant_type))
         return false;
 
-    /// A `Decimal` constant of a different type makes the comparison scale the values of a `Decimal` column.
-    /// With `decimal_check_overflow = 0` this can wrap, so distinct stored values can compare equal,
-    /// e.g. `Decimal64(0)` scaled to `Decimal64(18)`.
+    /// A `Decimal` constant of a different type makes the comparison scale the values of a `Decimal` column, which can wrap
+    /// with `decimal_check_overflow = 0`, so distinct stored values can compare equal (e.g. `Decimal64(0)` scaled to `Decimal64(18)`).
     /// A `Decimal` column compared with an integer constant is fine: only the constant is scaled.
     if (containsColumnedAsDecimal(constant_type) && !result_type->equals(*constant_type))
         return false;
