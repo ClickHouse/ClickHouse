@@ -3,8 +3,7 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Common/SettingsChanges.h>
-
-#include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -24,7 +23,7 @@ protected:
 struct ASTSQLClusterShard : public IAST
 {
     SettingsChanges properties;
-    std::vector<ASTPtr> replicas;
+    VectorWithMemoryTracking<ASTPtr> replicas;
 
     String getID(char) const override { return "SQLClusterShard"; }
     ASTPtr clone() const override;
@@ -37,7 +36,7 @@ protected:
 struct ASTSQLClusterDefinition : public IAST
 {
     SettingsChanges cluster_properties;
-    std::vector<ASTPtr> shards;
+    VectorWithMemoryTracking<ASTPtr> shards;
 
     String getID(char) const override { return "SQLClusterDefinition"; }
     ASTPtr clone() const override;

@@ -280,9 +280,9 @@ bool ParserDropSQLClusterQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     return true;
 }
 
-std::map<String, Documentation> ParserCreateSQLClusterQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateSQLClusterQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE CLUSTER"] =
     {
@@ -407,9 +407,9 @@ CREATE CLUSTER [IF NOT EXISTS] name [ON CLUSTER cluster] (cluster_property = val
     return documentation;
 }
 
-std::map<String, Documentation> ParserAlterSQLClusterQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserAlterSQLClusterQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["ALTER CLUSTER"] =
     {

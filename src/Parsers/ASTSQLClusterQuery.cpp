@@ -8,7 +8,6 @@
 
 #include <cstring>
 #include <string_view>
-#include <vector>
 
 
 namespace DB
@@ -27,7 +26,7 @@ void formatSQLClusterSettingName(const String & name, WriteBuffer & ostr)
 {
     /// Unquoted, `shard` / `replica` (and `shard.x` / `replica.x`) are parsed as the
     /// `SHARD` / `REPLICA` keywords rather than as a property assignment.
-    std::vector<std::string_view> parts;
+    VectorWithMemoryTracking<std::string_view> parts;
     splitInto<'.'>(parts, name);
     if (!parts.empty() && (equalsKeywordIgnoreCase(parts.front(), "shard") || equalsKeywordIgnoreCase(parts.front(), "replica")))
         ostr << backQuote(name);
