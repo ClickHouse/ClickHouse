@@ -2950,10 +2950,8 @@ class MergeTreeSettingsRandomizer:
         # Start a new compressed block at substream boundaries of `Compact` parts, or not (the old layout).
         "compress_per_substream_in_compact_parts": lambda: random.randint(0, 1),
         "persist_ttl_merge_times": lambda: random.randint(0, 1),
-        # Used instead of `min_bytes_for_full_part_storage` for tables on object storage, so randomized alike.
-        "min_bytes_for_full_part_storage_on_object_storage": threshold_generator(
-            0.3, 0.3, 0, 512 * 1024 * 1024
-        ),
+        # `min_bytes_for_full_part_storage_on_object_storage` is not randomized: once set, it overrides the
+        # `min_bytes_for_full_part_storage` that tests pin, and the randomized general threshold applies to object storage too.
     }
 
     # Settings that depend on previously randomized settings.
