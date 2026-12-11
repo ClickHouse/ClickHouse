@@ -356,8 +356,8 @@ FunctionStability getStabilityOfConversionImpl(
     /// counted as dependent on the `FormatSettings`, see `isTextOfTypeDependentOnFormatSettings`.
     if (isDynamic(from))
         return std::max(
-            getStabilityOfConversionImpl(std::make_shared<DataTypeDateTime>(), target, target_time_zone, uses_cast_settings),
-            getStabilityOfConversionImpl(std::make_shared<DataTypeString>(), target, target_time_zone, uses_cast_settings));
+            getStabilityOfConversionImpl(make_intrusive<DataTypeDateTime>(), target, target_time_zone, uses_cast_settings),
+            getStabilityOfConversionImpl(make_intrusive<DataTypeString>(), target, target_time_zone, uses_cast_settings));
 
     const FunctionStability settings_dependency
         = uses_cast_settings ? getSettingsDependencyOfConversion(*from, target) : FunctionStability::Stable;

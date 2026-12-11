@@ -824,6 +824,7 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
         .supports_arguments = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
+        .named_collection_argument = true,
     }, Documentation{
         .description = R"DOCS_MD(
 Allows to connect to databases on a remote [PostgreSQL](https://www.postgresql.org) server. Supports read and write operations (`SELECT` and `INSERT` queries) to exchange data between ClickHouse and PostgreSQL.

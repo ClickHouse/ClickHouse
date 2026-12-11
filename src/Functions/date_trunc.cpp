@@ -79,7 +79,7 @@ public:
 
         const UInt16 interval_value = 1;
         const ColumnPtr interval_column = ColumnConst::create(ColumnInt64::create(1, interval_value), input_rows_count);
-        temp_columns[1] = {interval_column, std::make_shared<DataTypeInterval>(datepart_kind), ""};
+        temp_columns[1] = {interval_column, make_intrusive<DataTypeInterval>(datepart_kind), ""};
 
         if (arguments.size() == 2)
             return to_start_of_interval->build(temp_columns)->execute(temp_columns, result_type, input_rows_count, /* dry_run = */ false);
@@ -247,11 +247,11 @@ public:
         }
 
         if (result_type == ResultType::Date)
-            return std::make_shared<DataTypeDate>();
+            return make_intrusive<DataTypeDate>();
         if (result_type == ResultType::Date32)
-            return std::make_shared<DataTypeDate32>();
+            return make_intrusive<DataTypeDate32>();
         if (result_type == ResultType::DateTime)
-            return std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 2, 1, false));
+            return make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 2, 1, false));
 
         size_t scale = 0;
         if (datepart_kind == IntervalKind::Kind::Millisecond)
@@ -260,7 +260,7 @@ public:
             scale = 6;
         else if (datepart_kind == IntervalKind::Kind::Nanosecond)
             scale = 9;
-        return std::make_shared<DataTypeDateTime64>(scale, extractTimeZoneNameFromFunctionArguments(arguments, 2, 1, false));
+        return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), extractTimeZoneNameFromFunctionArguments(arguments, 2, 1, false));
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override

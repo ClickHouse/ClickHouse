@@ -1,3 +1,4 @@
+#include <optional>
 #include <string_view>
 
 #include <Columns/ColumnArray.h>
@@ -115,8 +116,8 @@ void executeNaiveBayes(
 
 DataTypePtr makeClassProbTuple()
 {
-    return std::make_shared<DataTypeTuple>(
-        DataTypes{std::make_shared<DataTypeUInt32>(), std::make_shared<DataTypeFloat64>()}, Strings{"class_id", "probability"});
+    return make_intrusive<DataTypeTuple>(
+        DataTypes{make_intrusive<DataTypeUInt32>(), make_intrusive<DataTypeFloat64>()}, Strings{"class_id", "probability"});
 }
 
 
@@ -181,7 +182,7 @@ public:
     {
         validateArguments(*this, arguments);
         validateDictionaryIsNaiveBayes(context, *this, arguments);
-        DataTypePtr result_type = std::make_shared<DataTypeUInt32>();
+        DataTypePtr result_type = make_intrusive<DataTypeUInt32>();
         return arguments[1].type->isNullable() ? makeNullable(result_type) : result_type;
     }
 
@@ -193,11 +194,11 @@ public:
 
         const auto * input_nullable = checkAndGetColumn<ColumnNullable>(arguments[1].column.get());
         ColumnsWithTypeAndName effective_arguments = arguments;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (input_nullable)
         {
             effective_arguments[1].column = input_nullable->getNestedColumnPtr();
-            null_map = &input_nullable->getNullMapData();
+            null_map = input_nullable->getNullMapData();
         }
 
         executeNaiveBayes(
@@ -252,11 +253,11 @@ public:
 
         const auto * input_nullable = checkAndGetColumn<ColumnNullable>(arguments[1].column.get());
         ColumnsWithTypeAndName effective_arguments = arguments;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (input_nullable)
         {
             effective_arguments[1].column = input_nullable->getNestedColumnPtr();
-            null_map = &input_nullable->getNullMapData();
+            null_map = input_nullable->getNullMapData();
         }
 
         executeNaiveBayes(
@@ -314,7 +315,7 @@ public:
     {
         validateArguments(*this, arguments);
         validateDictionaryIsNaiveBayes(context, *this, arguments);
-        DataTypePtr result_type = std::make_shared<DataTypeArray>(makeClassProbTuple());
+        DataTypePtr result_type = make_intrusive<DataTypeArray>(makeClassProbTuple());
         return arguments[1].type->isNullable() ? makeNullableSafe(result_type) : result_type;
     }
 
@@ -329,11 +330,11 @@ public:
 
         const auto * input_nullable = checkAndGetColumn<ColumnNullable>(arguments[1].column.get());
         ColumnsWithTypeAndName effective_arguments = arguments;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (input_nullable)
         {
             effective_arguments[1].column = input_nullable->getNestedColumnPtr();
-            null_map = &input_nullable->getNullMapData();
+            null_map = input_nullable->getNullMapData();
         }
 
         executeNaiveBayes(

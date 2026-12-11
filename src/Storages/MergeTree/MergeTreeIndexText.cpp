@@ -2436,7 +2436,7 @@ void MergeTreeIndexAggregatorText::addDocumentsFromArray(
 {
     const ColumnArray * column_array = assert_cast<const ColumnArray *>(column.get());
     const IColumn & column_data = column_array->getData();
-    const IColumn::Offsets & column_offsets = column_array->getOffsets();
+    IColumn::OffsetsView column_offsets = column_array->getOffsets();
     const bool data_is_nullable = isColumnNullableOrLowCardinalityNullable(column_data);
 
     if constexpr (tokenize)
@@ -2848,7 +2848,7 @@ VectorWithMemoryTracking<std::pair<ASTPtr, NamesAndTypesList>> getTextIndexTrans
         constexpr auto token_name = "__text_index_token";
         postprocessor = postprocessor->clone();
         replaceExpressionToIdentifier(postprocessor, getIndexExpressionNames(index), token_name);
-        res.emplace_back(std::move(postprocessor), NamesAndTypesList{{token_name, std::make_shared<DataTypeString>()}});
+        res.emplace_back(std::move(postprocessor), NamesAndTypesList{{token_name, make_intrusive<DataTypeString>()}});
     }
     return res;
 }

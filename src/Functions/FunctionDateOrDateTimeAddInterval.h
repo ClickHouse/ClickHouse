@@ -1410,13 +1410,13 @@ public:
         using ResultDataType = TransformResultDataType<FromDataType>;
 
         if constexpr (std::is_same_v<ResultDataType, DataTypeDate>)
-            return std::make_shared<DataTypeDate>();
+            return make_intrusive<DataTypeDate>();
         else if constexpr (std::is_same_v<ResultDataType, DataTypeDate32>)
-            return std::make_shared<DataTypeDate32>();
+            return make_intrusive<DataTypeDate32>();
         else if constexpr (std::is_same_v<ResultDataType, DataTypeTime>)
-            return std::make_shared<DataTypeTime>();
+            return make_intrusive<DataTypeTime>();
         else if constexpr (std::is_same_v<ResultDataType, DataTypeDateTime>)
-            return std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 2, 0, false));
+            return make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 2, 0, false));
         else if constexpr (std::is_same_v<ResultDataType, DataTypeTime64>)
         {
             static constexpr auto target_scale = std::invoke(
@@ -1435,10 +1435,10 @@ public:
             if (const auto* time64_type = typeid_cast<const DataTypeTime64 *>(arguments[0].type.get()))
             {
                 const auto from_scale = time64_type->getScale();
-                return std::make_shared<DataTypeTime64>(std::max(from_scale, target_scale.value_or(from_scale)));
+                return make_intrusive<DataTypeTime64>(std::max(from_scale, target_scale.value_or(from_scale)));
             }
 
-            return std::make_shared<DataTypeTime64>(target_scale.value_or(DataTypeTime64::default_scale));
+            return make_intrusive<DataTypeTime64>(target_scale.value_or(DataTypeTime64::default_scale));
         }
         else if constexpr (std::is_same_v<ResultDataType, DataTypeDateTime64>)
         {
@@ -1459,10 +1459,10 @@ public:
             if (const auto* datetime64_type = typeid_cast<const DataTypeDateTime64 *>(arguments[0].type.get()))
             {
                 const auto from_scale = datetime64_type->getScale();
-                return std::make_shared<DataTypeDateTime64>(std::max(from_scale, target_scale.value_or(from_scale)), std::move(timezone));
+                return make_intrusive<DataTypeDateTime64>(std::max(from_scale, target_scale.value_or(from_scale)), std::move(timezone));
             }
 
-            return std::make_shared<DataTypeDateTime64>(target_scale.value_or(DataTypeDateTime64::default_scale), std::move(timezone));
+            return make_intrusive<DataTypeDateTime64>(target_scale.value_or(DataTypeDateTime64::default_scale), std::move(timezone));
         }
         else if constexpr (std::is_same_v<ResultDataType, DataTypeInt8>)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "{} cannot be used with {}", getName(), arguments[0].type->getName());

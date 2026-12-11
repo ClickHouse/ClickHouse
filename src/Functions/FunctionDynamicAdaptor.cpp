@@ -21,6 +21,7 @@
 #include <IO/ReadBufferFromMemory.h>
 
 #include <algorithm>
+#include <optional>
 
 namespace DB
 {
@@ -309,7 +310,7 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         /// If the result of nested function is not Dynamic, we create Dynamic column with variant of this type.
         auto variant = nested_result;
         auto variant_type = nested_result_type;
-        const NullMap * null_map_ptr = nullptr;
+        std::optional<NullMapView> null_map_ptr;
         /// If the result of nested function is Nullable, we create a null-mask and use it during Dynamic column creation,
         /// also the nested column inside Nullable will be filtered by this mask (inside Dynamic we don't store default values in rows with NULLs).
         if (const auto & column_nullable = typeid_cast<const ColumnNullable *>(variant.get()))
@@ -335,7 +336,7 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
 
             variant = column_nullable->getNestedColumnPtr()->filter(nested_filter, size_hint);
             variant_type = removeNullable(nested_result_type);
-            null_map_ptr = &null_map;
+            null_map_ptr = null_map;
         }
 
         auto result = result_type->createColumn();
@@ -563,7 +564,7 @@ FunctionBaseDynamicAdaptor::FunctionBaseDynamicAdaptor(
     if (auto type = function_overload_resolver->getReturnTypeForDefaultImplementationForDynamic(arguments))
         return_type = makeNullableSafe(type);
     else
-        return_type = std::make_shared<DataTypeDynamic>(result_max_dynamic_type);
+        return_type = make_intrusive<DataTypeDynamic>(result_max_dynamic_type);
 }
 
 
@@ -592,11 +593,11 @@ FunctionStability FunctionBaseDynamicAdaptor::getStability(const ColumnsWithType
     /// is an adaptor for it again.
     const DataTypes types_of_value =
     {
-        std::make_shared<DataTypeDateTime>(),
-        std::make_shared<DataTypeDateTime64>(DataTypeDateTime64::default_scale),
-        std::make_shared<DataTypeDate>(),
-        std::make_shared<DataTypeDate32>(),
-        std::make_shared<DataTypeString>(),
+        make_intrusive<DataTypeDateTime>(),
+        make_intrusive<DataTypeDateTime64>(DataTypeDateTime64::default_scale),
+        make_intrusive<DataTypeDate>(),
+        make_intrusive<DataTypeDate32>(),
+        make_intrusive<DataTypeString>(),
     };
 
     ColumnsWithTypeAndName arguments_for_type = arguments_;
