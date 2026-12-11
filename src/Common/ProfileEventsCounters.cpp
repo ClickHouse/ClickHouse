@@ -167,6 +167,11 @@ void Counters::setUserCounters(Counters * user)
     current_val->parent.store(user, std::memory_order_release);
 }
 
+void Counters::incrementLocal(Event event, Count amount)
+{
+    fetchAdd(event, amount, PerCPU::getCurrentCPU());
+}
+
 void Counters::setTraceAllProfileEvents()
 {
     trace_all_profile_events.store(true, std::memory_order_relaxed);

@@ -562,6 +562,11 @@ ProcessListEntry::~ProcessListEntry()
     if (auto query_user = parent.queries_to_user.find(query_id); query_user != parent.queries_to_user.end())
         parent.queries_to_user.erase(query_user);
 
+    /// The query has taken its final snapshot of the profile events. A concurrent scan of `system.user_processes`
+    /// may still hold its thread group, and the teardown may still free memory: neither must charge more `MemoryCredits`.
+    /// A scan that flushes the group after this charges nothing, whenever it has copied the group.
+    process_list_element_ptr->stopMemoryCredits();
+
     /// This removes the memory_tracker of one request.
     parent.processes.erase(it);
 
@@ -582,6 +587,18 @@ ProcessListEntry::~ProcessListEntry()
     /// The `user_to_queries` entry is intentionally kept (do not erase it here): `getUserInfo`
     /// reads entries lock-free via raw pointers and relies on them never being erased. Its trackers are reset
     /// when the user's next query arrives, see `ProcessList::insert`.
+}
+
+
+void QueryStatus::stopMemoryCredits()
+{
+    if (!thread_group)
+        return;
+    /// An internal query may run in the thread group of the query that executes it, which is still running.
+    const auto & group_context = thread_group->query_context;
+    if (group_context.owner_before(context) || context.owner_before(group_context))
+        return;
+    thread_group->memory_tracker.stopMemoryCredits();
 }
 
 
@@ -1167,6 +1184,15 @@ QueryStatusInfo QueryStatus::getInfo(bool get_thread_list, bool get_profile_even
         res.memory_usage = thread_group->memory_tracker.get();
         res.peak_memory_usage = thread_group->memory_tracker.getPeak();
 
+        /// Charge the final interval of the memory-usage integral (the time memory was held between the last
+        /// allocation/free and now, e.g. at QueryFinish) into the thread group's counters. This is done
+        /// unconditionally, independently of `get_profile_events` / `log_profile_events`: the per-query
+        /// snapshot below is optional, but the thread group's counters also feed the global
+        /// `system.events['MemoryCredits']`, which must still account the held tail even when profile-event
+        /// logging is disabled for the query. The monotonic timestamp update inside `takeMemoryCreditsDelta` charges
+        /// each elapsed interval exactly once, so this never double-counts with the alloc/free updates.
+        thread_group->memory_tracker.flushMemoryCredits();
+
         if (get_thread_list)
         {
             res.thread_ids = thread_group->getInvolvedThreadIds();
@@ -1282,12 +1308,26 @@ ProcessList::UserInfo ProcessList::getUserInfo(bool get_profile_events) const
     /// `ProcessListEntry`'s destructor) and `unordered_map` keeps element pointers valid across
     /// inserts, so they outlive the lock; `getInfo` reads only atomics.
     std::vector<std::pair<String, const ProcessListForUser *>> users;
+    std::vector<ThreadGroupPtr> running_thread_groups;
     {
         LockAndBlocker lock(mutex);
         users.reserve(user_to_queries.size());
         for (const auto & [user, user_queries] : user_to_queries)
+        {
             users.emplace_back(user, &user_queries);
+            if (get_profile_events)
+                for (const auto & [query_id, query_status] : user_queries.queries)
+                    if (query_status->thread_group)
+                        running_thread_groups.push_back(query_status->thread_group);
+        }
     }
+
+    /// Charge the interval during which the running queries held memory without any allocation or free,
+    /// so that `MemoryCredits` in the per-user counters is as up to date as in `system.processes`.
+    /// The query-level counters propagate to the user-level ones. The monotonic timestamp update inside
+    /// `takeMemoryCreditsDelta` charges every elapsed interval exactly once, so this never double-counts.
+    for (const auto & thread_group : running_thread_groups)
+        thread_group->memory_tracker.flushMemoryCredits();
 
     UserInfo per_user_infos;
     per_user_infos.reserve(users.size());
