@@ -4750,6 +4750,7 @@ String ClientBase::getPrompt() const
     }
 
     boost::replace_all(pattern, "{display_name}", display_name);
+    boost::replace_all(pattern, "{database}", default_database.empty() ? "default" : default_database);
 
     /// A custom prompt does not have to contain the display name (e.g. `--prompt '{user}@{host}'`),
     /// but the active dialect still has to be visible - append it before the trailing smiley, if any.
@@ -5013,6 +5014,7 @@ void ClientBase::initAIAgent()
 
     ai_agent = std::make_unique<AIAgent>(ai_config, std::move(transport), hooks, ai_query_context, output_stream, stdout_is_a_tty);
 }
+#endif
 
 bool ClientBase::processAIChat(const String & text_)
 {
@@ -6744,7 +6746,6 @@ void ClientBase::recordUnparsedErrorForAIContext(std::string_view input, const E
     ai_query_context->recordError(
         wipeSensitiveDataAndCutToLength(masked_input, /*max_length=*/ 0, /*wipe_sensitive=*/ true), message, /*from_ai=*/ false);
 }
-#endif
 
 void ClientBase::resetServerSessionCaches()
 {
@@ -7410,6 +7411,22 @@ bool ClientBase::processHelpCommand(const String & word_arg)
     }
 
     return true;
+}
+
+void ClientBase::syncDefaultDatabase()
+{
+    try
+    {
+        const auto db = executeQueryForSingleString("SELECT currentDatabase()");
+        if (!db.empty())
+            default_database = db;
+        else
+            LOG_WARNING(getLogger("ClientBase"), "syncDefaultDatabase: server returned empty result for SELECT currentDatabase()");
+    }
+    catch (...)
+    {
+        LOG_WARNING(getLogger("ClientBase"), "syncDefaultDatabase: failed to query current database from server: {}", getCurrentExceptionMessage(false));
+    }
 }
 
 #if USE_CLIENT_AI
