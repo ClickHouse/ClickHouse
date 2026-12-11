@@ -566,6 +566,11 @@ public:
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
+    [[nodiscard]] VectorWithMemoryTracking<size_t> getIfArgumentPositions() const override
+    {
+        return nested_func->getIfArgumentPositions();
+    }
+
     [[nodiscard]] AggregateFunctionPtr getOwnNullAdapter(
         const AggregateFunctionPtr & nested_function,
         const DataTypes & arguments,

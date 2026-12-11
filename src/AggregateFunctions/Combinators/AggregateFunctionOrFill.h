@@ -1,13 +1,16 @@
 #pragma once
 
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <AggregateFunctions/Combinators/AggregateFunctionIf.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionNull.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/memory.h>
+#include <Common/PODArray.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeNullable.h>
+
+#include <algorithm>
+#include <cstring>
 
 
 namespace DB
@@ -33,13 +36,72 @@ private:
     size_t size_of_data;
     bool inner_nullable;
     bool result_is_nullable;
-    ssize_t nested_if_argument_pos = -1;
+    VectorWithMemoryTracking<size_t> nested_if_argument_positions;
+    bool nested_if_has_only_null_condition;
 
-    const UInt8 * getNestedIfFlags(const IColumn ** columns) const
+    bool isNestedRowAccepted(const IColumn ** columns, size_t row_num) const
     {
-        if (nested_if_argument_pos < 0)
+        if (nested_if_has_only_null_condition)
+            return false;
+
+        for (auto position : nested_if_argument_positions)
+            if (!assert_cast<const ColumnUInt8 &>(*columns[position]).getData()[row_num])
+                return false;
+        return true;
+    }
+
+    const UInt8 * getNestedIfFlags(
+        const IColumn ** columns, size_t row_begin, size_t row_end, PaddedPODArray<UInt8> & combined_flags) const
+    {
+        if (nested_if_argument_positions.empty() || row_begin == row_end)
             return nullptr;
-        return assert_cast<const ColumnUInt8 &>(*columns[nested_if_argument_pos]).getData().data();
+
+        if (nested_if_has_only_null_condition)
+        {
+            combined_flags.resize_fill(row_end - row_begin);
+            return combined_flags.data();
+        }
+
+        /// Returned flags start at `row_begin`, so a short window update does not allocate for the preceding rows.
+        const auto * flags = assert_cast<const ColumnUInt8 &>(*columns[nested_if_argument_positions.front()]).getData().data() + row_begin;
+        if (nested_if_argument_positions.size() == 1)
+            return flags;
+
+        combined_flags.resize(row_end - row_begin);
+        memcpy(combined_flags.data(), flags, row_end - row_begin);
+        for (size_t arg = 1; arg < nested_if_argument_positions.size(); ++arg)
+        {
+            flags = assert_cast<const ColumnUInt8 &>(*columns[nested_if_argument_positions[arg]]).getData().data() + row_begin;
+            for (size_t row = 0; row < row_end - row_begin; ++row)
+                combined_flags[row] = combined_flags[row] && flags[row];
+        }
+        return combined_flags.data();
+    }
+
+    void setFlagIfAnyRowAccepted(
+        AggregateDataPtr place, const IColumn ** columns, size_t row_begin, size_t row_end,
+        const UInt8 * null_map, ssize_t if_argument_pos) const
+    {
+        if (row_begin == row_end)
+            return;
+
+        PaddedPODArray<UInt8> combined_flags;
+        const auto * nested_flags = getNestedIfFlags(columns, row_begin, row_end, combined_flags);
+        const auto * flags = if_argument_pos >= 0 ? assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data() : nullptr;
+        if (!nested_flags && !flags && !null_map)
+        {
+            place[size_of_data] = 1;
+            return;
+        }
+
+        for (size_t row = row_begin; row < row_end; ++row)
+        {
+            if ((!nested_flags || nested_flags[row - row_begin]) && (!flags || flags[row]) && (!null_map || !null_map[row]))
+            {
+                place[size_of_data] = 1;
+                break;
+            }
+        }
     }
 
 public:
@@ -49,10 +111,14 @@ public:
         , size_of_data{nested_function->sizeOfData()}
         , inner_nullable{nested_function->getResultType()->isNullable()}
         , result_is_nullable{createResultType(nested_function_->getResultType())->isNullable()}
+        , nested_if_argument_positions{nested_function->getIfArgumentPositions()}
+        , nested_if_has_only_null_condition{std::any_of(
+            nested_if_argument_positions.begin(), nested_if_argument_positions.end(),
+            [&](size_t position)
+            {
+                return arguments[position]->onlyNull();
+            })}
     {
-        /// `-If` can reject every row even when its enclosing `-OrDefault` receives a non-empty block.
-        if (typeid_cast<const AggregateFunctionIf *>(nested_function.get()) && !arguments.back()->onlyNull())
-            nested_if_argument_pos = arguments.size() - 1;
     }
 
     [[nodiscard]] String getName() const override
@@ -154,10 +220,9 @@ public:
         size_t row_num,
         Arena * arena) const override
     {
-        if (const auto * flags = getNestedIfFlags(columns); flags && !flags[row_num])
-            return;
         nested_function->add(place, columns, row_num, arena);
-        place[size_of_data] = 1;
+        if (isNestedRowAccepted(columns, row_num))
+            place[size_of_data] = 1;
     }
 
     void addBatch( /// NOLINT
@@ -180,10 +245,11 @@ public:
         }
         else
         {
-            const auto * flags = getNestedIfFlags(columns);
+            PaddedPODArray<UInt8> combined_flags;
+            const auto * flags = getNestedIfFlags(columns, row_begin, row_end, combined_flags);
             nested_function->addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
             for (size_t i = row_begin; i < row_end; ++i)
-                if (places[i] && (!flags || flags[i]))
+                if (places[i] && (!flags || flags[i - row_begin]))
                     (places[i] + place_offset)[size_of_data] = 1;
         }
     }
@@ -208,11 +274,12 @@ public:
         }
         else
         {
-            const auto * flags = getNestedIfFlags(columns);
+            PaddedPODArray<UInt8> combined_flags;
+            const auto * flags = getNestedIfFlags(columns, row_begin, row_end, combined_flags);
             nested_function->addBatchWithNonNullPlaces(
                 row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
             for (size_t i = row_begin; i < row_end; ++i)
-                if (!flags || flags[i])
+                if (!flags || flags[i - row_begin])
                     (places[i] + place_offset)[size_of_data] = 1;
         }
     }
@@ -225,30 +292,8 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
-        const auto * nested_flags = getNestedIfFlags(columns);
-        const auto flag_argument_pos = if_argument_pos >= 0 ? if_argument_pos : nested_if_argument_pos;
-
-        if (flag_argument_pos >= 0)
-        {
-            const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[flag_argument_pos]).getData();
-            nested_function->addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
-            for (size_t i = row_begin; i < row_end; ++i)
-            {
-                if (flags[i] && (!nested_flags || nested_flags[i]))
-                {
-                    place[size_of_data] = 1;
-                    break;
-                }
-            }
-        }
-        else
-        {
-            if (row_end != row_begin)
-            {
-                nested_function->addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
-                place[size_of_data] = 1;
-            }
-        }
+        nested_function->addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
+        setFlagIfAnyRowAccepted(place, columns, row_begin, row_end, nullptr, if_argument_pos);
     }
 
     void addBatchSinglePlaceNotNull( /// NOLINT
@@ -260,37 +305,8 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
-        const auto * nested_flags = getNestedIfFlags(columns);
-        const auto flag_argument_pos = if_argument_pos >= 0 ? if_argument_pos : nested_if_argument_pos;
-
-        if (flag_argument_pos >= 0)
-        {
-            const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[flag_argument_pos]).getData();
-            nested_function->addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
-            for (size_t i = row_begin; i < row_end; ++i)
-            {
-                if (flags[i] && !null_map[i] && (!nested_flags || nested_flags[i]))
-                {
-                    place[size_of_data] = 1;
-                    break;
-                }
-            }
-        }
-        else
-        {
-            if (row_end != row_begin)
-            {
-                nested_function->addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
-                for (size_t i = row_begin; i < row_end; ++i)
-                {
-                    if (!null_map[i])
-                    {
-                        place[size_of_data] = 1;
-                        break;
-                    }
-                }
-            }
-        }
+        nested_function->addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
+        setFlagIfAnyRowAccepted(place, columns, row_begin, row_end, null_map, if_argument_pos);
     }
 
     void mergeImpl(

@@ -314,6 +314,13 @@ public:
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
+    VectorWithMemoryTracking<size_t> getIfArgumentPositions() const override
+    {
+        auto positions = nested_func->getIfArgumentPositions();
+        positions.push_back(num_arguments - 1);
+        return positions;
+    }
+
     /// Only the `Subadditive` bound survives the filtering: a group whose rows all fail the
     /// condition has an untouched nested state, whose value is 0 for the subadditive functions
     /// (`count`, `uniqExact`) - consistent with the bound - but is a bogus default for an extremum.

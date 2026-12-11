@@ -621,6 +621,10 @@ public:
       */
     virtual AggregateFunctionPtr getNestedFunction() const { return {}; }
 
+    /// Positions of nested `-If` conditions in this function's input columns. Combinators may forward
+    /// these positions only when they pass the columns to the nested function without changing their positions or types.
+    virtual VectorWithMemoryTracking<size_t> getIfArgumentPositions() const { return {}; }
+
     /** Whether the function answers the same for the same input. `groupArraySample` without an explicit
       * seed draws from a thread-local generator for every state it creates, so it does not - and an
       * expression that runs it (`arrayReduce('groupArraySample(2)', ...)`) must not be presented to the
