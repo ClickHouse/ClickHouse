@@ -4905,6 +4905,15 @@ def test_rabbitmq_alter_modify_setting(rabbitmq_cluster, db, unique):
     assert "UNKNOWN_SETTING" in instance.query_and_get_error(
         f"ALTER TABLE {db}.rabbitmq MODIFY SETTING no_such_setting = 1"
     )
+    assert "UNKNOWN_SETTING" in instance.query_and_get_error(
+        f"ALTER TABLE {db}.rabbitmq MODIFY SETTING rabbitmq_no_such_setting = 1"
+    )
+    assert "UNKNOWN_SETTING" in instance.query_and_get_error(
+        f"ALTER TABLE {db}.rabbitmq RESET SETTING no_such_setting"
+    )
+    assert "CANNOT_CONVERT_TYPE" in instance.query_and_get_error(
+        f"ALTER TABLE {db}.rabbitmq MODIFY SETTING rabbitmq_flush_interval_ms = -1"
+    )
     assert show_create() == definition
 
     instance.query(f"ALTER TABLE {db}.rabbitmq RESET SETTING rabbitmq_max_block_size")

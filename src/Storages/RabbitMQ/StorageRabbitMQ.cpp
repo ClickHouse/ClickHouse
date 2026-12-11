@@ -44,6 +44,7 @@
 
 #include <base/range.h>
 
+#include <array>
 #include <utility>
 
 #include <Poco/Util/AbstractConfiguration.h>
@@ -108,6 +109,7 @@ namespace ErrorCodes
     extern const int QUERY_NOT_ALLOWED;
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int UNKNOWN_SETTING;
 }
 
 namespace ExchangeType
@@ -931,7 +933,7 @@ void StorageRabbitMQ::renameInMemory(const StorageID & new_table_id)
 /// The settings that are read again for every block, cycle or query, so a change takes effect without recreating the table.
 static bool isSettingChangeableByAlter(std::string_view name)
 {
-    static const std::unordered_set<std::string_view> changeable_settings = {
+    static constexpr std::array<std::string_view, 8> changeable_settings = {
         "rabbitmq_flush_interval_ms",
         "rabbitmq_max_block_size",
         "rabbitmq_skip_broken_messages",
@@ -943,7 +945,7 @@ static bool isSettingChangeableByAlter(std::string_view name)
     };
 
     if (name.starts_with("rabbitmq_"))
-        return changeable_settings.contains(name);
+        return std::ranges::contains(changeable_settings, name);
 
     /// Format settings and `reject_unhandled_messages`. The schema settings choose what a format reads, and with
     /// `format_schema_source = 'query'` the schema query runs as the user who reads the table.
@@ -974,6 +976,8 @@ void StorageRabbitMQ::checkAlterIsPossible(const AlterCommands & commands, Conte
 
     auto check_setting = [&](const String & name)
     {
+        if (!RabbitMQSettings::hasBuiltin(name))
+            throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown setting `{}` for storage {}", name, getName());
         if (!isSettingChangeableByAlter(name))
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
