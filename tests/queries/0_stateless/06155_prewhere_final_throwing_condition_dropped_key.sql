@@ -4,6 +4,7 @@
 SET optimize_move_to_prewhere = 1;
 SET optimize_move_to_prewhere_if_final = 1;
 SET apply_prewhere_after_final = 0;
+SET allow_reorder_prewhere_conditions = 1;
 
 DROP TABLE IF EXISTS t_collapsing;
 DROP TABLE IF EXISTS t_collapsing_str;
@@ -30,6 +31,8 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT k, v FROM t_collapsing FINAL WHE
 WHERE explain ILIKE '%Prewhere filter column%';
 -- a condition that cannot throw is still moved
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k, v FROM t_collapsing FINAL WHERE k > 1)
+WHERE explain ILIKE '%Prewhere filter column:%k > 1%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT k, v FROM t_collapsing FINAL WHERE k > 1 SETTINGS allow_reorder_prewhere_conditions = 0)
 WHERE explain ILIKE '%Prewhere filter column:%k > 1%';
 
 CREATE TABLE t_collapsing_str (k String, v UInt64, sign Int8) ENGINE = CollapsingMergeTree(sign) ORDER BY k;

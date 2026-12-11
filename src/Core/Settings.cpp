@@ -1300,7 +1300,7 @@ and only if the path is the first column of the sorting key.
 For [CollapsingMergeTree](/reference/engines/table-engines/mergetree-family/collapsingmergetree),
 [VersionedCollapsingMergeTree](/reference/engines/table-engines/mergetree-family/versionedcollapsingmergetree)
 and [ReplacingMergeTree](/reference/engines/table-engines/mergetree-family/replacingmergetree) with an `is_deleted` column,
-`FINAL` can remove all rows of a key. For these tables, only conditions that cannot throw an exception are moved.
+`FINAL` can remove all rows of a key. For these tables, only conditions that are known not to throw an exception are moved.
 
 Works only for [*MergeTree](/reference/engines/table-engines/mergetree-family/index) tables.
 
