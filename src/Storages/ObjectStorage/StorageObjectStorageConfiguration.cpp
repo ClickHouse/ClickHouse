@@ -327,12 +327,13 @@ namespace
 /// or apply a function to the wrong type. It may say that `hive` takes a key it doesn't, never the reverse.
 /// Keep the conditions as they are even if `hive` later takes more keys (e.g. `Nullable` columns): a
 /// table created before 26.6 with such a key would then load as `hive` and read no rows.
+///
+/// The result must not depend on anything a load can change in the stored definition: the load does not store
+/// the strategy it picks, and an `ATTACH` replaces a format `auto` with the format it infers, so the format
+/// is not checked.
 std::optional<String> whyImplicitHiveCanNotTakePartitionKey(
-    const ASTPtr & partition_by, const NamesAndTypesList & ordinary_columns, const String & format, bool path_has_schema_hash)
+    const ASTPtr & partition_by, const NamesAndTypesList & ordinary_columns, bool path_has_schema_hash)
 {
-    if (format.empty() || format == "auto")
-        return "the format is not known";
-
     if (path_has_schema_hash)
         return "the path has a `{_schema_hash}` placeholder";
 
@@ -419,7 +420,7 @@ void StorageObjectStorageConfiguration::initPartitionStrategy(ASTPtr partition_b
                 /// derive the implicit strategy from the definition rather than from the mutable default.
                 /// A key `hive` can't take means the table was created before 26.6, with no strategy.
                 if (const auto reason = whyImplicitHiveCanNotTakePartitionKey(
-                        partition_by, columns.getOrdinary(), format, getRawPath().hasSchemaHashWildcard()))
+                        partition_by, columns.getOrdinary(), getRawPath().hasSchemaHashWildcard()))
                     LOG_INFO(
                         getLogger("StorageObjectStorageConfiguration"),
                         "The definition of the table at '{}' has `PARTITION BY` and no `partition_strategy`, and the 'hive' "

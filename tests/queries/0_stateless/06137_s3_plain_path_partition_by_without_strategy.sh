@@ -9,7 +9,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Before 26.6, an `S3` table with `PARTITION BY`, no `partition_strategy` and a path with neither a glob
 # nor `{_partition_id}` had no partition strategy, and its definition was stored without `partition_strategy`.
 # Since 26.6, `CREATE` with the implicit `hive` strategy stores the same text. So a stored definition loads
-# with no strategy when `hive` can't take its partition key, and with `hive` otherwise.
+# with no strategy when `hive` can't take its partition key, and with `hive` otherwise. The load keeps the
+# stored definition as it is.
 
 url="http://localhost:11111/test/${CLICKHOUSE_DATABASE}"
 
@@ -54,6 +55,17 @@ for name in t_nullable t_string; do
     describe $name
 done
 
+echo "-- RESTORE"
+backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}')"
+$CLICKHOUSE_CLIENT -q "BACKUP TABLE t_nullable TO $backup FORMAT Null"
+$CLICKHOUSE_CLIENT -q "RESTORE TABLE t_nullable AS t_restored FROM $backup FORMAT Null"
+describe t_restored
+
+echo "-- the format doesn't decide: with format 'auto' and a key 'hive' can take, 'hive' refuses the format, as before"
+uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_auto_format UUID '$uuid' (k String, x UInt64)
+    ENGINE = S3('$url/t_auto_format', 'NOSIGN', 'auto') PARTITION BY k" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
+
 echo "-- an explicit 'hive' is still checked"
 attach_stored_definition t_explicit_hive 'k Nullable(String), x UInt64' 'k' 't_explicit_hive.parquet' ", partition_strategy = 'hive'" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
 
@@ -80,6 +92,6 @@ sed -i --follow-symlinks "s/, partition_strategy = 'none'//" "$dir"/metadata/d/*
 $CLICKHOUSE_LOCAL --path "$dir" -q "$query_describe WHERE database = 'd' ORDER BY name"
 rm -rf "$dir"
 
-for name in t_nullable t_low_cardinality t_expression t_unknown_column t_tuple_with_float t_every_column t_schema_hash t_string t_tuple t_expression_naming_column t_create_string; do
+for name in t_nullable t_low_cardinality t_expression t_unknown_column t_tuple_with_float t_every_column t_schema_hash t_string t_tuple t_expression_naming_column t_restored t_create_string; do
     $CLICKHOUSE_CLIENT -q "DROP TABLE $name"
 done
