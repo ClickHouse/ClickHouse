@@ -7,6 +7,9 @@ nan sorted first is kept
 collected across streams skips marks
 1
 189	100
+limit above 1000
+1
+2099	1200
 ties
 0	80
 1	80

@@ -128,80 +128,68 @@ int TopKThresholdCollector::compare(const IColumn & lhs, size_t lhs_row, const I
     return description.direction * lhs.compareAt(lhs_row, rhs_row, rhs, description.nulls_direction);
 }
 
-void TopKThresholdCollector::add(const IColumn & sorted, size_t rows)
+ColumnPtr TopKThresholdCollector::getBoundary()
 {
-    rows = std::min(rows, limit);
+    std::lock_guard lock(mutex);
+    return boundary;
+}
+
+void TopKThresholdCollector::removeValues()
+{
+    auto direction = description.direction == -1 ? IColumn::PermutationSortDirection::Descending
+                                                 : IColumn::PermutationSortDirection::Ascending;
+    IColumn::Permutation perm;
+    if (description.collator)
+        values->getPermutationWithCollation(
+            *description.collator, direction, IColumn::PermutationSortStability::Unstable, limit, description.nulls_direction, perm);
+    else
+        values->getPermutation(direction, IColumn::PermutationSortStability::Unstable, limit, description.nulls_direction, perm);
+
+    ColumnPtr kept = values->permute(perm, limit);
+
+    Field value;
+    kept->get(limit - 1, value);
+    tracker->testAndSet(value);
+    boundary = kept->cut(limit - 1, 1);
+    boundary_version.fetch_add(1, std::memory_order_relaxed);
+
+    values = IColumn::mutate(std::move(kept));
+}
+
+void TopKThresholdCollector::add(const IColumn & sorted, const IColumn * last_boundary)
+{
+    size_t rows = sorted.size();
+
+    /// Only values before the published one can change it; `sorted` is sorted, so they are a prefix of it.
+    if (last_boundary)
+    {
+        size_t lo = 0;
+        size_t hi = rows;
+        while (lo < hi)
+        {
+            size_t mid = lo + (hi - lo) / 2;
+            if (compare(sorted, mid, *last_boundary, 0) < 0)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        rows = lo;
+    }
     if (rows == 0)
         return;
 
-    MutableColumnPtr to_merge;
-    {
-        std::lock_guard lock(mutex);
+    if (!last_boundary)
+        mutex.lock();
+    else if (!mutex.try_lock())
+        return;
+    std::lock_guard lock(mutex, std::adopt_lock);
 
-        /// Only values before the published one can change it; `sorted` is sorted, so they are a prefix of it.
-        if (boundary)
-        {
-            size_t lo = 0;
-            size_t hi = rows;
-            while (lo < hi)
-            {
-                size_t mid = lo + (hi - lo) / 2;
-                if (compare(sorted, mid, *boundary, 0) < 0)
-                    lo = mid + 1;
-                else
-                    hi = mid;
-            }
-            rows = lo;
-            if (rows == 0)
-                return;
-        }
+    if (!values)
+        values = sorted.cloneEmpty();
+    values->insertRangeFrom(sorted, 0, rows);
 
-        if (!values)
-            values = sorted.cloneEmpty();
-        values->insertRangeFrom(sorted, 0, rows);
-
-        if (merging || values->size() < limit + (boundary ? 1 : 0))
-            return;
-
-        to_merge = std::move(values);
-        values = to_merge->cloneEmpty();
-        merging = true;
-    }
-
-    auto direction = description.direction == -1 ? IColumn::PermutationSortDirection::Descending
-                                                 : IColumn::PermutationSortDirection::Ascending;
-    while (to_merge)
-    {
-        IColumn::Permutation perm;
-        if (description.collator)
-            to_merge->getPermutationWithCollation(
-                *description.collator, direction, IColumn::PermutationSortStability::Unstable, limit, description.nulls_direction, perm);
-        else
-            to_merge->getPermutation(direction, IColumn::PermutationSortStability::Unstable, limit, description.nulls_direction, perm);
-
-        ColumnPtr best = to_merge->permute(perm, limit);
-
-        Field value;
-        best->get(limit - 1, value);
-        tracker->testAndSet(value);
-
-        std::lock_guard lock(mutex);
-        size_t added_meanwhile = values->size();
-        values->insertRangeFrom(*best, 0, limit);
-        boundary = best->cut(limit - 1, 1);
-
-        /// Other threads did not merge what they added meanwhile because `merging` was set.
-        if (added_meanwhile)
-        {
-            to_merge = std::move(values);
-            values = to_merge->cloneEmpty();
-        }
-        else
-        {
-            to_merge = nullptr;
-            merging = false;
-        }
-    }
+    if (values->size() >= (boundary ? 2 : 1) * limit)
+        removeValues();
 }
 
 PartialSortingTransform::PartialSortingTransform(
@@ -272,10 +260,19 @@ void PartialSortingTransform::transform(Chunk & chunk)
     sortBlock(block, description, limit);
 
     if (threshold_collector && block.rows())
-        threshold_collector->add(
-            *removeSpecialRepresentations(
-                block.safeGetByPosition(description_with_positions[0].column_number).column->convertToFullColumnIfConst()),
-            block.rows());
+    {
+        auto sorted = removeSpecialRepresentations(
+            block.safeGetByPosition(description_with_positions[0].column_number).column->convertToFullColumnIfConst());
+
+        if (UInt64 version = threshold_collector->getBoundaryVersion(); version != collector_boundary_version)
+        {
+            collector_boundary = threshold_collector->getBoundary();
+            collector_boundary_version = version;
+        }
+
+        if (!collector_boundary || threshold_collector->isBefore(*sorted, *collector_boundary))
+            threshold_collector->add(*sorted, collector_boundary.get());
+    }
 
     /// Check if we can use this block for optimization.
     if ((min_limit_for_partial_sort_optimization <= limit || threshold_tracker) && limit <= block.rows())
