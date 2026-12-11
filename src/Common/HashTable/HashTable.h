@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <concepts>
 #include <limits>
+#include <span>
 #include <utility>
 #include <math.h>
 #include <string.h>
@@ -1979,6 +1980,12 @@ public:
     [[nodiscard]] size_t getBufferSizeInCells() const
     {
         return grower.bufSize();
+    }
+
+    /// Includes empty slots and excludes the separately stored zero key.
+    [[nodiscard]] std::span<const Cell> getBufferCells() const
+    {
+        return {buf, buf ? grower.bufSize() : 0};
     }
 
     /// Return offset for result in internal buffer.

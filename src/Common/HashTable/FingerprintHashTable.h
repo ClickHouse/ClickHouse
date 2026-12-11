@@ -173,14 +173,15 @@ public:
         const size_t bytes = FingerprintHashTableDetails::indexBytes(capacity);
         std::unique_ptr<uint8_t, MetadataDeleter> next(
             static_cast<uint8_t *>(MetadataAllocator().alloc(bytes)), MetadataDeleter{bytes});
-        std::memset(next.get(), 0, bytes);
-        for (auto it = source.begin(); it != source.end(); ++it)
+        const auto cells = source.getBufferCells();
+        if (cells.empty() || source.size() == static_cast<size_t>(source.hasZero()))
+            std::memset(next.get(), 0, bytes);
+        else
         {
-            const auto * cell = it.getPtr();
-            if (const size_t offset = source.offsetInternal(cell))
-                next.get()[offset - 1] = fingerprint(source.hash(cell->getKey()));
+            for (size_t i = 0; i < cells.size(); ++i)
+                next.get()[i] = cells[i].isZero(source) ? 0 : fingerprint(source.hash(cells[i].getKey()));
+            std::memcpy(next.get() + capacity, next.get(), width - 1);
         }
-        std::memcpy(next.get() + capacity, next.get(), width - 1);
         return next;
     }
 
@@ -239,14 +240,7 @@ public:
 
     void prepareFingerprints()
     {
-        const size_t capacity = this->grower.bufSize();
-        chassert(capacity >= width);
-        const size_t bytes = FingerprintHashTableDetails::indexBytes(capacity);
-        std::unique_ptr<uint8_t, MetadataDeleter> next(
-            static_cast<uint8_t *>(MetadataAllocator().alloc(bytes)), MetadataDeleter{bytes});
-        for (size_t i = 0; i < capacity; ++i)
-            next.get()[i] = this->buf[i].isZero(*this) ? 0 : fingerprint(this->hash(this->buf[i].getKey()));
-        std::memcpy(next.get() + capacity, next.get(), width - 1);
+        auto next = prepareIndex(*this);
         metadata.swap(next);
         active_metadata.store(metadata.get(), std::memory_order_relaxed);
     }
