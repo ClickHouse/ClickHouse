@@ -49,7 +49,7 @@ extern const SettingsBool database_datalake_require_metadata_access;
 
 ColumnsDescription StorageSystemIcebergHistory::getColumnsDescription()
 {
-    auto operation_column_description = std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
+    auto operation_column_description = make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
         {"UNKNOWN", static_cast<Int8>(-1)},
 #if USE_AVRO
         {"APPEND", static_cast<Int8>(Iceberg::SnapshotSummaryOperation::APPEND)},
@@ -60,22 +60,22 @@ ColumnsDescription StorageSystemIcebergHistory::getColumnsDescription()
     });
 
     return ColumnsDescription{
-        {"database", std::make_shared<DataTypeString>(), "Database name."},
-        {"table", std::make_shared<DataTypeString>(), "Table name."},
+        {"database", make_intrusive<DataTypeString>(), "Database name."},
+        {"table", make_intrusive<DataTypeString>(), "Table name."},
         {"made_current_at",
-         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(TIME_SCALE)),
+         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(TIME_SCALE)),
          "Date & time when this snapshot was made current snapshot"},
-        {"snapshot_id", std::make_shared<DataTypeUInt64>(), "Snapshot id which is used to identify a snapshot."},
-        {"parent_id", std::make_shared<DataTypeUInt64>(), "Parent id of this snapshot."},
+        {"snapshot_id", make_intrusive<DataTypeUInt64>(), "Snapshot id which is used to identify a snapshot."},
+        {"parent_id", make_intrusive<DataTypeUInt64>(), "Parent id of this snapshot."},
         {"is_current_ancestor",
-         std::make_shared<DataTypeUInt8>(),
+         make_intrusive<DataTypeUInt8>(),
          "Flag that indicates if this snapshot is an ancestor of the current snapshot."},
         {"operation",
          std::move(operation_column_description),
          "Snapshot operation (APPEND, OVERWRITE, DELETE, REPLACE and UNKNOWN). The UNKNOWN status means either that we were unable to read "
          "the summary or that it is empty (it's optional for v1). The correct 'operation' field is required"},
         {"summary",
-         std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()),
+         make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()),
          "Snapshot summary fields"}};
 }
 
@@ -167,7 +167,7 @@ void StorageSystemIcebergHistory::fillData(
                 database_column->insert(name);
 
         Block databases_block{
-            {std::move(database_column), std::make_shared<DataTypeString>(), "database"},
+            {std::move(database_column), make_intrusive<DataTypeString>(), "database"},
         };
         VirtualColumnUtils::filterBlockWithPredicate(predicate, databases_block, context_copy);
         return databases_block;
@@ -198,8 +198,8 @@ void StorageSystemIcebergHistory::fillData(
         }
 
         Block filtered_block{
-            {std::move(database_column), std::make_shared<DataTypeString>(), "database"},
-            {std::move(table_column), std::make_shared<DataTypeString>(), "table"},
+            {std::move(database_column), make_intrusive<DataTypeString>(), "database"},
+            {std::move(table_column), make_intrusive<DataTypeString>(), "table"},
         };
         VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context_copy);
         return filtered_block;
@@ -249,8 +249,8 @@ Block StorageSystemIcebergHistory::getFilterSampleBlock() const
 {
 #if USE_AVRO
     return {
-        {{}, std::make_shared<DataTypeString>(), "database"},
-        {{}, std::make_shared<DataTypeString>(), "table"},
+        {{}, make_intrusive<DataTypeString>(), "database"},
+        {{}, make_intrusive<DataTypeString>(), "table"},
     };
 #else
     return {};

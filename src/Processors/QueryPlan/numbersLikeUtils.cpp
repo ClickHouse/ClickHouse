@@ -99,10 +99,10 @@ std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node, const
             ErrorCodes::INVALID_LIMIT_EXPRESSION, "Illegal type {} of {} expression, must be numeric type", type->getName(), expr);
 
     // First check if it is nonnegative limit since they are more common
-    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>()))
         return {converted->getUInt(0), 0, false};
 
-    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeInt64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeInt64>()))
     {
         Int64 int_value = converted->getInt(0);
         chassert(int_value < 0 && "nonnegative limit/offset values should be handled with UInt64");
@@ -111,7 +111,7 @@ std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node, const
         return {magnitude, 0, true};
     }
 
-    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeFloat64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeFloat64>()))
     {
         auto value = converted->getFloat64(0);
         if (value < 1 && value > 0)

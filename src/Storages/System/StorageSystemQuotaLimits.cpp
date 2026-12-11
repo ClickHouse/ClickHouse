@@ -49,9 +49,9 @@ ColumnsDescription StorageSystemQuotaLimits::getColumnsDescription()
 {
     ColumnsDescription result
     {
-        {"quota_name", std::make_shared<DataTypeString>(), "Quota name."},
-        {"duration", std::make_shared<DataTypeUInt32>(), "Length of the time interval for calculating resource consumption, in seconds."},
-        {"is_randomized_interval", std::make_shared<DataTypeUInt8>(),
+        {"quota_name", make_intrusive<DataTypeString>(), "Quota name."},
+        {"duration", make_intrusive<DataTypeUInt32>(), "Length of the time interval for calculating resource consumption, in seconds."},
+        {"is_randomized_interval", make_intrusive<DataTypeUInt8>(),
             "Boolean value. It shows whether the interval is randomized. "
             "Interval always starts at the same time if it is not randomized. "
             "For example, an interval of 1 minute always starts at an integer number of minutes "
@@ -70,14 +70,14 @@ ColumnsDescription StorageSystemQuotaLimits::getColumnsDescription()
         String column_name = "max_" + type_info.name;
         DataTypePtr data_type;
         if (type_info.output_as_float)
-            data_type = std::make_shared<DataTypeFloat64>();
+            data_type = make_intrusive<DataTypeFloat64>();
         else
-            data_type = std::make_shared<DataTypeUInt64>();
+            data_type = make_intrusive<DataTypeUInt64>();
 
-        result.add({column_name, std::make_shared<DataTypeNullable>(data_type), type_info.max_allowed_usage_description});
+        result.add({column_name, make_intrusive<DataTypeNullable>(data_type), type_info.max_allowed_usage_description});
     }
 
-    result.add({"max_profile_events", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt64>()),
+    result.add({"max_profile_events", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt64>()),
         "Maximum allowed consumption of each profile event the quota defines a limit over. A value of 0 means the event is only tracked, without a limit."});
 
     return result;

@@ -111,7 +111,7 @@ TEST(Statistics, TDigestLessThan)
 
 TEST(Statistics, TryConvertToFloat64)
 {
-    const auto data_type = std::make_shared<DataTypeFloat64>();
+    const auto data_type = make_intrusive<DataTypeFloat64>();
 
     auto converted_int = StatisticsUtils::tryConvertToFloat64(Field(Int64(-42)), data_type);
     ASSERT_TRUE(converted_int.has_value());
@@ -121,20 +121,20 @@ TEST(Statistics, TryConvertToFloat64)
     ASSERT_TRUE(converted_string.has_value());
     EXPECT_DOUBLE_EQ(*converted_string, 1.25);
 
-    const auto decimal_type = std::make_shared<DataTypeDecimal64>(18, 2);
+    const auto decimal_type = make_intrusive<DataTypeDecimal64>(18, 2);
     auto converted_decimal = StatisticsUtils::tryConvertToFloat64(
         Field(DecimalField<Decimal64>(Decimal64(12345), 2)), decimal_type);
     ASSERT_TRUE(converted_decimal.has_value());
     EXPECT_DOUBLE_EQ(*converted_decimal, 123.45);
 
-    const auto ipv4_type = std::make_shared<DataTypeIPv4>();
+    const auto ipv4_type = make_intrusive<DataTypeIPv4>();
     auto converted_ipv4 = StatisticsUtils::tryConvertToFloat64(Field(IPv4(0x7f000001)), ipv4_type);
     ASSERT_TRUE(converted_ipv4.has_value());
     EXPECT_DOUBLE_EQ(*converted_ipv4, 2130706433.0);
 
     EXPECT_FALSE(StatisticsUtils::tryConvertToFloat64(Field(String("1.25 trailing")), data_type).has_value());
     EXPECT_FALSE(StatisticsUtils::tryConvertToFloat64(Field(Array{}), data_type).has_value());
-    EXPECT_FALSE(StatisticsUtils::tryConvertToFloat64(Field(Float64(1.0)), std::make_shared<DataTypeArray>(data_type)).has_value());
+    EXPECT_FALSE(StatisticsUtils::tryConvertToFloat64(Field(Float64(1.0)), make_intrusive<DataTypeArray>(data_type)).has_value());
 }
 
 TEST(Statistics, Estimator)
@@ -143,7 +143,7 @@ TEST(Statistics, Estimator)
     /// test does not depend on earlier tests in the binary having registered them.
     tryRegisterFunctions();
 
-    DataTypePtr data_type = std::make_shared<DataTypeInt32>();
+    DataTypePtr data_type = make_intrusive<DataTypeInt32>();
     /// column a, distribution 1,2...,10000
     /// column b, distribution 500,600,500,600...
     /// column c, distribution -10000, -1000, -100, -10, -1, 1, 10, 100, 1008, 1009, 1010, ...
@@ -284,7 +284,7 @@ ColumnStatisticsPtr createTestStats(
 
 ColumnStatisticsPtr buildInt32Stats(const std::vector<StatisticsType> & types, size_t total)
 {
-    const auto data_type = std::make_shared<DataTypeInt32>();
+    const auto data_type = make_intrusive<DataTypeInt32>();
     MutableColumnPtr column = data_type->createColumn();
     for (size_t i = 0; i < total; ++i)
         column->insert(static_cast<Int32>(i));
@@ -301,7 +301,7 @@ ColumnStatisticsPtr buildNullableInt32Stats(
     size_t total,
     size_t null_every)
 {
-    auto data_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>());
+    auto data_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>());
     MutableColumnPtr col = data_type->createColumn();
     auto * nullable_col = assert_cast<ColumnNullable *>(col.get());
     for (size_t i = 0; i < total; ++i)
@@ -360,7 +360,7 @@ TEST(Statistics, ColumnStatsOriginsTransformationsAndPartialCoverage)
     ContextPtr context = getContext().context;
     ParserExpressionWithOptionalAlias parser(false);
     ASTPtr ast = parseQuery(parser, "k < 90 AND j < 50", 1000, 1000, 1000);
-    const auto int32_type = std::make_shared<DataTypeInt32>();
+    const auto int32_type = make_intrusive<DataTypeInt32>();
     ActionsDAG dag = analyzeExpressionToActionsDAG(ast, NamesAndTypesList{{"k", int32_type}, {"j", int32_type}}, context);
     const auto * predicate = &dag.findInOutputs(ast->getColumnName());
     const auto filtered_profile = measured_estimator->estimateRelationProfile(nullptr, predicate);
@@ -374,8 +374,8 @@ TEST(Statistics, SummaryWithoutBoundsMakesRangePartial)
 {
     /// Data lake files summarized by their rows, bounds and NULL counts, as Iceberg manifests give them. A file with a
     /// NULL count but without bounds has non-NULL values outside the bounds merged with it, unless all its rows are NULL.
-    const auto nullable_int64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>());
-    const auto int64 = std::make_shared<DataTypeInt64>();
+    const auto nullable_int64 = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>());
+    const auto int64 = make_intrusive<DataTypeInt64>();
 
     /// Values 0..99, with bounds.
     auto bounded = [](const DataTypePtr & type)
@@ -440,8 +440,8 @@ TEST(Statistics, SummaryWithoutNullCountLeavesNullFractionUnknown)
     /// Data lake files summarized by their rows, bounds and NULL counts, as Iceberg manifests give them. A file with
     /// bounds but without a NULL count (no `null_value_counts`) may hold any number of NULLs: the NULL fraction is
     /// unknown, also when merged with files that have a NULL count, while the bounds still cover every value.
-    const auto nullable_int64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>());
-    const auto int64 = std::make_shared<DataTypeInt64>();
+    const auto nullable_int64 = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>());
+    const auto int64 = make_intrusive<DataTypeInt64>();
 
     /// 100 rows with values in [10, 19], e.g. 90 of them NULL.
     auto narrow = [](const DataTypePtr & type, std::optional<UInt64> nulls)
@@ -518,7 +518,7 @@ TEST(Statistics, DeletedRowsDoNotHideFilesWithoutStatistics)
     /// them. A file without statistics leaves the coverage partial however many rows are deleted.
     tryRegisterFunctions();
 
-    const auto int64 = std::make_shared<DataTypeInt64>();
+    const auto int64 = make_intrusive<DataTypeInt64>();
     /// Values 0..199, with bounds.
     const auto bounded = ColumnStatistics::createBasicFromSummary(int64, 200, Field(Int64(0)), Field(Int64(199)), 0);
 
@@ -579,7 +579,7 @@ TEST(Statistics, NullableEstimatorWithBasic)
     builder.incrementRowCount(1000);
     auto estimator = builder.getEstimator();
 
-    DataTypePtr nullable_int32 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>());
+    DataTypePtr nullable_int32 = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>());
     NamesAndTypesList columns{{"a", nullable_int32}, {"b", nullable_int32}};
 
     auto check = [&](const String & expression, Float64 expected, Float64 eps)
@@ -659,7 +659,7 @@ TEST(Statistics, LikeSelectivity)
     /// only when it holds some statistics, so the String column gets `basic` ones.
     tryRegisterFunctions();
 
-    DataTypePtr data_type = std::make_shared<DataTypeString>();
+    DataTypePtr data_type = make_intrusive<DataTypeString>();
 
     MutableColumnPtr col = DataTypeString().createColumn();
     for (Int32 i = 0; i < 10000; i++)
@@ -726,8 +726,8 @@ TEST(Statistics, FunctionOfColumnDecidedByBounds)
     tryRegisterFunctions();
     tryRegisterAggregateFunctions();
 
-    const DataTypePtr int64 = std::make_shared<DataTypeInt64>();
-    const DataTypePtr float64 = std::make_shared<DataTypeFloat64>();
+    const DataTypePtr int64 = make_intrusive<DataTypeInt64>();
+    const DataTypePtr float64 = make_intrusive<DataTypeFloat64>();
     MutableColumnPtr i_column = int64->createColumn();
     MutableColumnPtr f_column = float64->createColumn();
     for (Int64 value = 100; value < 200; ++value)
@@ -754,11 +754,11 @@ TEST(Statistics, FunctionOfColumnDecidedByBounds)
     EXPECT_EQ(estimateRowsFor(estimator, "toFloat64(f) > 1000", columns), 33u);
 
     /// Statistics that predate a change of the column's type, as the Cascades optimizer sees them without metadata.
-    NamesAndTypesList columns_after_alter{{"i", int64}, {"f", std::make_shared<DataTypeString>()}};
+    NamesAndTypesList columns_after_alter{{"i", int64}, {"f", make_intrusive<DataTypeString>()}};
     EXPECT_EQ(estimateRowsFor(estimator, "lower(f) = 'a'", columns_after_alter), 1u);
 
     /// The same after a time zone change that left the statistics with the old zone.
-    const DataTypePtr utc = std::make_shared<DataTypeDateTime>("UTC");
+    const DataTypePtr utc = make_intrusive<DataTypeDateTime>("UTC");
     MutableColumnPtr t_column = utc->createColumn();
     for (UInt32 value = 1767297600; value < 1767297600 + 100 * 60; value += 60) /// 2026-01-01 20:00:00 UTC onwards
         t_column->insert(value);
@@ -767,7 +767,7 @@ TEST(Statistics, FunctionOfColumnDecidedByBounds)
     ConditionSelectivityEstimatorBuilder tz_builder(getContext().context);
     tz_builder.addStatistics("t", t_stats);
     tz_builder.incrementRowCount(100);
-    NamesAndTypesList tokyo_columns{{"t", std::make_shared<DataTypeDateTime>("Asia/Tokyo")}};
+    NamesAndTypesList tokyo_columns{{"t", make_intrusive<DataTypeDateTime>("Asia/Tokyo")}};
     EXPECT_EQ(estimateRowsFor(tz_builder.getEstimator(), "toDate(t) = '2026-01-02'", tokyo_columns), 100u);
 
     /// Statistics of `Int64` values for a column now read as `UInt64` are not used: their bounds would say every row matches.
@@ -779,7 +779,7 @@ TEST(Statistics, FunctionOfColumnDecidedByBounds)
     ConditionSelectivityEstimatorBuilder n_builder(getContext().context);
     n_builder.addStatistics("n", n_stats);
     n_builder.incrementRowCount(100);
-    NamesAndTypesList uint64_columns{{"n", std::make_shared<DataTypeUInt64>()}};
+    NamesAndTypesList uint64_columns{{"n", make_intrusive<DataTypeUInt64>()}};
     EXPECT_EQ(estimateRowsFor(n_builder.getEstimator(), "intDiv(n, 10) > 100", uint64_columns), 33u);
 }
 
@@ -814,12 +814,12 @@ TEST(Statistics, BuildTypeMismatchThrows)
         MutableColumnPtr col = DataTypeInt32().createColumn();
         for (Int32 i = 0; i < 100; ++i)
             col->insert(i);
-        return Block{ColumnWithTypeAndName(std::move(col), std::make_shared<DataTypeInt32>(), column_name)};
+        return Block{ColumnWithTypeAndName(std::move(col), make_intrusive<DataTypeInt32>(), column_name)};
     };
 
     /// A Decimal256 block, to reproduce STID 2404-35eb: an `Int64`-declared `uniq` collector
     /// (`AggregateFunctionUniq<long>`, column type `ColumnVector<long>`) fed a `ColumnDecimal<Decimal256>`.
-    auto decimal256_type = std::make_shared<DataTypeDecimal256>(20, 0);
+    auto decimal256_type = make_intrusive<DataTypeDecimal256>(20, 0);
     auto decimal256_block = [&](const String & column_name)
     {
         MutableColumnPtr col = decimal256_type->createColumn();
@@ -834,7 +834,7 @@ TEST(Statistics, BuildTypeMismatchThrows)
 #ifndef DEBUG_OR_SANITIZER_BUILD
     /// Statistics declared Nullable(Int32); block column is plain Int32 -> mismatch -> throws.
     {
-        auto nullable_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>());
+        auto nullable_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>());
         auto stats = make_stats("a", nullable_type);
         try
         {
@@ -850,7 +850,7 @@ TEST(Statistics, BuildTypeMismatchThrows)
 
     /// Same mismatch via `buildIfExists` (the mutation-rebuild entry point).
     {
-        auto nullable_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>());
+        auto nullable_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>());
         auto stats = make_stats("a", nullable_type);
         try
         {
@@ -870,7 +870,7 @@ TEST(Statistics, BuildTypeMismatchThrows)
     /// `Bad cast ... ColumnDecimal<Decimal256> to ColumnVector<long>` inside `addBatchSinglePlaceNotNull`.
     /// `equals` rejects the type difference, so the guard throws the diagnostic before the cast.
     {
-        auto int64_type = std::make_shared<DataTypeInt64>();
+        auto int64_type = make_intrusive<DataTypeInt64>();
         auto stats = make_stats("a", int64_type);
         try
         {
@@ -886,7 +886,7 @@ TEST(Statistics, BuildTypeMismatchThrows)
 
     /// And via `build` (the merge / full-recalc entry point) for the same value-type mismatch.
     {
-        auto int64_type = std::make_shared<DataTypeInt64>();
+        auto int64_type = make_intrusive<DataTypeInt64>();
         auto stats = make_stats("a", int64_type);
         try
         {
@@ -912,7 +912,7 @@ TEST(Statistics, BuildTypeMismatchThrows)
 
     /// Matching type still builds normally (100 distinct values).
     {
-        auto plain_type = std::make_shared<DataTypeInt32>();
+        auto plain_type = make_intrusive<DataTypeInt32>();
         auto stats = make_stats("a", plain_type);
         EXPECT_NO_THROW(stats.build(int_block("a")));
         EXPECT_EQ(stats.at("a")->estimateCardinality(), 100u);
@@ -920,7 +920,7 @@ TEST(Statistics, BuildTypeMismatchThrows)
 
     /// `buildIfExists` ignores columns absent from the block (no throw).
     {
-        auto plain_type = std::make_shared<DataTypeInt32>();
+        auto plain_type = make_intrusive<DataTypeInt32>();
         auto stats = make_stats("missing", plain_type);
         EXPECT_NO_THROW(stats.buildIfExists(int_block("a")));
     }
@@ -944,8 +944,8 @@ TEST(Statistics, StructureEqualsConsidersDataType)
         return MergeTreeStatisticsFactory::instance().get(desc);
     };
 
-    auto plain_type = std::make_shared<DataTypeInt32>();
-    auto nullable_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>());
+    auto plain_type = make_intrusive<DataTypeInt32>();
+    auto nullable_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>());
 
     /// Same kinds and same declared type -> equal structure (the common case keeps merging, no rebuild).
     EXPECT_TRUE(make_stat(plain_type)->structureEquals(*make_stat(plain_type)));
@@ -959,7 +959,7 @@ TEST(Statistics, StructureEqualsConsidersDataType)
     /// its typeid, so Bool->equals(UInt8) is true even though the serialized statistics layouts differ.
     /// Comparing getName() keeps Bool and UInt8 distinct so a Bool<->UInt8 change forces a rebuild.
     auto bool_type = DataTypeFactory::instance().get("Bool");
-    auto uint8_type = std::make_shared<DataTypeUInt8>();
+    auto uint8_type = make_intrusive<DataTypeUInt8>();
     EXPECT_TRUE(make_stat(bool_type)->structureEquals(*make_stat(bool_type)));
     EXPECT_FALSE(make_stat(bool_type)->structureEquals(*make_stat(uint8_type)));
     EXPECT_FALSE(make_stat(uint8_type)->structureEquals(*make_stat(bool_type)));
@@ -969,7 +969,7 @@ TEST(Statistics, BasicDefaultCountNonNullable)
 {
     tryRegisterAggregateFunctions();
 
-    auto data_type = std::make_shared<DataTypeInt32>();
+    auto data_type = make_intrusive<DataTypeInt32>();
     MutableColumnPtr col = data_type->createColumn();
     /// 10 rows, 4 of them equal to the default (0).
     const Int64 values[10] = {0, 1, 0, 2, 0, 3, 0, 4, 5, 6};
@@ -994,7 +994,7 @@ TEST(Statistics, BasicDefaultCountNonNullable)
 
 TEST(Statistics, BasicDefaultCountFixedString)
 {
-    auto data_type = std::make_shared<DataTypeFixedString>(4);
+    auto data_type = make_intrusive<DataTypeFixedString>(4);
     MutableColumnPtr col = data_type->createColumn();
     /// 6 rows: 3 all-zero (default), 3 non-zero.
     col->insertDefault();                           /// "\0\0\0\0"
@@ -1020,7 +1020,7 @@ TEST(Statistics, BasicDefaultCountFixedString)
 TEST(Statistics, BasicDefaultCountEnum)
 {
     DataTypeEnum8::Values values_zero_default{{"a", 0}, {"b", 1}};
-    auto enum_zero = std::make_shared<DataTypeEnum8>(values_zero_default);
+    auto enum_zero = make_intrusive<DataTypeEnum8>(values_zero_default);
 
     /// 5 rows: 3 'a' (raw 0, the column default) and 2 'b' (raw 1).
     /// Insert via raw integer values — ColumnVector<Int8> does not accept String fields directly.
@@ -1048,7 +1048,7 @@ TEST(Statistics, BasicDefaultCountEnum)
     /// Enum where the first enumerator has a non-zero raw value: raw 0 is not a valid enumerator,
     /// so default_count = 0 and estimateEqual must return nullopt for any enumerator (not 0).
     DataTypeEnum8::Values values_nonzero_default{{"a", 1}, {"b", 2}};
-    auto enum_nonzero = std::make_shared<DataTypeEnum8>(values_nonzero_default);
+    auto enum_nonzero = make_intrusive<DataTypeEnum8>(values_nonzero_default);
     {
         MutableColumnPtr col = enum_nonzero->createColumn();
         for (int i = 0; i < 100; ++i)
@@ -1078,7 +1078,7 @@ TEST(Statistics, BasicDefaultCountRoundTrip)
 {
     tryRegisterAggregateFunctions();
 
-    auto data_type = std::make_shared<DataTypeInt32>();
+    auto data_type = make_intrusive<DataTypeInt32>();
     MutableColumnPtr col = data_type->createColumn();
     for (Int64 i = 0; i < 8; ++i)
         col->insert(Field(i % 2 == 0 ? Int64(0) : i)); /// 4 zeros out of 8
@@ -1169,7 +1169,7 @@ TEST(Statistics, BasicDefaultCountRoundTrip)
 
     /// A `Nullable` column: min, max and the NULL count, which is the default-value count of a `Nullable` column.
     {
-        auto nullable_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>());
+        auto nullable_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>());
         auto rewritten = load_legacy_and_rewrite(nullable_type, numeric_min_max | null_count, [](WriteBuffer & buf)
         {
             writeFieldBinary(Field(Int64(1)), buf);
@@ -1188,7 +1188,7 @@ TEST(Statistics, BasicSumMissingFromOlderStatistics)
 {
     tryRegisterAggregateFunctions();
 
-    auto data_type = std::make_shared<DataTypeInt64>();
+    auto data_type = make_intrusive<DataTypeInt64>();
     MutableColumnPtr col = data_type->createColumn();
     col->insert(Field(std::numeric_limits<Int64>::max()));
     col->insert(Field(Int64(1)));
@@ -1270,7 +1270,7 @@ TEST(Statistics, BasicWithoutDefaultCountCloneEmpty)
     tryRegisterFunctions();
     tryRegisterAggregateFunctions();
 
-    auto data_type = std::make_shared<DataTypeInt32>();
+    auto data_type = make_intrusive<DataTypeInt32>();
     constexpr UInt8 numeric_min_max = 1u << 0;
 
     /// `basic` statistics of 1000 rows with the given min and max, as written by 26.7 (`V4`) for a non-`Nullable` column.
@@ -1333,7 +1333,7 @@ TEST(Statistics, BasicWithoutDefaultCountCloneEmpty)
 
 TEST(Statistics, BasicDefaultCountArray)
 {
-    auto data_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt32>());
+    auto data_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt32>());
     EXPECT_TRUE(basicStatisticsValidator(SingleStatisticsDescription(StatisticsType::Basic, nullptr, false), data_type));
 
     MutableColumnPtr col = data_type->createColumn();
@@ -1391,7 +1391,7 @@ TEST(Statistics, BasicStringBytesOfConstSparseAndLowCardinality)
         ColumnPtr column_const = ColumnConst::create(full->cut(1, 1), 100);
         EXPECT_EQ(string_bytes(data_type, column_const), string_bytes(data_type, column_const->convertToFullColumnIfConst()));
 
-        auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(data_type);
+        auto low_cardinality_type = make_intrusive<DataTypeLowCardinality>(data_type);
         MutableColumnPtr low_cardinality = low_cardinality_type->createColumn();
         assert_cast<ColumnLowCardinality &>(*low_cardinality).insertRangeFromFullColumn(*full, 0, full->size());
         EXPECT_EQ(string_bytes(low_cardinality_type, std::move(low_cardinality)), full_bytes);
@@ -1408,7 +1408,7 @@ TEST(Statistics, DeserializeV3SkipsRevertedNullCount)
 {
     tryRegisterAggregateFunctions();
 
-    auto data_type = std::make_shared<DataTypeInt32>();
+    auto data_type = make_intrusive<DataTypeInt32>();
 
     auto lengthPrefixed = [](WriteBuffer & out, const String & stat_payload)
     {
@@ -1608,7 +1608,7 @@ TEST(Statistics, DeserializeV4BoundsOfAnotherType)
 
 TEST(Statistics, CountMinSketchRoundTrip)
 {
-    auto data_type = std::make_shared<DataTypeUInt64>();
+    auto data_type = make_intrusive<DataTypeUInt64>();
 
     auto round_trip = [&](const ColumnStatisticsPtr & stats)
     {
@@ -1656,7 +1656,7 @@ TEST(Statistics, CountMinSketchRoundTrip)
 /// escaping from `deserialize` lost the part and column context and aborted debug and sanitizer builds.
 TEST(Statistics, CountMinSketchDeserializeCorrupted)
 {
-    auto data_type = std::make_shared<DataTypeUInt64>();
+    auto data_type = make_intrusive<DataTypeUInt64>();
 
     /// `StatisticsCountMinSketch` itself, without the `ColumnStatistics` wrapper.
     auto create = [&]

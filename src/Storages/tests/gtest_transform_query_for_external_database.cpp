@@ -76,31 +76,31 @@ private:
         TableWithColumnNamesAndTypes(
             createDBAndTable("table"),
             {
-                {"column", std::make_shared<DataTypeUInt8>()},
-                {"apply_id", std::make_shared<DataTypeUInt64>()},
-                {"apply_type", std::make_shared<DataTypeUInt8>()},
-                {"apply_status", std::make_shared<DataTypeUInt8>()},
-                {"create_time", std::make_shared<DataTypeDateTime>()},
-                {"field", std::make_shared<DataTypeString>()},
-                {"value", std::make_shared<DataTypeString>()},
-                {"a", std::make_shared<DataTypeUInt8>()},
-                {"b", std::make_shared<DataTypeDate>()},
-                {"foo", std::make_shared<DataTypeString>()},
+                {"column", DB::make_intrusive<DataTypeUInt8>()},
+                {"apply_id", DB::make_intrusive<DataTypeUInt64>()},
+                {"apply_type", DB::make_intrusive<DataTypeUInt8>()},
+                {"apply_status", DB::make_intrusive<DataTypeUInt8>()},
+                {"create_time", DB::make_intrusive<DataTypeDateTime>()},
+                {"field", DB::make_intrusive<DataTypeString>()},
+                {"value", DB::make_intrusive<DataTypeString>()},
+                {"a", DB::make_intrusive<DataTypeUInt8>()},
+                {"b", DB::make_intrusive<DataTypeDate>()},
+                {"foo", DB::make_intrusive<DataTypeString>()},
                 {"is_value", DataTypeFactory::instance().get("Bool")},
-                {"uuid_col", std::make_shared<DataTypeUUID>()},
-                {"lc_uuid_col", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUUID>())},
-                {"arr", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt8>())},
+                {"uuid_col", DB::make_intrusive<DataTypeUUID>()},
+                {"lc_uuid_col", DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeUUID>())},
+                {"arr", DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt8>())},
             }),
         TableWithColumnNamesAndTypes(
             createDBAndTable("table2"),
             {
-                {"num", std::make_shared<DataTypeUInt8>()},
-                {"attr", std::make_shared<DataTypeString>()},
+                {"num", DB::make_intrusive<DataTypeUInt8>()},
+                {"attr", DB::make_intrusive<DataTypeString>()},
             }),
         TableWithColumnNamesAndTypes(
             createDBAndTable("external_table"),
             {
-                {"ttt", std::make_shared<DataTypeUInt8>()},
+                {"ttt", DB::make_intrusive<DataTypeUInt8>()},
             }),
     };
 

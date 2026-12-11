@@ -55,7 +55,7 @@ void SerializationNullable::enumerateStreams(
         bool hide_null_map_subcolumn = type_nullable ? type_nullable->getNestedType()->hasSubcolumn("null") : false;
         settings.path.push_back(hide_null_map_subcolumn ? Substream::NullMapHidden : Substream::NullMap);
         auto null_map_data = SubstreamData(null_map_serialization)
-                                 .withType(type_nullable ? std::make_shared<DataTypeUInt8>() : nullptr)
+                                 .withType(type_nullable ? make_intrusive<DataTypeUInt8>() : nullptr)
                                  .withColumn(column_null_map)
                                  .withSerializationInfo(data.serialization_info);
 
@@ -238,7 +238,7 @@ void SerializationNullable::serializeForHashCalculation(const IColumn & column, 
 }
 
 template <typename ReturnType>
-ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
+ALWAYS_INLINE ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
 {
     try
     {
