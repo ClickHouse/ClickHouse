@@ -14,6 +14,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/castColumn.h>
 #include <base/StringViewHash.h>
 #include <base/arithmeticOverflow.h>
 
@@ -147,7 +148,8 @@ public:
         UInt64 start_value = 0;
         const auto has_start_value = arguments.size() >= 2;
         if (has_start_value)
-            start_value = arguments[1].column->getUInt(0);
+            /// `getUInt` of a `UInt128` or `UInt256` column keeps the low 64 bits, so a larger start value would be stored wrapped.
+            start_value = castColumnAccurate(arguments[1], std::make_shared<DataTypeUInt64>())->getUInt(0);
 
         zkutil::ZooKeeperPtr keeper = context->getZooKeeper();
 
