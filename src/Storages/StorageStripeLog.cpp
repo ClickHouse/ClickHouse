@@ -239,7 +239,7 @@ public:
         /// The rollback of an earlier failed write could fail too, and it is not retried until now.
         /// It has to succeed before the sizes of the files are saved: otherwise the leftovers
         /// of that write would be recorded as committed, and its rows would appear in the table.
-        /// It is done before the file is opened, because the truncation can replace the file.
+        /// It is done before the file is opened: an encrypted disk reads the size of the file when it opens it for appending.
         storage.file_checker.repair();
 
         return storage.disk->writeFile(storage.data_file_path, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Append);

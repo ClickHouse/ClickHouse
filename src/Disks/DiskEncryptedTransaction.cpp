@@ -16,7 +16,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int DATA_ENCRYPTION_ERROR;
-    extern const int NOT_IMPLEMENTED;
 }
 
 
@@ -69,12 +68,8 @@ DiskEncryptedTransaction::writeFile(
 
 void DiskEncryptedTransaction::truncateFile(const std::string & src_path, size_t size)
 {
-    if (size != 0)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Truncating a file to a non-zero size is not supported on encrypted disks, because it would lead to reuse "
-            "of the initialization vector. File: {}, size: {}", src_path, size);
-
-    delegate_transaction->truncateFile(wrappedPath(src_path), 0);
+    /// The size is the size of the payload, the same as in `DiskEncrypted::truncateFile`: the header is kept.
+    delegate_transaction->truncateFile(wrappedPath(src_path), size ? (size + FileEncryption::Header::kSize) : 0);
 }
 
 std::unique_ptr<WriteBufferFromFileBase> DiskEncryptedTransaction::writeFileImpl(

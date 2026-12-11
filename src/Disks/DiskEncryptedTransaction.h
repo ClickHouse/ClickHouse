@@ -235,7 +235,7 @@ public:
         return delegate_transaction->writeFileWithAutoCommit(wrapped_path, buf_size, mode, settings);
     }
 
-    /// Only truncation to zero is supported, see `DiskEncrypted::truncateFile`.
+    /// Truncate file to the target size (the size of the payload, without the header).
     void truncateFile(const std::string & src_path, size_t size) override;
 
 private:

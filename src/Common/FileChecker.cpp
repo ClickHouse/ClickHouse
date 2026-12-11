@@ -177,8 +177,7 @@ void FileChecker::repair()
                     throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Injecting memory limit exceeded while repairing the files");
             });
 
-            /// The truncation can fail: for example, an encrypted disk rewrites the retained prefix,
-            /// which needs free space for another copy of the file.
+            /// The truncation can fail, for example, on a disk over object storage.
             fiu_do_on(FailPoints::file_checker_repair_fail_truncating,
             {
                 throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault while truncating the file {}", path);

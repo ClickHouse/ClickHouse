@@ -11,8 +11,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # The rollback of a failed insert into a Log family table truncates the files back, and the truncation
-# can fail as well: for example, an encrypted disk rewrites the retained prefix of the file, which
-# needs free space. The files then keep the bytes of the failed insert. These bytes must never
+# can fail as well, for example, on a disk over object storage. The files then keep the bytes of the
+# failed insert. These bytes must never
 # become visible: neither by reading the table, nor after reloading it, nor by the next insert,
 # which has to finish the rollback before it records the sizes of the files.
 # `file_checker_repair_fail_truncating` makes the truncation in `FileChecker::repair` fail.
