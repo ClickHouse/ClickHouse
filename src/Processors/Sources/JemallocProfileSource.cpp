@@ -689,7 +689,7 @@ void pullProfileLines(
     WriteBuffer & out)
 {
     Block header;
-    header.insert({ColumnString::create(), std::make_shared<DataTypeString>(), "line"});
+    header.insert({ColumnString::create(), make_intrusive<DataTypeString>(), "line"});
     auto source = std::make_shared<JemallocProfileSource>(
         input_filename,
         std::make_shared<const Block>(std::move(header)),
