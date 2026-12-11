@@ -393,7 +393,8 @@ void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
 }
 
 static TopKThresholdCollectorPtr createThresholdCollector(
-    const TopKThresholdTrackerPtr & threshold_tracker, const Block & header, const SortDescription & sort_description, UInt64 limit)
+    const TopKThresholdTrackerPtr & threshold_tracker, const Block & header, const SortDescription & sort_description, UInt64 limit,
+    const SortingStep::TopKLimitBy * top_k_limit_by = nullptr)
 {
     if (!threshold_tracker || !limit || limit > TopKThresholdCollector::max_limit)
         return nullptr;
@@ -404,11 +405,19 @@ static TopKThresholdCollectorPtr createThresholdCollector(
         return nullptr;
 
     /// Buffered chunks keep the source block's LowCardinality dictionaries, and a tighter threshold makes the sort buffer more of them.
+    /// Below a `LIMIT BY` the sort has no limit and buffers a chunk of every block anyway.
     for (const auto & column : header)
-        if (anyInTypeTree(*column.type, [](const IDataType & type) { return type.lowCardinality() || isDynamic(type) || isObject(type); }))
+        if (!top_k_limit_by && anyInTypeTree(*column.type, [](const IDataType & type) { return type.lowCardinality() || isDynamic(type) || isObject(type); }))
             return nullptr;
 
-    return std::make_shared<TopKThresholdCollector>(threshold_tracker, sort_column_description, limit);
+    if (!top_k_limit_by)
+        return std::make_shared<TopKThresholdCollector>(threshold_tracker, sort_column_description, limit);
+
+    ColumnNumbers group_columns;
+    for (const auto & column : top_k_limit_by->columns)
+        group_columns.push_back(header.getPositionByName(column));
+    return std::make_shared<TopKThresholdCollector>(
+        threshold_tracker, sort_column_description, limit, std::move(group_columns), top_k_limit_by->group_length);
 }
 
 void SortingStep::finishSorting(
@@ -563,13 +572,17 @@ void SortingStep::fullSortStreams(
     const UInt64 limit_,
     const bool skip_partial_sort,
     TopKThresholdTrackerPtr threshold_tracker,
-    const bool sort_totals)
+    const bool sort_totals,
+    const TopKLimitBy * top_k_limit_by)
 {
     const auto sorted_stream_type = sort_totals ? QueryPipelineBuilder::StreamType::Totals : QueryPipelineBuilder::StreamType::Main;
 
     if (!skip_partial_sort || limit_)
     {
-        auto threshold_collector = createThresholdCollector(threshold_tracker, pipeline.getHeader(), result_sort_desc, limit_);
+        auto threshold_collector = top_k_limit_by
+            ? createThresholdCollector(
+                top_k_limit_by->threshold_tracker, pipeline.getHeader(), result_sort_desc, top_k_limit_by->limit, top_k_limit_by)
+            : createThresholdCollector(threshold_tracker, pipeline.getHeader(), result_sort_desc, limit_);
 
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
@@ -616,7 +629,9 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescriptio
     scatterByPartitionIfNeeded(pipeline);
     scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::Scatter));
 
-    fullSortStreams(pipeline, sort_settings, result_sort_desc, limit_, skip_partial_sort, threshold_tracker);
+    fullSortStreams(
+        pipeline, sort_settings, result_sort_desc, limit_, skip_partial_sort, threshold_tracker, /*sort_totals=*/ false,
+        top_k_limit_by ? &*top_k_limit_by : nullptr);
 
     addPerStreamLimitByIfNeeded(pipeline, result_sort_desc);
 
@@ -965,6 +980,7 @@ QueryPlanStepPtr SortingStep::clone() const
     cloned->use_buffering = use_buffering;
     cloned->apply_virtual_row_conversions = apply_virtual_row_conversions;
     cloned->threshold_tracker = threshold_tracker;
+    cloned->top_k_limit_by = top_k_limit_by;
     cloned->limit_by_columns = limit_by_columns;
     cloned->limit_by_group_length = limit_by_group_length;
     cloned->limit_by_group_offset = limit_by_group_offset;

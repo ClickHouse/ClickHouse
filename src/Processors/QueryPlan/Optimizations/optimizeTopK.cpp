@@ -9,6 +9,7 @@
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -41,9 +42,16 @@ static UInt64 topKPlanHash(
     const DataTypePtr & sort_column_type,
     size_t num_sort_columns,
     size_t limit,
-    const SortColumnDescription & sort_col_desc)
+    const SortColumnDescription & sort_col_desc,
+    const LimitByStep * limit_by_step = nullptr)
 {
     SipHash hash;
+    if (limit_by_step)
+    {
+        hash.update(limit_by_step->getGroupLength());
+        for (const auto & column : limit_by_step->getColumns())
+            hash.update(column);
+    }
     hash.update(sort_column_name);
     const String type_name = sort_column_type->getName();
     hash.update(type_name);
@@ -155,14 +163,16 @@ struct TopKForRead
 }
 
 /// Decides whether the `minmax` index and the `__topKFilter` serve the top-K of a `MergeTree` read. `has_filter_step` and
-/// `steps_depend_on_block` describe the steps between the sort and the read. The tracker is created only for a read
-/// in this process: neither it nor the filter can be serialized.
+/// `steps_depend_on_block` describe the steps between the sort and the read, and `limit_by_step` is the `LIMIT BY` above
+/// the sort, or null. The tracker is created only for a read in this process: neither it nor the filter can be
+/// serialized.
 static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
     const ColumnWithTypeAndName & sort_column,
     const SortColumnDescription & sort_col_desc,
     size_t num_sort_columns,
     size_t limit,
     bool has_filter_step,
+    const LimitByStep * limit_by_step,
     bool steps_depend_on_block,
     bool plan_will_be_shipped,
     const TopKReadFacts & facts,
@@ -182,8 +192,8 @@ static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
     /// `where_clause == false`, `MergeTreeDataSelectExecutor` enables `perform_top_k_optimization` and narrows
     /// the read to the top-K marks before the policy runs: the policy then discards the rows in those marks
     /// and the query returns fewer rows than the `LIMIT` - or none at all - even though later marks hold rows
-    /// the policy keeps.
-    const bool where_clause = has_filter_step || facts.prewhere_info || facts.row_level_filter;
+    /// the policy keeps. A `LIMIT BY` discards rows of those marks too.
+    const bool where_clause = has_filter_step || facts.prewhere_info || facts.row_level_filter || limit_by_step;
 
     /// The stamp of a plan shipped to workers serves only to select the top-K granules before the read is split, which
     /// a `WHERE` prevents. It would then only cost the read the query condition cache: its key is salted, or turned off
@@ -258,7 +268,8 @@ static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
         info.rows_equal_to_threshold_dropped = std::make_shared<std::atomic<bool>>(false);
 
     /// Used by `updateQueryConditionCache` to partition QCC entries by TopK plan.
-    info.condition_hash = topKPlanHash(info.column_name, info.data_type, info.num_sort_columns, info.limit_n, sort_col_desc);
+    info.condition_hash
+        = topKPlanHash(info.column_name, info.data_type, info.num_sort_columns, info.limit_n, sort_col_desc, limit_by_step);
 
     return TopKForRead{std::move(info), use_index, use_dynamic_filter};
 }
@@ -312,6 +323,34 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
         return 0;
 
     node = node->children.front();
+
+    /// `ORDER BY ... LIMIT n BY columns LIMIT m`. The sort has no limit, and its `TopKThresholdCollector`
+    /// publishes the threshold from the rows that the `LIMIT BY` keeps.
+    const auto * limit_by_step = limit_step ? typeid_cast<const LimitByStep *>(node->step.get()) : nullptr;
+    if (limit_by_step)
+    {
+        if (limit_by_step->getGroupOffset() || !limit_by_step->getGroupLength() || limit_by_step->alwaysReadTillEnd()
+            || limit_by_step->getGroupLength() > TopKThresholdCollector::max_group_length || node->children.size() != 1)
+            return 0;
+        node = node->children.front();
+
+        if (const auto * before_limit_by_step = typeid_cast<const ExpressionStep *>(node->step.get()))
+        {
+            const auto & before_limit_by = before_limit_by_step->getExpression();
+            if (before_limit_by.hasArrayJoin() || node->children.size() != 1)
+                return 0;
+
+            /// The collector reads the `LIMIT BY` columns from the blocks of the sort.
+            for (const auto & column : limit_by_step->getColumns())
+            {
+                const auto * column_node = before_limit_by.tryFindInOutputs(column);
+                if (!column_node || column_node->type != ActionsDAG::ActionType::INPUT)
+                    return 0;
+            }
+            node = node->children.front();
+        }
+    }
+
     auto * sorting_step = typeid_cast<SortingStep *>(node->step.get());
     if (!sorting_step)
         return 0;
@@ -396,6 +435,10 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
 
     const auto & sort_col_desc = sort_description.front();
 
+    /// Only the collector publishes a threshold for `LIMIT BY`.
+    if (limit_by_step && !TopKThresholdCollector::isSupportedType(*sort_column.type))
+        return 0;
+
     const ColumnWithTypeAndName read_sort_column{sort_column.type, sort_column_name};
 
     /// The steps between the sort and the read. The filters of the read itself are checked with the read.
@@ -411,7 +454,7 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
         const auto prewhere_info = source_step ? source_step->getPrewhereInfo() : nullptr;
         const auto row_level_filter = source_step ? source_step->getRowLevelFilter() : nullptr;
         if (steps_depend_on_block || (prewhere_info && dependsOnItsBlock(prewhere_info->prewhere_actions))
-            || (row_level_filter && dependsOnItsBlock(row_level_filter->actions)))
+            || (row_level_filter && dependsOnItsBlock(row_level_filter->actions)) || limit_by_step)
             return 0;
         return tryTopKForFormatSource(
             node->step.get(), sorting_step, sort_column, sort_column_name, sort_col_desc, num_sort_columns, n, settings);
@@ -439,12 +482,16 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
         .prewhere_info = read_from_mergetree_step->getPrewhereInfo(),
         .row_level_filter = read_from_mergetree_step->getRowLevelFilter()};
     auto top_k = prepareTopKForMergeTreeRead(
-        read_sort_column, sort_col_desc, num_sort_columns, n, filter_step != nullptr, steps_depend_on_block, plan_will_be_shipped, facts, settings);
+        read_sort_column, sort_col_desc, num_sort_columns, n, filter_step != nullptr, limit_by_step, steps_depend_on_block, plan_will_be_shipped,
+        facts, settings);
     if (!top_k)
         return 0;
 
     /// `installTopKDynamicFilter` adds the `__topKFilter` to the PREWHERE later, after `optimizePrewhere`.
-    if (top_k->info.threshold_tracker)
+    if (top_k->info.threshold_tracker && limit_by_step)
+        sorting_step->setTopKLimitBy(
+            {top_k->info.threshold_tracker, limit_by_step->getColumns(), limit_by_step->getGroupLength(), n});
+    else if (top_k->info.threshold_tracker)
         sorting_step->setTopKThresholdTracker(top_k->info.threshold_tracker);
     read_from_mergetree_step->setTopKColumn(top_k->info);
 

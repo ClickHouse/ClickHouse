@@ -1,0 +1,43 @@
+one group has the least values
+0
+300
+301
+302
+303
+304
+305
+306
+307
+308
+threshold skips marks
+06100_limit_1_by	1
+06100_limit_2_by	1
+two rows of each group
+0
+1
+100
+101
+200
+group is not a column of the sort
+0
+300
+302
+streams share the groups
+0
+300
+301
+302
+303
+304
+305
+306
+307
+308
+desc offset
+699
+698
+697
+696
+negative zero is in the group of zero
+0
+1000
