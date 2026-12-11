@@ -319,6 +319,13 @@ public:
             if (name.empty() || name == "." || name == "..")
                 continue;
 
+            /// A name is one component of a path. With a separator in it, the entry would be a file of another directory.
+            if (name.contains('/'))
+                throw Exception(ErrorCodes::SFTP_ERROR,
+                    "SFTP server {} has returned the name '{}' in the listing of the directory '{}': "
+                    "the name of a file cannot have a slash",
+                    description, name, path);
+
             SFTPFileAttributes entry = convertAttributes(*attributes, sftp->version);
             entry.name = name;
 
