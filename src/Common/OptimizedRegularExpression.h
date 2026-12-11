@@ -150,7 +150,7 @@ public:
         out_required_substring_is_prefix = required_substring_is_prefix;
     }
 
-    /// RE2 compiles no larger program, but it would parse the whole pattern first.
+    /// RE2 parses the whole pattern before it checks the compiled program against `max_mem`.
     static constexpr size_t max_pattern_size = re2::RE2::Options::kDefaultMaxMem;
 
     /// analyze function will extract the longest string literal or multiple alternative string literals from regexp for pre-checking if
