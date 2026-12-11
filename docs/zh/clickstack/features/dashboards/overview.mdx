@@ -7,21 +7,17 @@ doc_type: 'guide'
 keywords: ['clickstack', '仪表盘', '可视化', '监控', '可观测性']
 ---
 
-import { Image } from "/snippets/zh/components/Image.jsx";
-
 import Tagging from '/snippets/zh/_clickstack_tagging.mdx';
 
-ClickStack 支持事件可视化，并在 ClickStack UI (HyperDX) 中内置了图表功能。这些图表可以添加到仪表盘中，与其他用户共享。
+ClickStack 支持事件可视化，并在 ClickStack 用户界面 中内置了图表功能。这些图表可以添加到仪表盘中，与其他用户共享。
 
-可视化可以基于链路追踪、指标、日志或任何用户定义的 wide 事件 schema 创建。
+可视化可以基于链路追踪、指标、日志或任何用户定义的宽事件 schema 创建。
 
-<div id="creating-visualizations">
-  ## 创建可视化
-</div>
+## 创建可视化 {#creating-visualizations}
 
-HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trace 和日志可视化，便于快速创建用于数据分析的可视化内容。该界面在创建仪表盘时也会复用。下面将介绍如何使用 Chart Explorer 创建可视化。
+ClickStack 用户界面中的 **Chart Explorer** 界面可让你按时间维度将指标、链路追踪 和日志可视化，便于快速创建用于数据分析的可视化内容。该界面在创建仪表盘时也会复用。下面将介绍如何使用 Chart Explorer 创建可视化。
 
-每个可视化都从选择**数据源**开始，然后选择**指标**，并可按需添加**过滤表达式**和 **group by** 字段。从概念上讲，HyperDX 中的可视化在底层对应的是 SQL `GROUP BY` 查询——你需要定义要在所选维度上聚合的指标。
+每个可视化都从选择**数据源**开始，然后选择**指标**，并可按需添加**过滤表达式**和 **group by** 字段。从概念上讲，ClickStack 用户界面中的可视化在底层对应的是 SQL `GROUP BY` 查询——你需要定义要在所选维度上聚合的指标。
 
 <Tip>
   **AI 驱动的图表生成**
@@ -37,13 +33,17 @@ HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trac
   <Step title="前往 Chart Explorer" id="navigate-chart-explorer">
     从左侧菜单中选择 `Chart Explorer`。
 
-    <Image img="/images/use-cases/observability/clickstack-visualization-1.webp" alt="Chart Explorer" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Chart Explorer](/images/use-cases/observability/clickstack-visualization-1.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="创建可视化" id="create-visualization">
     在下面的示例中，我们绘制按服务名称区分的平均请求耗时随时间变化的图表。这要求用户指定一个指标、一列 (可以是 SQL 表达式) 以及一个聚合字段。
 
-    从顶部菜单中选择 `Line/Bar` 可视化类型，然后选择 `Traces` 数据集 (如果使用 [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)，则选择 `Demo Traces`) 。填写以下值：
+    从顶部菜单中选择 `Time Series` 可视化类型，然后选择 `Traces` 数据集 (如果使用 [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)，则选择 `Demo Traces`) 。填写以下值：
 
     * 指标：`Average`
     * 列：`Duration/1000`
@@ -51,20 +51,32 @@ HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trac
     * Group By：`ServiceName`
     * 别名：`Average Time`
 
-    <Image img="/images/use-cases/observability/clickstack-visualization-2.webp" alt="Simple visualization" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Simple visualization](/images/use-cases/observability/clickstack-visualization-2.webp)
+      </Frame>
+    </div>
 
     请注意，你既可以使用 SQL `WHERE` 子句，也可以使用 Lucene 语法来过滤事件，并设置事件可视化的时间范围。还支持多个数据系列。
 
     例如，添加过滤器 `ServiceName:"frontend"`，按 `frontend` 服务进行过滤。点击 `Add Series`，添加第二个表示事件数量随时间变化的数据系列，并将别名设为 `Count`。
 
-    <Image img="/images/use-cases/observability/clickstack-visualization-3.webp" alt="Simple visualization 2" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Simple visualization 2](/images/use-cases/observability/clickstack-visualization-3.webp)
+      </Frame>
+    </div>
 
-    若要基于现有数据系列创建一个类似的新数据系列，你可以直接复制，而不必从头开始。点击某个数据系列行上的复制图标 (`Duplicate series`)，即可在其正下方插入一个副本。副本会保留原数据系列的设置，例如指标、列和过滤器。然后你只需修改不同的字段 (例如聚合方式) ，并为副本设置自己的别名。在所有支持多个数据系列 的地方都可以使用复制功能。对于仅允许一个数据系列 的可视化类型，例如 `数值`、`Pie` 和 `Heatmap`，则会隐藏该功能。
+    若要基于现有数据系列创建一个类似的新数据系列，你可以直接复制，而不必从头开始。点击某个数据系列行上的复制图标 (`Duplicate series`)，即可在其正下方插入一个副本。副本会保留原数据系列的设置，例如指标、列和过滤器。然后你只需修改不同的字段 (例如聚合方式) ，并为副本设置自己的别名。在所有支持多个数据系列 的地方都可以使用复制功能。对于仅允许一个数据系列 的可视化类型，例如 `Number`、`Pie` 和 `Heatmap`，则会隐藏该功能。
 
-    <Image img="/images/use-cases/observability/clickstack-duplicate-series.webp" alt="The Duplicate series copy icon and its tooltip on a chart series row" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![The Duplicate series copy icon and its tooltip on a chart series row](/images/use-cases/observability/clickstack-duplicate-series.webp)
+      </Frame>
+    </div>
 
     <Note>
-      可以基于任何数据源创建可视化——无论是指标、trace 还是日志。ClickStack 将这些统一视为宽事件。任何**数值列**都可以按时间绘制成图，而**字符串**、**日期**或**数值**列都可用于分组。
+      可以基于任何数据源创建可视化——无论是指标、链路追踪 还是日志。ClickStack 将这些统一视为宽事件。任何**数值列**都可以按时间绘制成图，而**字符串**、**日期**或**数值**列都可用于分组。
 
       这种统一方式使你能够基于一致且灵活的模型，跨不同类型的遥测数据构建仪表盘。
     </Note>
@@ -72,12 +84,12 @@ HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trac
 </Steps>
 
 <div id="creating-dashboards">
-  ## 创建仪表盘
+  ## 创建仪表盘 {#creating-dashboards}
 </div>
 
 仪表盘可用于将相关的可视化分组，让您能够并排比较指标并分析规律，从而识别系统中潜在的根因。这些仪表盘既可用于临时调查，也可保存下来用于持续监控。
 
-可以在仪表盘级别应用全局过滤器，并自动传递到该仪表盘中的所有可视化。这使您能够在各个图表之间进行一致的下钻，并简化跨服务和不同遥测类型的事件关联。
+可以在仪表盘级别应用全局过滤器，并自动传递到该仪表盘中通过图表构建器创建的可视化。这使您能够在各个图表之间进行一致的下钻，并简化跨服务和不同遥测类型的事件关联。
 
 下面我们将使用日志和 trace 数据源创建一个包含两个可视化的仪表盘。如指南 [&quot;远程演示数据集&quot;](/zh/clickstack/example-datasets/remote-demo-data) 所述，这些步骤可以在 [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) 上复现，也可以通过连接到托管在 [sql.clickhouse.com](https://sql.clickhouse.com) 上的数据集在本地复现。
 
@@ -85,13 +97,17 @@ HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trac
   <Step title="前往仪表盘" id="navigate-dashboards">
     在左侧菜单中选择 `Dashboards`。然后点击 `New Dashboard`，创建临时仪表盘或已保存的仪表盘。
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-1.webp" alt="创建仪表盘" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![创建仪表盘](/images/use-cases/observability/hyperdx-dashboard-1.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="创建可视化——按服务查看平均请求耗时" id="create-a-tile">
     选择 `Add New Tile`，打开可视化创建面板。
 
-    在顶部菜单中选择 `Line/Bar` 可视化类型，然后选择 `Traces` 数据集 (如果使用 [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)，则选择 `Demo Traces`) 。填写以下值，以创建一个按服务名称展示平均请求耗时随时间变化的图表：
+    在顶部菜单中选择 `Time Series` 可视化类型，然后选择 `Traces` 数据集 (如果使用 [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)，则选择 `Demo Traces`) 。填写以下值，以创建一个按服务名称展示平均请求耗时随时间变化的图表：
 
     * 图表名称：`Average duration by service`
     * 指标：`Average`
@@ -102,17 +118,25 @@ HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trac
 
     点击 `Save` 之前，先点击 **play** 按钮。
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-2.webp" alt="创建仪表板可视化" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![创建仪表板可视化](/images/use-cases/observability/hyperdx-dashboard-2.webp)
+      </Frame>
+    </div>
 
     调整可视化大小，使其占满仪表板的整个宽度。
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-3.webp" alt="包含可视化内容的仪表板" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![包含可视化内容的仪表板](/images/use-cases/observability/hyperdx-dashboard-3.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="创建可视化——按服务查看事件随时间的变化" id="create-a-tile-2">
     选择 `Add New Tile` 打开可视化创建面板。
 
-    从顶部菜单中选择 `Line/Bar` 可视化类型，然后选择 `Logs` 数据集 (如果使用 [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)，则选择 `Demo Logs`) 。填写以下值，以创建一个按服务名称展示事件计数随时间变化的图表：
+    从顶部菜单中选择 `Time Series` 可视化类型，然后选择 `Logs` 数据集 (如果使用 [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)，则选择 `Demo Logs`) 。填写以下值，以创建一个按服务名称展示事件计数随时间变化的图表：
 
     * 图表名称：`Event count by service`
     * 指标：`Count of Events`
@@ -122,86 +146,136 @@ HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trac
 
     点击 `Save` 前，先点击 **play** 按钮。
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-4.webp" alt="仪表板可视化 2" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![仪表板可视化 2](/images/use-cases/observability/hyperdx-dashboard-4.webp)
+      </Frame>
+    </div>
 
     调整可视化大小，使其占满整个仪表板宽度。
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-5.webp" alt="带可视化内容的仪表板 2" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![带可视化内容的仪表板 2](/images/use-cases/observability/hyperdx-dashboard-5.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="为 span 耗时添加热力图卡片" id="create-a-tile-heatmap">
-    热力图卡片会将落入每个 (时间、值) bucket 的事件数绘制成彩色网格。当你想查看某个分布随时间变化的**形态**，而不只是平均值或某一个百分位数时，应使用热力图。延迟热力图能够揭示双峰耗时模式、慢尾聚集或突发扩散，而这些现象在线图中往往会被平均掉。
+    热力图卡片以彩色网格的形式，展示落入每个 (时间, 值) 桶中的事件数量。如果您不仅想了解平均值或单个百分位数，还想查看分布随时间变化的**形态**，就应使用热力图。延迟热力图能够揭示双峰耗时模式、慢尾聚集或突发的离散情况，而这些特征在折线图中会被平均值掩盖。
 
-    要添加热力图卡片：
+    新建的热力图默认处于 **Distribution** 模式，下面的步骤即基于该模式。如需针对日志或指标绘制热力图，请参阅 [Series 模式](#heatmap-series-mode)。
+
+    添加热力图卡片的步骤如下：
 
     1. 选择 `Add New Tile`。
-    2. 从顶部菜单中选择 `Heatmap` 可视化类型。数据源下拉列表只会显示[source type is `Traces`](/zh/clickstack/managing/config#traces) 的数据源。日志、指标和 session 数据源会被过滤掉，因为热力图需要 span 耗时列，而这只有 traces 数据源才提供。
-    3. 按名称选择任意一个 traces 数据源。名称本身是任意的，关键在于类型。
+    2. 在顶部菜单中选择 `Heatmap` 可视化类型。数据源下拉列表仅显示 [source 类型为 `Traces`](/zh/clickstack/managing/config#traces) 的数据源，因为分布热力图需要跨度耗时列，而只有链路追踪数据源提供该列。
+    3. 按名称选择任一链路追踪数据源。名称本身可以任意设置，起作用的只有类型。
 
-    选择数据源后，热力图会预填以下内容：
+    选择数据源后，热力图会在编辑器中预填两个输入项：
 
-    * **Value**：该数据源的 `Duration Expression`，并按当前显示单位进行缩放 (例如 `(Duration)/1e6`，将每个事件的 span 耗时从纳秒转换为毫秒)
-    * **Count**：`count()`
+    * **Value** (y 轴) ：数据源的 `Duration Expression`，并按当前显示单位换算 (例如 `(Duration)/1e6`，将每个事件的跨度耗时从纳秒转换为毫秒)
+    * **Count** (颜色深浅) ：`count()`
 
-    4. 设置图表名称，并使用 `Where` 将热力图限定到你想观察其性能的特定服务或一组操作。
-    5. 调整时间范围以匹配你关注的时间段。较大的时间范围可以揭示分布偏移和双峰延迟模式，而较短的时间窗口可能会掩盖这些现象。
+    4. 设置图表名称，并通过 `Where` 将热力图限定在您希望观察性能的特定服务或一组操作上。
+    5. 调整时间范围，使其覆盖所关注的时段。较宽的时间范围能够揭示较短窗口可能掩盖的分布变化和双峰延迟模式。
 
-    下面的示例展示了一个服务在 24 小时时间窗口内的情况，其 span 耗时的快路径和慢路径清晰地分离成两条水平带。
+    下面的示例展示了单个服务在 24 小时窗口内的情况，其跨度耗时的快速路径和慢速路径清晰地分成了两条水平带。
 
-    如需进一步自定义热力图，请点击 **Display Settings** 打开抽屉面板，以设置 **Scale** (Log 或 Linear) 、**Value** 和 **Count** 表达式。完整选项列表记录在 Event Deltas 页面的 [Customize the heatmap](/zh/clickstack/features/event-deltas#customize) 中。这里复用了同一个抽屉面板。
+    如需更改 y 轴标度，请点击 **Display Settings**，并将 **Y axis scale** 设置为 **Log** 或 **Linear**。
 
     点击 `Run` 预览图表，然后点击 `Save`。
 
-    <Image img="/images/clickstack/dashboards/heatmap-tile-editor.webp" alt="已预填 span 耗时默认值、ServiceName payment 过滤条件和 Display Settings 按钮的热力图卡片编辑器" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![热力图卡片编辑器，已预填跨度耗时默认值、ServiceName payment 过滤条件以及 Display Settings 按钮](/images/clickstack/dashboards/heatmap-tile-editor.webp)
+      </Frame>
+    </div>
 
-    保存后的卡片会在仪表盘上渲染为热力图。将鼠标悬停在任意单元上，即可查看 bucket 边界和事件数。
+    保存后，该卡片会在仪表盘上渲染为热力图。将鼠标悬停在任一单元上，即可查看桶边界和事件数量。
 
-    <Image img="/images/clickstack/dashboards/heatmap-tile-rendered.webp" alt="显示 payment 服务在 24 小时内 span 耗时分布的热力图仪表盘卡片" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![仪表盘中的热力图卡片，显示 payment 服务 24 小时内的跨度耗时分布](/images/clickstack/dashboards/heatmap-tile-rendered.webp)
+      </Frame>
+    </div>
 
     <Tip>
-      **每个热力图会执行两条 ClickHouse 查询**
+      **每个分布热力图对应两个 ClickHouse 查询**
 
-      热力图会按顺序执行两条查询：先执行一个较小的**边界查询**来确定值范围，再执行一个**热力图查询**来统计每个 bucket 中的事件数。如果你想查看或复制它们，这两条查询都可以在编辑器的 **Generated SQL** 下看到。
+      分布热力图会依次运行两个查询：先运行一个小型**范围查询**来确定值的范围，再运行**热力图查询**来统计每个桶中的事件数。如需检查或复制这两个查询，可在编辑器的 **Generated SQL** 下查看。
     </Tip>
 
-    #### 下钻到 Event Deltas
+#### 下钻到事件差异 {#heatmap-tile-drilldown}
 
-    点击已渲染热力图卡片中的任意单元，即可打开 **View in Event Deltas** 操作。
+    点击已渲染的分布热力图卡片上的任一单元，即可调出 **View in Event Deltas** 操作。
 
-    <Image img="/images/clickstack/dashboards/heatmap-tile-drilldown.webp" alt="点击热力图单元后显示 View in Event Deltas 操作" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![点击热力图单元后显示 View in Event Deltas 操作](/images/clickstack/dashboards/heatmap-tile-drilldown.webp)
+      </Frame>
+    </div>
 
-    选择它后，会打开 [Event Deltas](/zh/clickstack/features/event-deltas) 视图，并带入该卡片的数据源、`Where` 子句和时间范围。在那里，你可以交互式检查同一分布，按 attribute 切分以查看慢 spans 与快 spans 的差异，并查看任意单元背后的各个 spans，而无需手动重新构建查询。
+    选择该操作后，将打开 [事件差异](/zh/clickstack/features/event-deltas) 视图，并沿用该卡片的数据源、`Where` 子句和时间范围。在该视图中，您可以交互式地查看同一分布，按属性切分以找出慢速 span 与快速 span 的差异，还可以检查任一单元背后的各个 span，无需手动重建查询。
+
+#### Series 模式 {#heatmap-series-mode}
+
+    将热力图从 **Distribution** 模式切换为 **Series** 模式后，每个分组各绘制一行：选择一种聚合方式 (例如 `Count of Events`) 和一个 **Group By** 表达式 (例如 `ServiceName`) 即可。Series 模式适用于链路追踪、日志和指标数据源。
+
+    当 group-by 返回的数据系列过多时，热力图仅显示峰值最高的若干数据系列，同时卡片工具栏中会出现一个警告图标，提示有多少数据系列被隐藏。
   </Step>
 
   <Step title="筛选仪表板" id="filter-dashboards">
-    可在仪表板级别应用 Lucene 或 SQL 过滤器以及时间范围，这些设置会自动同步到所有可视化中。
+    可在仪表板级别应用 Lucene 或 SQL 过滤器以及时间范围，这些设置会自动同步到所有通过图表构建器创建的可视化中。原始 SQL 可视化仅在其查询使用了[查询参数](/zh/clickstack/features/dashboards/sql-visualizations#query-parameters)和[宏](/zh/clickstack/features/dashboards/sql-visualizations#macros)时才会应用这些设置。
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-filter.webp" alt="带筛选条件的仪表板" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![带筛选条件的仪表板](/images/use-cases/observability/hyperdx-dashboard-filter.webp)
+      </Frame>
+    </div>
 
     为演示这一点，请将 Lucene 过滤器 `ServiceName:"frontend"` 应用到仪表板，并将时间窗口调整为最近 3 小时。注意，此时所有可视化都只显示来自 `frontend` 服务的数据。
 
     仪表板会自动保存。要设置仪表板名称，请选中标题并进行修改，然后点击 `Save Name`。
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-save.webp" alt="保存仪表板" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![保存仪表板](/images/use-cases/observability/hyperdx-dashboard-save.webp)
+      </Frame>
+    </div>
   </Step>
 </Steps>
 
-<div id="dashboards-editing-visualizations">
-  ## 仪表盘 - 编辑可视化
-</div>
+## 仪表盘 - 编辑可视化 {#dashboards-editing-visualizations}
 
 要删除、编辑或复制可视化，请将鼠标悬停在其上，然后使用相应的操作按钮。
 
-<Image img="/images/use-cases/observability/hyperdx-dashboard-edit.webp" alt="编辑仪表盘" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![仪表盘编辑](/images/use-cases/observability/hyperdx-dashboard-edit.webp)
+  </Frame>
+</div>
+
+### 卡片描述 {#tile-descriptions}
+
+如需说明某个卡片展示的内容，请在仪表盘卡片编辑器 (而非 Chart Explorer) 中，在 **Chart Name** 旁边填写 **描述**。在仪表盘上，描述会以工具提示的形式显示，悬停在卡片标题旁的信息图标上即可查看。也可以通过 [API](/zh/clickstack/api-reference) 设置描述。
 
 <div id="tile-display-settings">
-  ### 卡片显示设置
+  ### 卡片显示设置 {#tile-display-settings}
 </div>
 
 每个卡片都有一个 **Display Settings** 抽屉，用于控制其数值的显示方式。在卡片编辑器中点击 **Display Settings** 即可打开。可用选项取决于可视化类型。
 
+#### 堆叠折线与线条插值 {#line-interpolation}
+
+`Time Series` 卡片可以显示为折线图、堆叠条形图或堆叠折线图，可通过图表预览上方的显示切换器进行选择。堆叠折线图既能展示总量，也能展示每个数据系列各自的占比。当图表开启与上一周期的对比时，堆叠折线图不可用。
+
+对于折线图和堆叠折线图，可在 **Display Settings** 中通过 **Line interpolation** 设置线条连接数据点的方式：**Smooth**、**Linear** 或 **Step**。**Step** 适用于呈离散跳变的值，例如运行中的副本数量。
+
+堆叠折线显示方式和线条插值也可以通过 [API](/zh/clickstack/api-reference) 进行设置。
+
 <div id="number-tile-color">
-  #### 数值卡片颜色
+  #### 数值卡片颜色 {#number-tile-color}
 </div>
 
 数值卡片支持从精选图表调色板中选择静态 **颜色**。选中数值卡片后，打开 **Display Settings**，使用 **颜色** 控件 (为实现无障碍访问，该控件标注为 **数值卡片颜色**) 选择色块；或者清除选择，以使用默认文本颜色。
@@ -237,15 +311,17 @@ HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trac
 
 同一调色板还支持在同一抽屉中设置可选的 **颜色规则**：根据显示值评估有序条件 (最后匹配的规则生效) 。如果没有规则匹配，则应用静态颜色；若未设置静态颜色，则使用默认文本颜色。
 
-<div id="number-tile-background-chart">
-  #### 数值卡片背景图表
-</div>
+#### 数值卡片背景图表 {#number-tile-background-chart}
 
 数值卡片可以显示**背景图表**：即在数值后方绘制一条趋势迷你线图，让你一眼就能看出它在所选时间范围内的变化。这对 SLO 和错误预算卡片尤其有用，因为数值的变化趋势与当前读数同样重要。
 
 选中数值卡片后，打开 **Display Settings**，将 **Background chart** 设置为 **Line** 或 **Area** (也可设为 **None** 将其关闭) 。这条迷你线图来自卡片查询按时间分桶后的结果，因此无需额外配置。默认情况下，它会继承卡片颜色；如果想改用调色板中的特定颜色，可以设置 **Background color** 进行覆盖。
 
-<Image img="/images/clickstack/dashboards/number-tile-background-chart.webp" alt="数值卡片的 Display Settings 抽屉，其中 Background chart 设置为 Area" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![数值卡片的 Display Settings 抽屉，其中 Background chart 设置为 Area](/images/clickstack/dashboards/number-tile-background-chart.webp)
+  </Frame>
+</div>
 
 背景图表适用于查询构建器生成的数值卡片。Raw SQL 数值卡片只返回单个值，没有可用于分桶的时间维度，因此该选项会显示，但处于禁用状态。
 
@@ -253,12 +329,16 @@ HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trac
 
 选中表格卡片后，打开 **Display Settings** 并开启 **Alternate Row Background**。斑马纹仅影响视觉显示，因此它同时适用于查询构建器和 Raw SQL 表格卡片。
 
-<Image img="/images/clickstack/dashboards/table-tile-display-settings.webp" alt="表格卡片的 Display Settings 抽屉，其中已开启 Alternate Row Background" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![表格卡片的 Display Settings 抽屉，其中已开启 Alternate Row Background](/images/clickstack/dashboards/table-tile-display-settings.webp)
+  </Frame>
+</div>
 
 表格卡片在滚动时也会在表头与数据之间保留分隔线，因此列标题始终清晰可辨。
 
 <div id="api-number-tile-color">
-  #### 仪表盘 API：数值卡片颜色
+  #### 仪表盘 API：数值卡片颜色 {#api-number-tile-color}
 </div>
 
 通过外部 API (`POST` / `PUT` `/api/v2/dashboards`) 创建或更新仪表盘时，请将 builder 数值卡片配置中的 `color` 设为调色板标记。不支持原始十六进制值。
@@ -297,106 +377,261 @@ HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trac
 
 `color` 可接受上述 categorical 和语义列表中的任何标记 (例如 `chart-blue` 或 `chart-success`) 。可选的 `backgroundChart.color` 可使用相同的标记枚举覆盖迷你线图的颜色。有关身份验证和基础 URL，请参阅 [ClickStack API 参考文档](/zh/clickstack/api-reference)。
 
-<div id="dashboard-listing-search">
-  ## 仪表盘 - 列表与搜索
-</div>
+## 仪表盘 - 列表与搜索 {#dashboard-listing-search}
 
 可在仪表盘页面查看仪表盘。仪表盘按标签组织，并内置搜索和过滤功能，便于快速定位特定仪表盘。
 
 可以将仪表盘加入收藏，方便从侧边栏和列表页面顶部快速访问。收藏内容仅对各个用户单独保存。
 
-<Image img="/images/use-cases/observability/hyperdx-dashboard-search.webp" alt="仪表盘搜索" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![仪表盘搜索](/images/use-cases/observability/hyperdx-dashboard-search.webp)
+  </Frame>
+</div>
 
 <div id="tagging">
-  ## 仪表盘 - 标签
+  ## 仪表盘 - 标签 {#tagging}
 </div>
 
 <Tagging />
 
-<div id="custom-filters">
-  ## 自定义过滤器和变量
+## 自定义过滤器和变量 {#custom-filters}
+
+除了所有仪表盘上都可用的[自由文本过滤器](#filter-dashboards)之外，已保存的仪表盘还支持自定义过滤器和变量。这些过滤器和变量提供可复用的点选式控件，让仪表盘查看者无需手动编写表达式即可进行过滤。其值可以来自从某个 source 中查询的列、手动编写的列表、SQL 查询、Prometheus 标签值，或自由选择的键值条件。变量还可以决定卡片查询哪个数据源或连接。完整列表请参阅[过滤器类型](#filter-types)。
+
+<div className="ch-image-lg">
+  <Frame>
+    ![显示可用服务名称的服务下拉列表过滤器](/images/clickstack/dashboards/filter-dropdown.webp)
+  </Frame>
 </div>
-
-除了所有仪表盘上都可用的[自由文本过滤器](#filter-dashboards)之外，已保存的仪表盘还支持自定义下拉过滤器，其选项来自对 ClickHouse 的查询结果。这些过滤器提供可复用的点选式过滤控件，让仪表盘查看者无需手动编写表达式即可进行过滤。
-
-<Image img="/images/clickstack/dashboards/filter-dropdown.webp" alt="显示可用服务名称的服务下拉过滤器" size="lg" />
 
 每个过滤器都允许查看者选择一个或多个值，并对这些值执行以下一种或两种操作：
 
 * **广播** — 将所选内容作为过滤条件应用于匹配的卡片。无需更新卡片以引用该过滤器。
 * **变量** — 将所选内容以 `$variableName` 的形式提供给卡片查询，因此每个卡片可自行决定在何处以及如何使用该值。
 
-过滤器必须至少执行这两种操作中的一种。创建过滤器时，默认启用 广播。
+过滤器支持这两种操作中的哪一种，取决于其[类型](#filter-types)。**SQL 表达式值** 过滤器必须至少执行这两种操作中的一种，且默认启用广播。
 
 以下步骤演示如何为在[“创建仪表盘”](#creating-dashboards)部分中创建的仪表盘添加过滤器。
 
 <Steps>
   <Step title="打开“Edit 过滤器”对话框" id="open-edit-filters">
-    打开一个已保存的仪表盘，然后在工具栏中选择 **Edit 过滤器 and 变量**。
+    打开一个已保存的仪表盘，然后在工具栏中选择 **Edit filters and variables**。
 
-    <Image img="/images/clickstack/dashboards/edit-filters.webp" alt="仪表盘工具栏中的 Edit 过滤器 按钮" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![仪表盘工具栏中的 Edit 过滤器 按钮](/images/clickstack/dashboards/edit-filters.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="添加新过滤器" id="add-new-filter">
-    点击 **Add new filter**。通过填写 **Display Name**、选择 **数据源**，并输入 **Filter expression** 来配置过滤器；它可以是一个 SQL 列或表达式，其不同值将填充到下拉框中。点击 **Save filter**。
+    点击 **Add new filter**。选择一个 **Type** (本示例使用默认的 **SQL 表达式值**) ，然后通过填写 **Display name**、选择 **数据源**，并输入 **过滤表达式** 来配置过滤器；它可以是一个 SQL 列或表达式，其不同值将填充到下拉列表中。点击 **Save filter**。
 
-    例如，要为链路追踪数据添加服务过滤器，可选择 `Traces` 数据源，并将 `ServiceName` 用作过滤表达式。“Dropdown values filter”为可选项，可用于限制下拉框中显示的值。
+    例如，要为链路追踪数据添加服务过滤器，可选择 `Traces` 数据源，并将 `ServiceName` 用作过滤表达式。“下拉值筛选器”为可选项，可用于限制下拉列表中显示的值。
 
-    <Image img="/images/clickstack/dashboards/add-filter.webp" alt="包含 Display Name、数据源 和 Filter expression 字段的 Add filter 对话框" size="md" />
+    <div className="ch-image-md">
+      <Frame>
+        ![包含 Display Name、数据源 和 过滤表达式 字段的 Add filter 对话框](/images/clickstack/dashboards/add-filter.webp)
+      </Frame>
+    </div>
 
     同一对话框还可控制过滤器是否会[广播](#broadcast-filters)其值，以及是否[可作为变量使用](#dashboard-variables)，下文将对此进行说明。
 
     过滤器 模态框会显示该仪表盘上已配置的所有过滤器。你可以在这里编辑或删除现有过滤器，也可以添加更多过滤器。
 
-    <Image img="/images/clickstack/dashboards/saved-filters.webp" alt="显示已配置 Services 过滤器的 过滤器 模态框" size="md" />
+    <div className="ch-image-md">
+      <Frame>
+        ![显示已配置 Services 过滤器的 过滤器 模态框](/images/clickstack/dashboards/saved-filters.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="使用过滤器" id="use-filter">
-    关闭 过滤器 模态框。新的下拉过滤器会显示在搜索栏下方。点击它可查看可用值，然后选择一个值，以过滤仪表盘上的所有可视化内容。
+    关闭 过滤器 模态框。新的下拉列表过滤器会显示在搜索栏下方。点击它可查看可用值，然后选择一个值，以过滤仪表盘上的所有可视化内容。
 
-    <Image img="/images/clickstack/dashboards/filtered-dashboard.webp" alt="已按 frontend 服务过滤的仪表盘" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![已按 frontend 服务过滤的仪表盘](/images/clickstack/dashboards/filtered-dashboard.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="（可选）将过滤器值保存为默认值" id="save-default-filters">
     要将某个过滤器选择保存为仪表盘的默认值，请在仪表盘菜单中选择 **Save Query &amp; 过滤器 as Default**。此后，该仪表盘打开时将始终自动应用所选过滤器。若要重置，请在同一菜单中选择 **Remove Default Query &amp; 过滤器**。
 
-    <Image img="/images/clickstack/dashboards/save-filter-values.webp" alt="显示 Save Query and 过滤器 as Default 选项的仪表盘菜单" size="lg" />
+    时间范围也会一并保存，且始终保存为相对范围：仪表盘打开时将使用相同长度的时间范围 (例如过去 6 小时) ，并以当前时间为结束点。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![显示 Save Query and 过滤器 as Default 选项的仪表盘菜单](/images/clickstack/dashboards/save-filter-values.webp)
+      </Frame>
+    </div>
   </Step>
 </Steps>
 
 <Note>
-  自定义下拉过滤器适用于已保存的仪表盘。要查看这种用法的实际示例，请参阅 [Kubernetes 仪表盘](#kubernetes-dashboard)，其中为 pod (容器组) 、部署、节点名称、命名空间和集群提供了内置下拉过滤器。
+  自定义下拉列表过滤器适用于已保存的仪表盘。要查看这种用法的实际示例，请参阅 [Kubernetes 仪表盘](#kubernetes-dashboard)，其中为 pod (容器组) 、部署、节点名称、命名空间和集群提供了内置下拉列表过滤器。
 </Note>
 
+### 过滤器类型 {#filter-types}
+
+过滤器对话框中的 **Type** 选择器决定过滤器的值从何而来，以及这些值如何应用到各个卡片。
+
+| 类型                                         | 值的来源                                           | 广播      | 变量                                              |
+| ------------------------------------------ | ---------------------------------------------- | ------- | ----------------------------------------------- |
+| [SQL 表达式值](#sql-expression-values-filters) | 从某个 source 中查询得到的表达式的不同值                       | 可选，默认启用 | 可选                                              |
+| [静态值](#static-values-filters)              | 手动编写的列表                                        | 否       | 始终                                              |
+| [SQL 查询值](#sql-query-filters)              | SQL 查询结果的第一列                                   | 否       | 始终                                              |
+| [PromQL 标签值](#promql-label-filters)        | Prometheus 标签的值                                | 否       | 始终                                              |
+| [临时键和值](#adhoc-filters)                    | 基于一个或多个 source 的键和值构建的 `key operator value` 条件 | 始终      | 否                                               |
+| [数据源](#data-source-variables)              | 团队的 source                                     | 否       | 始终，作为 [source 引用](#source-connection-variables) |
+| [连接](#connection-variables)                | 团队的 ClickHouse 连接                              | 否       | 始终，作为[连接引用](#source-connection-variables)       |
+
+#### SQL 表达式值 {#sql-expression-values-filters}
+
+其下拉列表会列出所选 **Data source** 中 **Filter expression** 的不同值，还可通过 **Dropdown values filter** 进一步缩小范围。对于指标数据源，还需选择 **Metric type**。SQL 表达式值过滤器可以[广播](#broadcast-filters)其选中值，也可以[作为变量使用](#dashboard-variables)，或两者兼具。
+
+#### 静态值 {#static-values-filters}
+
+其下拉列表提供一组手动填写的值。在 **Options** 中逐个输入值并按 Enter。每个筛选条件最多可包含 1000 个选项。
+
+静态值筛选条件始终作为变量使用，不会广播，因此卡片需通过引用其变量来使用它，例如 `$__filter(SeverityText, $severity)`。它适用于未存储在列中的值，或固定的、人工整理的值列表。
+
+#### SQL 查询值 {#sql-query-filters}
+
+其下拉列表会列出 ClickHouse SQL 查询返回的第一列，顺序与查询返回行的顺序一致，最多 10,000 个值。需配置以下各项：
+
+* **连接** — 运行该查询所用的 ClickHouse 连接，或一个[连接变量](#connection-variables)。
+* **Source** — 可选。同一连接上的某个 source，或一个[数据源变量](#data-source-variables)。选定 source 后，查询可以使用 `$__sourceTable` 和 `$__filters`；后者会将仪表盘中针对该 source 选定的广播筛选条件应用到查询中，方式与[原始 SQL 卡片](/zh/clickstack/features/dashboards/sql-visualizations#dashboard-filter-macro)相同。
+* **SQL 查询** — 查询语句本身。可以使用[时间宏](/zh/clickstack/features/dashboards/sql-visualizations#time-filter-macros)，也可以引用仪表盘中的其他变量。编辑器会按仪表盘当前的时间范围预览查询返回的值。
+
+例如，以下查询会列出在仪表盘时间范围内有事件记录的服务，且仅限于 `environment` 筛选条件中选定的环境：
+
+```sql
+SELECT DISTINCT ServiceName
+FROM otel_logs
+WHERE $__timeFilter(TimestampTime)
+  AND $__filter(ResourceAttributes['deployment.environment'], $environment)
+ORDER BY ServiceName
+```
+
+SQL 查询值过滤器始终作为变量使用，从不广播。
+
+#### PromQL 标签值 {#promql-label-filters}
+
+<Note>
+  PromQL 支持目前处于预览阶段。在开源部署中，需为 API 设置 `ENABLE_PROMQL=true`、为应用设置 `NEXT_PUBLIC_ENABLE_PROMQL=true` 以启用该功能 (参见[可选功能](/zh/clickstack/managing/config#optional-features-and-deployment-modes)) ，并在采集器中启用 PromQL schema (参见[兼容 Prometheus 的指标](/zh/clickstack/managing/config#collector-prometheus-metrics)) 。如需创建 PromQL source，请参见 [PromQL 数据源设置](/zh/clickstack/managing/config#promql-source-settings)。
+</Note>
+
+此类过滤器的下拉列表会列出某个 Prometheus 标签的所有值。选择一个 PromQL **数据源**，然后在 **Label** 中输入要用其值填充下拉列表的标签，例如 `job`、`instance` 或 `__name__`。还可以选择填写 **Series matchers**，即一个 Prometheus 数据系列选择器 (例如 `up{job="api"}`) ，用于限定从哪些数据系列中读取值。Series matchers 中可以引用仪表盘的其他变量。
+
+PromQL 标签值过滤器始终作为变量使用，不会进行广播。在 PromQL 卡片中，需在标签匹配器内引用它，例如 `rate(http_requests_total{job=~"$job"}[$__rate_interval])`。有关值的渲染方式，请参见[引用变量](#referencing-variables)。
+
+#### 临时键和值 {#adhoc-filters}
+
+<Note>
+  在 ClickStack 2.42 至 2.46 版本中，需通过 `NEXT_PUBLIC_ENABLE_ADHOC_FILTERS=true` 启用临时过滤器 (参见[可选功能](/zh/clickstack/managing/config#optional-features-and-deployment-modes)) 。自 2.47 版本起，该功能始终可用。
+</Note>
+
+临时过滤器不提供单一的下拉列表，而是让查看者基于其数据源的键构建一组 `key operator value` 条件：SQL 数据源的键为列和 map 键，Prometheus 数据源的键为标记。查看者输入时，系统会自动提示键和值。需配置以下内容：
+
+* **来源类型** — SQL (日志、trace 或会话数据源) 或 Prometheus。
+* **数据源** — 过滤器从中提示键和值的数据源。
+* **键和值过滤器** — 可选，仅适用于 SQL 数据源。一个 SQL 或 Lucene 条件，用于缩小提示键和值时所依据的行范围，可引用仪表盘中的其他变量。
+* **应用于数据源** — 条件要广播到的数据源。留空则广播到使用该过滤器任一数据源的所有卡片。
+* **唯一名称** — 用于在[仪表盘 URL](/zh/clickstack/url-parameters#dashboard-filter-values) 中标识该过滤器的条件。
+
+SQL 数据源上的条件支持以下运算符：`=`、`!=`、`=~` (正则表达式) 、`!~` (正则表达式) 、`LIKE`、`NOT LIKE`、`IN`。Prometheus 数据源上的条件支持 `=`、`!=`、`=~` (正则表达式) 、`!~` (正则表达式) 和 `IN`；`LIKE` 和 `NOT LIKE` 仅适用于 SQL。
+
+查看者也可以点击仪表盘上表格、时间序列或搜索卡片中的值来添加条件。
+
+临时条件始终会被广播，且不能作为变量引用。匹配数据源上的图表构建器卡片和 PromQL 卡片会自动应用这些条件，原始 SQL 卡片则通过 [`$__filters` 宏](/zh/clickstack/features/dashboards/sql-visualizations#dashboard-filter-macro)应用它们。
+
+#### 数据源 {#data-source-variables}
+
+数据源变量允许查看者选择卡片要查询的 source。请选择其下拉列表中提供的 **Source kinds** (例如仅限日志 source) ，还可以选择将其限定在某一个 **Connection** 上，而该连接本身也可以是连接变量。关于卡片和筛选条件如何使用该变量，请参阅[数据源和连接变量](#source-connection-variables)。
+
+#### 连接 {#connection-variables}
+
+借助连接变量，查看者可以选择原始 SQL 卡片、SQL 查询值筛选条件以及数据源变量所使用的 ClickHouse 连接。该变量只需设置名称，没有其他设置项。
+
+### 数据源和连接变量 {#source-connection-variables}
+
+数据源和连接变量代替的是 source 或连接 ID，而不是查询文本中的值。凡是接受这类变量的 source 或连接选择器，都会在 **Variables** 分组下列出仪表盘的变量。选择其中一个变量后，会存储一个 `$name` 引用，该引用会解析为查看者当前的选择。这样就可以只构建一个仪表盘，在多个环境的日志或多个 ClickHouse 集群等之间切换。
+
+| 使用位置           | 接受数据源变量                          | 接受连接变量     |
+| -------------- | -------------------------------- | ---------- |
+| 图表构建器卡片        | Source                           | —          |
+| 原始 SQL 卡片      | Source                           | Connection |
+| PromQL 卡片      | Source                           | —          |
+| SQL 表达式值筛选条件   | Data source, Applies to sources  | —          |
+| PromQL 标签值筛选条件 | Data source                      | —          |
+| 临时筛选条件         | Data sources, Applies to sources | —          |
+| SQL 查询值筛选条件    | Source                           | Connection |
+| 数据源变量          | —                                | Connection |
+
+只有当数据源变量至少有一种 source 类型适用时，才会提供该变量。例如，PromQL 卡片只提供允许 PromQL source 的数据源变量。
+
+数据源和连接变量始终为单选且必填，因为卡片缺少 source 或连接就无法执行查询。在选定值之前，引用该变量的卡片和筛选条件会处于等待状态。如需暂停整个仪表盘，请启用 **Block every tile**。[仪表盘链接](/zh/clickstack/url-parameters#dashboard-filter-values)既可以通过 ID，也可以通过名称来选择 source 或连接。
+
+<Note>
+  使用数据源或连接变量的卡片不支持告警。保存此类卡片会移除其告警。
+</Note>
+
+### 选择选项 {#filter-selection-options}
+
+SQL 表达式值、静态值、SQL 查询值以及 PromQL 标签值这几类筛选条件还提供以下附加选项：
+
+* **单选** — 每次只能选择一个值。
+* **必填** — 在该筛选条件有选中值之前，使用该筛选条件的卡片 (无论是通过其变量还是通过广播) 都不会加载。
+  * **阻止所有卡片** — 在该筛选条件有选中值之前，阻止仪表盘上的所有卡片加载，而不仅限于使用该筛选条件的卡片。
+
+### 链式过滤器 {#chained-filters}
+
+过滤器自身的配置可以引用仪表盘中的其他变量，使其可选值取决于另一个过滤器的选择。例如，服务筛选器可以只列出 `environment` 过滤器所选环境中的服务。可以在以下位置引用变量：
+
+* SQL 表达式值过滤器的 **Dropdown values filter**，例如 `$__filter(ResourceAttributes['deployment.environment'], $environment)`。
+* SQL 查询值过滤器的 **SQL query**。
+* PromQL 标签值过滤器的 **Series matchers**，例如 `up{env="$env"}`。
+* 临时 (ad hoc) 过滤器的 **Keys and values filter**。
+* source 和连接字段，通过[数据源和连接变量](#source-connection-variables)引用。
+
+被引用过滤器的选择发生变化时，依赖它的过滤器会重新查询其可选值。如果被引用的必填过滤器尚未选择任何值，依赖它的临时过滤器将无法添加或编辑条件，并会显示其正在等待的过滤器名称。
+
 <div id="broadcast-filters">
-  ### 广播
+  ### 广播 {#broadcast-filters}
 </div>
 
-启用 **广播过滤条件** 后，所选值会作为过滤条件应用到仪表盘中的卡片，无需任何卡片显式引用该过滤器。默认情况下，该条件会应用到所有卡片。使用 **应用到来源** 可将其限制为仅应用到使用指定来源集的卡片——当过滤器表达式只对仪表盘中的部分数据有意义时，这一选项十分有用。
+SQL 表达式值过滤器可以广播其所选值，而临时过滤器则始终会广播其条件。在 SQL 表达式值过滤器上启用 **广播过滤条件** 后，所选值会作为过滤条件应用到仪表盘中的卡片，无需任何卡片显式引用该过滤器。默认情况下，该条件会应用到所有卡片。使用 **应用到来源** 可将其限制为仅应用到使用指定来源集的卡片——当过滤器表达式只对仪表盘中的部分数据有意义时，这一选项十分有用。
 
 图表构建器卡片会自动应用广播过滤器。Raw SQL 卡片必须包含 [`$__filters` 宏](/zh/clickstack/features/dashboards/sql-visualizations#dashboard-filter-macro)，并且已选择来源，因为 ClickStack 无法推断该条件应在手写查询的何处使用。
 
 <div id="dashboard-variables">
-  ### 变量
+  ### 变量 {#dashboard-variables}
 </div>
 
-启用 **Available as 变量** 后，过滤器中选定的值也会以 `$variableName` 的形式供卡片查询使用。**变量 name** 默认为过滤器的显示名称 (移除非法字符后) ，也可自行覆盖。名称必须以字母开头，且只能包含字母、数字和下划线。
+静态值、SQL 查询值和 PromQL 标签值类型的过滤器始终是变量。SQL 表达式值类型的过滤器在启用 **Available as variable** 后即成为变量。变量会将过滤器中选定的值以 `$variableName` 的形式提供给卡片查询使用。**变量 name** 默认为过滤器的显示名称 (移除非法字符后) ，也可自行覆盖。名称必须以字母开头，且只能包含字母、数字和下划线。
+
+临时 (Ad hoc) 过滤器始终不是变量；数据源变量和连接变量则是[对 source 或连接的引用](#source-connection-variables)，而非查询文本中的值。
 
 如果不希望广播 `WHERE` 条件，请使用变量——例如，在 `SELECT` 表达式、`HAVING` 子句或连接键中使用该值，或者根据不同于过滤器自身表达式的列来过滤卡片。
 
 <div id="referencing-variables">
-  #### 引用变量
+  #### 引用变量 {#referencing-variables}
 </div>
 
 变量会展开为其下拉列表中当前选中的值。引用形式决定其呈现方式：
 
-| 引用                  | 展开为                                                                               | 未选择任何值 |
-| ------------------- | --------------------------------------------------------------------------------- | ------ |
-| `$name`, `${name}`  | 选中的值，根据上下文采用 `sqlstring` 或 `lucene` 格式。当名称后紧跟单词字符时，可使用花括号界定名称，例如 `${name}_total`。 | `NULL` |
-| `${name:sqlstring}` | 选中的值，以单引号括起、用逗号分隔，并按 SQL 值进行转义，例如 `'a', 'b'`。                                     | `NULL` |
-| `${name:csv}`       | 不加引号，以逗号分隔：`a,b`。不进行 SQL 转义。                                                      | 空字符串   |
-| `${name:regex}`     | 正则表达式备选项，并进行正则表达式转义：`(a\|b)`。                                                     | `.*`   |
-| `${name:lucene}`    | 用于 Lucene 输入的带引号术语 `OR` 表达式：`("a" OR "b")`。                                       | `("")` |
+| 引用                  | 展开为                                                                                                                                            | 未选择任何值                  |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| `$name`, `${name}`  | 选中的值，采用该输入类型的默认格式：SQL 中为 `sqlstring`，Lucene 中为 `lucene`，PromQL 中为 `promql`，Markdown 磁贴中为 `markdown`。当名称后紧跟单词字符时，可使用花括号界定名称，例如 `${name}_total`。 | 取决于该格式 (SQL 中为 `NULL`)  |
+| `${name:sqlstring}` | 选中的值，以单引号括起、用逗号分隔，并按 SQL 值进行转义，例如 `'a', 'b'`。                                                                                                  | `NULL`                  |
+| `${name:csv}`       | 不加引号，以逗号分隔：`a,b`。不进行 SQL 转义。                                                                                                                   | 空字符串                    |
+| `${name:regex}`     | 正则表达式备选项，并进行正则表达式转义：`(a\|b)`。                                                                                                                  | `.*`                    |
+| `${name:lucene}`    | 用于 Lucene 输入的带引号术语 `OR` 表达式：`("a" OR "b")`。                                                                                                    | `("")`                  |
+| `${name:promql}`    | 对于单选过滤器，展开为选中的值，用于 `label="$name"`；否则展开为正则表达式备选项，用于 `label=~"$name"`。                                                                          | `.*` (单选时为空字符串)         |
+| `${name:markdown}`  | 用于 [Markdown 磁贴](#variables-in-markdown-tiles)。以逗号分隔，并对 Markdown 标点符号进行转义：`a, b`。                                                              | 空字符串                    |
 
 由于在未选择任何值时，`$name` 会呈现为 `NULL`，因此在需要 SQL 谓词的地方，建议优先使用以下宏。当变量未选择任何值时，这些宏都会展开为 `1=1`，从而确保查询仍然有效：
 
@@ -407,7 +642,7 @@ HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trac
 | `$__conditionalAll(<condition>, $<variable>)` | 当变量已选择值时，展开为 `<condition>`；否则展开为 `1=1`。                                             |
 
 <div id="variables-in-builder-tiles">
-  #### 在图表构建器卡片中使用变量
+  #### 在图表构建器卡片中使用变量 {#variables-in-builder-tiles}
 </div>
 
 图表构建器中的所有 SQL 表达式输入均支持变量引用，包括 `SELECT` 列和各序列表达式、`WHERE`、`GROUP BY` 以及 `HAVING`。编辑器会自动补全仪表盘变量，并显示每个引用在当前选择下展开后的内容。
@@ -423,11 +658,9 @@ HyperDX 中的 **Chart Explorer** 界面可让你按时间维度将指标、trac
 
 如果所选值应与 `Field` 精确匹配而非按子串匹配，请为变量引用加引号 — `Field:"$var"`。
 
-<div id="variables-in-sql-tiles">
-  #### 在 SQL 卡片中使用变量
-</div>
+#### 在 SQL 卡片中使用变量 {#variables-in-sql-tiles}
 
-Raw SQL 卡片可在查询的任何位置以相同方式引用变量：
+原始 SQL 卡片可在查询的任何位置以相同方式引用变量：
 
 ```sql
 SELECT
@@ -445,34 +678,44 @@ ORDER BY ts ASC
 
 <Note>
   引用仪表盘变量的卡片上的告警会将每个变量视为空值进行评估，而不会使用仪表盘中选定的值。
+
+  如需按告警的评估方式预览卡片，请在卡片编辑器中关闭图表预览上方的 **应用筛选条件** 开关；对于已设置告警的卡片，该开关始终处于关闭状态。
 </Note>
 
-<div id="drilldown-to-search">
-  ## 下钻到搜索页
-</div>
+#### 在 Markdown 磁贴中使用变量 {#variables-in-markdown-tiles}
+
+Markdown 磁贴支持在正文和链接目标中引用变量。例如，配合单选 `service` 过滤器，可以编写 `[Open the runbook](https://runbooks.example.com/$service)`。如需插入未经转义的值 (例如在代码块中) ，请使用 `${name:csv}`。
+
+## 下钻到搜索页 {#drilldown-to-search}
 
 仪表盘卡片支持下钻到搜索页。点击可视化中的某个数据点，会打开一个包含以下选项的上下文菜单：
 
 * **查看所有事件** — 跳转到搜索页，显示所选时间范围内的所有事件。
 * **按组筛选** — 跳转到搜索页，并筛选为特定数据系列。
 
-<Image img="/images/clickstack/dashboards/drilldown.webp" alt="显示“查看所有事件”和“按组筛选”选项的下钻上下文菜单" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![显示“查看所有事件”和“按组筛选”选项的下钻上下文菜单](/images/clickstack/dashboards/drilldown.webp)
+  </Frame>
+</div>
 
 这对于调查在仪表盘中发现的特定峰值或异常非常有用——你可以快速从聚合视图切换到底层的单条事件。
 
 <div id="presets">
-  ## 预设
+  ## 预设 {#presets}
 </div>
 
-HyperDX 部署后即提供开箱即用的仪表盘。
+ClickStack 用户界面部署后即提供开箱即用的仪表盘。
 
-<div id="clickhouse-dashboard">
-  ### ClickHouse 仪表盘
-</div>
+### ClickHouse 仪表盘 {#clickhouse-dashboard}
 
 此仪表盘提供用于监控 ClickHouse 的可视化视图。要进入此仪表盘，请从左侧菜单中选择。
 
-<Image img="/images/use-cases/observability/hyperdx-dashboard-clickhouse.webp" alt="ClickHouse 仪表盘" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![ClickHouse 仪表盘](/images/use-cases/observability/hyperdx-dashboard-clickhouse.webp)
+  </Frame>
+</div>
 
 此仪表盘使用选项卡分别展示 **Selects**、**Inserts** 和 **ClickHouse 基础设施** 的监控信息。
 
@@ -490,24 +733,28 @@ HyperDX 部署后即提供开箱即用的仪表盘。
   `GRANT SHOW COLUMNS, SELECT(event_date, event_time, hostname, metric, value) ON system.transposed_metric_log`
 </Info>
 
-<div id="services-dashboard">
-  ### 服务仪表盘
-</div>
+### 服务仪表盘 {#services-dashboard}
 
-服务仪表盘会根据 trace 数据显示当前处于活跃状态的服务。这要求你已收集链路追踪数据，并配置了有效的链路追踪数据源。
+服务仪表盘会根据 链路追踪数据显示当前处于活跃状态的服务。这要求你已收集链路追踪数据，并配置了有效的链路追踪数据源。
 
-系统会从 trace 数据中自动识别服务名称，并提供一组预建的可视化，分布在三个选项卡中：HTTP Services、Database 和 Errors。
+系统会从 链路追踪数据中自动识别服务名称，并提供一组预建的可视化，分布在三个选项卡中：HTTP Services、Database 和 Errors。
 
 这些可视化可使用 Lucene 或 SQL 语法进行过滤，并且可以调整时间窗口，以便进行更有针对性的分析。
 
-<Image img="/images/use-cases/observability/hyperdx-dashboard-services.webp" alt="ClickHouse services" size="lg" />
-
-<div id="kubernetes-dashboard">
-  ### Kubernetes 仪表盘
+<div className="ch-image-lg">
+  <Frame>
+    ![ClickHouse 服务](/images/use-cases/observability/hyperdx-dashboard-services.webp)
+  </Frame>
 </div>
+
+### Kubernetes 仪表盘 {#kubernetes-dashboard}
 
 此仪表盘可让您查看通过 OpenTelemetry 收集的 Kubernetes 事件。它提供高级过滤选项，支持按 Kubernetes pod (容器组) 、部署、节点名称、命名空间和集群进行筛选，也支持自由文本搜索。
 
 为便于导航，Kubernetes 数据分为三个选项卡：Pods、Nodes 和 Namespaces。
 
-<Image img="/images/use-cases/observability/hyperdx-dashboard-kubernetes.webp" alt="ClickHouse kubernetes" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![ClickHouse kubernetes](/images/use-cases/observability/hyperdx-dashboard-kubernetes.webp)
+  </Frame>
+</div>

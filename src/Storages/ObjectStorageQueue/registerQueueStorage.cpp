@@ -6,13 +6,22 @@
 #include <Core/UUID.h>
 #include <Common/Macros.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DDLTask.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Formats/FormatFactory.h>
+#include <IO/parseURI.h>
+#include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
+#include <Storages/ObjectStorage/S3/S3SecretArguments.h>
+#include <Storages/ObjectStorageQueue/AzureQueue_fwd.h>
+#include <Storages/ObjectStorageQueue/ObjectStorageQueueMoveDestinationAccess.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueSettings.h>
+#include <Storages/ObjectStorageQueue/S3Queue_fwd.h>
 #include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
 #include <Storages/StorageFactory.h>
 #include <Interpreters/Context.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
+#include <Databases/IDatabase.h>
+#include <Poco/URI.h>
 
 #if USE_AWS_S3
 #include <IO/S3Common.h>
@@ -35,14 +44,50 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsString s3queue_default_zookeeper_path;
-    extern const SettingsBool allow_experimental_object_storage_queue_hive_partitioning;
+    extern const SettingsBool enable_object_storage_queue_hive_partitioning;
     extern const SettingsBool s3_allow_server_credentials_in_user_queries;
+    extern const SettingsS3UriStyle s3_uri_style;
 }
 
 namespace ObjectStorageQueueSetting
 {
     extern const ObjectStorageQueueSettingsObjectStorageQueueMode mode;
     extern const ObjectStorageQueueSettingsBool use_hive_partitioning;
+}
+
+namespace
+{
+
+#if USE_AWS_S3
+ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageS3Configuration & configuration, const ContextPtr & context)
+{
+    /// `S3::URI` keeps the user info in the endpoint or the bucket name, so such a URL is parsed again without it.
+    auto url = configuration.url;
+    if (!url.uri.getUserInfo().empty())
+    {
+        Poco::URI uri = url.uri;
+        uri.setUserInfo("");
+        url = S3::URI(
+            uri.toString(),
+            /*allow_archive_path_syntax*/ false,
+            /*keep_presigned_query_parameters*/ true,
+            /*uri_style*/ context->getSettingsRef()[Setting::s3_uri_style]);
+    }
+    return {configuration.getTypeName(), url.endpoint, url.bucket, configuration.getRawPath().path};
+}
+#endif
+
+#if USE_AZURE_BLOB_STORAGE
+ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageAzureConfiguration & configuration, const ContextPtr &)
+{
+    String endpoint = configuration.getConnectionURLWithoutQuery();
+    const Poco::URI uri = parseURI(endpoint);
+    if (uri.getScheme() != "http" && uri.getScheme() != "https")
+        return {};
+    return {configuration.getTypeName(), std::move(endpoint), configuration.getContainer(), configuration.getRawPath().path};
+}
+#endif
+
 }
 
 template <typename Configuration>
@@ -53,6 +98,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "External data source must have arguments");
 
     auto configuration = std::make_shared<Configuration>();
+    configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
     /// Parse with the create context so a `SETTINGS s3_allow_server_credentials_in_user_queries = 1` on the
     /// `CREATE` is honored (see `StorageS3Configuration::fromAST`); the processing context stays global below.
     StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, args.getLocalContext(), false, &args.table_id);
@@ -62,30 +108,36 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     // session and user are ignored.
     std::optional<FormatSettings> format_settings;
 
-    const bool is_attach = args.mode > LoadingStrictnessLevel::CREATE;
+    /// A stored definition is not validated again.
+    const bool is_attach = !isFreshDefinition(args.mode);
 
-    if (!is_attach && args.storage_def->settings)
+    if (isFreshDefinition(args.mode) && args.storage_def->settings)
     {
-        if (auto * path_setting = args.storage_def->settings->changes.tryGetChange("keeper_path"))
+        auto database = DatabaseCatalog::instance().tryGetDatabase(args.table_id.database_name);
+        const String database_engine = database ? database->getEngineName() : "";
+
+        bool is_on_cluster = args.getLocalContext()->isDDLOrOnClusterInternal();
+        bool is_replicated_database = args.getLocalContext()->isDDLOrOnClusterInternal() &&
+            database_engine == "Replicated";
+
+        /// Allow implicit {uuid} macros only for keeper_path in ON CLUSTER queries, if the UUID is explicit,
+        /// or on `RESTORE`, which assigns the UUID of the table itself.
+        bool allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.has_uuid
+            || args.mode == LoadingStrictnessLevel::RESTORE;
+
+        /// `ObjectStorageQueueSettings` also takes the setting under its `s3queue_` alias.
+        for (auto & path_setting : args.storage_def->settings->changes)
         {
-            auto database = DatabaseCatalog::instance().tryGetDatabase(args.table_id.database_name);
-            const String database_engine = database ? database->getEngineName() : "";
-
-            bool is_on_cluster = args.getLocalContext()->isDDLOrOnClusterInternal();
-            bool is_replicated_database = args.getLocalContext()->isDDLOrOnClusterInternal() &&
-                database_engine == "Replicated";
-
-            /// Allow implicit {uuid} macros only for keeper_path in ON CLUSTER queries
-            /// and if UUID was explicitly passed in CREATE TABLE (like for ATTACH)
-            bool allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.attach || args.query.has_uuid;
+            if (path_setting.name != "keeper_path" && path_setting.name != "s3queue_keeper_path")
+                continue;
 
             /// This value is read before the settings are applied to `ObjectStorageQueueSettings`, so the
             /// value-less form `SETTINGS keeper_path` has not been rejected yet, and `safeGet` would report
             /// it as a `Bool` where a `String` was requested.
-            if (path_setting->shorthand)
-                BaseSettingsHelpers::throwValuelessSettingIsNotBool(path_setting->name);
+            if (path_setting.shorthand)
+                BaseSettingsHelpers::throwValuelessSettingIsNotBool(path_setting.name);
 
-            String path = path_setting->value.safeGet<String>();
+            String path = path_setting.value.safeGet<String>();
 
             Macros::MacroExpansionInfo info;
             info.table_id = args.table_id;
@@ -102,9 +154,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
 
             /// Actually expand all the macros except {uuid} macro.
             info.expand_special_macros_only = true;
-            path = args.getContext()->getMacros()->expand(path, info);
-
-            args.storage_def->settings->changes.setSetting("keeper_path", Field(path));
+            path_setting.value = Field(args.getContext()->getMacros()->expand(path, info));
         }
     }
 
@@ -125,13 +175,15 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     if ((*queue_settings)[ObjectStorageQueueSetting::use_hive_partitioning])
     {
         if (!is_attach &&
-            !args.getLocalContext()->getSettingsRef()[Setting::allow_experimental_object_storage_queue_hive_partitioning])
+            !args.getLocalContext()->getSettingsRef()[Setting::enable_object_storage_queue_hive_partitioning])
         {
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                             "Experimental 'use_hive_partitioning' setting is not enabled "
-                            "(the setting 'allow_experimental_object_storage_queue_hive_partitioning')");
+                            "(the setting 'enable_object_storage_queue_hive_partitioning')");
         }
     }
+
+    auto source = getQueueSource(*configuration, args.getLocalContext());
 
     /// In `exclusive` mode there is no coordination through Keeper: each server keeps the list of
     /// processed files only in its own memory. If two servers read the same path, both will read
@@ -146,10 +198,9 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         info.expand_special_macros_only = true;
 
         const auto database = DatabaseCatalog::instance().getDatabase(args.table_id.database_name);
-        const auto is_on_cluster = args.getLocalContext()->isDDLOrOnClusterInternal();
-        const auto is_replicated_database = is_on_cluster && database->getEngineName() == "Replicated";
 
-        if (is_replicated_database)
+        /// Decided by the database engine alone, because the `ATTACH` on server startup has no DDL context.
+        if (database->getEngineName() == "Replicated")
             info.replica = getReplicatedDatabaseReplicaName(database);
         else
             info.replica = Context::getGlobalContextInstance()->getMacros()->tryGetValue("replica");
@@ -157,7 +208,11 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         auto path = configuration->getPathForRead();
         path.path = args.getContext()->getMacros()->expand(path.path, info);
         configuration->setPathForRead(path);
+        /// Each server reads own path but they share same keeper_path so they should be considered the same.
+        source.path_pattern.clear();
     }
+
+    source.from_named_collection = configuration->initialized_from_named_collection;
 
     /// The S3 client is built once in the storage constructor and reused by background threads, so the
     /// constructor needs the effective `s3_allow_server_credentials_in_user_queries` value from the CREATE
@@ -165,6 +220,8 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     /// weakly by `WithContext` and used by background tasks, so a transient settings copy would expire.
     const bool allow_server_credentials_in_user_queries
         = args.getLocalContext()->getSettingsRef()[Setting::s3_allow_server_credentials_in_user_queries];
+    const bool strict_metadata_check = (args.is_restore_from_backup && !isSecondaryDDLReplay(args.getLocalContext()))
+        || !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
 
     return std::make_shared<StorageObjectStorageQueue>(
         std::move(queue_settings),
@@ -178,6 +235,8 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         format_settings,
         args.storage_def,
         args.mode,
+        std::move(source),
+        strict_metadata_check,
         /* keep_data_in_keeper */ false);
 }
 
@@ -185,22 +244,25 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
 void registerStorageS3Queue(StorageFactory & factory);
 void registerStorageS3Queue(StorageFactory & factory)
 {
+    auto secret_arguments = s3TableEngineSecretArguments();
+    secret_arguments.secret_settings = S3Queue::settingsToHide();
     factory.registerStorage(
         "S3Queue",
         [](const StorageFactory::Arguments & args)
         {
             return createQueueStorage<StorageS3Configuration>(args);
         },
+        std::move(secret_arguments),
         {
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
+            .get_export_access_fn = getS3QueueMoveDestinationAccess,
         },
         Documentation{
             .description = R"DOCS_MD(
-import ScalePlanFeatureBadge from '@theme/badges/ScalePlanFeatureBadge'
-
 # S3Queue table engine
 
 This engine provides integration with [Amazon S3](https://aws.amazon.com/s3/) ecosystem and allows streaming import. This engine is similar to the [Kafka](/reference/engines/table-engines/integrations/kafka), [RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq) engines, but provides S3-specific features.
@@ -388,6 +450,8 @@ Default value: empty string.
 ### `after_processing_move_uri` {#after_processing_move_uri}
 
 URI of S3 bucket to move successfully processed files to, if the destination is another S3 bucket.
+
+Setting it is the same data flow as `INSERT INTO FUNCTION s3('<destination>') SELECT * FROM <table>`, so it requires the `WRITE` grant on the `S3` source. A grant limited by a URL filter is not enough, because the move writes keys that are built from `after_processing_move_prefix` and the source keys, not from the URI. `ALTER TABLE ... MODIFY SETTING` also requires `SELECT` on the table. The destination must be allowed by `remote_url_allow_hosts`. The move always parses the URI with automatic style detection, as the `s3` table function does with the default `s3_uri_style`, so the `uri_style` server setting and the `s3_uri_style` query setting do not apply to it.
 
 Possible values:
 
@@ -621,10 +685,12 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 ## Virtual columns {#virtual-columns}
 
-- `_path` — Path to the file.
-- `_file` — Name of the file.
-- `_size` — Size of the file.
-- `_time` — Time of the file creation.
+- `_path` (`LowCardinality(String)`) — Path to the file.
+- `_file` (`LowCardinality(String)`) — Name of the file.
+- `_size` (`Nullable(UInt64)`) — Size of the file.
+- `_time` (`Nullable(DateTime)`) — Last modification time of the file.
+- `_etag` (`LowCardinality(String)`) — ETag of the file, if available from object storage.
+- `_tags` (`Map(String, String)`) — Tags of the file. Tags are fetched from object storage only when this column is selected.
 
 For more information about virtual columns see [here](/reference/engines/table-engines/index#table_engines-virtual_columns).
 
@@ -787,17 +853,22 @@ exception:
 void registerStorageAzureQueue(StorageFactory & factory);
 void registerStorageAzureQueue(StorageFactory & factory)
 {
+    auto secret_arguments = azureTableEngineSecretArguments();
+    secret_arguments.secret_settings = AzureQueue::settingsToHide();
     factory.registerStorage(
         "AzureQueue",
         [](const StorageFactory::Arguments & args)
         {
             return createQueueStorage<StorageAzureConfiguration>(args);
         },
+        std::move(secret_arguments),
         {
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
+            .get_export_access_fn = getAzureQueueMoveDestinationAccess,
         },
         Documentation{
             .description = R"DOCS_MD(
@@ -835,7 +906,7 @@ SETTINGS mode = 'unordered'
 
 ## Settings {#settings}
 
-The set of supported settings is mostly the same as for `S3Queue` table engine, but without `s3queue_` prefix. See [full list of settings settings](/reference/engines/table-engines/integrations/s3queue#settings).
+The set of supported settings is mostly the same as for `S3Queue` table engine, but without `s3queue_` prefix. See [full list of settings](/reference/engines/table-engines/integrations/s3queue#settings).
 To get a list of settings, configured for the table, use `system.azure_queue_settings` table. Available from `24.10`.
 
 Below are the settings only compatible with AzureQueue and not applicable for S3Queue.
@@ -843,6 +914,8 @@ Below are the settings only compatible with AzureQueue and not applicable for S3
 ### `after_processing_move_connection_string` {#after_processing_move_connection_string}
 
 Connection string for Azure Blob Storage to move successfully processed files to, if the destination is another Azure container.
+
+Setting it requires the `WRITE` grant on the `AZURE` source. A grant limited by a URL filter is not enough, because a move has no single blob path and writes keys that are built from `after_processing_move_prefix` and the source keys. `ALTER TABLE ... MODIFY SETTING` also requires `SELECT` on the table. The destination must be allowed by `remote_url_allow_hosts`.
 
 Possible values:
 
@@ -853,6 +926,8 @@ Default value: empty string.
 ### `after_processing_move_container` {#after_processing_move_container}
 
 Container name to move successfully processed files to, if the destination is another Azure container.
+
+Changing it redirects the move to another container of the same account, so it needs the same grants as `after_processing_move_connection_string`: the `WRITE` grant on the `AZURE` source without a URL filter, and `SELECT` on the table for `ALTER TABLE ... MODIFY SETTING`.
 
 Possible values:
 

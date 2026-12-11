@@ -117,18 +117,45 @@ start_seaweedfs() {
   # weed server also runs master/volume/filer services (each also binds a gRPC
   # port at +10000); keep them next to the S3 port, away from the ports used by
   # clickhouse-server, keeper, azurite and redpanda
-  nohup weed server -dir=./seaweedfs_data \
+  local data_dir=./seaweedfs_data
+  if [ -n "${SEAWEEDFS_PID_FILE:-}" ]; then
+    data_dir="$PWD/seaweedfs_data"
+  fi
+  local cache_flags=()
+  if [ "${SEAWEEDFS_DISABLE_CACHE:-0}" = 1 ]; then
+    cache_flags=(-s3.cacheCapacityMB=0 -filer.saveToFilerLimit=0)
+  fi
+  local limit_flags=()
+  if [ -n "${SEAWEEDFS_S3_UPLOAD_LIMIT_MB:-}" ]; then
+    limit_flags=(-s3.concurrentUploadLimitMB="${SEAWEEDFS_S3_UPLOAD_LIMIT_MB}")
+  fi
+  # Without identities SeaweedFS does not authenticate requests, so it does not reject them for the
+  # `X-Amz-Date` being too far from its own clock. The `clock offset` CI job needs this: ClickHouse runs with
+  # the clocks shifted by decades (`MUSL_CLOCK_REALTIME_OFFSET`), while SeaweedFS uses the real clock.
+  local auth_flags=(-s3.config=./seaweedfs_s3.json)
+  if [ "${SEAWEEDFS_DISABLE_AUTH:-0}" = 1 ]; then
+    auth_flags=()
+  fi
+  nohup weed server -dir="$data_dir" \
     -master.port=11112 -volume.port=11113 -filer.port=11114 \
-    -s3 -s3.port=11111 -s3.config=./seaweedfs_s3.json \
+    -s3 -s3.port=11111 \
+    "${auth_flags[@]}" \
+    "${cache_flags[@]}" \
+    "${limit_flags[@]}" \
     -master.volumeSizeLimitMB=1024 -volume.max=0 &
   WEED_PID=$!
   echo "weed server started with PID ${WEED_PID}"
+  if [ -n "${SEAWEEDFS_PID_FILE:-}" ]; then
+    printf '%s\n' "$WEED_PID" > "$SEAWEEDFS_PID_FILE"
+  fi
   wait_for_it
   lsof -i :11111
 }
 
 setup_seaweedfs() {
-  echo "s3.bucket.create -name test" | weed shell -master "localhost:11112"
+  if ! echo "s3.bucket.list" | weed shell -master "localhost:11112" | awk '$1 == "test" { found = 1 } END { exit !found }'; then
+    echo "s3.bucket.create -name test" | weed shell -master "localhost:11112"
+  fi
   # writes fail until the initial volume allocation is done on a cold start,
   # so wait until a real write succeeds
   local counter=0

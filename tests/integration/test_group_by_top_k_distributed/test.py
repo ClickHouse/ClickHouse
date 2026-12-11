@@ -13,9 +13,12 @@ prefix of the GROUP BY keys:
     partial side: a key rejected by a shard-local heap cannot be in the
     global top-N, and the initiator's final sort + LIMIT discards any group
     a remote eviction left incomplete.
-  * without ORDER BY (`GROUP BY ... LIMIT N`) - stays final-only: the
-    synthesized sort that makes this shape safe cannot be placed above the
-    initiator's merge, so the pushdown must never fire on followers.
+  * without ORDER BY (`GROUP BY ... LIMIT N`) - stays final-only over a
+    Distributed table.  With parallel replicas the initiator synthesizes a
+    sort over all the keys above its merge, which makes the shape the one with
+    ORDER BY, and tells the replicas to put the heap on their partial
+    aggregation (`distributed_group_by_top_k`).  A follower never decides
+    that on its own: the clause guards below protect the shape with ORDER BY.
 
 The data is deliberately skewed so a heap would actually filter rows:
 shard 1 has many distinct small keys (fills an N=10 heap on its own),
@@ -481,7 +484,30 @@ def test_parallel_replicas_order_by(start_cluster, max_parallel_replicas):
     assert off == expected
 
 
-def test_remote_partial_aggregation_top_k(start_cluster):
+def _remote_replicas_subplan(plan):
+    """The part of an `EXPLAIN distributed=1, description=0` output nested under
+    the read from the other replicas, i.e. the plan the follower replicas run, and
+    whether it is the shipped plan fragment of plan-based parallel replicas
+    (`ReadFromParallelReplicas`) rather than the query of query-based ones
+    (`ReadFromRemoteParallelReplicas`). The initiator's local fragment is printed
+    beside that step, not under it."""
+    lines = plan.splitlines()
+    for i, line in enumerate(lines):
+        step = line.strip()
+        if step not in ("ReadFromParallelReplicas", "ReadFromRemoteParallelReplicas"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        subplan = []
+        for nested in lines[i + 1 :]:
+            if nested.strip() and len(nested) - len(nested.lstrip()) <= indent:
+                break
+            subplan.append(nested)
+        return "\n".join(subplan), step == "ReadFromParallelReplicas"
+    raise AssertionError(f"no read from the other replicas in:\n{plan}")
+
+
+@pytest.mark.parametrize("parallel_replicas_plan_based", [0, 1])
+def test_remote_partial_aggregation_top_k(start_cluster, parallel_replicas_plan_based):
     """EXPLAIN must advertise the `Top-K` the followers actually run: on the
     text-planned path (`serialize_query_plan = 0`) the annotation comes from
     the follower planning the query text, on the serialized path from the
@@ -492,13 +518,15 @@ def test_remote_partial_aggregation_top_k(start_cluster):
     table = "t_pr"
     _create_replicated_shards(table)
     query = (
-        "EXPLAIN distributed=1, actions=1 "
+        "EXPLAIN distributed=1, actions=1, description=0 "
         f"SELECT k, sum(v) FROM {table} GROUP BY k ORDER BY k ASC LIMIT 10"
     )
     settings_base = {
         "enable_parallel_replicas": 2,
         "max_parallel_replicas": 2,
         "cluster_for_parallel_replicas": "one_shard_two_replicas",
+        "parallel_replicas_local_plan": 1,
+        "parallel_replicas_plan_based": parallel_replicas_plan_based,
         "query_plan_max_limit_for_top_k_optimization": 1000,
     }
     for serialize in (0, 1):
@@ -515,6 +543,17 @@ def test_remote_partial_aggregation_top_k(start_cluster):
                 assert "Top-K:" in plan, (
                     f"serialize_query_plan={serialize}, opt={opt}\nFull plan:\n{plan}"
                 )
+                followers_plan, plan_based = _remote_replicas_subplan(plan)
+                assert "Top-K:" in followers_plan, (
+                    f"serialize_query_plan={serialize}: the followers' plan has no Top-K\n"
+                    f"Full plan:\n{plan}"
+                )
+                # Plan-based parallel replicas always ship the plan, whatever `serialize_query_plan` is.
+                if serialize and not plan_based:
+                    assert "ReadFromTable" in followers_plan, (
+                        "serialize_query_plan=1: the followers did not get a serialized plan\n"
+                        f"Full plan:\n{plan}"
+                    )
             else:
                 assert "Top-K:" not in plan, (
                     f"serialize_query_plan={serialize}, opt={opt}\nFull plan:\n{plan}"
@@ -570,37 +609,28 @@ def test_remote_partial_aggregation_follower_heap_engaged(start_cluster):
 
 def test_remote_partial_aggregation_serialized_heap_engaged(start_cluster):
     """Follower-side proof for the serialized path: with
-    `serialize_query_plan = 1` the shipped plan carries the top-K parameters
-    (`Aggregating` step version 1) and the follower replicas must report
-    `AggregationTopKRowsSkipped`.  Result equality alone cannot distinguish a
-    working remote heap from parameters silently dropped in serialization.
+    `serialize_query_plan = 1` each shard receives a plan whose `Aggregating`
+    step carries the top-K parameters (step version 1), and the shards must
+    report `AggregationTopKRowsSkipped`.  Result equality alone cannot
+    distinguish a working remote heap from parameters silently dropped in
+    serialization.
 
-    `parallel_replicas_local_plan = 1` is what selects the serialized-plan
-    branch (`createRemotePlanForParallelReplicas`): the initiator executes a
-    local fragment and ships the serialized remote plan to the other replica,
-    whose secondary query must run the heap.  With `parallel_replicas_local_plan
-    = 0` no plan is built and the followers receive query text instead - that
-    text path is covered by `test_remote_partial_aggregation_follower_heap_engaged`."""
-    table = "t_pr"
-    _create_replicated_shards(table)
-    # The base fixture is one small part, which the initiator's local fragment can
-    # consume alone, leaving the remote replica with no ranges (and legitimately
-    # zero skips).  Add enough data that both replicas must participate.
-    node1.query(
-        f"INSERT INTO {table} SELECT number % 100000, 1 FROM numbers_mt(5000000)"
-    )
-    node2.query(f"SYSTEM SYNC REPLICA {table}")
+    `prefer_localhost_replica = 0` makes both `remote()` shards secondary
+    queries that read all of their own data, so the proof does not depend on
+    how a parallel-replicas coordinator hands out ranges.  The shipped
+    parallel-replicas plan is checked for `Top-K` by
+    `test_remote_partial_aggregation_top_k`."""
+    _make_local_shards()
     comment = "topk_serialized_heap_proof"
-    query = f"SELECT k, sum(v) FROM {table} GROUP BY k ORDER BY k ASC LIMIT 10"
     node1.query(
-        query,
+        "SELECT k, sum(v) "
+        "FROM remote('node{1,2}', currentDatabase(), t_local) "
+        "GROUP BY k ORDER BY k ASC LIMIT 10",
         settings={
             "enable_group_by_top_k_optimization": 1,
-            "enable_parallel_replicas": 2,
-            "max_parallel_replicas": 2,
-            "cluster_for_parallel_replicas": "one_shard_two_replicas",
+            "enable_parallel_replicas": 0,
             "serialize_query_plan": 1,
-            "parallel_replicas_local_plan": 1,
+            "prefer_localhost_replica": 0,
             "query_plan_max_limit_for_top_k_optimization": 1000,
             "log_comment": comment,
         },
@@ -695,8 +725,9 @@ def test_remote_partial_aggregation_no_top_k_with_having(start_cluster):
     )
 
 
+@pytest.mark.parametrize("parallel_replicas_plan_based", [0, 1])
 def test_remote_partial_aggregation_no_top_k_with_post_aggregation_clauses(
-    start_cluster,
+    start_cluster, parallel_replicas_plan_based
 ):
     """QUALIFY, window functions (inline and via a named WINDOW clause) and
     DISTINCT all consume the full set of groups on the coordinator, so the
@@ -728,15 +759,23 @@ def test_remote_partial_aggregation_no_top_k_with_post_aggregation_clauses(
             f"WINDOW w AS (ORDER BY k ASC) ORDER BY k ASC LIMIT 10",
             f"SELECT k, count() FROM {table} GROUP BY k ORDER BY k ASC LIMIT 10",
         ),
-        # DISTINCT between aggregation and ORDER BY / LIMIT
+        # DISTINCT between aggregation and ORDER BY / LIMIT that drops rows: the smallest
+        # groups may give fewer than LIMIT distinct rows. A DISTINCT over all the grouping
+        # keys drops nothing and is removed (`query_plan_remove_redundant_distinct`), after
+        # which plan-based parallel replicas apply the heap, correctly.
         (
-            f"SELECT DISTINCT k, sum(v) FROM {table} GROUP BY k "
+            f"SELECT DISTINCT k FROM {table} GROUP BY k, v % 2 "
             f"ORDER BY k ASC LIMIT 10",
-            f"SELECT k, sum(v) FROM {table} GROUP BY k ORDER BY k ASC LIMIT 10",
+            f"SELECT k FROM {table} GROUP BY k, v % 2 ORDER BY k ASC LIMIT 10",
         ),
     ]
     for query, control_query in queries:
-        _assert_guard_blocks_top_k(node1, query, control_query)
+        _assert_guard_blocks_top_k(
+            node1,
+            query,
+            control_query,
+            settings={"parallel_replicas_plan_based": parallel_replicas_plan_based},
+        )
 
 
 def test_remote_partial_aggregation_no_top_k_with_exact_rows_before_limit(
@@ -798,13 +837,11 @@ def test_parallel_replicas_no_order_by(start_cluster, max_parallel_replicas):
 def test_parallel_replicas_no_order_by_serialize_query_plan(
     start_cluster, parallel_replicas_local_plan
 ):
-    """The no-ORDER-BY shape must not push the heap to the followers even
-    though a serialized plan can carry top-K parameters: the synthesized sort
-    that makes the shape safe cannot be placed above the initiator's merge, so
-    each follower would truncate its group set independently and merged groups
-    would come back incomplete.  The outer merge plan must show neither a
-    stale `Top-K` annotation nor the synthetic sort, regardless of whether the
-    initiator also executes a local fragment.
+    """With parallel replicas, the no-ORDER-BY shape gets the synthetic sort
+    above the initiator's merge, so the initiator keeps the smallest groups of
+    the merged ones and each follower may prune its partial aggregation.  The
+    result must be the smallest groups, regardless of whether the initiator
+    also executes a local fragment.
     """
     table = "t_pr"
     _create_replicated_shards(table)
@@ -821,18 +858,19 @@ def test_parallel_replicas_no_order_by_serialize_query_plan(
         f"EXPLAIN actions = 1 {inner}",
         settings=dict(settings_base, enable_group_by_top_k_optimization=1),
     )
-    assert "Top-K:" not in plan, plan
-    assert "Sorting for GROUP BY top-K" not in plan, plan
+    assert "Sorting for GROUP BY top-K" in plan, plan
+    if parallel_replicas_local_plan:
+        assert "Top-K:" in plan, plan
 
-    outer = f"SELECT sum(k), sum(s), count() FROM ({inner})"
-    off = node1.query(
-        outer, settings=dict(settings_base, enable_group_by_top_k_optimization=0)
+    expected = node1.query(
+        f"SELECT k, sum(v) AS s FROM {table} GROUP BY k ORDER BY k LIMIT 100",
+        settings={"enable_parallel_replicas": 0},
     )
     on = node1.query(
-        outer, settings=dict(settings_base, enable_group_by_top_k_optimization=1)
+        inner, settings=dict(settings_base, enable_group_by_top_k_optimization=1)
     )
-    assert off == on, (
-        "serialized parallel replicas changed the no-ORDER-BY result.\n"
+    assert expected == on, (
+        "serialized parallel replicas did not return the smallest groups.\n"
         f"  parallel_replicas_local_plan={parallel_replicas_local_plan}\n"
-        f"  off:\n{off}\n  on:\n{on}\n"
+        f"  expected:\n{expected}\n  on:\n{on}\n"
     )

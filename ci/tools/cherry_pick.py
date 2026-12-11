@@ -284,6 +284,24 @@ close it.
             return
         assert self.cherrypick_pr, "Unable to create cherry-pick PR"
 
+        if self.cherrypick_pr.draft and self.cherrypick_pr.state != "closed":
+            logging.info(
+                "Cherry-pick PR #%s for PR #%s is draft, we don't allow it",
+                self.cherrypick_pr.number,
+                self.pr.number,
+            )
+            if dry_run:
+                logging.info(
+                    "DRY RUN: Would mark cherry-pick PR for #%s as ready and comment",
+                    self.pr.number,
+                )
+                return
+            self.cherrypick_pr.mark_ready_for_review()
+            self.cherrypick_pr.create_issue_comment(
+                "The cherry-pick PR shouldn't me marked as draft, it completely breaks "
+                "the processing. Please, avoid it."
+            )
+            self.cherrypick_pr.update()
         if self.cherrypick_pr.mergeable and self.cherrypick_pr.state != "closed":
             if dry_run:
                 logging.info(
@@ -442,12 +460,36 @@ close it.
             git_runner(f"{GIT_PREFIX} push -f {self.REMOTE} {branch}:{branch}")
 
         title = f"Cherry pick #{self.pr.number} to {self.name}: {self.pr.title}"
-        self.cherrypick_pr = self.repo.create_pull(
-            title=title,
-            body=self.body_header() + self.CHERRYPICK_DESCRIPTION + self.pr_source,
-            base=self.backport_branch,
-            head=self.cherrypick_branch,
-        )
+        try:
+            self.cherrypick_pr = self.repo.create_pull(
+                title=title,
+                body=self.body_header() + self.CHERRYPICK_DESCRIPTION + self.pr_source,
+                base=self.backport_branch,
+                head=self.cherrypick_branch,
+            )
+        except GithubException as e:
+            if e.status != 422 or "already exists" not in str(e):
+                raise
+            # The cherry-pick PR was created in a previous run but is no longer
+            # found by the labelled search (e.g. its `pr-cherrypick` label was
+            # removed, or the run was interrupted after `create_pull` but before
+            # `add_to_labels`). Find and reuse it instead of failing the whole
+            # backport sweep - the labels are re-added below.
+            existing = list(
+                self.repo.get_pulls(
+                    head=f"{self.repo.owner.login}:{self.cherrypick_branch}",
+                    base=self.backport_branch,
+                    state="open",
+                )
+            )
+            if not existing:
+                raise
+            self.cherrypick_pr = existing[0]
+            logging.warning(
+                "Cherry-pick PR #%s for PR #%s already exists without label, reusing it",
+                self.cherrypick_pr.number,
+                self.pr.number,
+            )
         self.cherrypick_pr.add_to_labels(Labels.PR_CHERRYPICK)
         self.cherrypick_pr.add_to_labels(Labels.DO_NOT_TEST)
         if Labels.PR_CRITICAL_BUGFIX in [label.name for label in self.pr.labels]:

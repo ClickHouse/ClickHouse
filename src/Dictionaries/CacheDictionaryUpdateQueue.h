@@ -1,14 +1,15 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <functional>
+#include <span>
 
 #include <Common/ThreadPool.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/PODArray.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/HashTable/HashMap.h>
 #include <Columns/IColumn_fwd.h>
 #include <Dictionaries/ICacheDictionaryStorage.h>
@@ -42,7 +43,7 @@ public:
     /// Constructor for complex keys update request
     explicit CacheDictionaryUpdateUnit(
         const Columns & key_columns_,
-        const PaddedPODArray<KeyState> & key_index_to_state_from_storage_,
+        PaddedSpan<const KeyState> key_index_to_state_from_storage_,
         const DictionaryStorageFetchRequest & request_,
         size_t keys_to_update_size_,
         size_t distinct_keys_to_update_size_)
@@ -78,10 +79,22 @@ private:
     template <DictionaryKeyType>
     friend class CacheDictionaryUpdateQueue;
 
+    enum class Status : uint8_t
+    {
+        Pending,
+        Done,
+        /// The update threw, see `current_exception`.
+        Failed,
+        /// The queue finished before a thread took the request.
+        Discarded,
+        /// No thread was free to start the update.
+        Refused,
+    };
+
     mutable std::mutex update_mutex;
     mutable std::condition_variable is_update_finished;
 
-    bool is_done{false};
+    Status status{Status::Pending};
     std::exception_ptr current_exception{nullptr}; /// NOLINT
 
     /// While UpdateUnit is alive, it is accounted in update_queue size.
@@ -99,7 +112,7 @@ struct CacheDictionaryUpdateQueueConfiguration
 {
     /// Size of update queue
     const size_t max_update_queue_size;
-    /// Size in thead pool of update queue
+    /// Maximum number of parallel updates of the dictionary
     const size_t max_threads_for_updates;
     /// Timeout for trying to push update unit into queue
     const size_t update_queue_push_timeout_milliseconds;
@@ -126,23 +139,26 @@ class CacheDictionaryUpdateQueue
 public:
     /// Client of update queue must provide this function in constructor and perform update using update unit.
     /// Gets one unit for complex keys, and one or more units for simple keys.
-    using UpdateFunction
-        = std::function<CacheDictionaryUpdateKeys(VectorWithMemoryTracking<CacheDictionaryUpdateUnitPtr<dictionary_key_type>> &)>;
+    using UpdateFunction = std::function<CacheDictionaryUpdateKeys(std::span<const CacheDictionaryUpdateUnitPtr<dictionary_key_type>>)>;
 
     CacheDictionaryUpdateQueue(
         String dictionary_name_for_logs_,
         CacheDictionaryUpdateQueueConfiguration configuration_,
+        ThreadPool & update_pool_,
         UpdateFunction && update_func_);
 
     ~CacheDictionaryUpdateQueue();
 
     /// Get configuration that was passed to constructor
-    const CacheDictionaryUpdateQueueConfiguration & getConfiguration() const { return configuration; }
+    [[nodiscard]] const CacheDictionaryUpdateQueueConfiguration & getConfiguration() const { return configuration; }
+
+    /// Get the thread pool that was passed to constructor
+    [[nodiscard]] ThreadPool & getThreadPool() const { return update_pool; }
 
     /// Is queue finished
-    bool isFinished() const { return update_queue.isFinished(); }
+    [[nodiscard]] bool isFinished() const { return update_queue.isFinished(); }
 
-    /// Synchronous wait for update queue to stop
+    /// Synchronous wait for update queue to stop. Can be called more than once.
     void stopAndWait();
 
     /** Try to add update unit into queue.
@@ -151,6 +167,9 @@ public:
         an exception will be thrown.
 
         If queue already finished an exception will be thrown.
+
+        If no worker runs for this queue and the thread pool gives no thread in update_queue_push_timeout_milliseconds,
+        all pending update units are refused and an exception will be thrown.
     */
     void tryPushToUpdateQueueOrThrow(CacheDictionaryUpdateUnitPtr<dictionary_key_type> & update_unit_ptr);
 
@@ -162,15 +181,16 @@ public:
         an exception will be thrown.
 
         If queue already finished an exception will be thrown.
+
+        If the update unit was refused because the thread pool gave no thread, an exception will be thrown.
     */
     void waitForCurrentUpdateFinish(CacheDictionaryUpdateUnitPtr<dictionary_key_type> & update_unit_ptr) const;
 
 private:
-    using Batch = VectorWithMemoryTracking<CacheDictionaryUpdateUnitPtr<dictionary_key_type>>;
-
-    void updateThreadFunction(Batch & batch);
+    void updateThreadFunction();
 
     using UpdateQueue = ConcurrentBoundedQueue<CacheDictionaryUpdateUnitPtr<dictionary_key_type>>;
+    using UpdateUnitStatus = typename CacheDictionaryUpdateUnit<dictionary_key_type>::Status;
 
     static constexpr size_t max_units_in_batch = dictionary_key_type == DictionaryKeyType::Simple ? 1024 : 1;
     static constexpr size_t max_keys_in_batch = 8192;
@@ -182,13 +202,13 @@ private:
 
     UpdateQueue update_queue;
 
-    /// One per update thread, reserved in the constructor: an update thread must not allocate outside its try block.
-    /// Declared before update_pool, so it is destroyed after the threads stop.
-    VectorWithMemoryTracking<Batch> batches;
-    ThreadPool update_pool;
+    /// Shared by all cache dictionaries. Do not call `wait` on it: it also runs the jobs of other dictionaries.
+    ThreadPool & update_pool;
 
-    /// Number of update threads that are updating a batch (the others wait for a unit in the queue).
-    std::atomic<size_t> busy_update_threads{0};
+    /// The jobs of this queue on `update_pool` that have not exited. A job exits when the queue is empty.
+    std::mutex workers_mutex;
+    size_t running_workers = 0;
+    std::condition_variable workers_finished;
 
     /// Moving average of the share of keys of recent batches that more than one unit requested.
     /// Keys that repeat inside one unit are not counted, because one unit requests them once.

@@ -2,13 +2,14 @@
 
 #include <base/types.h>
 
+#include <IO/WriteBuffer.h>
+
 
 namespace DB
 {
 
 class Chunk;
 class IColumn;
-class WriteBuffer;
 struct FormatSettings;
 
 /// Prints text describing the number in the form of: -- 12.34 million
@@ -19,6 +20,21 @@ String highlightDigitGroups(String source);
 
 /// Highlights and underscores trailing spaces using ANSI escape sequences.
 String highlightTrailingSpaces(String source);
+
+/// Makes the controls in `source` visible (see `sanitizeTerminalOutput`): the C0 controls and DEL
+/// become their Unicode "Control Pictures", the C1 controls and the bytes that are not UTF-8 become
+/// U+FFFD. `TAB`, the line feed (a multi-line value is read and copy-pasted across lines) and a
+/// complete SGR sequence (it only sets the colors and the style of the text) are kept.
+/// With `highlight_trailing_whitespace`, trailing whitespace is also highlighted the same way as
+/// `highlightTrailingSpaces` does. It has to happen in one pass here, because the trailing
+/// whitespace must be detected on the pre-replacement bytes: after the replacement, a trailing
+/// carriage return, form feed or vertical tab is a Control Picture that the highlighter would not
+/// recognize.
+/// With `replace_line_feeds`, the line feed is replaced as well. The column names use it: a name is
+/// rendered on a single line by construction - padded to a fixed width by `Vertical`, and put into
+/// the one-line header and footer by the `Pretty*` formats - so there a line feed only deforms the
+/// output instead of breaking the line in a meaningful way.
+String replaceControlCharactersWithPictures(String source, bool highlight_trailing_whitespace, bool replace_line_feeds);
 
 /// If the visible width of the name is longer than `cut_to` + `hysteresis`,
 /// and it isn't a proper identifier, truncate it to `cut_to`
