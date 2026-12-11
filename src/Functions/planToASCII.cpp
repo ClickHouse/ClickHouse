@@ -782,7 +782,7 @@ public:
                 "The argument of function {} must be the `query_plan` column of `system.query_log`, a named tuple with a `Version`, got {}",
                 getName(), arguments[0].type->getName());
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
