@@ -345,7 +345,8 @@ void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & co
         validateBlobMetadataValue(name, value);
 
         /// Azure metadata names are case-insensitive, and the SDK sends them in lowercase.
-        std::transform(name.begin(), name.end(), name.begin(), toLowerIfAlphaASCII);
+        for (char & c : name)
+            c = toLowerASCII(c);
         if (!connection_params.blob_metadata.emplace(name, std::move(value)).second)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
