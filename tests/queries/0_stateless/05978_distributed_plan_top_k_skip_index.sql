@@ -42,10 +42,10 @@ FROM system.query_log AS tasks
 INNER JOIN
 (
     SELECT query_id, log_comment FROM system.query_log
-    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE
+    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
         AND current_database = currentDatabase() AND log_comment IN ('05978_narrowed', '05978_narrowed_small', '05978_plain', '05978_where') AND type = 'QueryFinish' AND is_initial_query
 ) AS initiator ON tasks.initial_query_id = initiator.query_id
-WHERE tasks.event_date >= yesterday() AND tasks.event_time >= now() - INTERVAL 15 MINUTE
+WHERE tasks.event_date >= yesterday() AND tasks.event_time >= now() - INTERVAL 10 MINUTE
     AND tasks.type = 'QueryFinish' AND NOT tasks.is_initial_query
 GROUP BY initiator.log_comment
 ORDER BY initiator.log_comment;
