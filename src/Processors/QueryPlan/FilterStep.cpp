@@ -427,13 +427,15 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
 }
 
 /// Combining the remaining filters can evaluate their expressions on rows an earlier filter would discard.
+/// This is safe for deterministic, row-local expressions with no side effects or exceptions, such as `number % 17 AND number % 19`.
+/// Keep `number % 2` separate from `intDiv(10, number)` so the division only sees rows with a nonzero divisor.
+/// Reject lambda expressions because their bodies live in separate DAGs.
 static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
 {
     for (const auto & node : dag.getNodes())
     {
         if (node.type == ActionsDAG::ActionType::ARRAY_JOIN || node.type == ActionsDAG::ActionType::PLACEHOLDER)
             return false;
-        /// Lambda bodies have their own DAGs, which this scan does not visit.
         if (node.result_type && WhichDataType(node.result_type).isFunction())
             return false;
         if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
@@ -443,7 +445,6 @@ static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
         if (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery())
             return false;
 
-        /// The built-in `and` cannot throw for statically typed numeric arguments. Check their expressions separately.
         if (function.getName() == FunctionAnd::name)
         {
             for (const auto * child : node.children)
