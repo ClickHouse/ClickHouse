@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-sanitizers
+# Tags: no-sanitizers, long
 # Requires the allocation interceptors that sanitizer builds replace.
+# Repeated 8 MiB setup and fresh Native connections are expensive under the flaky check's thread fuzzer.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
