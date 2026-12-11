@@ -151,6 +151,8 @@ struct Meaning
     bool has_parameters = false;
     /// The nesting of parameters.
     UInt32 depth = 1;
+    /// The types that are the same for a message have the same number, see `Compiler::setTypeId`.
+    UInt32 type_id = 0;
 };
 
 /// `using Name = Target;`
@@ -615,11 +617,15 @@ private:
     {
         /// The types are owned by the caller and by the declarations, which are compiled only once.
         VectorWithMemoryTracking<const Meaning *> queue;
+        SetWithMemoryTracking<const Meaning *> visited;
         queue.push_back(&type);
         while (!queue.empty())
         {
             const Meaning & meaning = *queue.back();
             queue.pop_back();
+
+            if (!visited.insert(&meaning).second)
+                continue;
 
             if (meaning.element)
                 queue.push_back(meaning.element.get());
@@ -706,24 +712,77 @@ private:
         return node;
     }
 
-    static MeaningPtr makeBuiltin(Builtin builtin)
+    /// A type can be referred to many times inside of another type, and the number of the references can double
+    /// with every step: `using B = Pair(A, A); using C = Pair(B, B);` and so on. The types are a graph for this reason,
+    /// and not a tree: a type that is referred to many times is one object, and the functions below keep it this way.
+    /// Whatever goes over a type has to visit an object once, or it takes exponential time.
+
+    UInt32 getTypeId(String key)
+    {
+        return type_ids.emplace(std::move(key), static_cast<UInt32>(type_ids.size() + 1)).first->second;
+    }
+
+    /// Gives the number to a type which is being created. The types that are represented in the same way in a message
+    /// (see `materialize`) have the same number. The number is found by the numbers of the parameters
+    /// and not by their descriptions, as a description of a type is as long as the tree of it.
+    void setTypeId(Meaning & meaning)
+    {
+        String key;
+        switch (meaning.kind)
+        {
+            case Meaning::Kind::Parameter:
+                key = any_pointer_type_key;
+                break;
+            case Meaning::Kind::Builtin:
+            {
+                if (meaning.builtin == Builtin::List && meaning.element)
+                    key = "[" + DB::toString(meaning.element->type_id) + "]";
+                else if (getTypeKind(meaning.builtin) == TypeKind::AnyPointer)
+                    key = any_pointer_type_key;
+                else
+                    key = "b" + DB::toString(static_cast<UInt32>(meaning.builtin));
+                break;
+            }
+            case Meaning::Kind::Node:
+            {
+                switch (meaning.node->declaration->kind)
+                {
+                    case Declaration::Kind::Struct:
+                        key = getStructKey(*meaning.node, meaning.bindings);
+                        break;
+                    case Declaration::Kind::Enum:
+                        key = "e" + DB::toString(meaning.node->id);
+                        break;
+                    default:
+                        key = "i";
+                        break;
+                }
+                break;
+            }
+        }
+        meaning.type_id = getTypeId(std::move(key));
+    }
+
+    MeaningPtr makeBuiltin(Builtin builtin)
     {
         auto result = std::make_shared<Meaning>();
         result->builtin = builtin;
+        setTypeId(*result);
         return result;
     }
 
-    static MeaningPtr makeParameter(Node & node, size_t index)
+    MeaningPtr makeParameter(Node & node, size_t index)
     {
         auto result = std::make_shared<Meaning>();
         result->kind = Meaning::Kind::Parameter;
         result->node = &node;
         result->parameter_index = static_cast<UInt32>(index);
         result->has_parameters = true;
+        setTypeId(*result);
         return result;
     }
 
-    static MeaningPtr makeList(MeaningPtr element)
+    MeaningPtr makeList(MeaningPtr element)
     {
         auto result = std::make_shared<Meaning>();
         result->builtin = Builtin::List;
@@ -732,10 +791,11 @@ private:
         result->element = std::move(element);
         if (result->depth > max_schema_nesting_depth)
             throwSchemaIsNestedTooDeeply();
+        setTypeId(*result);
         return result;
     }
 
-    static MeaningPtr makeNode(Node & node, Bindings bindings)
+    MeaningPtr makeNode(Node & node, Bindings bindings)
     {
         auto result = std::make_shared<Meaning>();
         result->kind = Meaning::Kind::Node;
@@ -751,11 +811,12 @@ private:
         result->bindings = std::move(bindings);
         if (result->depth > max_schema_nesting_depth)
             throwSchemaIsNestedTooDeeply();
+        setTypeId(*result);
         return result;
     }
 
     /// The parameters of a declaration and of the declarations it is nested into, as they are seen from inside of it.
-    static Bindings getOwnBindings(Node & scope)
+    Bindings getOwnBindings(Node & scope)
     {
         Bindings bindings;
         for (Node * node = &scope; node; node = node->parent)
@@ -778,32 +839,55 @@ private:
         if (!meaning->has_parameters)
             return meaning;
 
+        /// A type that is referred to many times is replaced once, so it is one object in the result as well.
+        MapWithMemoryTracking<const Meaning *, MeaningPtr> replaced;
+        return substitute(meaning, bindings, replaced);
+    }
+
+    MeaningPtr substitute(const MeaningPtr & meaning, const Bindings & bindings, MapWithMemoryTracking<const Meaning *, MeaningPtr> & replaced)
+    {
+        if (!meaning->has_parameters)
+            return meaning;
+
+        if (auto it = replaced.find(meaning.get()); it != replaced.end())
+            return it->second;
+
         checkSchemaStackSize();
 
+        MeaningPtr result;
         switch (meaning->kind)
         {
             case Meaning::Kind::Parameter:
             {
                 auto it = bindings.find(meaning->node);
                 if (it == bindings.end() || meaning->parameter_index >= it->second.size())
-                    return makeBuiltin(Builtin::AnyPointer);
-                return it->second[meaning->parameter_index];
+                    result = makeBuiltin(Builtin::AnyPointer);
+                else
+                    result = it->second[meaning->parameter_index];
+                break;
             }
             case Meaning::Kind::Builtin:
-                return makeList(substitute(meaning->element, bindings));
+            {
+                result = makeList(substitute(meaning->element, bindings, replaced));
+                break;
+            }
             case Meaning::Kind::Node:
             {
-                Bindings result;
+                Bindings result_bindings;
                 for (const auto & [node, arguments] : meaning->bindings)
                 {
-                    auto & result_arguments = result[node];
+                    auto & result_arguments = result_bindings[node];
                     result_arguments.reserve(arguments.size());
                     for (const auto & argument : arguments)
-                        result_arguments.push_back(substitute(argument, bindings));
+                        result_arguments.push_back(substitute(argument, bindings, replaced));
                 }
-                return makeNode(*meaning->node, std::move(result));
+                result = makeNode(*meaning->node, std::move(result_bindings));
+                break;
             }
         }
+
+        replaced.emplace(meaning.get(), result);
+        return result;
     }
 
     MeaningPtr resolveAlias(Node & owner, Alias & alias)
@@ -841,8 +925,13 @@ private:
         const String & name = expression.name;
         for (Node * node = &scope; node; node = node->parent)
         {
-            if (node->nested.contains(name) || node->aliases.contains(name))
-                return findMember(*node, name, getOwnBindings(*node));
+            if (auto it = node->nested.find(name); it != node->nested.end())
+                return makeNode(*it->second, getOwnBindings(*node));
+
+            /// The alias is seen from inside of the declaration where it is defined, so its parameters stay as they are.
+            /// The same object is returned every time, so that a type which refers to the alias twice refers to one object.
+            if (auto it = node->aliases.find(name); it != node->aliases.end())
+                return resolveAlias(*node, it->second);
 
             const auto & parameters = node->declaration->parameters;
             for (size_t i = 0; i < parameters.size(); ++i)
@@ -999,38 +1088,7 @@ private:
 
     void compileStruct(Node & node);
 
-    /// A key for a type with the values of its parameters.
-    String getTypeKey(const Meaning & meaning)
-    {
-        checkSchemaStackSize();
-
-        switch (meaning.kind)
-        {
-            case Meaning::Kind::Parameter:
-                return "*";
-            case Meaning::Kind::Builtin:
-            {
-                if (meaning.builtin == Builtin::List)
-                    return "[" + getTypeKey(*meaning.element) + "]";
-                if (getTypeKind(meaning.builtin) == TypeKind::AnyPointer)
-                    return "*";
-                return "b" + DB::toString(static_cast<UInt32>(meaning.builtin));
-            }
-            case Meaning::Kind::Node:
-            {
-                switch (meaning.node->declaration->kind)
-                {
-                    case Declaration::Kind::Struct:
-                        return getStructKey(*meaning.node, meaning.bindings);
-                    case Declaration::Kind::Enum:
-                        return "e" + DB::toString(meaning.node->id);
-                    default:
-                        return "i";
-                }
-            }
-        }
-    }
-
+    /// A key for a struct with the values of its parameters. A parameter that is not set is `AnyPointer`.
     String getStructKey(const Node & node, const Bindings & bindings)
     {
         String key = DB::toString(node.id);
@@ -1046,7 +1104,8 @@ private:
             {
                 if (i)
                     key += ',';
-                key += it != bindings.end() && i < it->second.size() ? getTypeKey(*it->second[i]) : "*";
+                bool is_set = it != bindings.end() && i < it->second.size();
+                key += DB::toString(is_set ? it->second[i]->type_id : getTypeId(any_pointer_type_key));
             }
             key += ')';
         }
@@ -1140,6 +1199,10 @@ private:
     MapWithMemoryTracking<String, SourceFile> files;
     DequeWithMemoryTracking<Node> nodes;
     size_t resolution_depth = 0;
+
+    /// The numbers of the types by their keys.
+    static constexpr auto any_pointer_type_key = "*";
+    MapWithMemoryTracking<String, UInt32> type_ids;
 
     /// The structs by their keys.
     MapWithMemoryTracking<String, const StructSchema *> structs;
