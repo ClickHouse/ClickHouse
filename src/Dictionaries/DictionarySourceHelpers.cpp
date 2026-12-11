@@ -159,7 +159,7 @@ Block blockForIds(
     auto column = ColumnUInt64::create(ids.size());
     memcpy(column->getData().data(), ids.data(), ids.size() * sizeof(ids.front()));
 
-    Block block{{std::move(column), std::make_shared<DataTypeUInt64>(), (*dict_struct.id).name}};
+    Block block{{std::move(column), make_intrusive<DataTypeUInt64>(), (*dict_struct.id).name}};
 
     return block;
 }
