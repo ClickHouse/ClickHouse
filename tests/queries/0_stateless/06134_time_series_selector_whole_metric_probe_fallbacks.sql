@@ -86,15 +86,16 @@ SELECT '-- samples `id` of an equal but differently named type: no range conditi
 -- (`SimpleAggregateFunction` cannot be part of a sorting key), so a range on `id` would not reach primary-key
 -- analysis even where it is emitted.
 CREATE TABLE ts_probe_samples_id_control ENGINE = TimeSeries SETTINGS version = 10
-TAGS INNER COLUMNS (id Tuple(UInt64, UUID)) SAMPLES INNER COLUMNS (id Tuple(UInt64, UUID))
+TAGS INNER COLUMNS (id Tuple(UInt64, UUID))
+SAMPLES INNER COLUMNS (id Tuple(UInt64, UUID)) SAMPLES INNER ENGINE = MergeTree ORDER BY timestamp
 TIME RANGES INNER COLUMNS (id Tuple(UInt64, UUID))
-SAMPLES INNER ENGINE = MergeTree ORDER BY timestamp RECENT SAMPLES INNER ENGINE = MergeTree ORDER BY timestamp;
+RECENT SAMPLES INNER ENGINE = MergeTree ORDER BY timestamp;
 
 CREATE TABLE ts_probe_samples_id_type ENGINE = TimeSeries SETTINGS version = 10
 TAGS INNER COLUMNS (id Tuple(UInt64, UUID))
-SAMPLES INNER COLUMNS (id SimpleAggregateFunction(any, Tuple(UInt64, UUID)))
+SAMPLES INNER COLUMNS (id SimpleAggregateFunction(any, Tuple(UInt64, UUID))) SAMPLES INNER ENGINE = MergeTree ORDER BY timestamp
 TIME RANGES INNER COLUMNS (id Tuple(UInt64, UUID))
-SAMPLES INNER ENGINE = MergeTree ORDER BY timestamp RECENT SAMPLES INNER ENGINE = MergeTree ORDER BY timestamp;
+RECENT SAMPLES INNER ENGINE = MergeTree ORDER BY timestamp;
 
 INSERT INTO ts_probe_samples_id_control (metric_name, tags, samples) VALUES
     ('gamma', map('env', 'prod'), [(toDateTime64(100, 3), 1.)]), ('gamma', map('env', 'dev'), [(toDateTime64(100, 3), 2.)]);
