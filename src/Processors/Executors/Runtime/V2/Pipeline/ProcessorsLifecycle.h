@@ -14,7 +14,7 @@ namespace DB
 namespace Runtime::V2
 {
 
-class RemovalGroups
+class ProcessorsLifecycle
 {
     struct Group
     {
@@ -23,14 +23,14 @@ class RemovalGroups
     };
 
 public:
-    RemovalGroups();
+    ProcessorsLifecycle();
 
     void submitForRemoval(const Processors & processors);
     void markFinished(const VectorWithMemoryTracking<IProcessor *> & processors);
 
-    bool hasReadyForRemoval() const;
+    [[nodiscard]] size_t finishedCount() const;
+    [[nodiscard]] bool hasReadyForRemoval() const;
     Processors takeReadyForRemoval();
-    size_t finishedCount() const;
 
 private:
     mutable Wyrd::Mutex mutex;

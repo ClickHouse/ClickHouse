@@ -65,8 +65,8 @@ public:
     void join();
     void finish();
 
-    std::exception_ptr getException() const;
-    Metrics getMetrics() const;
+    [[nodiscard]] std::exception_ptr getException() const;
+    [[nodiscard]] Metrics getMetrics() const;
 
 private:
     ExecutingPipeline & pipeline;

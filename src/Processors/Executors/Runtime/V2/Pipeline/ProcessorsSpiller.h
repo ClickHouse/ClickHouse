@@ -26,7 +26,7 @@ public:
     void removeProcessors(const VectorWithMemoryTracking<IProcessor *> & finished);
 
     /// Processors
-    bool shouldSpill(IProcessor & processor) const;
+    [[nodiscard]] bool shouldSpill(IProcessor & processor) const;
     void spill(IProcessor & processor) const;
 
 private:

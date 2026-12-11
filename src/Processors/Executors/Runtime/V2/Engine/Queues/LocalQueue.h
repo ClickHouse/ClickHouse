@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingProcessor.h>
+#include <Common/CacheLine.h>
 #include <Common/Wyrd/Facade/Atomic.h>
 #include <Common/Wyrd/Facade/Enabled.h>
 #include <base/types.h>
@@ -34,8 +35,8 @@ public:
     ExecutingProcessor * pop();
     UInt32 steal(std::span<ExecutingProcessor *> out);
 
-    UInt32 size() const;
-    UInt32 freeSlots() const;
+    [[nodiscard]] UInt32 size() const;
+    [[nodiscard]] UInt32 freeSlots() const;
 
 private:
     std::array<Slot, capacity> buffer;
@@ -46,10 +47,10 @@ private:
     ///            [bounds]  head
 
     /// Next free buffer slot.
-    alignas(128) Wyrd::Atomic<UInt32> head = 0;
+    alignas(2 * CH_CACHE_LINE_SIZE) Wyrd::Atomic<UInt32> head = 0;
 
     /// Two UInt32 halves (tail, taken) in one word.
-    alignas(128) Wyrd::Atomic<UInt64> bounds = 0;
+    alignas(2 * CH_CACHE_LINE_SIZE) Wyrd::Atomic<UInt64> bounds = 0;
 };
 
 }

@@ -1,4 +1,4 @@
-#include <Processors/Executors/Runtime/V2/Pipeline/RemovalGroups.h>
+#include <Processors/Executors/Runtime/V2/Pipeline/ProcessorsLifecycle.h>
 #include <Processors/IProcessor.h>
 #include <Common/Wyrd/Facade/Invariants.h>
 
@@ -8,14 +8,14 @@ namespace DB
 namespace Runtime::V2
 {
 
-RemovalGroups::RemovalGroups()
+ProcessorsLifecycle::ProcessorsLifecycle()
 {
-    Wyrd::setName(mutex, "removal_groups.mutex");
-    Wyrd::setName(ready_groups, "removal_groups.ready_groups");
-    Wyrd::setName(finished_total, "removal_groups.finished_total");
+    Wyrd::setName(mutex, "processors_lifecycle.mutex");
+    Wyrd::setName(ready_groups, "processors_lifecycle.ready_groups");
+    Wyrd::setName(finished_total, "processors_lifecycle.finished_total");
 }
 
-void RemovalGroups::submitForRemoval(const Processors & processors)
+void ProcessorsLifecycle::submitForRemoval(const Processors & processors)
 {
     std::lock_guard lock(mutex);
 
@@ -37,7 +37,7 @@ void RemovalGroups::submitForRemoval(const Processors & processors)
         ready_groups.fetch_add(1);
 }
 
-void RemovalGroups::markFinished(const VectorWithMemoryTracking<IProcessor *> & processors)
+void ProcessorsLifecycle::markFinished(const VectorWithMemoryTracking<IProcessor *> & processors)
 {
     if (processors.empty())
         return;
@@ -67,7 +67,17 @@ void RemovalGroups::markFinished(const VectorWithMemoryTracking<IProcessor *> & 
         ready_groups.fetch_add(groups_completed);
 }
 
-Processors RemovalGroups::takeReadyForRemoval()
+size_t ProcessorsLifecycle::finishedCount() const
+{
+    return finished_total.load();
+}
+
+bool ProcessorsLifecycle::hasReadyForRemoval() const
+{
+    return ready_groups.load() != 0;
+}
+
+Processors ProcessorsLifecycle::takeReadyForRemoval()
 {
     std::lock_guard lock(mutex);
 
@@ -87,16 +97,6 @@ Processors RemovalGroups::takeReadyForRemoval()
     ready_groups.store(0);
     finished_total.fetch_sub(result.size());
     return result;
-}
-
-size_t RemovalGroups::finishedCount() const
-{
-    return finished_total.load();
-}
-
-bool RemovalGroups::hasReadyForRemoval() const
-{
-    return ready_groups.load() != 0;
 }
 
 }

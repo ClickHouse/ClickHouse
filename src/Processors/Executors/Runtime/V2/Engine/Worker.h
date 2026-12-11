@@ -27,7 +27,7 @@ class Worker
     ExecutingProcessor * tryPick();
     ExecutingProcessor * pickFromBatch(std::span<ExecutingProcessor *> batch, bool source_not_empty);
     size_t trySteal(size_t rounds);
-    bool noWorkLeft() const;
+    [[nodiscard]] bool noWorkLeft() const;
 
     /// Population.
     void pushMany(std::span<ExecutingProcessor * const> many);
@@ -38,7 +38,7 @@ public:
     Worker(WorkerPool & pool_, ProcessorsProfiler & profiler_, ProcessorsSpiller & spiller_, size_t worker_id_);
 
     void run(WorkerSlot & slot, std::atomic_bool * yield_flag);
-    const Metrics & getMetrics() const;
+    [[nodiscard]] const Metrics & getMetrics() const;
 
     UInt32 steal(std::span<ExecutingProcessor *> out);
     void handOver();

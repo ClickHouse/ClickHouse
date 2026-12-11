@@ -39,7 +39,7 @@ public:
     void setStepProfiler(StepProfilerPtr step_profiler) override;
     void setExceptionCallback(std::function<void()> callback) override;
 
-    Metrics getMetrics() const;
+    [[nodiscard]] Metrics getMetrics() const;
 
 private:
     const std::shared_ptr<Processors> processors;

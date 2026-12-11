@@ -17,7 +17,7 @@ class WorkerPool;
 
 class WorkersCoordinator
 {
-    bool isFinished() const;
+    [[nodiscard]] bool isFinished() const;
     std::optional<size_t> takeAnySleepingWorker();
     void stopLocked();
 
@@ -26,11 +26,11 @@ public:
 
     void enter(size_t worker_id);
     void leave(size_t worker_id);
-    size_t registeredWorkers() const;
+    [[nodiscard]] size_t registeredWorkers() const;
 
     bool startStealing();
     void stopStealing();
-    bool hasStealer() const;
+    [[nodiscard]] bool hasStealer() const;
 
     bool startParking(size_t worker_id);
     void stopParking(size_t worker_id);
@@ -39,7 +39,7 @@ public:
     bool wakeOne();
 
     void stop();
-    bool isStopped() const;
+    [[nodiscard]] bool isStopped() const;
 
 private:
     WorkerPool & pool;

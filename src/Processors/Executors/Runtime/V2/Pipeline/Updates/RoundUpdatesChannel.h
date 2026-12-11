@@ -21,8 +21,8 @@ public:
 
     void connect(ExecutingProcessor & owner_, PortT & port_);
     void disconnect();
-    bool isConnected() const;
-    ExecutingProcessor & getOwner() const;
+    [[nodiscard]] bool isConnected() const;
+    [[nodiscard]] ExecutingProcessor & getOwner() const;
 
     void notifyChanges();
     void markDrained();

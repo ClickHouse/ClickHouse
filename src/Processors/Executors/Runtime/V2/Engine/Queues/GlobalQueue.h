@@ -20,7 +20,7 @@ public:
 
     void pushMany(std::span<ExecutingProcessor * const> many);
     size_t popMany(std::span<ExecutingProcessor *> out, size_t sharers);
-    size_t size() const;
+    [[nodiscard]] size_t size() const;
 
 private:
     Wyrd::Mutex mutex;

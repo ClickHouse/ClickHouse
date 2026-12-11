@@ -172,22 +172,22 @@ VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::addProcessors(
 
 void ExecutingPipeline::submitForRemoval(const Processors & group)
 {
-    removals.submitForRemoval(group);
+    processors_lifecycle.submitForRemoval(group);
 }
 
 void ExecutingPipeline::recordAsFinished(const VectorWithMemoryTracking<IProcessor *> & finished)
 {
-    removals.markFinished(finished);
+    processors_lifecycle.markFinished(finished);
 }
 
 bool ExecutingPipeline::hasReadyForRemoval() const
 {
-    return removals.hasReadyForRemoval();
+    return processors_lifecycle.hasReadyForRemoval();
 }
 
 Processors ExecutingPipeline::removeReady()
 {
-    Processors ready = removals.takeReadyForRemoval();
+    Processors ready = processors_lifecycle.takeReadyForRemoval();
     checkConnectedOnlyInsideGroup(ready);
 
     std::lock_guard lock(mutex);
@@ -246,7 +246,7 @@ void ExecutingPipeline::finish()
 bool ExecutingPipeline::allProcessorsFinished() const
 {
     std::lock_guard lock(mutex);
-    return removals.finishedCount() == processors->size();
+    return processors_lifecycle.finishedCount() == processors->size();
 }
 
 size_t ExecutingPipeline::size() const

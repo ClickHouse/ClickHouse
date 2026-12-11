@@ -36,9 +36,9 @@ public:
     ProcessorRunner(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, ProcessorsSpiller & spiller_, const ExecutionOptions & options_, size_t worker_id_);
 
     void run(ExecutingProcessor & picked);
-    const VectorWithMemoryTracking<ExecutingProcessor *> & getRunnable() const;
-    const VectorWithMemoryTracking<PollRequest> & getPollRequests() const;
-    const VectorWithMemoryTracking<IProcessor *> & getFinishedProcessors() const;
+    [[nodiscard]] const VectorWithMemoryTracking<ExecutingProcessor *> & getRunnable() const;
+    [[nodiscard]] const VectorWithMemoryTracking<PollRequest> & getPollRequests() const;
+    [[nodiscard]] const VectorWithMemoryTracking<IProcessor *> & getFinishedProcessors() const;
 
 private:
     ExecutingPipeline & pipeline;

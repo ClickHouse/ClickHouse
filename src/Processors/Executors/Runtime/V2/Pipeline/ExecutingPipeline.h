@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingProcessor.h>
-#include <Processors/Executors/Runtime/V2/Pipeline/RemovalGroups.h>
+#include <Processors/Executors/Runtime/V2/Pipeline/ProcessorsLifecycle.h>
 #include <Processors/IProcessor.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -26,24 +26,24 @@ public:
 
     void submitForRemoval(const Processors & group);
     void recordAsFinished(const VectorWithMemoryTracking<IProcessor *> & finished);
-    bool hasReadyForRemoval() const;
-    Processors removeReady();
+    [[nodiscard]] bool hasReadyForRemoval() const;
+    [[nodiscard]] Processors removeReady();
 
     void cancel(IProcessor::CancelReason reason);
-    bool cancelled() const;
-    IProcessor::CancelReason cancelReason() const;
+    [[nodiscard]] bool cancelled() const;
+    [[nodiscard]] IProcessor::CancelReason cancelReason() const;
 
     void finish();
-    bool allProcessorsFinished() const;
+    [[nodiscard]] bool allProcessorsFinished() const;
 
-    size_t size() const;
-    String dump() const;
+    [[nodiscard]] size_t size() const;
+    [[nodiscard]] String dump() const;
 
 private:
     mutable Wyrd::Mutex mutex;
     std::shared_ptr<Processors> processors;
     UnorderedMapWithMemoryTracking<const IProcessor *, ExecutingProcessor> records;
-    RemovalGroups removals;
+    ProcessorsLifecycle processors_lifecycle;
     Wyrd::Atomic<IProcessor::CancelReason> cancel_reason = IProcessor::CancelReason::NotCancelled;
 };
 
