@@ -56,7 +56,9 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTWithElement.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 
@@ -92,6 +94,7 @@
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/TemporaryReplaceTableName.h>
 
@@ -4742,18 +4745,95 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
                         "Run the CREATE query on each host instead");
 }
 
+namespace
+{
+
+/// Adds the names of the common table expressions of `select` to `names`.
+void addWithElementNames(const ASTSelectQuery & select, NameSet & names)
+{
+    if (!select.with())
+    {
+        return;
+    }
+    for (const auto & element : select.with()->children)
+    {
+        if (const auto * with_element = element->as<ASTWithElement>())
+        {
+            names.insert(with_element->name);
+        }
+    }
+}
+
+/// The tables that a query names, as written: the database of a name without one is empty. The name of a common table
+/// expression of the query or of a query that contains it is not one, also of the first query of a `UNION`, whose
+/// `WITH` applies to the others (see `enable_global_with_statement`).
+void collectTableIdentifiers(const IAST & ast, const NameSet & with_element_names, VectorWithMemoryTracking<StorageID> & tables)
+{
+    const NameSet * names = &with_element_names;
+    NameSet names_of_scope;
+    const auto * select = ast.as<ASTSelectQuery>();
+    if (const auto * select_with_union = ast.as<ASTSelectWithUnionQuery>();
+        select_with_union && select_with_union->list_of_selects && !select_with_union->list_of_selects->children.empty())
+    {
+        select = select_with_union->list_of_selects->children.front()->as<ASTSelectQuery>();
+    }
+    if (select && select->with())
+    {
+        names_of_scope = with_element_names;
+        addWithElementNames(*select, names_of_scope);
+        names = &names_of_scope;
+    }
+
+    if (const auto * identifier = ast.as<ASTTableIdentifier>())
+    {
+        auto table_id = identifier->getTableId();
+        if (!table_id.database_name.empty() || !names->contains(table_id.table_name))
+        {
+            tables.push_back(std::move(table_id));
+        }
+    }
+    for (const auto & child : ast.children)
+    {
+        collectTableIdentifiers(*child, *names, tables);
+    }
+}
+
+}
+
 BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
 {
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+    params.additional_access_check
+        = [captured_query_ptr = query_ptr, context = getContext()](const String & cluster_default_database, bool throw_if_unresolved)
     {
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
             return;
 
         const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
+
+        /// The hosts fill the table of `CREATE TABLE ... AS SELECT` and of a materialized view with `POPULATE` without the user,
+        /// and read an `Alias` in its query through their own catalog, where it may have another target. They also validate
+        /// the query of every materialized view against their catalog. So it is refused, as the other queries through an `Alias`
+        /// with `ON CLUSTER` are (see `StorageAlias::checkTargetChainAccessIfAlias`). The hosts do not analyze the query of an
+        /// ordinary view: the entry carries its columns. Such a view is read as its reader or its definer, which go through
+        /// the checks of the `Alias` then.
+        if (captured_create.isCreateQueryWithImmediateInsertSelect() || captured_create.is_materialized_view)
+        {
+            VectorWithMemoryTracking<StorageID> tables;
+            collectTableIdentifiers(*captured_create.select, {}, tables);
+            for (auto & table_id : tables)
+            {
+                if (table_id.database_name.empty())
+                {
+                    table_id.database_name = cluster_default_database.empty() ? context->getCurrentDatabase() : cluster_default_database;
+                }
+                StorageAlias::checkTargetChainAccessIfAlias(table_id, context, AccessType::SELECT, /* workers_run_without_user = */ true);
+            }
+        }
+
         if (!captured_create.columns_list || !captured_create.columns_list->indices)
             return;
 
