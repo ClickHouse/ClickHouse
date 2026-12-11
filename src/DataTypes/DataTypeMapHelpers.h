@@ -38,7 +38,9 @@ using IsShadowingColumn = std::function<bool(const String &)>;
 std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
     const String & column_name, const IsShadowingColumn & is_shadowing_column);
 
-/// Whether `subcolumn_name` is a key subcolumn (`m.key_<k>`) of a changed `Map`: rows without the key hold the value type's default.
-bool isKeyValueSubcolumnOfChangedMap(const IDataType & type_from, const IDataType & type_to, std::string_view subcolumn_name);
+/// Whether `subcolumn_name` of `type` is a key subcolumn (`m.key_<k>`) whose type changed: rows without the key hold the default of
+/// `subcolumn_type_from`, not of `subcolumn_type_to`.
+bool isKeyValueSubcolumnWithChangedType(
+    const IDataType & type, std::string_view subcolumn_name, const IDataType & subcolumn_type_from, const IDataType & subcolumn_type_to);
 
 }

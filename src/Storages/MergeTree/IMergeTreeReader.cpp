@@ -106,8 +106,8 @@ IMergeTreeReader::IMergeTreeReader(
         {
             auto parent_in_part = data_part_info_for_read->getColumnsDescription().tryGetPhysical(
                 getStorageAndSubcolumnNameInPart(original_column).first);
-            from_converted_column
-                = parent_in_part && isSubcolumnReadFromConvertedColumn(storage_snapshot, original_column, parent_in_part->type);
+            from_converted_column = parent_in_part
+                && isSubcolumnReadFromConvertedColumn(storage_snapshot, original_column, parent_in_part->type, column_to_read.type);
         }
         subcolumns_from_converted_columns.push_back(from_converted_column);
 

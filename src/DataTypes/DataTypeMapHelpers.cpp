@@ -591,25 +591,14 @@ std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
     return std::pair{std::move(map_column_name), std::move(serialized_key)};
 }
 
-bool isKeyValueSubcolumnOfChangedMap(const IDataType & type_from, const IDataType & type_to, std::string_view subcolumn_name)
+bool isKeyValueSubcolumnWithChangedType(
+    const IDataType & type, std::string_view subcolumn_name, const IDataType & subcolumn_type_from, const IDataType & subcolumn_type_to)
 {
-    if (!subcolumn_name.contains(DataTypeMap::KEY_SUBCOLUMN_PREFIX) || type_from.equals(type_to))
+    if (!subcolumn_name.contains(DataTypeMap::KEY_SUBCOLUMN_PREFIX) || subcolumn_type_from.equals(subcolumn_type_to))
         return false;
 
-    auto info = type_to.tryGetSubcolumnInfo(subcolumn_name);
-    if (!info || !SerializationMap::isKeyValueSubcolumn(info->substreams_path))
-        return false;
-
-    /// The `Map` is the subcolumn named before the key (`m` of `t.m.key_k`), or the column itself (`m.key_k`, `a.key_k`).
-    const String & key_name = info->substreams_path.back().name_of_substream;
-    if (key_name.size() + 1 >= subcolumn_name.size() || !subcolumn_name.ends_with(key_name)
-        || subcolumn_name[subcolumn_name.size() - key_name.size() - 1] != '.')
-        return true;
-
-    auto map_name = subcolumn_name.substr(0, subcolumn_name.size() - key_name.size() - 1);
-    auto map_type_from = type_from.tryGetSubcolumnType(map_name);
-    auto map_type_to = type_to.tryGetSubcolumnType(map_name);
-    return !map_type_from || !map_type_to || !map_type_from->equals(*map_type_to);
+    auto info = type.tryGetSubcolumnInfo(subcolumn_name);
+    return info && SerializationMap::isKeyValueSubcolumn(info->substreams_path);
 }
 
 }

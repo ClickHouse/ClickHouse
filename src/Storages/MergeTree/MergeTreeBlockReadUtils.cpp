@@ -125,10 +125,15 @@ bool injectRequiredColumnsRecursively(
         {
             /// Resolved against the serialization the part holds for the column - which it always does, the column
             /// comes from its own list - instead of a newly built one.
+            DataTypePtr subcolumn_type_in_part;
+            if (column_in_storage->isSubcolumn())
+                subcolumn_type_in_part = column_in_part->type->tryGetSubcolumnType(
+                    column_in_storage->getSubcolumnName(), data_part_info_for_reader.getSerialization(*column_in_part));
+
             if (!column_in_storage->isSubcolumn()
-                || (column_in_part->type->tryGetSubcolumnType(
-                        column_in_storage->getSubcolumnName(), data_part_info_for_reader.getSerialization(*column_in_part))
-                    && !isSubcolumnReadFromConvertedColumn(storage_snapshot, *column_in_storage, column_in_part->type)))
+                || (subcolumn_type_in_part
+                    && !isSubcolumnReadFromConvertedColumn(
+                        storage_snapshot, *column_in_storage, column_in_part->type, subcolumn_type_in_part)))
             {
                 add_column(column_name);
                 return true;
@@ -198,11 +203,16 @@ bool injectRequiredColumnsRecursively(
 }
 
 bool isSubcolumnReadFromConvertedColumn(
-    const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & subcolumn, const DataTypePtr & column_type_in_part)
+    const StorageSnapshotPtr & storage_snapshot,
+    const NameAndTypePair & subcolumn,
+    const DataTypePtr & column_type_in_part,
+    const DataTypePtr & subcolumn_type_in_part)
 {
     const auto & type_in_storage = subcolumn.getTypeInStorage();
     if (!conversionReplacesNullsWithDefault(column_type_in_part, type_in_storage)
-        && !isKeyValueSubcolumnOfChangedMap(*column_type_in_part, *type_in_storage, subcolumn.getSubcolumnName()))
+        && !(subcolumn_type_in_part
+             && isKeyValueSubcolumnWithChangedType(
+                 *type_in_storage, subcolumn.getSubcolumnName(), *subcolumn_type_in_part, *subcolumn.type)))
         return false;
 
     const auto & metadata = storage_snapshot->metadata;
@@ -514,7 +524,9 @@ void addPatchPartsColumns(
             column_name_in_part = part_alter_conversions->getColumnOldName(column_name_in_part);
 
         auto column_in_part = data_part_info_for_reader.getColumns().tryGetByName(column_name_in_part);
-        return column_in_part && isSubcolumnReadFromConvertedColumn(storage_snapshot, column, column_in_part->type);
+        return column_in_part
+            && isSubcolumnReadFromConvertedColumn(
+                storage_snapshot, column, column_in_part->type, column_in_part->type->tryGetSubcolumnType(column.getSubcolumnName()));
     };
 
     for (size_t i = 0; i < patch_parts.size(); ++i)

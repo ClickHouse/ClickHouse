@@ -19,10 +19,14 @@ NameSet injectRequiredColumns(
     bool with_subcolumns,
     Names & columns);
 
-/// Whether the subcolumn comes from its converted column: the conversion replaces NULLs with the DEFAULT, or changes the `Map`
-/// of a `Map` key subcolumn. Sorting and partition key subcolumns are read from the part, which is sorted and indexed by them.
+/// Whether the subcolumn comes from its converted column: the conversion replaces NULLs with the DEFAULT, or changes the type of
+/// a `Map` key subcolumn (`subcolumn_type_in_part`, null if the part lacks it). Sorting and partition key subcolumns are read from
+/// the part, which is sorted and indexed by them.
 bool isSubcolumnReadFromConvertedColumn(
-    const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & subcolumn, const DataTypePtr & column_type_in_part);
+    const StorageSnapshotPtr & storage_snapshot,
+    const NameAndTypePair & subcolumn,
+    const DataTypePtr & column_type_in_part,
+    const DataTypePtr & subcolumn_type_in_part);
 
 /// Whether the virtual columns of a text index can be read from the index in a part (direct read).
 /// Otherwise they are computed by their default expressions.
