@@ -21,6 +21,7 @@
 #include <Parsers/Kusto/ParserKQLSummarize.h>
 #include <Parsers/Kusto/ParserKQLTable.h>
 #include <Parsers/Kusto/Utilities.h>
+#include <Common/checkStackSize.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ParserTablesInSelectQuery.h>
 
@@ -335,6 +336,9 @@ std::unique_ptr<IParserBase> ParserKQLQuery::getOperator(String & op_name)
 
 bool ParserKQLQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
+    /// Nested subqueries, joins and unions recurse here, and the parser depth alone does not bound the stack.
+    checkStackSize();
+
     struct KQLOperatorDataFlowState
     {
         String operator_name;
