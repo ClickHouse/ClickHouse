@@ -13,6 +13,7 @@
 #include <DataTypes/IDataType.h>
 #include <Functions/IFunction.h>
 #include <IO/WriteHelpers.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <base/defines.h>
 #include <base/unaligned.h>
 #include <fmt/format.h>
@@ -501,54 +502,38 @@ encodeLiteral(const Field & field, const DataTypePtr & ch_type, SubstraitType ty
 
 }
 
-SubstraitResult<ConvertedRelation>
-SubstraitExpressionConverter::convertProjection(const ActionsDAG & dag, const Block & output_header, substrait::Rel child)
+VectorWithMemoryTracking<size_t>
+SubstraitExpressionConverter::bindInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header, size_t first_position)
 {
-    if (dag.hasArrayJoin())
-        return blocked("ARRAY JOIN has no Substrait representation");
+    const auto header_columns = mapHeaderColumnsToInputs(inputs, header);
 
-    /// In a header [plus(a, b), c] the DAG computes the first, so `node` points at it.
-    /// The input already has `c`, so `node` is null and `passthrough_position` says where it sits.
-    struct ColumnSource
+    VectorWithMemoryTracking<size_t> unread;
+    for (size_t position = 0; position < header_columns.size(); ++position)
     {
-        const ActionsDAG::Node * node = nullptr;
-        size_t passthrough_position = 0;
-    };
-
-    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> output_nodes;
-    for (const auto * output : dag.getOutputs())
-        output_nodes.try_emplace(output->result_name, output);
-
-    VectorWithMemoryTracking<ColumnSource> sources;
-    sources.reserve(output_header.columns());
-
-    for (const auto & column : output_header)
-    {
-        if (const auto it = output_nodes.find(column.name); it != output_nodes.end())
-            sources.push_back({.node = it->second});
-        else if (const auto position = input_schema.positionByName(column.name))
-            sources.push_back({.passthrough_position = *position});
+        if (header_columns.passesThrough(position))
+            unread.push_back(first_position + position);
         else
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR, "Output column {} is neither produced by the expression nor passed through", column.name);
+            input_positions.emplace(inputs[header_columns.read_by[position]], first_position + position);
     }
+    return unread;
+}
 
+SubstraitResult<ConvertedRelation> SubstraitExpressionConverter::convertProjection(
+    const ActionsDAG::NodeRawConstPtrs & outputs, const VectorWithMemoryTracking<size_t> & passing_by, substrait::Rel child)
+{
     const auto is_identity = [&]
     {
-        if (sources.size() != input_schema.size())
+        if (outputs.size() + passing_by.size() != input_schema.size())
             return false;
-        for (size_t i = 0; i < sources.size(); ++i)
+        for (size_t i = 0; i < outputs.size(); ++i)
         {
-            if (!sources[i].node)
-            {
-                if (sources[i].passthrough_position != i)
-                    return false;
-                continue;
-            }
-            const auto & underlying = *sources[i].node->getWithoutAlias();
-            if (underlying.type != ActionsDAG::ActionType::INPUT || input_schema.positionByName(underlying.result_name) != i)
+            const auto it = input_positions.find(outputs[i]->getWithoutAlias());
+            if (it == input_positions.end() || it->second != i)
                 return false;
         }
+        for (size_t i = 0; i < passing_by.size(); ++i)
+            if (passing_by[i] != outputs.size() + i)
+                return false;
         return true;
     };
 
@@ -557,8 +542,8 @@ SubstraitExpressionConverter::convertProjection(const ActionsDAG & dag, const Bl
     if (is_identity())
     {
         /// Pure pass-through or rename.
-        for (size_t i = 0; i < sources.size(); ++i)
-            out.schema.append(output_header.getByPosition(i).name, input_schema[i].type);
+        for (size_t i = 0; i < input_schema.size(); ++i)
+            out.schema.append(i < outputs.size() ? outputs[i]->result_name : input_schema[i].name, input_schema[i].type);
         out.rel = std::move(child);
         return out;
     }
@@ -566,26 +551,21 @@ SubstraitExpressionConverter::convertProjection(const ActionsDAG & dag, const Bl
     substrait::Rel project_rel;
     auto * project = project_rel.mutable_project();
     auto * emit = project->mutable_common()->mutable_emit();
-    for (size_t i = 0; i < sources.size(); ++i)
+    for (const auto * output : outputs)
     {
-        const auto & name = output_header.getByPosition(i).name;
-        if (sources[i].node)
-        {
-            auto converted = convert(*sources[i].node);
-            if (!converted)
-                return std::unexpected(std::move(converted.error()));
-            *project->add_expressions() = std::move(converted->expression);
-            out.schema.append(name, std::move(converted->type));
-        }
-        else
-        {
-            const auto position = sources[i].passthrough_position;
-            *project->add_expressions() = makeColumnReference(position);
-            out.schema.append(name, input_schema[position].type);
-        }
-
-        emit->add_output_mapping(static_cast<Int32>(input_schema.size() + i));
+        auto converted = convert(*output);
+        if (!converted)
+            return std::unexpected(std::move(converted.error()));
+        *project->add_expressions() = std::move(converted->expression);
+        out.schema.append(output->result_name, std::move(converted->type));
     }
+    for (const auto position : passing_by)
+    {
+        *project->add_expressions() = makeColumnReference(position);
+        out.schema.append(input_schema[position].name, input_schema[position].type);
+    }
+    for (size_t i = 0; i < out.schema.size(); ++i)
+        emit->add_output_mapping(static_cast<Int32>(input_schema.size() + i));
 
     *project->mutable_input() = std::move(child);
     out.rel = std::move(project_rel);
@@ -657,10 +637,10 @@ SubstraitExpressionConverter::convertNodeImpl(const ActionsDAG::Node & node)
     switch (node.type)
     {
         case ActionsDAG::ActionType::INPUT: {
-            const auto position = input_schema.positionByName(node.result_name);
-            if (!position)
+            const auto it = input_positions.find(&node);
+            if (it == input_positions.end())
                 return blocked("input column is not present in the child schema");
-            return ConvertedExpression{.expression = makeColumnReference(*position), .type = input_schema[*position].type, .node = &node};
+            return ConvertedExpression{.expression = makeColumnReference(it->second), .type = input_schema[it->second].type, .node = &node};
         }
         case ActionsDAG::ActionType::COLUMN: return constant_to_literal(); /// ColumnConst
         case ActionsDAG::ActionType::ALIAS: return convert(*node.children.at(0));

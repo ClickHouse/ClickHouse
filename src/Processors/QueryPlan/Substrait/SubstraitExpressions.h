@@ -42,9 +42,15 @@ public:
     {
     }
 
-    /// Converts the DAG into a ProjectRel that computes `output_header`. The already converted subtree `child` nests inside it as the input.
-    /// A DAG that changes nothing, for example a rename, needs no relation, and `child` comes back unchanged.
-    SubstraitResult<ConvertedRelation> convertProjection(const ActionsDAG & dag, const Block & output_header, substrait::Rel child);
+    /// Pairs the `inputs` of a DAG with the columns they read and returns the positions of the columns that no input reads.
+    /// `first_position` is where the first column of `header` sits among the input columns. It is 0, except for the right side of a join.
+    VectorWithMemoryTracking<size_t>
+    bindInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header, size_t first_position = 0);
+
+    /// Puts a projection on top of `child` that returns the computed `outputs` first, then the untouched `child` columns at `passing_by`.
+    /// If nothing would change, as with a rename, it makes no projection and returns `child` as is.
+    SubstraitResult<ConvertedRelation> convertProjection(
+        const ActionsDAG::NodeRawConstPtrs & outputs, const VectorWithMemoryTracking<size_t> & passing_by, substrait::Rel child);
 
     /// Converts boolean conditions and combines them with `and`.
     SubstraitResult<substrait::Expression> convertConjunction(const VectorWithMemoryTracking<const ActionsDAG::Node *> & nodes);
@@ -82,6 +88,9 @@ private:
 
     /// The per-plan registry. Conversion adds declarations to it, the plan serializer owns it.
     SubstraitPlanExtensions & extensions;
+
+    /// The column that each INPUT node reads. Two columns can have the same name, so the key is the node.
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> input_positions;
 
     /// Without memoization a shared node re-converts once per path.
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ConvertedExpression> converted_nodes;

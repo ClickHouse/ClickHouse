@@ -2,10 +2,10 @@
 
 #if USE_SUBSTRAIT
 
+#include <array>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
-#include <Core/Names.h>
 #include <Core/Settings.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/AggregateDescription.h>
@@ -330,8 +330,8 @@ private:
     SubstraitResult<ConvertedRelation>
     convertStep(const QueryPlan::Node & node, VectorWithMemoryTracking<ConvertedRelation> children, bool any_child_sorted);
     SubstraitResult<ConvertedRelation> convertReadFromMergeTree(const ReadFromMergeTree & read);
-    SubstraitResult<ConvertedRelation> convertFilterOrExpression(
-        const ActionsDAG & dag, const Block & output_header, const std::optional<String> & filter_column_name, ConvertedRelation child);
+    SubstraitResult<ConvertedRelation> convertExpression(const ExpressionStep & expression, ConvertedRelation child);
+    SubstraitResult<ConvertedRelation> convertFilter(const FilterStep & filter, ConvertedRelation child);
     SubstraitResult<ConvertedRelation> convertAggregation(const AggregatingStep & aggregating, ConvertedRelation child);
     SubstraitResult<ConvertedRelation> convertSorting(const SortingStep & sorting, ConvertedRelation child);
     SubstraitResult<ConvertedRelation> convertLimit(const LimitStep & limit, ConvertedRelation child);
@@ -392,6 +392,16 @@ std::expected<substrait::Plan, SubstraitBlockingSteps> SubstraitPlanSerializer::
             break;
         }
         auto & parent = stack.back();
+        const auto & parent_step = *parent.node->step;
+        const auto & input_header = *parent_step.getInputHeaders().at(parent.next_child - 1);
+        if (!std::ranges::equal(relation->schema, input_header, {}, &SubstraitColumn::name, &ColumnWithTypeAndName::name))
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Step {} returns columns {}, but step {} above it reads {}",
+                node.step->getName(),
+                fmt::join(relation->schema | std::views::transform(&SubstraitColumn::name), ", "),
+                parent_step.getName(),
+                input_header.dumpNames());
         parent.children.push_back(std::move(*relation));
         parent.any_child_sorted |= sortReachesOutput(*node.step, frame.any_child_sorted);
     }
@@ -426,13 +436,11 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertStep(
     if (const auto * read = typeid_cast<const ReadFromMergeTree *>(step))
         return convertReadFromMergeTree(*read);
 
-    /// FilterStep and ExpressionStep share everything but the FilterRel wrapper.
     if (const auto * filter = typeid_cast<const FilterStep *>(step))
-        return convertFilterOrExpression(
-            filter->getExpression(), *filter->getOutputHeader(), filter->getFilterColumnName(), std::move(children.at(0)));
+        return convertFilter(*filter, std::move(children.at(0)));
+
     if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
-        return convertFilterOrExpression(
-            expression->getExpression(), *expression->getOutputHeader(), std::nullopt, std::move(children.at(0)));
+        return convertExpression(*expression, std::move(children.at(0)));
 
     if (const auto * aggregating = typeid_cast<const AggregatingStep *>(step))
         return convertAggregation(*aggregating, std::move(children.at(0)));
@@ -526,30 +534,46 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertReadFromMerge
     return out;
 }
 
-SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertFilterOrExpression(
-    const ActionsDAG & dag, const Block & output_header, const std::optional<String> & filter_column_name, ConvertedRelation child)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertExpression(const ExpressionStep & expression, ConvertedRelation child)
 {
+    const auto & dag = expression.getExpression();
+    if (dag.hasArrayJoin())
+        return blocked("ARRAY JOIN has no Substrait representation");
+
+    /// The step returns the DAG outputs and then the input columns that no input reads.
     SubstraitExpressionConverter converter(child.schema, extensions);
+    const auto passing_by = converter.bindInputs(dag.getInputs(), *expression.getInputHeaders().front());
+    return converter.convertProjection(dag.getOutputs(), passing_by, std::move(child.rel));
+}
 
-    /// The child nests into a FilterRel when there is a condition and the projection wraps the result.
-    if (filter_column_name)
-    {
-        const auto * condition_node = dag.tryFindInOutputs(*filter_column_name);
-        if (!condition_node)
-            return blocked(fmt::format("filter column {} is not among the expression outputs", *filter_column_name));
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertFilter(const FilterStep & filter, ConvertedRelation child)
+{
+    const auto & dag = filter.getExpression();
+    if (dag.hasArrayJoin())
+        return blocked("ARRAY JOIN has no Substrait representation");
 
-        auto condition = converter.convertConjunction({condition_node});
-        if (!condition)
-            return std::unexpected(std::move(condition.error()));
+    SubstraitExpressionConverter converter(child.schema, extensions);
+    const auto passing_by = converter.bindInputs(dag.getInputs(), *filter.getInputHeaders().front());
 
-        substrait::Rel filter_rel;
-        auto * filter = filter_rel.mutable_filter();
-        filter->mutable_common()->mutable_direct();
-        *filter->mutable_condition() = std::move(*condition);
-        filter->mutable_input()->Swap(&child.rel);
-        child.rel = std::move(filter_rel);
-    }
-    return converter.convertProjection(dag, output_header, std::move(child.rel));
+    const auto * condition_node = dag.tryFindInOutputs(filter.getFilterColumnName());
+    if (!condition_node)
+        return blocked(fmt::format("filter column {} is not among the expression outputs", filter.getFilterColumnName()));
+
+    auto condition = converter.convertConjunction({condition_node});
+    if (!condition)
+        return std::unexpected(std::move(condition.error()));
+
+    /// The child nests into a FilterRel and the projection wraps the result.
+    substrait::Rel filter_rel;
+    auto * filter_body = filter_rel.mutable_filter();
+    filter_body->mutable_common()->mutable_direct();
+    *filter_body->mutable_condition() = std::move(*condition);
+    filter_body->mutable_input()->Swap(&child.rel);
+
+    auto outputs = dag.getOutputs();
+    if (filter.removesFilterColumn())
+        outputs.erase(std::ranges::find(outputs, condition_node));
+    return converter.convertProjection(outputs, passing_by, std::move(filter_rel));
 }
 
 SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(const AggregatingStep & aggregating, ConvertedRelation child)
@@ -748,10 +772,13 @@ SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, Converte
 
     /// DISTINCT over a subset of columns keeps arbitrary values of the others, which has no Substrait equivalent.
     /// TODO: come up with semantically honest translation.
-    NameSet distinct_columns(distinct.getColumnNames().begin(), distinct.getColumnNames().end());
-    for (const auto & column : child.schema)
-        if (!distinct_columns.contains(column.name))
-            return blocked(fmt::format("DISTINCT does not cover column {}", column.name));
+    VectorWithMemoryTracking<bool> is_covered(child.schema.size(), false);
+    for (const auto & name : distinct.getColumnNames())
+        if (const auto position = child.schema.positionByName(name))
+            is_covered[*position] = true;
+    for (size_t i = 0; i < child.schema.size(); ++i)
+        if (!is_covered[i])
+            return blocked(fmt::format("DISTINCT does not cover column {}", child.schema[i].name));
 
     /// ClickHouse may split DISTINCT in two, a preliminary step deduplicating each stream and a final one above it finishing the job.
     /// Our AggregateRel fully deduplicates even as the preliminary step. Harmless as the final step then just finds nothing left to remove.
@@ -829,7 +856,21 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, ConvertedRela
             return blocked(fmt::format("{} JOIN is not supported", toString(join_operator.strictness)));
     }
 
+    const auto & dag = join.getActionsDAG();
+    if (dag.hasArrayJoin())
+        return blocked("ARRAY JOIN has no Substrait representation");
+
+    std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
+    for (const auto & input : join.getInputActions())
+    {
+        if (!input.fromLeft() && !input.fromRight())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Join input {} belongs to no side", input.getNode()->result_name);
+        side_inputs[input.fromLeft() ? 0 : 1].push_back(input.getNode());
+    }
+
     SubstraitExpressionConverter converter(combined, extensions);
+    converter.bindInputs(side_inputs[0], *join.getInputHeaders().at(0));
+    converter.bindInputs(side_inputs[1], *join.getInputHeaders().at(1), left.schema.size());
 
     substrait::Rel join_rel;
     if (!join_type)
@@ -867,15 +908,19 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, ConvertedRela
         join_body->mutable_right()->Swap(&right.rel);
     }
 
-    /// A SEMI/ANTI join outputs only the kept side, so the projection on top resolves names against that side's schema alone.
-    /// A name from the dropped side then fails to resolve. ClickHouse SEMI joins may project the dropped side but Substrait ones cannot.
+    /// A SEMI/ANTI join outputs only the kept side, so the projection on top resolves inputs against that side's schema alone.
+    /// An input of the dropped side then fails to resolve. ClickHouse SEMI joins may project the dropped side but Substrait ones cannot.
     /// For INNER/CROSS the output is both sides, the schema the condition converter already works over, so it is reused.
     std::optional<SubstraitExpressionConverter> side_converter;
     if (post_join_schema != &combined)
+    {
+        const size_t kept_side = post_join_schema == &left.schema ? 0 : 1;
         side_converter.emplace(*post_join_schema, extensions);
+        side_converter->bindInputs(side_inputs[kept_side], *join.getInputHeaders().at(kept_side));
+    }
     auto & output_converter = side_converter ? *side_converter : converter;
 
-    return output_converter.convertProjection(join.getActionsDAG(), *join.getOutputHeader(), std::move(join_rel));
+    return output_converter.convertProjection(dag.getOutputs(), {}, std::move(join_rel));
 }
 
 /// The optimizations whose plans the serializer can express.
