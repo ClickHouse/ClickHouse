@@ -4,6 +4,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeInterval.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -17,6 +18,7 @@
 #include <Common/assert_cast.h>
 
 #include <algorithm>
+#include <optional>
 
 
 namespace DB
@@ -47,13 +49,13 @@ public:
 
     static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionKQLDateTimeBinAt>(std::move(context_)); }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 3; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (!isDateTime64(removeNullable(arguments[0])) || !isInterval(removeNullable(arguments[1]))
             || !isDateTime64(removeNullable(arguments[2])))
@@ -63,16 +65,16 @@ public:
         /// never truncate a valid bin merely because the source column uses a coarser carrier.
         const auto & value_type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(arguments[0]));
         const UInt32 result_scale = std::max<UInt32>(value_type.getScale(), 7);
-        return makeNullable(std::make_shared<DataTypeDateTime64>(result_scale, value_type));
+        return makeNullable(make_intrusive<DataTypeDateTime64>(result_scale, value_type));
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const override
     {
         struct Operand
         {
             ColumnPtr full;
             const IColumn * values = nullptr;
-            const NullMap * nulls = nullptr;
+            std::optional<NullMapView> nulls;
         };
         std::array<Operand, 3> operands;
         for (size_t i = 0; i < operands.size(); ++i)
@@ -81,7 +83,7 @@ public:
             operands[i].values = operands[i].full.get();
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(operands[i].values))
             {
-                operands[i].nulls = &nullable->getNullMapData();
+                operands[i].nulls = nullable->getNullMapData();
                 operands[i].values = &nullable->getNestedColumn();
             }
         }
@@ -124,7 +126,7 @@ public:
     }
 
 private:
-    const FormatSettings::DateTimeOverflowBehavior overflow_behavior;
+    const FormatSettingsEnums::DateTimeOverflowBehavior overflow_behavior;
 
     static Int128 nanosecondsAt(const IColumn & column, const IDataType & type, size_t row)
     {
@@ -158,13 +160,13 @@ private:
 
             if (value < min || value > max)
             {
-                if (overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
+                if (overflow_behavior == FormatSettingsEnums::DateTimeOverflowBehavior::Throw)
                     throw Exception(
                         ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
                         "The result of {} is out of bounds of type DateTime64({})",
                         getName(),
                         datetime64->getScale());
-                if (overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
+                if (overflow_behavior == FormatSettingsEnums::DateTimeOverflowBehavior::Saturate)
                     value = std::clamp<Int128>(value, min, max);
             }
 
@@ -200,6 +202,7 @@ public:
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 3; }
     bool useDefaultImplementationForNulls() const override { return false; }
+    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &) const override
     {
@@ -219,15 +222,16 @@ private:
         KQLPlanBuilder plan(getContext());
         for (const auto & argument : arguments)
             plan.argument(argument.type);
-        const size_t null_literal = plan.constant(makeNullable(std::make_shared<DataTypeNothing>()), Field());
+        const size_t null_literal = plan.constant(makeNullable(make_intrusive<DataTypeNothing>()), Field());
         plan.step("identity", {null_literal});
         return std::move(plan).finish(name, arguments);
     }
 
+    /// `LowCardinality(Nullable(T))` reports itself as not nullable, so strip the wrapper first.
     static DataTypePtr retypedAsTicks(const DataTypePtr & original)
     {
-        const DataTypePtr ticks = std::make_shared<DataTypeInt64>();
-        return original->isNullable() ? makeNullable(ticks) : ticks;
+        const DataTypePtr ticks = make_intrusive<DataTypeInt64>();
+        return removeLowCardinality(original)->isNullable() ? makeNullable(ticks) : ticks;
     }
 
     FunctionBasePtr delegate(const ColumnsWithTypeAndName & arguments) const
@@ -235,9 +239,9 @@ private:
         if (arguments.size() != 3)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} requires exactly 3 arguments", getName());
 
-        const DataTypePtr value_type = removeNullable(arguments[0].type);
-        const DataTypePtr bin_type = removeNullable(arguments[1].type);
-        const DataTypePtr fixed_type = removeNullable(arguments[2].type);
+        const DataTypePtr value_type = removeLowCardinalityAndNullable(arguments[0].type);
+        const DataTypePtr bin_type = removeLowCardinalityAndNullable(arguments[1].type);
+        const DataTypePtr fixed_type = removeLowCardinalityAndNullable(arguments[2].type);
 
         /// A NULL literal argument makes the whole result a NULL literal; the numeric chain
         /// below short-circuits it, so it must get the query regardless of the other types.
@@ -245,8 +249,10 @@ private:
 
         /// KQL datetime values are `DateTime64`. The other ClickHouse date carriers cannot
         /// faithfully represent the full KQL result range: in particular, `DateTime` is an
-        /// unsigned epoch-second type, while a valid `bin_at` result may precede 1970.
-        if (!value_is_null_literal && isDateTime64(value_type))
+        /// unsigned epoch-second type, while a valid `bin_at` result may precede 1970. A table
+        /// column may still have such a type, so it is widened to `DateTime64` first.
+        const auto is_datetime = [](const DataTypePtr & type) { return isDateTime64(type) || KQLPlanBuilder::isNarrowDateTime(type); };
+        if (!value_is_null_literal && is_datetime(value_type))
         {
             if (!isInterval(bin_type))
                 throw Exception(
@@ -254,7 +260,7 @@ private:
                     "Function {} rounds a datetime by a timespan, but the second argument has type {}",
                     getName(),
                     arguments[1].type->getName());
-            if (!isDateTime64(fixed_type))
+            if (!is_datetime(fixed_type))
                 throw Exception(
                     ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "Function {} rounds a datetime from a datetime fixed point, but the third argument has type {}",
@@ -280,7 +286,19 @@ private:
                 return FunctionFactory::instance().get("toStartOfInterval", getContext())->build(arguments);
             }
 
-            return FunctionFactory::instance().get(FunctionKQLDateTimeBinAt::name, getContext())->build(arguments);
+            if (!KQLPlanBuilder::isNarrowDateTime(value_type) && !KQLPlanBuilder::isNarrowDateTime(fixed_type))
+                return FunctionFactory::instance().get(FunctionKQLDateTimeBinAt::name, getContext())->build(arguments);
+
+            KQLPlanBuilder plan(getContext());
+            size_t value_slot = plan.argument(arguments[0].type);
+            const size_t bin_slot = plan.argument(arguments[1].type);
+            size_t fixed_slot = plan.argument(arguments[2].type);
+            if (KQLPlanBuilder::isNarrowDateTime(value_type))
+                value_slot = plan.widenToDateTime64(value_slot);
+            if (KQLPlanBuilder::isNarrowDateTime(fixed_type))
+                fixed_slot = plan.widenToDateTime64(fixed_slot);
+            plan.step(FunctionKQLDateTimeBinAt::name, {value_slot, bin_slot, fixed_slot});
+            return std::move(plan).finish(name, arguments);
         }
 
         if (!value_is_null_literal && isInterval(value_type))
@@ -320,7 +338,7 @@ private:
                 {
                     if (kind.toAvgNanoseconds() == 1)
                         return slot;
-                    const size_t ticks = plan.constant(std::make_shared<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
+                    const size_t ticks = plan.constant(make_intrusive<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
                     return plan.step("multiply", {slot, ticks});
                 };
                 value_slot = in_nanoseconds(value_slot, value_kind);
@@ -371,16 +389,16 @@ Language's `bin_at()` does. The bins may align before or after the fixed point.
 
 The rule depends on the argument types: a number is rounded arithmetically, a timespan (which
 is an `Interval`) is rounded by a timespan from a timespan, and a datetime is rounded by a
-timespan counted from a datetime fixed point. A KQL datetime is a `DateTime64`; the narrower
-`DateTime` and `Date` carriers are rejected, because they cannot represent every bin a KQL
-datetime can produce.
+timespan counted from a datetime fixed point. A KQL datetime is a `DateTime64`; a value or a
+fixed point of the narrower `DateTime`, `Date` or `Date32` types is converted to `DateTime64`
+first, because they cannot represent every bin a KQL datetime can produce.
 
 This function backs `bin_at()` when `dialect = 'kusto'`. It is not meant to be called directly
 from SQL.
 )",
         .syntax = "kqlBinAt(value, binSize, fixedPoint)",
         .arguments
-        = {{"value", "A number, a timespan, or a datetime (a `DateTime64`)."},
+        = {{"value", "A number, a timespan, or a datetime (a `DateTime64`, `DateTime`, `Date` or `Date32`)."},
            {"binSize", "The bin size."},
            {"fixedPoint", "The point the bins are counted from."}},
         .returned_value = {"`value` rounded down to the nearest multiple of `binSize` counted from `fixedPoint`."},

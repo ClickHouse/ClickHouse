@@ -15,6 +15,7 @@ namespace DB
 {
 
 class IMergeTreeDataPart;
+using MergeTreeDataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 class Block;
 
 /// Selects the probe implementation; defined in `Core/SettingsEnums.h` and
@@ -45,14 +46,24 @@ struct ProbeResult
 {
     ProbeOutcome outcome = ProbeOutcome::NOT_FOUND;
 
-    /// When `outcome == FOUND_LIVE`: the part that owns the live row, else
-    /// nullptr. Non-owning; lifetime bound to the parts snapshot the caller
-    /// passed in.
-    const IMergeTreeDataPart * part = nullptr;
+    /// When `outcome == FOUND_LIVE`: owns the part containing the live row,
+    /// else nullptr. The result keeps the part alive independently of the probe.
+    MergeTreeDataPartPtr part;
 
     /// Row index inside `part` (== `_part_offset`) when `FOUND_LIVE`. `UInt64`
     /// to match `_part_offset`'s type.
     UInt64 row_number = 0;
+};
+
+/// A probe batch's encoded keys with their smallest and largest key in byte order, so a target can test
+/// the whole batch against its key range at once. The bounds are empty for an empty batch.
+struct EncodedKeyBatch
+{
+    explicit EncodedKeyBatch(std::vector<std::string_view> keys_);
+
+    std::vector<std::string_view> keys;
+    std::string_view min_key;
+    std::string_view max_key;
 };
 
 /// Minimal abstraction over "a part that might own the key". The probe driver
@@ -65,19 +76,20 @@ class IProbeTargetPart
 public:
     virtual ~IProbeTargetPart() = default;
 
-    /// For each `encoded_keys[i]`, set `out[i]` to the `_part_offset` of a
+    /// For each `encoded_keys.keys[i]`, set `out[i]` to the `_part_offset` of a
     /// matching row in this part, or `std::nullopt` if absent. `out` is resized
-    /// to `encoded_keys.size()`. The driver then checks the live bitmap.
+    /// to `encoded_keys.keys.size()`. The driver then checks the live bitmap.
     virtual void findRowIndexBatch(
-        const std::vector<std::string_view> & encoded_keys,
+        const EncodedKeyBatch & encoded_keys,
         std::vector<std::optional<UInt64>> & out) const = 0;
 
     /// Whether the row at `row_number` is bitmap-dead in this part.
-    virtual bool isRowDead(UInt64 row_number) const = 0;
+    [[nodiscard]] virtual bool isRowDead(UInt64 row_number) const = 0;
 
-    /// The underlying part, surfaced through `ProbeResult::part`. Production
-    /// targets return the part; may be nullptr when the part is unknown.
-    virtual const IMergeTreeDataPart * getUnderlyingPart() const = 0;
+    /// The underlying part, surfaced through `ProbeResult::part`; may be nullptr when the
+    /// part is unknown. Implementations must hold the pointer, so the driver copies it only
+    /// for the keys that actually resolve to this part.
+    [[nodiscard]] virtual const MergeTreeDataPartPtr & getUnderlyingPart() const = 0;
 };
 
 using ProbeTargetPartPtr = std::shared_ptr<const IProbeTargetPart>;

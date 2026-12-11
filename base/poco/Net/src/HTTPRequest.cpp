@@ -18,6 +18,8 @@
 #include "Poco/NumberFormatter.h"
 #include "Poco/Ascii.h"
 #include "Poco/String.h"
+#include "Poco/Exception.h"
+#include "Poco/URI.h"
 
 
 using Poco::NumberFormatter;
@@ -112,7 +114,7 @@ void HTTPRequest::setHost(const std::string& host, Poco::UInt16 port)
 		value.append(host);
 	}    
 
-	if (port != 80 && port != 443)
+    if (port)
 	{
 		value.append(":");
 		NumberFormatter::append(value, port);
@@ -120,7 +122,20 @@ void HTTPRequest::setHost(const std::string& host, Poco::UInt16 port)
 	setHost(value);
 }
 
-	
+
+void HTTPRequest::setHost(const std::string& host, Poco::UInt16 port, std::string_view scheme)
+{
+    const bool default_port = (port == 80 && scheme == "http") || (port == 443 && scheme == "https");
+    setHost(host, default_port ? 0 : port);
+}
+
+
+void HTTPRequest::setHost(const Poco::URI& uri)
+{
+    setHost(uri.getHost(), uri.getPort(), uri.getScheme());
+}
+
+
 const std::string& HTTPRequest::getHost() const
 {
 	return get(HOST);
@@ -190,8 +205,31 @@ void HTTPRequest::setProxyCredentials(const std::string& scheme, const std::stri
 }
 
 
+namespace
+{
+	bool hasLineBreak(const std::string& value)
+	{
+		return value.find_first_of("\r\n") != std::string::npos;
+	}
+
+	/// CR or LF in the request line or in a header would let the value inject headers or a whole second request.
+	void checkNoLineBreaks(const HTTPRequest& request)
+	{
+		if (hasLineBreak(request.getMethod()) || hasLineBreak(request.getURI()) || hasLineBreak(request.getVersion()))
+			throw InvalidArgumentException("HTTP request line contains CR or LF");
+		for (const auto& header : request)
+		{
+			if (hasLineBreak(header.first) || hasLineBreak(header.second))
+				throw InvalidArgumentException("HTTP request header contains CR or LF", header.first);
+		}
+	}
+}
+
+
 void HTTPRequest::write(std::ostream& ostr) const
 {
+	checkNoLineBreaks(*this);
+
 	ostr << _method << " " << _uri << " " << getVersion() << "\r\n";
 	HTTPMessage::write(ostr);
 	ostr << "\r\n";
@@ -200,6 +238,8 @@ void HTTPRequest::write(std::ostream& ostr) const
 
 void HTTPRequest::write(std::string& out) const
 {
+	checkNoLineBreaks(*this);
+
 	out.append(_method);
 	out.append(" ", 1);
 	out.append(_uri);

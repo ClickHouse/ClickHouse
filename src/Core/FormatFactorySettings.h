@@ -5,6 +5,7 @@
 #include <Core/SettingsObsoleteMacros.h>
 #include <Core/SettingsFields.h>
 #include <Core/Defines.h>
+#include <Formats/FormatSettings.h>
 
 // clang-format off
 #if defined(__CLION_IDE__)
@@ -74,6 +75,19 @@ Treat inserted enum values in CSV formats as enum indices
     DECLARE(Bool, input_format_csv_arrays_as_nested_csv, false, R"(
 When reading Array from CSV, expect that its elements were serialized in nested CSV and then put into string. Example: \"[\"\"Hello\"\", \"\"world\"\", \"\"42\"\"\"\" TV\"\"]\". Braces around array can be omitted.
 )", 0) \
+    DECLARE(Bool, input_format_skip_duplicated_fields, false, R"(
+Enables or disables skipping the repeated occurrences of a field within one row of input data.
+
+When enabled, a field that appears more than once in a row keeps its first value and its other occurrences are skipped, instead of throwing the `Duplicate field found` exception. Schema inference then infers the type of such a field from its first value.
+
+Supported formats:
+
+- `JSONEachRow` and the formats that read JSON objects the same way (`JSONStringsEachRow`, `JSONObjectEachRow`, the rows of `JSON`), including the nested fields read with `input_format_import_nested_json`
+- `BSONEachRow`
+- `TSKV`
+- `Form`
+)", 0, \
+        {"26.12", false, false, "New setting to skip the repeated occurrences of a field in a row of input data instead of throwing an exception."}) \
     DECLARE(Bool, input_format_skip_unknown_fields, true, R"(
 Enables or disables skipping insertion of extra data.
 
@@ -216,17 +230,23 @@ Avoid reordering rows when reading from Parquet files. Not recommended as row or
     DECLARE(Bool, input_format_parquet_filter_push_down, true, R"(
 When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and min/max statistics in the Parquet metadata.
 )", 0) \
+    DECLARE(Bool, input_format_parquet_skip_prewhere_for_matching_row_groups, true, R"(
+When reading Parquet files, do not evaluate PREWHERE in the row groups where the min/max statistics in the Parquet metadata show that all rows pass it, and do not read the columns that only PREWHERE uses there. Not used when a row policy applies to the query. Requires `input_format_parquet_filter_push_down`.
+)", 0, \
+        {"26.12", true, true, "New setting."}) \
     DECLARE(Bool, input_format_parquet_bloom_filter_push_down, true, R"(
 When reading Parquet files, skip whole row groups based on the WHERE expressions and bloom filter in the Parquet metadata.
 )", 0, \
         {"25.5", false, true, "When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and bloom filter in the Parquet metadata."}, \
         {"24.10", false, false, "When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and bloom filter in the Parquet metadata."}) \
     DECLARE(UInt64, input_format_parquet_dictionary_filter_push_down, 1024 * 1024, R"(
-When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable. This takes precedence over the bloom filter when both are available.
+When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable.
+
+Since version 26.10, when bloom filters are also used (see `input_format_parquet_bloom_filter_push_down`), they are checked first. The dictionary filter then runs only on the row groups that the bloom filters did not rule out.
 )", 0, \
         {"26.8", 0, 1024 * 1024, "New setting enabling Parquet row-group pruning based on dictionary page contents (reader v3). The value is the maximum dictionary page size in bytes for which the optimization applies; 0 (the previous behavior) disables it."}) \
     DECLARE(UInt64, input_format_parquet_footer_read_size, 0, R"(
-Size (in bytes) of the initial tail read that fetches the Parquet footer (`FileMetaData`) when opening a file with reader v3. `0` (default) reads a 64 KiB tail when the file is read directly from the local filesystem, and for other sources (object storage, URL, HDFS) sizes the read adaptively - 1% of the file size, clamped to `[128 KiB, 2 MiB]` - so it usually covers the whole footer in a single read even for wide files with hundreds of columns. Set a non-zero value to force a fixed initial read size instead of the adaptive one; this is useful for very high-latency object storage where reading a larger tail up front avoids a second round trip. The value is clamped to the file size.
+Size (in bytes) of the initial tail read that fetches the Parquet footer (`FileMetaData`) when opening a file with reader v3. `0` (default) reads a 64 KiB tail when the file is read directly from the local filesystem or when the adaptive tail is already in the filesystem cache, and otherwise (object storage, URL, HDFS) sizes the read adaptively - 1% of the file size, clamped to `[128 KiB, 2 MiB]` - so it usually covers the whole footer in a single read even for wide files with hundreds of columns. Set a non-zero value to force a fixed initial read size instead of the adaptive one; this is useful for very high-latency object storage where reading a larger tail up front avoids a second round trip. The value is clamped to the file size.
 )", 0, \
         {"26.10", 65536, 0, "New setting for the Parquet footer initial read size; 0 reads 64 KiB of a local file and sizes the read adaptively for other sources."}) \
     DECLARE(Bool, input_format_parquet_enable_json_parsing, true, R"(
@@ -284,6 +304,18 @@ The time zone name for ORC row reader, the default ORC row reader's time zone is
 Treat ORC dictionary encoded columns as LowCardinality columns while reading ORC files.
 )", 0, \
         {"24.10", false, true, "Treat ORC dictionary encoded columns as LowCardinality columns while reading ORC files"}) \
+    DECLARE(Bool, input_format_vortex_filter_push_down, true, R"(
+When reading Vortex files, push translatable parts of WHERE conditions on top-level integer, floating-point, string/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the scan, so that a selective query reads and decodes less data. Only the translated part of the condition is enforced inside the scan: a condition that is only partly translatable is widened to one that keeps at least every matching row, so rows that do not match can still be read and decoded. ClickHouse reapplies the full filter after the scan.
+)", 0, \
+        {"26.11", true, true, "New setting to push translatable parts of WHERE conditions on top-level integer, floating-point, string/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the Vortex format scan, which may reduce the rows decoded; a condition that is only partly translatable is widened to one that keeps at least every matching row, and ClickHouse reapplies the full filter after the scan."}) \
+    DECLARE(Bool, input_format_vortex_preserve_order, false, R"(
+Return the rows of a Vortex file in file order. By default the row splits of a file are decoded in parallel (see `max_parsing_threads`) and returned as soon as they are ready, so the row order is not guaranteed; with this setting a slow split holds back the ones after it. Not recommended as row ordering is generally not guaranteed, and other parts of the query pipeline may break it.
+)", 0, \
+        {"26.11", false, false, "New setting to return the rows of a Vortex file in file order; by default the file is decoded in parallel and the row order is not guaranteed."}) \
+    DECLARE(NonZeroUInt64, input_format_vortex_max_block_size, DEFAULT_BLOCK_SIZE, R"(
+The maximum number of rows in a block that the Vortex reader returns. The reader converts each split of the file into blocks of at most this many rows. If a column that the query reads has the type `IPv6`, `Int128`, `UInt128`, `Int256` or `UInt256`, also inside another type, each split is one block, because the reader decides from all values of a block if strings are the raw bytes of these types or text.
+)", 0, \
+        {"26.12", DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE, "New setting for the maximum number of rows in a block that the Vortex reader returns."}) \
     DECLARE(Bool, input_format_parquet_allow_missing_columns, true, R"(
 Allow missing columns while reading Parquet input formats
 )", 0, \
@@ -291,6 +323,14 @@ Allow missing columns while reading Parquet input formats
     DECLARE(UInt64, input_format_parquet_local_file_min_bytes_for_seek, 8192, R"(
 Min bytes required for local read (file) to do seek, instead of read with ignore in Parquet input format
 )", 0) \
+    DECLARE(UInt64, input_format_parquet_filesystem_cache_min_bytes_for_seek, 8192, R"(
+Min bytes required to do seek, instead of read with ignore, in Parquet input format (reader v3) for a file in object storage when everything the reader would read with this threshold is already in the filesystem cache. Every read from the cache has a fixed cost, so a shorter gap between the needed ranges is read from the cache instead of skipped. A value not lower than `remote_read_min_bytes_for_seek` skips gaps in such files as if they were not cached. Column chunks are split into pages by `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
+)", 0, \
+        {"26.12", 4 * 1024 * 1024, 8192, "New setting: the seek threshold of a Parquet file whose ranges are all in the filesystem cache; the value of `remote_read_min_bytes_for_seek` (4 MiB by default) reads such files as before."}) \
+    DECLARE(UInt64, input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read, 4 * 1024 * 1024, R"(
+Min length of a column chunk (or a bloom filter) that Parquet input format (reader v3) reads page by page (block by block) instead of in one piece, for a file in object storage whose ranges to read are all in the filesystem cache (see `input_format_parquet_filesystem_cache_min_bytes_for_seek`). Every read from the cache has a fixed cost, so a shorter chunk is read with one read instead of one read per row subgroup. A value not lower than `remote_read_min_bytes_for_seek` splits such files as if they were not cached.
+)", 0, \
+        {"26.12", 4 * 1024 * 1024, 4 * 1024 * 1024, "New setting: the length from which a column chunk of a Parquet file whose ranges are all in the filesystem cache is read page by page; the default, the same as the default of `remote_read_min_bytes_for_seek`, splits such files as before."}) \
     DECLARE(Bool, input_format_parquet_enable_row_group_prefetch, true, R"(
 Enable row group prefetching during parquet parsing. Currently, only single-threaded parsing can prefetch.
 )", 0, \
@@ -395,6 +435,14 @@ Average block bytes output by parquet reader
     DECLARE(Bool, input_format_protobuf_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip fields with unsupported types while schema inference for format Protobuf
 )", 0) \
+    DECLARE(NonZeroUInt64, input_format_pcap_max_block_size, DEFAULT_BLOCK_SIZE, R"(
+The maximum number of packets (rows) in one block produced by the `PCAP` input format.
+)", 0, \
+        {"26.12", DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE, "New setting: the maximum number of packets in one block produced by the `PCAP` input format."}) \
+    DECLARE(UInt64, input_format_pcap_prefer_block_bytes, DEFAULT_BLOCK_SIZE * 256, R"(
+The `PCAP` input format stops filling a block once the packet bytes it stores reach this amount, even if the block has fewer than `input_format_pcap_max_block_size` rows. The count includes the captured bytes of every packet when the `raw` column is read and the payload bytes copied into the `payload` column when it is read, so it bounds the string data of one block for captures with large packets. Reads of other columns only are not limited by bytes. 0 means no byte limit.
+)", 0, \
+        {"26.12", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}) \
     DECLARE(Bool, input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip columns with unsupported types while schema inference for format CapnProto
 )", 0) \
@@ -429,12 +477,12 @@ If the `schema_inference_hints` is not formatted properly, or if there is a typo
 </Note>
 )", 0) \
     DECLARE(SchemaInferenceMode, schema_inference_mode, "default", R"(
-Mode of schema inference. 'default' - assume that all files have the same schema and schema can be inferred from any file, 'union' - files can have different schemas and the resulting schema should be the a union of schemas of all files
+Mode of schema inference. 'default' - assume that all files have the same schema and schema can be inferred from any file, 'union' - files can have different schemas and the resulting schema should be a union of schemas of all files
 )", 0) \
     DECLARE(UInt64Auto, schema_inference_make_columns_nullable, 3, R"(
 Controls making inferred types `Nullable` in schema inference.
 Possible values:
- * 0 - the inferred type will never be `Nullable` (use input_format_null_as_default to control what do do with null values in this case),
+ * 0 - the inferred type will never be `Nullable` (use input_format_null_as_default to control what to do with null values in this case),
  * 1 - all inferred types will be `Nullable`,
  * 2 or `auto` - the inferred type will be `Nullable` only if the column contains `NULL` in a sample that is parsed during schema inference or file metadata contains information about column nullability,
  * 3 - the inferred type nullability will match file metadata if the format has it (e.g. Parquet), always Nullable otherwise (e.g. CSV).
@@ -651,6 +699,10 @@ When enabled, JSONs like `{"a" : 42, "a" : {"b" : 42}}` where some key is duplic
 When enabled, during parsing JSON object into JSON type regular expressions specified using SKIP REGEXP will require partial match to skip a path. When disabled, full match will be required.
 )", 0, \
         {"26.1", false, true, "Add new setting that allows to use partial match in regexp paths skip in JSON type parsing"}) \
+    DECLARE(Bool, type_json_skip_duplicate_key_detection, false, R"(
+When enabled, parsing a JSON object into the `JSON` type skips the per-object duplicate-key detection, which speeds up parsing of objects with many keys. Enable it only when objects are known to have unique keys. The guarantee is the user's: if a duplicated key is actually present, the value is not corrupted (paths that collide are still rejected or skipped as duplicates and the row is rolled back), but a duplicated key combining a literal and a nested object is no longer specially merged regardless of `type_json_allow_duplicated_key_with_literal_and_nested_object`.
+)", 0, \
+        {"26.11", false, false, "Add a setting to skip per-object duplicate-key detection when keys are known to be unique"}) \
     DECLARE(Bool, json_type_escape_dots_in_keys, false, R"(
 When enabled, dots in JSON keys will be escaped during parsing.
 )", 0, \
@@ -767,13 +819,15 @@ If it is set true, file function will read TSV format with \\r\\n instead of \\n
     DECLARE(Bool, input_format_native_allow_types_conversion, true, R"(
 Allow data types conversion in Native input format
 )", 0, \
-        {"23.3", false, true, "Allow types conversion in Native input forma"}) \
+        {"23.3", false, true, "Allow types conversion in Native input format"}) \
     DECLARE(Bool, input_format_native_decode_types_in_binary_format, false, R"(
 Read data types in binary format instead of type names in Native input format
 )", 0, \
         {"24.7", false, false, "Added new setting to allow to read type names in binary format in Native output format"}) \
     DECLARE(UInt64, output_format_compression_level, 3, R"(
-Default compression level if query output is compressed. The setting is applied when `SELECT` query has `INTO OUTFILE` or when writing to table functions `file`, `url`, `hdfs`, `s3`, or `azureBlobStorage`.
+Default compression level if query output is compressed. The setting is applied when `SELECT` query has `INTO OUTFILE` or when writing to table functions `file`, `url`, `hdfs`, `s3`, or `azureBlobStorage`. In the HTTP interface, it is applied when the response body is compressed by the [compression](/reference/settings/session-settings/other#compression) setting or by a file extension in the URL path.
+
+The setting is not applied to the HTTP compression of the response (the `Content-Encoding` chosen by the `Accept-Encoding` request header, see [enable_http_compression](/reference/settings/session-settings/enable#enable_http_compression)): its level for `gzip` and `deflate` is set by [http_zlib_compression_level](/reference/settings/session-settings/http#http_zlib_compression_level).
 
 Possible values: from `1` to `22`
 )", 0, \
@@ -1274,7 +1328,7 @@ Output the pending block in pretty formats if more than the specified number of 
 )", 0, \
         {"25.1", 0, 1000, "Add new setting"}) \
     DECLARE(UInt64Auto, output_format_pretty_color, "auto", R"(
-Use ANSI escape sequences in Pretty formats. 0 - disabled, 1 - enabled, 'auto' - enabled if a terminal.
+Use ANSI escape sequences in Pretty formats and in the `unicode` output of the `Chart` format. 0 - disabled, 1 - enabled, 'auto' - enabled if a terminal. The heatmaps of the `Chart` format need a terminal with 24-bit colors.
 )", 0, \
         {"24.1", true, "auto", "Setting is changed to allow also for auto value, disabling ANSI escapes if output is not a tty"}) \
     DECLARE(UInt64Auto, output_format_pretty_glue_chunks, "auto", R"(
@@ -1284,7 +1338,7 @@ If the data rendered in Pretty formats arrived in multiple chunks, even after a 
 )", 0, \
         {"25.5", "0", "auto", "A new setting to make Pretty formats prettier."}) \
     DECLARE(String, output_format_pretty_grid_charset, "UTF-8", R"(
-Charset for printing grid borders. Available charsets: ASCII, UTF-8 (default).
+Charset for printing grid borders. Available charsets: ASCII, UTF-8 (default). It is also the charset of the `unicode` output of the [`Chart`](/reference/formats/Chart) format: with `ASCII`, a chart is drawn with ASCII characters only.
 
 In interactive mode, `clickhouse-client` automatically switches to `ASCII` when the terminal does not support UTF-8 (as determined by the `LC_ALL`, `LC_CTYPE` and `LANG` environment variables), unless this setting is specified explicitly.
 )", 0) \
@@ -1351,6 +1405,10 @@ Do Parquet encoding in multiple threads.
     DECLARE(UInt64, output_format_parquet_data_page_size, 1024 * 1024, R"(
 Target page size in bytes, before compression.
 )", 0) \
+    DECLARE(UInt64, output_format_parquet_data_page_row_limit, 20000, R"(
+Maximum number of rows in a data page, checked every [output_format_parquet_batch_size](#output_format_parquet_batch_size) values; a page also ends at [output_format_parquet_data_page_size](#output_format_parquet_data_page_size). Without it a column that compresses well, such as a sorted one, fits a whole row group in one page, and the page index cannot skip any part of it. 0 means no limit.
+)", 0, \
+        {"26.11", 0, 20000, "New setting: end a Parquet data page after 20000 rows, as parquet-mr and Arrow do, so the page index can skip parts of columns that compress well."}) \
     DECLARE(NonZeroUInt64, output_format_parquet_batch_size, 1024, R"(
 Check page size every this many rows. Consider decreasing if you have columns with average values size above a few KBs.
 )", 0) \
@@ -1400,8 +1458,16 @@ Write enum using parquet physical type: BYTE_ARRAY and logical type: ENUM
 Put crc32 checksums in parquet page headers.
 )", 0, \
         {"25.11", false, true, "New setting."}) \
+    DECLARE(Bool, output_format_parquet_use_alp_encoding, false, R"(
+Encode `Float32` and `Float64` columns (Parquet `FLOAT` and `DOUBLE`) with the `ALP` (Adaptive Lossless floating-Point) encoding. `ALP` is lossless and compresses decimal-like floating-point data (prices, measurements, coordinates) much better than `PLAIN`. Such columns are written without a dictionary, and a page for which `ALP` would be bigger than `PLAIN` is written with `PLAIN`. The encoding was added to the Parquet format recently, so not every Parquet reader supports it yet: enable it only if the files are read by readers that do.
+)", 0, \
+        {"26.11", false, false, "New setting."}) \
+    DECLARE(Bool, output_format_parquet_use_data_page_v2, false, R"(
+Write Parquet data pages as `DataPageV2` instead of `DataPage` (V1). `DataPageV2` stores the repetition and definition levels uncompressed, so that readers can get nulls and array sizes without decompressing the values, records the numbers of rows and nulls in the page header, and starts pages at row boundaries. Some Parquet readers do not support `DataPageV2`.
+)", 0, \
+        {"26.12", false, false, "New setting."}) \
     DECLARE(String, output_format_avro_codec, "", R"(
-Compression codec used for output. Possible values: 'null', 'deflate', 'snappy', 'zstd'.
+Compression codec used for output. Possible values: 'null', 'deflate', 'snappy', 'zstd', 'bzip2', 'xz'.
 )", 0) \
     DECLARE(UInt64, output_format_avro_sync_interval, 16 * 1024, R"(
 Sync interval in bytes.
@@ -1515,6 +1581,7 @@ When `format_schema_source` is set to 'query', the following conditions apply:
 - In addition to local cache files, Protobuf messages are also cached in memory. Even after clearing the local cache files, the in-memory cache must be cleared using `SYSTEM DROP FORMAT SCHEMA CACHE [FOR Protobuf]` to fully refresh the schema.
 - Run the query `SYSTEM DROP FORMAT SCHEMA CACHE` to clear the cache for both cache files and Protobuf messages schemas at once.
 - The query is executed on behalf of the user running it, so it is subject to that user's access rights, and its cached result is reused only for the same user. It cannot be executed where there is no user: in a background task, such as a streaming engine consumer, or when `INSERT` data is parsed on the client side. Use `format_schema_source` set to `file` or `string` there.
+- A `Kafka` table can name the user its background consumer runs the query as, with [`DEFINER = user SQL SECURITY DEFINER`](/reference/engines/table-engines/integrations/kafka#sql-security).
 )", 0, \
         {"25.6", "file", "file", "New setting"}) \
     DECLARE(String, format_schema, "", R"(
@@ -1605,9 +1672,18 @@ If enabled and if output is a terminal, highlight trailing spaces with a gray co
 )", 0, \
         {"25.1", false, true, "A new setting."}) \
     DECLARE(Bool, output_format_pretty_display_control_characters, true, R"(
-If enabled, non-printable control characters (NUL, SOH, CR, DEL, etc.) in the values and column names of the `Vertical` and `Pretty*` output formats are displayed as Unicode "Control Pictures" (such as ␀, ␁, ␍, ␡) instead of being printed as raw bytes that are usually swallowed by the terminal.
+If enabled, the `Vertical` and `Pretty*` output formats show the control characters in the values and in the column names as visible symbols. Otherwise, a terminal would swallow or interpret these raw bytes.
 
-`TAB`, the line feed and `ESC` are exceptions: they are always printed as is, because a terminal interprets them rather than swallowing them. A tab advances to the next tab stop, a multi-line value keeps being broken across lines so that it stays easy to read and copy-paste, and the ANSI escape sequences contained in the data keep being interpreted, which is needed for visualizations. A column name is the exception to that exception: it is rendered on a single line, so a line feed in a name is replaced like any other control character.
+- The C0 controls (such as NUL, SOH, CR and `ESC`) and DEL are shown as Unicode "Control Pictures", such as ␀, ␁, ␍, ␛ and ␡.
+- The C1 controls (U+0080 to U+009F) and the bytes that are not valid UTF-8 are shown as U+FFFD (�).
+
+There are three exceptions:
+
+- `TAB` is printed as is. It advances to the next tab stop.
+- A line feed in a value is printed as is, so that a multi-line value stays easy to read and copy-paste. A line feed in a column name is replaced, because a name is rendered on a single line.
+- A complete SGR sequence (`ESC [`, then digits, `;` or `:`, then `m`) is printed as is. It only sets the colors and the style of the text, which is what visualizations use. Any other `ESC` is replaced, and the bytes after it are printed as text. So the data cannot move the cursor, clear the screen or switch the terminal to another mode.
+
+Since version 26.12, `ESC` (except in an SGR sequence), the C1 controls and the bytes that are not valid UTF-8 are replaced as well. Before, they were printed as is.
 )", 0, \
         {"26.10", false, true, "New setting to display non-printable control characters as Unicode \"Control Pictures\" in the `Vertical` and `Pretty*` output formats."}) \
     DECLARE(Bool, output_format_pretty_multiline_fields, true, R"(
@@ -1689,6 +1765,17 @@ Compression method for Arrow output format. Supported codecs: lz4_frame, zstd, n
 Write Date values as plain 16-bit numbers (read back as UInt16), instead of converting to a 32-bit Arrow DATE32 type (read back as Date32).
 )", 0, \
         {"26.2", true, false, "Write Date as Arrow DATE32 instead of plain UInt16 by default."}) \
+    DECLARE(Bool, output_format_arrow_variant_as_json_string, false, R"(
+Write `Variant` values as a nullable Arrow `Utf8` column holding the JSON representation of each value (as in the `JSONEachRow`
+format, e.g. a `String` value is quoted), instead of an Arrow dense union. Use it for Arrow readers that do not support unions.
+A `NULL` value is written as an Arrow null, except in a `Map` key, which Arrow does not allow to be null: there it is the JSON `null`.
+)", 0, \
+        {"26.11", false, false, "New setting to write Variant as a string with its JSON representation in a Utf8 column instead of an Arrow dense union."}) \
+    DECLARE(Bool, output_format_arrow_uuid_as_fixed_byte_array, false, R"(
+Write `UUID` values as plain Arrow `FixedSizeBinary(16)`, without the `arrow.uuid` extension type in the field metadata.
+Use it for Arrow readers that do not support the `arrow.uuid` extension type.
+)", 0, \
+        {"26.11", false, false, "New setting to write UUID as plain FixedSizeBinary(16) without the `arrow.uuid` extension type."}) \
     DECLARE(ArrowUnsupportedTypes, output_format_arrow_unsupported_types, "binary", R"(
 What to write for a column whose type has no first-class Arrow mapping (for example `JSON`, `Dynamic`, `QBit` or `AggregateFunction`):
 
@@ -1737,6 +1824,33 @@ Buffering blocks can increase memory use and delay the first record batch until 
 `0` (the default) disables the byte target. Try `1048576` (1 MiB) as a starting value.
 )", 0, \
         {"26.9", 0, 0, "New setting to combine small blocks in `Arrow` and `ArrowStream` output using a target size in bytes of accumulated data. The default `0` preserves one record batch per block."}) \
+    DECLARE(UInt64, output_format_arrow_max_record_batch_size_bytes, 2147483646, R"(
+Upper bound on the `Utf8`, `Binary` and `List` buffers of a single record batch in the `Arrow` and `ArrowStream` output formats, and in the Arrow record batches the `Vortex` output format is written from. A block whose strings, binary values or list elements exceed this is written as several record batches.
+
+Unlike [output_format_arrow_record_batch_size_bytes](#output_format_arrow_record_batch_size_bytes), which is a target that combines small blocks, this is a limit that splits large ones. The default is the largest value Arrow can address, because it offsets those buffers with 32-bit integers; a larger value has no effect.
+
+Only the buffers named above are bounded: a column of a fixed-width type has no offsets to overflow and stays in one batch. A single row never splits either, so a row above the limit still produces a batch that exceeds it.
+)", 0, \
+        {"26.11", 2147483646, 2147483646, "New setting bounding the size of one record batch in `Arrow` and `ArrowStream` output. The default is Arrow's own addressing limit, so it does not change behavior."}) \
+    DECLARE(Bool, output_format_vortex_string_as_string, true, R"(
+Write `String` columns of the `Vortex` format as `Utf8` instead of `Binary`. Vortex compresses `Utf8` better. A `Utf8` value has to be valid UTF-8 and the Vortex writer does not check that, so ClickHouse checks every value and throws an exception if one is not valid UTF-8; disable the setting to write such data as `Binary`. `FixedString` columns are always written as `Binary`. Both types are read back as `String`.
+)", 0, \
+        {"26.11", true, true, "New setting to write `String` columns of the `Vortex` format as `Utf8`, which Vortex compresses better than `Binary`."}) \
+    DECLARE(VortexCompression, output_format_vortex_compression, "default", R"(
+The preset of the compressor that writes `Vortex` files. Possible values:
+
+- `default` — the default preset of Vortex: lightweight encodings only, which are fast to write and to decode.
+- `compact` — also tries Zstd for strings and binary data and Pco for integers and floating-point numbers. The files are smaller, but slower to write and to decode. A filter or a point read on such a column decompresses the block first, so the preset fits files that are stored for a long time or read over the network.
+)", 0, \
+        {"26.12", "default", "default", "New setting to write `Vortex` files with the compact preset of the compressor, which also uses Zstd for strings and Pco for numbers."}) \
+    DECLARE(Map, output_format_vortex_compression_by_column, "", R"(
+Overrides the `Vortex` compression preset for individual top-level output columns. Keys are exact output column names, including aliases. Values are `default` or `compact`. Columns absent from the map use [output_format_vortex_compression](#output_format_vortex_compression).
+)", 0, \
+        {"26.12", "{}", "{}", "New setting to select the preset of the `Vortex` compressor for single columns."}) \
+    DECLARE(Bool, output_format_vortex_parallel_encoding, true, R"(
+Compress the data of a `Vortex` file in up to [max_threads](#max_threads) threads, the thread that writes the file included. The file is the same, byte for byte, as with the setting disabled, which compresses everything on the thread that writes the file.
+)", 0, \
+        {"26.12", false, true, "New setting to compress `Vortex` files in multiple threads. Before, the thread that writes the file compressed everything."}) \
     \
     DECLARE(Bool, output_format_orc_string_as_string, true, R"(
 Use ORC String type instead of Binary for String columns
@@ -1812,6 +1926,49 @@ Name of the table in SQLite input from which to read data. If empty, the first t
 Name of the table in SQLite output
 )", 0, \
         {"26.10", "table", "table", "New setting for the `SQLite` output format: the name of the table to write."}) \
+    DECLARE(String, output_format_puffin_blob_type, "deletion-vector-v1", R"(
+Type of the blobs written by the `Puffin` output format. Possible values:
+- `deletion-vector-v1` - the input has two columns: the referenced data file and deleted row positions; one deletion vector blob is written per referenced data file.
+- `apache-datasketches-theta-v1` - every input column becomes one Apache DataSketches Theta sketch blob over its non-null values, with the `ndv` property set to the estimated number of distinct values, as Iceberg writes column statistics.
+)", 0, \
+        {"26.11", "deletion-vector-v1", "deletion-vector-v1", "New setting for the `Puffin` output format: the type of the written blobs."}) \
+    DECLARE(String, output_format_puffin_field_ids, "", R"(
+Comma-separated Iceberg field ids of the input columns, written to the `fields` of `apache-datasketches-theta-v1` blobs by the `Puffin` output format. Required to write Theta sketches.
+)", 0, \
+        {"26.11", "", "", "New setting for the `Puffin` output format: Iceberg field ids of the columns for Theta sketch blobs."}) \
+    DECLARE(Int64, output_format_puffin_snapshot_id, -1, R"(
+Iceberg snapshot id written to `apache-datasketches-theta-v1` blobs by the `Puffin` output format: the snapshot the statistics were computed from. Required to write Theta sketches.
+)", 0, \
+        {"26.11", -1, -1, "New setting for the `Puffin` output format: the snapshot id of Theta sketch blobs."}) \
+    DECLARE(Int64, output_format_puffin_sequence_number, -1, R"(
+Iceberg sequence number written to `apache-datasketches-theta-v1` blobs by the `Puffin` output format: the sequence number of the snapshot the statistics were computed from. Required to write Theta sketches.
+)", 0, \
+        {"26.11", -1, -1, "New setting for the `Puffin` output format: the sequence number of Theta sketch blobs."}) \
+    \
+    DECLARE(String, input_format_excel_sheet, "", R"(
+The sheet to read from `XLSX` and `XLS` input: its name, or its 1-based index if no sheet has such a name. If empty, the first visible worksheet is read.
+)", 0, \
+        {"26.12", "", "", "New setting for the `XLSX` and `XLS` input formats: the sheet to read."}) \
+    DECLARE(String, input_format_excel_range, "", R"(
+The range of cells to read from `XLSX` and `XLS` input, like `B2:D10`. The range can be open-ended: `B2:D` (from row 2 to the end of the data), `A:C` (whole columns), `3:10` (whole rows), or just the top-left cell like `B2`. If empty, the used range of the sheet is read. A range with the last column has all its columns, even if the last ones are empty.
+)", 0, \
+        {"26.12", "", "", "New setting for the `XLSX` and `XLS` input formats: the range of cells to read."}) \
+    DECLARE(UInt64Auto, input_format_excel_header, "auto", R"(
+Whether the first row of the range in `XLSX` and `XLS` input is a header with the column names. Possible values: `1`, `0`, or `auto` - the first row is a header if all its non-empty cells are strings.
+)", 0, \
+        {"26.12", "auto", "auto", "New setting for the `XLSX` and `XLS` input formats: whether the first row is a header."}) \
+    DECLARE(Bool, input_format_excel_skip_empty_rows, true, R"(
+Skip empty rows inside the data in `XLSX` and `XLS` input. If disabled, empty rows are read as rows with all values empty (`NULL` or default values). Empty rows before and after the data are skipped, unless the range is set by `input_format_excel_range`: then the empty rows from its first row and up to its last row are read too.
+)", 0, \
+        {"26.12", true, true, "New setting for the `XLSX` and `XLS` input formats: skip empty rows."}) \
+    DECLARE(String, output_format_xlsx_sheet_name, "Sheet1", R"(
+The name of the sheet in `XLSX` output. If the output has more rows than a sheet can contain, the following sheets are named with a suffix like ` (2)`.
+)", 0, \
+        {"26.12", "Sheet1", "Sheet1", "New setting for the `XLSX` output format: the name of the sheet."}) \
+    DECLARE(Bool, output_format_xlsx_write_header, true, R"(
+Write the column names in the first row of each sheet in `XLSX` output.
+)", 0, \
+        {"26.12", true, true, "New setting for the `XLSX` output format: write the column names."}) \
     \
     DECLARE(Bool, output_format_values_escape_quote_with_quote, false, R"(
 If true escape ' with '', otherwise quoted with \\'
@@ -1926,6 +2083,78 @@ Only one frame is kept in memory, and the frames reach the output while the quer
 Default value: `false`.
 )", 0, \
         {"26.8", false, false, "New setting controlling whether image output formats such as `PNG` write each frame of an animation as soon as the next value of `t` is seen, instead of buffering all the frames in memory."}) \
+    DECLARE(ChartType, chart_type, "auto", R"(
+The kind of the chart drawn by the [`Chart`](/reference/formats/Chart) output format.
+
+Possible values:
+- `auto` — chosen by the column of the X axis: `line` for dates and times, `bar` for strings and other types that are neither numbers nor dates, and for numbers `line` if the values go in ascending order and `scatter` otherwise.
+- `line` — a line per series.
+- `bar` — bars. They are horizontal if the X column is neither a number nor a date or time, and vertical otherwise.
+- `scatter` — a point per row.
+- `heatmap` — a grid of tiles whose colors show the number of rows, or the sum of the values, in every tile. It is never chosen automatically. The first column that is a number, a date or a time is the X axis. The next column is the Y axis: the second coordinate if it is numeric, and a row for each of its values otherwise; without it, the heatmap is a horizontal stripe. The rest of the numeric columns are the values (see `chart_value`), and the other column is the series (see `chart_series`).
+
+The `chart_*` settings describe a chart independently of the way it is drawn. An application that draws charts by itself can request the data in another format and read the same settings.
+)", 0, \
+        {"26.12", "auto", "auto", "New setting: the kind of the chart for the `Chart` output format."}) \
+    DECLARE(ChartOutput, chart_output, "auto", R"(
+The representation of the chart written by the [`Chart`](/reference/formats/Chart) output format.
+
+Possible values:
+- `auto` — `unicode` if the output is a terminal, `svg` otherwise.
+- `unicode` — text made of Unicode block and Braille characters. It is colored with ANSI escape sequences according to the setting [`output_format_pretty_color`](#output_format_pretty_color), and it is made of ASCII characters only if the setting [`output_format_pretty_grid_charset`](#output_format_pretty_grid_charset) is `ASCII`.
+- `svg` — a standalone SVG document.
+)", 0, \
+        {"26.12", "auto", "auto", "New setting: the representation of the chart written by the `Chart` output format."}) \
+    DECLARE(String, chart_x, "", R"(
+The name of the column for the X axis of the [`Chart`](/reference/formats/Chart) output format. If empty, the first column of the result is used, and if the result has a single column, the row number is. For a heatmap, the first column that is a number, a date or a time is used.
+)", 0, \
+        {"26.12", "", "", "New setting: the column for the X axis of the `Chart` output format."}) \
+    DECLARE(String, chart_y, "", R"(
+A comma-separated list of the names of the columns to draw along the Y axis by the [`Chart`](/reference/formats/Chart) output format, each as a separate series. The names are written as identifiers, so a name with special characters is quoted with backticks. If empty, all numeric columns that have no other role are used.
+
+For a heatmap, it is the name of a single column: a numeric one is the second coordinate, and every distinct value of a column of another type is a row. If empty, the first column of the result that has no other role is used.
+)", 0, \
+        {"26.12", "", "", "New setting: the columns for the Y axis of the `Chart` output format."}) \
+    DECLARE(String, chart_series, "", R"(
+The name of the column whose values split the rows into separate series in the [`Chart`](/reference/formats/Chart) output format. If empty, the only column that is neither the X column nor a numeric one is used, if there is one.
+
+In a heatmap, every series has a color, and the colors are mixed in the tiles. If empty, the column that is not numeric and is neither the X column nor the Y column is used: the first column after the X column is the Y column, so `x, y, category` is a heatmap with a color for every category, and `x, category` is a heatmap with a row for every category.
+)", 0, \
+        {"26.12", "", "", "New setting: the column that splits the rows into series in the `Chart` output format."}) \
+    DECLARE(String, chart_value, "", R"(
+A comma-separated list of the names of the numeric columns whose values are added up in the tiles of a heatmap drawn by the [`Chart`](/reference/formats/Chart) output format (`chart_type = 'heatmap'`). If empty, the numeric columns after the X column and the Y column are used, and if there are none, the tiles show the number of rows. With several columns, every column has a color, and the colors are mixed in the tiles. The values cannot be negative.
+
+Name the column explicitly to draw a heatmap with a single coordinate and a value, such as `SELECT hour, count()`: by default, the column after the X column is the Y column.
+)", 0, \
+        {"26.12", "", "", "New setting: the columns of the values of a heatmap drawn by the `Chart` output format."}) \
+    DECLARE(String, chart_title, "", R"(
+The title of the chart drawn by the [`Chart`](/reference/formats/Chart) output format.
+)", 0, \
+        {"26.12", "", "", "New setting: the title of the chart drawn by the `Chart` output format."}) \
+    DECLARE(UInt64, chart_text_width, 0, R"(
+The width in characters of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as text (the `unicode` output). 0 means the width of the terminal, or 80 characters if the output is not a terminal. Otherwise, the value is from 20 to 1000. The size of an image is set separately, by [`chart_image_width`](#chart_image_width) and [`chart_image_height`](#chart_image_height), so both sizes can be set at once, and each representation takes its own.
+)", 0, \
+        {"26.12", 0, 0, "New setting: the width in characters of the chart drawn by the `Chart` output format as text."}) \
+    DECLARE(UInt64, chart_text_height, 0, R"(
+The height in lines of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as text (the `unicode` output). 0 means a height chosen by the width and limited by the height of the terminal. Otherwise, the value is from 5 to 1000. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column.
+)", 0, \
+        {"26.12", 0, 0, "New setting: the height in lines of the chart drawn by the `Chart` output format as text."}) \
+    DECLARE(UInt64, chart_image_width, 0, R"(
+The width in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). 0 means 800 pixels. Otherwise, the value is from 100 to 16384. The size of the text is set separately, by [`chart_text_width`](#chart_text_width) and [`chart_text_height`](#chart_text_height).
+)", 0, \
+        {"26.12", 0, 0, "New setting: the width in pixels of the chart drawn by the `Chart` output format as an image."}) \
+    DECLARE(UInt64, chart_image_height, 0, R"(
+The height in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). 0 means 400 pixels. Otherwise, the value is from 60 to 16384. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column.
+)", 0, \
+        {"26.12", 0, 0, "New setting: the height in pixels of the chart drawn by the `Chart` output format as an image."}) \
+    DECLARE(UInt64, chart_grid_size, 0, R"(
+The largest number of tiles along the horizontal axis of a heatmap drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). The actual number can be less, so that the boundaries of the tiles are at round numbers. The tiles are about squares, so the number of tiles along the vertical axis follows from it. 0 means tiles of about 10 pixels. If the values of a coordinate are fewer than that and at equal distances from each other, every value has a tile of its own, and the tiles are larger. The maximum is 1000. In the `unicode` output, a tile is a character, and this setting is not used.
+)", 0, \
+        {"26.12", 0, 0, "New setting: the number of tiles along the horizontal axis of a heatmap drawn by the `Chart` output format as an image."}) \
+    DECLARE(UInt64, chart_max_rows, 1000000, R"(
+The maximum number of rows in the result that the [`Chart`](/reference/formats/Chart) output format accepts. The format keeps the whole result in memory until the end of the query. If the result has more rows, an exception is thrown: a chart of a part of the data would be misleading. Aggregate the data in the query instead. 0 means no limit.
+)", 0, \
+        {"26.12", 1000000, 1000000, "New setting: the maximum number of rows that the `Chart` output format accepts."}) \
     DECLARE(UInt64, input_format_max_block_size_bytes, 0, R"(
 Limits the size of the blocks formed during data parsing in input formats in bytes. Used in row based input formats when block is formed on ClickHouse side.
 0 means no limit in bytes.
@@ -1975,7 +2204,7 @@ Indicate which field of protobuf oneof was found by means of setting enum value 
 )", 0, \
         {"25.9", false, false, "New setting"}) \
     DECLARE(Bool, input_format_parquet_allow_geoparquet_parser, true, R"(
-Use geo column parser to convert Array(UInt8) into Point/MultiPoint/Linestring/Polygon/MultiLineString/MultiPolygon types
+When reading Parquet files, decode geometry columns as ClickHouse geo types (`Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon` or `Geometry`). Applies to columns described by the GeoParquet `geo` metadata and to columns annotated with the Parquet `GEOMETRY` or `GEOGRAPHY` logical type. If disabled, such columns are read as `String` with the raw WKB (or WKT) bytes, unless a geo type is requested explicitly. Columns with a native (GeoArrow) encoding of GeoParquet 1.1 are then read as the underlying nested `Array` and `Tuple` types.
 )", 0, \
         {"25.5", false, true, "A new setting to use geo columns in parquet file"}) \
     DECLARE(Bool, input_format_parquet_detect_variant_by_structure, true, R"(
@@ -1986,6 +2215,10 @@ Read a Parquet group that has no `VARIANT` logical type, but has the layout of a
 Allow to write information about geo columns in parquet metadata and encode columns in WKB format.
 )", 0, \
         {"25.7", false, true, "A new setting to allow to write information about geo columns in parquet metadata and encode columns in WKB format."}) \
+    DECLARE(Bool, output_format_parquet_geometry_logical_type, false, R"(
+Annotate geo columns written as WKB (see `output_format_parquet_geometadata`) with the Parquet `GEOMETRY` logical type, and write `GeospatialStatistics` (bounding box and geometry types) for them instead of min/max statistics. Readers that support the logical type recognize such columns as geometries even without the GeoParquet `geo` metadata. Has no effect if `output_format_parquet_geometadata` is disabled. A `Geometry` column is also described in the GeoParquet `geo` metadata, with an empty list of geometry types. If disabled, these columns are written as `BYTE_ARRAY` without a geospatial annotation and with min/max statistics, and a `Geometry` column is not described in the `geo` metadata. Disabled by default because readers that do not know this logical type (e.g. Arrow C++ and `pyarrow` before version 20) cannot open the whole file.
+)", 0, \
+        {"26.11", false, false, "New setting"}) \
     DECLARE(Bool, output_format_parquet_write_file_logical_type, false, R"(
 Write a named `Tuple` whose element names are all fields of the Parquet `FILE` logical type (`uri`, `offset`, `size`, `content_type`, `checksum`, `inline`; any non-empty subset in any order) as a group annotated with the `FILE` logical type, which represents a reference to a range of bytes stored inline or in an external file. The `offset` and `size` elements must be integers (written as `INT64`), the other elements must be `String` or `FixedString` (`inline` is written as `BYTE_ARRAY` without annotation, the others as `STRING`). As the specification requires, every field is written as `OPTIONAL`. Values are written as is, without checking that they form a valid reference.
 

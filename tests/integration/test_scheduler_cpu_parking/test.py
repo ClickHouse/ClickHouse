@@ -91,11 +91,14 @@ def create_throttled_table():
     )
 
 
-# A low local read bandwidth forces Throttler::sleep on the pipeline worker threads while they
-# hold a CPU lease, which parks the lease (releasing the CPU slot) and unparks it on wakeup.
+# A low local read bandwidth forces `Throttler::sleep` on the pipeline thread while it holds a CPU lease,
+# which parks the lease (releasing the CPU slot) and unparks it on wakeup. `cityHash64` reads the whole
+# column (`length` reads only its size subcolumn), the `read` method charges the throttler for page cache
+# hits too, and `max_threads = 1` leaves no idle worker, so the throttler is the only park site reached.
 THROTTLED_QUERY = (
-    "select sum(length(value)) from park_data "
-    "settings workload = 'all', max_local_read_bandwidth = 8000000, max_threads = 4"
+    "select sum(cityHash64(value)) from park_data "
+    "settings workload = 'all', max_local_read_bandwidth = 8000000, max_threads = 1, "
+    "local_filesystem_read_method = 'read'"
 )
 
 
@@ -105,6 +108,8 @@ def test_parking_fires_on_throttled_read():
     query_id = "cpu_parking_on"
     node.query(THROTTLED_QUERY, query_id=query_id)
     node.query("system flush logs")
+    slept_us = get_profile_event(query_id, "QueryLocalReadThrottlerSleepMicroseconds")
+    assert slept_us > 0, f"expected the read to be throttled, slept {slept_us} us"
     parks = get_profile_event(query_id, "ConcurrencyControlParks")
     unparks = get_profile_event(query_id, "ConcurrencyControlUnparks")
     # The throttled read sleeps repeatedly, so the lease parks and unparks many times.
@@ -149,11 +154,12 @@ def test_parking_fires_on_single_thread_async_remote_wait():
 # wall-clock time rather than row count, so it is hardware-independent and fast under any sanitizer
 # (a large window query was either flaky on fast CI or timed out under msan). No table/throttle/
 # async/cache path is touched, so the only park site reached is the idle wait, isolating that guard.
+# The outer `sum` reads the sleep column: under `count()` the analyzer drops it and nothing sleeps.
 IDLE_WORKER_QUERY = (
-    "select count() from ("
-    "  select sleepEachRow(0.2) from numbers_mt(80)"
+    "select sum(s) from ("
+    "  select sleepEachRow(0.2) as s from numbers_mt(80)"
     "  union all"
-    "  select sleepEachRow(0.5) from numbers(10)"
+    "  select sleepEachRow(0.5) as s from numbers(10)"
     ") settings workload = 'all', max_threads = 8, max_block_size = 1"
 )
 
@@ -163,6 +169,8 @@ def test_parking_fires_on_idle_worker():
     query_id = "cpu_parking_idle"
     node.query(IDLE_WORKER_QUERY, query_id=query_id)
     node.query("system flush logs")
+    sleeps = get_profile_event(query_id, "SleepFunctionCalls")
+    assert sleeps == 90, f"expected 90 sleep calls, got {sleeps}"
     parks = get_profile_event(query_id, "ConcurrencyControlParks")
     unparks = get_profile_event(query_id, "ConcurrencyControlUnparks")
     # Workers idle during the serial sleep phase park via the idle wait (#95727), so parking fires
@@ -188,6 +196,8 @@ def test_parking_disabled_no_parks(with_custom_config):
     query_id = "cpu_parking_off"
     node.query(THROTTLED_QUERY, query_id=query_id)
     node.query("system flush logs")
+    slept_us = get_profile_event(query_id, "QueryLocalReadThrottlerSleepMicroseconds")
+    assert slept_us > 0, f"expected the read to be throttled, slept {slept_us} us"
     # With cpu_slot_parking disabled the executor never publishes the lease, so the same
     # throttled read must not park at all (zero-overhead-when-off gate).
     assert get_profile_event(query_id, "ConcurrencyControlParks") == 0
