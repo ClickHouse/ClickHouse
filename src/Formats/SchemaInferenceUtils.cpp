@@ -28,6 +28,9 @@
 #include <Core/TypeId.h>
 
 #include <Poco/String.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -69,7 +72,7 @@ namespace
         /// because components can also contain '.'
         struct PathHash
         {
-            size_t operator()(const std::vector<String> & path) const
+            size_t operator()(const VectorWithMemoryTracking<String> & path) const
             {
                 SipHash hash;
                 hash.update(path.size());
@@ -79,7 +82,7 @@ namespace
             }
         };
 
-        using Paths = std::unordered_map<std::vector<String>, DataTypePtr, PathHash>;
+        using Paths = UnorderedMapWithMemoryTracking<VectorWithMemoryTracking<String>, DataTypePtr, PathHash>;
 
         explicit DataTypeJSONPaths(Paths paths_) : paths(std::move(paths_))
         {
@@ -182,7 +185,7 @@ namespace
         {
             /// Use just map to have result tuple with names in lexicographic order.
             /// No strong reason for it, made for consistency.
-            std::map<String, PathNode> nodes;
+            MapWithMemoryTracking<String, PathNode> nodes;
             DataTypePtr leaf_type;
             /// Store path to this node for better exception message in case of ambiguous paths.
             String path;
@@ -639,8 +642,9 @@ namespace
         auto transform_func = [&](DataTypePtr & type1, DataTypePtr & type2){ transformInferredJSONTypesIfNeeded(type1, type2, settings, json_info); };
         for (auto & type : data_types)
         {
-            if (const auto * json_type = typeid_cast<const DataTypeJSONPaths *>(type.get()))
-                merged_type->merge(*json_type, transform_func);
+            const auto * json_type = typeid_cast<const DataTypeJSONPaths *>(type.get());
+            if (json_type && !merged_type->merge(*json_type, transform_func))
+                return;
         }
 
         for (auto & type : data_types)
@@ -656,7 +660,7 @@ namespace
             return;
 
         /// Collect all names and their types from all named tuples.
-        std::unordered_map<String, DataTypes> names_to_types;
+        UnorderedMapWithMemoryTracking<String, DataTypes> names_to_types;
         /// Try to save original order of element names.
         Names element_names;
         for (auto & type : data_types)
@@ -868,7 +872,7 @@ namespace
         }
     }
 
-    DataTypePtr tryInferDateTimeOrDateTime64(std::string_view field, const FormatSettings & settings)
+    DataTypePtr tryInferDateTimeOrDateTime64(std::string_view field, const FormatSettings & settings, const DateLUTImpl & time_zone)
     {
         if (fastCheckForInvalidDateTimeOrDateTime64(field))
             return nullptr;
@@ -876,12 +880,12 @@ namespace
         if (!settings.try_infer_datetimes_only_datetime64)
         {
             time_t tmp = 0;
-            if (tryInferDateTime(field, tmp, settings))
+            if (tryInferDateTime(field, tmp, settings, time_zone))
                 return std::make_shared<DataTypeDateTime>();
         }
 
         DateTime64 tmp;
-        if (tryInferDateTime64(field, tmp, settings))
+        if (tryInferDateTime64(field, tmp, settings, time_zone))
             return std::make_shared<DataTypeDateTime64>(9);
 
         return nullptr;
@@ -1251,7 +1255,7 @@ namespace
         return std::make_shared<DataTypeString>();
     }
 
-    bool tryReadJSONObject(ReadBuffer & buf, const FormatSettings & settings, DataTypeJSONPaths::Paths & paths, const std::vector<String> & path, JSONInferenceInfo * json_info, size_t depth)
+    bool tryReadJSONObject(ReadBuffer & buf, const FormatSettings & settings, DataTypeJSONPaths::Paths & paths, const VectorWithMemoryTracking<String> & path, JSONInferenceInfo * json_info, size_t depth)
     {
         /// max_parser_depth is the primary bound but user-tunable; keep a checkStackSize backstop.
         /// max_parser_depth == 0 means unlimited (matching the SQL parser), leaving only checkStackSize.
@@ -1282,7 +1286,7 @@ namespace
             if (!checkChar(':', buf))
                 return false;
 
-            std::vector<String> current_path = path;
+            VectorWithMemoryTracking<String> current_path = path;
             current_path.push_back(std::move(key));
 
             skipWhitespaceIfAny(buf);
@@ -1732,6 +1736,11 @@ DataTypePtr tryInferJSONNumberFromString(std::string_view field, const FormatSet
 
 DataTypePtr tryInferDateOrDateTimeFromString(std::string_view field, const FormatSettings & settings)
 {
+    return tryInferDateOrDateTimeFromString(field, settings, DateLUT::instance());
+}
+
+DataTypePtr tryInferDateOrDateTimeFromString(std::string_view field, const FormatSettings & settings, const DateLUTImpl & time_zone)
+{
     if (settings.try_infer_dates)
     {
         DayNum tmp;
@@ -1741,7 +1750,7 @@ DataTypePtr tryInferDateOrDateTimeFromString(std::string_view field, const Forma
 
     if (settings.try_infer_datetimes)
     {
-        if (auto type = tryInferDateTimeOrDateTime64(field, settings))
+        if (auto type = tryInferDateTimeOrDateTime64(field, settings, time_zone))
             return type;
     }
 

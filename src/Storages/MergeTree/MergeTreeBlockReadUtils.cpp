@@ -1,5 +1,7 @@
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Serializations/SerializationInfo.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -102,6 +104,11 @@ bool injectRequiredColumnsRecursively(
     };
 
     auto column_in_storage = storage_snapshot->tryGetColumn(options, column_name);
+
+    bool share_nested = true;
+    if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
+        share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+
     if (column_in_storage)
     {
         auto column_name_in_part = column_in_storage->getNameInStorage();
@@ -109,10 +116,6 @@ bool injectRequiredColumnsRecursively(
             column_name_in_part = alter_conversions->getColumnOldName(column_name_in_part);
 
         auto column_in_part = data_part_info_for_reader.getColumnsDescription().tryGetPhysical(column_name_in_part);
-
-        bool share_nested = true;
-        if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
-            share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
         if (column_in_part
             /// If the column was dropped by a pending mutation that hasn't been applied yet,
@@ -146,6 +149,19 @@ bool injectRequiredColumnsRecursively(
             add_column(column_name);
             return true;
         }
+        else if (const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(column_name_in_part);
+            missing && !missing->type_name.empty()
+            && !(alter_conversions
+                 && (alter_conversions->isColumnDropped(column_name_in_part, share_nested)
+                     || alter_conversions->isColumnDropped(column_in_storage->getNameInStorage(), share_nested))))
+        {
+            /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks is extracted from
+            /// the converted parent. A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
+            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
+                add_column(column_in_storage->getNameInStorage());
+            else
+                add_column(column_name);
+        }
     }
 
     /// Column doesn't have default value and don't exist in part
@@ -160,7 +176,13 @@ bool injectRequiredColumnsRecursively(
 
     ASTPtr default_expression = column_default.has_value() ? column_default->expression : nullptr;
     if (!default_expression)
+    {
+        /// A `Nested` member the part lacks is read as arrays of the sizes its stored siblings share.
+        if (column_in_storage && !column_in_storage->isSubcolumn() && share_nested && isArray(column_in_storage->type)
+            && Nested::extractTableName(column_in_storage->name) != column_in_storage->name)
+            add_column(column_name);
         return false;
+    }
 
     /// collect identifiers required for evaluation
     IdentifierNameSet identifiers;
@@ -194,6 +216,16 @@ bool canReadTextIndexInPart(const AlterConversionsPtr & alter_conversions)
 {
     /// Patches are joined by the keys read in the first step, which the text index reader cannot read.
     return !alter_conversions || !alter_conversions->hasPatches();
+}
+
+bool isSubcolumnMissingFromMarkerType(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name)
+{
+    if (subcolumn_name.empty())
+        return false;
+    const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(name_in_part);
+    return missing && !missing->type_name.empty()
+        && !DataTypeFactory::instance().get(missing->type_name)->tryGetSubcolumnType(subcolumn_name);
 }
 
 /** If some of the requested columns are not in the part,
@@ -551,6 +583,13 @@ void addPatchPartsColumns(
     }
 }
 
+GetColumnsOptions getReadTaskColumnsOptions(bool with_subcolumns)
+{
+    return GetColumnsOptions(GetColumnsOptions::All)
+        .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
+        .withSubcolumns(with_subcolumns);
+}
+
 MergeTreeReadTaskColumns getReadTaskColumns(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,
@@ -570,9 +609,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     /// Inject columns required for defaults evaluation
     injectRequiredColumns(data_part_info_for_reader, storage_snapshot, with_subcolumns, column_to_read_after_prewhere);
 
-    auto options = GetColumnsOptions(GetColumnsOptions::All)
-        .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
-        .withSubcolumns(with_subcolumns);
+    const auto options = getReadTaskColumnsOptions(with_subcolumns);
 
     auto add_step = [&](const PrewhereExprStep & step)
     {

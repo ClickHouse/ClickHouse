@@ -7,6 +7,7 @@
 #include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/PODArray_fwd.h>
+#include <Common/PaddedSpan.h>
 #include <Common/typeid_cast.h>
 
 #include "config.h"
@@ -39,6 +40,9 @@ class RowDataStore;
 using DataTypePtr = std::shared_ptr<const IDataType>;
 using IColumnPermutation = PaddedPODArray<size_t>;
 using IColumnFilter = PaddedPODArray<UInt8>;
+/// The code that only reads a permutation or a filter should take them as spans (by value) instead of references to the arrays.
+using IColumnPermutationView = PaddedSpan<const size_t>;
+using IColumnFilterView = PaddedSpan<const UInt8>;
 class WriteBufferFromOwnString;
 
 /// A range of column values between row indexes `from` and `to`. The name "equal range" is due to table sorting as its main use case: With
@@ -427,6 +431,7 @@ public:
     /// `num_rows` entries each < `size()`; `null_map` (if non-null) has at
     /// least `size()` elements. The caller must validate; no bounds checking.
     using Permutation = IColumnPermutation;
+    using PermutationView = IColumnPermutationView;
     virtual void batchSerializeAsComparable(
         size_t num_rows,
         VectorWithMemoryTracking<String> & out,
@@ -491,11 +496,12 @@ public:
       * otherwise (i.e. < 0), makes reserve() using size of source column.
       */
     using Filter = IColumnFilter;
-    [[nodiscard]] virtual Ptr filter(const Filter & filt, ssize_t result_size_hint) const = 0;
+    using FilterView = IColumnFilterView;
+    [[nodiscard]] virtual Ptr filter(FilterView filt, ssize_t result_size_hint) const = 0;
 
     /// In-place filter that modifies the current column directly.
     /// Elements that don't match the filter are removed from the current column.
-    virtual void filter(const Filter & filt) = 0;
+    virtual void filter(FilterView filt) = 0;
 
     /** Expand column by mask inplace. After expanding column will
       * satisfy the following: if we filter it by given mask, we will
@@ -503,14 +509,18 @@ public:
       * shouldn't be used after expanding.
       * If inverted is true, inverted mask will be used.
       */
-    virtual void expand(const Filter & /*mask*/, bool /*inverted*/) = 0;
+    virtual void expand(FilterView /*mask*/, bool /*inverted*/) = 0;
 
-    /// Appends `filter.size()` rows: `src[i]` where `filter[i]` is non-zero (zero if `inverted`), a default value elsewhere.
-    virtual void insertFromOrDefaults(const IColumn & src, const Filter & filter, bool inverted);
+    /// Appends `condition.size()` rows: row `i` of `src_true` where `condition[i]` is non-zero and row `i` of
+    /// `src_false` otherwise. A source with `*_is_const` set has a single row, used for every row it provides
+    /// (e.g. the data column of a `ColumnConst`, or a default value). The sources must have the type of this
+    /// column and must not be this column. Is used in `if` and to fill the non-joined rows of a `JOIN`.
+    virtual void insertFromEither(
+        const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, FilterView condition);
 
     /// Permutes elements using specified permutation. Is used in sorting.
     /// limit - if it isn't 0, puts only first limit elements in the result.
-    [[nodiscard]] virtual Ptr permute(const Permutation & perm, size_t limit) const = 0;
+    [[nodiscard]] virtual Ptr permute(PermutationView perm, size_t limit) const = 0;
 
     /// Creates new column with values column[indexes[:limit]]. If limit is 0, all indexes are used.
     /// Indexes must be one of the ColumnUInt. For default implementation, see selectIndexImpl from ColumnsCommon.h
@@ -646,7 +656,7 @@ public:
         EqualRanges & /*equal_ranges*/) const;
 
     /// Estimate the cardinality (number of unique values) of the values in 'equal_range' after permutation, formally: |{ column[permutation[r]] : r in equal_range }|.
-    virtual size_t estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const;
+    virtual size_t estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const;
 
     /** Copies each element according offsets parameter.
       * (i-th element should be copied offsets[i] - offsets[static_cast<ssize_t>(i) - 1] times.)
@@ -654,14 +664,16 @@ public:
       */
     using Offset = UInt64;
     using Offsets = PaddedPODArray<Offset>;
-    [[nodiscard]] virtual Ptr replicate(const Offsets & offsets) const = 0;
+    using OffsetsView = PaddedSpan<const Offset>;
+    [[nodiscard]] virtual Ptr replicate(OffsetsView offsets) const = 0;
 
     /** Split column to smaller columns. Each value goes to column index, selected by corresponding element of 'selector'.
       * Selector must contain values from 0 to num_columns - 1.
       * For default implementation, see scatterImpl.
       */
     using Selector = PaddedPODArray<UInt64>;
-    [[nodiscard]] virtual VectorWithMemoryTracking<MutablePtr> scatter(size_t num_columns, const Selector & selector) const = 0;
+    using SelectorView = PaddedSpan<const UInt64>;
+    [[nodiscard]] virtual VectorWithMemoryTracking<MutablePtr> scatter(size_t num_columns, SelectorView selector) const = 0;
 
     /// Insert data from several other columns according to source mask (used in vertical merge).
     /// For now it is a helper to de-virtualize calls to insert*() functions inside gather loop
@@ -773,17 +785,19 @@ public:
     /// Other values are filled by value from @column_with_default_value.
     /// @shift means how much rows to skip from the beginning of current column.
     /// Used to create full column from sparse.
-    [[nodiscard]] virtual Ptr createWithOffsets(const Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const;
+    [[nodiscard]] virtual Ptr createWithOffsets(OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const;
 
     using Version = UInt64;
     using Versions = PaddedPODArray<Version>;
 
     struct Patch
     {
-        struct Source
+        /// It is an aggregate with a reference and a span, so it cannot be created without its members,
+        /// while the check proposes to initialize the span with `{}`.
+        struct Source /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         {
             const IColumn & column;
-            const Versions & versions;
+            PaddedSpan<const Version> versions;
         };
 
         VectorWithMemoryTracking<Source> sources;
@@ -1138,13 +1152,18 @@ private:
     IColumnHelper(const IColumnHelper &) = default;
 
     /// Devirtualize insertFrom.
-    [[nodiscard]] VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const IColumn::Selector & selector) const override;
+    [[nodiscard]] VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, IColumn::SelectorView selector) const override;
 
     /// Devirtualize insertFrom and insertRangeFrom.
     void gather(ColumnGathererStream & gatherer) override;
 
-    /// Devirtualize insertFrom, insertDefault, insertRangeFrom and insertManyDefaults.
-    void insertFromOrDefaults(const IColumn & src, const IColumn::Filter & filter, bool inverted) override;
+    /// Devirtualize insertFrom, insertRangeFrom and insertManyFrom.
+    void insertFromEither(
+        const IColumn & src_true,
+        bool src_true_is_const,
+        const IColumn & src_false,
+        bool src_false_is_const,
+        IColumn::FilterView condition) override;
 
     /// Devirtualize compareAt.
     void compareColumn(

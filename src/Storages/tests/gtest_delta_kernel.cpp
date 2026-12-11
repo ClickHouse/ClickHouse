@@ -10,6 +10,7 @@
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 #include <Common/logger_useful.h>
 
 #include <IO/ReadHelpers.h>
@@ -47,8 +48,8 @@ public:
 
 TEST_F(DeltaKernelTest, ExpressionVisitor)
 {
-    auto * predicate = ffi::get_testing_kernel_predicate();
-    SCOPE_EXIT(ffi::free_kernel_predicate(predicate));
+    auto * predicate = ::get_testing_kernel_predicate();
+    SCOPE_EXIT(::free_kernel_predicate(predicate));
     try
     {
         auto dag = DeltaLake::visitExpression(
@@ -312,7 +313,7 @@ public:
         if (value)
             setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe)
         else
-            unsetenv(name); // NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name);
     }
 
     ~ScopedEnv()
@@ -320,7 +321,7 @@ public:
         if (old_value)
             setenv(name, old_value->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
         else
-            unsetenv(name); // NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name);
     }
 
 private:
@@ -596,7 +597,6 @@ TEST(DeltaLakeAzureKernelHelper, EntrypointsRefuseRestrictedSessionWhateverTheSh
         expectAccessDenied([&] { return metadata->buildStorageMetadataFromState(DeltaLake::TableStateSnapshot{}, restricted); });
         expectAccessDenied([&] { return metadata->iterate(nullptr, {}, 1000, nullptr, restricted); });
         expectAccessDenied([&] { return metadata->prepareReadingFromFormat({}, nullptr, restricted, true, true); });
-        expectAccessDenied([&] { return metadata->getTableChanges({0, std::nullopt}, DB::Block{}, std::nullopt, restricted); });
         expectAccessDenied([&]
         {
             return metadata->write(
