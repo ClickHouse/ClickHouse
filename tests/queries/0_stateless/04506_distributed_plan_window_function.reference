@@ -105,3 +105,4 @@
 19	190
 -- theilsU window function under make_distributed_plan
 0	1
+-- sum OVER (PARTITION BY a ORDER BY v) read in order below a sorted gather

@@ -50,3 +50,21 @@ LIMIT 1
 SETTINGS distributed_plan_fallback_to_local_execution = 0;
 
 DROP TABLE t_window_crosstab;
+
+-- A PARTITION BY window read in order stays above a sorted gather (one bucket): the gather merges the window's sort.
+DROP TABLE IF EXISTS t_window_in_order;
+CREATE TABLE t_window_in_order (a UInt32, v UInt32) ENGINE = MergeTree ORDER BY a
+    SETTINGS index_granularity = 1301, index_granularity_bytes = 26179997;
+SYSTEM STOP MERGES t_window_in_order;
+INSERT INTO t_window_in_order SELECT number % 5, number FROM numbers(131004);
+INSERT INTO t_window_in_order SELECT number % 5, number FROM numbers(126);
+
+SELECT '-- sum OVER (PARTITION BY a ORDER BY v) read in order below a sorted gather';
+SELECT a, v, sum(v) OVER (PARTITION BY a ORDER BY v) FROM t_window_in_order ORDER BY a, v FORMAT Null
+SETTINGS make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_execute_locally = 1,
+    distributed_plan_max_rows_to_broadcast = 0, enable_join_runtime_filters = 0,
+    distributed_plan_fallback_to_local_execution = 0, distributed_plan_default_reader_bucket_count = 1,
+    optimize_read_in_order = 1, query_plan_reuse_storage_ordering_for_window_functions = 1,
+    read_in_order_use_virtual_row = 1, max_threads = 2, max_block_size = 42772;
+
+DROP TABLE t_window_in_order;
