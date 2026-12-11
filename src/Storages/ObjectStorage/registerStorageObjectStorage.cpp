@@ -268,7 +268,7 @@ Currently there are 3 ways to authenticate:
 
 ## Blob metadata {#blob-metadata}
 
-A [named collection](/concepts/features/configuration/server-config/named-collections) can carry user-defined metadata, which is attached to every blob written through it. Each key nested under `metadata` becomes a metadata entry on the blob:
+Since version 26.12, a [named collection](/concepts/features/configuration/server-config/named-collections) can carry user-defined metadata, which is attached to every blob that the `AzureBlobStorage` table engine and the `azureBlobStorage` table function write through it. Backups to Azure do not use it. Each key nested under `metadata` becomes a metadata entry on the blob:
 
 ```xml
 <clickhouse>
@@ -286,7 +286,13 @@ A [named collection](/concepts/features/configuration/server-config/named-collec
 </clickhouse>
 ```
 
-Metadata names must be valid C# identifiers: they start with a letter or an underscore and contain only letters, digits and underscores. Names are sent in lowercase.
+Entries can also be added or overridden in the engine or table function arguments:
+
+```sql
+INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
+```
+
+Metadata names must be valid C# identifiers: they start with a letter or an underscore and contain only letters, digits and underscores. Names are case-insensitive and are sent in lowercase, so two names that differ only by case are rejected. Values must be non-empty and contain only printable ASCII characters.
 
 ### Data cache {#data-cache}
 
