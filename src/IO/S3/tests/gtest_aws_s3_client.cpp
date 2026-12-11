@@ -26,6 +26,7 @@
 
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/Silk/tests/gtest_silk_scheduler.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 
 #if USE_SILK
 #include <silk/fibers/future.h>
@@ -115,7 +116,7 @@ public:
         if (had_value)
             (void)::setenv(name, saved_value.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
         else
-            (void)::unsetenv(name); // NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name);
     }
 };
 
@@ -1464,7 +1465,7 @@ TEST(IOTestAwsS3Client, WebIdentityIgnoresGlobalEndpointFromEnvironment)
     ScopedEnvVarForAwsS3ClientTests token_env("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/clickhouse_web_identity_token_for_gtest_global_endpoint");
     /// Only the STS-specific variable is honored. On-prem setups point the global one at MinIO.
     ScopedEnvVarForAwsS3ClientTests global_endpoint_env("AWS_ENDPOINT_URL", "http://localhost:1234");
-    (void)::unsetenv("AWS_ENDPOINT_URL_STS"); // NOLINT(concurrency-mt-unsafe)
+    unsetEnvironmentVariable("AWS_ENDPOINT_URL_STS");
 
     DB::RemoteHostFilter remote_host_filter;
     auto client_configuration = createWebIdentityClientConfiguration(remote_host_filter);
@@ -1866,6 +1867,177 @@ TEST(IOTestAwsS3Client, WrongSigningRegionBadRequest)
         response.set("x-amz-bucket-region", "ap-south-1");
         EXPECT_FALSE(DB::S3::isS3WrongSigningRegionBadRequest(404, response));
     }
+}
+
+namespace
+{
+
+/// Answers `HeadBucket` with region `us-west-2`, a `HEAD` of `bucket-f` or `bucket-g` outside it with a `301` (naming the
+/// region only for `bucket-f`), a listing of `bucket-f` with a `403`, a `GET` outside it with a wrong-region `400`, else an
+/// empty object whose host it records.
+class BucketRegionHandler : public Poco::Net::HTTPRequestHandler
+{
+public:
+    explicit BucketRegionHandler(std::function<void(std::string)> record_) : record(std::move(record_)) {}
+    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+    {
+        const Poco::URI uri(request.getURI());
+        const auto & path = uri.getPath();
+        if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_HEAD && !uri.getHost().contains(".s3.us-west-2.")
+            && (request.getURI().contains("bucket-f") || request.getURI().contains("bucket-g")))
+        {
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_MOVED_PERMANENTLY);
+            if (request.getURI().contains("bucket-f"))
+                response.set("x-amz-bucket-region", "us-west-2");
+            response.setContentLength(0);
+            response.send();
+            return;
+        }
+        if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET && path == "/" && request.getURI().contains("bucket-f"))
+        {
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_FORBIDDEN);
+            response.setContentLength(0);
+            response.send();
+            return;
+        }
+        if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET && !uri.getHost().contains(".s3.us-west-2."))
+        {
+            const std::string body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>AuthorizationHeaderMalformed</Code>"
+                                     "<Message>wrong region</Message><Region>us-west-2</Region></Error>";
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST);
+            response.set("x-amz-bucket-region", "us-west-2");
+            response.setContentType("application/xml");
+            response.setContentLength(body.size());
+            response.send() << body;
+            return;
+        }
+        if (path == "/" || (uri.getHost().starts_with("s3.") && std::ranges::count(path, '/') == 1))
+            response.set("x-amz-bucket-region", "us-west-2");
+        else
+        {
+            record(uri.getHost());
+            response.set("ETag", "\"0\"");
+            response.set("Last-Modified", "Thu, 01 Jan 1970 00:00:00 GMT");
+        }
+        response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
+        response.setContentLength(0);
+        response.send();
+    }
+private:
+    std::function<void(std::string)> record;
+};
+
+class BucketRegionHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
+{
+public:
+    explicit BucketRegionHandlerFactory(std::function<void(std::string)> record_) : record(std::move(record_)) {}
+    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    {
+        return new BucketRegionHandler(record);
+    }
+private:
+    std::function<void(std::string)> record;
+};
+
+}
+
+/// A client of the global endpoint sends requests to the regional endpoint of the bucket, unless `remote_url_allow_hosts`
+/// refuses the host the request resolves to. The mock is reached through a proxy, so the hosts are never resolved.
+TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
+{
+    std::mutex mutex;
+    std::string last_host;
+    Poco::Net::ServerSocket server_socket(0);
+    DB::TestHTTPServer server(
+        new BucketRegionHandlerFactory([&](std::string host) { std::lock_guard lock(mutex); last_host = std::move(host); }),
+        server_socket, makeMockServerParams());
+    server.start();
+    SCOPE_EXIT(server.stop());
+    const UInt16 port = server_socket.address().port();
+
+    const auto host_of_request = [&](
+        const std::string & force_region, const std::string & allowed_hosts, const std::string & endpoint, const std::string & bucket,
+        bool get_object = false)
+    {
+        DB::RemoteHostFilter remote_host_filter;
+        setAllowedHostsForWebIdentityStsTests(remote_host_filter, allowed_hosts);
+        const auto protocol = endpoint.starts_with("https://") ? DB::ProxyConfiguration::Protocol::HTTPS : DB::ProxyConfiguration::Protocol::HTTP;
+
+        auto client_configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
+            force_region,
+            remote_host_filter,
+            /* s3_max_redirects = */ 10,
+            DB::S3::PocoHTTPClientConfiguration::RetryStrategy{.max_retries = 0, .initial_delay_ms = 1, .max_delay_ms = 1},
+            /* s3_slow_all_threads_after_network_error = */ false,
+            /* s3_slow_all_threads_after_retryable_error = */ false,
+            /* enable_s3_requests_logging = */ false,
+            /* group = */ DB::HTTPConnectionGroupType::STORAGE,
+            /* opt_disk_name = */ {},
+            /* request_throttler = */ {},
+            DB::ProxyConfiguration::protocolToString(protocol));
+        client_configuration.endpointOverride = endpoint;
+        client_configuration.per_request_configuration = [port, protocol]
+        {
+            return DB::ProxyConfiguration{
+                .host = "127.0.0.1",
+                .protocol = DB::ProxyConfiguration::Protocol::HTTP,
+                .port = port,
+                .original_request_protocol = protocol,
+            };
+        };
+
+        auto client = DB::S3::ClientFactory::instance().create(
+            client_configuration,
+            DB::S3::ClientSettings{.use_virtual_addressing = true, .gcs_issue_compose_request = false, .is_s3express_bucket = false},
+            /* access_key_id = */ "",
+            /* secret_access_key = */ "",
+            /* server_side_encryption_customer_key_base64 = */ "",
+            /* sse_kms_config = */ {},
+            /* headers = */ {},
+            DB::S3::CredentialsConfiguration{.no_sign_request = true, .forbid_implicit_credentials = true});
+
+        if (!get_object)
+        {
+            DB::S3::HeadObjectRequest request;
+            request.SetBucket(bucket);
+            request.SetKey("key");
+            EXPECT_TRUE(client->HeadObject(request).IsSuccess()) << bucket;
+        }
+        else
+        {
+            DB::S3::GetObjectRequest request;
+            request.SetBucket(bucket);
+            request.SetKey("key");
+            auto outcome = client->GetObject(request);
+            EXPECT_TRUE(outcome.IsSuccess()) << bucket;
+        }
+
+        std::lock_guard lock(mutex);
+        return std::exchange(last_host, "");
+    };
+
+    EXPECT_EQ(host_of_request("", "", "http://s3.amazonaws.com", "bucket-a"), "bucket-a.s3.us-west-2.amazonaws.com");
+    EXPECT_EQ(host_of_request("", "<host>bucket-b.s3.amazonaws.com</host>", "http://s3.amazonaws.com", "bucket-b"), "bucket-b.s3.amazonaws.com");
+
+    /// Over HTTPS, a bucket with a dot is sent path style, so the filter must check that URL, not the virtual-hosted one.
+    EXPECT_EQ(
+        host_of_request("", "<host>dotted.bucket-c.s3.us-west-2.amazonaws.com</host>", "https://s3.amazonaws.com", "dotted.bucket-c"),
+        "s3.amazonaws.com");
+    EXPECT_EQ(
+        host_of_request("", "<host>s3.us-west-2.amazonaws.com</host>", "https://s3.amazonaws.com", "dotted.bucket-d"),
+        "s3.us-west-2.amazonaws.com");
+
+    /// An explicit wrong region is corrected by the `400`, and the retry goes to the regional endpoint.
+    EXPECT_EQ(
+        host_of_request("us-east-1", "", "http://s3.amazonaws.com", "bucket-e", /* get_object = */ true),
+        "bucket-e.s3.us-west-2.amazonaws.com");
+
+    /// An explicit wrong region is corrected by a `301` to a `HEAD`, and the `HEAD` is retried at the regional endpoint
+    /// without listing the bucket.
+    EXPECT_EQ(host_of_request("us-east-1", "", "http://s3.amazonaws.com", "bucket-f"), "bucket-f.s3.us-west-2.amazonaws.com");
+
+    /// A `301` that does not name the region: the listing learns it, and the `HEAD` is retried at the regional endpoint.
+    EXPECT_EQ(host_of_request("us-east-1", "", "http://s3.amazonaws.com", "bucket-g"), "bucket-g.s3.us-west-2.amazonaws.com");
 }
 
 namespace DB::ErrorCodes

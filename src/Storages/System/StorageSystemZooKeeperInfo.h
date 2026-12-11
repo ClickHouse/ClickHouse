@@ -2,6 +2,10 @@
 
 #include <Storages/System/IStorageSystemOneBlock.h>
 
+namespace zkutil
+{
+struct ZooKeeperArgs;
+}
 
 namespace DB
 {
@@ -23,7 +27,7 @@ using IStorageSystemOneBlock::IStorageSystemOneBlock;
 
 void fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const override;
 
-std::expected<String,String> sendFourLetterCommand(const String & host, UInt16 port, std::string_view command) const;
+std::expected<String,String> sendFourLetterCommand(const String & host, UInt16 port, std::string_view command, const zkutil::ZooKeeperArgs & zk_args) const;
 
 };
 

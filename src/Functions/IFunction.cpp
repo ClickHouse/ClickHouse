@@ -650,6 +650,10 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
             bool has_low_cardinality = false;
             for (const auto & argument : arguments)
             {
+                /// Only types with subtypes and `LowCardinality` itself can change, skip the type copy for the rest.
+                if (!argument.type->haveSubtypes() && !argument.type->lowCardinality())
+                    continue;
+
                 if (recursiveRemoveLowCardinality(argument.type).get() != argument.type.get())
                 {
                     has_low_cardinality = true;
@@ -934,7 +938,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 
         if (canBeExecutedOnLowCardinalityDictionary() && has_low_cardinality && num_full_low_cardinality_columns <= 1
             && num_full_ordinary_columns == 0 && type_without_low_cardinality->canBeInsideLowCardinality())
-            return std::make_shared<DataTypeLowCardinality>(type_without_low_cardinality);
+            return make_intrusive<DataTypeLowCardinality>(type_without_low_cardinality);
         return type_without_low_cardinality;
     }
 
@@ -944,6 +948,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & arguments) const
 {
     checkAccessOnBuild();
+    checkArgumentsAccessOnBuild(arguments);
 
     FunctionBasePtr base;
 
@@ -951,14 +956,14 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
     if (useDefaultImplementationForDynamic())
     {
         checkNumberOfArguments(arguments.size());
-        for (const auto & arg : arguments)
+        for (size_t i = 0; i != arguments.size(); ++i)
         {
-            if (isDynamic(arg.type))
+            if (isDynamic(arguments[i].type) && useDefaultImplementationForDynamicOrVariantArgument(arguments, i))
             {
                 DataTypes data_types(arguments.size());
-                for (size_t i = 0; i < arguments.size(); ++i)
-                    data_types[i] = arguments[i].type;
-                base = std::make_shared<FunctionBaseDynamicAdaptor>(shared_from_this(), std::move(data_types));
+                for (size_t j = 0; j < arguments.size(); ++j)
+                    data_types[j] = arguments[j].type;
+                base = std::make_shared<FunctionBaseDynamicAdaptor>(shared_from_this(), std::move(data_types), i);
                 break;
             }
         }
@@ -978,6 +983,8 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
                 /// handles it directly and keeps the custom name, while ordinary `Variant` inputs still go
                 /// through the adaptor. Keep scanning: another argument may still need the adaptor.
                 if (type->hasCustomName() && !useDefaultImplementationForVariantWithCustomName(type))
+                    continue;
+                if (!useDefaultImplementationForDynamicOrVariantArgument(arguments, i))
                     continue;
 
                 ColumnsWithTypeAndName args_copy = arguments;
@@ -1014,7 +1021,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
         for (const auto & arg : arguments)
         {
             if (isNothing(arg.type))
-                return std::make_shared<DataTypeNothing>();
+                return make_intrusive<DataTypeNothing>();
         }
     }
 
@@ -1024,7 +1031,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
 
         if (null_presence.has_null_constant)
         {
-            return makeNullable(std::make_shared<DataTypeNothing>());
+            return makeNullable(make_intrusive<DataTypeNothing>());
         }
         if (null_presence.has_nullable)
         {
@@ -1091,7 +1098,7 @@ namespace
         {
             const NullPresence null_presence = getNullPresense(arguments);
             if (null_presence.has_null_constant)
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
             if (null_presence.has_nullable)
             {
                 const ColumnsWithTypeAndName nested_columns = createBlockWithNestedColumns(arguments);

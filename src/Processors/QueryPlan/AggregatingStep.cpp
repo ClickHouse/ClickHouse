@@ -77,6 +77,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold;
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_disable_thaw;
+    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_arg_min_max;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
@@ -102,6 +103,11 @@ static bool memoryBoundMergingWillBeUsed(
     SortDescription sort_description_for_merging)
 {
     return should_produce_results_in_order_of_bucket_number && memory_bound_merging_of_aggregation_results_enabled && !sort_description_for_merging.empty();
+}
+
+static bool spillKeepsSingleLevel(const Aggregator::Params & params, bool final)
+{
+    return !final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0;
 }
 
 static ITransformingStep::Traits getTraits(bool should_produce_results_in_order_of_bucket_number)
@@ -180,7 +186,7 @@ bool isSortKeyPassThrough(const ActionsDAG & dag, const String & name)
 Block appendGroupingSetColumn(Block header)
 {
     Block res;
-    res.insert({std::make_shared<DataTypeUInt64>(), "__grouping_set"});
+    res.insert({make_intrusive<DataTypeUInt64>(), "__grouping_set"});
 
     for (auto & col : header)
         res.insert(std::move(col));
@@ -406,7 +412,7 @@ ActionsDAG AggregatingStep::makeCreatingMissingKeysForGroupingSetDAG(
 
     ColumnConst::Ptr grouping_col = ColumnConst::create(ColumnUInt64::create(1, group), 0);
     const auto * grouping_node = &dag.addColumn(
-        std::move(grouping_col), std::make_shared<DataTypeUInt64>(), "__grouping_set");
+        std::move(grouping_col), make_intrusive<DataTypeUInt64>(), "__grouping_set");
 
     grouping_node = &dag.materializeNode(*grouping_node);
     outputs.push_back(grouping_node);
@@ -641,6 +647,8 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
         params.aggregation_in_order = true;
     }
 
+    /// Reads the thresholds of the settings, before the zeroing below.
+    params.spill_keeps_single_level = spillKeepsSingleLevel(params, final);
     if (!allow_to_use_two_level_group_by)
     {
         params.group_by_two_level_threshold = 0;
@@ -1294,6 +1302,8 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
         many_data->enableSharedKeptKeys();
     }
 
+    params.spill_keeps_single_level = spillKeepsSingleLevel(params, final);
+
     AggregatorListPtr aggregator_list_ptr = std::make_shared<AggregatorList>();
 
     /// TODO apply optimize_aggregation_in_order here somehow
@@ -1390,6 +1400,12 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_SINGLE_LEVEL_MERGE_BY_INDEX)
         settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge_by_index]
             = params.enable_parallel_single_level_merge_by_index;
+
+    /// The same for a name of a later version. A peer that predates it stages every missed row, which changes
+    /// only the speed and the memory of the aggregation.
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ARG_MIN_MAX)
+        settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max]
+            = params.adaptive_aggregator_combine_arg_min_max;
 
     /// A peer predating the name keeps its own two-level decision: writing an unknown name would make it throw
     /// while reading the step settings (before version 21 the reader threw on an unknown name), which would break every distributed `GROUP BY` of a query that
@@ -1592,6 +1608,12 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
             "The merge-only aggregation flag in a version {} query plan stream; it requires version >= {}",
             ctx.version, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ONLY_MERGE_AGGREGATION);
 
+    /// Aggregation in order never emits the `is_overflows` chunk that carries the overflow row, so the
+    /// two are mutually exclusive. A peer's plan is not planned here, so reject rather than execute it.
+    if (overflow_row && has_in_order)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "A query plan stream with both aggregation in order and the aggregation overflow row");
+
     SortDescription sort_description_for_merging;
     SortDescription group_by_sort_description;
     if (has_in_order)
@@ -1760,6 +1782,7 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
+        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max],
         ctx.version >=DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_MEMORY_TRACKER
             ? bool(ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker])
             : bool(ctx.context->getSettingsRef()[Setting::use_aggregation_memory_tracker])};
