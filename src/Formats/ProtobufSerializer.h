@@ -4,6 +4,7 @@
 
 #if USE_PROTOBUF
 #include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #   include <Columns/IColumn_fwd.h>
 #   include <Core/NamesAndTypes.h>
 #   include <Formats/ProtobufSchemas.h>
@@ -16,9 +17,7 @@ namespace DB
 class ProtobufReader;
 class ProtobufWriter;
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
-using Strings = std::vector<String>;
 class WriteBuffer;
 
 /// Utility class, does all the work for serialization in the Protobuf format.

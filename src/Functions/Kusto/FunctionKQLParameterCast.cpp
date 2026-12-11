@@ -190,7 +190,7 @@ private:
         plan.argument(arguments[1].type);
         plan.argument(arguments[2].type);
         const size_t target_slot
-            = plan.constant(std::make_shared<DataTypeString>(), Field(nullable ? "Nullable(" + target + ")" : target));
+            = plan.constant(make_intrusive<DataTypeString>(), Field(nullable ? "Nullable(" + target + ")" : target));
         plan.step("accurateCast", {value_slot, target_slot});
         return std::move(plan).finish(name, arguments);
     }
@@ -203,8 +203,8 @@ private:
         /// A `LowCardinality` wrapper is not itself `Nullable`: the plan receives the column with
         /// the wrapper removed and its null map intact, so the nullability is the dictionary's.
         const DataTypePtr value_type = removeLowCardinality(arguments[0].type);
-        const DataTypePtr ticks_type = value_type->isNullable() ? makeNullable(std::make_shared<DataTypeInt64>())
-                                                                : std::static_pointer_cast<const IDataType>(std::make_shared<DataTypeInt64>());
+        const DataTypePtr ticks_type = value_type->isNullable() ? makeNullable(make_intrusive<DataTypeInt64>())
+                                                                : boost::static_pointer_cast<const IDataType>(make_intrusive<DataTypeInt64>());
 
         KQLPlanBuilder plan(getContext());
         const size_t value_slot = plan.argument(ticks_type);

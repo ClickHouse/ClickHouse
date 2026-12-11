@@ -89,7 +89,7 @@ private:
         /// `LowCardinality(Nullable(T))` reports itself as not nullable, so strip the wrapper first.
         const auto retyped_as_ticks = [](const DataTypePtr & original) -> DataTypePtr
         {
-            const DataTypePtr ticks = std::make_shared<DataTypeInt64>();
+            const DataTypePtr ticks = make_intrusive<DataTypeInt64>();
             return removeLowCardinality(original)->isNullable() ? makeNullable(ticks) : ticks;
         };
 

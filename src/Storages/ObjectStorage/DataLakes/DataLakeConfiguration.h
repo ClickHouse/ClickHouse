@@ -17,6 +17,9 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+#include <Storages/ObjectStorage/GCS/Configuration.h>
+#endif
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/ColumnsDescription.h>
@@ -31,6 +34,7 @@
 
 #include <Common/ErrorCodes.h>
 #include <Common/filesystemHelpers.h>
+#include <base/pathToString.h>
 #include <Disks/DiskType.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
@@ -220,6 +224,11 @@ public:
         return getMetadata()->supportsDelete();
     }
 
+    bool supportsTruncate() const override
+    {
+        return DataLakeMetadata::supportsTruncate();
+    }
+
     bool supportsParallelInsert() const override
     {
         return getMetadata()->supportsParallelInsert();
@@ -321,6 +330,12 @@ public:
     std::optional<size_t> totalBytes(ContextPtr local_context) override
     {
         return getMetadata()->totalBytes(local_context);
+    }
+
+    std::optional<MinMaxCountStatistics> getMinMaxCountStatistics(
+        const MinMaxCountColumns & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) override
+    {
+        return getMetadata()->getMinMaxCountStatistics(columns, local_context, state);
     }
 
     bool isDataSortedBySortingKey(StorageMetadataPtr metadata_snapshot, ContextPtr local_context) const override
@@ -579,12 +594,16 @@ private:
     {
         if (object_storage->getType() == ObjectStorageType::Local)
         {
+            /// Like the `file` table function, `clickhouse-local` reads any path: its local object storage is rooted at `/`.
+            if (local_context->getApplicationType() == Context::ApplicationType::LOCAL)
+                return;
+
             auto user_files_path = local_context->getUserFilesPath();
             /// A relative path is resolved the same way the local object storage resolves the keys of data files:
             /// relative to `user_files_path` in the server and to the current directory in `clickhouse-local`.
             String table_path = this->getPathForRead().path;
-            if (std::filesystem::path(table_path).is_relative())
-                table_path = resolvePathRelativelyToBase(table_path, object_storage->getCommonKeyPrefix());
+            if (pathFromString(table_path).is_relative())
+                table_path = pathToString(resolvePathRelativelyToBase(table_path, object_storage->getCommonKeyPrefix()));
             if (!fileOrSymlinkPathStartsWith(table_path, user_files_path) || !pathStartsWith(table_path, user_files_path))
                 throw Exception(
                     ErrorCodes::PATH_ACCESS_DENIED, "File path {} is not inside {}", table_path, user_files_path);
@@ -639,6 +658,13 @@ private:
 #    if USE_AWS_S3
 using StorageS3IcebergConfiguration = DataLakeConfiguration<StorageS3Configuration, IcebergMetadata>;
 using StorageS3PaimonConfiguration = DataLakeConfiguration<StorageS3Configuration, PaimonMetadata>;
+#endif
+
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+/// Iceberg on a native GCS backend. Reaching it requires a `gcs` disk, which can only be created with the
+/// experimental `use_native_gcs` setting, so the feature gate is the disk's. An Iceberg table on GCS remains
+/// reachable through `icebergS3` and the S3-compatibility API without the native backend.
+using StorageGCSIcebergConfiguration = DataLakeConfiguration<StorageGCSConfiguration, IcebergMetadata>;
 #endif
 
 #if USE_AZURE_BLOB_STORAGE

@@ -23,6 +23,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char file_cache_dynamic_resize_fail_to_evict[];
+    extern const char file_cache_pause_eviction_with_locked_key[];
 }
 
 void QueueEvictionInfo::releaseHoldSpace(const CacheStateGuard::Lock & lock)
@@ -391,6 +392,8 @@ void EvictionCandidates::evict()
                     key, key_candidates.key_metadata->getState(), key_candidates.candidates.size()));
             continue;
         }
+
+        FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_eviction_with_locked_key);
 
         KeyCandidates failed_key_candidates(key_candidates.key_metadata, key_candidates.guard);
 

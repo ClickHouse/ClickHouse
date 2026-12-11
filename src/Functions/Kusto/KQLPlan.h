@@ -192,12 +192,12 @@ public:
         const DataTypePtr nested = removeNullable(type);
         DataTypePtr widened;
         if (isDateTime(nested))
-            widened = std::make_shared<DataTypeDateTime64>(0, assert_cast<const DataTypeDateTime &>(*nested));
+            widened = make_intrusive<DataTypeDateTime64>(0, assert_cast<const DataTypeDateTime &>(*nested));
         else
-            widened = std::make_shared<DataTypeDateTime64>(0);
+            widened = make_intrusive<DataTypeDateTime64>(0);
         if (type->isNullable())
             widened = makeNullable(widened);
-        const size_t target = constant(std::make_shared<DataTypeString>(), Field(widened->getName()));
+        const size_t target = constant(make_intrusive<DataTypeString>(), Field(widened->getName()));
         return step("CAST", {slot, target});
     }
 
