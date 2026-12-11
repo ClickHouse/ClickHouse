@@ -1489,22 +1489,39 @@ public:
     /// source table in this case, and nullptr if the command is another one or the partition keys are the same.
     std::shared_ptr<const MergeTreeData> tryGetSourceTableWithDifferentPartitionKey(const PartitionCommand & command, ContextPtr local_context) const;
 
-    /// See `max_part_level_of_previous_engines`.
-    [[nodiscard]] UInt32 getMaxPartLevelOfPreviousEngines() const { return max_part_level_of_previous_engines; }
+    /// See `max_active_part_level_of_previous_engines`.
+    [[nodiscard]] UInt32 getMaxActivePartLevelOfPreviousEngines() const { return max_active_part_level_of_previous_engines; }
 
-    /// The level of a part if it proves that the rows of the part were merged by the current engine of the
-    /// table, and zero otherwise. Everything that relies on a non-zero level (reading with `FINAL`, the
+    /// The level of an active part if it proves that the rows of the part were merged by the current engine of
+    /// the table, and zero otherwise. Everything that relies on a non-zero level (reading with `FINAL`, the
     /// merging algorithms, `optimize_skip_merged_partitions`) must look at this value, not at the level itself.
     [[nodiscard]] UInt32 getLevelMergedByCurrentEngine(UInt32 part_level) const
     {
-        return part_level > max_part_level_of_previous_engines ? part_level : 0;
+        return part_level > max_active_part_level_of_previous_engines ? part_level : 0;
     }
 
     /// The level of a part that the current engine produces from parts with levels up to `max_source_level`
-    /// (zero for a block that is merged on insert). It is greater than `max_part_level_of_previous_engines`.
+    /// (zero for a block that is merged on insert).
     [[nodiscard]] UInt32 getLevelForMergedPart(UInt32 max_source_level) const
     {
-        return std::max(max_source_level, max_part_level_of_previous_engines) + 1;
+        /// Every replica computes the name of a merged part from the names of its source parts, and the names
+        /// must be equal. So the level cannot depend on what one replica knows about its previous engines.
+        /// A replica whose active parts can have levels of previous engines (it is so only until
+        /// `SYSTEM RESTORE REPLICA` and the next load of the table, see `max_active_part_level_of_previous_engines`)
+        /// does not trust some of the levels that are assigned this way. It costs only optimizations.
+        if (supportsReplication())
+            return max_source_level + 1;
+
+        /// Greater than `max_active_part_level_of_previous_engines`.
+        return std::max(max_source_level, max_active_part_level_of_previous_engines) + 1;
+    }
+
+    /// The level for a part that is attached from the `detached` directory, by its level there.
+    /// The fact that the part is merged is kept only if its level proves it, see `max_part_level_of_previous_engines`.
+    [[nodiscard]] UInt32 getLevelForAttachedPart(UInt32 detached_part_level) const
+    {
+        const bool keep_non_zero_level = merging_params.mode != MergingParams::Ordinary;
+        return (keep_non_zero_level && detached_part_level > max_part_level_of_previous_engines) ? getLevelForMergedPart(0) : 0;
     }
 
     /// Level for a part adopted from `source_data` (ATTACH/REPLACE PARTITION FROM, CLONE AS,
@@ -2067,19 +2084,34 @@ protected:
     /// reading with `FINAL` nor merges look for them. It is not so for the parts written before
     /// `ALTER TABLE ... MODIFY ENGINE` changed the merge semantics. All the parts that existed when the table
     /// was loaded with the new engine for the first time have levels up to this value, and every part that
-    /// the new engine produces by a merge gets a greater level (see `getLevelForMergedPart`).
+    /// the new engine produces by a merge in a non-replicated table gets a greater level (see `getLevelForMergedPart`).
     /// Zero if the engine was never changed. It is set while the parts are loaded and does not change
     /// afterwards. It is stored in the file `ENGINE_CHANGE_FILE_NAME` in the directory of the table.
     /// The file is taken into account only if the table has the setting `engine_was_modified`, which
     /// `MODIFY ENGINE` adds to the definition of the table together with the new engine. A server that
     /// does not know the setting does not load the table, so it cannot merge the old parts, or read them
     /// with `FINAL`, as if their levels were levels of the current engine.
+    /// This value is for every part on the disks of the table, the parts in the `detached` directory too.
     UInt32 max_part_level_of_previous_engines = 0;
+
+    /// The same for the active parts of the table, and this is what the levels of the active parts are
+    /// compared with. It is equal to `max_part_level_of_previous_engines`, or it is zero if no active part can
+    /// have a level of a previous engine. The latter is so after `SYSTEM RESTORE REPLICA` of a table that was
+    /// converted to a replicated one: every part was moved to the `detached` directory, and the parts that are
+    /// attached from there get their levels from `getLevelForAttachedPart`. The names of the parts of a
+    /// replicated table are the same on all replicas, and the other replicas know nothing about the previous
+    /// engines of this one, so such a table must not keep levels that only this replica can interpret.
+    /// It is set while the parts are loaded and does not change afterwards: what `SYSTEM RESTORE REPLICA`
+    /// stores takes effect when the table is loaded next time, so the queries that still read the old parts
+    /// are not affected.
+    UInt32 max_active_part_level_of_previous_engines = 0;
 
     /// The content of the file `ENGINE_CHANGE_FILE_NAME`.
     struct EngineChangeState
     {
         UInt32 max_part_level_of_previous_engines = 0;
+        /// False if no active part can have a level of a previous engine, see `max_active_part_level_of_previous_engines`.
+        bool active_parts_have_levels_of_previous_engines = true;
         /// `MODIFY ENGINE` changed the merge semantics, and the table was not loaded with the new engine yet.
         /// The old engine keeps writing parts until then, so the level is determined by that load.
         bool pending = false;
@@ -2090,11 +2122,17 @@ protected:
     /// Returns false if no disk of the table can be written to.
     [[nodiscard]] bool writeEngineChangeState(const EngineChangeState & state) const;
 
-    /// Sets `max_part_level_of_previous_engines` from the file. It is called for a table with the setting
-    /// `engine_was_modified`. If the engine change is pending, this is the first load with the new engine:
-    /// every part found on the disks, in `detached` too, was written by another engine, so the value is
-    /// raised to the maximum of their levels and stored (if `can_write`). The same is done if there is no file.
+    /// Sets `max_part_level_of_previous_engines` and `max_active_part_level_of_previous_engines` from the file.
+    /// It is called for a table with the setting `engine_was_modified`. If the engine change is pending, this
+    /// is the first load with the new engine: every part found on the disks, in `detached` too, was written by
+    /// another engine, so the value is raised to the maximum of their levels and stored (if `can_write`).
+    /// The same is done if there is no file.
     void loadMaxPartLevelOfPreviousEngines(UInt32 max_part_level_on_disks, bool can_write);
+
+    /// Stores that no active part of the table has a level of a previous engine, see
+    /// `max_active_part_level_of_previous_engines`. The caller has moved every part of the table to the
+    /// `detached` directory.
+    void storeNoActivePartsOfPreviousEngines() const;
 
     /// Called by `MODIFY ENGINE` before the new engine is written to the metadata of the table.
     /// If the merge semantics changes, makes the next load of the table distrust the levels of all the parts

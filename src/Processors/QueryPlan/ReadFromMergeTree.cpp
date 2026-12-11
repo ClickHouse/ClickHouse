@@ -1421,7 +1421,7 @@ Pipe ReadFromMergeTree::readInOrder(
             index_build_context,
             lazy_materializing_rows);
 
-        processor->addPartLevelToChunk(isQueryWithFinal(), data.getMaxPartLevelOfPreviousEngines());
+        processor->addPartLevelToChunk(isQueryWithFinal(), data.getMaxActivePartLevelOfPreviousEngines());
 
         if (use_virtual_row_per_block)
             processor->setVirtualRowConversions(virtual_row_conversion, pk_header, read_type == ReadType::InReverseOrder);

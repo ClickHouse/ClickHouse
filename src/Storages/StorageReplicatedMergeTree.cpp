@@ -7863,6 +7863,11 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
 
     LOG_INFO(log, "Moved all parts to detached/");
 
+    /// The parts come back through `ReplicatedMergeTreeSink::writeExistingPart`, which does not keep a level of
+    /// a previous engine of a table that was changed by `ALTER TABLE ... MODIFY ENGINE` before it was converted
+    /// to a replicated one. So no active part has such a level from now on.
+    storeNoActivePartsOfPreviousEngines();
+
     /// The parts get new names from the reset block number counters, possibly the names and paths of other parts,
     /// so the caches keyed by them must not serve the data of those parts.
     getContext()->clearCaches();

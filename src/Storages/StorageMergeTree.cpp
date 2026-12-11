@@ -5393,8 +5393,7 @@ std::unique_ptr<PlainCommittingBlockHolder> StorageMergeTree::fillNewPartNameAnd
     part->info.max_block = block_holder->block.number;
     part->info.mutation = 0;
 
-    bool keep_non_zero_level = merging_params.mode != MergeTreeData::MergingParams::Ordinary;
-    part->info.level = (keep_non_zero_level && getLevelMergedByCurrentEngine(part->info.level) > 0) ? getLevelForMergedPart(0) : 0;
+    part->info.level = getLevelForAttachedPart(part->info.level);
     part->setName(part->getNewName(part->info));
 
     return block_holder;

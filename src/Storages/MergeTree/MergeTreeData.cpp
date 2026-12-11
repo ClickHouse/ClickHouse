@@ -845,6 +845,8 @@ std::optional<MergeTreeData::EngineChangeState> MergeTreeData::readEngineChangeS
                 throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown format version {}", file_format_version);
             assertString("\nmax part level of previous engines: ", *buf);
             readIntText(state.max_part_level_of_previous_engines, *buf);
+            assertString("\nactive parts have levels of previous engines: ", *buf);
+            readBoolText(state.active_parts_have_levels_of_previous_engines, *buf);
             assertString("\npending: ", *buf);
             readBoolText(state.pending, *buf);
             assertString("\n", *buf);
@@ -865,6 +867,7 @@ std::optional<MergeTreeData::EngineChangeState> MergeTreeData::readEngineChangeS
         else
         {
             res->max_part_level_of_previous_engines = std::max(res->max_part_level_of_previous_engines, state.max_part_level_of_previous_engines);
+            res->active_parts_have_levels_of_previous_engines |= state.active_parts_have_levels_of_previous_engines;
             res->pending |= state.pending;
         }
     }
@@ -890,6 +893,8 @@ bool MergeTreeData::writeEngineChangeState(const EngineChangeState & state) cons
             auto buf = disk->writeFile(tmp_path, 256, WriteMode::Rewrite, getContext()->getWriteSettings());
             writeString("format version: 1\nmax part level of previous engines: ", *buf);
             writeIntText(state.max_part_level_of_previous_engines, *buf);
+            writeString("\nactive parts have levels of previous engines: ", *buf);
+            writeBoolText(state.active_parts_have_levels_of_previous_engines, *buf);
             writeString("\npending: ", *buf);
             writeBoolText(state.pending, *buf);
             writeString("\n", *buf);
@@ -911,7 +916,7 @@ void MergeTreeData::loadMaxPartLevelOfPreviousEngines(UInt32 max_part_level_on_d
     /// `CREATE TABLE ... AS` or by `RESTORE`, has no file as well, but it has no parts yet.
     auto state = readEngineChangeState();
     if (!state)
-        state = EngineChangeState{.max_part_level_of_previous_engines = 0, .pending = true};
+        state = EngineChangeState{.max_part_level_of_previous_engines = 0, .active_parts_have_levels_of_previous_engines = true, .pending = true};
 
     if (state->pending)
     {
@@ -926,6 +931,7 @@ void MergeTreeData::loadMaxPartLevelOfPreviousEngines(UInt32 max_part_level_on_d
         }
 
         state->max_part_level_of_previous_engines = max_level;
+        state->active_parts_have_levels_of_previous_engines = true;
         state->pending = false;
 
         /// Without the write the same is done on the next load. It gives the same value as long as
@@ -939,6 +945,30 @@ void MergeTreeData::loadMaxPartLevelOfPreviousEngines(UInt32 max_part_level_on_d
     }
 
     max_part_level_of_previous_engines = state->max_part_level_of_previous_engines;
+    max_active_part_level_of_previous_engines = state->active_parts_have_levels_of_previous_engines ? state->max_part_level_of_previous_engines : 0;
+}
+
+void MergeTreeData::storeNoActivePartsOfPreviousEngines() const
+{
+    /// Nothing is distrusted, so there is nothing to change. It is so for every table without the setting `engine_was_modified`.
+    if (max_active_part_level_of_previous_engines == 0)
+        return;
+
+    auto state = readEngineChangeState();
+
+    /// Without the file, or with a pending engine change, the next load distrusts the levels of all the parts it finds.
+    /// It is so only if the file could not be written when the table was loaded.
+    if (!state || state->pending)
+        return;
+
+    state->active_parts_have_levels_of_previous_engines = false;
+
+    /// If no disk can be written to, the levels stay distrusted. It costs only optimizations.
+    if (!writeEngineChangeState(*state))
+        LOG_WARNING(log,
+            "Cannot store that the active parts have no levels of the previous engines of the table: "
+            "none of the disks can be written to. The levels up to {} are not taken as a proof that the rows are merged",
+            max_active_part_level_of_previous_engines);
 }
 
 void MergeTreeData::storeEngineChange(bool merge_semantics_changed) const
@@ -953,7 +983,10 @@ void MergeTreeData::storeEngineChange(bool merge_semantics_changed) const
     /// It is stored even if the merge semantics is the same: the table gets the setting `engine_was_modified`,
     /// and a table with the setting and without the file trusts no levels.
     if (!state)
-        state = EngineChangeState{.max_part_level_of_previous_engines = max_part_level_of_previous_engines, .pending = false};
+        state = EngineChangeState{
+            .max_part_level_of_previous_engines = max_part_level_of_previous_engines,
+            .active_parts_have_levels_of_previous_engines = max_active_part_level_of_previous_engines == max_part_level_of_previous_engines,
+            .pending = false};
 
     state->pending = merge_semantics_changed;
     if (!writeEngineChangeState(*state))
