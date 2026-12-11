@@ -1605,7 +1605,7 @@ void KafkaHandler::initProducerId(const RequestHeader & header, Reader & request
     else
     {
         response.errorCode(ErrorCode::NONE);
-        response.int64(GroupCoordinator::instance().allocateProducerId());
+        response.int64(GroupCoordinator::allocateProducerId());
         response.int16(0);
     }
     response.taggedFields();
