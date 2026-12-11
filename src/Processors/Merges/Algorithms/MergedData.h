@@ -93,7 +93,7 @@ protected:
 
     void classifyFixedSizeColumns();
     /// Out of line, so that `hasEnoughRows` stays small enough to be inlined into the merge loops.
-    bool hasEnoughFixedSizeBytes() const;
+    [[nodiscard]] bool hasEnoughFixedSizeBytes() const;
 };
 
 }
