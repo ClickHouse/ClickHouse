@@ -33,6 +33,8 @@ public:
     Chunk pull();
 
     [[nodiscard]] bool hasEnoughRows() const;
+    /// `hasEnoughRows` that uses the count enabled by `enableFixedSizeByteCount`.
+    [[nodiscard]] bool hasEnoughRowsWithFixedSizeByteCount() const;
 
     [[nodiscard]] size_t rowsToInsertBeforeFlush(
         const ColumnRawPtrs & raw_columns,
@@ -57,8 +59,8 @@ public:
     void setMayHaveReplicatedColumns(bool value) { may_have_replicated_columns = value; }
     [[nodiscard]] bool mayHaveReplicatedColumns() const { return may_have_replicated_columns; }
 
-    /// Count the columns whose values have a fixed size (`ColumnPlanes::Shape::Fixed`) in `hasEnoughRows` and
-    /// `rowsToInsertBeforeFlush` from `merged_rows`. Applies only while `mayHaveReplicatedColumns() == false`.
+    /// Count the columns whose values have a fixed size (`ColumnPlanes::Shape::Fixed`) in `hasEnoughRowsWithFixedSizeByteCount`
+    /// and `rowsToInsertBeforeFlush` from `merged_rows`. Applies only while `mayHaveReplicatedColumns() == false`.
     void enableFixedSizeByteCount();
 
     virtual ~MergedData() = default;
@@ -92,8 +94,10 @@ protected:
     VectorWithMemoryTracking<size_t> other_columns;
 
     void classifyFixedSizeColumns();
-    /// Out of line, so that `hasEnoughRows` stays small enough to be inlined into the merge loops.
+    /// Out of line, so that `hasEnoughRowsWithFixedSizeByteCount` stays small enough to be inlined into the merge loops.
     [[nodiscard]] bool hasEnoughFixedSizeBytes() const;
+    template <bool with_fixed_size_byte_count>
+    [[nodiscard]] bool hasEnoughRowsImpl() const;
 };
 
 }

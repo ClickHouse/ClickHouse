@@ -459,7 +459,7 @@ IMergingAlgorithm::Status MergingSortedAlgorithm::mergeImpl(TSortingHeap & queue
     /// Take rows in required order and put them into `merged_data`, while the rows are no more than `max_block_size`
     while (queue.isValid())
     {
-        if (merged_data.hasEnoughRows())
+        if (merged_data.hasEnoughRowsWithFixedSizeByteCount())
             return Status(merged_data.pull());
 
         auto current = queue.current();
@@ -539,7 +539,7 @@ IMergingAlgorithm::Status MergingSortedAlgorithm::mergeBatchImpl(TSortingQueue &
     /// Take rows in required order and put them into `merged_data`, while the rows are no more than `max_block_size`
     while (queue.isValid())
     {
-        if (merged_data.hasEnoughRows())
+        if (merged_data.hasEnoughRowsWithFixedSizeByteCount())
             return Status(merged_data.pull());
 
         auto [current_ptr, initial_batch_size] = queue.current();

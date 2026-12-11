@@ -292,7 +292,8 @@ NO_INLINE bool MergedData::hasEnoughFixedSizeBytes() const
     return false;
 }
 
-bool MergedData::hasEnoughRows() const
+template <bool with_fixed_size_byte_count>
+bool MergedData::hasEnoughRowsImpl() const
 {
     /// If full chunk was or is going to be inserted, then we must pull it.
     /// It is needed for fast-forward optimization.
@@ -306,7 +307,7 @@ bool MergedData::hasEnoughRows() const
     /// Never return more than max_block_size_bytes
     if (merged_rows && max_block_size_bytes)
     {
-        if (count_fixed_size_bytes && !may_have_replicated_columns)
+        if (with_fixed_size_byte_count && count_fixed_size_bytes && !may_have_replicated_columns)
         {
             if (hasEnoughFixedSizeBytes())
                 return true;
@@ -332,6 +333,16 @@ bool MergedData::hasEnoughRows() const
 
     size_t average = sum_blocks_granularity / merged_rows;
     return merged_rows >= average;
+}
+
+bool MergedData::hasEnoughRows() const
+{
+    return hasEnoughRowsImpl<false>();
+}
+
+bool MergedData::hasEnoughRowsWithFixedSizeByteCount() const
+{
+    return hasEnoughRowsImpl<true>();
 }
 
 size_t MergedData::rowsToInsertBeforeFlush(
