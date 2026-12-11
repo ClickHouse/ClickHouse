@@ -2586,6 +2586,13 @@ class SettingsRandomizer:
         "query_profiler_cpu_time_period_ns": lambda: random.choice(
             [1_000_000_000, 100_000_000, 10_000_000]
         ),
+        # Evaluate `position` and `countSubstrings` as `LIKE '%...%'` through the text index.
+        "use_text_index_for_substring_search": lambda: random.randint(0, 1),
+        # Answer `min`, `max` and `count` over Iceberg tables from the manifest statistics.
+        "optimize_trivial_min_max_query": lambda: random.random() > 0.2,
+        # Compress gzip output on one thread or on several (0 is the number of CPU cores).
+        "max_generic_compression_threads": lambda: random.choice([0, 1, 2, 4]),
+        "async_insert_use_deduplication_cache": lambda: random.random() > 0.2,
     }
 
     # A MemorySanitizer build has no query profiler and throws `NOT_IMPLEMENTED` on a non-zero period.
@@ -2940,6 +2947,13 @@ class MergeTreeSettingsRandomizer:
         "enable_merge_checkpoints": lambda: random.random() < 0.3,
         "merge_checkpoints_min_bytes": lambda: random.choice([0, 1048576]),
         "merge_checkpoints_min_interval_seconds": lambda: random.choice([0, 60]),
+        # Start a new compressed block at substream boundaries of `Compact` parts, or not (the old layout).
+        "compress_per_substream_in_compact_parts": lambda: random.randint(0, 1),
+        "persist_ttl_merge_times": lambda: random.randint(0, 1),
+        # Used instead of `min_bytes_for_full_part_storage` for tables on object storage, so randomized alike.
+        "min_bytes_for_full_part_storage_on_object_storage": threshold_generator(
+            0.3, 0.3, 0, 512 * 1024 * 1024
+        ),
     }
 
     # Settings that depend on previously randomized settings.
