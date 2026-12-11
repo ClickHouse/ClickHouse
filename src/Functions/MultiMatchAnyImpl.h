@@ -42,6 +42,7 @@ struct MultiMatchAnyImpl
 
     static constexpr bool FindAny = (Find == MultiMatchTraits::Find::Any);
     static constexpr bool FindAnyIndex = (Find == MultiMatchTraits::Find::AnyIndex);
+    static constexpr bool is_boolean_valued = FindAny;
 
     /// Variable for understanding, if we used offsets for the output, most
     /// likely to determine whether the function returns ColumnVector of ColumnArray.

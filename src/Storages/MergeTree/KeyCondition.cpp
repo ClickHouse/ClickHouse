@@ -1,5 +1,4 @@
 #include <Storages/MergeTree/KeyCondition.h>
-#include <Analyzer/Utils.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/BoolMask.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -5669,7 +5668,7 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
         extractAtomsFromFunction(node, info, group);
 
         if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName())
-            && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
+            && node.toFunctionNode().getFunctionBase()->isBooleanValued())
             extractBareColumnAtoms(node, info, group);
     }
     else

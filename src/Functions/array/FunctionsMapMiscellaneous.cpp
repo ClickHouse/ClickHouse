@@ -100,6 +100,7 @@ public:
     static constexpr bool preserve_nested_low_cardinality = Adapter::preserve_low_cardinality && !std::is_same_v<Impl, FunctionArrayMap>;
 
     [[nodiscard]] bool isVariadic() const override { return impl.isVariadic(); }
+    [[nodiscard]] bool isBooleanValued() const override { return impl.isBooleanValued(); }
     [[nodiscard]] size_t getNumberOfArguments() const override { return impl.getNumberOfArguments(); }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return impl.useDefaultImplementationForNulls(); }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override
