@@ -222,7 +222,7 @@ public:
     bool contains(const Key & key, const Mapped * mapped) const override
     {
         auto it = cache.find(key);
-        return it != cache.end() && it->second.get() == mapped;
+        return it != cache.end() && it->second.mapped.get() == mapped;
     }
 
     std::optional<KeyMapped> getWithKey(const Key & key) override

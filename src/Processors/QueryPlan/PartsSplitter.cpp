@@ -10,6 +10,7 @@
 #include <Common/FailPoint.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ThreadStatus.h>
+#include <Common/iota.h>
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -37,7 +38,6 @@
 #include <algorithm>
 #include <array>
 #include <list>
-#include <numeric>
 #include <ranges>
 
 #include <boost/functional/hash.hpp>
@@ -219,7 +219,7 @@ private:
 VectorWithMemoryTracking<size_t> getOrderToLoadIndexes(const RangesInDataParts & parts)
 {
     VectorWithMemoryTracking<size_t> order(parts.size());
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t(0));
     std::ranges::stable_partition(order, [&](size_t part_index)
     {
         const auto & part = *parts[part_index].data_part;
