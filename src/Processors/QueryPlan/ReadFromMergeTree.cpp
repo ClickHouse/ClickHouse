@@ -388,6 +388,7 @@ namespace Setting
     extern const SettingsOverflowMode read_overflow_mode;
     extern const SettingsOverflowMode read_overflow_mode_leaf;
     extern const SettingsUInt64 parallel_replicas_count;
+    extern const SettingsUInt64 parallel_replicas_min_bytes_per_task_for_remote_reading;
     extern const SettingsBool parallel_replicas_index_analysis_only_on_coordinator;
     extern const SettingsBool parallel_replicas_support_projection;
     extern const SettingsBool distributed_index_analysis;
@@ -911,6 +912,8 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
     }
 
     boundTaskSizeForParallelReplicas(pool_settings, context->getSettingsRef());
+    if (pool_settings.total_query_nodes > 1)
+        pool_settings.min_bytes_per_task = context->getSettingsRef()[Setting::parallel_replicas_min_bytes_per_task_for_remote_reading];
 
     auto pool = std::make_shared<MergeTreeReadPoolParallelReplicas>(
         extension,
@@ -1661,7 +1664,22 @@ size_t ReadFromMergeTree::getTasksForParallelReplicas(const RangesInDataParts & 
     min_marks_per_task = std::max<size_t>(min_marks_per_task, 1);
 
     if (!in_order)
+    {
+        /// The pool keeps a task of a part on a remote disk at least
+        /// `parallel_replicas_min_bytes_per_task_for_remote_reading` of the columns, whatever the bound, and uses the
+        /// biggest task of any of its parts for all of them (see `calculateMinMarksPerTask`).
+        const size_t min_bytes_per_task = settings[Setting::parallel_replicas_min_bytes_per_task_for_remote_reading];
+        if (bound && min_bytes_per_task)
+        {
+            for (const auto & part : parts_with_ranges)
+                if (part.data_part->isStoredOnRemoteDisk())
+                    min_marks_per_task = std::max(
+                        min_marks_per_task,
+                        MergeTreeReadPoolBase::getMinMarksPerTaskByBytes(
+                            *part.data_part, all_column_names, min_bytes_per_task, info.sum_marks, streams, settings));
+        }
         return info.sum_marks / min_marks_per_task;
+    }
 
     /// A read in order has a pool for every stream (a read without the local plan is counted the same). A request to a
     /// pool gets the same number of marks of each of its parts: a task, or the bound of a request divided among the parts

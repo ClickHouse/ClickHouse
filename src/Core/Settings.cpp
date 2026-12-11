@@ -10556,6 +10556,10 @@ Parts virtually divided into segments to be distributed between replicas for par
 )", 0, \
         {"24.9", 128, 0, "Value for this setting now determined automatically"}, \
         {"24.1", 128, 128, "Add new setting to control segment size in new parallel replicas coordinator implementation"}) \
+    DECLARE(UInt64, parallel_replicas_min_bytes_per_task_for_remote_reading, 16_MiB, R"(
+The fewest bytes of the columns in a read task of parallel replicas for parts on a remote disk. Tasks are kept small to balance a read between the replicas, but every task is a request to the object storage of its own, and the filesystem cache downloads around it: a cold read in tasks of less than a few megabytes is slower than on one replica and downloads more. A task is not made bigger than leaves one for every reading thread of a replica. Applies to reads that are not in order of the sorting key. 0 means no such minimum.
+)", 0, \
+        {"26.12", 0, 16_MiB, "New setting"}) \
     DECLARE(Bool, parallel_replicas_local_plan, true, R"(
 In a query with parallel replicas, the initiator executes its own part of the reading through a locally built query plan instead of sending a query to itself over the network, which avoids the overhead of the network round trip. Used only if `parallel_replicas_prefer_local_replica` is enabled.
 
