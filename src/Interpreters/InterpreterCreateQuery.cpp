@@ -148,6 +148,8 @@ namespace Setting
     extern const SettingsBool enable_xgboost;
     extern const SettingsBool enable_database_materialized_postgresql;
     extern const SettingsBool enable_full_text_index;
+    extern const SettingsBool allow_experimental_cuckoo_filter_index;
+    extern const SettingsBool allow_experimental_binary_fuse_filter_index;
     extern const SettingsBool enable_subcolumn_codecs;
     extern const SettingsBool allow_statistics;
     extern const SettingsBool allow_materialized_view_with_bad_select;
@@ -1348,6 +1350,18 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                     throw Exception(ErrorCodes::ILLEGAL_INDEX, "Duplicated index name {} is not allowed. Please use a different index name", backQuoteIfNeed(index_desc.name));
 
                 check_text_index_allowed(index_desc);
+
+                if (mode == LoadingStrictnessLevel::CREATE && !create.attach && !is_restore_from_backup
+                    && index_desc.type == "cuckoo_filter" && !getContext()->getSettingsRef()[Setting::allow_experimental_cuckoo_filter_index])
+                    throw Exception(
+                        ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Skip index type 'cuckoo_filter' is experimental. Enable setting 'allow_experimental_cuckoo_filter_index' to use it");
+
+                if (mode == LoadingStrictnessLevel::CREATE && !create.attach && !is_restore_from_backup
+                    && index_desc.type == "binary_fuse_filter" && !getContext()->getSettingsRef()[Setting::allow_experimental_binary_fuse_filter_index])
+                    throw Exception(
+                        ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Skip index type 'binary_fuse_filter' is experimental. Enable setting 'allow_experimental_binary_fuse_filter_index' to use it");
 
                 properties.indices.push_back(index_desc);
             }
