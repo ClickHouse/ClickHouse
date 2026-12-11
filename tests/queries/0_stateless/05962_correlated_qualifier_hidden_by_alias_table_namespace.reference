@@ -8,3 +8,11 @@ table path, the name is not hidden
 0
 table path, the outer table has an alias
 0
+outer tuple column qualified by database and table
+1
+outer tuple column qualified by table
+1
+outer tuple column qualified by the alias of the outer table
+1
+matcher of an outer tuple column qualified by database and table
+100

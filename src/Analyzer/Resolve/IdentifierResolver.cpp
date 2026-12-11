@@ -1594,32 +1594,70 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
 
                 /** The readings of one table expression are tried in the order of `tryResolveIdentifierFromTableExpression`,
                   * and the first one that binds the identifier decides, whether or not it provides it: the whole
-                  * identifier as a column or a subcolumn first, and the identifier without its first part, when that
-                  * part addresses the table expression, afterwards. With `analyzer_compatibility_prefer_alias_over_subcolumn`
-                  * the order is the opposite.
+                  * identifier as a column or a subcolumn first, and the identifier without the qualifier that addresses
+                  * the table expression afterwards. With `analyzer_compatibility_prefer_alias_over_subcolumn` the alias
+                  * and the table name are tried before the whole identifier.
                   *
                   * What looks like `database.table` in this scope can be `table.column` in the enclosing one, e.g.
                   * `FROM u AS default` with a `Tuple` column `t` gives `default.t.val` a reading there. The identifier
                   * names another column then, which an equal table expression does not bind the same way, so that
                   * reading has no source.
                   */
-                const bool first_part_addresses_table_expression = identifier_column_qualifier_parts > 1
-                    && pathStartAddressesTableExpression(identifier.front(), outer_table_expression_node, outer_table_expression_data);
                 const bool prefer_alias_over_subcolumn
                     = outer_scope->context->getSettingsRef()[Setting::analyzer_compatibility_prefer_alias_over_subcolumn];
+                const bool allow_table_paths = outer_scope->context->getSettingsRef()[Setting::enable_table_namespaces];
 
-                auto reading_without_first_part = [&]
+                /** The numbers of leading parts of the identifier that address the table expression in the enclosing query,
+                  * in the order `tryResolveIdentifierFromTableExpression` strips them: its alias (or the name of a
+                  * materialized CTE), a table name, which is a path of several parts with `enable_table_namespaces`, and,
+                  * only after the whole identifier even with the compatibility setting, `database.table`. The name of
+                  * an aliased table expression is hidden there, so only the alias counts then.
+                  */
+                const size_t identifier_parts = identifier.getPartsSize();
+                std::vector<size_t> table_qualifier_part_counts;
+                size_t database_qualifier_part_count = 0;
+                if (identifier_column_qualifier_parts > 1)
+                {
+                    if (pathStartAddressesTableExpression(identifier.front(), outer_table_expression_node, outer_table_expression_data))
+                        table_qualifier_part_counts.push_back(1);
+
+                    if (!outer_table_expression_node->hasAlias())
+                    {
+                        const auto & outer_table_name = outer_table_expression_data.table_name;
+                        const size_t table_name_parts = numberOfPartsMatchingTableName(identifier, 0, outer_table_name, allow_table_paths);
+                        if (table_name_parts > 1 && table_name_parts < identifier_parts)
+                            table_qualifier_part_counts.push_back(table_name_parts);
+
+                        if (identifier_parts > 2 && !outer_table_expression_data.database_name.empty()
+                            && identifier.front() == outer_table_expression_data.database_name)
+                        {
+                            const size_t consumed = numberOfPartsMatchingTableName(identifier, 1, outer_table_name, allow_table_paths);
+                            if (consumed > 0 && consumed + 1 < identifier_parts)
+                                database_qualifier_part_count = consumed + 1;
+                        }
+                    }
+                }
+
+                auto reading_without_qualifier = [&](size_t parts)
                 {
                     IdentifierView rest(identifier);
-                    rest.popFirst();
+                    rest.popFirst(parts);
                     return tableExpressionDataReadingOfIdentifier(outer_table_expression_data, rest, identifier_lookup, outer_scope->context);
+                };
+
+                auto reading_without_table_qualifier = [&]
+                {
+                    OuterReading result = OuterReading::ABSENT;
+                    for (size_t i = 0; i < table_qualifier_part_counts.size() && result == OuterReading::ABSENT; ++i)
+                        result = reading_without_qualifier(table_qualifier_part_counts[i]);
+                    return result;
                 };
 
                 OuterReading reading = OuterReading::ABSENT;
                 const IQueryTreeNode * source = nullptr;
 
-                if (first_part_addresses_table_expression && prefer_alias_over_subcolumn)
-                    reading = reading_without_first_part();
+                if (prefer_alias_over_subcolumn)
+                    reading = reading_without_table_qualifier();
 
                 if (reading == OuterReading::ABSENT)
                 {
@@ -1628,8 +1666,11 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
                         source = node.get();
                 }
 
-                if (reading == OuterReading::ABSENT && first_part_addresses_table_expression && !prefer_alias_over_subcolumn)
-                    reading = reading_without_first_part();
+                if (reading == OuterReading::ABSENT && !prefer_alias_over_subcolumn)
+                    reading = reading_without_table_qualifier();
+
+                if (reading == OuterReading::ABSENT && database_qualifier_part_count)
+                    reading = reading_without_qualifier(database_qualifier_part_count);
 
                 switch (reading)
                 {
