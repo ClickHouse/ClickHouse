@@ -252,12 +252,15 @@ void MergeTreeIndexReader::read(size_t mark, size_t current_granule_num, MergeTr
 
 void MergeTreeIndexReader::adjustRightMark(size_t right_mark)
 {
-    /// The streams are opened at the first read, up to the end of `all_mark_ranges`.
+    /// The streams are opened at the first read, up to the end of `all_mark_ranges`, which is sorted: its last range is
+    /// extended in place, so that a reader that never reads, e.g. of an index the part does not have, does not collect
+    /// a range per call.
     if (stream_holders.empty())
     {
-        const size_t last_mark = all_mark_ranges.empty() ? 0 : getLastMark(all_mark_ranges);
-        if (right_mark > last_mark)
-            all_mark_ranges.emplace_back(last_mark, right_mark);
+        if (all_mark_ranges.empty())
+            all_mark_ranges.emplace_back(0, right_mark);
+        else if (right_mark > all_mark_ranges.back().end)
+            all_mark_ranges.back().end = right_mark;
         return;
     }
 

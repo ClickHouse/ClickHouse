@@ -220,30 +220,40 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         MergeTreeIndexReader * reusable_reader = nullptr;
         if (readers_of_part)
         {
-            /// The reader is created over the granules of the first task, as a reader of one task would be: the size of
-            /// what it reads chooses the buffers, e.g. direct I/O for a large read. Later tasks extend how far it reads.
-            const size_t skip_index_granularity = index_and_condition.index->index.granularity;
-            MarkRanges index_ranges;
-            for (const auto & range : ranges)
-                index_ranges.emplace_back(
-                    range.begin / skip_index_granularity,
-                    range.end / skip_index_granularity + (range.end % skip_index_granularity != 0));
+            auto [index_it, first_task] = readers_of_part->indexes.try_emplace(index_and_condition.index->index.name);
+            auto & index = index_it->second;
+            if (first_task)
+                index.absent = !index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName());
+            /// The first task still goes through `filterMarksUsingIndex`, which logs that the file is missing.
+            if (index.absent && !first_task)
+                continue;
 
-            auto & reader = readers_of_part->readers[index_and_condition.index->index.name];
-            if (!reader)
-                reader = std::make_unique<MergeTreeIndexReader>(
-                    index_and_condition.index,
-                    part_info,
-                    part_info->getIndexGranularity().getMarksCountForSkipIndex(skip_index_granularity),
-                    index_ranges,
-                    mark_cache.get(),
-                    uncompressed_cache.get(),
-                    vector_similarity_index_cache.get(),
-                    reader_settings,
-                    /*interruptible_marks_read=*/true);
-            else
-                reader->adjustRightMark(getLastMark(index_ranges));
-            reusable_reader = reader.get();
+            if (!index.absent)
+            {
+                /// The reader is created over the granules of the first task, as a reader of one task would be: the size
+                /// of what it reads chooses the buffers, e.g. direct I/O for a large read. Later tasks extend how far it reads.
+                const size_t skip_index_granularity = index_and_condition.index->index.granularity;
+                MarkRanges index_ranges;
+                for (const auto & range : ranges)
+                    index_ranges.emplace_back(
+                        range.begin / skip_index_granularity,
+                        range.end / skip_index_granularity + (range.end % skip_index_granularity != 0));
+
+                if (!index.reader)
+                    index.reader = std::make_unique<MergeTreeIndexReader>(
+                        index_and_condition.index,
+                        part_info,
+                        part_info->getIndexGranularity().getMarksCountForSkipIndex(skip_index_granularity),
+                        index_ranges,
+                        mark_cache.get(),
+                        uncompressed_cache.get(),
+                        vector_similarity_index_cache.get(),
+                        reader_settings,
+                        /*interruptible_marks_read=*/true);
+                else
+                    index.reader->adjustRightMark(getLastMark(index_ranges));
+                reusable_reader = index.reader.get();
+            }
         }
 
         auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(

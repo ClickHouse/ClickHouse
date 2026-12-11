@@ -28,7 +28,14 @@ struct SkipIndexReadInput;
 /// of the part one after another and evaluates the indexes for each, so that a task does not open the index streams again.
 struct SkipIndexReadersOfPart
 {
-    std::unordered_map<String, std::unique_ptr<MergeTreeIndexReader>> readers;
+    struct Index
+    {
+        std::unique_ptr<MergeTreeIndexReader> reader;
+        /// The part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized): later
+        /// tasks skip it without looking for the file again.
+        bool absent = false;
+    };
+    std::unordered_map<String, Index> indexes;
 };
 
 struct SkipIndexReadResult

@@ -175,7 +175,8 @@ public:
         PartialDisjunctionResult & partial_disjunction_result,
         const QueryStatusPtr & query_status,
         LoggerPtr log,
-        /// A reader of the index over the whole part to read with instead of one over `ranges`, kept between calls.
+        /// A reader of the index to read with instead of one over `ranges`, kept between calls; only for an index whose
+        /// file the part has.
         MergeTreeIndexReader * reusable_reader = nullptr);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
