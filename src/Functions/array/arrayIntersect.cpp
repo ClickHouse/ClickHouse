@@ -481,7 +481,7 @@ static ColumnPtr getOverflowMask(
         auto mask = ColumnUInt8::create(offsets.size(), static_cast<UInt8>(0));
         auto & mask_data = mask->getData();
         for (size_t row = 0; row < offsets.size(); ++row)
-            for (size_t i = offsets[row - 1]; i < offsets[row]; ++i)
+            for (size_t i = offsets[static_cast<ssize_t>(row) - 1]; i < offsets[row]; ++i)
                 mask_data[row] |= nested_mask_data[i];
         return mask;
     }
