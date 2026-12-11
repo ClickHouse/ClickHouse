@@ -1,5 +1,6 @@
 #include <Storages/BigQuery/BigQuerySchema.h>
 
+#include <Core/Names.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -161,6 +162,34 @@ DataTypePtr computeClickHouseType(const BigQueryField & field)
     return base;
 }
 
+BigQueryField parseField(const Poco::JSON::Object::Ptr & field_object);
+
+/// Parses the fields of a table or of a RECORD (`what` names it for the messages).
+///
+/// The names of the fields of one level are unique in BigQuery, and the rest of the code relies on it:
+/// a column is matched with its field by name, while the values of a `tabledata.list` response are
+/// positional, one per field. With a name that repeats, the field a column was checked against and the
+/// field whose values are decoded into the column would be different fields, of different types. The
+/// schema comes from the endpoint, so such a response is rejected here, before anything is built from it.
+BigQueryFields parseFields(const Poco::JSON::Array::Ptr & fields_array, const String & what)
+{
+    BigQueryFields fields;
+    fields.reserve(fields_array->size());
+    NameSet names;
+    for (size_t i = 0; i < fields_array->size(); ++i)
+    {
+        auto field_object = fields_array->getObject(static_cast<unsigned>(i));
+        if (!field_object)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The BigQuery schema of {} has a malformed field", what);
+        auto field = parseField(field_object);
+        if (!names.insert(field.name).second)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA, "The BigQuery schema of {} has more than one field named '{}'", what, field.name);
+        fields.push_back(std::move(field));
+    }
+    return fields;
+}
+
 BigQueryField parseField(const Poco::JSON::Object::Ptr & field_object)
 {
     BigQueryField field;
@@ -209,13 +238,7 @@ BigQueryField parseField(const Poco::JSON::Object::Ptr & field_object)
         auto children = field_object->getArray("fields");
         if (!children || children->size() == 0)
             throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery RECORD field '{}' has no nested fields", field.name);
-        for (size_t i = 0; i < children->size(); ++i)
-        {
-            auto child = children->getObject(static_cast<unsigned>(i));
-            if (!child)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery schema of '{}' has a malformed nested field", field.name);
-            field.children.push_back(parseField(child));
-        }
+        field.children = parseFields(children, fmt::format("the RECORD field '{}'", field.name));
     }
 
     field.data_type = computeClickHouseType(field);
@@ -234,16 +257,7 @@ BigQueryFields parseBigQueryTableSchema(const Poco::JSON::Object::Ptr & table_ob
     if (!fields_array || fields_array->size() == 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery table schema has no fields");
 
-    BigQueryFields fields;
-    fields.reserve(fields_array->size());
-    for (size_t i = 0; i < fields_array->size(); ++i)
-    {
-        auto field_object = fields_array->getObject(static_cast<unsigned>(i));
-        if (!field_object)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "BigQuery table schema has a malformed field");
-        fields.push_back(parseField(field_object));
-    }
-    return fields;
+    return parseFields(fields_array, "the table");
 }
 
 ColumnsDescription columnsDescriptionFromBigQuerySchema(const BigQueryFields & fields)
