@@ -1,7 +1,7 @@
 -- Tags: no-parallel-replicas
--- `ReadFromTextIndexCount` counts the parts of an index with a posting list codec in slices of rows claimed by all
--- streams, so a large part is not counted by a single stream. A part gets a multiple of its share of the streams in
--- slices of whole windows of the cursors (65536 rows). The counts and the read rows must match the normal read path.
+-- `ReadFromTextIndexCount` counts the parts in slices of rows claimed by all streams, so a large part is not counted by
+-- a single stream. A part gets a multiple of its share of the streams in slices of whole windows of the cursors
+-- (65536 rows). The counts and the read rows must match the normal read path.
 
 SET enable_analyzer = 1;
 SET use_skip_indexes = 1;
@@ -19,7 +19,8 @@ SET max_rows_to_read = 0;
 SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS tab;
-DROP TABLE IF EXISTS tab_codec;
+DROP TABLE IF EXISTS tab_none;
+DROP TABLE IF EXISTS tab_phrase;
 
 CREATE TABLE tab
 (
@@ -113,32 +114,58 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 SELECT countDistinct(read_rows), count() FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05401_selected_ranges', '05401_selected_ranges_off');
 
-DROP TABLE tab;
+-- The counts without cursors are split into slices too: the non-lazy path reads the posting blocks of the slice and
+-- clips the postings folded by the analysis (`rare`) to it, and a count of one token is reported by the slice at the
+-- beginning of the part.
+SELECT 'materialize';
+SELECT 'all', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_posting_list_apply_mode = 'materialize';
+SELECT 'all edge', count() FROM tab WHERE hasAllTokens(text, ['seventh', 'edge']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_posting_list_apply_mode = 'materialize';
+SELECT 'any', count() FROM tab WHERE hasAnyTokens(text, ['seventh', 'tail']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_posting_list_apply_mode = 'materialize';
 
--- After the codec setting changes, the parts are split into slices by the codec of the index definition, but a part
--- written without a codec is counted by the non-lazy path, which must count only the rows of each slice. `rare` is
--- folded by the analysis for the whole part.
-CREATE TABLE tab_codec
+CREATE TABLE tab_none
 (
     id UInt64,
     text String,
-    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, posting_list_block_size = 1000) GRANULARITY 1
+    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'none', posting_list_block_size = 1000) GRANULARITY 1
 )
 ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', text_index_posting_list_codec = 'none';
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
 
-INSERT INTO tab_codec SELECT number, concat('every', if(number % 2 = 0, ' half', ''), if(number % 3 = 0, ' third', ''), if(number < 100, ' rare', ''))
+INSERT INTO tab_none SELECT number, concat('every', if(number % 2 = 0, ' half', ''), if(number % 3 = 0, ' third', ''), if(number < 100, ' rare', ''))
 FROM numbers(600000);
 
-OPTIMIZE TABLE tab_codec FINAL;
-SYSTEM STOP MERGES tab_codec;
-ALTER TABLE tab_codec MODIFY SETTING text_index_posting_list_codec = 'pfor';
+OPTIMIZE TABLE tab_none FINAL;
 
-SELECT 'codec changed';
-SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_codec WHERE hasAllTokens(text, ['rare', 'half']) SETTINGS max_threads = 4)
+SELECT 'codec none';
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_none WHERE hasAllTokens(text, ['rare', 'half']) SETTINGS max_threads = 4)
 WHERE explain LIKE '%TextIndexCount%';
-SELECT 'all rare', count() FROM tab_codec WHERE hasAllTokens(text, ['rare', 'half']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
-SELECT 'all', count() FROM tab_codec WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
-SELECT 'any rare', count() FROM tab_codec WHERE hasAnyTokens(text, ['rare', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'all rare', count() FROM tab_none WHERE hasAllTokens(text, ['rare', 'half']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'all', count() FROM tab_none WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'any rare', count() FROM tab_none WHERE hasAnyTokens(text, ['rare', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'single token', count() FROM tab_none WHERE hasToken(text, 'half') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 
-DROP TABLE tab_codec;
+-- A phrase is matched in whole chunks of phrase results of the slices, and a phrase of one token is reported by the
+-- slice at the beginning of the part.
+CREATE TABLE tab_phrase
+(
+    id UInt64,
+    text String,
+    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS allow_experimental_text_index_phrase_search = 1, index_granularity = 8192, index_granularity_bytes = '10Mi';
+
+INSERT INTO tab_phrase SELECT number, if(number % 3 = 0, 'alpha beta', 'beta alpha') FROM numbers(600000);
+
+OPTIMIZE TABLE tab_phrase FINAL;
+
+SELECT 'phrase';
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_phrase WHERE hasPhrase(text, 'alpha') SETTINGS max_threads = 4)
+WHERE explain LIKE '%TextIndexCount%';
+SELECT 'two tokens', count() FROM tab_phrase WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'one token', count() FROM tab_phrase WHERE hasPhrase(text, 'alpha') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'normal read', count() FROM tab_phrase WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
+
+DROP TABLE tab;
+DROP TABLE tab_none;
+DROP TABLE tab_phrase;

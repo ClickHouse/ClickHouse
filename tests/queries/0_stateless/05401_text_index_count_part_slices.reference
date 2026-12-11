@@ -35,9 +35,20 @@ selected ranges
 11000
 630000
 1	2
-codec changed
+materialize
+all	103000
+all edge	714
+any	128572
+codec none
 (ReadFromTextIndexCount)
 TextIndexCount × 4 0 → 1
 all rare	50
 all	100000
 any rare	200066
+single token	300000
+phrase
+(ReadFromTextIndexCount)
+TextIndexCount × 4 0 → 1
+two tokens	200000
+one token	600000
+normal read	200000

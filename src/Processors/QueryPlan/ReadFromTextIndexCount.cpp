@@ -5,7 +5,6 @@
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <Interpreters/Context.h>
@@ -210,9 +209,9 @@ UInt64 countPhraseInPart(
     if (!phrase)
         return 0;
 
-    /// Every row holding the only token matches.
+    /// Every row holding the only token matches. The count of the whole part is reported by the slice at its beginning.
     if (phrase->term_to_unique.size() == 1)
-        return phrase->unique_infos.front()->cardinality;
+        return slice.begin == 0 ? phrase->unique_infos.front()->cardinality : 0;
 
     const auto substreams = index.getSubstreams();
     TextIndexPostingsStreams postings_streams;
@@ -356,13 +355,12 @@ UInt64 computeCountForPart(
     const auto & tokens = resolved.query->getTokens();
 
     /// One granule per part (GRANULARITY ignored), so the dictionary cardinality is the exact part-wide count; no posting I/O.
-    /// The parts are not split into slices for a single token.
+    /// The count of the whole part is reported by the slice at its beginning.
     if (single_token)
     {
-        chassert(slice.begin == 0 && slice.end + 1 == data_part->rows_count);
         const auto & token_infos = analyzer.getAllTokenInfos();
         auto it = token_infos.find(tokens.front());
-        return it == token_infos.end() ? 0 : static_cast<UInt64>(it->second->cardinality);
+        return it == token_infos.end() || slice.begin != 0 ? 0 : static_cast<UInt64>(it->second->cardinality);
     }
 
     const auto & query_builder = analyzer.getQueryBuilder(*resolved.query);
@@ -459,9 +457,8 @@ UInt64 computeCountForPart(
         granule->getIndexIdForCaches(),
         check_cancelled);
 
-    /// The postings folded by the analysis cover the whole part, and the parts are split into slices by the codec of
-    /// the index definition, not by the codec of the part, so a part written without a codec can be sliced too.
-    /// The postings are clipped to `slice`, so that each slice does only the work of its rows.
+    /// The postings folded by the analysis cover the whole part, so they are clipped to `slice`,
+    /// and each slice does only the work of its rows.
     if (search_mode != TextSearchMode::All)
     {
         std::optional<PostingList> merged_postings;
@@ -583,11 +580,13 @@ private:
     QueryStatusPtr query_status;
 };
 
-/// The rows of a slice of a large part counted by one source with the cursors of the lazy mode.
-constexpr size_t count_slice_rows = 10'000'000;
+/// The rows of a slice of a large part counted by one source. Larger slices cost less per row for a phrase (fewer
+/// streams and cursors to open), smaller ones balance the cursor counts better across the streams.
+constexpr size_t count_slice_rows = 4'000'000;
 
-/// The rows of a slice of a part counted by one source for a phrase of several tokens: about 64 chunks of phrase results.
-constexpr size_t phrase_slice_rows = 64 * TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
+/// The slices are aligned to whole cursor windows, which are whole chunks of phrase results too,
+/// because `countPhraseInPart` adds up the results of whole chunks.
+static_assert(cursor_window_rows % TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS == 0);
 
 SharedHeader makeCountHeader(const String & count_column_name)
 {
@@ -618,22 +617,9 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
     state->parts = std::move(parts);
     state->granules = VectorWithMemoryTracking<SharedGranule>(state->parts.size());
 
-    /// A phrase of several tokens is matched chunk by chunk, and the cursors of the lazy mode count any range of rows,
-    /// so in these cases the parts are split into slices claimed by all streams, and a large part is counted in parallel.
-    /// Otherwise each part is one slice.
-    const auto & query_settings = resolved->condition->getContext()->getSettingsRef();
-    const auto & text_index = typeid_cast<const MergeTreeIndexText &>(*resolved->index.index);
-    const bool is_phrase = resolved->query->getSearchMode() == TextSearchMode::Phrase;
-    const bool split_phrase = is_phrase && resolved->query->getPhraseTokens().size() > 1;
-    const bool split_lazy = !is_phrase
-        && query_settings[Setting::text_index_posting_list_apply_mode] == TextIndexPostingListApplyMode::Lazy
-        && text_index.getPostingListCodec()->getType() != IPostingListCodec::Type::None
-        && resolved->query->getTokens().size() > 1;
-    const bool split_parts = split_phrase || split_lazy;
-
-    /// A slice is a whole number of phrase chunks or cursor windows.
-    const size_t target_slice_rows = split_phrase ? phrase_slice_rows : count_slice_rows;
-    const size_t slice_alignment = split_phrase ? TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS : cursor_window_rows;
+    /// Every count handles a slice of the rows of a part: the cursors and the posting blocks are read for the slice only,
+    /// a phrase is matched in whole chunks of the slice, and a count known for the whole part is reported by the slice
+    /// at its beginning. So the parts are split into slices claimed by all streams, and a large part is counted in parallel.
     const size_t max_streams = std::max<size_t>(1, num_streams);
     auto divide_round_up = [](size_t value, size_t divisor) { return (value + divisor - 1) / divisor; };
 
@@ -651,14 +637,11 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
             continue;
         }
 
-        size_t slice_rows = part_rows;
-        if (split_parts)
-        {
-            /// A part gets a multiple of its share of the streams in slices of about equal size, so the streams finish together.
-            const size_t part_streams = std::max<size_t>(1, max_streams * part_rows / rows_of_all_parts);
-            const size_t num_slices = std::max<size_t>(1, divide_round_up(part_rows, target_slice_rows) / part_streams) * part_streams;
-            slice_rows = divide_round_up(divide_round_up(part_rows, num_slices), slice_alignment) * slice_alignment;
-        }
+        /// A part gets a multiple of its share of the streams in slices of about equal size, so the streams finish together.
+        const size_t part_streams = std::max<size_t>(1, max_streams * part_rows / rows_of_all_parts);
+        const size_t num_slices = std::max<size_t>(1, divide_round_up(part_rows, count_slice_rows) / part_streams) * part_streams;
+        const size_t slice_rows = divide_round_up(divide_round_up(part_rows, num_slices), cursor_window_rows) * cursor_window_rows;
+
         for (size_t begin = 0; begin < part_rows; begin += slice_rows)
             state->slices.emplace_back(part_idx, RowsRange(begin, std::min(begin + slice_rows, part_rows) - 1));
         state->granules[part_idx].remaining_slices.store(divide_round_up(part_rows, slice_rows), std::memory_order_relaxed);
