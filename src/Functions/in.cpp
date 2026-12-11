@@ -507,9 +507,9 @@ public:
             && !isUUID(source_type) && !isIPv4(source_type) && !isIPv6(source_type))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Second argument for function {} must be a scalar, Dynamic or Variant", getName());
-        auto result_type = std::make_shared<DataTypeUInt8>();
+        auto result_type = make_intrusive<DataTypeUInt8>();
         if (canContainNull(*arguments[1]))
-            return std::make_shared<DataTypeNullable>(result_type);
+            return make_intrusive<DataTypeNullable>(result_type);
         return result_type;
     }
 
@@ -605,9 +605,9 @@ public:
         if (!isStringOrFixedString(source_type) && !isMap(source_type) && !isDynamic(source_type) && !isVariant(source_type))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Second argument for function {} must be a String, Map, Dynamic or Variant", getName());
-        auto result_type = std::make_shared<DataTypeUInt8>();
+        auto result_type = make_intrusive<DataTypeUInt8>();
         if (canContainNull(*arguments[1]))
-            return std::make_shared<DataTypeNullable>(result_type);
+            return make_intrusive<DataTypeNullable>(result_type);
         return result_type;
     }
 
@@ -715,9 +715,9 @@ public:
         if (!isDynamic(source_type) && !isVariant(source_type) && !isStringOrFixedString(source_type) && !isArray(source_type))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Second argument for function {} must be a Dynamic, Variant, String or Array", getName());
-        auto result_type = std::make_shared<DataTypeUInt8>();
+        auto result_type = make_intrusive<DataTypeUInt8>();
         if (canContainNull(*arguments[1]))
-            return std::make_shared<DataTypeNullable>(result_type);
+            return make_intrusive<DataTypeNullable>(result_type);
         return result_type;
     }
 

@@ -84,15 +84,15 @@ QueryPlan makeSetPlan(bool source_has_null, bool captured_in_mode = false)
 {
     tryRegisterExpressionStep();
 
-    auto type = std::make_shared<DataTypeUInt8>();
+    auto type = make_intrusive<DataTypeUInt8>();
     ColumnsWithTypeAndName values{
         {ColumnUInt8::create(1, UInt8{1}), type, "value"}};
     auto future_set = std::make_shared<FutureSetFromTuple>(
         FutureSet::Hash{}, nullptr, std::move(values), false, SizeLimits{}, false, source_has_null);
 
-    ActionsDAG actions(NamesAndTypesList{{"k", std::make_shared<DataTypeUInt64>()}});
+    ActionsDAG actions(NamesAndTypesList{{"k", make_intrusive<DataTypeUInt64>()}});
     auto set_column = ColumnConst::create(ColumnSet::create(1, future_set), 0);
-    const auto & set_node = actions.addColumn(std::move(set_column), std::make_shared<DataTypeSet>(), "set");
+    const auto & set_node = actions.addColumn(std::move(set_column), make_intrusive<DataTypeSet>(), "set");
     actions.getOutputs().push_back(&set_node);
     if (captured_in_mode)
     {

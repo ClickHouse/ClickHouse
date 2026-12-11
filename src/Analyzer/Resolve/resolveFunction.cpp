@@ -1834,18 +1834,18 @@ static QueryTreeNodePtr makeExactInCast(
     auto cast = std::make_shared<FunctionNode>("accurateCastOrNull");
     cast->getArguments().getNodes() = {
         source,
-        std::make_shared<ConstantNode>(bare_target_type->getName(), std::make_shared<DataTypeString>())};
+        std::make_shared<ConstantNode>(bare_target_type->getName(), make_intrusive<DataTypeString>())};
     auto round_trip = std::make_shared<FunctionNode>("accurateCastOrNull");
     round_trip->getArguments().getNodes() = {
         cast,
-        std::make_shared<ConstantNode>(bare_source_type->getName(), std::make_shared<DataTypeString>())};
+        std::make_shared<ConstantNode>(bare_source_type->getName(), make_intrusive<DataTypeString>())};
     auto same_source = std::make_shared<FunctionNode>("equals");
     same_source->getArguments().getNodes() = {source, std::move(round_trip)};
     auto exact = std::make_shared<FunctionNode>("if");
     exact->getArguments().getNodes() = {
         std::move(same_source),
         std::move(cast),
-        std::make_shared<ConstantNode>(Field{}, std::make_shared<DataTypeNullable>(bare_target_type))};
+        std::make_shared<ConstantNode>(Field{}, make_intrusive<DataTypeNullable>(bare_target_type))};
     return exact;
 }
 
@@ -1928,7 +1928,7 @@ ProjectionNames QueryAnalyzer::buildHasExpression(
                     auto ordinary_cast = std::make_shared<FunctionNode>("accurateCastOrNull");
                     ordinary_cast->getArguments().getNodes() = {
                         std::move(source_value),
-                        std::make_shared<ConstantNode>(target_type->getName(), std::make_shared<DataTypeString>())};
+                        std::make_shared<ConstantNode>(target_type->getName(), make_intrusive<DataTypeString>())};
                     cast = std::move(ordinary_cast);
                 }
 
@@ -2113,7 +2113,7 @@ ProjectionNames QueryAnalyzer::buildHasExpression(
         if (source_null_predicate)
         {
             auto null_result = std::make_shared<ConstantNode>(
-                Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+                Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
             auto null_if_present = std::make_shared<FunctionNode>("if");
             null_if_present->getArguments().getNodes() = {
                 std::move(source_null_predicate), std::move(null_result), std::move(no_match_result)};
@@ -2137,7 +2137,7 @@ ProjectionNames QueryAnalyzer::buildHasExpression(
             resolveFunction(has_null, scope);
 
             auto null_result = std::make_shared<ConstantNode>(
-                Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+                Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
             auto null_if_present = std::make_shared<FunctionNode>("if");
             null_if_present->getArguments().getNodes() = {
                 std::move(has_null), std::move(null_result), std::move(no_match_result)};
@@ -2167,7 +2167,7 @@ ProjectionNames QueryAnalyzer::buildHasExpression(
             is_null_fn->getArguments().getNodes().push_back(element_arg);
 
             auto null_result = std::make_shared<ConstantNode>(
-                Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+                Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
             auto null_if_left_is_null = std::make_shared<FunctionNode>("if");
             null_if_left_is_null->getArguments().getNodes() = {
                 std::move(is_null_fn), std::move(null_result), std::move(result_node)};
@@ -2209,7 +2209,7 @@ ProjectionNames QueryAnalyzer::buildHasExpression(
                 active_type_name->getArguments().getNodes().push_back(std::move(active_type));
                 auto is_array_type = std::make_shared<FunctionNode>("startsWith");
                 is_array_type->getArguments().getNodes() = {
-                    std::move(active_type_name), std::make_shared<ConstantNode>(String{"Array("}, std::make_shared<DataTypeString>())};
+                    std::move(active_type_name), std::make_shared<ConstantNode>(String{"Array("}, make_intrusive<DataTypeString>())};
                 auto lambda = std::make_shared<LambdaNode>(
                     std::make_shared<LambdaArgumentsNode>(Names{candidate_name}), std::move(is_array_type), false /*is_operator*/);
                 auto is_list = std::make_shared<FunctionNode>("arrayExists");
@@ -2322,7 +2322,7 @@ static QueryTreeNodePtr buildNumericInEquality(
     auto converted = std::make_shared<FunctionNode>("accurateCastOrNull");
     converted->getArguments().getNodes() = {
         std::move(float_as_float64),
-        std::make_shared<ConstantNode>(decimal_type->getName(), std::make_shared<DataTypeString>())};
+        std::make_shared<ConstantNode>(decimal_type->getName(), make_intrusive<DataTypeString>())};
 
     auto decimal_equals = std::make_shared<FunctionNode>("equals");
     decimal_equals->getArguments().getNodes() = {decimal_argument, converted};
@@ -2347,7 +2347,7 @@ static QueryTreeNodePtr buildNumericInEquality(
     auto result = std::make_shared<FunctionNode>("if");
     result->getArguments().getNodes() = {
         std::move(either_null),
-        std::make_shared<ConstantNode>(Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>())),
+        std::make_shared<ConstantNode>(Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>())),
         std::move(no_match)};
     return result;
 }
@@ -3968,10 +3968,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         /// membership depends only on whether the source set is empty.
                         auto proj = calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names);
                         if (source_elements.empty())
-                            node = std::make_shared<ConstantNode>(is_not_in ? Field{1u} : Field{0u}, std::make_shared<DataTypeUInt8>());
+                            node = std::make_shared<ConstantNode>(is_not_in ? Field{1u} : Field{0u}, make_intrusive<DataTypeUInt8>());
                         else
                             node = std::make_shared<ConstantNode>(
-                                Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+                                Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
                         return ProjectionNames{proj};
                     }
 
@@ -4030,7 +4030,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                             if (element->getResultType()->onlyNull())
                             {
                                 comparisons.push_back(std::make_shared<ConstantNode>(
-                                    Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>())));
+                                    Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>())));
                                 continue;
                             }
 
@@ -4063,7 +4063,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                                         auto cast = std::make_shared<FunctionNode>(identifier_left ? "accurateCastOrNull" : "CAST");
                                         cast->getArguments().getNodes() = {
                                             std::move(right_argument),
-                                            std::make_shared<ConstantNode>(cast_type->getName(), std::make_shared<DataTypeString>())};
+                                            std::make_shared<ConstantNode>(cast_type->getName(), make_intrusive<DataTypeString>())};
                                         right_argument = std::move(cast);
                                     }
                                 }
@@ -4092,7 +4092,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                                 auto source_null_result = std::make_shared<FunctionNode>("if");
                                 source_null_result->getArguments().getNodes() = {
                                     std::move(source_is_null),
-                                    std::make_shared<ConstantNode>(Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>())),
+                                    std::make_shared<ConstantNode>(Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>())),
                                     std::move(comparison)};
                                 comparison = std::move(source_null_result);
                             }
@@ -4100,11 +4100,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         }
                         if (in_rhs_has_explicit_null)
                             comparisons.push_back(std::make_shared<ConstantNode>(
-                                Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>())));
+                                Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>())));
 
                         if (comparisons.empty())
                         {
-                            node = std::make_shared<ConstantNode>(is_not_in ? Field{1u} : Field{0u}, std::make_shared<DataTypeUInt8>());
+                            node = std::make_shared<ConstantNode>(is_not_in ? Field{1u} : Field{0u}, make_intrusive<DataTypeUInt8>());
                             return ProjectionNames{proj};
                         }
 
@@ -4128,7 +4128,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         auto null_probe_result = std::make_shared<FunctionNode>("if");
                         null_probe_result->getArguments().getNodes() = {
                             std::move(left_is_null_fn),
-                            std::make_shared<ConstantNode>(Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>())),
+                            std::make_shared<ConstantNode>(Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>())),
                             std::move(result)};
                         result = std::move(null_probe_result);
 
@@ -4362,7 +4362,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         auto result = std::make_shared<FunctionNode>("if");
                         result->getArguments().getNodes() = {
                             std::move(left_is_null),
-                            std::make_shared<ConstantNode>(Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>())),
+                            std::make_shared<ConstantNode>(Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>())),
                             std::move(match)};
                         node = std::move(result);
                         resolveFunction(node, scope);
@@ -4384,7 +4384,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         auto result = std::make_shared<FunctionNode>("if");
                         result->getArguments().getNodes() = {
                             std::move(source_is_null),
-                            std::make_shared<ConstantNode>(Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>())),
+                            std::make_shared<ConstantNode>(Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>())),
                             std::move(match)};
                         node = std::move(result);
                         resolveFunction(node, scope);
@@ -4441,7 +4441,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         auto source_is_null = std::make_shared<FunctionNode>("isNull");
                         source_is_null->getArguments().getNodes().push_back(fn_args[1]);
                         auto unknown = std::make_shared<ConstantNode>(
-                            Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+                            Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
                         auto no_match = std::make_shared<ConstantNode>(is_not_in ? Field{1u} : Field{0u});
                         auto result = std::make_shared<FunctionNode>("if");
                         result->getArguments().getNodes() = {std::move(source_is_null), std::move(unknown), std::move(no_match)};
@@ -4459,7 +4459,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         /// casting; the original source still determines the SQL result.
                         auto non_null_string = std::make_shared<FunctionNode>("ifNull");
                         non_null_string->getArguments().getNodes() = {
-                            right_argument, std::make_shared<ConstantNode>("[]", std::make_shared<DataTypeString>())};
+                            right_argument, std::make_shared<ConstantNode>("[]", make_intrusive<DataTypeString>())};
                         right_argument = std::move(non_null_string);
                         resolveFunction(right_argument, scope);
                     }
@@ -4509,7 +4509,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         if (auto source_null_predicate = makeInSourceNullPredicate({fn_args[1]}, in_rhs_has_explicit_null))
                         {
                             auto unknown = std::make_shared<ConstantNode>(
-                                Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+                                Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
                             auto source_null_result = std::make_shared<FunctionNode>("if");
                             source_null_result->getArguments().getNodes() = {std::move(source_null_predicate), std::move(unknown), std::move(node)};
                             node = std::move(source_null_result);
@@ -4520,7 +4520,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                             auto left_is_null = std::make_shared<FunctionNode>("isNull");
                             left_is_null->getArguments().getNodes().push_back(fn_args[0]);
                             auto unknown = std::make_shared<ConstantNode>(
-                                Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+                                Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
                             auto left_null_result = std::make_shared<FunctionNode>("if");
                             left_null_result->getArguments().getNodes() = {std::move(left_is_null), std::move(unknown), std::move(node)};
                             node = std::move(left_null_result);
