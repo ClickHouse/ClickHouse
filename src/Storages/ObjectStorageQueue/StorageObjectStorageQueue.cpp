@@ -52,7 +52,6 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
-#include <Common/noexcept_scope.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 
@@ -530,7 +529,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_bytes],
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_elements]);
 
-    createStreamingTasks(task_count);
+    setStreamingTasks(createStreamingTasks(task_count));
     max_files_override.reset();
 }
 
@@ -545,24 +544,29 @@ StorageObjectStorageQueue::~StorageObjectStorageQueue()
         task->holder->deactivate();
 }
 
-void StorageObjectStorageQueue::createStreamingTasks(size_t count)
+StorageObjectStorageQueue::StreamingTasks StorageObjectStorageQueue::createStreamingTasks(size_t count)
+{
+    StreamingTasks tasks;
+    tasks.reserve(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+        auto * task = tasks.emplace_back(std::make_unique<StreamingTask>()).get();
+        task->holder = getContext()->getSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, task, i]{ threadFunc(*task, i); });
+        /// Otherwise `SYSTEM START`/`SYSTEM REFRESH` can schedule the task before the caller is ready.
+        task->holder->deactivate();
+    }
+    return tasks;
+}
+
+void StorageObjectStorageQueue::setStreamingTasks(StreamingTasks tasks)
 {
     UInt64 initial_reschedule_interval_ms = 0;
     {
         std::lock_guard lock(mutex);
         initial_reschedule_interval_ms = polling_min_timeout_ms;
     }
-
-    std::vector<std::unique_ptr<StreamingTask>> tasks;
-    tasks.reserve(count);
-    for (size_t i = 0; i < count; ++i)
-    {
-        auto * task = tasks.emplace_back(std::make_unique<StreamingTask>()).get();
+    for (auto & task : tasks)
         task->reschedule_interval_ms = initial_reschedule_interval_ms;
-        task->holder = getContext()->getSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, task, i]{ threadFunc(*task, i); });
-        /// Otherwise `SYSTEM START`/`SYSTEM REFRESH` can schedule the task before the caller is ready.
-        task->holder->deactivate();
-    }
 
     std::lock_guard lock(streaming_tasks_mutex);
     /// New tasks should not replay REFRESH that had been already handled.
@@ -1942,6 +1946,7 @@ void StorageObjectStorageQueue::alter(
         bool new_parallel_inserts = parallel_inserts;
         bool parallel_inserts_changed = false;
         bool processing_threads_num_changed = false;
+        UInt64 new_processing_threads_num = 0;
 
         auto read_settings_in_keeper = [this]()
         {
@@ -2017,6 +2022,7 @@ void StorageObjectStorageQueue::alter(
                 if (!SettingFieldUInt64(setting.value).value)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `processing_threads_num` cannot be set to zero");
                 processing_threads_num_changed = true;
+                new_processing_threads_num = SettingFieldUInt64(setting.value).value;
             }
 
             changed_settings.push_back(setting);
@@ -2033,7 +2039,7 @@ void StorageObjectStorageQueue::alter(
 
             /// Deactivation waits for the running insert, so do it without `streaming_tasks_mutex`,
             /// which is needed by `SYSTEM START`/`SYSTEM REFRESH`. The tasks are replaced only by `ALTER`.
-            std::vector<StreamingTask *> tasks_to_deactivate;
+            VectorWithMemoryTracking<StreamingTask *> tasks_to_deactivate;
             {
                 std::lock_guard lock(streaming_tasks_mutex);
                 tasks_to_deactivate.reserve(streaming_tasks.size());
@@ -2062,6 +2068,15 @@ void StorageObjectStorageQueue::alter(
             log, "New settings changes: {} (requires_detached_mv: {}, changed settings ({}): {})",
             new_settings_ast->formatForLogging(),
             requires_detached_mv, changed_settings.size(), changed_settings.namesToString());
+
+        /// Created before any setting is changed, so that a failure here leaves the table as is.
+        StreamingTasks new_streaming_tasks;
+        if (recreate_streaming_tasks)
+        {
+            if (!processing_threads_num_changed)
+                new_processing_threads_num = metadata->getTableMetadata().processing_threads_num;
+            new_streaming_tasks = createStreamingTasks(new_parallel_inserts ? new_processing_threads_num : 1);
+        }
 
         /// Alter settings which are stored in keeper.
         ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
@@ -2124,9 +2139,8 @@ void StorageObjectStorageQueue::alter(
                 parallel_inserts = new_parallel_inserts;
         }
 
-        /// The settings are already changed in keeper and in memory, so the tasks must match them.
         if (recreate_streaming_tasks)
-            NOEXCEPT_SCOPE({ createStreamingTasks(parallel_inserts ? metadata->getTableMetadata().processing_threads_num.load() : 1); });
+            setStreamingTasks(std::move(new_streaming_tasks));
 
         metadata->updateSettings(changed_settings);
         /// Reset streaming_iterator as it can hold state which we could have just altered.

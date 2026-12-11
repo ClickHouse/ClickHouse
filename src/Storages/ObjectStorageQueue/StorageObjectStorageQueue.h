@@ -4,6 +4,7 @@
 #include <chrono>
 #include <optional>
 #include <Common/Macros.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/logger_useful.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
@@ -198,7 +199,8 @@ private:
         BackgroundSchedulePoolTaskHolder holder;
     };
     mutable std::mutex streaming_tasks_mutex;
-    std::vector<std::unique_ptr<StreamingTask>> streaming_tasks TSA_GUARDED_BY(streaming_tasks_mutex);
+    using StreamingTasks = VectorWithMemoryTracking<std::unique_ptr<StreamingTask>>;
+    StreamingTasks streaming_tasks TSA_GUARDED_BY(streaming_tasks_mutex);
     /// Set while `ALTER` waits for the streaming tasks to stop before re-creating them.
     std::atomic<bool> restarting_streaming_tasks{false};
     ObjectStorageQueueBatchSizeOverride max_files_override;
@@ -238,8 +240,10 @@ private:
     /// executing the whole process of reading from object storage
     /// and pushing result to dependent tables.
     void threadFunc(StreamingTask & task, size_t streaming_tasks_index);
-    /// Replace streaming tasks with deactivated ones, the old ones must be deactivated.
-    void createStreamingTasks(size_t count);
+    /// Create deactivated streaming tasks.
+    StreamingTasks createStreamingTasks(size_t count);
+    /// Replace streaming tasks, the old ones must be deactivated.
+    void setStreamingTasks(StreamingTasks tasks);
     /// A subset of logic executed by threadFunc.
     bool streamToViews(size_t streaming_tasks_index, UInt64 cycle_epoch);
     /// Remove the per-table gauges of the table with this name from the dimensional metrics,
