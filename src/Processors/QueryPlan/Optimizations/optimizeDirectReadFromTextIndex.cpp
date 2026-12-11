@@ -660,7 +660,7 @@ private:
                 && search_query->getDirectReadMode() != TextIndexDirectReadMode::None)
             {
                 if (auto virtual_column_name = text_index_condition.tryGetVirtualColumnName(*search_query, index_name))
-                    condition.virtual_column = {*virtual_column_name, std::make_shared<DataTypeUInt8>(), search_query, nullptr};
+                    condition.virtual_column = {*virtual_column_name, make_intrusive<DataTypeUInt8>(), search_query, nullptr};
             }
 
             selected_conditions.push_back(std::move(condition));
@@ -770,7 +770,7 @@ private:
                 if (needles_field.getType() == Field::Types::String)
                 {
                     needles_field = preprocessor->processConstant(needles_field.safeGet<String>());
-                    needles_type = std::make_shared<DataTypeString>();
+                    needles_type = make_intrusive<DataTypeString>();
                 }
             }
         }
@@ -781,7 +781,7 @@ private:
 
             /// Set the argument with the tokenizer definition. Assign when one is already present, so
             /// the argument count stays the same however often this runs over the same node.
-            DataTypePtr arg_type = std::make_shared<DataTypeString>();
+            DataTypePtr arg_type = make_intrusive<DataTypeString>();
             MutableColumnConstPtr arg_column = arg_type->createColumnConst(0, Field(tokenizer_description));
             String name = quoteString(tokenizer_description);
             const ActionsDAG::Node & new_child = actions_dag.addColumn(std::move(arg_column), std::move(arg_type), std::move(name));
@@ -802,7 +802,7 @@ private:
                 if (function_name == "hasAllTokens" && !apply_postprocessor)
                     needles_array = tokenizer->compactTokens(needles_array);
                 needles_field = Array(needles_array.begin(), needles_array.end());
-                needles_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+                needles_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
             }
         }
 
@@ -833,7 +833,7 @@ private:
             if (function_name == "hasAnyTokens" || function_name == "hasAllTokens")
             {
                 chassert(new_children.size() == 3);
-                DataTypePtr arg_type = std::make_shared<DataTypeString>();
+                DataTypePtr arg_type = make_intrusive<DataTypeString>();
                 const String array_tokenizer_desc = ArrayTokenizer::getName();
                 MutableColumnConstPtr arg_column = arg_type->createColumnConst(0, Field(array_tokenizer_desc));
                 new_children[2] = &actions_dag.addColumn(std::move(arg_column), arg_type, quoteString(array_tokenizer_desc));
@@ -844,7 +844,7 @@ private:
             /// tokenizer is always splitByNonAlpha, which splits on this space.
             if (function_name == "hasToken")
             {
-                DataTypePtr separator_type = std::make_shared<DataTypeString>();
+                DataTypePtr separator_type = make_intrusive<DataTypeString>();
                 MutableColumnConstPtr separator_column = separator_type->createColumnConst(0, Field(String(" ")));
                 const ActionsDAG::Node & separator = actions_dag.addColumn(std::move(separator_column), separator_type, "' '");
                 FunctionOverloadResolverPtr concat = FunctionFactory::instance().get("arrayStringConcat", context);
@@ -861,7 +861,7 @@ private:
                 tokens = postprocessor->processTokens(std::move(tokens));
 
                 needles_field = Array(tokens.begin(), tokens.end());
-                needles_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+                needles_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
             }
             else if (needles_field.getType() == Field::Types::String)
             {
@@ -897,7 +897,7 @@ private:
                 /// Compaction is unsound after a postprocessor, and `hasPhrase` needs every duplicate, in order.
                 tokens = postprocessor->processTokens(std::move(tokens));
                 needles_field = Array(tokens.begin(), tokens.end());
-                needles_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+                needles_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
             }
         }
 
@@ -1033,7 +1033,7 @@ private:
             const ActionsDAG::Node * zero = nullptr;
             if (!has_exact_search && canContainNull(*function_node.result_type))
             {
-                auto zero_type = std::make_shared<DataTypeUInt8>();
+                auto zero_type = make_intrusive<DataTypeUInt8>();
                 zero = &actions_dag.addColumn(zero_type->createColumnConst(0, 0), zero_type, "0");
             }
 

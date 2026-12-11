@@ -93,6 +93,7 @@ tx 14 "begin transaction"
 tx 14 "select 10, n from mt order by n"
 
 $CLICKHOUSE_CLIENT --database_atomic_wait_for_drop_and_detach_synchronously=0 -q "drop table mt"
+tx 14 "rollback"
 
 $CLICKHOUSE_CLIENT -q "create table mt (n int) engine=MergeTree order by tuple()"
 $CLICKHOUSE_CLIENT --implicit_transaction=1 -q "insert into mt values (1)"
