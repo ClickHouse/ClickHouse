@@ -461,9 +461,9 @@ private:
       * - an evaluation of a scalar subquery (see `evaluateScalarSubqueryIfNeeded`);
       * - a reuse of an expression whose resolution has counted such events: an alias, a cached identifier,
       *   an already resolved node, an argument of a lambda that is called;
-      * - a use of a column that stands for such an expression, so its type depends on it: a column of a subquery
-      *   or of a union, of `ARRAY JOIN`, of `JOIN ... USING`, an argument of a lambda of a higher-order function,
-      *   a column matched by an asterisk (see `dependsOnScalarSubquery`).
+      * - a use of a column that stands for such an expression, so its type depends on it: a column of a subquery,
+      *   of a union or of a materialized CTE, of `ARRAY JOIN`, of `JOIN ... USING`, an argument of a lambda
+      *   of a higher-order function, a column that a matcher puts into the query (see `dependsOnScalarSubquery`).
       * The function `staticIf` compares the counter before and after the resolution of its condition.
       * It is not enough to look at the resolved condition: the functions `if` and `multiIf` with a constant
       * condition and an invalid argument are replaced by the chosen argument, which keeps no trace of the condition,
@@ -487,7 +487,9 @@ private:
     [[nodiscard]] bool isProjectionDependingOnScalarSubquery(const QueryTreeNodePtr & query_or_union_node, size_t position) const;
 
     /// The same for the columns of `JOIN ... USING` with the given name: a column of one side gets the common type of both.
-    [[nodiscard]] bool isJoinUsingColumnDependingOnScalarSubquery(const QueryTreeNodePtr & join_tree_node, const String & column_name) const;
+    /// Only the joins that contain the source of the column are looked at, if the source is given.
+    [[nodiscard]] bool isJoinUsingColumnDependingOnScalarSubquery(
+        const QueryTreeNodePtr & join_tree_node, const String & column_name, const IQueryTreeNode * column_source) const;
 
     /// True while arguments of a table function are resolved. Table functions are resolved
     /// into storages even in only-analyze mode (the storage is required to infer the query

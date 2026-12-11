@@ -1500,13 +1500,18 @@ bool QueryAnalyzer::isProjectionDependingOnScalarSubquery(const QueryTreeNodePtr
     return false;
 }
 
-bool QueryAnalyzer::isJoinUsingColumnDependingOnScalarSubquery(const QueryTreeNodePtr & join_tree_node, const String & column_name) const
+bool QueryAnalyzer::isJoinUsingColumnDependingOnScalarSubquery(
+    const QueryTreeNodePtr & join_tree_node, const String & column_name, const IQueryTreeNode * column_source) const
 {
     if (!join_tree_node)
         return false;
 
     if (const auto * join_node = join_tree_node->as<JoinNode>())
     {
+        /// A column of a table expression outside of the join is another column of the same name.
+        if (column_source && !isFromJoinTree(column_source, join_node))
+            return false;
+
         if (join_node->isUsingJoinExpression())
         {
             for (const auto & using_node : join_node->getJoinExpression()->as<ListNode &>().getNodes())
@@ -1518,21 +1523,21 @@ bool QueryAnalyzer::isJoinUsingColumnDependingOnScalarSubquery(const QueryTreeNo
             }
         }
 
-        return isJoinUsingColumnDependingOnScalarSubquery(join_node->getLeftTableExpressionNode(), column_name)
-            || isJoinUsingColumnDependingOnScalarSubquery(join_node->getRightTableExpressionNode(), column_name);
+        return isJoinUsingColumnDependingOnScalarSubquery(join_node->getLeftTableExpressionNode(), column_name, column_source)
+            || isJoinUsingColumnDependingOnScalarSubquery(join_node->getRightTableExpressionNode(), column_name, column_source);
     }
 
     if (const auto * cross_join_node = join_tree_node->as<CrossJoinNode>())
     {
         for (const auto & table_expression : cross_join_node->getTableExpressions())
-            if (isJoinUsingColumnDependingOnScalarSubquery(table_expression, column_name))
+            if (isJoinUsingColumnDependingOnScalarSubquery(table_expression, column_name, column_source))
                 return true;
 
         return false;
     }
 
     if (const auto * array_join_node = join_tree_node->as<ArrayJoinNode>())
-        return isJoinUsingColumnDependingOnScalarSubquery(array_join_node->getTableExpressionNode(), column_name);
+        return isJoinUsingColumnDependingOnScalarSubquery(array_join_node->getTableExpressionNode(), column_name, column_source);
 
     return false;
 }
@@ -1598,8 +1603,13 @@ bool QueryAnalyzer::dependsOnScalarSubquery(const QueryTreeNodePtr & node) const
         return false;
     }
 
+    /// The table of a materialized CTE has the columns of the query of the CTE, which is resolved along with the table.
+    QueryTreeNodePtr query_or_union_node = column_source;
+    if (const auto * table_node = column_source->as<TableNode>(); table_node && table_node->isMaterializedCTE())
+        query_or_union_node = table_node->getMaterializedCTESubquery();
+
     /// The columns of a union are named by its first query.
-    const IQueryTreeNode * query_node_with_names = column_source.get();
+    const IQueryTreeNode * query_node_with_names = query_or_union_node.get();
     while (const auto * union_node = query_node_with_names->as<UnionNode>())
     {
         const auto & queries = union_node->getQueries().getNodes();
@@ -1614,7 +1624,7 @@ bool QueryAnalyzer::dependsOnScalarSubquery(const QueryTreeNodePtr & node) const
 
     const auto & projection_columns = query_node->getProjectionColumns();
     for (size_t position = 0; position < projection_columns.size(); ++position)
-        if (projection_columns[position].name == column_name && isProjectionDependingOnScalarSubquery(column_source, position))
+        if (projection_columns[position].name == column_name && isProjectionDependingOnScalarSubquery(query_or_union_node, position))
             return true;
 
     return false;
@@ -2216,7 +2226,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
             const auto * resolved_column_node = resolve_result.resolved_identifier->as<ColumnNode>();
             const auto * query_node = scope.scope_node->as<QueryNode>();
             if (resolved_column_node && query_node)
-                depends_on_scalar_subquery = isJoinUsingColumnDependingOnScalarSubquery(query_node->getJoinTreeNode(), resolved_column_node->getColumnName());
+                depends_on_scalar_subquery = isJoinUsingColumnDependingOnScalarSubquery(
+                    query_node->getJoinTreeNode(), resolved_column_node->getColumnName(), resolved_column_node->getColumnSourceOrNull().get());
         }
 
         if (depends_on_scalar_subquery)
@@ -2538,7 +2549,18 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
                 continue;
 
             auto resolved_type = explicit_resolve_result.resolved_identifier->getResultType();
-            if (resolved_type->equals(*matched_column_node_typed.getColumnType()))
+            const bool type_is_changed = !resolved_type->equals(*matched_column_node_typed.getColumnType());
+
+            /// The common type is calculated from the columns of both sides, see `scalar_subquery_dependency_events`.
+            /// The copy is marked even if the type is the same: it can differ when the subqueries are not executed.
+            const bool depends_on_scalar_subquery
+                = !(nodes_depending_on_scalar_subquery.empty() && column_sources_depending_on_scalar_subquery.empty())
+                && isJoinUsingColumnDependingOnScalarSubquery(
+                    nearest_query_scope_query_node->getJoinTreeNode(),
+                    matched_column_node_typed.getColumnName(),
+                    matched_column_node_typed.getColumnSourceOrNull().get());
+
+            if (!type_is_changed && !depends_on_scalar_subquery)
                 continue;
 
             auto it = node_to_projection_name.find(matched_column_node);
@@ -2546,8 +2568,14 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
             if (it != node_to_projection_name.end())
                 node_to_projection_name.emplace(matched_column_node, it->second);
 
-            matched_column_node->as<ColumnNode &>().setColumnType(resolved_type);
-            correctColumnExpressionType(matched_column_node->as<ColumnNode &>(), scope.context);
+            if (type_is_changed)
+            {
+                matched_column_node->as<ColumnNode &>().setColumnType(resolved_type);
+                correctColumnExpressionType(matched_column_node->as<ColumnNode &>(), scope.context);
+            }
+
+            if (depends_on_scalar_subquery)
+                nodes_depending_on_scalar_subquery.insert(matched_column_node);
         }
 
         return;
@@ -2615,6 +2643,10 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
                 correctColumnExpressionType(matched_column_node->as<ColumnNode &>(), scope.context);
                 if (!matched_column_node->isEqual(*join_using_column_nodes.at(0)))
                     scope.join_columns_with_changed_types[matched_column_node] = join_using_column_nodes.at(0);
+
+                /// The common type is calculated from the columns of both sides, see `scalar_subquery_dependency_events`.
+                if (dependsOnScalarSubquery(join_using_node))
+                    nodes_depending_on_scalar_subquery.insert(matched_column_node);
             }
         }
     }
@@ -3109,6 +3141,11 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                         join_using_column_node, join_node->getKind(), *nearest_query_scope, semi_anti_star_checker.preservedSideOrNone());
                     matched_column_node->setAlias(join_using_column_name);
 
+                    /// It is a column of one side with the common type of the columns of both sides,
+                    /// see `scalar_subquery_dependency_events`.
+                    if (dependsOnScalarSubquery(join_using_node))
+                        nodes_depending_on_scalar_subquery.insert(matched_column_node);
+
                     table_expression_column_names_to_skip.insert(join_using_column_name);
                     matched_expression_nodes_with_column_names.emplace_back(std::move(matched_column_node), join_using_column_name);
                 }
@@ -3507,14 +3544,14 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         matched_expression_nodes_with_names = resolveUnqualifiedMatcher(matcher_node, scope);
 
     /// The matched columns are taken from the table expressions without the resolution of identifiers,
-    /// see `scalar_subquery_dependency_events`.
-    for (const auto & [matched_node, _] : matched_expression_nodes_with_names)
+    /// see `scalar_subquery_dependency_events`. What is counted is what the matcher puts into the query, see below:
+    /// a column that a transformer removes or replaces is not a part of it.
+    VectorWithMemoryTracking<UInt8> matched_nodes_depend_on_scalar_subquery;
+    if (!(nodes_depending_on_scalar_subquery.empty() && column_sources_depending_on_scalar_subquery.empty()))
     {
-        if (dependsOnScalarSubquery(matched_node))
-        {
-            ++scalar_subquery_dependency_events;
-            break;
-        }
+        matched_nodes_depend_on_scalar_subquery.reserve(matched_expression_nodes_with_names.size());
+        for (const auto & [matched_node, _] : matched_expression_nodes_with_names)
+            matched_nodes_depend_on_scalar_subquery.push_back(dependsOnScalarSubquery(matched_node));
     }
 
     auto * join_tree_scope = findNearestScopeWithNonEmpty(scope, &IdentifierResolveScope::registered_table_expression_nodes);
@@ -3655,6 +3692,14 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
             strict_transformer_to_used_column_names.emplace(replace_transformer, std::unordered_set<std::string>());
     }
 
+    /// The conversions to `Nullable` above replace a column by its copy, which is not known to be one of such columns.
+    for (size_t i = 0; i < matched_nodes_depend_on_scalar_subquery.size(); ++i)
+    {
+        const auto & matched_node = matched_expression_nodes_with_names[i].first;
+        if (matched_nodes_depend_on_scalar_subquery[i] && !dependsOnScalarSubquery(matched_node))
+            nodes_depending_on_scalar_subquery.insert(matched_node);
+    }
+
     ListNodePtr list = std::make_shared<ListNode>();
     ProjectionNames result_projection_names;
     ProjectionNames node_projection_names;
@@ -3672,6 +3717,18 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         bool replace_transformer_was_used = false;
         bool execute_apply_transformer = false;
         bool execute_replace_transformer = false;
+
+        /// The resolution of a transformer counts the column if it uses it, and what else it depends on,
+        /// see `scalar_subquery_dependency_events`. The result can keep no trace of that: a constant, a copy of the column.
+        const size_t scalar_subquery_dependency_events_before_transformers = scalar_subquery_dependency_events;
+        const size_t result_nodes_before_transformers = list->getNodes().size();
+        auto mark_if_transformers_depend_on_scalar_subquery = [&](const QueryTreeNodePtr & transformed_node)
+        {
+            if ((apply_transformer_was_used || replace_transformer_was_used)
+                && scalar_subquery_dependency_events != scalar_subquery_dependency_events_before_transformers
+                && !dependsOnScalarSubquery(transformed_node))
+                nodes_depending_on_scalar_subquery.insert(transformed_node);
+        };
 
         auto projection_name_it = node_to_projection_name.find(node);
         if (projection_name_it != node_to_projection_name.end())
@@ -3708,6 +3765,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
             const bool is_last_transformer = transformer.get() == column_transformers.back().get();
             /// Whether the natural name of the node this transformer produces depends on the matched column.
             bool natural_name_derived_from_column = argument_name_derived_from_column;
+
+            /// This transformer gets what the previous ones have made of the column.
+            mark_if_transformers_depend_on_scalar_subquery(node);
 
             if (auto * apply_transformer = transformer->as<ApplyColumnTransformerNode>())
             {
@@ -4015,11 +4075,25 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         if (node)
         {
             list->getNodes().push_back(node);
+
+            /// One column can become several, see above about `untuple`.
+            for (size_t i = result_nodes_before_transformers; i < list->getNodes().size(); ++i)
+                mark_if_transformers_depend_on_scalar_subquery(list->getNodes()[i]);
         }
         else
         {
             result_projection_names.pop_back();
             matched_columns_before_transformers.pop_back();
+        }
+    }
+
+    /// The expression that contains the matcher depends on what the matcher has put into it.
+    for (const auto & result_node : list->getNodes())
+    {
+        if (dependsOnScalarSubquery(result_node))
+        {
+            ++scalar_subquery_dependency_events;
+            break;
         }
     }
 
@@ -4542,7 +4616,8 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
             }
         }
 
-        if (nodes_depending_on_scalar_subquery.contains(node))
+        /// An expression is in the set if it depends on a scalar subquery, and a column can also stand for such an expression.
+        if (node->getNodeType() == QueryTreeNodeType::COLUMN ? dependsOnScalarSubquery(node) : nodes_depending_on_scalar_subquery.contains(node))
             ++scalar_subquery_dependency_events;
 
         return resolved_expression_it->second;

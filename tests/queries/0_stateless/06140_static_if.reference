@@ -40,7 +40,7 @@ Aggregates: sum(k)
 -- Also if no trace of the subquery is left: `if` and `multiIf` with an invalid argument are replaced by the chosen argument
 -- And through aliases: an alias that is resolved for the condition, one that was resolved before, and one of an expression that was resolved in its place
 -- And through an argument of a lambda: an expression that was resolved before the lambda is called, and the type of an argument of a higher-order function
--- And through a column that stands for such an expression, so its type depends on the subquery: a column of a subquery, of a union, of ARRAY JOIN, of JOIN USING, of a recursive CTE
+-- And through a column that stands for such an expression, so its type depends on the subquery: a column of a subquery, of a union, of a materialized CTE, of ARRAY JOIN, of JOIN USING, of a recursive CTE, also taken by a matcher and changed by a column transformer
 -- A subquery that takes no part in the condition does not matter
 1	42	UInt8
 42	UInt16
@@ -63,6 +63,18 @@ Aggregates: sum(k)
 1	1
 2	1
 3	1
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
+42	UInt8
 -- A subquery in the chosen expression, and a condition on the type of a column of a subquery
 42	Nullable(UInt8)
 2	UInt16
