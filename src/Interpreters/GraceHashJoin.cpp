@@ -1153,13 +1153,13 @@ bool GraceHashJoin::bucketChecksLimits() const
 
 bool GraceHashJoin::addToInMemoryJoin(const Block & block, JoinBuildContext context, HashJoin::SpillCheck spill_check, bool & refused)
 {
-    const size_t bytes_before = hash_join->getTotalByteCount();
+    const size_t raw_before = hash_join->getRawByteCount();
     const size_t rows_before = hash_join->getTotalRowCount();
     const JoinBuildContext join_context = bucketChecksLimits() ? context : context.callerChecksLimits();
     refused = hash_join->tryAddBlockToJoin(block, join_context, spill_check) == HashJoin::AddBlockResult::Refused;
     if (hash_join->limitReached())
         stop_after_current_bucket = true;
-    return !refused && (hash_join->getTotalByteCount() != bytes_before || hash_join->getTotalRowCount() != rows_before);
+    return !refused && (hash_join->getRawByteCount() != raw_before || hash_join->getTotalRowCount() != rows_before);
 }
 
 std::optional<UInt32> GraceHashJoin::commonScatterHash(const Block & block) const
@@ -1270,12 +1270,12 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         flush_group();
 
         startInMemoryJoin(bucket_index, parallel_streams);
-        for (const auto & kept : kept_shares)
+        for (bool refused = false; auto & share : kept_shares)
         {
+            auto kept = std::move(share);
             /// After its one split a block goes in whatever its size.
             const auto block_hash = commonScatterHash(kept.block);
             const JoinBuildContext kept_context = kept.has_leftover && context.joinChecksLimits() ? context : stored_context;
-            bool refused = false;
             updateBucketScatterHash(block_hash, addToInMemoryJoin(kept.block, kept_context, HashJoin::SpillCheck::CountOnly, refused));
         }
     }
@@ -1376,7 +1376,7 @@ void GraceHashJoin::addBlockToJoinImpl(
     const auto overflows = [this]
     {
         return hasMemoryOverflow(
-            hash_join->getKeyCountEstimate(), JoinSpillBudget::add(hash_join->getTotalByteCount(), hash_join->getNextRoundBytes()));
+            hash_join->getKeyCountEstimate(), JoinSpillBudget::add(hash_join->getRawByteCount(), hash_join->getNextRoundBytes()));
     };
 
     bool block_added = false;
@@ -1444,9 +1444,7 @@ void GraceHashJoin::addBlockToJoinImpl(
             return;
         }
 
-        /// A refused block splits the bucket. A split cannot separate rows of one hash, it throws at the bucket limit, it may not
-        /// help with a spill budget that the empty tables fill, and it may not free memory: in those cases the block goes in
-        /// unchecked, and the join's size after adding it decides.
+        /// Only let the store refuse a block if the bucket can split. `CountOnly` still charges stored bytes to the spill budget.
         const auto block_hash = commonScatterHash(current_block);
         const UInt64 scatter_hash = bucket_scatter_hash.load(std::memory_order_relaxed);
         const bool split_cannot_separate = block_hash && (scatter_hash == no_scatter_hash || scatter_hash == *block_hash);
@@ -1522,25 +1520,24 @@ size_t GraceHashJoin::beginNextBucketBuildStep()
     {
         try
         {
-            while (true)
+            /// A last round goes in unchecked when a split does not help.
+            const auto spill_check = canForceRepartition() && splitCanMakeRoom()
+                ? HashJoin::SpillCheck::RefuseIfNoRoom
+                : HashJoin::SpillCheck::CountOnly;
+            /// Opens the last round, or closes the open one, which reads no spill check.
+            bucket_build_step_open = false;
+            if (const size_t workers = hash_join->beginNextBuildStep(spill_check))
             {
-                /// A last round goes in unchecked when a split does not help.
-                const auto spill_check = canForceRepartition() && splitCanMakeRoom()
-                    ? HashJoin::SpillCheck::RefuseIfNoRoom
-                    : HashJoin::SpillCheck::CountOnly;
-                /// Opens the last round, or closes the open one, which reads no spill check.
-                bucket_build_step_open = false;
-                if (const size_t workers = hash_join->beginNextBuildStep(spill_check))
-                {
-                    bucket_build_step_open = true;
-                    return workers;
-                }
-                if (hash_join->limitReached())
-                    stop_after_current_bucket = true;
-                if (!hash_join->roundRefused())
-                    break;
+                bucket_build_step_open = true;
+                return workers;
+            }
+            if (hash_join->limitReached())
+                stop_after_current_bucket = true;
+            if (hash_join->roundRefused())
+            {
                 /// A join whose round was refused inserts nothing more, so only a split rebuilds the maps.
                 repartitionCurrentBucket({}, JoinBuildContext::serial());
+                continue;
             }
         }
         catch (...)

@@ -152,8 +152,7 @@ private:
     SpillableAdapter<GraceHashJoin> spillable{*this};
 
     void initBuckets();
-    /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams. It has `spill_budget` if
-    /// there is one.
+    /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
     InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t parallel_streams = 0);
     /// Replaces `hash_join` with an empty join for bucket `bucket_index`.
     void startInMemoryJoin(size_t bucket_index, size_t parallel_streams = 0);
@@ -259,7 +258,7 @@ private:
     SharedHeader right_sample_block;
     Block output_sample_block;
     bool any_take_last_row;
-    /// `grace_hash_join_initial_buckets` clamped to `grace_hash_join_max_buckets` and rounded up to a power of two.
+    /// `initial_num_buckets_` clamped to `[1, max_num_buckets]` and rounded up to a power of two.
     const size_t initial_num_buckets;
     const size_t max_num_buckets;
     const size_t external_join_threshold;
