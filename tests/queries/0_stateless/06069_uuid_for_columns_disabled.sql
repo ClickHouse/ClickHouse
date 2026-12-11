@@ -19,3 +19,8 @@ ALTER TABLE t_uuid_for_columns_disabled MODIFY COLUMN value String COLUMN_UUID '
 SELECT 'COLUMN_UUID' NOT IN (SELECT create_table_query FROM system.tables WHERE database = currentDatabase() AND table = 't_uuid_for_columns_disabled');
 
 DROP TABLE t_uuid_for_columns_disabled;
+
+-- A full-definition `ATTACH` is user input as well, so an explicit `COLUMN_UUID` is rejected there too.
+ATTACH TABLE t_uuid_for_columns_attach UUID 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' (x UInt8 COLUMN_UUID 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb') ENGINE = Memory; -- { serverError BAD_ARGUMENTS }
+
+DROP TABLE IF EXISTS t_uuid_for_columns_attach;

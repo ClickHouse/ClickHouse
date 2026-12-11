@@ -60,6 +60,40 @@ TEST_F(ColumnsDescriptionTest, Normalize)
     ASSERT_EQ(ColumnsDescription::parse(columns), ColumnsDescription::parse(columns_normalized));
 }
 
+TEST_F(ColumnsDescriptionTest, ColumnUUIDSurvivesTextRoundTrip)
+{
+    tryRegisterFunctions();
+
+    ColumnDescription column("x", std::make_shared<DataTypeUInt8>());
+    column.comment = "identity";
+    column.uuid = UUIDHelpers::generateV4();
+    const UUID expected_uuid = column.uuid;
+
+    ColumnsDescription columns({column});
+    ASSERT_EQ(columns.get("x").uuid, expected_uuid);
+
+    const String text = columns.toString(/*include_comments=*/ true);
+    ASSERT_NE(text.find("COLUMN_UUID"), String::npos);
+
+    /// `toString` is the payload of the replicated `ALTER_METADATA` entry and of the ZooKeeper
+    /// `/columns` node, so the identity must survive the parse.
+    ColumnsDescription restored = ColumnsDescription::parse(text);
+    EXPECT_EQ(restored.get("x").uuid, expected_uuid);
+    EXPECT_EQ(restored, columns);
+}
+
+TEST_F(ColumnsDescriptionTest, NilColumnUUIDIsNotWritten)
+{
+    tryRegisterFunctions();
+
+    ColumnDescription column("x", std::make_shared<DataTypeUInt8>());
+    ColumnsDescription columns({column});
+
+    /// A column without an identity keeps the text form of the previous versions.
+    EXPECT_EQ(columns.toString(/*include_comments=*/ true).find("COLUMN_UUID"), String::npos);
+    EXPECT_EQ(ColumnsDescription::parse(columns.toString(/*include_comments=*/ true)).get("x").uuid, UUIDHelpers::Nil);
+}
+
 TEST_F(ColumnsDescriptionTest, ColumnsSameAsSubcolumns1)
 {
     auto columns = ColumnsDescription::parse(trim(R"(

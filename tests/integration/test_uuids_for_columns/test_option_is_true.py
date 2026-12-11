@@ -246,3 +246,147 @@ def test_explicit_column_uuid(started_cluster):
 
     # `SHOW CREATE TABLE` still hides it.
     assert "COLUMN_UUID" not in node_1.query("SHOW CREATE TABLE uuid_explicit_table")
+
+
+def test_replicated_metadata_alter_keeps_uuid(started_cluster):
+    """
+    A replicated metadata ALTER round-trips the columns through `ColumnsDescription::toString`/`parse`
+    (the `ALTER_METADATA` entry and the ZooKeeper `/columns` node), so the UUID must survive it.
+    """
+    for node in (node_1, node_2):
+        node.query("DROP TABLE IF EXISTS uuid_replicated SYNC")
+
+    node_1.query(
+        "CREATE TABLE uuid_replicated (x UInt8) "
+        "ENGINE = ReplicatedMergeTree('/clickhouse/tables/uuid_replicated', 'r1') ORDER BY tuple()"
+    )
+    node_2.query(
+        "CREATE TABLE uuid_replicated (x UInt8) "
+        "ENGINE = ReplicatedMergeTree('/clickhouse/tables/uuid_replicated', 'r2') ORDER BY tuple()"
+    )
+
+    uuid_before = column_uuid(node_1, "uuid_replicated", "x")
+    assert uuid_before != "00000000-0000-0000-0000-000000000000"
+
+    node_1.query("ALTER TABLE uuid_replicated RENAME COLUMN x TO y SETTINGS alter_sync = 2")
+    node_2.query("SYSTEM SYNC REPLICA uuid_replicated")
+
+    assert column_uuid(node_1, "uuid_replicated", "y") == uuid_before
+    assert column_uuid(node_2, "uuid_replicated", "y") == uuid_before
+
+
+def test_on_cluster_alter_from_host_without_database(started_cluster):
+    """
+    `ALTER ... ON CLUSTER ADD COLUMN` is generated on the submitting host, which may not have the
+    target database at all; every worker must still get the same UUID.
+    """
+    node_1.query("DROP DATABASE IF EXISTS uuid_remote ON CLUSTER 'cluster'")
+    node_1.query("CREATE DATABASE uuid_remote ON CLUSTER 'cluster' ENGINE = Atomic")
+    node_1.query(
+        "CREATE TABLE uuid_remote.t ON CLUSTER 'cluster' (x UInt8) ENGINE = MergeTree ORDER BY tuple()"
+    )
+
+    assert (
+        node_3.query("SELECT count() FROM system.databases WHERE name = 'uuid_remote'").strip()
+        == "0"
+    )
+
+    node_3.query("ALTER TABLE uuid_remote.t ON CLUSTER 'cluster' ADD COLUMN y UInt8")
+
+    uuid_1 = column_uuid(node_1, "t", "y", database="uuid_remote")
+    uuid_2 = column_uuid(node_2, "t", "y", database="uuid_remote")
+    assert uuid_1 != "00000000-0000-0000-0000-000000000000"
+    assert uuid_1 == uuid_2
+
+
+def test_alter_add_nested_column(started_cluster):
+    """
+    `ALTER ... ADD COLUMN n Nested(...)` materializes several physical columns; each of them gets its own
+    deterministic UUID, so the same ALTER on another host yields the same identities.
+    """
+    node_1.query("DROP TABLE IF EXISTS uuid_nested_alter")
+    node_1.query(
+        "CREATE TABLE uuid_nested_alter (x UInt8) ENGINE = MergeTree ORDER BY tuple()"
+    )
+    node_1.query(
+        "ALTER TABLE uuid_nested_alter ADD COLUMN n Nested(a UInt8, b UInt8)"
+    )
+
+    result = node_1.query(
+        "SELECT name, uuid FROM system.columns WHERE table = 'uuid_nested_alter' "
+        "AND name IN ('n.a', 'n.b') ORDER BY name"
+    )
+    rows = [line.split("\t") for line in result.strip().split("\n")]
+    assert len(rows) == 2
+    assert all(uuid != "00000000-0000-0000-0000-000000000000" for _, uuid in rows)
+    assert rows[0][1] != rows[1][1]
+
+
+def test_table_function_column_uuid(started_cluster):
+    """
+    A table created from a table function stores the generated UUIDs, even when the function rebuilds
+    its structure from its arguments instead of the cached columns (`filesystem` has a fixed schema).
+    """
+    node_1.query("DROP TABLE IF EXISTS uuid_function_generate_random")
+    node_1.query(
+        "CREATE TABLE uuid_function_generate_random AS generateRandom('x UInt8', 1)"
+    )
+    assert (
+        column_uuid(node_1, "uuid_function_generate_random", "x")
+        != "00000000-0000-0000-0000-000000000000"
+    )
+
+    node_1.query("DROP TABLE IF EXISTS uuid_function_filesystem")
+    node_1.query("CREATE TABLE uuid_function_filesystem AS filesystem('/')")
+    result = node_1.query(
+        "SELECT uuid FROM system.columns WHERE table = 'uuid_function_filesystem'"
+    )
+    non_zero_uuids(result)
+
+
+def test_create_as_table_after_disabling(started_cluster):
+    """
+    A table created while the feature was enabled still loads after the setting is turned off, and
+    `CREATE TABLE ... AS that_table` keeps working (it must not be mistaken for a user-written
+    `COLUMN_UUID`). The copy itself gets no UUIDs while the feature is off.
+    """
+    config = "/etc/clickhouse-server/config.d/enable_uuids_for_columns_is_true.xml"
+    try:
+        node_1.query("DROP TABLE IF EXISTS uuid_source")
+        node_1.query(
+            "CREATE TABLE uuid_source (x UInt8) ENGINE = MergeTree ORDER BY tuple()"
+        )
+        source_uuid = column_uuid(node_1, "uuid_source", "x")
+        assert source_uuid != "00000000-0000-0000-0000-000000000000"
+
+        node_1.exec_in_container(
+            ["bash", "-c", f"sed -i 's|true|false|' {config}"]
+        )
+        node_1.restart()
+
+        assert (
+            node_1.query(
+                "SELECT count() FROM system.columns WHERE database = 'system' "
+                "AND table = 'columns' AND name = 'uuid'"
+            ).strip()
+            == "0"
+        )
+
+        node_1.query("DROP TABLE IF EXISTS uuid_copy")
+        node_1.query("CREATE TABLE uuid_copy AS uuid_source")
+        assert (
+            node_1.query(
+                "SELECT create_table_query NOT LIKE '%COLUMN_UUID%' FROM system.tables "
+                "WHERE database = currentDatabase() AND table = 'uuid_copy'"
+            ).strip()
+            == "1"
+        )
+
+        assert "COLUMN_UUID" not in node_1.exec_in_container(
+            ["cat", "/var/lib/clickhouse/metadata/default/uuid_copy.sql"]
+        )
+    finally:
+        node_1.exec_in_container(
+            ["bash", "-c", f"sed -i 's|false|true|' {config}"]
+        )
+        node_1.restart()
