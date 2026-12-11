@@ -21,10 +21,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/PreparedSets.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
@@ -302,50 +299,16 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     /// `ExpressionAnalyzer` did.
     execution_context->setSetting("rewrite_in_to_join", false);
 
-    /// The Analyzer keeps scalar subqueries in the query tree, while the legacy
-    /// `TreeRewriter` executes them before compiling a standalone expression.
-    /// Do the same on a private AST copy: standalone actions have no surrounding
-    /// query plan that would otherwise evaluate a scalar subquery at execution
-    /// time.  In particular, row-policy actions used below a `Merge` read must
-    /// receive the scalar value rather than a set placeholder.
-    ASTPtr expression_ast_for_analysis = expr_list_ast->clone();
-
-    /// Inline SQL UDFs before that, mirroring `TreeRewriter::normalize`, which expands them ahead of
-    /// `executeScalarSubqueries`.  The Analyzer inlines a SQL UDF only later, in
-    /// `QueryAnalyzer::resolveFunction`, so a scalar subquery hidden inside a UDF body would survive
-    /// the visitor below and reach the DAG as a plain `QueryNode`.  A row policy such as
-    /// `USING udf(x)` with `CREATE FUNCTION udf AS x -> x <= (SELECT max(v) FROM limits)` then filters
-    /// against an unevaluated subquery and silently returns too few rows when the table is read
-    /// through `Merge`.  Callers that store the expanded AST in table metadata (`IndexDescription`,
-    /// `ConstraintsDescription`) inline the UDFs themselves before calling here; the pass is
-    /// idempotent, and callers that receive the expression outside DDL have no other chance.
-    if (!UserDefinedSQLFunctionFactory::instance().empty())
-        UserDefinedSQLFunctionVisitor::visit(expression_ast_for_analysis, execution_context);
-
-    Scalars scalars;
-    Scalars local_scalars;
-    ExecuteScalarSubqueriesMatcher::Data scalar_subquery_data{
-        WithContext{execution_context},
-        0,
-        scalars,
-        local_scalars,
-        false,
-        false,
-        false,
-        std::nullopt};
-    ExecuteScalarSubqueriesVisitor(scalar_subquery_data).visit(expression_ast_for_analysis);
-
-    if (execution_context->hasQueryContext())
-    {
-        for (const auto & scalar : scalars)
-            execution_context->getQueryContext()->addScalar(scalar.first, scalar.second);
-    }
+    /// The analyzer runs the scalar subqueries of the expression (also the ones in the bodies of SQL UDFs, which it inlines first),
+    /// because standalone actions have no query plan that would compute them later. `EXISTS` would also run as a scalar
+    /// subquery and become a constant, which a key does not allow, so keep it as `IN` with a set, as `ExpressionAnalyzer` did.
+    execution_context->setSetting("execute_exists_as_scalar_subquery", false);
 
     /// Analyze over the referenced columns only.  The suggestions for a typo still come from every
     /// available column, as they would if the expression were analyzed over all of them.
     NamesAndTypesList columns_for_dummy;
     const NamesAndTypesList * typo_correction_columns = nullptr;
-    if (auto referenced_columns = getReferencedColumns(*expression_ast_for_analysis, available_columns))
+    if (auto referenced_columns = getReferencedColumns(*expr_list_ast, available_columns))
     {
         typo_correction_columns = &available_columns;
 
@@ -393,7 +356,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
         storage->setInMemoryMetadata(metadata_without_virtuals);
     }
 
-    QueryTreeNodePtr fake_table_expression = std::make_shared<TableNode>(storage, execution_context);
+    auto fake_table_expression = std::make_shared<TableNode>(storage, execution_context);
 
     auto global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
     auto planner_context = std::make_shared<PlannerContext>(execution_context, global_planner_context, SelectQueryOptions{});
@@ -403,31 +366,14 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     const StoragePtr view_source = getViewSourceIfRead(execution_context, /* reads_view_source */ true);
 
     QueryAnalyzer analyzer(
-        /* only_analyze */ true, /* positional_arguments_already_resolved */ false, /* replaced_storage */ nullptr,
+        /* only_analyze */ false, /* positional_arguments_already_resolved */ false, /* replaced_storage */ nullptr,
         /* view_source_in_subqueries */ view_source != nullptr,
         /* allow_compound_table_identifier_qualification */ true, identifier_typo_hint_columns, typo_correction_columns);
 
-    auto query_node = std::make_shared<QueryNode>(execution_context);
-
-    /// Analyzer error messages end with `In scope {}`, formatting the scope node - which here is the
-    /// synthetic `SELECT ... FROM _analyze_expression_db._analyze_expression_table` wrapper built
-    /// above. Reporting it would expose an internal name in a user-facing DDL error such as
-    /// `ALTER TABLE t ADD INDEX i ix TYPE minmax GRANULARITY 1`. The scope of a standalone
-    /// expression is the expression itself, so make `formatASTForErrorMessage` print that instead
-    /// (it prefers the original AST when one is set). Use the AST as the user wrote it, before UDF
-    /// inlining and scalar subquery substitution above rewrote a private copy of it.
-    query_node->setOriginalAST(expr_list_ast);
-
-    auto expression_list = buildQueryTree(expression_ast_for_analysis, execution_context);
-
-    query_node->getProjectionNode() = expression_list;
-    query_node->getJoinTreeNode() = fake_table_expression;
-
-    QueryTreeNodePtr query_tree = query_node;
-    analyzer.resolve(query_tree, nullptr, execution_context);
-
-    query_node = std::static_pointer_cast<QueryNode>(query_tree);
-    expression_list = query_node->getProjectionNode();
+    /// The expression is resolved over the table without a `SELECT` around it, so the analyzer reports errors in the scope
+    /// of the expression as the user wrote it.
+    auto expression_list = buildQueryTree(expr_list_ast, execution_context);
+    analyzer.resolve(expression_list, fake_table_expression, execution_context);
 
     AssertNoAggregatesOrWindowsVisitor().visit(expression_list);
 
