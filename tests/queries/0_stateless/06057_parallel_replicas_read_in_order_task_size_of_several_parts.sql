@@ -31,7 +31,7 @@ SYSTEM FLUSH LOGS query_log;
 -- The 1024 marks need at least 8 requests of 128; with a task of 128 marks for every part one request would take them.
 SELECT log_comment, ProfileEvents['ParallelReplicasNumRequests'] >= 8 AS many_requests
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND log_comment IN ('06057_local_plan', '06057_no_local_plan', '06057_no_local_plan_16_threads') AND type = 'QueryFinish'
 ORDER BY log_comment;
 
