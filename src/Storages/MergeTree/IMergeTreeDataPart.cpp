@@ -1067,11 +1067,15 @@ void IMergeTreeDataPart::loadIndexMarksToCache(MarkCache * index_mark_cache) con
             /// non-hashed name and rely on the storage overlay to resolve it.
             String stream_name = stream_name_opt.value_or(full_stream_name);
 
+            const size_t marks_count = MergeTreeIndexSubstream::hasMarkPerDataGranule(substream.type)
+                ? index_granularity->getMarksCountWithoutFinal()
+                : index_granularity->getMarksCountForSkipIndex(index_description.granularity);
+
             loaders.emplace_back(std::make_unique<MergeTreeMarksLoader>(
                 info_for_read,
                 index_mark_cache,
                 index_granularity_info.getMarksFilePath(stream_name),
-                index_granularity->getMarksCountForSkipIndex(index_description.granularity),
+                marks_count,
                 index_granularity_info,
                 /*save_marks_in_cache=*/ true,
                 read_settings,

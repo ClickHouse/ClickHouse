@@ -60,6 +60,13 @@ struct MergeTreeIndexSubstream
         /// Document lengths are quantized `SmallFloat` bytes, which also cannot be compressed efficiently.
         return type != Type::TextIndexPostings && type != Type::TextIndexPositions && type != Type::TextIndexDocLengths;
     }
+
+    /// Text index document lengths are read like a column, so they have a mark per data granule of the part.
+    /// The other substreams have a mark per index granule.
+    static bool hasMarkPerDataGranule(Type type)
+    {
+        return type == Type::TextIndexDocLengths;
+    }
 };
 
 using MergeTreeIndexSubstreams = std::vector<MergeTreeIndexSubstream>;
