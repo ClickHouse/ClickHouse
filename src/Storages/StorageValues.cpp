@@ -1,3 +1,4 @@
+#include <Analyzer/TableFunctionNode.h>
 #include <Storages/IStorage.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageValues.h>
@@ -81,7 +82,7 @@ StorageValues::StorageValues(
 Pipe StorageValues::read(
     const Names & column_names,
     const StorageSnapshotPtr & storage_snapshot,
-    SelectQueryInfo & /*query_info*/,
+    SelectQueryInfo & query_info,
     ContextPtr context,
     QueryProcessingStage::Enum /*processed_stage*/,
     size_t /*max_block_size*/,
@@ -144,8 +145,14 @@ Pipe StorageValues::read(
 
     Chunk chunk(block.getColumns(), block.rows());
     auto header = std::make_shared<const Block>(block.cloneEmpty());
-    if (is_union_of_constants)
+
+    /// What the rows stand for is a property of the table expression that is read, not of the storage:
+    /// the identical calls of a table function in a query share one storage (see `Context::executeTableFunction`),
+    /// and a call of `values` written in the query shares it with the one made of a chain of `UNION` of the same constants.
+    const auto * table_function_node = query_info.table_expression ? query_info.table_expression->as<TableFunctionNode>() : nullptr;
+    if (table_function_node && table_function_node->isUnionOfConstants())
         return Pipe(std::make_shared<UnionOfConstantsSource>(std::move(header), std::move(chunk)));
+
     return Pipe(std::make_shared<SourceFromSingleChunk>(std::move(header), std::move(chunk)));
 }
 

@@ -7,3 +7,11 @@ row policy that filters the row out
 row policy that keeps the row
 (SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL (SELECT 3 AS `3` FROM system.one AS __table6)
 3	6
+a union of queries that do not read system.one, by a user that the row policy is not for
+0
+0
+0
+a chain of constants by that user: not replaced, and denied as a query with no FROM is
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL (SELECT 3 AS `3` FROM system.one AS __table6)
+ACCESS_DENIED
+ACCESS_DENIED

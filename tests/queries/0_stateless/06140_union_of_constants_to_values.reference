@@ -88,6 +88,8 @@ b
 2
 195
 1
+-- The same rows in the table function that is written in the query are read as they are, whichever is read first
+6	192
 -- Not replaced: a filter of system.one filters the rows of the queries with no FROM
 0
 (SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL SELECT 3 AS `3` FROM system.one AS __table6 SETTINGS additional_table_filters = {\'system.one\':\'dummy != 0\'}

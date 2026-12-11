@@ -2209,13 +2209,11 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         table_expression_query_info.table_expression = table_expression;
 
         /// The rows are constants of the query, not data to read: neither the limits of this query
-        /// nor the limits of the outer ones apply to them, and they are counted in the progress of reading
-        /// as the rows of `system.one` that the queries of the chain would read.
+        /// nor the limits of the outer ones apply to them. `StorageValues::read` counts them in the progress
+        /// of reading as the rows of `system.one` that the queries of the chain would read: it finds it out
+        /// from the table expression, because the storage is shared with the identical calls of `values`.
         if (table_function_node && table_function_node->isUnionOfConstants())
-        {
             table_expression_query_info.storage_limits = std::make_shared<const StorageLimitsList>();
-            typeid_cast<StorageValues &>(*storage).setIsUnionOfConstants();
-        }
         if (const auto & filter_actions = table_expression_data.getFilterActions())
             table_expression_query_info.filter_actions_dag = std::make_shared<const ActionsDAG>(filter_actions->clone());
 

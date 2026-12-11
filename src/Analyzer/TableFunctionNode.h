@@ -166,6 +166,9 @@ public:
       * It does not take part in the comparison and in the hash of the node: the mark is not kept when the query
       * is sent to another server as text, and the hash of the node must be the same there. That server reads the rows
       * as it reads a table function that is written in a query.
+      *
+      * The mark belongs to the node and to nothing that the node refers to: the storage is shared with the identical
+      * calls of `values` that are written in the query (see `Context::executeTableFunction`), and they are read as before.
       */
     [[nodiscard]] bool isUnionOfConstants() const { return is_union_of_constants; }
     void setIsUnionOfConstants(bool value) { is_union_of_constants = value; }

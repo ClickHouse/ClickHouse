@@ -57,11 +57,6 @@ public:
     /// While it is not allowed, reading the prepared pipe throws.
     void setPreparedPipeReadAllowed(bool value) { prepared_pipe_read_allowed = value; }
 
-    /// The block holds the rows of a chain of `UNION` of queries with no `FROM` (see `tryBuildValuesFromUnionOfConstants`).
-    /// Every query of the chain would read one row of `system.one`, so a row of the block is counted
-    /// in the progress of reading as one row of one byte, whatever its size is.
-    void setIsUnionOfConstants() { is_union_of_constants = true; }
-
 private:
     Block res_block;
     Pipe prepared_pipe;
@@ -69,7 +64,6 @@ private:
     bool has_prepared_pipe = false;
     bool prepared_pipe_was_read = false;
     bool prepared_pipe_read_allowed = true;
-    bool is_union_of_constants = false;
 };
 
 }

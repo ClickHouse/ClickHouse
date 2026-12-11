@@ -7,6 +7,7 @@
 #include <Analyzer/TableFunctionNode.h>
 
 #include <Access/Common/RowPolicyDefs.h>
+#include <Access/ContextAccess.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnTuple.h>
@@ -287,10 +288,9 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
         return {};
 
     /// A query with no `FROM` reads `system.one`, and what filters this table filters the rows of the chain.
-    /// Nothing filters the rows of the table function: neither a row policy on `system.one`,
-    /// nor a filter for it in `additional_table_filters`, which is not looked into here.
-    if (!settings[Setting::additional_table_filters].value.empty()
-        || context->getRowPolicyFilter(DatabaseCatalog::SYSTEM_DATABASE, "one", RowPolicyFilterType::SELECT_FILTER))
+    /// Nothing filters the rows of the table function, so a filter for `system.one` in `additional_table_filters`
+    /// would be lost. The setting is not looked into here: a chain is not replaced if it is set.
+    if (!settings[Setting::additional_table_filters].value.empty())
         return {};
 
     /// The filter of the result is applied to every query of a chain that is not a subquery,
@@ -322,6 +322,13 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
         if (!select || !isSelectOfLiterals(*select, columns_size, /*can_have_settings=*/ row + 1 == rows))
             return {};
     }
+
+    /// Every query of the chain reads `system.one`, and a row policy on this table filters its rows or denies the access to them.
+    /// It would do neither to the rows of the table function. The policies are only looked at, and only here,
+    /// where it is known that the chain reads this table: the lookup that the planner does for a table that is read
+    /// throws an exception if `throw_on_unmatched_row_policies` is enabled and none of the policies is for the user.
+    if (context->getAccess()->mayHaveRowPolicyFilter(DatabaseCatalog::SYSTEM_DATABASE, "one", RowPolicyFilterType::SELECT_FILTER))
+        return {};
 
     /// The columns of the result are named as in the first query.
     ColumnNames names;

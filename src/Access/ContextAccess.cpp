@@ -710,6 +710,24 @@ RowPolicyFilterPtr ContextAccess::getRowPolicyFilter(const String & database, co
     return filter;
 }
 
+bool ContextAccess::mayHaveRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const
+{
+    std::lock_guard lock{mutex};
+
+    /// `getRowPolicyFilter` throws in these cases for every table.
+    if ((initialized && !user && !user_was_dropped)
+        || failed_to_find_row_policies_of_initial_user
+        || !unknown_current_roles_of_initial_user.empty())
+        return true;
+
+    /// A table with row policies has a filter even if none of the policies is for the current user:
+    /// it is what `getRowPolicyFilter` throws an exception for if `throw_on_unmatched_row_policies` is enabled.
+    if (enabled_row_policies && enabled_row_policies->getFilter(database, table_name, filter_type) != nullptr)
+        return true;
+
+    return row_policies_of_initial_user && row_policies_of_initial_user->getFilter(database, table_name, filter_type) != nullptr;
+}
+
 std::shared_ptr<const EnabledQuota> ContextAccess::getQuota() const
 {
     std::lock_guard lock{mutex};

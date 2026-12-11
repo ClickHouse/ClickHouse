@@ -146,6 +146,11 @@ SELECT sum(length(s)) + sum(number) FROM numbers(2) CROSS JOIN (SELECT 'aaaaaaaa
 SELECT count() FROM numbers(3) WHERE toString(number) IN (SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' UNION ALL SELECT 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' UNION ALL SELECT '1') SETTINGS max_bytes_to_read = 27;
 SELECT count() FROM numbers(3) WHERE toString(number) IN (SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' UNION ALL SELECT 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' UNION ALL SELECT '1') SETTINGS max_bytes_to_read = 26; -- { serverError TOO_MANY_BYTES }
 
+SELECT '-- The same rows in the table function that is written in the query are read as they are, whichever is read first';
+SELECT count(), sum(length(x)) FROM (SELECT x FROM (SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' AS x UNION ALL SELECT 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' UNION ALL SELECT 'cccccccccccccccccccccccccccccccc') UNION ALL SELECT c1 FROM values('c1 String', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'cccccccccccccccccccccccccccccccc'));
+SELECT x FROM (SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' AS x UNION ALL SELECT 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' UNION ALL SELECT 'cccccccccccccccccccccccccccccccc') UNION ALL SELECT c1 FROM values('c1 String', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'cccccccccccccccccccccccccccccccc') FORMAT Null SETTINGS max_bytes_to_read = 64, max_threads = 1; -- { serverError TOO_MANY_BYTES }
+SELECT c1 FROM values('c1 String', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'cccccccccccccccccccccccccccccccc') UNION ALL SELECT x FROM (SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' AS x UNION ALL SELECT 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' UNION ALL SELECT 'cccccccccccccccccccccccccccccccc') FORMAT Null SETTINGS max_bytes_to_read = 64, max_threads = 1; -- { serverError TOO_MANY_BYTES }
+
 SELECT '-- Not replaced: a filter of system.one filters the rows of the queries with no FROM';
 SELECT count() FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) SETTINGS additional_table_filters = {'system.one': 'dummy != 0'};
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
