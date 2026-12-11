@@ -225,7 +225,7 @@ public:
         const ColumnRawPtrs & key_columns;
         const ScatteredBlock::Selector & selector;
         UInt32 stored_block_no;
-        ConstNullMapPtr null_map;
+        std::optional<NullMapView> null_map;
         const JoinCommon::JoinMask & join_mask;
     };
 

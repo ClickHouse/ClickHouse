@@ -38,6 +38,14 @@ public:
     /// replicas automatically. Used to strip a redundant ON CLUSTER clause (see removeOnClusterClauseIfNeeded).
     bool isReplicated();
 
+    /// Identifies the replicated storage shared by the replicas, so the hosts of a `BACKUP` or `RESTORE ... ON CLUSTER`
+    /// query can tell that they back up or restore the same set of handlers. Empty for non-replicated storage.
+    String getReplicationID();
+
+    /// The handlers as they are stored now: for replicated storage they are re-read from Keeper first, so the result
+    /// includes what was stored through the other replicas and not yet picked up by the background update.
+    SQLDefinedHandlersPtr getAllLatest();
+
     /// Whether the handler exists in the authoritative state (for replicated storage, read from Keeper and installed locally).
     bool prepareCreate(const String & handler_name);
 
