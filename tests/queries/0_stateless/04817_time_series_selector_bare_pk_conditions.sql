@@ -25,17 +25,13 @@ CREATE TABLE ts ENGINE = TimeSeries TAGS INNER COLUMNS (id UInt64);
 -- time range - so if the `id IN <tags subquery>` condition is ever lost from the generated query,
 -- that sample leaks into the result and the test fails.
 -- The table name is qualified because an asynchronous insert through a table function resolves an unqualified name in the default database.
-INSERT INTO FUNCTION timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) (id, metric_name, tags) VALUES
-    (101, 'foo', map('env', 'prod')),
-    (102, 'foo', map('env', 'dev')),
-    (201, 'bar', map());
+-- All the time series and samples belong to the buckets starting at 0 (the default bucket step is 1 day for the tags table
+-- and 1 hour for the samples table).
+INSERT INTO FUNCTION timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) (id, metric_name, tags, bucket) VALUES
+    (101, 'foo', map('env', 'prod'), toDateTime64(0, 3)),
+    (102, 'foo', map('env', 'dev'), toDateTime64(0, 3)),
+    (201, 'bar', map(), toDateTime64(0, 3));
 
-INSERT INTO FUNCTION timeSeriesTimeRanges({CLICKHOUSE_DATABASE:Identifier}.ts) (id, min_time, max_time) VALUES
-    (101, toDateTime64(0, 3), toDateTime64(1000, 3)),
-    (102, toDateTime64(0, 3), toDateTime64(1000, 3)),
-    (201, toDateTime64(0, 3), toDateTime64(1000, 3));
-
--- All the samples belong to the bucket starting at 0 (the default bucket step is 1 hour).
 INSERT INTO FUNCTION timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) (id, samples, bucket, min_time, max_time) VALUES
     (101, [(toDateTime64(100, 3), 1.), (toDateTime64(200, 3), 2.), (toDateTime64(300, 3), 3.)], toDateTime64(0, 3), toDateTime64(100, 3), toDateTime64(300, 3)),
     (102, [(toDateTime64(150, 3), 10.), (toDateTime64(250, 3), 20.)], toDateTime64(0, 3), toDateTime64(150, 3), toDateTime64(250, 3)),

@@ -10,6 +10,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowNode.h>
@@ -19,6 +20,7 @@
 #include <DataTypes/FieldToDataType.h>
 
 #include <Common/FieldVisitorToString.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <Columns/ColumnSet.h>
@@ -57,6 +59,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
+    extern const int ILLEGAL_STREAM;
 }
 
 namespace
@@ -94,6 +97,8 @@ String calculateActionNodeNameWithCastIfNeeded(const ConstantNode & constant_nod
 
 bool containsQueryOrUnionInSourceExpression(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION)
         return true;
 
@@ -122,6 +127,8 @@ public:
 
     String calculateActionNodeName(const QueryTreeNodePtr & node)
     {
+        checkStackSize();
+
         auto it = node_to_name.find(node);
         if (it != node_to_name.end())
             return it->second;
@@ -222,6 +229,11 @@ public:
             case QueryTreeNodeType::FUNCTION:
             {
                 const auto & function_node = node->as<FunctionNode &>();
+                if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+                {
+                    result = getStreamColumnName(*stream_column);
+                    break;
+                }
                 if (function_node.getFunctionName() == "__actionName")
                 {
                     /// Perform sanity check, because user may call this function with unexpected arguments
@@ -1117,7 +1129,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
             PreparedSets::toString(set_key, set_element_types));
 
     auto name = DB::PlannerContext::createSetKey(in_first_argument->getResultType(), in_second_argument);
-    auto type = std::make_shared<DataTypeSet>();
+    auto type = make_intrusive<DataTypeSet>();
     ColumnConstPtr column = ColumnConst::create(ColumnSet::create(1, std::move(set)), 0);
 
     actions_stack[0].addConstantIfNecessary(name, column, type, name, in_second_is_deterministic);
@@ -1250,6 +1262,13 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
         return visitExistsFunction(node);
 
     auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
+
+    if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+        if (!actions_stack.front().containsInputOrConstantNode(function_node_name))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Function {} reads the column {} of a stream, and the rows have no such column at this point of the query.",
+                getStreamColumnAccessorName(*stream_column),
+                getStreamColumnName(*stream_column));
 
     /// Fast path for the no-lambda case: when there is a single actions scope, an expression that
     /// has already been built can be reused as-is instead of re-traversing it. With the analyzer,
