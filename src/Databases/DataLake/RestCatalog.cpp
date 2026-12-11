@@ -1765,7 +1765,7 @@ DB::Names RestCatalog::parseTables(DB::ReadBuffer & buf, const std::string & bas
                 for (size_t level = 0; level < table_namespace_array->size(); ++level)
                     table_namespace_levels.push_back(table_namespace_array->get(static_cast<int>(level)).extract<String>());
                 const auto table_namespace = fmt::format("{}", fmt::join(table_namespace_levels, "."));
-                if (table_namespace != base_namespace)
+                if (table_namespace_levels != splitNamespaceLevels(base_namespace))
                     throw DB::Exception(
                         DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
                         "Iceberg REST catalog listed the table `{}` of the namespace `{}` among the tables of `{}`",

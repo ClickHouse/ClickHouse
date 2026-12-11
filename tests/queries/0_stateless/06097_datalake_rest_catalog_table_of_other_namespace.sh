@@ -3,6 +3,7 @@
 # - no-fasttest: `DataLakeCatalog` requires the USE_AVRO and USE_PARQUET build options.
 
 # Every table listed in `a` must belong to `a`. A table whose identifier names `["x"]` or `["a", "b"]` must not be shown as `a.marker`.
+# The same holds for `["a.b"]` listed in `["a", "b"]`: its levels differ although the dotted names are equal.
 
 # The failing listing is logged by the server, keep it off the client's stderr.
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=fatal
@@ -23,7 +24,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-table_namespace = {"control": ["a"], "other": ["x"], "nested": ["a", "b"]}
+table_namespace = {"control": ["a"], "other": ["x"], "nested": ["a", "b"], "levels": ["a.b"]}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -45,8 +46,15 @@ class Handler(BaseHTTPRequestHandler):
             if rest == ["config"]:
                 return self.reply({"defaults": {}, "overrides": {}})
             if rest == ["namespaces"]:
+                if parts[0] == "levels":
+                    return self.reply({"namespaces": [["a", "b"]] if url.query == "parent=a" else [] if url.query else [["a"]]})
                 return self.reply({"namespaces": [] if url.query else [["a"]]})
-            if rest == ["namespaces", "a", "tables"]:
+            if parts[0] == "levels":
+                if rest == ["namespaces", "a", "tables"]:
+                    return self.reply({"identifiers": []})
+                if rest == ["namespaces", "a%1Fb", "tables"]:
+                    return self.reply({"identifiers": [{"namespace": table_namespace["levels"], "name": "marker"}]})
+            elif rest == ["namespaces", "a", "tables"]:
                 return self.reply({"identifiers": [{"namespace": table_namespace[parts[0]], "name": "marker"}]})
         self.send_error(404)
 
@@ -66,7 +74,7 @@ cleanup() {
     kill $HTTP_PID 2>/dev/null
     wait $HTTP_PID 2>/dev/null
     rm -f "$PORT_FILE"
-    for case in control other nested; do
+    for case in control other nested levels; do
         ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE}_${case}" 2>/dev/null
     done
 }
@@ -83,10 +91,10 @@ for _ in {1..100}; do
     sleep 0.1
 done
 
-for case in control other nested; do
+for case in control other nested levels; do
     DB="${CLICKHOUSE_DATABASE}_${case}"
     ${CLICKHOUSE_CLIENT} --allow_database_iceberg=1 --query "
         CREATE DATABASE ${DB} ENGINE = DataLakeCatalog('http://127.0.0.1:${HTTP_PORT}/${case}/v1')
         SETTINGS catalog_type = 'rest', warehouse = 'wh'"
-    echo "${case}: $(${CLICKHOUSE_CLIENT} --query "SHOW TABLES FROM ${DB}" 2>&1 | grep -o -m1 -E 'a\.marker|DATALAKE_DATABASE_ERROR')"
+    echo "${case}: $(${CLICKHOUSE_CLIENT} --query "SHOW TABLES FROM ${DB}" 2>&1 | grep -o -m1 -E 'a(\.b)?\.marker|DATALAKE_DATABASE_ERROR')"
 done
