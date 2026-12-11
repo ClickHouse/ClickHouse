@@ -225,6 +225,16 @@ void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, 
         DB::writeText(")", buf);
     }
 
+    /// The identity of the column has to survive every text round trip: the replicated `ALTER_METADATA`
+    /// entry, the ZooKeeper `/columns` node, `ReplicatedMergeTreePartHeader` and `KeeperMap` metadata
+    /// are all this format, and dropping the UUID there would silently reset the column identity.
+    if (uuid != UUIDHelpers::Nil)
+    {
+        writeChar('\t', buf);
+        DB::writeText("COLUMN_UUID ", buf);
+        writeEscapedString(quoteString(toString(uuid)), buf);
+    }
+
     writeChar('\n', buf);
 }
 
@@ -268,6 +278,8 @@ void ColumnDescription::readText(ReadBuffer & buf)
 
             if (auto col_statistics_desc = col_ast->getStatisticsDesc())
                 statistics = ColumnStatisticsDescription::fromStatisticsDescriptionAST(col_statistics_desc, name, type);
+
+            uuid = col_ast->uuid;
         }
         else
             throw Exception(ErrorCodes::CANNOT_PARSE_TEXT, "Cannot parse column description");

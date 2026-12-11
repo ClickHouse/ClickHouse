@@ -772,8 +772,17 @@ static std::vector<ColumnDescription> columnsAddedByAlter(
         temporary_metadata.columns.add(column, /*after_column*/ "", /*first*/ true);
         temporary_metadata.columns.flattenNested();
 
-        for (const auto & col : temporary_metadata.columns.getAll())
-            columns_to_add.push_back(temporary_metadata.columns.get(col.name));
+        for (const auto & element : temporary_metadata.columns)
+        {
+            ColumnDescription added_column = element;
+            /// `flattenNested` drops the identity of the `Nested` declaration, because its elements are
+            /// distinct physical columns. Give each of them an identity of its own, derived from the parent
+            /// so that every host applying the same `ON CLUSTER`/replicated ALTER computes the same one.
+            if (added_column.uuid == UUIDHelpers::Nil && column.uuid != UUIDHelpers::Nil)
+                added_column.uuid = UUIDHelpers::makeUUIDv4FromHash(toString(column.uuid) + "." + added_column.name);
+
+            columns_to_add.push_back(std::move(added_column));
+        }
     }
     else
     {

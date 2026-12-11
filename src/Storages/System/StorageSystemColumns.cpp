@@ -401,8 +401,12 @@ protected:
                 }
 
                 /// uuid (the column exists only when `enable_uuids_for_columns` is enabled)
-                if (src_index < columns_mask.size() && columns_mask[src_index++])
-                    res_columns[res_index++]->insert(column.uuid);
+                if (src_index < columns_mask.size())
+                {
+                    if (columns_mask[src_index])
+                        res_columns[res_index++]->insert(column.uuid);
+                    ++src_index;
+                }
 
                 ++rows_count;
             }

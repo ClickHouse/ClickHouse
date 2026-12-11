@@ -1311,7 +1311,7 @@ void ASTCreateQuery::resetUUIDs()
     resetColumnUUIDs();
 }
 
-void ASTCreateQuery::resetColumnUUIDs()
+void ASTCreateQuery::resetColumnUUIDs() const
 {
     if (columns_list && columns_list->columns)
     {
@@ -1323,7 +1323,7 @@ void ASTCreateQuery::resetColumnUUIDs()
     }
 }
 
-void ASTCreateQuery::generateColumnRandomUUIDs()
+void ASTCreateQuery::generateColumnRandomUUIDs() const
 {
     if (columns_list && columns_list->columns)
     {
