@@ -34,8 +34,9 @@ SELECT c FROM t_generated_parent ORDER BY id;
 SELECT c.b FROM t_generated_parent ORDER BY id;
 DROP TABLE t_generated_parent;
 
--- A later `MODIFY COLUMN` of the same query changes the type, so that the column owns the subcolumn
--- referenced by the default it keeps: the default would reference the column itself.
+-- A later `MODIFY COLUMN` of the same query changes the type, so that the column also owns the subcolumn
+-- referenced by the default it keeps. A default cannot depend on its own column, so the reference stays
+-- bound to the other owner `c.n`, as it would be without the type change.
 DROP TABLE IF EXISTS t_later_type_change;
 CREATE TABLE t_later_type_change
 (
@@ -45,15 +46,22 @@ CREATE TABLE t_later_type_change
 ) ENGINE = Memory;
 ALTER TABLE t_later_type_change
     MODIFY COLUMN c Tuple(b UInt8 DEFAULT `c.n.x`, m Tuple(x UInt8)),
-    MODIFY COLUMN c Tuple(b UInt8, n Tuple(x UInt8)); -- { serverError BAD_ARGUMENTS }
+    MODIFY COLUMN c Tuple(b UInt8, n Tuple(x UInt8));
 SELECT name, type, default_expression FROM system.columns WHERE database = currentDatabase() AND table = 't_later_type_change' ORDER BY position;
-
--- Without the later type change, `c.n.x` is the subcolumn of `c.n`.
-ALTER TABLE t_later_type_change MODIFY COLUMN c Tuple(b UInt8 DEFAULT `c.n.x`, m Tuple(x UInt8));
 INSERT INTO t_later_type_change (id, `c.n`) VALUES (1, tuple(7));
 SELECT * FROM t_later_type_change;
+DROP TABLE t_later_type_change;
 
--- The type change in a later query is rejected as well.
-ALTER TABLE t_later_type_change MODIFY COLUMN c Tuple(b UInt8, n Tuple(x UInt8)); -- { serverError BAD_ARGUMENTS }
-SELECT * FROM t_later_type_change;
+-- The same in separate queries.
+CREATE TABLE t_later_type_change
+(
+    id UInt8,
+    `c.n` Tuple(x UInt8),
+    c Tuple(b UInt8, m Tuple(x UInt8))
+) ENGINE = Memory;
+ALTER TABLE t_later_type_change MODIFY COLUMN c Tuple(b UInt8 DEFAULT `c.n.x`, m Tuple(x UInt8));
+INSERT INTO t_later_type_change (id, `c.n`) VALUES (1, tuple(7));
+ALTER TABLE t_later_type_change MODIFY COLUMN c Tuple(b UInt8, n Tuple(x UInt8));
+INSERT INTO t_later_type_change (id, `c.n`) VALUES (2, tuple(8));
+SELECT * FROM t_later_type_change ORDER BY id;
 DROP TABLE t_later_type_change;

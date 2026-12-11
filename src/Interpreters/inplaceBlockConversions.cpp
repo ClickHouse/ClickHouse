@@ -79,15 +79,29 @@ namespace ErrorCodes
 /// in the table, otherwise the same default expression would read different columns for different inserts.
 /// Like the analyzer, an `ALIAS` column owns its subcolumns as well: it is never in the block, and it is computed
 /// by its expression as any other missing column.
-std::optional<std::pair<String, String>> tryGetColumnOwningSubcolumn(const ColumnsDescription & columns, const String & name)
+/// A default expression cannot depend on the column it defines, so the defined column (`defined_column`, if not empty)
+/// is not considered an owner: e.g. in the default of `c Tuple(n Tuple(x UInt8))` the reference `c.n.x` is bound to
+/// the column `` `c.n` Tuple(x UInt8) `` if there is one. The defined column is returned only when no other column owns
+/// the subcolumn, so that such a self-reference can be detected (it can never be evaluated).
+std::optional<std::pair<String, String>> tryGetColumnOwningSubcolumn(
+    const ColumnsDescription & columns, const String & name, const String & defined_column)
 {
+    std::optional<std::pair<String, String>> defined_column_owner;
     for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
+        if (!defined_column.empty() && column_name == defined_column)
+        {
+            auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases), String(column_name));
+            if (column && column->type->tryGetSubcolumnType(subcolumn_name))
+                defined_column_owner.emplace(String(column_name), String(subcolumn_name));
+            continue;
+        }
+
         auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases), String(column_name));
         if (column && column->type->tryGetSubcolumnType(subcolumn_name))
             return std::pair{String(column_name), String(subcolumn_name)};
     }
-    return {};
+    return defined_column_owner;
 }
 
 namespace
@@ -192,7 +206,8 @@ void forEachUnboundIdentifier(ASTPtr & ast, Callback && callback)
 
 }
 
-std::vector<std::pair<String, String>> getReferencesToSubcolumns(const ASTPtr & expression, const ColumnsDescription & columns)
+std::vector<std::pair<String, String>> getReferencesToSubcolumns(
+    const ASTPtr & expression, const ColumnsDescription & columns, const String & defined_column)
 {
     std::vector<std::pair<String, String>> references;
     auto ast = expression->clone();
@@ -203,7 +218,7 @@ std::vector<std::pair<String, String>> getReferencesToSubcolumns(const ASTPtr & 
         if (columns.has(name))
             return;
 
-        if (auto owner = tryGetColumnOwningSubcolumn(columns, name))
+        if (auto owner = tryGetColumnOwningSubcolumn(columns, name, defined_column))
             references.emplace_back(name, std::move(owner->first));
     });
     return references;
@@ -223,7 +238,9 @@ namespace
 /// subcolumn, which the caller can extract only from the columns it was given, not from a generated one.
 /// Only a reference which is itself a column of the block is left as is.
 /// Identifiers bound to aliases or lambda parameters of the expression itself are not references to columns.
-void replaceReferencesToSubcolumnsOfMissingColumns(ASTPtr & ast, const Block & block, const ColumnsDescription & columns)
+/// `defined_column` is the column whose default expression it is: it does not own the references (see `tryGetColumnOwningSubcolumn`).
+void replaceReferencesToSubcolumnsOfMissingColumns(
+    ASTPtr & ast, const Block & block, const ColumnsDescription & columns, const String & defined_column)
 {
     forEachUnboundIdentifier(ast, [&](ASTPtr & identifier_ast, const ASTIdentifier & identifier)
     {
@@ -231,8 +248,9 @@ void replaceReferencesToSubcolumnsOfMissingColumns(ASTPtr & ast, const Block & b
         if (block.has(name) || columns.has(name))
             return;
 
-        auto owner = tryGetColumnOwningSubcolumn(columns, name);
-        if (!owner)
+        auto owner = tryGetColumnOwningSubcolumn(columns, name, defined_column);
+        /// A reference to a subcolumn of the defined column itself can never be evaluated: leave it as is.
+        if (!owner || owner->first == defined_column)
             return;
 
         auto subcolumn = makeASTFunction(
@@ -271,7 +289,7 @@ void addDefaultRequiredExpressionsRecursively(
     {
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
         auto column_default_expr = column_default->expression->clone();
-        replaceReferencesToSubcolumnsOfMissingColumns(column_default_expr, block, columns);
+        replaceReferencesToSubcolumnsOfMissingColumns(column_default_expr, block, columns, required_column_name);
 
         /// Our default may depend on columns with default expr which not present in block
         /// we have to add them to block too

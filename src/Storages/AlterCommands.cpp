@@ -110,9 +110,9 @@ namespace
 
 /// Throws if the default expression of the column `column_name` references a subcolumn of the column itself, e.g.
 /// `` `c.n.x` `` from inside `c Tuple(b UInt8, n Tuple(x UInt8))`. Such a default can never be evaluated. The owner
-/// of a subcolumn is chosen as the analyzer does it (see `tryGetColumnOwningSubcolumn`), from the final columns: a
-/// reference may be owned by another column with a dotted name (`c.n`) when the default is set, while a later
-/// `MODIFY COLUMN` of the same query changes the type of `c` and keeps the default, so that `c` owns it instead.
+/// of a subcolumn is chosen from the final columns (see `tryGetColumnOwningSubcolumn`): the column itself owns the
+/// reference only if no other column does, e.g. a column with a dotted name `` `c.n` Tuple(x UInt8) `` keeps owning
+/// `` `c.n.x` `` even after a `MODIFY COLUMN` changes the type of `c` so that it has such a subcolumn too.
 void checkDefaultDoesNotReferenceOwnSubcolumn(const ColumnsDescription & columns, const String & column_name)
 {
     auto column_default = columns.getDefault(column_name);
@@ -121,7 +121,7 @@ void checkDefaultDoesNotReferenceOwnSubcolumn(const ColumnsDescription & columns
 
     /// Identifiers bound to aliases or lambda parameters of the expression itself, e.g. `` (1 AS `c.a`) + `c.a` ``,
     /// are not references to subcolumns.
-    for (const auto & [name, owner] : getReferencesToSubcolumns(column_default->expression, columns))
+    for (const auto & [name, owner] : getReferencesToSubcolumns(column_default->expression, columns, column_name))
     {
         if (owner == column_name)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,

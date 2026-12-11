@@ -12,6 +12,7 @@
 9
 id	UInt8	
 c.n	Tuple(x UInt8)	
-c	Tuple(b UInt8, m Tuple(x UInt8))	
+c	Tuple(b UInt8, n Tuple(x UInt8))	tuple(`c.n.x`, defaultValueOfTypeName(\'Tuple(x UInt8)\'))
 1	(7)	(7,(0))
 1	(7)	(7,(0))
+2	(8)	(8,(0))
