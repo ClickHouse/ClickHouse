@@ -5,6 +5,7 @@
 #include <Storages/RabbitMQ/RabbitMQConsumer.h>
 #include <Storages/RabbitMQ/StorageRabbitMQ.h>
 
+#include <mutex>
 #include <optional>
 
 
@@ -37,6 +38,8 @@ public:
     Chunk generate() override;
 
     bool hasPendingMessages() const { return consumer && consumer->hasPendingMessages(); }
+    /// Held by the commit after the block was inserted.
+    [[nodiscard]] std::unique_lock<std::mutex> lockConsumer() { return consumer ? consumer->lockForUse() : std::unique_lock<std::mutex>{}; }
     bool needChannelUpdate();
     void updateChannel();
     bool sendAck();
@@ -87,7 +90,7 @@ private:
         std::optional<UInt64> cancel_epoch_ = {},
         bool wait_on_worker_ = false);
 
-    Chunk generateImpl();
+    Chunk generateImpl(std::unique_lock<std::mutex> & consumer_lock);
 
     /// Absolute budget bounding the whole self-driving REFRESH cycle: the flush interval when set, else
     /// a finite default (the flush interval may be 0, i.e. no per-cycle time budget).

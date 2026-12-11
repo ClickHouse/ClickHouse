@@ -16,7 +16,7 @@ import requests
 from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import TSV
-from . import poll_direct_select_result
+from . import broker_heartbeat, poll_direct_select_result, rabbitmq_connections, rabbitmq_queue_messages, rabbitmqctl
 
 pytestmark = pytest.mark.timeout(1200)
 
@@ -985,6 +985,91 @@ def test_rabbitmq_insert_reuses_producer_connection(rabbitmq_cluster, db, unique
         wait_for(lambda: not connections(), "connections are left after the table is dropped")
     finally:
         rabbitmqctl("delete_vhost", unique)
+
+
+def test_rabbitmq_heartbeats(rabbitmq_cluster, db, unique):
+    # The consumer negotiates the heartbeat timeout of the broker and sends heartbeats while it waits for messages and
+    # while it is idle, so the broker closes the connection of a frozen server and delivers its messages again.
+    def wait_for(condition, description):
+        deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+        while not condition():
+            assert time.monotonic() < deadline, description
+            time.sleep(0.5)
+
+    def connections():
+        return rabbitmq_connections(rabbitmq_cluster, unique)
+
+    def queue_messages():
+        return rabbitmq_queue_messages(rabbitmq_cluster, unique)
+
+    def publish(keys):
+        credentials = pika.PlainCredentials("root", "clickhouse")
+        connection = pika.BlockingConnection(
+            pika.ConnectionParameters(rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, unique, credentials)
+        )
+        channel = connection.channel()
+        for key in keys:
+            channel.basic_publish(exchange=unique, routing_key="", body=json.dumps({"key": key}))
+        connection.close()
+
+    rabbitmqctl(rabbitmq_cluster, "add_vhost", unique)
+    try:
+        rabbitmqctl(rabbitmq_cluster, "set_permissions", "-p", unique, "root", ".*", ".*", ".*")
+        with broker_heartbeat(rabbitmq_cluster, 5):
+            instance.query(
+                f"""
+                CREATE TABLE {db}.rabbitmq (key UInt64)
+                    ENGINE = RabbitMQ
+                    SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                             rabbitmq_vhost = '{unique}',
+                             rabbitmq_exchange_name = '{unique}',
+                             rabbitmq_queue_base = '{unique}',
+                             rabbitmq_format = 'JSONEachRow',
+                             rabbitmq_max_block_size = 20,
+                             rabbitmq_flush_interval_ms = 600000;
+                CREATE TABLE {db}.view (key UInt64)
+                    ENGINE = MergeTree ORDER BY key;
+                """
+            )
+            publish(range(10))
+            # The source keeps waiting for a full block and holds the messages unacknowledged.
+            instance.query(f"CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key FROM {db}.rabbitmq")
+            wait_for(lambda: queue_messages() == (0, 10), "the messages were not delivered")
+
+            wait_for(lambda: len(connections()) == 1, "expected only the connection of the consumer")
+            ((connection_name, timeout),) = connections().items()
+            assert timeout == 5
+
+            # The broker closes a connection that sends nothing for two heartbeat timeouts.
+            deadline = time.monotonic() + 20
+            while True:
+                last = time.monotonic() >= deadline
+                assert queue_messages() == (0, 10)
+                assert connections() == {connection_name: 5}
+                if last:
+                    break
+                time.sleep(1)
+
+            # A frozen server sends no heartbeats: the broker closes its connection and delivers the messages again.
+            with rabbitmq_cluster.pause_container("instance"):
+                wait_for(lambda: queue_messages() == (10, 0), "the messages of the frozen server were not returned to the queue")
+
+            # The server discards the block of the closed connection, so the messages are inserted once.
+            publish(range(10, 20))
+            wait_for(lambda: int(instance.query(f"SELECT count() FROM {db}.view")) >= 20, "the messages were not inserted")
+            assert instance.query(f"SELECT count(), uniqExact(key) FROM {db}.view") == "20\t20\n"
+            wait_for(lambda: queue_messages() == (0, 0), "the messages were not acknowledged")
+
+            # An idle consumer keeps its connection.
+            instance.query(f"DROP TABLE {db}.consumer SYNC")
+            ((connection_name, timeout),) = connections().items()
+            assert timeout == 5
+            time.sleep(20)
+            assert connections() == {connection_name: 5}
+
+            instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
+    finally:
+        rabbitmqctl(rabbitmq_cluster, "delete_vhost", unique)
 
 
 def test_rabbitmq_insert_headers_exchange(rabbitmq_cluster, db, unique):

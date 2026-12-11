@@ -9,6 +9,7 @@ import pika
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from . import broker_heartbeat, rabbitmq_connections, rabbitmq_queue_messages, rabbitmqctl
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -824,3 +825,71 @@ def test_refresh_drains_backlog_with_single_broker_worker(rabbitmq_cluster):
     node.query(f"SYSTEM REFRESH test.{table}")
     wait_dst_count(table, 40, node=node)
     assert_dst_count_stable(table, 40, seconds=3, node=node)
+
+
+def test_slow_view_does_not_duplicate_with_single_broker_worker(rabbitmq_cluster):
+    # A materialized view slower than the heartbeat timeout of the broker must not make the broker close the connection
+    # of the consumer before the block is acknowledged, which would deliver and insert the block again. The streaming
+    # task occupies the only message-broker worker meanwhile, so only the streaming thread itself sends heartbeats.
+    node = single_worker_instance
+    vhost = "heartbeat_slow_view"
+
+    def wait_for(condition, description, timeout):
+        deadline = time.monotonic() + timeout
+        while not condition():
+            assert time.monotonic() < deadline, description
+            time.sleep(0.5)
+
+    rabbitmqctl(rabbitmq_cluster, "add_vhost", vhost)
+    try:
+        rabbitmqctl(rabbitmq_cluster, "set_permissions", "-p", vhost, "root", ".*", ".*", ".*")
+        with broker_heartbeat(rabbitmq_cluster, 5):
+            node.query(
+                f"""
+                CREATE TABLE test.rabbit_src (key UInt64)
+                    ENGINE = RabbitMQ
+                    SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                             rabbitmq_vhost = '{vhost}',
+                             rabbitmq_exchange_name = 'slow_view',
+                             rabbitmq_queue_base = 'slow_view',
+                             rabbitmq_format = 'JSONEachRow',
+                             rabbitmq_max_block_size = 1,
+                             rabbitmq_flush_interval_ms = 100;
+
+                CREATE TABLE test.rabbit_dst (key UInt64, delay UInt8)
+                    ENGINE = MergeTree ORDER BY key;
+
+                CREATE MATERIALIZED VIEW test.rabbit_mv TO test.rabbit_dst AS
+                    SELECT key, sleep(20) AS delay FROM test.rabbit_src
+                    SETTINGS function_sleep_max_microseconds_per_block = 30000000;
+                """
+            )
+
+            credentials = pika.PlainCredentials("root", "clickhouse")
+            connection = pika.BlockingConnection(
+                pika.ConnectionParameters(rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, vhost, credentials)
+            )
+            channel = connection.channel()
+            channel.confirm_delivery()
+            channel.basic_publish(exchange="slow_view", routing_key="", body=json.dumps({"key": 1}))
+            connection.close()
+            start = time.monotonic()
+
+            wait_for(
+                lambda: list(rabbitmq_connections(rabbitmq_cluster, vhost).values()) == [5],
+                "expected only the connection of the consumer, with heartbeats",
+                timeout=60,
+            )
+            connections = rabbitmq_connections(rabbitmq_cluster, vhost)
+
+            wait_for(lambda: int(node.query("SELECT count() FROM test.rabbit_dst")) >= 1, "the message was not inserted", timeout=90)
+            # Longer than two heartbeat timeouts, after which the broker closes a connection that sends nothing.
+            assert time.monotonic() - start >= 20
+            wait_for(lambda: rabbitmq_queue_messages(rabbitmq_cluster, vhost) == (0, 0), "the message was not acknowledged", timeout=60)
+
+            assert int(node.query("SELECT count() FROM test.rabbit_dst")) == 1
+            assert rabbitmq_connections(rabbitmq_cluster, vhost) == connections
+
+            node.query("DROP TABLE test.rabbit_mv SYNC; DROP TABLE test.rabbit_dst SYNC; DROP TABLE test.rabbit_src SYNC;")
+    finally:
+        rabbitmqctl(rabbitmq_cluster, "delete_vhost", vhost)

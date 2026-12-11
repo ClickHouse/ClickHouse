@@ -239,7 +239,7 @@ private:
     size_t pos = 0;
 };
 
-/// A lost peer is detected by the kernel, also while the connection is not used: AMQP heartbeats are disabled.
+/// A lost peer is detected by the kernel, also while the connection is not used.
 /// After a minute of silence it is probed every 10 seconds, and declared dead after 6 unanswered probes.
 void enableKeepAlive(Poco::Net::StreamSocket & socket)
 {
@@ -602,6 +602,9 @@ void Connection::flushOutput()
         }
     }
 
+    if (!output.empty())
+        last_sent = Clock::now();
+
     /// A connection can stay in the pool of idle producer connections for long, so it does not keep a large buffer.
     if (output.capacity() > 2 * OUTPUT_BUFFER_SIZE)
         String().swap(output);
@@ -609,11 +612,35 @@ void Connection::flushOutput()
         output.clear();
 }
 
+void Connection::sendHeartbeatIfNeeded()
+{
+    if (!heartbeat_interval || !error.empty())
+        return;
+
+    if (Clock::now() - last_sent < heartbeat_half_interval)
+        return;
+
+    try
+    {
+        sendFrame(FRAME_HEARTBEAT, 0, {});
+        flushOutput();
+    }
+    catch (...)
+    {
+        if (error.empty())
+            error = getCurrentExceptionMessage(false);
+        throw;
+    }
+}
+
 bool Connection::waitForInput(Clock::time_point deadline)
 {
     static constexpr size_t READ_SIZE = 65536;
     while (input_pos == input.size())
     {
+        /// Every read waits here, so heartbeats are sent also while a long call reads.
+        sendHeartbeatIfNeeded();
+
         input.resize(READ_SIZE);
         input_pos = 0;
         const int rc = socket->receiveBytes(input.data(), static_cast<int>(READ_SIZE));
@@ -629,8 +656,14 @@ bool Connection::waitForInput(Clock::time_point deadline)
         if (rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_WRITE)
             mode = Poco::Net::Socket::SELECT_WRITE;
 #endif
-        const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
-        if (remaining <= 0 || !socket->poll(Poco::Timespan(remaining), mode | Poco::Net::Socket::SELECT_ERROR))
+        /// Wakes up in time to send the next heartbeat, and then waits again.
+        auto wait_until = deadline;
+        if (heartbeat_interval && error.empty())
+            wait_until = std::min(deadline, last_sent + heartbeat_half_interval);
+        const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(wait_until - Clock::now()).count();
+        if (remaining > 0 && socket->poll(Poco::Timespan(remaining), mode | Poco::Net::Socket::SELECT_ERROR))
+            continue;
+        if (Clock::now() >= deadline)
             return false;
     }
     return true;
@@ -681,6 +714,7 @@ Connection::Frame Connection::receiveFrameOrThrow(Clock::time_point deadline)
     if (static_cast<UInt8>(end) != FRAME_END)
         fail(fmt::format("invalid frame end octet 0x{:02x}", static_cast<UInt32>(static_cast<UInt8>(end))));
 
+    last_received = Clock::now();
     return frame;
 }
 
@@ -864,7 +898,13 @@ bool Connection::processIncoming(Poco::Timespan timeout)
             continue;
         }
 
-        if (std::chrono::steady_clock::now() >= deadline)
+        /// The broker sends heartbeats too. Its silence for two intervals means that the connection is lost.
+        /// Checked only when nothing is there to read, as a connection that was not used for a while has unread heartbeats.
+        const auto now = Clock::now();
+        if (heartbeat_interval && now - last_received > 2 * std::chrono::seconds(heartbeat_interval))
+            fail(fmt::format("no data was received for {} seconds", 2 * heartbeat_interval));
+
+        if (now >= deadline)
             return false;
     }
 }
@@ -965,16 +1005,20 @@ void Connection::handshake()
         Reader reader(tune.arguments);
         reader.readShort(); /// channel max
         const UInt32 proposed_frame_max = reader.readLong();
+        const UInt16 proposed_heartbeat = reader.readShort();
 
         /// 0 means no limit, but a frame must fit into memory.
         frame_max = std::clamp(proposed_frame_max, MIN_FRAME_SIZE, MAX_FRAME_SIZE);
 
+        heartbeat_interval = settings.heartbeats ? proposed_heartbeat : 0;
+        heartbeat_half_interval = std::chrono::milliseconds(UInt64(heartbeat_interval) * 500);
+        last_sent = last_received = Clock::now();
+
         String arguments;
         writeShort(arguments, 1); /// channel max: one channel is used.
         writeLong(arguments, frame_max);
-        /// Heartbeats are disabled: without a thread of its own the client cannot send them while it is not used,
-        /// and the broker would close the connection of a consumer whose block a slow materialized view processes.
-        writeShort(arguments, 0);
+        /// The broker uses this value, 0 disables heartbeats.
+        writeShort(arguments, heartbeat_interval);
         sendMethod(0, Class::CONNECTION, ConnectionMethod::TUNE_OK, arguments);
     }
 
@@ -998,6 +1042,9 @@ void Connection::openChannel()
 
 void Connection::close(Poco::Timespan timeout)
 {
+    /// No heartbeat follows `connection.close`.
+    heartbeat_interval = 0;
+
     if (error.empty())
     {
         try
@@ -1223,6 +1270,11 @@ std::optional<Delivery> Connection::receiveDelivery(Poco::Timespan timeout)
                 error = getCurrentExceptionMessage(false);
             throw;
         }
+    }
+    else
+    {
+        /// Taking buffered deliveries does not read, which would send heartbeats otherwise.
+        sendHeartbeatIfNeeded();
     }
 
     if (deliveries.empty())
