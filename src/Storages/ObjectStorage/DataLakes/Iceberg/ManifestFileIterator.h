@@ -111,8 +111,10 @@ public:
         std::shared_ptr<const DB::KeyDescription> partition_key;
     };
 
-    /// `legacy_schema_scope_` is the one of the metadata.json that the manifest is read for, see
-    /// `IcebergSchemaProcessor::LegacySchemaScope`. Without it, a manifest that names no schema is not read with the legacy `schema`.
+    /// `table_format_version_` is the `format-version` of the metadata.json that the manifest is read for: a manifest whose
+    /// own format version is newer is refused.
+    /// `legacy_schema_scope_` is the one of the same metadata.json, see `IcebergSchemaProcessor::LegacySchemaScope`.
+    /// Without it, a manifest that names no schema is not read with the legacy `schema`.
     static std::shared_ptr<ManifestFileIterator> create(
         std::shared_ptr<AvroForIcebergDeserializer> manifest_file_deserializer,
         const IcebergPathFromMetadata & path_to_manifest_file,
@@ -125,6 +127,7 @@ public:
         DB::ContextPtr context,
         std::shared_ptr<const ActionsDAG> filter_dag_,
         Int32 table_snapshot_schema_id_,
+        Int32 table_format_version_,
         IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope_ = nullptr,
         std::shared_ptr<SharedManifestFilesPruners> shared_pruners_ = nullptr);
 

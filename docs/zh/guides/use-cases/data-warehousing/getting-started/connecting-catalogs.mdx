@@ -8,11 +8,9 @@ keywords: ['数据湖', '湖仓', '数据目录', 'glue', 'unity', 'rest', 'lake
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
-
 在[上一节](/zh/guides/use-cases/data-warehousing/getting-started/querying-directly)中，你通过直接传入存储路径来查询开放表格式。实际使用中，大多数组织都会通过**数据目录**管理表元数据——也就是一个集中式注册中心，用于跟踪表的位置、schema 和分区。当你使用 [`DataLakeCatalog`](/zh/reference/engines/database-engines/datalake) 数据库引擎将 ClickHouse 连接到某个目录时，整个目录都会作为一个 ClickHouse 数据库对外暴露。目录中的每张表都会自动显示出来，并且都可以使用完整的 ClickHouse SQL 进行查询——无需知道各个表的具体路径，也无需为每张表单独管理凭证。
 
-本指南将逐步介绍如何连接到 [Databricks Unity Catalog](https://www.databricks.com/product/unity-catalog)。ClickHouse 还支持以下目录——完整设置说明请参阅各自的参考指南：
+本指南将逐步介绍如何连接到 [Databricks Unity catalog](https://www.databricks.com/product/unity-catalog)。ClickHouse 还支持以下目录——完整设置说明请参阅各自的参考指南：
 
 | 目录                   | 参考指南                                                                        |
 | -------------------- | --------------------------------------------------------------------------- |
@@ -23,25 +21,19 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 | Microsoft OneLake    | [Fabric OneLake](/zh/guides/use-cases/data-warehousing/onelake-catalog)        |
 | SeaweedFS            | [SeaweedFS catalog](/zh/guides/use-cases/data-warehousing/seaweedfs-catalog)   |
 
-<div id="connecting-to-unity-catalog">
-  ## 连接到 Unity Catalog
-</div>
+## 连接到 Unity catalog {#connecting-to-unity-catalog}
 
-<BetaBadge />
+为便于演示，我们将使用 Unity catalog。
 
-为便于演示，我们将使用 Unity Catalog。
+[Databricks Unity catalog](https://www.databricks.com/product/unity-catalog) 为 Databricks 湖仓中的数据提供集中式治理。
 
-[Databricks Unity Catalog](https://www.databricks.com/product/unity-catalog) 为 Databricks 湖仓中的数据提供集中式治理。
-
-Databricks 的湖仓支持多种数据格式。借助 ClickHouse，你可以查询使用外部存储位置的 Unity Catalog Delta 表和 Iceberg 表。
+Databricks 的湖仓支持多种数据格式。借助 ClickHouse，你可以查询使用外部存储位置的 Unity catalog Delta 表和 Iceberg 表。
 
 <Note>
-  此集成当前仅支持 AWS。不支持位于 Databricks 托管存储上的表，因为 Unity Catalog 不会为这些位置提供凭证下发。详情请参阅 [Unity Catalog reference](/zh/guides/use-cases/data-warehousing/unity-catalog)。
+  此集成当前仅支持 AWS。不支持位于 Databricks 托管存储上的表，因为 Unity catalog 不会为这些位置提供凭证下发。详情请参阅 [Unity catalog reference](/zh/guides/use-cases/data-warehousing/unity-catalog)。
 </Note>
 
-<div id="configuring-unity-in-databricks">
-  ### 在 Databricks 中配置 Unity
-</div>
+### 在 Databricks 中配置 Unity {#configuring-unity-in-databricks}
 
 要让 ClickHouse 能与 Unity Catalog 交互，您需要确保 Unity Catalog 已配置为允许外部读取器访问。可按照[“启用 Unity Catalog 的外部数据访问”](https://docs.databricks.com/aws/en/external-access/admin)指南进行配置。
 
@@ -53,19 +45,19 @@ Databricks 的湖仓支持多种数据格式。借助 ClickHouse，你可以查�
 
 * 对于 Delta 客户端，请使用个人访问令牌 ([PAT](https://docs.databricks.com/aws/en/dev-tools/auth/pat)) 。
 
-<div id="connect-catalog">
-  ### 连接到目录
-</div>
+### 连接到目录 {#connect-catalog}
 
-有了凭据后，您可以连接到相应的端点，查询 Iceberg 或 Delta 表。
+有了凭证后，您可以连接到相应的端点，查询 Iceberg 或 Delta 表。
+
+<Note>
+  自版本 26.12 起，这些目录默认已启用。在更早的版本中，或当 `compatibility` 设置被设为早于 26.12 的版本时，请在运行 Delta 示例之前执行 `SET allow_database_unity_catalog = 1;`，并在运行 Iceberg 示例之前执行 `SET allow_database_iceberg = 1;`。
+</Note>
 
 <Tabs>
   <Tab title="Delta">
-    应使用 [Unity 目录](/zh/guides/use-cases/data-warehousing/unity-catalog) 访问 Delta 格式的数据。
+    应使用 [Unity catalog](/zh/guides/use-cases/data-warehousing/unity-catalog) 访问 Delta 格式的数据。
 
     ```sql
-    SET allow_experimental_database_unity_catalog = 1;
-
     CREATE DATABASE unity
     ENGINE = DataLakeCatalog('https://<workspace-id>.cloud.databricks.com/api/2.1/unity-catalog')
     SETTINGS warehouse = 'CATALOG_NAME', catalog_credential = '<PAT>', catalog_type = 'unity';
@@ -74,8 +66,6 @@ Databricks 的湖仓支持多种数据格式。借助 ClickHouse，你可以查�
 
   <Tab title="Iceberg">
     ```sql
-    SET allow_database_iceberg = 1;
-
     CREATE DATABASE unity
     ENGINE = DataLakeCatalog('https://<workspace-id>.cloud.databricks.com/api/2.1/unity-catalog/iceberg-rest')
     SETTINGS catalog_type = 'rest', catalog_credential = '<client-id>:<client-secret>', warehouse = 'workspace',
@@ -84,9 +74,7 @@ Databricks 的湖仓支持多种数据格式。借助 ClickHouse，你可以查�
   </Tab>
 </Tabs>
 
-<div id="list-tables">
-  ### 列出表
-</div>
+### 列出表 {#list-tables}
 
 与您的目录建立连接后，您就可以列出其中的表。
 
@@ -103,9 +91,7 @@ SHOW TABLES FROM unity
 31 rows in set.
 ```
 
-<div id="exploring-table-schemas">
-  ### 探索表 schema
-</div>
+### 探索表 schema {#exploring-table-schemas}
 
 我们可以使用标准的 `SHOW CREATE TABLE` 命令来查看这些表的创建方式。
 
@@ -145,9 +131,7 @@ CREATE TABLE unity.`icebench.single_day_log`
 ENGINE = Iceberg('s3://...')
 ```
 
-<div id="querying-a-table">
-  ### 查询表
-</div>
+### 查询表 {#querying-a-table}
 
 支持所有 ClickHouse 函数。同样，命名空间和表名都应使用反引号括起来。
 

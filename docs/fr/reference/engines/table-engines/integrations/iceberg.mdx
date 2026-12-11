@@ -15,7 +15,7 @@ doc_type: 'reference'
   Le moteur de table Iceberg est disponible, mais peut présenter des limitations. ClickHouse n&#39;a pas été conçu à l&#39;origine pour prendre en charge des tables dont le schéma change en externe, ce qui peut affecter le fonctionnement du moteur de table Iceberg. Par conséquent, certaines fonctionnalités qui marchent avec des tables classiques peuvent être indisponibles ou ne pas fonctionner correctement, en particulier avec l&#39;ancien analyseur.
 </Warning>
 
-Ce moteur fournit une intégration *de données* avec des tables Apache [Iceberg](https://iceberg.apache.org/) sur Amazon S3, Azure, HDFS et en stockage local.
+Ce moteur fournit une intégration *de données* avec des tables Apache [Iceberg](https://iceberg.apache.org/) sur Amazon S3, Azure, Google Cloud Storage, HDFS et en stockage local.
 
 ## Créer une table {#create-table}
 
@@ -71,7 +71,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## Alias {#aliases}
 
-Le moteur de table `Iceberg` détecte automatiquement le backend de stockage en fonction du paramètre `disk` et redirige vers `IcebergS3`, `IcebergAzure` ou `IcebergLocal` selon le cas. Lorsqu&#39;aucun `disk` n&#39;est spécifié, l&#39;implémentation `IcebergS3` est utilisée par défaut.
+Le moteur de table `Iceberg` détecte automatiquement le backend de stockage en fonction du paramètre `disk` et redirige vers `IcebergS3`, `IcebergAzure` ou `IcebergLocal` selon le cas. Un disque [Google Cloud Storage](/fr/operations/storing-data#native-gcs-storage) natif est également pris en charge, mais n&#39;est joignable que par ce biais : il n&#39;existe pas de moteur `IcebergGCS` dédié, et `IcebergS3` utilise quant à lui l&#39;API XML compatible S3. Lorsqu&#39;aucun `disk` n&#39;est spécifié, l&#39;implémentation `IcebergS3` est utilisée par défaut.
 
 ## Types de données {#data-types}
 
@@ -189,8 +189,7 @@ ClickHouse prend en charge la lecture des tables Iceberg utilisant les méthodes
 * [Suppressions par égalité](https://iceberg.apache.org/spec/#equality-delete-files) (prises en charge à partir de la version 25.8+)
 * [Vecteurs de suppression](https://iceberg.apache.org/spec/#deletion-vectors) (introduits dans la version 3)
 
-La prise en charge des vecteurs de suppression est en lecture seule. ClickHouse n&#39;écrit, ne met à jour ni ne compacte les vecteurs de suppression.
-`ALTER TABLE ... DELETE` et `ALTER TABLE ... UPDATE` ne sont pas pris en charge pour les tables Iceberg au format version 3.
+`ALTER TABLE ... DELETE` et `ALTER TABLE ... UPDATE` nécessitent un format d&#39;écriture `Parquet` et des fichiers de données `Parquet` dans l&#39;instantané actuel. Pour les tables en format-version 2, ces commandes écrivent des fichiers de suppression par position. Pour les tables en format-version 3, elles écrivent des vecteurs de suppression, car le format-version 3 interdit la création de nouveaux fichiers de suppression par position. Un snapshot contient au plus un vecteur de suppression par fichier de données. Par conséquent, une mutation portant sur un fichier de données qui comporte déjà des lignes supprimées écrit un nouveau vecteur de suppression regroupant toutes ces lignes, y compris celles supprimées par les fichiers de suppression par position d&#39;une table mise à niveau depuis le format-version 2, puis supprime le vecteur de suppression précédent. Les lignes modifiées par `ALTER TABLE ... UPDATE` conservent leur `_row_id`. ClickHouse ne compacte pas les vecteurs de suppression.
 
 ### Utilisation de base {#basic-usage}
 
@@ -365,16 +364,17 @@ Lors de l’utilisation du moteur de table `Iceberg` dans ClickHouse, le systèm
 
 ### Sélection du fichier le plus récent {#most-recent-file}
 
-Après avoir identifié les fichiers candidats à l’aide des règles ci-dessus, le système détermine lequel est le plus récent :
+Après avoir identifié les fichiers candidats à l’aide des règles ci-dessus, le système détermine lequel est le plus récent :
 
-* Si `iceberg_recent_metadata_file_by_last_updated_ms_field` est activé :
+* Si `iceberg_recent_metadata_file_by_last_updated_ms_field` est activé :
   * Le fichier ayant la valeur `last-updated-ms` la plus élevée est sélectionné
 
-* Sinon :
+* Sinon :
   * Le fichier ayant le numéro de version le plus élevé est sélectionné
   * (La version apparaît sous la forme `V` dans les noms de fichier au format `V.metadata.json` ou `V-uuid.metadata.json`)
+  * Lors de la lecture, tout fichier dont le nom ne comporte pas de numéro de version (c’est-à-dire un nom autre que `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` ou `<N>-<uuid>.metadata.json`) est ignoré
 
-**Remarque** : Tous les paramètres mentionnés (sauf indication contraire explicite) sont des paramètres au niveau du moteur et doivent être spécifiés lors de la création de la table, comme indiqué ci-dessous :
+**Remarque** : Tous les paramètres mentionnés (sauf indication contraire explicite) sont des paramètres au niveau du moteur et doivent être spécifiés lors de la création de la table, comme indiqué ci-dessous :
 
 ```sql
 CREATE TABLE example_table ENGINE = Iceberg(
@@ -382,7 +382,7 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ) SETTINGS iceberg_metadata_table_uuid = '6f6f6407-c6a5-465f-a808-ea8900e35a38';
 ```
 
-**Remarque** : Bien que les catalogues Iceberg gèrent généralement la résolution des métadonnées, le moteur de table `Iceberg` de ClickHouse interprète directement les fichiers stockés dans S3 comme des tables Iceberg, d’où l’importance de comprendre ces règles de résolution.
+**Remarque** : Bien que les catalogues Iceberg gèrent généralement la résolution des métadonnées, le moteur de table `Iceberg` de ClickHouse interprète directement les fichiers stockés dans S3 comme des tables Iceberg, d’où l’importance de comprendre ces règles de résolution.
 
 ## Cache de données {#data-cache}
 
@@ -391,6 +391,17 @@ Le moteur de table `Iceberg` et la fonction de table correspondante prennent en 
 ## Cache de métadonnées {#metadata-cache}
 
 Le moteur de table et la fonction de table `Iceberg` prennent en charge un cache de métadonnées qui stocke des informations sur les fichiers manifeste, la liste de manifestes et le JSON de métadonnées. Le cache est stocké en mémoire. Cette fonctionnalité est contrôlée par le paramètre `use_iceberg_metadata_files_cache`, qui est activé par défaut.
+
+## Truncate {#truncate}
+
+ClickHouse prend en charge `TRUNCATE TABLE` pour les tables Iceberg. Le schéma de table est conservé et toutes les lignes visibles sont effacées. Aucun fichier n’est supprimé du stockage d’objet : nous créons à la place un fichier de métadonnées vide qui conserve le schéma de table. Pour une table adossée à un catalogue, le nouveau fichier de métadonnées est validé de manière atomique via le catalogue ; pour une table lue directement depuis le stockage d’objet, il est écrit en même temps que l’indice de version.
+
+Cette opération nécessite `allow_insert_into_iceberg = 1`. Ce paramètre s’appelait `allow_experimental_insert_into_iceberg` avant de passer en bêta dans la version 26.2, et cet ancien nom reste utilisable comme alias.
+
+`TRUNCATE` est refusé dans deux cas. Dans chacun d’eux, le nouveau fichier de métadonnées ne serait pas celui que résolvent les lecteurs, si bien que la troncature resterait invisible :
+
+* La table n’est pas adossée à un catalogue et fixe un fichier de métadonnées avec `iceberg_metadata_file_path`. Une telle table est gelée sur ce fichier de métadonnées afin de permettre le voyage dans le temps et des lectures reproductibles.
+* La racine de la table a été déduite comme un descendant strict du chemin interrogé, c’est-à-dire que le répertoire réel de la table se trouve sous le chemin utilisé lors de la création de la table. Créez plutôt la table directement sur le répertoire de la table.
 
 ## Préchargement asynchrone des métadonnées {#async-metadata-prefetch}
 
@@ -425,9 +436,9 @@ SETTINGS iceberg_metadata_staleness_ms=120000
 Les paramètres stockés uniquement dans la définition de table, et non dans les métadonnées Iceberg, peuvent être modifiés sur une table existante à l&#39;aide de `ALTER TABLE ... MODIFY SETTING` et `ALTER TABLE ... RESET SETTING` :
 
 * le lookup du fichier de métadonnées : `iceberg_use_version_hint`, `iceberg_recent_metadata_file_by_last_updated_ms_field` et `iceberg_metadata_async_prefetch_period_ms` ;
-* le compactage en arrière-plan et le nettoyage qui le suit : `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction` (ou son alias `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_compaction_max_rows_in_data_file`, `iceberg_compaction_max_bytes_in_data_file`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction` et `iceberg_data_file_size_upper_threshold_compaction`.
+* le compactage en arrière-plan et le nettoyage qui le suit : `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction` (ou son alias `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge` et `iceberg_compaction_max_rows_to_merge`.
 
-Les nouvelles valeurs s&#39;appliquent aux requêtes suivantes et sont stockées dans la définition de table. Les jobs en arrière-plan de la table sont arrêtés pendant la modification des paramètres, puis relancés avec les nouveaux paramètres : ainsi, désactiver `allow_experimental_iceberg_compaction` arrête le compactage en arrière-plan de la table, et l&#39;activer le démarre. Les autres paramètres ne sont pas modifiables, et une modification de paramètres ne peut pas être combinée à d&#39;autres commandes `ALTER` au sein d&#39;une même requête. Les tables d&#39;une base de données `DataLakeCatalog` ne permettent pas de modifier les paramètres.
+Les nouvelles valeurs s&#39;appliquent aux requêtes suivantes et sont stockées dans la définition de table. Les jobs en arrière-plan de la table sont arrêtés pendant la modification des paramètres, puis relancés avec les nouveaux paramètres : ainsi, désactiver `allow_experimental_iceberg_compaction` arrête le compactage en arrière-plan de la table, et l&#39;activer le démarre. Les autres paramètres ne sont pas modifiables, et une modification de paramètres ne peut pas être combinée à d&#39;autres commandes `ALTER` au sein d&#39;une même requête. Les tables d&#39;une base de données `DataLakeCatalog` n&#39;ont pas de définition de table propre : ces paramètres propres à la table ne peuvent donc pas être modifiés. Seuls les paramètres que la base de données applique à toutes les tables peuvent être modifiés avec `ALTER DATABASE ... MODIFY SETTING` ; voir [paramètres de la table](/fr/engines/database-engines/datalakecatalog#table-settings).
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;

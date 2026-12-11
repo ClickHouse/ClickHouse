@@ -1,10 +1,12 @@
 #pragma once
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
 #include <Core/ResultColumnOrigin.h>
 #include <Formats/FormatSettingsEnums.h>
+#include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 #include <base/unit.h>
 
@@ -357,6 +359,7 @@ struct FormatSettings : FormatSettingsEnums
         bool skip_columns_with_unsupported_types_in_schema_inference = false;
         bool case_insensitive_column_matching = false;
         bool filter_push_down = true;
+        bool skip_prewhere_for_matching_row_groups = true;
         bool bloom_filter_push_down = true;
         size_t dictionary_filter_push_down = 1024 * 1024;
         size_t footer_read_size = 0;
@@ -374,6 +377,8 @@ struct FormatSettings : FormatSettingsEnums
         UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
         size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
         size_t local_read_min_bytes_for_seek = 8192;
+        size_t filesystem_cache_min_bytes_for_seek = 8192;
+        size_t filesystem_cache_min_column_chunk_bytes_for_page_read = 4ul << 20;
         size_t memory_low_watermark = 2ul << 20;
         size_t memory_high_watermark = 4ul << 30;
 
@@ -408,6 +413,12 @@ struct FormatSettings : FormatSettingsEnums
         bool write_file_logical_type = false;
         size_t max_dictionary_size = 1024 * 1024;
     } parquet{};
+
+    struct PCAP
+    {
+        UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
+        size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
+    } pcap{};
 
     struct Pretty
     {
@@ -503,6 +514,8 @@ struct FormatSettings : FormatSettingsEnums
         std::string format_schema_path;
         bool is_server = false;
         std::string output_format_schema;
+        /// Runs the schema query of `format_schema_source = 'query'` when the thread has no user.
+        ContextPtr definer_context;
     } schema{};
 
     struct
@@ -561,6 +574,10 @@ struct FormatSettings : FormatSettingsEnums
         bool preserve_order = false;
         size_t max_block_size = DEFAULT_BLOCK_SIZE;
         bool output_string_as_string = true;
+        VortexCompression output_compression = VortexCompression::DEFAULT;
+        /// The presets of single columns, which replace `output_compression` for them. The output format
+        /// parses their names, because `getFormatSettings` runs for every query and must not throw on them.
+        VectorWithMemoryTracking<std::pair<String, String>> output_compression_by_column;
     } vortex{};
 
     struct CapnProto
@@ -595,6 +612,25 @@ struct FormatSettings : FormatSettingsEnums
 
     struct
     {
+        ChartType type = ChartType::Auto;
+        ChartOutput output = ChartOutput::Auto;
+        String x;
+        String y;
+        String series;
+        String value;
+        String title;
+        /// In characters and lines, for the text.
+        UInt64 text_width = 0;
+        UInt64 text_height = 0;
+        /// In pixels, for the image.
+        UInt64 image_width = 0;
+        UInt64 image_height = 0;
+        UInt64 grid_size = 0;
+        UInt64 max_rows = 1000000;
+    } chart{};
+
+    struct
+    {
         UInt64 max_batch_size = DEFAULT_BLOCK_SIZE;
         String table_name = "table";
         bool include_column_names = true;
@@ -607,6 +643,17 @@ struct FormatSettings : FormatSettingsEnums
         String input_table_name;
         String output_table_name = "table";
     } sqlite{};
+
+    struct
+    {
+        String sheet;
+        String range;
+        /// Not set means automatic detection.
+        std::optional<bool> header;
+        bool skip_empty_rows = true;
+        String output_sheet_name = "Sheet1";
+        bool output_write_header = true;
+    } excel{};
 
     struct
     {
