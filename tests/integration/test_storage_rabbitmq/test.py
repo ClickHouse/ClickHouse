@@ -6,6 +6,7 @@ import random
 import subprocess
 import threading
 import time
+import urllib.parse
 import uuid
 from random import randrange
 
@@ -4849,3 +4850,55 @@ def test_rabbitmq_insert_racing_drop(rabbitmq_cluster, db, unique):
     channel.queue_delete(queue=exchange)
     channel.exchange_delete(exchange=exchange)
     connection.close()
+
+
+def test_rabbitmq_address_is_not_percent_decoded(rabbitmq_cluster, db, unique):
+    # The user, the password and the vhost of `rabbitmq_address` reach the broker as written: `%41` is not `A`.
+    user = f"{unique}%41"
+    password = "100%zz%41"
+    vhost = f"{unique}%41"
+    api = f"http://{rabbitmq_cluster.rabbitmq_ip}:{rabbitmq_cluster.rabbitmq_management_port}/api"
+    auth = ("root", "clickhouse")
+    quoted_user = urllib.parse.quote(user, safe="")
+    quoted_vhost = urllib.parse.quote(vhost, safe="")
+    tables = ["rabbit_in", "rabbit_out"]
+    try:
+        requests.put(f"{api}/vhosts/{quoted_vhost}", auth=auth, timeout=30).raise_for_status()
+        requests.put(
+            f"{api}/users/{quoted_user}", auth=auth, json={"password": password, "tags": ""}, timeout=30
+        ).raise_for_status()
+        requests.put(
+            f"{api}/permissions/{quoted_vhost}/{quoted_user}",
+            auth=auth,
+            json={"configure": ".*", "write": ".*", "read": ".*"},
+            timeout=30,
+        ).raise_for_status()
+
+        for table in tables:
+            instance.query(
+                f"""
+                CREATE TABLE {db}.{table} (val String) ENGINE = RabbitMQ
+                    SETTINGS rabbitmq_exchange_name = '{unique}',
+                             rabbitmq_format = 'CSV',
+                             rabbitmq_num_consumers = 1,
+                             rabbitmq_flush_interval_ms = 1000,
+                             rabbitmq_address = 'amqp://{user}:{password}@rabbitmq1:5672/{vhost}'
+                """
+            )
+        instance.query(f"INSERT INTO {db}.rabbit_out SELECT 'kek'")
+
+        result = ""
+        deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+        while time.monotonic() < deadline:
+            result = instance.query(
+                f"SELECT * FROM {db}.rabbit_in", settings={"stream_like_engine_allow_direct_select": 1}
+            )
+            if result.strip() == "kek":
+                break
+            time.sleep(1)
+        assert result.strip() == "kek", result
+    finally:
+        for table in tables:
+            instance.query(f"DROP TABLE IF EXISTS {db}.{table} SYNC")
+        requests.delete(f"{api}/users/{quoted_user}", auth=auth, timeout=30)
+        requests.delete(f"{api}/vhosts/{quoted_vhost}", auth=auth, timeout=30)

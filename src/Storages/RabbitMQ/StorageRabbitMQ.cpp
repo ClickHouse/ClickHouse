@@ -191,23 +191,29 @@ StorageRabbitMQ::StorageRabbitMQ(
         }
         catch (const Exception & e)
         {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid `rabbitmq_address`: {}", e.message());
+            /// A stored definition still loads; every connection attempt re-parses the address and fails with this error.
+            if (isFreshDefinition(mode))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid `rabbitmq_address`: {}", e.message());
+            LOG_ERROR(log, "Invalid `rabbitmq_address`, the table cannot connect to RabbitMQ: {}", e.message());
         }
 
-        context_->getRemoteHostFilter().checkHostAndPort(address->host, toString(address->port));
+        if (address)
+        {
+            context_->getRemoteHostFilter().checkHostAndPort(address->host, toString(address->port));
 
-        /// connectImpl takes the transport (amqp/amqps) from the URI scheme and ignores the
-        /// `rabbitmq_secure` setting for the address form, so reject a contradictory
-        /// `rabbitmq_secure = 1` rather than silently connecting in plaintext. Only for a fresh
-        /// definition though: an existing table must still attach on restart (it stays plaintext, as
-        /// it did before), so this validation does not brick upgrades.
-        if (isFreshDefinition(mode) && secure_connection && !address->secure)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "`rabbitmq_secure = 1` conflicts with the plaintext `amqp://` scheme in "
-                "`rabbitmq_address`; use an `amqps://` address for a secure connection");
+            /// connectImpl takes the transport (amqp/amqps) from the URI scheme and ignores the
+            /// `rabbitmq_secure` setting for the address form, so reject a contradictory
+            /// `rabbitmq_secure = 1` rather than silently connecting in plaintext. Only for a fresh
+            /// definition though: an existing table must still attach on restart (it stays plaintext, as
+            /// it did before), so this validation does not brick upgrades.
+            if (isFreshDefinition(mode) && secure_connection && !address->secure)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "`rabbitmq_secure = 1` conflicts with the plaintext `amqp://` scheme in "
+                    "`rabbitmq_address`; use an `amqps://` address for a secure connection");
 
-        secure_connection = address->secure;
+            secure_connection = address->secure;
+        }
     }
     else if ((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_host_port].changed)
     {
@@ -1348,7 +1354,7 @@ Optional parameters:
 - `rabbitmq_max_block_size` - Number of row collected before flushing data from RabbitMQ. Default: [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size).
 - `rabbitmq_flush_interval_ms` - Timeout for flushing data from RabbitMQ. Default: [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms).
 - `rabbitmq_queue_settings_list` - allows to set RabbitMQ settings when creating a queue. Available settings: `x-max-length`, `x-max-length-bytes`, `x-message-ttl`, `x-expires`, `x-priority`, `x-max-priority`, `x-overflow`, `x-dead-letter-exchange`, `x-queue-type`. The `durable` setting is enabled automatically for the queue.
-- `rabbitmq_address` - Address for connection: `amqp(s)://user:password@host:port/vhost`. Use either this setting or `rabbitmq_host_port`; if both are set, `rabbitmq_address` is the one used. Its host and port are checked against [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
+- `rabbitmq_address` - Address for connection: `amqp(s)://user:password@host:port/vhost`. Use either this setting or `rabbitmq_host_port`; if both are set, `rabbitmq_address` is the one used. Its host and port are checked against [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts). The user, the password and the virtual host are used as written, without percent-decoding.
 - `rabbitmq_vhost` - RabbitMQ vhost. Default: `'/'`.
 - `rabbitmq_queue_consume` - Use user-defined queues and do not make any RabbitMQ setup: declaring exchanges, queues, bindings. Default: `false`.
 - `rabbitmq_username` - RabbitMQ username.
