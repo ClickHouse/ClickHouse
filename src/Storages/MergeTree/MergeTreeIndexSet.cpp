@@ -629,7 +629,7 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
             /// filter corresponds to what was skipped.
             const auto & atom_result_type = atom_node_ptr->result_type;
             /// `LowCardinality(Nullable(UInt8))` is the type of a comparison of a `LowCardinality(Nullable(...))` column.
-            const bool is_integer_atom = WhichDataType(removeNullable(removeLowCardinality(atom_result_type))).isInteger();
+            const bool is_integer_atom = WhichDataType(removeLowCardinalityAndNullable(atom_result_type)).isInteger();
             if (is_integer_atom && atom_result_type->canBeUsedInBooleanContext())
             {
                 auto bit_wrapper_function = FunctionFactory::instance().get("__bitWrapperFunc", context);
