@@ -107,7 +107,8 @@ struct MappedFunction
     bool safe_constant_divisor_only = false; /// We throw for the smallest integer modulo -1, which Substrait `modulus` cannot express.
     bool compares_order = false; /// The argument type must order the same in every engine.
     bool compares_equality = false; /// The argument type must compare equal the same in every engine.
-    bool constant_pattern_without_backslash_only = false; /// ClickHouse `like` escapes with a backslash, Substrait `like` cannot escape.
+    /// ClickHouse `like` escapes with a backslash, Substrait `like` cannot escape (https://github.com/substrait-io/substrait/issues/1372).
+    bool constant_pattern_without_backslash_only = false;
     VectorWithMemoryTracking<FunctionOverload> overloads;
 };
 
