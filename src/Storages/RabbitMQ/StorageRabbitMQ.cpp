@@ -334,7 +334,7 @@ VirtualColumnsDescription StorageRabbitMQ::createVirtuals(StreamingHandleErrorMo
     /// A column of the table with this name (also a `Nested` one) is read from the message instead: the same name twice would
     /// make every insert into the dependent views fail.
     if (!columns.hasColumnOrNested(GetColumnsOptions::All, "_headers"))
-        desc.addEphemeral("_headers", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_headers", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     return desc;
 }
