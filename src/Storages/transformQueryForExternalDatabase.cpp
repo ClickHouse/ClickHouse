@@ -1924,9 +1924,21 @@ String transformMutationPredicateForExternalDatabase(
             "The mutation predicate '{}' contains expressions that cannot be pushed down to the external database",
             predicate.formatForErrorMessage());
 
-    /// Reject a predicate over a floating-point or decimal column, or one containing such a literal. A
-    /// SELECT pushdown re-evaluates the WHERE locally and discards any extra rows, but a mutation commits
-    /// what the external database matched, and the match can differ.
+    /// Reject a predicate whose comparison cannot be proven to match the external database. A SELECT
+    /// pushdown re-evaluates the WHERE locally and discards any extra rows, but a mutation commits what
+    /// the external database matched, and the match can differ. Columns and literals are guarded
+    /// differently, but both fail-close:
+    ///   - Columns: a floating-point or decimal column is rejected here with a specific reason (below).
+    ///     Every other column is validated against its remote type by the equivalence check further down
+    ///     (`column_checker`), which *allowlists* the remote types it can prove equivalent (int2/int4/int8,
+    ///     text/varchar, uuid — and only when the ClickHouse type holds the remote one without narrowing
+    ///     or a sign change) and refuses the rest, so an un-vetted column type cannot slip through.
+    ///   - Literals: get no such downstream check (the checker ignores pure-literal operands), so they
+    ///     are *allowlisted* here directly. Only exact scalars that format and compare identically are
+    ///     allowed — integers, strings, UUIDs, booleans, NULL, and containers of those for an `IN` set;
+    ///     everything else, including a type added to ClickHouse later (a wider decimal, say), is refused
+    ///     by default rather than silently pushed down, so a new type cannot reopen a wrong-delete.
+    /// The two value kinds singled out, for columns and literals alike:
     ///   - Floating point: PostgreSQL orders `NaN` above every other value, so a stored `NaN` satisfies
     ///     `f > 0` there while ClickHouse's comparison rejects it; and a `Float64` literal is formatted as
     ///     its shortest decimal, which PostgreSQL parses as `numeric` and may denote a different value
@@ -1937,43 +1949,45 @@ String transformMutationPredicateForExternalDatabase(
     ///     exactly; and fixed- vs arbitrary-precision rounding can differ. So e.g. `id > toDecimal32(0, 9)`
     ///     on an `Int32 id = 3` matches no row in ClickHouse (the rescale of `3` overflows to a negative)
     ///     yet deletes the row in PostgreSQL (`3 > 0`).
-    /// The exceptional value can live in the column or the literal, so any floating-point or decimal
-    /// column or literal in the predicate is refused (fail-close), as an untranslatable expression is.
     /// (Decimal predicate support is a possible follow-up once the equivalence conditions are pinned down.)
     {
         std::unordered_map<String, DataTypePtr> column_type_by_name;
         for (const auto & column : available_columns)
             column_type_by_name.emplace(column.name, column.type);
 
-        /// Whether `field` holds (possibly nested in a tuple/array/map) a value of the asked-for kind:
-        /// a floating-point value when `decimal` is false, a decimal value when it is true.
-        std::function<bool(const Field &, bool)> field_contains = [&](const Field & field, bool decimal) -> bool
+        /// Whether every (possibly nested) value in `field` is an allowed literal kind: an exact scalar
+        /// that formats and compares identically on the external database. A container is allowed only
+        /// when all its elements are. Float, every decimal, and any un-vetted type are not allowed.
+        std::function<bool(const Field &)> field_is_allowed = [&](const Field & field) -> bool
         {
             switch (field.getType())
             {
-                case Field::Types::Float64:
-                    return !decimal;
-                case Field::Types::Decimal32:
-                case Field::Types::Decimal64:
-                case Field::Types::Decimal128:
-                case Field::Types::Decimal256:
-                case Field::Types::Decimal512:
-                    return decimal;
+                case Field::Types::Null:
+                case Field::Types::UInt64:
+                case Field::Types::Int64:
+                case Field::Types::UInt128:
+                case Field::Types::Int128:
+                case Field::Types::UInt256:
+                case Field::Types::Int256:
+                case Field::Types::String:
+                case Field::Types::Bool:
+                case Field::Types::UUID:
+                    return true;
                 case Field::Types::Tuple:
                     for (const auto & element : field.safeGet<Tuple>())
-                        if (field_contains(element, decimal))
-                            return true;
-                    return false;
+                        if (!field_is_allowed(element))
+                            return false;
+                    return true;
                 case Field::Types::Array:
                     for (const auto & element : field.safeGet<Array>())
-                        if (field_contains(element, decimal))
-                            return true;
-                    return false;
+                        if (!field_is_allowed(element))
+                            return false;
+                    return true;
                 case Field::Types::Map:
                     for (const auto & element : field.safeGet<Map>())
-                        if (field_contains(element, decimal))
-                            return true;
-                    return false;
+                        if (!field_is_allowed(element))
+                            return false;
+                    return true;
                 default:
                     return false;
             }
@@ -2007,19 +2021,13 @@ String transformMutationPredicateForExternalDatabase(
             }
             else if (const auto * literal = node->as<ASTLiteral>())
             {
-                if (field_contains(literal->value, /*decimal=*/false))
+                if (!field_is_allowed(literal->value))
                     throw Exception(ErrorCodes::INCORRECT_QUERY,
-                        "The mutation predicate '{}' contains a floating-point literal, whose shortest-decimal "
-                        "text form can denote a different value on the external database (which parses it as "
-                        "numeric), so it is not pushed down",
-                        predicate.formatForErrorMessage());
-                if (field_contains(literal->value, /*decimal=*/true))
-                    throw Exception(ErrorCodes::INCORRECT_QUERY,
-                        "The mutation predicate '{}' contains a decimal literal; comparing it against a column "
-                        "can rescale the other operand into a fixed-width integer and overflow (wrapping under "
-                        "decimal_check_overflow = 0, throwing under = 1) while the external database compares "
-                        "exactly, so it is not pushed down",
-                        predicate.formatForErrorMessage());
+                        "The mutation predicate '{}' contains a literal of type '{}', which is not among the types "
+                        "whose comparison is proven to match the external database (integer, string, UUID, boolean "
+                        "and NULL). Floating-point and decimal literals in particular can denote or match a "
+                        "different value there, so the predicate is not pushed down",
+                        predicate.formatForErrorMessage(), String(literal->value.getTypeName()));
             }
             for (const auto & child : node->children)
                 stack.push_back(child.get());

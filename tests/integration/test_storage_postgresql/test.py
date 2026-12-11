@@ -2262,9 +2262,11 @@ def test_postgres_delete_type_mismatch_rejected(started_cluster):
     error = node1.query_and_get_error("DELETE FROM test.pg_delete_mismatch WHERE id = '01'")
     assert "cannot be pushed down" in error and "not an integer in ClickHouse" in error
 
-    # An unsupported remote type (numeric/Decimal) is rejected rather than pushed down.
+    # An unsupported remote type (numeric/Decimal) is rejected rather than pushed down. The decimal
+    # ClickHouse column is caught by the predicate guard ("not pushed down"); were it some other
+    # unsupported remote type, the equivalence check would reject it ("cannot be pushed down").
     error = node1.query_and_get_error("DELETE FROM test.pg_delete_mismatch WHERE price < 2")
-    assert "cannot be pushed down" in error
+    assert "not pushed down" in error or "cannot be pushed down" in error
 
     # Ordering on a text column depends on the remote collation, so it is not pushed down.
     error = node1.query_and_get_error("DELETE FROM test.pg_delete_mismatch WHERE name < 'c'")
@@ -2562,7 +2564,7 @@ def test_postgres_delete_float_literal_rejected(started_cluster):
         "ALTER TABLE test.pg_delete_flit DELETE WHERE id = toFloat64(100000000000000128)",
     ):
         error = node1.query_and_get_error(query)
-        assert "floating-point literal" in error or "cannot be pushed down" in error
+        assert "not pushed down" in error or "cannot be pushed down" in error
     cursor.execute("SELECT count(*) FROM test_delete_flit")
     assert cursor.fetchall() == [(2,)]
 
@@ -2600,7 +2602,7 @@ def test_postgres_delete_decimal_literal_rejected(started_cluster):
         "ALTER TABLE test.pg_delete_dlit DELETE WHERE id > toDecimal512(0, 153)",
     ):
         error = node1.query_and_get_error(query)
-        assert "decimal literal" in error or "cannot be pushed down" in error
+        assert "not pushed down" in error or "cannot be pushed down" in error
     cursor.execute("SELECT count(*) FROM test_delete_dlit")
     assert cursor.fetchall() == [(2,)]
 
