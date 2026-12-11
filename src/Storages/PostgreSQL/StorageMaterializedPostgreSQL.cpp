@@ -345,8 +345,7 @@ void StorageMaterializedPostgreSQL::shutdown(bool is_drop)
         }
     }
 
-    if (replication_handler)
-        replication_handler->shutdown();
+    stopBackgroundWrites();
 
     /// On the DROP path of the single-table engine, `dropInnerTableIfAny` drops the nested table, and that drop
     /// shuts it down itself. Do not shut it down here already: a refused drop resumes replication into the
@@ -358,6 +357,13 @@ void StorageMaterializedPostgreSQL::shutdown(bool is_drop)
     auto nested = tryGetNested();
     if (nested)
         nested->shutdown();
+}
+
+void StorageMaterializedPostgreSQL::stopBackgroundWrites()
+{
+    std::lock_guard lock(replication_handler_mutex);
+    if (replication_handler)
+        replication_handler->shutdown();
 }
 
 
@@ -609,7 +615,10 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
 
             /// The local copy is gone: finalize the teardown authoritatively (drops this replica's registration
             /// for the non-last case; a no-op for the last case, whose registration was already removed above).
-            replication_handler->shutdownFinal();
+            {
+                std::lock_guard lock(replication_handler_mutex);
+                replication_handler->shutdownFinal();
+            }
         }
         catch (...)
         {
@@ -624,7 +633,11 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
             }
             throw;
         }
-        replication_handler.reset();
+        {
+            /// Server shutdown can stop the handler concurrently through `stopBackgroundWrites`.
+            std::lock_guard lock(replication_handler_mutex);
+            replication_handler.reset();
+        }
         return;
     }
 
@@ -670,8 +683,12 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
         throw;
     }
 
-    replication_handler->shutdownFinal();
-    replication_handler.reset();
+    {
+        /// Server shutdown can stop the handler concurrently through `stopBackgroundWrites`.
+        std::lock_guard lock(replication_handler_mutex);
+        replication_handler->shutdownFinal();
+        replication_handler.reset();
+    }
 }
 
 
@@ -1296,6 +1313,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
             .supports_settings = true,
             .supports_sort_order = true,
             .source_access_type = AccessTypeObjects::Source::POSTGRES,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = MaterializedPostgreSQLSettings::hasBuiltin,
         },
         Documentation{
