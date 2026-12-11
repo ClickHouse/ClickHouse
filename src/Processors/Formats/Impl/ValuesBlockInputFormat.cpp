@@ -469,51 +469,43 @@ namespace
         }
     }
 
-    DataTypePtr replaceNullTypesWithDestinationTypes(const Field & value, const DataTypePtr & source_type, const DataTypePtr & destination_type)
+    /// A source type is shared by all entries of an array or a map, so only the types that consist of NULLs alone are replaced.
+    DataTypePtr replaceNullTypesWithDestinationTypes(const DataTypePtr & source_type, const DataTypePtr & destination_type)
     {
         checkStackSize();
 
-        if (value.isNull())
+        if (source_type->onlyNull())
             return destination_type->isNullable() || destination_type->getDefault().isNull() ? source_type : destination_type;
 
-        const auto * source_tuple = typeid_cast<const DataTypeTuple *>(source_type.get());
+        const bool source_nullable = source_type->isNullable();
+        const auto source_nested = removeNullable(source_type);
+
+        const auto * source_tuple = typeid_cast<const DataTypeTuple *>(source_nested.get());
         const auto * destination_tuple = typeid_cast<const DataTypeTuple *>(destination_type.get());
-        if (source_tuple && destination_tuple && value.getType() == Field::Types::Tuple
-            && source_tuple->getElements().size() == destination_tuple->getElements().size())
+        if (source_tuple && destination_tuple && source_tuple->getElements().size() == destination_tuple->getElements().size())
         {
-            const Tuple & tuple_value = value.safeGet<Tuple>();
             DataTypes elements;
-            for (size_t i = 0; i < tuple_value.size(); ++i)
-                elements.push_back(replaceNullTypesWithDestinationTypes(tuple_value[i], source_tuple->getElements()[i], destination_tuple->getElements()[i]));
+            for (size_t i = 0; i < source_tuple->getElements().size(); ++i)
+                elements.push_back(replaceNullTypesWithDestinationTypes(source_tuple->getElements()[i], destination_tuple->getElements()[i]));
 
-            if (source_tuple->hasExplicitNames())
-                return std::make_shared<DataTypeTuple>(elements, source_tuple->getElementNames());
-            return std::make_shared<DataTypeTuple>(elements);
+            DataTypePtr result = source_tuple->hasExplicitNames()
+                ? std::make_shared<DataTypeTuple>(elements, source_tuple->getElementNames())
+                : std::make_shared<DataTypeTuple>(elements);
+            return source_nullable ? makeNullable(result) : result;
         }
 
-        const auto * source_array = typeid_cast<const DataTypeArray *>(source_type.get());
+        const auto * source_array = typeid_cast<const DataTypeArray *>(source_nested.get());
         const auto * destination_array = typeid_cast<const DataTypeArray *>(destination_type.get());
-        if (source_array && destination_array && value.getType() == Field::Types::Array)
-        {
-            const Array & array_value = value.safeGet<Array>();
-            if (array_value.empty() || destination_array->getNestedType()->isNullable())
-                return source_type;
+        if (source_array && destination_array && !destination_array->getNestedType()->isNullable())
             return std::make_shared<DataTypeArray>(
-                replaceNullTypesWithDestinationTypes(array_value[0], source_array->getNestedType(), destination_array->getNestedType()));
-        }
+                replaceNullTypesWithDestinationTypes(source_array->getNestedType(), destination_array->getNestedType()));
 
-        const auto * source_map = typeid_cast<const DataTypeMap *>(source_type.get());
+        const auto * source_map = typeid_cast<const DataTypeMap *>(source_nested.get());
         const auto * destination_map = typeid_cast<const DataTypeMap *>(destination_type.get());
-        if (source_map && destination_map && value.getType() == Field::Types::Map)
-        {
-            const Map & map_value = value.safeGet<Map>();
-            if (map_value.empty())
-                return source_type;
-            const Tuple & entry = map_value[0].safeGet<Tuple>();
+        if (source_map && destination_map)
             return std::make_shared<DataTypeMap>(
-                replaceNullTypesWithDestinationTypes(entry[0], source_map->getKeyType(), destination_map->getKeyType()),
-                replaceNullTypesWithDestinationTypes(entry[1], source_map->getValueType(), destination_map->getValueType()));
-        }
+                replaceNullTypesWithDestinationTypes(source_map->getKeyType(), destination_map->getKeyType()),
+                replaceNullTypesWithDestinationTypes(source_map->getValueType(), destination_map->getValueType()));
 
         return source_type;
     }
@@ -748,9 +740,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     if (format_settings.null_as_default && type.hasDynamicStructure())
     {
-        const Field expression_value_before = expression_value;
         tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
-        value_raw.second = replaceNullTypesWithDestinationTypes(expression_value_before, value_raw.second, type.getPtr());
+        value_raw.second = replaceNullTypesWithDestinationTypes(value_raw.second, type.getPtr());
     }
     else if (format_settings.null_as_default)
         tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);

@@ -15,3 +15,19 @@ INSERT INTO t_values_null_dynamic VALUES (CAST((3, 4), 'Tuple(a UInt8, b UInt8)'
 SELECT x, dynamicType(x.a), y, dynamicType(y[1].c), z, dynamicType(z['k'].e) FROM t_values_null_dynamic ORDER BY x.b, toString(x.a);
 
 DROP TABLE t_values_null_dynamic;
+
+SET enable_nullable_tuple_type = 1;
+
+DROP TABLE IF EXISTS t_values_null_dynamic_mixed;
+CREATE TABLE t_values_null_dynamic_mixed
+(
+    x Array(Tuple(a Dynamic, b Decimal64(2))),
+    y Array(Array(Tuple(c Dynamic, d UInt8))),
+    z Tuple(e Dynamic, f UInt8)
+) ENGINE = Memory;
+
+INSERT INTO t_values_null_dynamic_mixed VALUES ([(1, NULL), (2, toDecimal64('1.230', 3))], [[], [(toUInt8(1), NULL)]], CAST((1, NULL), 'Nullable(Tuple(e UInt8, f Nullable(Nothing)))'));
+
+SELECT arrayMap(t -> toFloat64(t.b), x), y, z FROM t_values_null_dynamic_mixed;
+
+DROP TABLE t_values_null_dynamic_mixed;
