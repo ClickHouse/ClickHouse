@@ -108,6 +108,8 @@ t_kql_start_end_of_last_datetime | project endofyear(dt); -- { serverError ILLEG
 -- constant period expressions stay constant for range bounds
 range d from todatetime(startofmonth(datetime(2024-01-13))) to datetime(2024-01-03) step 1d | count;
 range n from 1 to 3 step 1 | take getmonth(startofmonth(datetime(2024-01-13)));
+range n from 1 to 3 step 1 | take getmonth(startofmonth(startofmonth(datetime(2024-01-13))));
+range n from 1 to 3 step 1 | top getmonth(startofmonth(startofmonth(datetime(2024-01-13)))) by n asc;
 SET enable_extended_results_for_datetime_functions = 1;
 print startofweek(datetime(2024-06-15)), startofmonth(datetime(2024-06-15)), endofyear(datetime(2024-06-15));
 

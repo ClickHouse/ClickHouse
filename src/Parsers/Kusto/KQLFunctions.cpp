@@ -111,7 +111,7 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
             inspect(*child);
     };
     inspect(*moment);
-    const bool inline_moment = moment_is_constant && moment_size <= 12 && name != "toStartOfDay";
+    const bool inline_moment = moment_is_constant && moment_size <= 500 && name != "toStartOfDay";
 
     if (name == "toStartOfDay")
     {
