@@ -82,7 +82,9 @@ public:
     [[nodiscard]] bool isExhausted() const;
 
     /// Materializes the grouping key columns in place, so that estimates see their full size. The output
-    /// keeps the materialized values.
+    /// keeps the materialized values. The prepared chunk can have fewer rows than the input: when the keys
+    /// are replicated columns, rows that refer to the same values belong to one group, and the rows of
+    /// the chunk past the window of their group are dropped.
     void prepareForInsert(Chunk & chunk) const;
 
     /// Estimates peak additional memory assuming every row of the prepared chunk starts a new group:
