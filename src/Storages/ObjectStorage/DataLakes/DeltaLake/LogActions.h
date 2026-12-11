@@ -50,7 +50,7 @@ struct ActionsToRead
 /// A column of lists or of maps has no NULLs, so an action without such a field is read as an action with an empty one.
 /// To tell them apart, `partitionColumns` and `configuration` of the `metaData` action of a file in JSON have the type
 /// `Variant` with the only alternative: it is NULL for an action without the field. A file in Parquet is not read
-/// into a `Variant`, so a list without a value in a checkpoint in Parquet is read as an empty list.
+/// into a `Variant`: instead, the reader checks that the schema of a checkpoint in Parquet has these fields.
 ///
 /// `partitionValues` of a data file are not read this way: a `Variant` is read from JSON slower (the replay of a commit
 /// takes about 10% more time), and a data file without `partitionValues` is read as a data file with empty
@@ -148,16 +148,19 @@ class StringArrayColumn
 {
 public:
     StringArrayColumn() = default;
-    explicit StringArrayColumn(DB::ColumnPtr column_);
+    /// `action` and `field` are the names of the list for the messages of the exceptions.
+    StringArrayColumn(DB::ColumnPtr column_, std::string_view action_, std::string_view field_);
 
     /// Whether the action has the list. Always true for a column which is not a `Variant`.
     [[nodiscard]] bool has(size_t row) const;
-    /// Without NULLs.
+    /// Throws if the list has a NULL element: none of the lists of the log may have them.
     [[nodiscard]] std::vector<std::string> get(size_t row) const;
     [[nodiscard]] bool isEmpty(size_t row) const;
 
 private:
     DB::ColumnPtr column;
+    std::string_view action;
+    std::string_view field;
     const DB::ColumnVariant * variant = nullptr;
     const DB::IColumn * offsets = nullptr;
     const DB::IColumn * values = nullptr;

@@ -17,6 +17,7 @@
 #include <Interpreters/Context.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Formats/IInputFormat.h>
+#include <Processors/Formats/Impl/Parquet/FooterMetadata.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/ObjectStorage/Utils.h>
 
@@ -88,6 +89,46 @@ DB::FormatSettings getLogFormatSettings(const DB::ContextPtr & context)
     settings.parquet.case_insensitive_column_matching = false;
 
     return settings;
+}
+
+/// A checkpoint in Parquet is read with `allow_missing_columns`, so a missing list or map of the `metaData` action would
+/// be read as an empty one (see `ActionsHeader`). They are mandatory: check that the schema of the file has them.
+/// Only the footer is read: the inference of the schema of the whole file would fail on the fields that are not read,
+/// e.g. on the names of the fields of `stats_parsed`, which are the names of the columns of the table.
+void checkParquetSchemaOfMetadata(
+    DB::RelativePathWithMetadata & object,
+    const DB::ObjectStoragePtr & object_storage,
+    const DB::ContextPtr & context,
+    const LoggerPtr & log,
+    const DB::FormatSettings & format_settings)
+{
+    auto read_settings = context->getReadSettings();
+    read_settings.remote_fs_settings.random_access = true;
+    auto footer_buf = DB::createReadBuffer(object, object_storage, context, log, read_settings);
+    const auto footer = DB::Parquet::FooterMetadata::read(*footer_buf, format_settings);
+
+    /// The paths of the leaf columns, e.g. `metaData.partitionColumns.list.element` and `metaData.configuration.key_value.key`.
+    bool has_metadata = false;
+    bool has_partition_columns = false;
+    bool has_configuration = false;
+    for (const auto & column : footer.columns())
+    {
+        has_metadata |= column.path.starts_with("metaData.");
+        has_partition_columns |= column.path.starts_with("metaData.partitionColumns.");
+        has_configuration |= column.path.starts_with("metaData.configuration.");
+    }
+
+    /// A file without the field `metaData` has no `metaData` action: the absence of the action is checked by the reader.
+    if (!has_metadata)
+        return;
+
+    for (const auto & [has, field] : {std::pair{has_partition_columns, "partitionColumns"}, std::pair{has_configuration, "configuration"}})
+        if (!has)
+            throw DB::Exception(
+                DB::ErrorCodes::INCORRECT_DATA,
+                "The checkpoint `{}` of the Delta Lake table has the field `metaData` without `{}`",
+                object.relative_path,
+                field);
 }
 
 /// A column of the type `Tuple` with named elements.
@@ -193,15 +234,20 @@ ActionsReader::ActionsReader(
 
     auto read_settings = context->getReadSettings();
     read_settings.remote_fs_settings.random_access = DB::FormatFactory::instance().checkIfFormatIsRandomAccessInput(format_name, context);
+    const auto & file_header = header.get(file);
+    auto format_settings = getLogFormatSettings(context);
+    if (!file.is_json && file_header.has("metaData"))
+        checkParquetSchemaOfMetadata(object, object_storage, context, log, format_settings);
+
     buf = DB::createReadBuffer(object, object_storage, context, log, read_settings);
 
     auto input = DB::FormatFactory::instance().getInput(
         format_name,
         *buf,
-        header.get(file),
+        file_header,
         context,
         DB::DEFAULT_BLOCK_SIZE,
-        getLogFormatSettings(context),
+        format_settings,
         /// A log has many small files: they are parsed in the thread that reads the log, without pools of threads.
         DB::FormatParserSharedResources::singleThreaded(context->getSettingsRef()),
         /* format_filter_info */ nullptr,
@@ -311,8 +357,10 @@ bool StringMapColumn::isEmpty(size_t row) const
     return begin == end;
 }
 
-StringArrayColumn::StringArrayColumn(DB::ColumnPtr column_)
+StringArrayColumn::StringArrayColumn(DB::ColumnPtr column_, std::string_view action_, std::string_view field_)
     : column(column_->convertToFullColumnIfConst())
+    , action(action_)
+    , field(field_)
 {
     const auto & array = assert_cast<const DB::ColumnArray &>(*getNestedOfVariant(column.get(), variant));
     offsets = &array.getOffsetsColumn();
@@ -336,8 +384,12 @@ std::vector<std::string> StringArrayColumn::get(size_t row) const
     result.reserve(end - begin);
     for (size_t i = begin; i < end; ++i)
     {
-        if (!values->isNullAt(i))
-            result.emplace_back(values_nested.getDataAt(i));
+        /// E.g. `partitionColumns` = [null] must not be read as a table without partition columns.
+        if (values->isNullAt(i))
+            throw DB::Exception(
+                DB::ErrorCodes::INCORRECT_DATA,
+                "The transaction log of the Delta Lake table has a `{}` action with a NULL element in `{}`", action, field);
+        result.emplace_back(values_nested.getDataAt(i));
     }
     return result;
 }
@@ -475,7 +527,7 @@ MetadataColumns::MetadataColumns(const DB::Block & block)
     const TupleView view(block, "metaData");
     id = OptionalStringColumn(view.getElement("id"));
     schema_string = OptionalStringColumn(view.getElement("schemaString"));
-    partition_columns = StringArrayColumn(view.getElement("partitionColumns"));
+    partition_columns = StringArrayColumn(view.getElement("partitionColumns"), "metaData", "partitionColumns");
     configuration = StringMapColumn(view.getElement("configuration"));
 }
 
@@ -503,8 +555,8 @@ ProtocolColumns::ProtocolColumns(const DB::Block & block)
     const TupleView view(block, "protocol");
     min_reader_version = OptionalIntColumn(view.getElement("minReaderVersion"));
     min_writer_version = OptionalIntColumn(view.getElement("minWriterVersion"));
-    reader_features = StringArrayColumn(view.getElement("readerFeatures"));
-    writer_features = StringArrayColumn(view.getElement("writerFeatures"));
+    reader_features = StringArrayColumn(view.getElement("readerFeatures"), "protocol", "readerFeatures");
+    writer_features = StringArrayColumn(view.getElement("writerFeatures"), "protocol", "writerFeatures");
 }
 
 bool ProtocolColumns::has(size_t row) const
