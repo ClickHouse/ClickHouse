@@ -22,3 +22,9 @@ Setting additional_table_filters should not be changed
 Cannot modify 'final' setting in readonly mode
 -- a passed value equal to the current one is not a change
 3
+-- a passed value that starts with the own value keeps it, the first entry that matches a table is used
+2
+Setting additional_table_filters should not be changed
+-- a readonly user with additional_table_filters in its profile reads a Distributed table, the shards run the query as the same user
+1
+1

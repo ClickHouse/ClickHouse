@@ -3020,12 +3020,22 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     else
     {
         /// A query can do what `final` and `additional_table_filters` do with `FINAL` and `WHERE`, so they are taken
-        /// without a check, unless this user has its own value: replacing it could return more rows.
+        /// without a check, unless this user has its own value: replacing it could return more rows. The first entry
+        /// of `additional_table_filters` that matches a table is used, so a value that starts with the own one keeps it.
         const auto & own_settings = state->query_context->getSettingsRef();
+        auto keeps_own_value = [&](const SettingChange & change)
+        {
+            if (!own_settings.isChanged(change.name))
+                return true;
+            if (change.name != "additional_table_filters")
+                return false;
+            const Field own = own_settings.get(change.name);
+            return std::ranges::starts_with(change.value.safeGet<Map>(), own.safeGet<Map>());
+        };
         SettingsChanges taken_changes;
         std::erase_if(settings_changes, [&](const SettingChange & change)
         {
-            bool take = (change.name == "final" || change.name == "additional_table_filters") && !own_settings.isChanged(change.name);
+            bool take = (change.name == "final" || change.name == "additional_table_filters") && keeps_own_value(change);
             if (take)
                 taken_changes.push_back(change);
             return take;

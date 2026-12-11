@@ -62,4 +62,20 @@ $CLICKHOUSE_CLIENT -q "SELECT v FROM remote('127.0.0.2', $db.r, '$ro_final', '')
 echo "-- a passed value equal to the current one is not a change"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM remote('127.0.0.2', $db.t, '$ro', '') SETTINGS serialize_query_plan = 0, apply_deleted_mask = 1"
 
+echo "-- a passed value that starts with the own value keeps it, the first entry that matches a table is used"
+$CLICKHOUSE_CLIENT -q "SELECT k FROM remote('127.0.0.2', $db.t, '$pinned', '') SETTINGS serialize_query_plan = 0, additional_table_filters = {'$db.t': 'k = 2', '$db.t': '1'}"
+$CLICKHOUSE_CLIENT -q "SELECT k FROM remote('127.0.0.2', $db.t, '$pinned', '') SETTINGS serialize_query_plan = 0, additional_table_filters = {'$db.t': '1', '$db.t': 'k = 2'}" 2>&1 | grep -o -m1 "Setting additional_table_filters should not be changed"
+
+echo "-- a readonly user with additional_table_filters in its profile reads a Distributed table, the shards run the query as the same user"
+ro_atf="ro_atf_${db}"
+$CLICKHOUSE_CLIENT -q "
+    DROP USER IF EXISTS $ro_atf;
+    CREATE USER $ro_atf IDENTIFIED WITH no_password
+        SETTINGS readonly = 1, prefer_localhost_replica = 0, serialize_query_plan = 0, additional_table_filters = '{''$db.dist'':''k = 1''}';
+    GRANT SELECT ON $db.* TO $ro_atf;
+    CREATE TABLE dist AS t ENGINE = Distributed(test_cluster_interserver_secret, $db, t);"
+# Without the random settings of CLICKHOUSE_CLIENT, which a readonly user cannot set.
+${CLICKHOUSE_CLIENT_BINARY} --host "$CLICKHOUSE_HOST" --port "$CLICKHOUSE_PORT_TCP" --database "$db" --user "$ro_atf" -q "SELECT k FROM dist ORDER BY k"
+$CLICKHOUSE_CLIENT -q "DROP USER $ro_atf"
+
 $CLICKHOUSE_CLIENT -q "DROP USER $ro, $pinned, $ro_final, $prof"
