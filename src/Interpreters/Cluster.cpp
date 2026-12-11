@@ -606,7 +606,8 @@ bool Cluster::canSendClientCertificateToHostsFromQuery(
 
     if (!collection || collection->getSourceId() != NamedCollection::SourceId::CONFIG)
         return false;
-    if (!collection->getOrDefault<String>("addresses_expr", "").empty() || !collection->has("port"))
+    if (!collection->getOrDefault<String>("addresses_expr", "").empty() || !collection->hasAny({"host", "hostname"})
+        || !collection->has("port"))
         return false;
     for (const auto * key : {"addresses_expr", "host", "hostname", "port", "secure", "user", "username"})
         if (collection->isQueryOverridden(key))

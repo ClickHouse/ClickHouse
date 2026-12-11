@@ -827,6 +827,21 @@ def test_query_named_host_gets_no_server_certificate():
         )
         assert_authentication_failed("SELECT * FROM remote_secure_table")
 
+        # The address of `cert_cluster` without its certificate: the shards do not run the `SELECT` of a parallel
+        # `INSERT ... SELECT` with the certificate of the destination.
+        instance.query(
+            "CREATE TABLE IF NOT EXISTS default.parallel_dst (dummy UInt8) ENGINE = Memory"
+        )
+        initiator.query(
+            "CREATE TABLE IF NOT EXISTS parallel_dist (dummy UInt8) "
+            "ENGINE = Distributed(cert_cluster, default, parallel_dst)"
+        )
+        assert_authentication_failed(
+            "INSERT INTO parallel_dist SELECT * FROM remote_secure_table",
+            settings={"parallel_distributed_insert_select": 2},
+        )
+        assert instance.query("SELECT count() FROM default.parallel_dst") == "0\n"
+
         initiator.query(
             "CREATE DATABASE IF NOT EXISTS remote_secure_database "
             "ENGINE = RemoteSecure('node:9440', 'system', 'john')"
@@ -844,6 +859,8 @@ def test_query_named_host_gets_no_server_certificate():
             "SYSTEM RELOAD DICTIONARY secure_override_dictionary"
         )
     finally:
+        initiator.query("DROP TABLE IF EXISTS parallel_dist")
+        instance.query("DROP TABLE IF EXISTS default.parallel_dst")
         initiator.query("DROP DICTIONARY IF EXISTS secure_override_dictionary")
         initiator.query("DROP DICTIONARY IF EXISTS literal_dictionary")
         initiator.query("DROP DATABASE IF EXISTS remote_secure_database")
