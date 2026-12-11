@@ -250,29 +250,27 @@ void SettingsConstraints::checkRemovedSettings(const SettingsProfileElements & o
 }
 
 void SettingsConstraints::checkConstrainedSettingsKept(
-    const SettingsChanges & values,
+    const Settings & values,
+    const SettingsChanges & changes,
     const SettingsConstraints & new_constraints,
-    const SettingsChanges & new_values,
-    const Settings & baseline_settings) const
+    const Settings & new_values,
+    const SettingsChanges & new_changes) const
 {
     /// Changes are applied in order, so the last value of a setting is the one in effect.
-    auto last_values = [](const SettingsChanges & changes)
+    auto last_values = [](const SettingsChanges & list)
     {
         UnorderedMapWithMemoryTracking<String, Field> res;
-        for (const auto & change : changes)
+        for (const auto & change : list)
             res[resolveSettingName(change.name)] = change.value;
         return res;
     };
-    auto old_values = last_values(values);
-    auto kept_values = last_values(new_values);
+    auto old_values = last_values(changes);
+    auto kept_values = last_values(new_changes);
 
-    auto effective = [&](const auto & by_name, const String & name) -> std::optional<Field>
+    auto value_of = [](const auto & by_name, const String & name) -> std::optional<Field>
     {
         if (auto it = by_name.find(name); it != by_name.end())
             return it->second;
-        Field value;
-        if (baseline_settings.tryGet(name, value))
-            return value;
         return std::nullopt;
     };
 
@@ -281,8 +279,11 @@ void SettingsConstraints::checkConstrainedSettingsKept(
         if (constraint == Constraint{})
             continue;
         auto it = new_constraints.constraints.find(name);
-        if (it == new_constraints.constraints.end() || it->second != constraint
-            || effective(old_values, name) != effective(kept_values, name))
+        bool kept = it != new_constraints.constraints.end() && it->second == constraint;
+        if (kept)
+            kept = Settings::hasBuiltin(name) ? values.get(name) == new_values.get(name)
+                                              : value_of(old_values, name) == value_of(kept_values, name);
+        if (!kept)
             throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION, "Setting {} should not be changed", name);
     }
 }

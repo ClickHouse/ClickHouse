@@ -4377,10 +4377,36 @@ void Context::checkSettingsConstraintsForRemoval(const std::vector<UUID> & ids) 
     /// A config-defined admin may drop constraints freely; no user means an internal operation.
     if (!current_user_id || isUserDefinedInConfig(*current_user_id))
         return;
-    auto global_context = getGlobalContext();
-    auto new_session_constraints = global_context->getSettingsConstraintsAndCurrentProfiles();
-    checkSettingsConstraintsOfUserForRemovedAccessEntities(
-        getAccessControl(), *current_user_id, ids, new_session_constraints->constraints, global_context->getSettingsRef());
+    const auto & access_control = getAccessControl();
+    auto elements = resolveElementsOfUserForRemovedAccessEntities(access_control, *current_user_id, ids);
+    if (!elements)
+        return;
+
+    /// A new session is a copy of the global context with the user's profile elements applied, as `setUser` does.
+    auto new_session = [&](const SettingsProfileElements & user_elements)
+    {
+        SettingsProfilesInfo info(access_control);
+        info.settings = user_elements.toSettingsChanges();
+        info.constraints = user_elements.toSettingsConstraints(access_control);
+        auto session_context = Context::createCopy(getGlobalContext());
+        session_context->setCurrentProfiles(info, /* check_constraints= */ false);
+        return session_context;
+    };
+    auto before = new_session(elements->first);
+    auto after = new_session(elements->second);
+    try
+    {
+        before->getSettingsConstraintsAndCurrentProfiles()->constraints.checkConstrainedSettingsKept(
+            before->getSettingsRef(), elements->first.toSettingsChanges(),
+            after->getSettingsConstraintsAndCurrentProfiles()->constraints, after->getSettingsRef(),
+            elements->second.toSettingsChanges());
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("the current user {} is constrained on it, and the removal changes it for new sessions of that user",
+            backQuote(getUserName()));
+        throw;
+    }
 }
 
 void Context::checkRemovedSettings(const std::shared_ptr<const IAccessEntity> & old_entity, const std::shared_ptr<const IAccessEntity> & new_entity) const

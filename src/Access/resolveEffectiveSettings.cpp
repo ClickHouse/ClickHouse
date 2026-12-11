@@ -4,12 +4,10 @@
 #include <Access/SettingsConstraints.h>
 #include <Access/User.h>
 #include <Access/resolveSetting.h>
-#include <Core/Settings.h>
 #include <Common/Exception.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
@@ -699,18 +697,14 @@ void checkFeatureTierForVisibleUserChange(
 }
 
 
-void checkSettingsConstraintsOfUserForRemovedAccessEntities(
-    const AccessControl & access_control,
-    const UUID & user_id,
-    const std::vector<UUID> & ids,
-    const SettingsConstraints & baseline_constraints,
-    const Settings & baseline_settings)
+std::optional<std::pair<SettingsProfileElements, SettingsProfileElements>> resolveElementsOfUserForRemovedAccessEntities(
+    const AccessControl & access_control, const UUID & user_id, const std::vector<UUID> & ids)
 {
     if (ids.empty())
-        return;
+        return {};
     auto user = access_control.tryRead<User>(user_id);
     if (!user)
-        return;
+        return {};
 
     AccessGraph before(access_control);
     before.apply({{user_id, user}});
@@ -722,23 +716,7 @@ void checkSettingsConstraintsOfUserForRemovedAccessEntities(
 
     auto old_elements = before.resolveElementsForUser(user_id);
     auto new_elements = after.resolveElementsForUser(user_id);
-
-    /// A login merges the constraints of the user over those of the global context.
-    auto old_constraints = baseline_constraints;
-    old_constraints.merge(old_elements.toSettingsConstraints(access_control));
-    auto new_constraints = baseline_constraints;
-    new_constraints.merge(new_elements.toSettingsConstraints(access_control));
-
-    try
-    {
-        old_constraints.checkConstrainedSettingsKept(
-            old_elements.toSettingsChanges(), new_constraints, new_elements.toSettingsChanges(), baseline_settings);
-    }
-    catch (Exception & e)
-    {
-        e.addMessage("the current user {} is constrained on it, and the removal changes it for new sessions of that user", backQuote(user->getName()));
-        throw;
-    }
+    return std::make_pair(std::move(old_elements), std::move(new_elements));
 }
 
 }

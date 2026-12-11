@@ -9,9 +9,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 s="_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
-users="henry$s, bob$s, iris$s, jane$s, kate$s, leo$s, admin$s"
+users="henry$s, bob$s, iris$s, jane$s, kate$s, leo$s, nina$s, olga$s, admin$s"
 roles="r_iris$s, r_outer$s, r_inner$s"
 profiles="p_henry$s, p_free$s, p_bob$s, p_iris$s, p_to$s, p_kate_max$s, p_kate_min$s, p_leo_bound$s, p_leo_val$s"
+profiles+=", p_nina_compat$s, p_nina_bound$s, p_olga$s, p_default$s"
 
 function cleanup()
 {
@@ -55,6 +56,15 @@ ${CLICKHOUSE_CLIENT} -m -q "
     ALTER USER leo$s SETTINGS PROFILE 'p_leo_bound$s', PROFILE 'p_leo_val$s';
     GRANT DROP SETTINGS PROFILE ON *.* TO leo$s;
 
+    CREATE SETTINGS PROFILE p_nina_compat$s SETTINGS compatibility = '26.8';
+    CREATE SETTINGS PROFILE p_nina_bound$s SETTINGS network_zstd_compression_level MIN 1 MAX 3;
+    ALTER USER nina$s SETTINGS PROFILE 'p_nina_compat$s', PROFILE 'p_nina_bound$s';
+    GRANT DROP SETTINGS PROFILE ON *.* TO nina$s;
+
+    CREATE SETTINGS PROFILE p_olga$s SETTINGS custom_drop_keeps_constraints$s = 1 CONST TO olga$s;
+    GRANT DROP SETTINGS PROFILE ON *.* TO olga$s;
+    CREATE SETTINGS PROFILE p_default$s SETTINGS custom_drop_keeps_constraints$s = 1 CONST TO default;
+
     GRANT ACCESS MANAGEMENT ON *.* TO admin$s;
 "
 
@@ -72,10 +82,10 @@ function run_as()
     fi
 }
 
-function query_size_of()
+function setting_of()
 {
-    echo -n "$1: max_query_size = "
-    ${CLICKHOUSE_CLIENT} --user "$1$s" -q "SELECT getSetting('max_query_size')"
+    echo -n "$1: $2 = "
+    ${CLICKHOUSE_CLIENT} --user "$1$s" -q "SELECT getSetting('$2')"
 }
 
 # The profile assigned to the user, also by a multi-name or `ON CLUSTER` drop; a refused drop drops nothing.
@@ -83,7 +93,7 @@ run_as henry "DROP SETTINGS PROFILE p_henry$s"
 run_as henry "DROP SETTINGS PROFILE p_free$s, p_henry$s"
 ${CLICKHOUSE_CLIENT} -q "SELECT 'p_free exists', count() FROM system.settings_profiles WHERE name = 'p_free$s'"
 run_as henry "DROP SETTINGS PROFILE p_henry$s ON CLUSTER test_shard_localhost"
-query_size_of henry
+setting_of henry max_query_size
 run_as henry "SELECT 1 SETTINGS max_query_size = 2000 FORMAT Null"
 # Drops which change nothing the user is constrained on, or only another user's constraint.
 run_as henry "DROP SETTINGS PROFILE IF EXISTS p_absent$s"
@@ -93,13 +103,13 @@ run_as henry "DROP SETTINGS PROFILE p_bob$s"
 # The profile of a role the user has.
 run_as iris "DROP ROLE r_iris$s"
 run_as iris "DROP SETTINGS PROFILE p_iris$s"
-query_size_of iris
+setting_of iris max_query_size
 run_as iris "SELECT 1 SETTINGS max_query_size = 2000 FORMAT Null"
 
 # A profile `TO` a role granted to a role of the user.
 run_as jane "DROP ROLE r_outer$s"
 run_as jane "DROP ROLE r_inner$s"
-query_size_of jane
+setting_of jane max_query_size
 
 # `MAX` and `MIN` from two profiles: a login keeps both bounds.
 run_as kate "SELECT 1 SETTINGS max_query_size = 2000 FORMAT Null"
@@ -107,11 +117,17 @@ run_as kate "DROP SETTINGS PROFILE p_kate_max$s"
 run_as kate "SELECT 1 SETTINGS max_query_size = 2000 FORMAT Null"
 
 # The bound stays, but the value the user gets would change.
-query_size_of leo
+setting_of leo max_query_size
 run_as leo "DROP SETTINGS PROFILE p_leo_val$s"
-query_size_of leo
+setting_of leo max_query_size
 
-# A user without constraints, and a config-defined user.
+# The bound stays, but the value `compatibility` gives the setting would change.
+setting_of nina network_zstd_compression_level
+run_as nina "DROP SETTINGS PROFILE p_nina_compat$s"
+setting_of nina network_zstd_compression_level
+
+# A user without constraints, and a SQL-defined and a config-defined user both bound by a `CONST` custom setting.
 run_as admin "DROP ROLE r_iris$s, r_outer$s, r_inner$s"
 run_as admin "DROP SETTINGS PROFILE p_iris$s, p_to$s, p_kate_max$s, p_leo_val$s"
-${CLICKHOUSE_CLIENT} -q "DROP SETTINGS PROFILE p_henry$s" && echo "default: DROP SETTINGS PROFILE p_henry: ok"
+run_as olga "DROP SETTINGS PROFILE p_olga$s"
+${CLICKHOUSE_CLIENT} -q "DROP SETTINGS PROFILE p_default$s" && echo "default: DROP SETTINGS PROFILE p_default: ok"
