@@ -24,6 +24,12 @@ constexpr size_t max_schema_nesting_depth = 1000;
 
 [[noreturn]] void throwSchemaIsNestedTooDeeply();
 
+/// To be called instead of `checkStackSize` in the functions that recurse over a schema. If the stack of the thread
+/// is nearly exhausted, it is the schema that is nested too deeply for it, so it is reported in the same way
+/// as when the limit above is exceeded. The allowed part of the stack depends on the build (it is small under TSan)
+/// and on the thread, so it can be exhausted before the limit is reached.
+void checkSchemaStackSize();
+
 /// A type, or what a name stands for. For example, `List(Outer.Inner)` or `import "other.capnp".Message`.
 struct Expression
 {

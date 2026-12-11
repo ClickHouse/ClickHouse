@@ -4,7 +4,6 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/StringUtils.h>
-#include <Common/checkStackSize.h>
 #include <Formats/CapnProtoSchemaSyntax.h>
 #include <Formats/CapnProtoStructLayout.h>
 #include <IO/ReadBufferFromFile.h>
@@ -225,7 +224,7 @@ struct SourceFile
 
 String toString(const Expression & expression)
 {
-    checkStackSize();
+    checkSchemaStackSize();
 
     switch (expression.kind)
     {
@@ -322,7 +321,7 @@ using Names = SetWithMemoryTracking<String>;
 /// Checks the names and the places of declarations.
 void checkNames(const VectorWithMemoryTracking<Declaration> & declarations, Declaration::Kind parent_kind, Names & names, const SourceFile & file)
 {
-    checkStackSize();
+    checkSchemaStackSize();
 
     for (const auto & declaration : declarations)
     {
@@ -496,7 +495,7 @@ public:
     /// Finds what a type expression stands for in a declaration.
     MeaningPtr resolve(const Expression & expression, Node & scope)
     {
-        checkStackSize();
+        checkSchemaStackSize();
         if (++resolution_depth > max_schema_nesting_depth)
             throwSchemaIsNestedTooDeeply();
         SCOPE_EXIT({ --resolution_depth; });
@@ -545,7 +544,7 @@ public:
     /// Checks that it can be the type of a field.
     void validateType(const Meaning & meaning, const Expression & source, const SourceFile & file)
     {
-        checkStackSize();
+        checkSchemaStackSize();
 
         switch (meaning.kind)
         {
@@ -673,7 +672,7 @@ private:
 
     Node & addNode(const Declaration & declaration, Node * parent, SourceFile & file)
     {
-        checkStackSize();
+        checkSchemaStackSize();
 
         Node & node = nodes.emplace_back();
         node.declaration = &declaration;
@@ -779,7 +778,7 @@ private:
         if (!meaning->has_parameters)
             return meaning;
 
-        checkStackSize();
+        checkSchemaStackSize();
 
         switch (meaning->kind)
         {
@@ -960,7 +959,7 @@ private:
 
     void compileTree(Node & node)
     {
-        checkStackSize();
+        checkSchemaStackSize();
         compileNode(node);
         for (Node * child : node.children)
             compileTree(*child);
@@ -1003,7 +1002,7 @@ private:
     /// A key for a type with the values of its parameters.
     String getTypeKey(const Meaning & meaning)
     {
-        checkStackSize();
+        checkSchemaStackSize();
 
         switch (meaning.kind)
         {
@@ -1099,7 +1098,7 @@ private:
 
     Type materialize(const Meaning & meaning)
     {
-        checkStackSize();
+        checkSchemaStackSize();
 
         switch (meaning.kind)
         {
@@ -1281,7 +1280,7 @@ private:
 
     void traverseStructOrGroup(const VectorWithMemoryTracking<Declaration> & declarations, Member & parent, StructLayout::Scope & scope)
     {
-        checkStackSize();
+        checkSchemaStackSize();
 
         for (const auto & declaration : declarations)
         {
@@ -1326,7 +1325,7 @@ private:
 
     void traverseUnion(const Declaration & union_declaration, Member & parent, StructLayout::Union & union_scope)
     {
-        checkStackSize();
+        checkSchemaStackSize();
 
         if (union_declaration.nested.size() < 2)
             throwError(file, union_declaration.line, "Union must have at least two members.");

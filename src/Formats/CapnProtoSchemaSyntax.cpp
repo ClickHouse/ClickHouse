@@ -13,6 +13,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_PARSE_CAPN_PROTO_SCHEMA;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace CapnProto
@@ -22,6 +23,20 @@ void throwSchemaIsNestedTooDeeply()
 {
     throw Exception(
         ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA, "The CapnProto schema is nested too deeply: the limit is {}", max_schema_nesting_depth);
+}
+
+void checkSchemaStackSize()
+{
+    try
+    {
+        checkStackSize();
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::TOO_DEEP_RECURSION)
+            throw;
+        throw Exception(ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA, "The CapnProto schema is nested too deeply");
+    }
 }
 
 namespace
@@ -473,7 +488,7 @@ private:
         if (token.kind != Token::Kind::OpenBrace)
             throwError("expected '{'");
 
-        checkStackSize();
+        checkSchemaStackSize();
         if (++nesting > max_schema_nesting_depth)
             throwSchemaIsNestedTooDeeply();
         SCOPE_EXIT({ --nesting; });
@@ -504,7 +519,7 @@ private:
     template <typename ParseItem>
     void parseList(Token::Kind close, ParseItem && parse_item)
     {
-        checkStackSize();
+        checkSchemaStackSize();
         if (++nesting > max_schema_nesting_depth)
             throwSchemaIsNestedTooDeeply();
         SCOPE_EXIT({ --nesting; });
@@ -554,7 +569,7 @@ private:
 
     Expression parseExpression()
     {
-        checkStackSize();
+        checkSchemaStackSize();
 
         Expression result;
         result.line = token.line;
