@@ -38,8 +38,10 @@ ALTER TABLE t_engine_setting MODIFY SETTING engine_was_modified = 0; -- { server
 ALTER TABLE t_engine_setting RESET SETTING engine_was_modified; -- { serverError READONLY_SETTING }
 
 -- Neither can the other commands of the ALTER that changes the engine.
-ALTER TABLE t_engine_setting MODIFY ENGINE = SummingMergeTree, MODIFY SETTING engine_was_modified = 0; -- { serverError READONLY_SETTING }
-ALTER TABLE t_engine_setting MODIFY ENGINE = SummingMergeTree, RESET SETTING engine_was_modified; -- { serverError READONLY_SETTING }
+-- A Replicated database refuses such an ALTER even earlier, with QUERY_IS_PROHIBITED: it does not allow
+-- a command that changes settings together with a command of another kind in one query.
+ALTER TABLE t_engine_setting MODIFY ENGINE = SummingMergeTree, MODIFY SETTING engine_was_modified = 0; -- { serverError READONLY_SETTING, QUERY_IS_PROHIBITED }
+ALTER TABLE t_engine_setting MODIFY ENGINE = SummingMergeTree, RESET SETTING engine_was_modified; -- { serverError READONLY_SETTING, QUERY_IS_PROHIBITED }
 SELECT 'refused', countSubstrings(create_table_query, 'engine_was_modified = 1'), countSubstrings(create_table_query, 'SummingMergeTree') FROM system.tables WHERE database = currentDatabase() AND name = 't_engine_setting';
 
 -- The other settings are changed as usual, and the setting stays.
