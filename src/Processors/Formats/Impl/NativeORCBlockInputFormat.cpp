@@ -3905,33 +3905,8 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     return make_intrusive<DataTypeTuple>(types, names);
 }
 
-/// Leaves out the subcolumns that read the same field of the struct `orc_type` as another one, or a field below or above
-/// another one's: one read of the struct decodes a field with one type, so such fields are read without a hint.
-static void eraseOverlappingSubcolumns(
-    const ORC::Type & orc_type, VectorWithMemoryTracking<std::pair<String, DataTypePtr>> & subcolumns, bool ignore_case)
-{
-    VectorWithMemoryTracking<const ORC::Type *> fields;
-    for (const auto & [subpath, type] : subcolumns)
-    {
-        auto field_type = type;
-        fields.push_back(traverseDownORCTypeByName(subpath, &orc_type, field_type, ignore_case));
-    }
-    auto overlaps = [&](const ORC::Type * a, const ORC::Type * b)
-    { return a && b && a->getColumnId() <= b->getMaximumColumnId() && b->getColumnId() <= a->getMaximumColumnId(); };
-    VectorWithMemoryTracking<std::pair<String, DataTypePtr>> kept;
-    for (size_t i = 0; i < subcolumns.size(); ++i)
-    {
-        bool overlapping = false;
-        for (size_t j = 0; j < fields.size() && !overlapping; ++j)
-            overlapping = j != i && overlaps(fields[i], fields[j]);
-        if (!overlapping)
-            kept.push_back(std::move(subcolumns[i]));
-    }
-    subcolumns = std::move(kept);
-}
-
-/// Whether the subcolumn path `subpath` below `orc_type` is the null map of a struct (or of the structs of a list), not a field:
-/// it ends with `null` and the struct has no field named exactly `null`.
+/// Whether the subcolumn path `subpath` below `orc_type` can be the null map of a struct (or of the structs of a list): it ends
+/// with `null` and the struct has no field named exactly `null`.
 static bool isORCStructNullMap(const String & subpath, const ORC::Type & orc_type, DataTypePtr type, bool ignore_case)
 {
     const size_t dot = subpath.rfind('.');
@@ -3942,6 +3917,34 @@ static bool isORCStructNullMap(const String & subpath, const ORC::Type & orc_typ
     if (parent && parent->getKind() == ORC::LIST)
         parent = parent->getSubtype(0);
     return parent && parent->getKind() == ORC::STRUCT && !findORCStructFieldByName(parent, "null", /*ignore_case=*/false);
+}
+
+/// Leaves out the subcolumns that read the same field of the struct `orc_type` as another one, or a field below or above
+/// another one's: one read of the struct decodes a field with one type, so such fields are read without a hint. A null map
+/// that names a field only case-insensitively is that field only where the struct has no NULLs, so it yields to the other one.
+static void eraseOverlappingSubcolumns(
+    const ORC::Type & orc_type, VectorWithMemoryTracking<std::pair<String, DataTypePtr>> & subcolumns, bool ignore_case)
+{
+    VectorWithMemoryTracking<const ORC::Type *> fields;
+    VectorWithMemoryTracking<bool> null_maps;
+    for (const auto & [subpath, type] : subcolumns)
+    {
+        auto field_type = type;
+        fields.push_back(traverseDownORCTypeByName(subpath, &orc_type, field_type, ignore_case));
+        null_maps.push_back(isORCStructNullMap(subpath, orc_type, type, ignore_case));
+    }
+    auto overlaps = [&](const ORC::Type * a, const ORC::Type * b)
+    { return a && b && a->getColumnId() <= b->getMaximumColumnId() && b->getColumnId() <= a->getMaximumColumnId(); };
+    VectorWithMemoryTracking<std::pair<String, DataTypePtr>> kept;
+    for (size_t i = 0; i < subcolumns.size(); ++i)
+    {
+        bool erased = false;
+        for (size_t j = 0; j < fields.size() && !erased; ++j)
+            erased = j != i && overlaps(fields[i], fields[j]) && (null_maps[i] || !null_maps[j]);
+        if (!erased)
+            kept.push_back(std::move(subcolumns[i]));
+    }
+    subcolumns = std::move(kept);
 }
 
 void ORCColumnToCHColumn::orcColumnsToCHChunk(
@@ -4018,18 +4021,14 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                         else
                         {
                             /// The requests under every spelling of the file's struct share this read, except a column of the
-                            /// file, which is read itself, and a null map, which is not a field.
+                            /// file, which is read itself.
                             for (const auto & name_and_type : header.getNamesAndTypesList())
                             {
                                 const String table = Nested::extractTableName(name_and_type.name);
                                 if (table == name_and_type.name || find_orc_column(name_and_type.name) != name_to_column_ptr.end()
                                     || find_orc_column(table) != orc_nested_column_it)
                                     continue;
-                                String subpath = name_and_type.name.substr(table.size() + 1);
-                                if (isORCStructNullMap(
-                                        subpath, *orc_column_with_type.second, name_and_type.type, case_insensitive_matching))
-                                    continue;
-                                subcolumns.emplace_back(std::move(subpath), name_and_type.type);
+                                subcolumns.emplace_back(name_and_type.name.substr(table.size() + 1), name_and_type.type);
                             }
                             eraseOverlappingSubcolumns(*orc_column_with_type.second, subcolumns, case_insensitive_matching);
                         }
