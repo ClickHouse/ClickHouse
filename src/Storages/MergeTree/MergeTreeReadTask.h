@@ -185,6 +185,11 @@ public:
         MergeTreePatchReaders patches;
         MergeTreeReaderPtr prepared_index;
 
+        /// With `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task`: the skip index result of a task and the
+        /// ranges it was evaluated over, which the next tasks of the part reuse while their ranges are within them.
+        MergeTreeIndexReadResultPtr task_index_read_result;
+        MarkRanges task_index_evaluated_ranges;
+
         void updateAllMarkRanges(const MarkRanges & ranges, const std::vector<MarkRanges> & patches_ranges);
         void updateReadRequestMap(const MarkRangesPtr & request_map, const std::vector<MarkRangesPtr> & patch_request_maps);
     };

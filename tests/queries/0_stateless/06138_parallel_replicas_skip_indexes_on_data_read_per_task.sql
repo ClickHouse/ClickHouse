@@ -36,9 +36,11 @@ SET parallel_replicas_local_plan = 0, parallel_replicas_mark_segment_size = 16;
 
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_tasks';
+-- A read in order evaluates the block of marks around a task, which other replicas may read as well: only its result
+-- is checked.
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100)
-SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_in_order';
+SETTINGS use_indexes_refiner_in_read_pools = 0;
 
 SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
@@ -54,7 +56,7 @@ INNER JOIN
     SELECT query_id, log_comment
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-        AND log_comment IN ('06138_tasks', '06138_in_order')
+        AND log_comment = '06138_tasks'
 ) AS i ON q.initial_query_id = i.query_id
 WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
 GROUP BY i.log_comment

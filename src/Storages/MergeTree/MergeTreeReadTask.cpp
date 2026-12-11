@@ -24,6 +24,21 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+
+/// Whether every range of `ranges` is within one of `container`, which is sorted and does not overlap.
+bool rangesContain(const MarkRanges & container, const MarkRanges & ranges)
+{
+    return std::ranges::all_of(ranges, [&](const MarkRange & range)
+    {
+        auto it = std::ranges::upper_bound(container, range.begin, {}, &MarkRange::begin);
+        return it != container.begin() && std::prev(it)->end >= range.end;
+    });
+}
+
+}
+
 const IndexReadTask * tryGetIndexReadTask(const IndexReadTasks & index_read_tasks, const String & index_name)
 {
     auto it = index_read_tasks.find(index_name);
@@ -390,8 +405,16 @@ void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPt
     /// relevant read ranges for the current part, retrieve or construct index filter for all involved skip indexes.
     /// This filter will later be used to filter granules during the first reading step.
     MergeTreeIndexReadResultPtr index_read_result;
-    if (index_build_context)
+    if (index_build_context && index_build_context->evaluate_skip_indexes_per_task)
+    {
+        if (!readers.task_index_read_result || !rangesContain(readers.task_index_evaluated_ranges, mark_ranges))
+            readers.task_index_read_result = index_build_context->evaluateSkipIndexesForTask(*this, readers.task_index_evaluated_ranges);
+        index_read_result = readers.task_index_read_result;
+    }
+    else if (index_build_context)
+    {
         index_read_result = index_build_context->getPreparedIndexReadResult(*this);
+    }
 
     const PaddedPODArray<UInt64> * part_rows = nullptr;
     if (lazy_materializing_rows)

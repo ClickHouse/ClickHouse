@@ -7011,6 +7011,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             && !isQueryWithFinal() && !output_each_partition_through_separate_port
             && !context->getSettingsRef()[Setting::use_indexes_refiner_in_read_pools]
             && index_build_context->index_reader_pool->hasOnlyFineGrainedSkipIndexes(max_granularity_to_evaluate_per_task);
+        /// A thread reading in order takes the next tasks of a part next to each other. Evaluating a block of a few dozen
+        /// marks once pays for opening the index streams once, while larger blocks would evaluate many marks other
+        /// threads read: a read without order keeps tasks as they are.
+        if (index_build_context->evaluate_skip_indexes_per_task && query_info.input_order_info)
+            index_build_context->min_marks_to_evaluate_per_task = 64;
 
         /// A task that evaluates the indexes over its own ranges needs no ranges of the whole part.
         index_build_context->needs_analyzed_ranges = result.index_analysis_was_already_done_on_initiator
