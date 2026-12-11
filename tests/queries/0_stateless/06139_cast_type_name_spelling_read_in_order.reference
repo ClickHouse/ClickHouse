@@ -1,0 +1,10 @@
+ORDER BY CAST(t AS DATE)	1
+ORDER BY CAST(t AS Date)	1
+ORDER BY t::Date	1
+ORDER BY CAST(t, \'Date\')	1
+GROUP BY t::Date	1
+ORDER BY t::Date32	0
+ORDER BY CAST(t AS DateTime(\'UTC\'))	0
+The first rows	[0,1,2,3,4]
+The last rows	[2999,2998,2997,2996,2995]
+Days	125	2024-01-01	2024-05-04	3000
