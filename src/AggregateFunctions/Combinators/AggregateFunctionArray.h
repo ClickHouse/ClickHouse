@@ -149,7 +149,7 @@ public:
     }
 
     template <bool track_input>
-    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 * has_input) const
+    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const
     {
         /// Avoid `absl::InlinedVector`: its constructor zero-initializes the inline storage with 256-bit AVX stores on x86-64-v3,
         /// which forces the compiler to insert `vzeroupper` before every call in this function, including the virtual call in
@@ -183,7 +183,7 @@ public:
         for (size_t i = begin; i < end; ++i)
         {
             if constexpr (track_input)
-                nested_func->addWithInputPresence(place, nested, i, arena, *has_input);
+                nested_func->addWithInputPresence(place, nested, i, arena, has_input);
             else
                 nested_func->add(place, nested, i, arena);
         }
@@ -191,16 +191,17 @@ public:
 
     void add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
-        addImpl<false>(place, columns, row_num, arena, nullptr);
+        UInt8 has_input = 0;
+        addImpl<false>(place, columns, row_num, arena, has_input);
     }
 
     void addWithInputPresence(
         AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
     {
-        addImpl<true>(place, columns, row_num, arena, &has_input);
+        addImpl<true>(place, columns, row_num, arena, has_input);
     }
 
-    InputPresenceTracking getInputPresenceTracking() const override
+    [[nodiscard]] InputPresenceTracking getInputPresenceTracking() const override
     {
         return nested_func->getInputPresenceTracking() == InputPresenceTracking::State ? InputPresenceTracking::State : InputPresenceTracking::Rows;
     }

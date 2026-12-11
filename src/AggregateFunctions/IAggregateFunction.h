@@ -612,7 +612,7 @@ public:
     /// these positions only when they pass the columns to the nested function without changing their positions or types.
     virtual VectorWithMemoryTracking<size_t> getIfArgumentPositions() const { return {}; }
 
-    virtual InputPresenceTracking getInputPresenceTracking() const { return InputPresenceTracking::Arguments; }
+    [[nodiscard]] virtual InputPresenceTracking getInputPresenceTracking() const { return InputPresenceTracking::Arguments; }
 
     /// Update the caller-owned presence byte together with the nested state, without changing its layout or serialization.
     virtual void addWithInputPresence(

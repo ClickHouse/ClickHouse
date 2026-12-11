@@ -124,7 +124,7 @@ public:
     }
 
     template <bool track_input>
-    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 * has_input) const
+    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const
     {
         if (filter_is_only_null)
             return;
@@ -135,7 +135,7 @@ public:
         {
             this->setFlag(place);
             if constexpr (track_input)
-                this->nested_function->addWithInputPresence(this->nestedPlace(place), &nested_column, row_num, arena, *has_input);
+                this->nested_function->addWithInputPresence(this->nestedPlace(place), &nested_column, row_num, arena, has_input);
             else
                 this->nested_function->add(this->nestedPlace(place), &nested_column, row_num, arena);
         }
@@ -143,13 +143,14 @@ public:
 
     void add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
-        addImpl<false>(place, columns, row_num, arena, nullptr);
+        UInt8 has_input = 0;
+        addImpl<false>(place, columns, row_num, arena, has_input);
     }
 
     void addWithInputPresence(
         AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
     {
-        addImpl<true>(place, columns, row_num, arena, &has_input);
+        addImpl<true>(place, columns, row_num, arena, has_input);
     }
 
     void addManyDefaults(AggregateDataPtr __restrict place, const IColumn ** columns, size_t length, Arena * arena) const override
@@ -327,7 +328,7 @@ public:
     }
 
     template <bool track_input>
-    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 * has_input) const
+    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const
     {
         if (filter_is_only_null)
             return;
@@ -356,7 +357,7 @@ public:
         {
             this->setFlag(place);
             if constexpr (track_input)
-                this->nested_function->addWithInputPresence(this->nestedPlace(place), nested_columns.data(), row_num, arena, *has_input);
+                this->nested_function->addWithInputPresence(this->nestedPlace(place), nested_columns.data(), row_num, arena, has_input);
             else
                 this->nested_function->add(this->nestedPlace(place), nested_columns.data(), row_num, arena);
         }
@@ -364,13 +365,14 @@ public:
 
     void add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
-        addImpl<false>(place, columns, row_num, arena, nullptr);
+        UInt8 has_input = 0;
+        addImpl<false>(place, columns, row_num, arena, has_input);
     }
 
     void addWithInputPresence(
         AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
     {
-        addImpl<true>(place, columns, row_num, arena, &has_input);
+        addImpl<true>(place, columns, row_num, arena, has_input);
     }
 
     void addBatchSinglePlace(

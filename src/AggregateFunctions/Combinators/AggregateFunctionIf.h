@@ -214,7 +214,7 @@ public:
         nested_func->addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, num_arguments - 1);
     }
 
-    InputPresenceTracking getInputPresenceTracking() const override
+    [[nodiscard]] InputPresenceTracking getInputPresenceTracking() const override
     {
         return nested_func->getInputPresenceTracking();
     }

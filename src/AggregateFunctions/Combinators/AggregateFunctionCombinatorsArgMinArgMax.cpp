@@ -169,7 +169,7 @@ public:
     }
 
     template <bool track_input>
-    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 * has_input) const
+    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const
     {
         if ((isMin && data(place).data().setIfSmaller(*columns[key_col], row_num, arena))
             || (!isMin && data(place).data().setIfGreater(*columns[key_col], row_num, arena)))
@@ -177,8 +177,8 @@ public:
             resetNested(place);
             if constexpr (track_input)
             {
-                *has_input = 0;
-                nested_function->addWithInputPresence(place, columns, row_num, arena, *has_input);
+                has_input = 0;
+                nested_function->addWithInputPresence(place, columns, row_num, arena, has_input);
             }
             else
                 nested_function->add(place, columns, row_num, arena);
@@ -186,7 +186,7 @@ public:
         else if (data(place).data().isEqualTo(*columns[key_col], row_num))
         {
             if constexpr (track_input)
-                nested_function->addWithInputPresence(place, columns, row_num, arena, *has_input);
+                nested_function->addWithInputPresence(place, columns, row_num, arena, has_input);
             else
                 nested_function->add(place, columns, row_num, arena);
         }
@@ -194,16 +194,17 @@ public:
 
     void add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
-        addImpl<false>(place, columns, row_num, arena, nullptr);
+        UInt8 has_input = 0;
+        addImpl<false>(place, columns, row_num, arena, has_input);
     }
 
     void addWithInputPresence(
         AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
     {
-        addImpl<true>(place, columns, row_num, arena, &has_input);
+        addImpl<true>(place, columns, row_num, arena, has_input);
     }
 
-    InputPresenceTracking getInputPresenceTracking() const override { return InputPresenceTracking::State; }
+    [[nodiscard]] InputPresenceTracking getInputPresenceTracking() const override { return InputPresenceTracking::State; }
 
     void mergeWithInputPresence(
         AggregateDataPtr place, ConstAggregateDataPtr rhs, Arena * arena,

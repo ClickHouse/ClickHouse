@@ -41,7 +41,7 @@ private:
     VectorWithMemoryTracking<size_t> nested_if_argument_positions;
     bool nested_if_has_only_null_condition;
 
-    UInt8 & inputPresence(AggregateDataPtr place) const
+    UInt8 & inputPresence(AggregateDataPtr place) const /// NOLINT(readability-non-const-parameter)
     {
         return *reinterpret_cast<UInt8 *>(place + size_of_data);
     }

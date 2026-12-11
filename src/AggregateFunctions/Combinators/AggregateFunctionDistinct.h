@@ -447,7 +447,7 @@ public:
         addToNested(place, argument_columns, arena);
     }
 
-    InputPresenceTracking getInputPresenceTracking() const override { return nested_func->getInputPresenceTracking(); }
+    [[nodiscard]] InputPresenceTracking getInputPresenceTracking() const override { return nested_func->getInputPresenceTracking(); }
 
     void addWithInputPresence(
         AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
