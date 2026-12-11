@@ -98,6 +98,22 @@ def test_self_join():
     assert node.query(query) == "100\t24950\t24950\n"
 
 
+def test_aggregation_in_order():
+    settings = "optimize_aggregation_in_order = 1, read_in_order_use_virtual_row = 0, max_threads = 8, max_threads_min_free_memory_per_thread = 0"
+
+    # The parts overlap, so they are not split into layers, and their indexes are not needed at the same time.
+    assert "Aggregating" in node.query(f"EXPLAIN SELECT k, sum(v) FROM t GROUP BY k SETTINGS {settings}, max_memory_usage = '50M'")
+
+    # The index of the part is loaded once, for the check and for the split.
+    query = f"EXPLAIN actions = 1 SELECT k, sum(v) FROM t WHERE startsWith(_part, 'all_1_1_') GROUP BY k SETTINGS {settings}"
+    assert "Skip merging: 1" in node.query(query + ", log_comment = 'aggregation_in_order'")
+    loaded = node.query(
+        """SYSTEM FLUSH LOGS query_log;
+        SELECT max(ProfileEvents['LoadedPrimaryIndexFiles']) FROM system.query_log WHERE log_comment = 'aggregation_in_order' AND type = 'QueryFinish'"""
+    )
+    assert loaded == "1\n"
+
+
 def test_index_in_result_is_accounted():
     # The index of one part takes 9 MB, and the state of the aggregate function more than 15 MB. Memory that is freed, but was not accounted,
     # must not be subtracted from it. The state must not be written to a disk.

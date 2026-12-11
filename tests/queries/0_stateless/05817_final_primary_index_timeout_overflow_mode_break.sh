@@ -53,6 +53,8 @@ check "skip index, all parts" "SELECT sum(v) FROM t FINAL WHERE v < 350 $setting
 check "skip index, one part" "SELECT sum(v) FROM t FINAL WHERE v < 100 $settings"
 check "join" "SELECT sum(a.v) FROM t AS a JOIN t AS b USING k $settings,
     query_plan_join_shard_by_pk_ranges = 1, join_algorithm = 'full_sorting_merge', optimize_read_in_order = 1, read_in_order_use_virtual_row = 0"
+check "group by" "SELECT sum(v) FROM t GROUP BY k $settings,
+    optimize_aggregation_in_order = 1, optimize_read_in_order = 1, read_in_order_use_virtual_row = 0, max_rows_to_group_by = 0 FORMAT Null"
 
 $CLICKHOUSE_CLIENT -q "
     SYSTEM FLUSH LOGS query_log;

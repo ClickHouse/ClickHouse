@@ -2352,16 +2352,17 @@ static bool splitReadInOrderIntoLayers(size_t prefix, ReadFromMergeTree & readin
     if (!analysis->split_parts.layers.empty())
         return false;
 
+    LoadedPartIndexesPtr loaded_indexes;
     if (like_streams
         && (analysis->parts_with_ranges.size() > 2 * reading.getNumStreams()
             || !canSplitIntoLayersLikeStreams(
-                analysis->parts_with_ranges, reading.getNumStreams(), prefix, *in_reverse_order, *reading.getContext())
+                analysis->parts_with_ranges, reading.getNumStreams(), prefix, *in_reverse_order, *reading.getContext(), loaded_indexes)
             || hasManyRowsPerGroup(reading, prefix, analysis->parts_with_ranges)))
         return false;
 
     auto split = splitIntersectingPartsRangesIntoLayers(
         analysis->parts_with_ranges, reading.getNumStreams(), prefix, *in_reverse_order, *reading.getContext(),
-        getLogger("optimizeAggregationInOrderLayers"));
+        getLogger("optimizeAggregationInOrderLayers"), std::move(loaded_indexes));
     if (split.layers.size() <= 1)
         return false;
 

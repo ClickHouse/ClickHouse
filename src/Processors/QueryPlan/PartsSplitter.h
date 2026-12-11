@@ -99,13 +99,18 @@ struct SplitPartsByRanges
     [[nodiscard]] size_t numStreams() const;
 };
 
+/// The values of the primary indexes that `canSplitIntoLayersLikeStreams` leaves for the split, so that they are not loaded again.
+struct LoadedPartIndexes;
+using LoadedPartIndexesPtr = std::shared_ptr<LoadedPartIndexes>;
+
 SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     RangesInDataParts ranges_in_data_parts,
     size_t max_layers,
     size_t max_columns_in_index,
     bool in_reverse_order,
     const Context & context,
-    const LoggerPtr & logger);
+    const LoggerPtr & logger,
+    LoadedPartIndexesPtr loaded_indexes = nullptr);
 
 /// Whether `splitIntersectingPartsRangesIntoLayers` would likely read the parts like the streams of a plain read in order:
 /// parts overlap by at most a granule, and the key changes at the layer borders and between most neighbouring marks.
@@ -114,7 +119,8 @@ bool canSplitIntoLayersLikeStreams(
     size_t max_layers,
     size_t max_columns_in_index,
     bool in_reverse_order,
-    const Context & context);
+    const Context & context,
+    LoadedPartIndexesPtr & loaded_indexes);
 
 Pipes readByLayers(
     SplitPartsByRanges split_ranges,

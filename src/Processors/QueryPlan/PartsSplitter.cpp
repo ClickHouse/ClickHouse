@@ -1094,19 +1094,20 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+struct LoadedPartIndexes
+{
+    PartIndexes part_indexes;
+};
+
 bool canSplitIntoLayersLikeStreams(
     const RangesInDataParts & ranges_in_data_parts,
     size_t max_layers,
     size_t max_columns_in_index,
     bool in_reverse_order,
-    const Context & context)
+    const Context & context,
+    LoadedPartIndexesPtr & loaded_indexes)
 {
     if (max_layers <= 1)
-        return false;
-
-    PartIndexes part_indexes;
-    IndexAccess index_access(ranges_in_data_parts, part_indexes, context, max_columns_in_index);
-    if (!index_access.isLoaded())
         return false;
 
     struct PartBounds
@@ -1117,30 +1118,55 @@ bool canSplitIntoLayersLikeStreams(
         Values last;
     };
 
+    /// Overlapping parts are read without layers, so only the index of the current part is kept until this is known.
+    auto loaded = std::make_shared<LoadedPartIndexes>();
     VectorWithMemoryTracking<PartBounds> parts;
     parts.reserve(ranges_in_data_parts.size());
     size_t total_rows = 0;
-    for (size_t part_index = 0; part_index < ranges_in_data_parts.size(); ++part_index)
+    size_t columns = max_columns_in_index;
+    for (size_t part_index : getOrderToLoadIndexes(ranges_in_data_parts))
     {
         const auto & ranges = ranges_in_data_parts[part_index].ranges;
         if (ranges.empty())
             continue;
 
-        parts.push_back(
-            {part_index, index_access.getValue(part_index, ranges.front().begin), index_access.getValue(part_index, ranges.back().end - 1)});
+        if (!checkTimeLimitBeforeIndex(context))
+            return false;
+
+        const auto & data_part = *ranges_in_data_parts[part_index].data_part;
+        loaded->part_indexes.clear();
+        const auto & index = loaded->part_indexes[&data_part] = std::make_shared<PartIndexAccess>(data_part);
+        columns = std::min(columns, index->getColumns());
+        parts.push_back({part_index, index->getValue(ranges.front().begin, columns), index->getValue(ranges.back().end - 1, columns)});
         total_rows += ranges_in_data_parts[part_index].getRowsCount();
     }
 
     if (parts.empty())
         return false;
 
-    ::sort(parts.begin(), parts.end(), [&](const auto & lhs, const auto & rhs) { return compareValues(lhs.first, rhs.first, in_reverse_order) < 0; });
+    /// Values with different numbers of columns cannot be sorted.
+    for (auto & part : parts)
+    {
+        part.first.resize(columns);
+        part.last.resize(columns);
+    }
+
+    /// The result must not depend on what is in the cache.
+    ::sort(parts.begin(), parts.end(), [&](const auto & lhs, const auto & rhs)
+    {
+        const int result = compareValues(lhs.first, rhs.first, in_reverse_order);
+        return result < 0 || (result == 0 && lhs.part_index < rhs.part_index);
+    });
 
     for (size_t i = 1; i < parts.size(); ++i)
     {
         if (compareValues(parts[i].first, parts[i - 1].last, in_reverse_order) < 0)
             return false;
     }
+
+    IndexAccess index_access(ranges_in_data_parts, loaded->part_indexes, context, max_columns_in_index);
+    if (!index_access.isLoaded())
+        return false;
 
     /// The key has to change at the rows where layers of equal size would end.
     const size_t rows_per_layer = std::max<size_t>(total_rows / max_layers, 1);
@@ -1196,6 +1222,7 @@ bool canSplitIntoLayersLikeStreams(
             marks_before_range += marks_in_range;
         }
     }
+    loaded_indexes = std::move(loaded);
     return equal_pairs * 8 < checked_pairs || checked_pairs == 0;
 }
 
@@ -1369,9 +1396,10 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     size_t max_columns_in_index,
     bool in_reverse_order,
     const Context & context,
-    const LoggerPtr & logger)
+    const LoggerPtr & logger,
+    LoadedPartIndexesPtr loaded_indexes)
 {
-    PartIndexes part_indexes;
+    auto part_indexes = loaded_indexes ? std::move(loaded_indexes->part_indexes) : PartIndexes{};
     return splitIntersectingPartsRangesIntoLayersImpl(
         std::move(ranges_in_data_parts), part_indexes, max_layers, max_columns_in_index, in_reverse_order, context, logger);
 }
