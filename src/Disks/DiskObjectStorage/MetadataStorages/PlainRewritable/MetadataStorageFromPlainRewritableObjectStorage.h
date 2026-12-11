@@ -150,7 +150,8 @@ namespace DB
   *   removes it. Then:
   *   - a read-only disk does not use a snapshot file without the token while the marker is there, and lists the object
   *     storage instead (it looks at the marker after the file: without the marker, nobody has written a file under
-  *     these rules before, so the file has replaced nothing newer);
+  *     these rules before, so the file has replaced nothing newer). That includes a file with the content that the disk
+  *     has already applied: such a server can write the same content once more, over a newer file;
   *   - a server that starts applies these rules from its first load if the marker is there, also when there is
   *     no snapshot file, or the file has no token;
   *   - a server looks at the marker before it removes the file, and again after that. If the marker is there, the server

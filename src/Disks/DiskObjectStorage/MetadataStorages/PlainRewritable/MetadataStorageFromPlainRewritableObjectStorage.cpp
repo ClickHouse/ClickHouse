@@ -281,10 +281,30 @@ MetadataStorageFromPlainRewritableObjectStorage::SnapshotFileContents MetadataSt
     if (metadata->isEtagUsableAsCacheKey())
         result.etag = metadata->etag;
 
+    /// A file without the token of its writer was written by a server that did not know that other servers write to the
+    /// storage (see the comment on the class), so it may have replaced a newer file of one of them. The marker is looked
+    /// at after the file: if there is no marker by now, nobody has written under the rules of such a storage before the
+    /// file was seen, so there was no newer file to replace.
+    auto may_have_replaced_newer_file = [&]
+    {
+        if (metadata->attributes.contains(SNAPSHOT_WRITER_ATTRIBUTE) || !hasMarkerOfStorageSharedWithOtherServers())
+            return false;
+
+        LOG_DEBUG(log, "The snapshot file '{}' was written by a server that did not know that other servers write to the storage, "
+            "so the state will be loaded by listing the object storage", key);
+        return true;
+    };
+
     /// The same snapshot was already applied, there is nothing new to read.
     /// Only a strong ETag proves that: a weak or missing one may stay the same after a rewrite.
     if (skip_if_unchanged && !result.etag.empty() && result.etag == applied_snapshot_etag)
     {
+        /// The ETag tells the content of the file, but neither the token nor the marker: such a server can write
+        /// the content that was applied here once more, over a newer file. So the file that was applied is checked
+        /// as well, also when it had the token, or there was no marker, at the time it was applied.
+        if (may_have_replaced_newer_file())
+            return result;
+
         result.unchanged = true;
         return result;
     }
@@ -300,16 +320,8 @@ MetadataStorageFromPlainRewritableObjectStorage::SnapshotFileContents MetadataSt
     if (!read_contents)
         return result;
 
-    /// A file without the token of its writer was written by a server that did not know that other servers write to the
-    /// storage (see the comment on the class), so it may have replaced a newer file of one of them. The marker is looked
-    /// at after the file: if there is no marker by now, nobody has written under the rules of such a storage before the
-    /// file was seen, so there was no newer file to replace.
-    if (!metadata->attributes.contains(SNAPSHOT_WRITER_ATTRIBUTE) && hasMarkerOfStorageSharedWithOtherServers())
-    {
-        LOG_DEBUG(log, "The snapshot file '{}' was written by a server that did not know that other servers write to the storage, "
-            "so the state will be loaded by listing the object storage", key);
+    if (may_have_replaced_newer_file())
         return result;
-    }
 
     try
     {
