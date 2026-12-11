@@ -1,0 +1,77 @@
+A table without a base file has the columns of its latest commit and no row
+_hoodie_commit_time	Nullable(String)
+_hoodie_commit_seqno	Nullable(String)
+_hoodie_record_key	Nullable(String)
+_hoodie_partition_path	Nullable(String)
+_hoodie_file_name	Nullable(String)
+id	Nullable(Int64)
+ts	Nullable(DateTime64(6, \'UTC\'))
+point	Nullable(Tuple(x Nullable(Int32)))
+tags	Array(Nullable(String))
+0
+A view created before the first base file reads this file
+0
+1	2020-01-02 03:04:05.123456	(7)	0	['a',NULL]
+2	\N	\N	1	[]
+A table of the Hudi engine uses the same format settings before and after its first base file
+hudi_engine_after	Nullable(DateTime64(6, \'UTC\'))
+hudi_engine_before	Nullable(DateTime64(6, \'UTC\'))
+2021-11-18 02:30:00.123456
+2021-11-18 02:30:00.123456
+A table that was never written has the columns of hoodie.table.create.schema
+id	Nullable(Int64)
+name	Nullable(String)
+0
+The schema is the one of the latest completed commit that has one
+id	Nullable(Int64)
+name	Nullable(String)
+The commits are ordered by their requested time as a string, as in Hudi
+id	Nullable(Int64)
+name	Nullable(String)
+A named type is defined once and can be referenced
+color	String
+digest	FixedString(16)
+price	Decimal(20, 3)
+same_color	Nullable(String)
+A reference is looked for in the enclosing namespace, then in the null namespace
+amount	Decimal(10, 2)
+same_amount	Decimal(10, 2)
+status	String
+same_status	String
+A name is bound once, even when a type of the same name is defined later
+a	FixedString(4)
+b	Tuple(x FixedString(4), y FixedString(8))
+c	Tuple(x FixedString(4), y FixedString(8))
+A union with null is the same type whether null is a name or an object
+as_name	Nullable(Int64)
+as_object	Nullable(Int64)
+A union of one type without null is a group with this type as member0, as the Avro writer of Hudi writes it
+one	Tuple(member0 Nullable(Int64))
+(42)
+A schema that cannot be written to a Parquet file is refused
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+INCORRECT_DATA
+A schema of more than 100000 elements is refused, whether a reference or a field passes this limit
+limit_at_a_reference/ has more than 100000 elements
+limit_at_a_field/ has more than 100000 elements
+A schema that keeps more than 10000000 bytes of names is refused, whether a reference or a named type passes this limit
+limit_at_a_name/ has more than 10000000 bytes of names
+limit_at_a_full_name/ has more than 10000000 bytes of names
+A reference does not keep the name of the field that defines its type
+1
+Only a table of Parquet base files read as Parquet takes its columns from a commit
+CANNOT_EXTRACT_TABLE_STRUCTURE
+CANNOT_EXTRACT_TABLE_STRUCTURE
+CANNOT_EXTRACT_TABLE_STRUCTURE
+CANNOT_EXTRACT_TABLE_STRUCTURE
+CANNOT_EXTRACT_TABLE_STRUCTURE
+The partition columns that a commit leaves out are added as strings, with a hive-style partitioning
+id	Nullable(Int64)
+region	Nullable(String)
+day	Nullable(String)
+id	Nullable(Int64)
+id	Nullable(Int64)
+INCORRECT_DATA

@@ -216,7 +216,8 @@ public:
     [[nodiscard]] virtual std::optional<DataLakeTableStateSnapshot> getTableStateSnapshot(ContextPtr local_context) const;
     [[nodiscard]] virtual std::unique_ptr<StorageInMemoryMetadata> buildStorageMetadataFromState(const DataLakeTableStateSnapshot & state, ContextPtr local_context) const;
     [[nodiscard]] virtual bool shouldReloadSchemaForConsistency(ContextPtr local_context) const;
-    [[nodiscard]] virtual std::optional<ColumnsDescription> tryGetTableStructureFromMetadata(ContextPtr local_context) const;
+    [[nodiscard]] virtual std::optional<ColumnsDescription>
+    tryGetTableStructureFromMetadata(ContextPtr local_context, const std::optional<FormatSettings> & format_settings) const;
 
     [[nodiscard]] virtual bool supportsFileIterator() const { return false; }
     [[nodiscard]] virtual bool supportsParallelInsert() const { return false; }
