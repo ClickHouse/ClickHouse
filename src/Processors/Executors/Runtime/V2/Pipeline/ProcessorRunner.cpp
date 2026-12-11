@@ -289,6 +289,8 @@ void ProcessorRunner::run(ExecutingProcessor & picked)
             Wyrd::abort("Processor {} was picked while not scheduled", picked.processor->getName());
     }
 
+    /// TODO: On external spilling request we need to trigger spilling for idle processors.
+
     strategy_order.chooseRunOrder(runnable);
 }
 
