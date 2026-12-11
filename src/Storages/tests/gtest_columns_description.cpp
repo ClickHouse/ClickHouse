@@ -72,7 +72,7 @@ TEST_F(ColumnsDescriptionTest, ColumnUUIDSurvivesTextRoundTrip)
     ColumnsDescription columns({column});
     ASSERT_EQ(columns.get("x").uuid, expected_uuid);
 
-    const String text = columns.toString(/*include_comments=*/ true);
+    const String text = columns.toString(/*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true);
     ASSERT_NE(text.find("COLUMN_UUID"), String::npos);
 
     /// `toString` is the payload of the replicated `ALTER_METADATA` entry and of the ZooKeeper
@@ -89,8 +89,9 @@ TEST_F(ColumnsDescriptionTest, NilColumnUUIDIsNotWritten)
     ColumnDescription column("x", std::make_shared<DataTypeUInt8>());
     ColumnsDescription columns({column});
 
-    /// A column without an identity keeps the text form of the previous versions.
-    EXPECT_EQ(columns.toString(/*include_comments=*/ true).find("COLUMN_UUID"), String::npos);
+    /// A column without an identity keeps the text form of the previous versions, and the default text
+    /// form never carries identities (it is shared with `KeeperMap`, `S3Queue` and ZooKeeper `/columns`).
+    EXPECT_EQ(columns.toString(/*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true).find("COLUMN_UUID"), String::npos);
     EXPECT_EQ(ColumnsDescription::parse(columns.toString(/*include_comments=*/ true)).get("x").uuid, UUIDHelpers::Nil);
 }
 

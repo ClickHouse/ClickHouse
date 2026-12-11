@@ -3100,7 +3100,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         || (create.replace_view && (database->getEngineName() == "Atomic" || database->getEngineName() == "Replicated")))
     {
         chassert(!ddl_guard);
-        return doCreateOrReplaceTable(create, properties, mode);
+        return doCreateOrReplaceTable(create, properties, mode, generate_column_uuids);
     }
 
     /// A plain `CREATE TABLE ... AS SELECT` (no REPLACE) on an Atomic database is executed by creating a
@@ -3125,7 +3125,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         && database && database->getUUID() != UUIDHelpers::Nil)
     {
         chassert(!ddl_guard);
-        return doCreateOrReplaceTable(create, properties, mode);
+        return doCreateOrReplaceTable(create, properties, mode, generate_column_uuids);
     }
 
     /// An atomically populated materialized view also needs the DDL guard of its *source table's name*
@@ -3206,7 +3206,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     }
 
     /// Actually creates table
-    bool created = doCreateTable(create, properties, ddl_guard, mode);
+    bool created = doCreateTable(create, properties, ddl_guard, mode, generate_column_uuids);
 
     if (!created)   /// Table already exists
     {
@@ -3332,11 +3332,39 @@ catch (...)
     throw;
 }
 
+/// A table function rebuilds its columns from its arguments, so the UUIDs of the normalized definition
+/// may be missing from the storage it returns (e.g. `filesystem` has a fixed schema and ignores the
+/// cached columns). Publish them, so that `system.columns` and the stored metadata agree.
+void publishColumnUUIDs(IStorage & storage, const ColumnsDescription & definition, ContextPtr context)
+{
+    auto metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+
+    auto columns = metadata->getColumns();
+    Names columns_to_update;
+    for (const auto & column : definition)
+        if (column.uuid != UUIDHelpers::Nil && columns.has(column.name) && columns.get(column.name).uuid == UUIDHelpers::Nil)
+            columns_to_update.push_back(column.name);
+
+    if (columns_to_update.empty())
+        return;
+
+    for (const auto & name : columns_to_update)
+        columns.modify(name, [&](ColumnDescription & column)
+        {
+            column.uuid = definition.get(name).uuid;
+        });
+
+    StorageInMemoryMetadata updated_metadata = *metadata;
+    updated_metadata.setColumns(std::move(columns));
+    storage.setInMemoryMetadata(updated_metadata);
+}
+
 }
 
 bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                                            const InterpreterCreateQuery::TableProperties & properties,
-                                           DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode)
+                                           DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode,
+                                           bool generate_column_uuids)
 {
     if (create.isTemporary())
     {
@@ -3564,6 +3592,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         res = table_function->execute(table_function_ast, getContext(), create.getTable(), properties.columns, /*use_global_context=*/true, /*is_insert_query=*/true);
         res->renameInMemory({create.getDatabase(), create.getTable(), create.uuid});
 
+        if (generate_column_uuids)
+            publishColumnUUIDs(*res, properties.columns, getContext());
+
         /// A table engine picks the comment up from the arguments the storage factory passes to it,
         /// while a table function does not receive it at all, so apply it here: otherwise the comment
         /// would be stored in the metadata but missing from `system.tables`.
@@ -3732,8 +3763,9 @@ void InterpreterCreateQuery::throwIfTooManyEntities(ASTCreateQuery & create) con
 }
 
 
-BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
-                                                       const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode)
+BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(
+    ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode,
+    bool generate_column_uuids)
 {
     /// This function creates the table under a temporary name, populates it, and then atomically publishes it
     /// under the final name. It serves both REPLACE / CREATE OR REPLACE (publish via EXCHANGE / rename) and a
@@ -3957,7 +3989,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         DDLGuardPtr ddl_guard;
         InterpreterCreateQuery create_interpreter(query_ptr, create_context);
         create_interpreter.setInternal(internal);
-        [[maybe_unused]] bool done = create_interpreter.doCreateTable(create, properties, ddl_guard, mode);
+        [[maybe_unused]] bool done = create_interpreter.doCreateTable(create, properties, ddl_guard, mode, generate_column_uuids);
         ddl_guard.reset();
         chassert(done);
         created = true;

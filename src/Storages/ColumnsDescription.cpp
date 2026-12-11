@@ -170,7 +170,7 @@ static String formatASTStateAware(IAST & ast, IAST::FormatState & state)
     return buf.str();
 }
 
-void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec) const
+void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec, bool include_column_uuid) const
 {
     /// NOTE: Serialization format is insane.
 
@@ -225,10 +225,11 @@ void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, 
         DB::writeText(")", buf);
     }
 
-    /// The identity of the column has to survive every text round trip: the replicated `ALTER_METADATA`
-    /// entry, the ZooKeeper `/columns` node, `ReplicatedMergeTreePartHeader` and `KeeperMap` metadata
-    /// are all this format, and dropping the UUID there would silently reset the column identity.
-    if (uuid != UUIDHelpers::Nil)
+    /// The identity is written only where it has to survive a round trip: the replicated `ALTER_METADATA`
+    /// entry. The generic text forms (ZooKeeper `/columns` nodes created by `CREATE`, `KeeperMap` and
+    /// `S3Queue` metadata) deliberately stay UUID-free, so that replicas created by separate queries -
+    /// and therefore with their own UUIDs - remain compatible with each other.
+    if (include_column_uuid && uuid != UUIDHelpers::Nil)
     {
         writeChar('\t', buf);
         DB::writeText("COLUMN_UUID ", buf);
@@ -1209,7 +1210,7 @@ void ColumnsDescription::resetColumnTTLs()
 }
 
 
-String ColumnsDescription::toString(bool include_comments, bool include_codecs) const
+String ColumnsDescription::toString(bool include_comments, bool include_codecs, bool include_column_uuids) const
 {
     WriteBufferFromOwnString buf;
     IAST::FormatState ast_format_state;
@@ -1219,7 +1220,7 @@ String ColumnsDescription::toString(bool include_comments, bool include_codecs) 
     writeCString(" columns:\n", buf);
 
     for (const ColumnDescription & column : columns)
-        column.writeText(buf, ast_format_state, include_comments, include_codecs);
+        column.writeText(buf, ast_format_state, include_comments, include_codecs, include_column_uuids);
 
     if (!include_codecs)
         return buf.str();
