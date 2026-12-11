@@ -6,7 +6,10 @@
 #include <Interpreters/Context.h>
 #include <DataTypes/IDataType.h>
 #include <Processors/TopKThresholdTracker.h>
+#include <Core/SettingsEnums.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreePartMinMaxIndex.h>
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
@@ -33,6 +36,19 @@ TopKPartBounds::TopKPartBounds(
     , direction(threshold_tracker->getDirection())
     , query_condition_cache_condition(std::move(query_condition_cache_condition_))
 {
+    if (!parts.empty())
+    {
+        const auto & part = *parts.front().data_part;
+        size_t position = 0;
+        for (const auto & [name, type] : MergeTreeData::getMinMaxColumns(
+                 *part.getMetadataSnapshot(), part.storage.getSettings(), MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY))
+        {
+            if (name == column_name && type->equals(*column_type))
+                minmax_index_position = position;
+            ++position;
+        }
+    }
+
     for (const auto & part : parts)
         if (auto bound = getBound(*part.data_part, /*load=*/ false))
             bounds.emplace(part.part_index_in_query, std::move(*bound));
@@ -49,6 +65,9 @@ std::optional<Field> TopKPartBounds::getBound(const IMergeTreeDataPart & part, b
     if (!column || !column->type->equals(*column_type))
         return {};
 
+    if (auto bound = getBoundFromMinMaxIndex(part))
+        return bound;
+
     std::optional<Estimates> estimates = load ? part.getEstimates({column_name}) : part.tryGetEstimatesFromMemory({column_name});
     if (!estimates)
         return {};
@@ -59,6 +78,22 @@ std::optional<Field> TopKPartBounds::getBound(const IMergeTreeDataPart & part, b
 
     const auto & bound = direction > 0 ? it->second.estimated_min : it->second.estimated_max;
     if (!bound || bound->getType() != column_type->getDefault().getType())
+        return {};
+    return bound;
+}
+
+std::optional<Field> TopKPartBounds::getBoundFromMinMaxIndex(const IMergeTreeDataPart & part) const
+{
+    if (!minmax_index_position)
+        return {};
+
+    auto minmax_index = part.getMinMaxIndex();
+    if (!minmax_index || !minmax_index->initialized || *minmax_index_position >= minmax_index->hyperrectangle.size())
+        return {};
+
+    const auto & range = minmax_index->hyperrectangle[*minmax_index_position];
+    const Field & bound = direction > 0 ? range.left : range.right;
+    if (bound.getType() != column_type->getDefault().getType())
         return {};
     return bound;
 }

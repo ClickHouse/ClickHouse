@@ -24,7 +24,7 @@ using TopKThresholdTrackerPtr = std::shared_ptr<ITopKThresholdTracker>;
 struct MergeTreeIndexBuildContext;
 using MergeTreeIndexBuildContextPtr = std::shared_ptr<MergeTreeIndexBuildContext>;
 
-/// The best value of the top-K column in the parts of a read, from the column statistics of each part:
+/// The best value of the top-K column in the parts of a read, from the partition min/max index or the column statistics of each part:
 /// the minimum for `ORDER BY ... ASC`, the maximum for `DESC`.
 struct TopKPartBounds
 {
@@ -38,6 +38,10 @@ struct TopKPartBounds
     /// Nullopt if the statistics of the part do not bound the column. Reads them from disk only if `load` is set.
     [[nodiscard]] std::optional<Field> getBound(const IMergeTreeDataPart & part, bool load) const;
 
+    /// The bound from the min/max index of the part, if the partition key is computed from the column. That index
+    /// holds the exact minimum and maximum and is loaded with the part, so it needs no statistics and reads nothing.
+    [[nodiscard]] std::optional<Field> getBoundFromMinMaxIndex(const IMergeTreeDataPart & part) const;
+
     /// Puts the parts without a known bound first, as they may hold any value, then the parts with the best bound.
     void sortParts(RangesInDataParts & parts) const;
 
@@ -49,7 +53,10 @@ struct TopKPartBounds
     /// The PREWHERE condition of the read in the query condition cache, if it holds the `__topKFilter` that drops all rows of a skipped part.
     const std::optional<std::pair<UInt64, String>> query_condition_cache_condition;
 
-    /// The bounds from the statistics that were in memory at planning, keyed by `part_index_in_query`.
+    /// The position of the column in the min/max index of the parts, if the partition key is computed from it.
+    std::optional<size_t> minmax_index_position;
+
+    /// The bounds that needed nothing read from disk at planning, keyed by `part_index_in_query`.
     UnorderedMapWithMemoryTracking<size_t, Field> bounds;
 };
 

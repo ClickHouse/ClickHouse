@@ -2514,7 +2514,7 @@ Possible values:
         {"26.5", false, true, "Enable dynamic filtering optimization for TopK queries by default"}, \
         {"25.12", false, false, "New setting."}) \
     DECLARE(Bool, use_statistics_for_top_k, true, R"(
-Use the minimum and maximum of the `ORDER BY` column from the column statistics of data parts (see the `auto_statistics_types` MergeTree setting) in `ORDER BY <column> LIMIT n` queries with dynamic filtering (see [use_top_k_dynamic_filtering](#use_top_k_dynamic_filtering)).
+Use the minimum and maximum of the `ORDER BY` column from the column statistics of data parts (see the `auto_statistics_types` MergeTree setting), or from the partition min/max index of a part if the partition key is computed from the column, in `ORDER BY <column> LIMIT n` queries with dynamic filtering (see [use_top_k_dynamic_filtering](#use_top_k_dynamic_filtering)).
 
 When enabled, the parts with the best minimum (for `ASC`) or maximum (for `DESC`) are read first, and a part is not read once all its values lie beyond the top `n` values found so far. The order uses the statistics already loaded in memory; the statistics of the other parts are loaded when the read reaches them.
 

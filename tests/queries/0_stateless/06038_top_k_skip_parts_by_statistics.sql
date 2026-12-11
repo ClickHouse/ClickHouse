@@ -120,3 +120,51 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 ORDER BY log_comment;
 
 DROP TABLE t_top_k_stats_wave;
+
+-- Without statistics, the partition min/max index bounds `ts` because the partition key is computed from it.
+DROP TABLE IF EXISTS t_top_k_minmax;
+
+CREATE TABLE t_top_k_minmax (k UInt64, ts DateTime('UTC'), s String)
+ENGINE = MergeTree PARTITION BY intDiv(toUInt32(ts), 1000) ORDER BY k
+SETTINGS index_granularity = 128, auto_statistics_types = '', add_minmax_index_for_numeric_columns = 0;
+
+SYSTEM STOP MERGES t_top_k_minmax;
+
+-- Eight partitions of 1000 rows, the newest inserted last.
+INSERT INTO t_top_k_minmax SELECT number, number, toString(number) FROM numbers(0, 1000);
+INSERT INTO t_top_k_minmax SELECT number, number, toString(number) FROM numbers(1000, 1000);
+INSERT INTO t_top_k_minmax SELECT number, number, toString(number) FROM numbers(2000, 1000);
+INSERT INTO t_top_k_minmax SELECT number, number, toString(number) FROM numbers(3000, 1000);
+INSERT INTO t_top_k_minmax SELECT number, number, toString(number) FROM numbers(4000, 1000);
+INSERT INTO t_top_k_minmax SELECT number, number, toString(number) FROM numbers(5000, 1000);
+INSERT INTO t_top_k_minmax SELECT number, number, toString(number) FROM numbers(6000, 1000);
+INSERT INTO t_top_k_minmax SELECT number, number, toString(number) FROM numbers(7000, 1000);
+
+SELECT 'minmax desc', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_minmax WHERE s != '' ORDER BY ts DESC LIMIT 5)
+SETTINGS max_threads = 1, use_statistics_for_top_k = 1, log_comment = 'top_k_minmax_desc_on';
+SELECT 'minmax desc', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_minmax WHERE s != '' ORDER BY ts DESC LIMIT 5)
+SETTINGS max_threads = 1, use_statistics_for_top_k = 0, log_comment = 'top_k_minmax_desc_off';
+SELECT 'minmax asc', arraySort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_minmax WHERE s != '' ORDER BY ts LIMIT 5)
+SETTINGS max_threads = 1, use_statistics_for_top_k = 1, log_comment = 'top_k_minmax_asc_on';
+SELECT 'minmax asc', arraySort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_minmax WHERE s != '' ORDER BY ts LIMIT 5)
+SETTINGS max_threads = 1, use_statistics_for_top_k = 0, log_comment = 'top_k_minmax_asc_off';
+SELECT 'minmax desc, 4 threads', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_minmax WHERE s != '' ORDER BY ts DESC LIMIT 5)
+SETTINGS max_threads = 4, use_statistics_for_top_k = 1;
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT log_comment, read_rows < 8000, ProfileEvents['TopKGranulesSkippedByStatistics'] > 0
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('top_k_minmax_desc_on', 'top_k_minmax_desc_off', 'top_k_minmax_asc_on', 'top_k_minmax_asc_off') AND event_date >= yesterday()
+ORDER BY log_comment;
+
+SYSTEM START MERGES t_top_k_minmax;
+
+-- A lightweight delete leaves the min/max index of the part as it was, which only makes its bound looser.
+DELETE FROM t_top_k_minmax WHERE ts >= 7998;
+SELECT 'minmax deleted', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_minmax WHERE s != '' ORDER BY ts DESC LIMIT 5)
+SETTINGS max_threads = 1, use_statistics_for_top_k = 1;
+SELECT 'minmax deleted', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_minmax WHERE s != '' ORDER BY ts DESC LIMIT 5)
+SETTINGS max_threads = 1, use_statistics_for_top_k = 0;
+
+DROP TABLE t_top_k_minmax;

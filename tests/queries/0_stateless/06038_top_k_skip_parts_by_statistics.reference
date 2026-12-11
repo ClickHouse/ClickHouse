@@ -21,3 +21,14 @@ wave	[1099,1098,1097,1096,1095]
 wave	[1099,1098,1097,1096,1095]
 top_k_stats_wave_first	4
 top_k_stats_wave_second	1
+minmax desc	[7999,7998,7997,7996,7995]
+minmax desc	[7999,7998,7997,7996,7995]
+minmax asc	[0,1,2,3,4]
+minmax asc	[0,1,2,3,4]
+minmax desc, 4 threads	[7999,7998,7997,7996,7995]
+top_k_minmax_asc_off	0	0
+top_k_minmax_asc_on	1	1
+top_k_minmax_desc_off	0	0
+top_k_minmax_desc_on	1	1
+minmax deleted	[7997,7996,7995,7994,7993]
+minmax deleted	[7997,7996,7995,7994,7993]
