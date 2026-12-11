@@ -182,24 +182,18 @@ void MergeTreeIndexReader::read(
                 stream->seekToMark(mark);
         }
 
+        /// The granule that prefetched is the one that deserializes: it holds the streams of its prefetches.
+        if (!res && prefetched_granule && prefetched_mark == mark)
+            res = std::move(prefetched_granule);
+        prefetched_granule.reset();
+
         if (!res)
             res = index->createIndexGranule();
 
-        MergeTreeIndexDeserializationState state
-        {
-            .version = version,
-            .condition = condition,
-            .part_info = *data_part_info,
-            .index = *index,
-            .readable_ranges = readable_ranges,
-            .text_index_read_postings = true,
-            .index_read_task = index_read_task,
-            .reader_settings = settings,
-            .prefetch_budget = prefetch_budget,
-        };
-
+        auto state = makeDeserializationState(condition, readable_ranges, index_read_task);
         res->deserializeBinaryWithMultipleStreams(streams, state);
         stream_mark = mark + 1;
+        prefetch_slots.clear();
     };
 
     /// Not all skip indexes are created equal. Vector similarity indexes typically have a high index granularity (e.g. GRANULARITY
@@ -251,6 +245,42 @@ void MergeTreeIndexReader::read(size_t mark, size_t current_granule_num, MergeTr
 
     granules->deserializeBinary(current_granule_num, *stream->getDataBuffer(), version);
     stream_mark = mark + 1;
+    prefetched_granule.reset();
+    prefetch_slots.clear();
+}
+
+void MergeTreeIndexReader::prefetchBeginOfRange(size_t from_mark, const IMergeTreeIndexCondition * condition, Priority priority)
+{
+    /// The granules of a vector similarity index are cached whole, see `read`.
+    if (index->isVectorSimilarityIndex())
+        return;
+
+    initStreamIfNeeded();
+    for (const auto & stream : stream_holders)
+        stream->seekToMark(from_mark);
+    stream_mark = from_mark;
+
+    prefetched_mark = from_mark;
+    prefetched_granule = index->createIndexGranule();
+    auto state = makeDeserializationState(condition, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
+    prefetch_slots = prefetched_granule->prefetchBinaryWithMultipleStreams(streams, state, priority);
+}
+
+MergeTreeIndexDeserializationState MergeTreeIndexReader::makeDeserializationState(
+    const IMergeTreeIndexCondition * condition, const MarkRanges * readable_ranges, const IndexReadTask * index_read_task) const
+{
+    return MergeTreeIndexDeserializationState
+    {
+        .version = version,
+        .condition = condition,
+        .part_info = *data_part_info,
+        .index = *index,
+        .readable_ranges = readable_ranges,
+        .text_index_read_postings = true,
+        .index_read_task = index_read_task,
+        .reader_settings = settings,
+        .prefetch_budget = prefetch_budget,
+    };
 }
 
 void MergeTreeIndexReader::adjustRightMark(size_t right_mark)

@@ -201,6 +201,20 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
     return index_read_result;
 }
 
+void MergeTreeIndexBuildContext::prefetchIndexReadResult(
+    const MergeTreeReadTaskInfo & info, const StorageMetadataPtr & metadata_snapshot, Priority priority) const
+{
+    const size_t part_index = info.part_index_in_query;
+    auto it = read_ranges.find(part_index);
+    if (!prefetch_budget || it == read_ranges.end())
+        return;
+
+    const auto all_updated_columns = info.alter_conversions->getColumnsInvalidatingIndexes();
+    const auto & value_updated_columns = info.alter_conversions->getValueUpdatedColumns();
+    index_reader_pool->prefetch(
+        part_index, info.data_part_info, it->second, metadata_snapshot, all_updated_columns, value_updated_columns, priority);
+}
+
 /// A mark that the primary key skips against the top-K threshold has all its rows beyond the threshold, so the
 /// `__topKFilter` would have dropped all of them. With the filter as a conjunct of the PREWHERE, the mark does not
 /// match the PREWHERE either, and the query condition cache entry of the PREWHERE is salted with the top-K plan

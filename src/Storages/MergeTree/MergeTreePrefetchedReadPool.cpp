@@ -6,6 +6,7 @@
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreePrefetchedReadPool.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
+#include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/FailPoint.h>
@@ -67,11 +68,15 @@ MergeTreePrefetchedReadPool::PrefetchedReaders::PrefetchedReaders(
     ThreadPool & pool,
     MergeTreeReadTask::Readers readers_,
     Priority priority_,
-    MergeTreePrefetchedReadPool & read_prefetch)
+    MergeTreePrefetchedReadPool & read_prefetch,
+    std::function<void()> index_prefetch)
     : is_valid(true)
     , readers(std::move(readers_))
     , prefetch_runner(pool, ThreadName::PREFETCH_READER)
 {
+    if (index_prefetch)
+        prefetch_runner.enqueueAndKeepTrack(std::move(index_prefetch));
+
     prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(readers.main.get(), priority_));
 
     for (const auto & reader : readers.prewhere)
@@ -204,6 +209,20 @@ std::function<void()> MergeTreePrefetchedReadPool::createPrefetchedTask(IMergeTr
     };
 }
 
+std::function<void()> MergeTreePrefetchedReadPool::createIndexPrefetchTask(const ThreadTask & task) const
+{
+    if (!index_build_context || !index_build_context->prefetch_budget)
+        return {};
+
+    /// Captured by value: the job owns all it uses.
+    return [build_context = index_build_context, read_info = task.read_info, metadata = storage_snapshot->metadata,
+            priority = task.priority, context = getContext()]
+    {
+        PrefetchIncrement watch(context->getAsyncReadCounters());
+        build_context->prefetchIndexReadResult(*read_info, metadata, priority);
+    };
+}
+
 void MergeTreePrefetchedReadPool::createPrefetchedReadersForTask(ThreadTask & task)
 {
     if (task.isValidReadersFuture())
@@ -224,7 +243,8 @@ void MergeTreePrefetchedReadPool::createPrefetchedReadersForTask(ThreadTask & ta
 
     auto extras = getExtras();
     auto readers = MergeTreeReadTask::createReaders(task.read_info, extras, task.ranges, task.patches_ranges);
-    task.readers_future = std::make_unique<PrefetchedReaders>(prefetch_threadpool, std::move(readers), task.priority, *this);
+    task.readers_future = std::make_unique<PrefetchedReaders>(
+        prefetch_threadpool, std::move(readers), task.priority, *this, createIndexPrefetchTask(task));
 }
 
 void MergeTreePrefetchedReadPool::startPrefetches()

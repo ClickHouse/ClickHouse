@@ -76,6 +76,7 @@ namespace ProfileEvents
     extern const Event TextIndexPatternBypassCacheHits;
     extern const Event TextIndexDictionaryPrefetches;
     extern const Event TextIndexPostingsPrefetches;
+    extern const Event SkipIndexPrefetches;
 }
 
 namespace DB
@@ -1229,7 +1230,7 @@ bool MergeTreeIndexGranuleText::needsPostingsRead(std::string_view token, const 
 }
 
 void MergeTreeIndexGranuleText::prefetchPostings(
-    std::vector<std::pair<std::string_view, TokenPostingsInfoPtr>> tokens, const MergeTreeIndexDeserializationState & state)
+    std::vector<std::pair<std::string_view, TokenPostingsInfoPtr>> tokens, const MergeTreeIndexDeserializationState & state, size_t share)
 {
     if (!state.text_index_read_postings || analyzer->alwaysFalse())
         return;
@@ -1259,7 +1260,7 @@ void MergeTreeIndexGranuleText::prefetchPostings(
         offsets.push_back(offset);
     }
 
-    window.prefetch(offsets);
+    window.prefetch(offsets, share);
 }
 
 namespace
@@ -1272,7 +1273,7 @@ IndexPrefetchBudget * getPrefetchBudget(const MergeTreeIndexDeserializationState
 
 }
 
-IndexStreamsWindow & MergeTreeIndexGranuleText::getDictionaryWindow(const MergeTreeIndexDeserializationState & state)
+IndexStreamsWindow & MergeTreeIndexGranuleText::getDictionaryWindow(const MergeTreeIndexDeserializationState & state, std::optional<Priority> priority)
 {
     if (!dictionary_window)
     {
@@ -1296,13 +1297,13 @@ IndexStreamsWindow & MergeTreeIndexGranuleText::getDictionaryWindow(const MergeT
             state.reader_settings.text_index_max_parallel_token_reads,
             getPrefetchBudget(state),
             ProfileEvents::TextIndexDictionaryPrefetches,
-            state.reader_settings.read_settings.priority);
+            priority.value_or(state.reader_settings.read_settings.priority));
     }
 
     return *dictionary_window;
 }
 
-IndexStreamsWindow & MergeTreeIndexGranuleText::getPostingsWindow(const MergeTreeIndexDeserializationState & state)
+IndexStreamsWindow & MergeTreeIndexGranuleText::getPostingsWindow(const MergeTreeIndexDeserializationState & state, std::optional<Priority> priority)
 {
     if (!postings_window)
     {
@@ -1323,10 +1324,107 @@ IndexStreamsWindow & MergeTreeIndexGranuleText::getPostingsWindow(const MergeTre
             state.reader_settings.text_index_max_parallel_token_reads,
             getPrefetchBudget(state),
             ProfileEvents::TextIndexPostingsPrefetches,
-            state.reader_settings.read_settings.priority);
+            priority.value_or(state.reader_settings.read_settings.priority));
     }
 
     return *postings_window;
+}
+
+std::vector<IndexPrefetchSlot> MergeTreeIndexGranuleText::prefetchBinaryWithMultipleStreams(
+    MergeTreeIndexInputStreams & streams, const MergeTreeIndexDeserializationState & state, Priority priority)
+{
+    std::vector<IndexPrefetchSlot> slots;
+    auto * budget = getPrefetchBudget(state);
+    if (!budget)
+        return slots;
+
+    const auto & condition_text = typeid_cast<const MergeTreeIndexConditionText &>(*state.condition);
+    if (index_id_for_caches.empty())
+        index_id_for_caches = makeIndexIdForCaches(state.part_info, state.index);
+
+    /// The lookups only read the caches: they load nothing and count no hits or misses.
+    auto header = condition_text.headerCache()->get(TextIndexHeaderCache::hash(index_id_for_caches));
+    if (!header)
+    {
+        auto * index_stream = streams.at(MergeTreeIndexSubstream::Type::Regular);
+        if (auto slot = budget->tryAcquire(INDEX_LOOK_AHEAD_PREFETCH_SHARE))
+        {
+            index_stream->seekToStart();
+            index_stream->getDataBuffer()->prefetch(priority);
+            slots.push_back(std::move(slot));
+            ProfileEvents::increment(ProfileEvents::SkipIndexPrefetches);
+        }
+        return slots;
+    }
+
+    /// Replaced by the analyzer of `deserializeBinaryWithMultipleStreams`, it tells which tokens the analysis will read.
+    analyzer = std::make_unique<TextIndexAnalyzer>(condition_text);
+
+    const auto & all_search_tokens = condition_text.getAllSearchTokens();
+    const bool use_negative_tokens_cache = condition_text.getContext()->getSettingsRef()[Setting::use_text_index_negative_tokens_cache];
+
+    std::vector<TextIndexTokensCache::Key> keys;
+    keys.reserve(all_search_tokens.size());
+    for (const auto & token : all_search_tokens)
+        keys.emplace_back(TextIndexTokensCache::hash(index_id_for_caches, token));
+
+    auto cached_infos = condition_text.tokensCache()->getMany(keys);
+    std::vector<std::pair<std::string_view, TokenPostingsInfoPtr>> cached_tokens;
+    std::vector<String> tokens_to_read;
+
+    for (size_t i = 0; i < all_search_tokens.size(); ++i)
+    {
+        const auto & info = cached_infos[i];
+        if (info && !TextIndexTokensCache::isPatternBypass(info) && !TextIndexTokensCache::isNotFound(info))
+        {
+            analyzer->addTokenInfo(all_search_tokens[i], info);
+            cached_tokens.emplace_back(all_search_tokens[i], info);
+        }
+        else if (info && TextIndexTokensCache::isNotFound(info) && use_negative_tokens_cache)
+        {
+            analyzer->addMissingToken(all_search_tokens[i]);
+        }
+        else
+        {
+            tokens_to_read.push_back(all_search_tokens[i]);
+        }
+    }
+
+    const auto & sparse_index = header->sparse_index;
+    if (analyzer->alwaysFalse() || sparse_index.empty())
+        return slots;
+
+    if (state.text_index_read_postings)
+    {
+        getPostingsWindow(state, priority);
+        prefetchPostings(std::move(cached_tokens), state, INDEX_LOOK_AHEAD_PREFETCH_SHARE);
+    }
+
+    if (tokens_to_read.empty())
+        return slots;
+
+    /// The blocks in the order of the analysis: tokens by cardinality, the tokens before the first block are missing.
+    condition_text.cardinalitiesCache()->sortTokens(tokens_to_read);
+    std::vector<size_t> block_ids;
+    for (const auto & token : tokens_to_read)
+    {
+        size_t idx = sparse_index.upperBound(token);
+        if (idx == 0)
+            analyzer->addMissingToken(token);
+        else if (std::ranges::find(block_ids, idx - 1) == block_ids.end())
+            block_ids.push_back(idx - 1);
+    }
+
+    if (analyzer->alwaysFalse())
+        return slots;
+
+    auto & window = getDictionaryWindow(state, priority);
+    std::vector<UInt64> offsets;
+    for (size_t i = 0; i < block_ids.size() && offsets.size() < window.size(); ++i)
+        offsets.push_back(sparse_index.getOffsetInFile(block_ids[i]));
+
+    window.prefetch(offsets, INDEX_LOOK_AHEAD_PREFETCH_SHARE);
+    return slots;
 }
 
 size_t MergeTreeIndexGranuleText::memoryUsageBytes() const

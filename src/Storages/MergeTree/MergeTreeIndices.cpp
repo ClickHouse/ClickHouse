@@ -16,11 +16,19 @@
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
+#include <Storages/MergeTree/MergeTreeReaderStream.h>
+#include <Common/ProfileEvents.h>
 #include <Common/escapeForFileName.h>
 #include <Common/SipHash.h>
 
 #include <numeric>
 #include <typeindex>
+
+namespace ProfileEvents
+{
+    extern const Event SkipIndexPrefetches;
+}
 
 namespace DB
 {
@@ -544,6 +552,27 @@ void IMergeTreeIndexGranule::deserializeBinaryWithMultipleStreams(MergeTreeIndex
 {
     auto * stream = streams.at(MergeTreeIndexSubstream::Type::Regular);
     deserializeBinary(*stream->getDataBuffer(), state.version);
+}
+
+std::vector<IndexPrefetchSlot> IMergeTreeIndexGranule::prefetchBinaryWithMultipleStreams(
+    MergeTreeIndexInputStreams & streams, const MergeTreeIndexDeserializationState & state, Priority priority)
+{
+    std::vector<IndexPrefetchSlot> slots;
+    if (!canPrefetchIndex(state.prefetch_budget, state.reader_settings, *state.part_info.getDataPartStorage()))
+        return slots;
+
+    for (const auto & [_, stream] : streams)
+    {
+        auto slot = state.prefetch_budget->tryAcquire(INDEX_LOOK_AHEAD_PREFETCH_SHARE);
+        if (!slot)
+            break;
+
+        stream->getDataBuffer()->prefetch(priority);
+        slots.push_back(std::move(slot));
+        ProfileEvents::increment(ProfileEvents::SkipIndexPrefetches);
+    }
+
+    return slots;
 }
 
 MergeTreeIndexPtr MergeTreeIndexFactory::get(

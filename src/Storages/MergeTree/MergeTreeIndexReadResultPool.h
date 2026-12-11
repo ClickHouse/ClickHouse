@@ -48,6 +48,21 @@ struct SkipIndexReadResult
 
 using SkipIndexReadResultPtr = std::shared_ptr<SkipIndexReadResult>;
 
+class MergeTreeIndexReader;
+
+/// The reader of the first usable skip index of a part, made by the look-ahead of the read pool with the beginning of
+/// the index requested. `MergeTreeSkipIndexReader::read` evaluates that index with it.
+struct PrefetchedSkipIndex
+{
+    String index_name;
+    std::unique_ptr<MergeTreeIndexReader> reader;
+
+    PrefetchedSkipIndex(String index_name_, std::unique_ptr<MergeTreeIndexReader> reader_);
+    PrefetchedSkipIndex(PrefetchedSkipIndex &&) noexcept;
+    PrefetchedSkipIndex & operator=(PrefetchedSkipIndex &&) noexcept;
+    ~PrefetchedSkipIndex();
+};
+
 class MergeTreeSkipIndexReader
 {
 public:
@@ -78,7 +93,19 @@ public:
         const SkipIndexReadInput & input,
         const StorageMetadataPtr & metadata_snapshot,
         const NameSet & all_updated_columns,
-        const NameSet & value_updated_columns);
+        const NameSet & value_updated_columns,
+        PrefetchedSkipIndex * prefetched = nullptr);
+
+    /// Creates the reader of the first index that `read` evaluates on the part and requests the beginning of the index.
+    /// Only that index: the next ones are evaluated on what the previous ones leave. Nothing without a budget, with
+    /// runtime filters, or if the part is not read with prefetch.
+    std::optional<PrefetchedSkipIndex> prefetch(
+        const MergeTreeDataPartInfoForReaderPtr & part_info,
+        const SkipIndexReadInput & input,
+        const StorageMetadataPtr & metadata_snapshot,
+        const NameSet & all_updated_columns,
+        const NameSet & value_updated_columns,
+        Priority priority);
 
     /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open,
     /// so its result must not be built before the build side has published the filters.
@@ -364,6 +391,17 @@ public:
         const NameSet & all_updated_columns,
         const NameSet & value_updated_columns);
 
+    /// The look-ahead of the read pool: requests the beginning of the first skip index of a part, for the thread that
+    /// builds the result of the part later. One attempt per part, nothing if the result is already being built.
+    void prefetch(
+        size_t part_index,
+        const MergeTreeDataPartInfoForReaderPtr & part_info,
+        const SkipIndexReadInput & input,
+        const StorageMetadataPtr & metadata_snapshot,
+        const NameSet & all_updated_columns,
+        const NameSet & value_updated_columns,
+        Priority priority);
+
     /// Cleans up the cached MergeTreeIndexReadResult for a given part if it exists.
     /// Should be called when the last task for the part has finished.
     void clear(size_t part_index);
@@ -383,6 +421,18 @@ private:
     /// Stores MergeTreeIndexReadResult instances per part to avoid redundant construction.
     std::unordered_map<size_t, IndexReadResultEntry> index_read_result_registry;
     SharedMutex index_read_result_registry_mutex;
+
+    /// The result of `prefetch` for a part. The builder of the part sets `taken` and takes `index`: a prefetch that
+    /// has not started by then does nothing, one in progress is waited for on `mutex`.
+    struct PrefetchedSkipIndexEntry
+    {
+        std::mutex mutex;
+        bool taken = false;
+        std::optional<PrefetchedSkipIndex> index;
+    };
+
+    /// Under `index_read_result_registry_mutex`. Declared after `skip_index_reader`: the readers hold slots of its budget.
+    std::unordered_map<size_t, std::shared_ptr<PrefetchedSkipIndexEntry>> prefetched_skip_indexes;
 };
 
 using MergeTreeIndexReadResultPoolPtr = std::shared_ptr<MergeTreeIndexReadResultPool>;

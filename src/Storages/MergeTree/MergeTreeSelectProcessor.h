@@ -126,6 +126,9 @@ struct MergeTreeIndexBuildContext
 
     [[nodiscard]] MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
 
+    /// The look-ahead of the read pool for a task that is not started yet, see `MergeTreeIndexReadResultPool::prefetch`.
+    void prefetchIndexReadResult(const MergeTreeReadTaskInfo & info, const StorageMetadataPtr & metadata_snapshot, Priority priority) const;
+
     /// Replaces the whole-part ranges the skip indexes of a part are evaluated over with the analyzed ones. Later calls
     /// for the same part extend them: an in-order read splits a part between streams that share this context, and each
     /// stream receives only its own ranges. Must be called before the first read task exists.

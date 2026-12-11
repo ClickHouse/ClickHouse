@@ -58,6 +58,9 @@ private:
 
 using IndexPrefetchBudgetPtr = std::shared_ptr<IndexPrefetchBudget>;
 
+/// The share of the look-ahead of the read pool: at most half of the budget, so parts far ahead cannot starve the analysis in progress.
+constexpr size_t INDEX_LOOK_AHEAD_PREFETCH_SHARE = 2;
+
 /// Whether index data of a part may be prefetched: there is a budget, and the part is read asynchronously with prefetch,
 /// as `MergeTreeReaderWide` requires for its columns.
 bool canPrefetchIndex(const IndexPrefetchBudget * budget, const MergeTreeReaderSettings & settings, const IDataPartStorage & part_storage);

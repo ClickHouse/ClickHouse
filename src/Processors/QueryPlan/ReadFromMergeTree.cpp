@@ -1045,6 +1045,7 @@ Pipe ReadFromMergeTree::readFromPool(
             prefetched_pool->setReadRangesRefiner(seal_gate_refiner);
         else
             prefetched_pool->setReadRangesRefiner(createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, settings));
+        prefetched_pool->setIndexBuildContext(index_build_context);
         pool = std::move(prefetched_pool);
     }
     else
