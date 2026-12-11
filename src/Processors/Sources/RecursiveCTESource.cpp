@@ -17,17 +17,11 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/QueryExecutionCounters.h>
 
-#include <Analyzer/AggregationUtils.h>
-#include <Analyzer/ConstantNode.h>
 #include <Analyzer/QueryNode.h>
-#include <Analyzer/SortNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableNode.h>
-#include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
-
-#include <algorithm>
 
 namespace DB
 {
@@ -44,7 +38,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
     extern const int TOO_DEEP_RECURSION;
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
 }
@@ -78,45 +71,6 @@ VectorWithMemoryTracking<TableNode *> collectTableNodesWithTemporaryTableName(co
     return result;
 }
 
-bool isEmptyRecursiveMember(const QueryTreeNodePtr & member)
-{
-    const auto * query = member->as<QueryNode>();
-    if (!query)
-        return false;
-
-    const auto is_always_false = [](const QueryTreeNodePtr & condition)
-    {
-        return tryExtractConstantFromConditionNode(condition) == false;
-    };
-
-    const bool filtered_after_aggregation = is_always_false(query->getHaving()) || is_always_false(query->getQualify());
-    if (!filtered_after_aggregation && !is_always_false(query->getWhere()))
-        return false;
-
-    /// `ORDER BY ... WITH FILL` can produce rows after filtering.
-    if (std::ranges::any_of(query->getOrderBy().getNodes(), [](const QueryTreeNodePtr & sort_node)
-        {
-            return sort_node->as<SortNode &>().withFill();
-        }))
-        return false;
-
-    if (filtered_after_aggregation)
-        return true;
-
-    /// An aggregate over empty input may produce a row for a group with no keys.
-    if (query->isGroupByWithGroupingSets() || query->isGroupByWithRollup() || query->isGroupByWithCube())
-        return false;
-
-    if (!hasAggregateFunctionNodes(member))
-        return true;
-
-    /// The planner can remove constant grouping keys. An ordinary group with a non-constant key needs input rows.
-    return std::ranges::any_of(query->getGroupBy().getNodes(), [](const QueryTreeNodePtr & key)
-    {
-        return !key->as<ConstantNode>();
-    });
-}
-
 }
 
 class RecursiveCTEChunkGenerator
@@ -132,22 +86,16 @@ public:
 
         auto & recursive_cte_table = recursive_cte_union_node_typed.getRecursiveCTETable();
 
-        const auto & queries = recursive_cte_union_node_typed.getQueries().getNodes();
-        size_t recursive_cte_union_node_queries_size = queries.size();
+        const auto & cte_name = recursive_cte_union_node_typed.getCTEName();
+        /// Analysis validates the recursive reference before optimization. Optimization can remove
+        /// every working-table read; the recursive member still determines when evaluation stops.
+        recursive_table_nodes = collectTableNodesWithTemporaryTableName(cte_name, recursive_cte_union_node.get());
+
+        size_t recursive_cte_union_node_queries_size = recursive_cte_union_node_typed.getQueries().getNodes().size();
         chassert(recursive_cte_union_node_queries_size > 1);
 
-        const auto & cte_name = recursive_cte_union_node_typed.getCTEName();
-        recursive_table_nodes = collectTableNodesWithTemporaryTableName(cte_name, recursive_cte_union_node.get());
-        if (recursive_table_nodes.empty())
-        {
-            /// Folding a recursive member's filter to false can remove its only reference to the working table.
-            anchor_only = std::all_of(queries.begin() + 1, queries.end(), isEmptyRecursiveMember);
-            if (!anchor_only)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "UNION query {} is not recursive", recursive_cte_union_node->formatASTForErrorMessage());
-        }
-
-        non_recursive_query = queries[0];
-        recursive_query = queries[1];
+        non_recursive_query = recursive_cte_union_node_typed.getQueries().getNodes()[0];
+        recursive_query = recursive_cte_union_node_typed.getQueries().getNodes()[1];
 
         if (recursive_cte_union_node_queries_size > 2)
         {
@@ -156,7 +104,7 @@ public:
             auto & working_union_query_subqueries = working_union_query->getQueries().getNodes();
 
             for (size_t i = 1; i < recursive_cte_union_node_queries_size; ++i)
-                working_union_query_subqueries.push_back(queries[i]);
+                working_union_query_subqueries.push_back(recursive_cte_union_node_typed.getQueries().getNodes()[i]);
 
             recursive_query = std::move(working_union_query);
         }
@@ -204,7 +152,7 @@ public:
 
             executor.reset();
 
-            if (anchor_only || read_rows_during_recursive_step == 0)
+            if (read_rows_during_recursive_step == 0)
             {
                 finished = true;
                 truncateTemporaryTable(intermediate_temporary_table_storage);
@@ -358,7 +306,6 @@ private:
 
     size_t recursive_step = 0;
     size_t read_rows_during_recursive_step = 0;
-    bool anchor_only = false;
     bool finished = false;
 };
 
