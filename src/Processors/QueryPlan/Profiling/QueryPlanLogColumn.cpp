@@ -40,12 +40,9 @@ constexpr std::string_view type_template =
         /// The statistics collected beyond the default ones, so that a reader can tell one that was
         /// not collected from one that came out zero.
         "Collected Tuple(Time Bool, JoinMatches Bool), "
-        "Output Array(String), "
         "Nodes Array(Tuple("
             "NodeId UInt64, "
             "NodeType LowCardinality(String), "
-            "Description String, "
-            "Details Array(String), "
             "Children Array(UInt64), "
             "Statistics Tuple("
                 /// What every step reports.
@@ -107,9 +104,6 @@ constexpr std::string_view type_template =
             "Indexes Array(Tuple("
                 "Type LowCardinality(String), "
                 "Name String, "
-                "Description String, "
-                "Keys Array(String), "
-                "Condition String, "
                 "`Search Algorithm` String, "
                 "`Initial Parts` UInt64, "
                 "`Selected Parts` UInt64, "
@@ -118,8 +112,6 @@ constexpr std::string_view type_template =
                 "Distributed Array(Tuple(`Parts send` UInt64, `Parts received` UInt64, `Granules send` UInt64, `Granules received` UInt64)))), "
             "Projections Array(Tuple("
                 "Name String, "
-                "Description String, "
-                "Condition String, "
                 "`Search Algorithm` String, "
                 "`Selected Parts` UInt64, "
                 "`Selected Marks` UInt64, "
@@ -315,7 +307,6 @@ public:
         auto & collected = root.at(PlanJSONKeys::collected);
         collected.set(PlanJSONKeys::collected_time, captured.collected.work_intervals);
         collected.set(PlanJSONKeys::collected_join_matches, captured.collected.join_matches);
-        root.set(PlanJSONKeys::output, strings(captured.output));
 
         /// Checked step by step, so that a plan far over the limit stops being copied soon after it
         /// crosses it rather than once all of it is.
@@ -336,22 +327,10 @@ private:
         return text;
     }
 
-    template <typename Strings>
-    Field strings(const Strings & texts)
-    {
-        Array array;
-        array.reserve(texts.size());
-        for (const auto & text : texts)
-            array.push_back(string(text));
-        return array;
-    }
-
     void writeStep(PlanValue & node, const CapturedStep & step)
     {
         node.set(PlanJSONKeys::node_id, step.id);
         node.set(PlanJSONKeys::node_type, string(step.type));
-        node.set(PlanJSONKeys::description, string(step.description));
-        node.set(PlanJSONKeys::details, strings(step.details));
 
         Array children;
         children.reserve(step.children.size());
@@ -563,9 +542,6 @@ private:
             auto & index = node.append(PlanJSONKeys::indexes);
             index.set(PlanJSONKeys::type, string(toString(stat.type)));
             index.set(PlanJSONKeys::name, string(stat.name));
-            index.set(PlanJSONKeys::description, string(stat.description));
-            index.set(PlanJSONKeys::keys, strings(stat.used_keys));
-            index.set(PlanJSONKeys::condition, string(stat.condition));
             index.set(PlanJSONKeys::search_algorithm, string(String(toString(stat.search_algorithm))));
 
             /// What an index started from is what the one before it left, so the first has none.
@@ -595,8 +571,6 @@ private:
         {
             auto & projection = node.append(PlanJSONKeys::projections);
             projection.set(PlanJSONKeys::name, string(stat.name));
-            projection.set(PlanJSONKeys::description, string(stat.description));
-            projection.set(PlanJSONKeys::condition, string(stat.condition));
             projection.set(PlanJSONKeys::search_algorithm, string(String(toString(stat.search_algorithm))));
             projection.set(PlanJSONKeys::selected_parts, stat.selected_parts);
             projection.set(PlanJSONKeys::selected_marks, stat.selected_marks);

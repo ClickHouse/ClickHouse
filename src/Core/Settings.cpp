@@ -2890,17 +2890,15 @@ See also:
     DECLARE(Bool, log_query_plans, true, R"(
 Write the query plan that was executed, together with its per-step runtime statistics, to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log). The column is a typed `Tuple` whose fields are the parts of the plan, so the statistics are stored as numbers and can be filtered on and aggregated by a query rather than only read, for example `arrayExists(n -> n.Statistics.Join.Probe.WallClockTimeNs > 1e9, query_plan.Nodes)`.
 
-The plan carries the same information [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze) shows — the tree of steps, what each step does, and per-step rows, bytes, wall-clock time and parallelism.
+The plan carries the statistics [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze) shows — the tree of steps, their types, the index and projection analysis, and per-step rows, bytes, wall-clock time and parallelism. It does not carry the text a step describes itself with, such as its description, its filter condition or the output columns: rendering that text costs every captured query a pass over the whole plan.
 
 Only `SELECT` queries executed with the analyzer (`enable_analyzer = 1`, the default) are captured, and only where the row itself is written, so [`log_queries`](/reference/settings/session-settings/log#log_queries) must also be enabled. A query that failed during execution is captured with the plan it was running but without statistics. The plan is empty on `QueryStart` rows, with `Version` 0, because no plan exists yet when they are written.
 
-The plan is masked with the [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) of the server, like the `query` column. A query in which a rule matches, in its text or in a query parameter, stores no plan, because constant folding can carry the masked text into the plan in a form no rule matches. Otherwise every text the plan holds, such as filter conditions, `IN` lists and output column names, is masked before it is stored, and the credentials in it, such as those of a URL, are hidden like in the `query` column. A query with secret arguments, such as the key of `encrypt`, stores no plan either, because they cannot be reliably hidden inside it.
+The plan is masked with the [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) of the server, like the `query` column. A query in which a rule matches, in its text or in a query parameter, stores no plan, because constant folding can carry the masked text into the plan in a form no rule matches. Otherwise every text the plan holds, such as the names of indexes and the input columns of a join, is masked before it is stored, and the credentials in it, such as those of a URL, are hidden like in the `query` column. A query with secret arguments, such as the key of `encrypt`, stores no plan either, because they cannot be reliably hidden inside it.
 
 Enabling this setting makes the captured query collect per-processor timings, which is the same instrumentation [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) uses, so it is not free. Queries that are not captured are unaffected. Use [`log_query_plans_probability`](/reference/settings/session-settings/log-query#log_query_plans_probability) to capture only a random sample of queries.
 
 That cost is decided before the query runs, so a captured query pays it even where its row is dropped afterwards by [`log_queries_min_type`](/reference/settings/session-settings/log#log_queries_min_type) or [`log_queries_min_query_duration_ms`](/reference/settings/session-settings/log#log_queries_min_query_duration_ms) — neither is knowable that early. A query answered from the [query cache](/concepts/features/performance/caches/query-cache) executes no plan and so has none to store.
-
-It also causes step descriptions produced by plan optimizations (for example merged expressions) to be retained rather than discarded, which makes them visible in `system.processors_profile_log.plan_step_description` as well.
 
 See also:
 
@@ -3494,9 +3492,9 @@ Maximum length, in bytes, of a query plan step description. Longer descriptions 
         {"25.9", 1000000000, 500, "New setting"}) \
     \
     DECLARE(UInt64, log_query_plans_max_size, 1048576, R"(
-Maximum size, in bytes, of the text in the plan written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) by [`log_query_plans`](/reference/settings/session-settings/log#log_query_plans): all of its strings, such as the descriptions and details of its steps and the conditions of its indexes.
+Maximum size, in bytes, of the text in the plan written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) by [`log_query_plans`](/reference/settings/session-settings/log#log_query_plans): all of its strings, such as the input columns of its joins and the names of its indexes.
 
-A query decides how much text its own plan contains: a large `IN` list, a long alias or a folded constant are all rendered into it. This bounds what one query can store on its row, and the plan stops being built soon after it crosses the limit, so it also bounds what logging one plan can allocate.
+A query decides how much text its own plan contains: a join of wide tables lists all of their columns, and a constant column is named by its value. This bounds what one query can store on its row, and the plan stops being built soon after it crosses the limit, so it also bounds what logging one plan can allocate.
 
 A plan that does not fit is not stored truncated, because half a plan is not a plan. The row is logged without a plan, as when `log_query_plans` is disabled, and the server log says why.
 

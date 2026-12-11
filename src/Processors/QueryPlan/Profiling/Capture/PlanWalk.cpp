@@ -21,13 +21,7 @@ PlanWalk PlanWalk::of(const QueryPlan & plan, bool only_built_child_plans)
     walk.plan = &plan;
     walk.root_id = root->step->getStepIndex();
 
-    struct Frame
-    {
-        const QueryPlan * owning_plan = nullptr;
-        QueryPlan::Node * node = nullptr;
-    };
-
-    VectorWithMemoryTracking<Frame> to_visit{{&plan, root}};
+    VectorWithMemoryTracking<QueryPlan::Node *> to_visit{root};
 
     /// The step each index was found at. A step is reached again where a child plan is held by more
     /// than one step, and is not walked twice.
@@ -35,10 +29,10 @@ PlanWalk PlanWalk::of(const QueryPlan & plan, bool only_built_child_plans)
 
     while (!to_visit.empty())
     {
-        const auto frame = to_visit.back();
+        auto * node = to_visit.back();
         to_visit.pop_back();
 
-        auto & step = *frame.node->step;
+        auto & step = *node->step;
         const UInt64 index = step.getStepIndex();
 
         /// A step built outside of any query has no identity to key it by: it would collide with
@@ -65,14 +59,13 @@ PlanWalk PlanWalk::of(const QueryPlan & plan, bool only_built_child_plans)
         VisitedStep visited;
         visited.id = index;
         visited.step = &step;
-        visited.owning_plan = frame.owning_plan;
 
-        for (auto * child : frame.node->children)
+        for (auto * child : node->children)
         {
             if (!child || !child->step)
                 continue;
             visited.children.push_back(child->step->getStepIndex());
-            to_visit.push_back({frame.owning_plan, child});
+            to_visit.push_back(child);
         }
 
         for (auto * child_plan : only_built_child_plans ? step.getBuiltChildPlans() : step.getChildPlans(/*for_explain=*/ false))
@@ -83,7 +76,7 @@ PlanWalk PlanWalk::of(const QueryPlan & plan, bool only_built_child_plans)
             if (!child_root || !child_root->step)
                 continue;
             visited.children.push_back(child_root->step->getStepIndex());
-            to_visit.push_back({child_plan, child_root});
+            to_visit.push_back(child_root);
         }
 
         walk.steps.push_back(std::move(visited));

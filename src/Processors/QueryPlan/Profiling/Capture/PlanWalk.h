@@ -18,10 +18,6 @@ struct VisitedStep
     VectorWithMemoryTracking<UInt64> children;
 
     IQueryPlanStep * step = nullptr;
-
-    /// The plan this step belongs to, which is not the root plan for a step inside a child plan.
-    /// Pretty names are scoped per plan, so a reader of the step needs to know which scope it is in.
-    const QueryPlan * owning_plan = nullptr;
 };
 
 /// Every step of a plan and of the child plans its steps hold, visited once. A step without an

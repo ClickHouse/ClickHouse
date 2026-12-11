@@ -28,8 +28,8 @@ SELECT
     count(),
     -- A plan was stored at all.
     anyLast(query_plan.Version != 0 AND notEmpty(query_plan.Nodes)),
-    -- The stored plan is the one whose output is the aggregate, not the recursive step's `n`.
-    anyLast(arrayExists(o -> position(o, 'sum') > 0, query_plan.Output)),
+    -- The stored plan is the one of the outer query, which aggregates, not that of the recursive step.
+    anyLast(arrayExists(n -> n.NodeType = 'Aggregating', query_plan.Nodes)),
     -- And the root it names really is a node of the same plan.
     anyLast(arrayExists(n -> n.NodeId = query_plan.Root, query_plan.Nodes))
 FROM system.query_log

@@ -76,7 +76,6 @@ extern const SettingsString cluster_for_parallel_replicas;
 extern const SettingsBool make_distributed_plan;
 extern const SettingsBool enable_shared_storage_snapshot_in_query;
 extern const SettingsBool parallel_replicas_plan_based;
-extern const SettingsUInt64 query_plan_max_step_description_length;
 }
 
 namespace
@@ -677,11 +676,6 @@ QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline()
     BuildQueryPipelineSettings build_pipeline_settings(context);
 
     query_plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
-
-    /// Cutting the descriptions to length makes every step resize its own, so it is done only when
-    /// something is going to read them.
-    if (plan_log_capture)
-        optimization_settings.max_step_description_length = context->getSettingsRef()[Setting::query_plan_max_step_description_length];
 
     /// Optimize the plan up front so its cost is attributed to QueryPlanOptimizeMicroseconds.
     /// Otherwise buildQueryPipeline would optimize internally and QueryPipelineBuildMicroseconds

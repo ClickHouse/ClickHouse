@@ -49,8 +49,8 @@ SELECT
     anyLast(arrayExists(n -> n.Statistics.IO.OutputRows > 0, query_plan.Nodes)),
     anyLast(arrayExists(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes)),
     anyLast(arrayExists(n -> n.Statistics.Main.WallClockTimeNs > 0, query_plan.Nodes)),
-    anyLast(arrayExists(d -> position(d, 'Filter column: number MOD 7 = 0') > 0, arrayFlatten(arrayMap(n -> n.Details, query_plan.Nodes)))),
-    anyLast(arrayExists(d -> position(d, 'Sort description: number DESC') > 0, arrayFlatten(arrayMap(n -> n.Details, query_plan.Nodes))))
+    anyLast(arrayExists(n -> n.NodeType = 'Filter', query_plan.Nodes)),
+    anyLast(arrayExists(n -> n.NodeType = 'Sorting', query_plan.Nodes))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
   AND log_comment = '05045_finish';

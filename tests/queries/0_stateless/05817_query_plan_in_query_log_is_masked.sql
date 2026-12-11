@@ -10,9 +10,10 @@
 --
 -- A query in which no rule matches stores its plan, and every text of the plan is masked: a value
 -- the plan holds can still match, once folding has assembled it or a scalar subquery has read it.
--- Such values are put where the plan renders them: a filter constant, an `IN` list, an output
--- constant, a primary key condition, and the output of a join. The input columns a join reports in its
--- statistics hold the expression, not the value, and never the secret itself.
+-- The plan does not hold the text a step describes itself with, so such values are put where a
+-- query would have rendered them into it -- a filter constant, an `IN` list, an output constant, a
+-- primary key condition, and the output of a join -- and must not show up anywhere. The input
+-- columns a join reports in its statistics hold the expression, not the value.
 --
 -- A query with secret arguments stores no plan either: see the `no-fasttest` test next to this one.
 
@@ -67,12 +68,7 @@ SELECT
     count(),
     -- The plan is stored...
     countIf(query_plan.Version != 0),
-    -- ...holds the value only in its masked form, in the texts the queries above put it in: the
-    -- output columns, the `Details` of a step, and the condition of an index...
-    countIf(arrayExists(text -> position(text, 'find_me_[hidden]') > 0, arrayConcat(
-        query_plan.Output,
-        arrayFlatten(arrayMap(n -> arrayConcat(n.Details, arrayMap(i -> i.Condition, n.Indexes)), query_plan.Nodes))))),
-    -- ...and never the original, in any text of the plan.
+    -- ...and never holds the original, in any text of the plan.
     countIf(position(toJSONString(query_plan), 'TOPSECRET=TOPSECRET') > 0)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, 'mask_')

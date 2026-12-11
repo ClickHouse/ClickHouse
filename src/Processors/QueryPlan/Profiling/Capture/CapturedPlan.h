@@ -15,17 +15,15 @@
 namespace DB
 {
 
-class QueryPlan;
 class AnalyzeStepsStats;
-struct ExplainPlanOptions;
-struct PrettyNamesPerPlan;
 
+/// One step of the plan: what it is, the steps below it, and what it measured. Not how it
+/// describes itself: rendering that text takes reading the whole plan for readable column names,
+/// which would cost every logged query more than the statistics do.
 struct CapturedStep
 {
     UInt64 id = 0;
     String type;
-    String description;
-    VectorWithMemoryTracking<String> details;
 
     /// Ids of this step's children, and of the roots of any plans it has already built
     /// (`getBuiltChildPlans`).
@@ -52,8 +50,6 @@ struct CapturedPlan
 {
     /// Id of the root node
     UInt64 root_id = 0;
-    /// Output columns
-    VectorWithMemoryTracking<String> output;
     /// Execution totals
     std::optional<UInt64> execution_time_ns;
     std::optional<UInt64> max_threads;
@@ -72,18 +68,11 @@ struct CapturedPlan
     /// The walk must have been taken after the plan's pipeline was built and while the plan is
     /// still alive: `buildQueryPipeline` optimizes the plan, so the shape that will run is only
     /// visible afterwards, as are the index analysis and the child plans built along the way.
-    /// `pretty_names` is the one input that has to have been read *before* the pipeline was
-    /// built, since building it moves the `ActionsDAG` out of every expression step.
     ///
     /// `steps_to_stats` fills the statistics in as the plan is read, for a caller that already
     /// has them. The logged plan does not: it captures before the query runs and fills them in
     /// afterwards, through `QueryPlanLogCapture::captureStatistics`.
-    static CapturedPlan capture(
-        const PlanWalk & walk,
-        const ExplainPlanOptions & options,
-        size_t max_description_length,
-        const AnalyzeStepsStats * steps_to_stats,
-        const PrettyNamesPerPlan * pretty_names);
+    static CapturedPlan capture(const PlanWalk & walk, const AnalyzeStepsStats * steps_to_stats);
 };
 
 }

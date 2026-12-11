@@ -266,24 +266,6 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     if (effective_settings.make_distributed_plan)
         convertToDistributed(effective_settings);
 
-    /// Read while the `ActionsDAG`s are still in the steps: building the pipeline below moves them
-    /// into the `ExpressionActions`, and the names are derived from them. Only over the child plans
-    /// the steps already hold, unlike `explainPlan`: asking a step to build one would make
-    /// capturing the plan change the work the query does.
-    PrettyNamesPerPlan pretty_names;
-    if (log_capture)
-    {
-        try
-        {
-            pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-            log_capture = nullptr;
-        }
-    }
-
     struct Frame
     {
         Node * node = {};
@@ -351,7 +333,7 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
             /// An empty walk has nothing to key the plan by: see `PlanWalk`.
             if (walk.plan)
             {
-                log_capture->capturePlanStructure(walk, pretty_names, optimization_settings.max_step_description_length);
+                log_capture->capturePlanStructure(walk);
                 last_pipeline->setStepProfiler(std::make_shared<StepProfiler>(walk, log_capture->getCollected().work_intervals));
             }
         }

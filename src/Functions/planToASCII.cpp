@@ -343,19 +343,6 @@ public:
 
     void render()
     {
-        const auto output = plan.at(PlanJSONKeys::output).elements();
-        if (!output.empty())
-        {
-            out << "Output: ";
-            for (size_t i = 0; i < output.size(); ++i)
-            {
-                if (i)
-                    out << ", ";
-                out << output[i].text();
-            }
-            out << "\n\n";
-        }
-
         renderNode(plan.at(PlanJSONKeys::root).unsignedNumber(), "", /*is_root=*/ true, /*is_last=*/ true);
     }
 
@@ -398,10 +385,7 @@ private:
         String header_prefix = is_root ? parent_prefix : parent_prefix + (is_last ? "└──" : "├──");
         String detail_prefix = (is_root ? parent_prefix : parent_prefix + continuation) + (children.empty() ? "   " : "│  ");
 
-        out << header_prefix << node.at(PlanJSONKeys::node_type).text();
-        if (String description = node.at(PlanJSONKeys::description).text(); !description.empty())
-            out << " (" << description << ")";
-        out << "\n";
+        out << header_prefix << node.at(PlanJSONKeys::node_type).text() << "\n";
 
         /// All defaults for a step of a query that threw, whose plan carries no statistics.
         const auto statistics = node.at(PlanJSONKeys::statistics);
@@ -411,7 +395,6 @@ private:
         if (has_statistics)
             groups = reportedGroups(statistics);
 
-        renderDetails(node, groups, detail_prefix);
         renderIndexes(node, detail_prefix);
         renderProjections(node, detail_prefix);
         if (has_statistics)
@@ -468,26 +451,9 @@ private:
         return result;
     }
 
-    /// A join writes its estimates among its details, as `Cost: estimated ...`, and its statistics
-    /// again under the same group. `EXPLAIN ANALYZE` prints the group in place of the detail, so a
-    /// detail line that a printed group replaces is left out.
-    void renderDetails(const PlanView & node, const VectorWithMemoryTracking<MetricGroupKey> & groups, const String & prefix)
-    {
-        VectorWithMemoryTracking<String> replaced_prefixes;
-        for (const auto group : groups)
-            replaced_prefixes.push_back(fmt::format("{}: ", toString(group)));
-
-        for (const auto & detail : node.at(PlanJSONKeys::details).elements())
-        {
-            const String line = detail.text();
-            const bool replaced = std::ranges::any_of(replaced_prefixes, [&](const String & p) { return line.starts_with(p); });
-            if (!replaced)
-                out << prefix << line << "\n";
-        }
-    }
-
-    /// Mirrors `ReadFromMergeTree::describeIndexes`. The number of selected ranges is not in the
-    /// plan, so the `Ranges:` line is not printed.
+    /// Mirrors `ReadFromMergeTree::describeIndexes`, without the description, keys and condition of
+    /// an index, which the plan does not hold. The number of selected ranges is not in the plan
+    /// either, so the `Ranges:` line is not printed.
     void renderIndexes(const PlanView & node, const String & prefix)
     {
         const auto indexes = node.at(PlanJSONKeys::indexes).elements();
@@ -504,18 +470,6 @@ private:
 
             if (String name = index.at(PlanJSONKeys::name).text(); !name.empty())
                 out << prefix << indent << indent << "Name: " << name << "\n";
-            if (String description = index.at(PlanJSONKeys::description).text(); !description.empty())
-                out << prefix << indent << indent << "Description: " << description << "\n";
-
-            if (const auto keys = index.at(PlanJSONKeys::keys).elements(); !keys.empty())
-            {
-                out << prefix << indent << indent << "Keys:\n";
-                for (const auto & key : keys)
-                    out << prefix << indent << indent << indent << key.text() << "\n";
-            }
-
-            if (String condition = index.at(PlanJSONKeys::condition).text(); !condition.empty())
-                out << prefix << indent << indent << "Condition: " << condition << "\n";
 
             /// What an index started from is what the one before it left, so the first has none.
             const auto print_selected = [&](std::string_view title, const char * selected_key, const char * initial_key)
@@ -542,7 +496,8 @@ private:
     }
 
     /// Mirrors `ReadFromMergeTree::describeProjections`, which `EXPLAIN ANALYZE` prints with
-    /// `projections = 1`. The plan always holds them, so they are always printed.
+    /// `projections = 1`, without the description and condition, which the plan does not hold.
+    /// The plan always holds the projections, so they are always printed.
     void renderProjections(const PlanView & node, const String & prefix)
     {
         const auto projections = node.at(PlanJSONKeys::projections).elements();
@@ -556,9 +511,8 @@ private:
         {
             out << prefix << indent << "Name: " << projection.at(PlanJSONKeys::name).text() << "\n";
 
-            for (const char * key : {PlanJSONKeys::description, PlanJSONKeys::condition, PlanJSONKeys::search_algorithm})
-                if (String value = projection.at(key).text(); !value.empty())
-                    out << prefix << indent << indent << key << ": " << value << "\n";
+            if (String algorithm = projection.at(PlanJSONKeys::search_algorithm).text(); !algorithm.empty())
+                out << prefix << indent << indent << PlanJSONKeys::search_algorithm << ": " << algorithm << "\n";
 
             const std::array<std::pair<const char *, const char *>, 5> counts = {{
                 {"Parts", PlanJSONKeys::selected_parts},
@@ -842,7 +796,7 @@ REGISTER_FUNCTION(PlanToASCII)
     FunctionDocumentation::Description description = R"(
 Renders a query plan, as written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) when the [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) setting is enabled, as the text tree that `EXPLAIN ANALYZE` prints.
 
-The rendering is best effort: it shows the steps, their details, indexes, projections and per-step statistics that the plan holds. Projections are always shown, as `EXPLAIN ANALYZE projections = 1` does. The query summary that `EXPLAIN ANALYZE` prints above the tree is not shown, because the planning time, the rows and bytes read and the peak memory usage are not part of the plan. They are in other columns of `system.query_log`.
+The rendering is best effort: it shows the steps, their indexes, projections and per-step statistics that the plan holds. The plan does not hold the text a step describes itself with, so the descriptions and details of the steps, the conditions of indexes and the output columns are not shown. Projections are always shown, as `EXPLAIN ANALYZE projections = 1` does. The query summary that `EXPLAIN ANALYZE` prints above the tree is not shown, because the planning time, the rows and bytes read and the peak memory usage are not part of the plan. They are in other columns of `system.query_log`.
 
 The column stores a statistic that does not apply to a step as zero, so a statistic that is zero is not shown, except for the rows and bytes of `I/O`. The time and the concurrency of the steps are shown when the query collected them.
 
@@ -868,30 +822,23 @@ LIMIT 1
 FORMAT TSVRaw
             )",
             R"DOCS_MD(
-Output: count()
-
-Expression ((Project names + Projection))
+Expression
 │  I/O: rows 1 → 1 · 8 B → 8 B
-│    time 1.15 us (0.27%) · parallelism 0.95/1
+│    time 1.58 us (0.81%) · parallelism 0.97/1
 └──Aggregating
-   │  Keys:
-   │  Aggregates: count()
-   │  Skip merging: 0
    │  Memory: bytes 4.10 KB
    │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
-   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
-   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
-   └──Expression (Before GROUP BY)
+   │    Stage (partial aggregation): time 56.13 us (28.94%) · parallelism 1.00/1
+   │    Stage (final aggregation): time 5.12 us (2.64%) · parallelism 0.98/1
+   └──Expression
       │  I/O: rows 334 → 334
-      │    time 1.09 us (0.26%) · parallelism 0.95/1
-      └──Filter ((WHERE + Change column names to column identifiers))
-         │  Filter column: number MOD 3 = 0
+      │    time 1.75 us (0.90%) · parallelism 0.89/1
+      └──Filter
          │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
-         │    time 13.05 us (3.07%) · parallelism 0.99/1
+         │    time 15.97 us (8.24%) · parallelism 1.00/1
          └──ReadFromSystemNumbers
-               Output: number
                I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
-                 time 17.52 us (4.12%) · parallelism 0.99/1
+                 time 9.06 us (4.67%) · parallelism 0.96/1
             )DOCS_MD"
         }
     };

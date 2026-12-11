@@ -12,7 +12,6 @@ constexpr const char * version = "Version";
 constexpr const char * root = "Root";
 constexpr const char * execution_time_ns = "ExecutionTimeNs";
 constexpr const char * max_threads = "MaxThreads";
-constexpr const char * output = "Output";
 constexpr const char * nodes = "Nodes";
 
 /// How the query's execution time divides, when the work intervals were collected.
@@ -30,8 +29,6 @@ constexpr const char * collected_join_matches = "JoinMatches";
 /// A node: one step of the plan.
 constexpr const char * node_type = "NodeType";
 constexpr const char * node_id = "NodeId";
-constexpr const char * description = "Description"; /// also of an index and of a projection
-constexpr const char * details = "Details";
 constexpr const char * statistics = "Statistics";
 constexpr const char * indexes = "Indexes";
 constexpr const char * projections = "Projections";
@@ -61,8 +58,9 @@ constexpr const char * denominator = "Denominator";
 /// An index of a read.
 constexpr const char * type = "Type";
 constexpr const char * name = "Name"; /// also of a projection
-constexpr const char * keys = "Keys";
-constexpr const char * condition = "Condition";
+constexpr const char * description = "Description"; /// `EXPLAIN` only, also of a projection
+constexpr const char * keys = "Keys"; /// `EXPLAIN` only
+constexpr const char * condition = "Condition"; /// `EXPLAIN` only, also of a projection
 constexpr const char * search_algorithm = "Search Algorithm";
 constexpr const char * initial_parts = "Initial Parts";
 constexpr const char * selected_parts = "Selected Parts";

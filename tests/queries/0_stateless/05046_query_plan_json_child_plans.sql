@@ -32,12 +32,8 @@ SELECT
     -- recursion into the sub-plans the tree would stop at ReadFromMerge.
     anyLast(arrayExists(n -> n.NodeType = 'ReadFromMerge', query_plan.Nodes)),
     anyLast(arrayCount(n -> n.NodeType = 'ReadFromMergeTree', query_plan.Nodes)),
-    -- The output columns are those of the root of the outer plan.
-    anyLast(query_plan.Output) = ['count()'],
-    -- Both sub-plans describe their own filter, and they do it through the names captured before
-    -- the pipeline was built: an unresolved name would read as a column identifier, not as `MOD`.
-    anyLast(arrayCount(d -> startsWith(d, 'Filter column: '), arrayFlatten(arrayMap(n -> n.Details, query_plan.Nodes)))),
-    anyLast(arrayExists(d -> position(d, 'MOD 3 = 0') > 0, arrayFlatten(arrayMap(n -> n.Details, query_plan.Nodes)))),
+    -- Both sub-plans have their own filter.
+    anyLast(arrayCount(n -> n.NodeType = 'Filter', query_plan.Nodes)),
     -- Statistics reach the steps inside a sub-plan too.
     anyLast(arrayCount(n -> n.Statistics.Main.Processors > 0, query_plan.Nodes)) > 2
 FROM system.query_log

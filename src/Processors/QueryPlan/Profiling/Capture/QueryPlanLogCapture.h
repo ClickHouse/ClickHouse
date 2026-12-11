@@ -3,7 +3,6 @@
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/Profiling/Capture/CapturedPlan.h>
 namespace DB
 {
@@ -39,7 +38,7 @@ public:
     ///
     /// May throw: the caller starting the capture is what keeps a diagnostic from failing a
     /// query that would otherwise have run.
-    void capturePlanStructure(const PlanWalk & walk, const PrettyNamesPerPlan & pretty_names, size_t max_description_length);
+    void capturePlanStructure(const PlanWalk & walk);
 
     /// Forgets the captured plan, so that a query whose profiling could not be set up logs no
     /// plan at all rather than one that can never be given its statistics.
