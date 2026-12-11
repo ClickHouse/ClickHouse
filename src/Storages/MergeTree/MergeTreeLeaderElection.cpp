@@ -86,7 +86,8 @@ MergeTreeLeaderElection::MergeTreeLeaderElection(
     , leader_id(generateLeaderId())
     , incarnation(toString(UUIDHelpers::generateV4()))
     , readers_path_prefix(lease_path + "_readers/")
-    , reader_path(readers_path_prefix + escapeForFileName(leader_id))
+    , own_readers_path_prefix(readers_path_prefix + escapeForFileName(leader_id) + "_")
+    , reader_path(own_readers_path_prefix + incarnation)
     , log(getLogger("MergeTreeLeaderElection"))
 {
     /// Every participating table starts as a follower. `stop` always brings the
@@ -530,9 +531,11 @@ void MergeTreeLeaderElection::run()
             leadership_state.store(LeadershipState::LeaderWritable, std::memory_order_release);
             synced_after_takeover = true;
 
-            /// The leader holds its parts by itself: its queries are seen by its own cleanup. The reader file is
-            /// written again by the first heartbeat after leadership is lost.
-            removeReaderFileNoThrow();
+            /// The leader holds its parts by itself: its queries are seen by its own cleanup, which skips the reader
+            /// file of this instance. The file is not removed here: a removal is a request like any other, and one
+            /// that reaches the object storage late (after a timeout and a retry) would remove the file that this
+            /// node has written after it lost the leadership again. The file stays as it is, the next leader
+            /// ignores it once it has expired, and the first heartbeat after the leadership is lost rewrites it.
         }
         else if (!became_leader && was_leader)
         {
@@ -1126,14 +1129,10 @@ void MergeTreeLeaderElection::writeReaderFile()
 void MergeTreeLeaderElection::registerReader()
 {
     writeReaderFile();
+    removeReaderFilesOfPreviousInstancesNoThrow();
 }
 
 void MergeTreeLeaderElection::unregisterReader() const
-{
-    removeReaderFileNoThrow();
-}
-
-void MergeTreeLeaderElection::removeReaderFileNoThrow() const
 {
     try
     {
@@ -1141,8 +1140,32 @@ void MergeTreeLeaderElection::removeReaderFileNoThrow() const
     }
     catch (...)
     {
-        /// The leader skips its own reader file, and the other nodes ignore it once it has expired.
+        /// The leader ignores the file once it has expired.
         tryLogCurrentException(log, fmt::format("Cannot remove the reader file at '{}'", reader_path));
+    }
+}
+
+void MergeTreeLeaderElection::removeReaderFilesOfPreviousInstancesNoThrow() const
+{
+    try
+    {
+        RelativePathsWithMetadata files;
+        object_storage->listObjects(readers_path_prefix, files, /* max_keys= */ 0);
+
+        for (const auto & file : files)
+        {
+            const String & key = file->relative_path;
+            if (!key.starts_with(own_readers_path_prefix) || key == reader_path)
+                continue;
+
+            LOG_DEBUG(log, "Removing the reader file '{}' of a previous instance of the table on this node", key);
+            object_storage->removeObjectIfExists(StoredObject(key));
+        }
+    }
+    catch (...)
+    {
+        /// The leader ignores a file once it has expired, and the next instance tries to remove the files again.
+        tryLogCurrentException(log, fmt::format("Cannot remove the reader files of the previous instances at '{}'", own_readers_path_prefix));
     }
 }
 
@@ -1210,7 +1233,10 @@ MergeTreeLeaderElection::ReadersSnapshot MergeTreeLeaderElection::scanReaders()
     {
         const String & key = file->relative_path;
 
-        /// A leftover of the time this node was a follower: the leader holds its parts by itself.
+        /// The file of this instance from the time it was not the leader: the leader holds its parts by itself.
+        /// A file that a previous instance of the table on this node has left is not skipped: the queries that
+        /// still run on that instance are not seen by the cleanup of this one, so it expires like the file of
+        /// another node.
         if (key == reader_path)
             continue;
 
@@ -1261,9 +1287,9 @@ MergeTreeLeaderElection::ReadersSnapshot MergeTreeLeaderElection::scanReaders()
             /// leader in that state, it cannot rely on its registration anymore.
             ///
             /// The file is only ignored, never removed from here: the removal cannot be made conditional on the
-            /// version that was observed, and the key is the same for every instance of the table on that node,
-            /// so it could remove the registration of a node that has just come back. A node removes its own file
-            /// when it becomes the leader and when the table is dropped on it.
+            /// version that was observed, so it could remove the registration of a node that has just come back
+            /// from a stall. A node removes its own file when the table is dropped on it, and the files of
+            /// the previous instances of the table when it starts.
             ++expired_readers;
             continue;
         }

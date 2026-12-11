@@ -59,7 +59,8 @@ namespace DB
   * - The lease decides who writes. It does not tell the leader what the other nodes read: a query on a
   *   follower holds its parts only in the memory of the follower, and the leader would remove an outdated
   *   part from the shared storage while that query still reads it. So every node that is not the leader
-  *   keeps a reader file next to the lease (`<lease>_readers/<node>`) and rewrites it on every heartbeat.
+  *   keeps a reader file next to the lease (`<lease>_readers/<node>_<instance>`) and rewrites it on every
+  *   heartbeat.
   * - The reader file names the latest write of the lease (`incarnation` and `sequence`, the logical clock
   *   of the leader) that the node had read before it listed the storage for its current set of parts,
   *   and the parts that the leader must keep although that set no longer needs them: the outdated parts
@@ -77,7 +78,13 @@ namespace DB
   *   that stalled for that long may find its parts removed; its queries then fail with an exception
   *   (see `IDataPartStorage::pinSharedStorageIdentity` for the case of a part name that was reused).
   *   The leader never removes the reader file of another node: it cannot do that conditionally on the
-  *   version it observed, and the node may have just registered again under the same key.
+  *   version it observed, and the node may have just written the file again.
+  * - A request to the object storage can be applied after the node got its answer or gave up (a timeout
+  *   and a retry), so a removal of a reader file must never be followed by a write of the same key: the late
+  *   removal would take the registration away. So the key has the identifier of the instance (`incarnation`)
+  *   in it, the file is removed only when the table is dropped, which is the last request for this key, and
+  *   a node that becomes the leader leaves its file to expire. An instance removes the files that the previous
+  *   instances of the table on its node have left (a restart, `DETACH` / `ATTACH`) when it starts.
   *
   * Moves of parts between the disks:
   * - A node that is not the leader builds its set of parts from the listings of the disks, and the listings
@@ -193,6 +200,7 @@ public:
 
     /// Writes the reader file of this node right now. Called before the storage lists its parts for the first
     /// time, so that the registration precedes the listing; the heartbeat task keeps the file fresh afterwards.
+    /// Also removes the reader files that the previous instances of the table on this node have left.
     void registerReader();
 
     /// Removes the reader file of this node. Only when nothing on this node can read the table anymore and the
@@ -468,8 +476,8 @@ private:
     void resetReaderView();
     /// Writes the reader file with the current view. Throws on failure.
     void writeReaderFile();
-    /// Removes the reader file of this node, logging a failure.
-    void removeReaderFileNoThrow() const;
+    /// Removes the reader files of the previous instances of the table on this node, logging a failure.
+    void removeReaderFilesOfPreviousInstancesNoThrow() const;
     String buildReaderFileContent();
 
     struct ObservedLeaseWrite
@@ -482,6 +490,9 @@ private:
     };
 
     String readers_path_prefix;
+    /// The prefix of the reader files of this node: of this instance and of the previous ones.
+    String own_readers_path_prefix;
+    /// `<own_readers_path_prefix><incarnation>`: no other instance writes or removes this key.
     String reader_path;
 
     std::mutex reader_mutex;
