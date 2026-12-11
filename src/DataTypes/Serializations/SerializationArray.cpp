@@ -651,31 +651,20 @@ static ReturnType deserializeTextImpl(IColumn & column, ReadBuffer & istr, Reade
     return ReturnType(true);
 }
 
-void SerializationArray::readArraySafe(DB::IColumn & column, absl::FunctionRef<void()> read_func)
+void SerializationArray::restoreArrayAfterFailedRead(IColumn & column, size_t initial_size)
 {
-    size_t initial_size = column.size();
+    ColumnArray & column_array = assert_cast<ColumnArray &>(column);
+    ColumnArray::Offsets & offsets = column_array.getOffsets();
+    IColumn & nested_column = column_array.getData();
 
-    try
+    if (offsets.size() > initial_size)
     {
-        read_func();
+        chassert(offsets.size() - initial_size == 1);
+        offsets.pop_back();
     }
-    catch (...)
-    {
-        ColumnArray & column_array = assert_cast<ColumnArray &>(column);
-        ColumnArray::Offsets & offsets = column_array.getOffsets();
-        IColumn & nested_column = column_array.getData();
 
-        if (offsets.size() > initial_size)
-        {
-            chassert(offsets.size() - initial_size == 1);
-            offsets.pop_back();
-        }
-
-        if (nested_column.size() > offsets.back())
-            nested_column.popBack(nested_column.size() - offsets.back());
-
-        throw;
-    }
+    if (nested_column.size() > offsets.back())
+        nested_column.popBack(nested_column.size() - offsets.back());
 }
 
 void SerializationArray::serializeTextHive(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
