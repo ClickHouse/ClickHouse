@@ -102,6 +102,8 @@ EXCLUDE=(
     05479_delta_binary_packed_filter_int8.parquet
     # Two-level LIST fixture, tested by 05872.
     05872_parquet_two_level_list_single_field.parquet
+    # Hand-crafted file with min/max statistics but no `null_count`, tested by 06155.
+    06155_statistics_without_null_count.parquet
 )
 
 for NAME in $(find "$DATA_DIR" -type f \( -iname '*.parquet' -o -iname '*.parquet.gz' \) -print0 | xargs -0 -n 1 basename | LC_ALL=C sort | grep -vFf <(printf '%s\n' "${EXCLUDE[@]}")); do

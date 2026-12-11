@@ -1,0 +1,41 @@
+--- without null_count
+x	1	5	\N
+x	100	104	\N
+WHERE x IS NULL
+1	2
+ParquetReadRowGroups: 2
+ParquetRowsFilterExpression: 10
+WHERE x > 50
+5	35
+ParquetPrunedRowGroups: 1
+ParquetReadRowGroups: 1
+ParquetRowsFilterExpression: 5
+WHERE x < 50
+4	8
+ParquetReadRowGroups: 2
+ParquetRowsFilterExpression: 10
+PREWHERE x >= 1
+9	43
+ParquetReadRowGroups: 2
+ParquetRowsFilterExpression: 10
+--- with null_count
+x	1	5	1
+x	100	104	0
+WHERE x IS NULL
+1	2
+ParquetPrunedRowGroups: 1
+ParquetReadRowGroups: 1
+ParquetRowsFilterExpression: 5
+WHERE x > 50
+5	35
+ParquetPrunedRowGroups: 1
+ParquetReadRowGroups: 1
+WHERE x < 50
+4	8
+ParquetPrunedRowGroups: 1
+ParquetReadRowGroups: 1
+ParquetRowsFilterExpression: 5
+PREWHERE x >= 1
+9	43
+ParquetReadRowGroups: 2
+ParquetRowsFilterExpression: 5
