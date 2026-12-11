@@ -420,10 +420,12 @@ NameSet getRequiredStorageColumns(const ActionsDAG::Node * output, const NameSet
 }
 
 /// Whether a function of the DAG computes its result from the names of its arguments, not only from
-/// their values: `formatRow` and `formatRowNoNewline` emit them (e.g. as JSON field names), and the
-/// executable and WebAssembly user-defined functions pass them to the user code. A rewrite changes
-/// the names of the arguments (e.g. `multiIf` to `if`), so the alternative form of such a key computes
-/// a different value under the same canonical name, and cannot be used.
+/// their values: `formatRow` and `formatRowNoNewline` emit them (e.g. as JSON field names), `tuple`
+/// names the elements of its result after them (with `enable_named_columns_in_function_tuple`, so
+/// that e.g. `toJSONString` of it emits them), and the executable and WebAssembly user-defined
+/// functions pass them to the user code. A rewrite changes the names of the arguments (e.g. `multiIf`
+/// to `if`, or `if(1, x, x)` to `x`), so the alternative form of such a key computes a different value
+/// under the same canonical name, and cannot be used.
 bool hasFunctionDependingOnArgumentNames(const ActionsDAG & dag, const ContextPtr & context)
 {
     for (const auto & node : dag.getNodes())
@@ -431,7 +433,7 @@ bool hasFunctionDependingOnArgumentNames(const ActionsDAG & dag, const ContextPt
         if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base)
             continue;
         const String name = node.function_base->getName();
-        if (name == "formatRow" || name == "formatRowNoNewline"
+        if (name == "formatRow" || name == "formatRowNoNewline" || name == "tuple"
             || UserDefinedExecutableFunctionFactory::has(name, context)
             || UserDefinedWebAssemblyFunctionFactory::instance().has(name))
             return true;
