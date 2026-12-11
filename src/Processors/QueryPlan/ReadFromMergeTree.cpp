@@ -756,8 +756,6 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
     if (index_build_context->index_reader_pool->hasRuntimeFilters())
         return nullptr;
 
-    /// The refiner drops every mark the indexes skip, so a task evaluating them over its ranges would drop nothing more.
-    index_build_context->skip_indexes_applied_by_refiner = index_build_context->evaluate_skip_indexes_per_task;
     return std::make_shared<IndexReadRangesRefiner>(index_build_context, metadata_snapshot);
 }
 
@@ -7006,9 +7004,13 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             std::move(index_read_result_pool),
             std::move(part_remaining_marks));
 
-        /// A task reads a few dozen marks at least, so an index granule this small is rarely read by two tasks.
+        /// A task reads a few dozen marks at least, so an index granule this small is rarely read by two tasks. A read in
+        /// order hands out tasks of a few marks, and the refiner cuts ranges of a few marks: an evaluation per task or cut
+        /// costs more there than the one per part, so they keep it.
         static constexpr size_t max_granularity_to_evaluate_per_task = 4;
         index_build_context->evaluate_skip_indexes_per_task = is_parallel_reading_from_replicas
+            && !query_info.input_order_info && !isQueryWithFinal() && !output_each_partition_through_separate_port
+            && !context->getSettingsRef()[Setting::use_indexes_refiner_in_read_pools]
             && index_build_context->index_reader_pool->hasOnlyFineGrainedSkipIndexes(max_granularity_to_evaluate_per_task);
 
         /// A task that evaluates the indexes over its own ranges needs no ranges of the whole part.

@@ -1,5 +1,5 @@
--- Under parallel replicas each read task evaluates fine-grained skip indexes over its own ranges at data read time,
--- so every mark is evaluated once over all replicas, instead of every replica evaluating whole parts.
+-- Under parallel replicas each task of a read without order evaluates fine-grained skip indexes over its own ranges at
+-- data read time, so every mark is evaluated once over all replicas, instead of every replica evaluating whole parts.
 
 SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, use_query_condition_cache = 0, use_query_cache = 0;
 -- With `read_overflow_mode = 'throw'`, a limit on rows to read disables applying skip indexes at data read time.
@@ -33,13 +33,11 @@ SET parallel_replicas_local_plan = 0, parallel_replicas_mark_segment_size = 16;
 
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
 SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = '06138_tasks';
-SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
-SETTINGS use_indexes_refiner_in_read_pools = 1, log_comment = '06138_refiner';
 
 SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
 
--- Every mark is evaluated once, by the task or the refiner cut that reads it. The replicas log their own queries.
+-- Every mark is evaluated once, by the task that reads it. The replicas log their own queries.
 SELECT
     i.log_comment,
     sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks'])
@@ -50,7 +48,7 @@ INNER JOIN
     SELECT query_id, log_comment
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-        AND log_comment IN ('06138_tasks', '06138_refiner')
+        AND log_comment = '06138_tasks'
 ) AS i ON q.initial_query_id = i.query_id
 WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
 GROUP BY i.log_comment
