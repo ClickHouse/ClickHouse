@@ -996,6 +996,16 @@ def test_rabbitmq_heartbeats(rabbitmq_cluster, db, unique):
             assert time.monotonic() < deadline, description
             time.sleep(0.5)
 
+    def assert_stable(check, seconds):
+        # Repeats `check` for `seconds`, the last time after they passed.
+        deadline = time.monotonic() + seconds
+        while True:
+            last = time.monotonic() >= deadline
+            check()
+            if last:
+                break
+            time.sleep(1)
+
     def connections():
         return rabbitmq_connections(rabbitmq_cluster, unique)
 
@@ -1041,14 +1051,11 @@ def test_rabbitmq_heartbeats(rabbitmq_cluster, db, unique):
             assert timeout == 5
 
             # The broker closes a connection that sends nothing for two heartbeat timeouts.
-            deadline = time.monotonic() + 20
-            while True:
-                last = time.monotonic() >= deadline
+            def check_held():
                 assert queue_messages() == (0, 10)
                 assert connections() == {connection_name: 5}
-                if last:
-                    break
-                time.sleep(1)
+
+            assert_stable(check_held, 20)
 
             # A frozen server sends no heartbeats: the broker closes its connection and delivers the messages again.
             with rabbitmq_cluster.pause_container("instance"):
@@ -1064,8 +1071,11 @@ def test_rabbitmq_heartbeats(rabbitmq_cluster, db, unique):
             instance.query(f"DROP TABLE {db}.consumer SYNC")
             ((connection_name, timeout),) = connections().items()
             assert timeout == 5
-            time.sleep(20)
-            assert connections() == {connection_name: 5}
+
+            def check_idle():
+                assert connections() == {connection_name: 5}
+
+            assert_stable(check_idle, 20)
 
             instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
     finally:

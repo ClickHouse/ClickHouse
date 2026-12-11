@@ -133,7 +133,7 @@ private:
     BackgroundSchedulePoolTaskHolder init_task;
     /// Closes idle producer connections of `publisher_pool`, which are expired or lost.
     BackgroundSchedulePoolTaskHolder publisher_cleanup_task;
-    /// Sends the heartbeats of the consumers that nobody uses at the moment (`keepConsumersAlive`).
+    /// Sends the heartbeats of the consumers between their uses (`RabbitMQConsumer::keepAlive`), also of those that sources hold.
     BackgroundSchedulePoolTaskHolder consumers_keepalive_task;
 
     uint64_t milliseconds_to_wait;
@@ -153,9 +153,6 @@ private:
     void connectionFunc();
     void publisherCleanupFunc();
     void consumersKeepAliveFunc();
-
-    /// `RabbitMQConsumer::keepAlive` for every consumer, also the ones that sources hold. Does not throw.
-    void keepConsumersAlive();
 
 
     static Names parseSettings(String settings_list);

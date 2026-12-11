@@ -830,7 +830,7 @@ def test_refresh_drains_backlog_with_single_broker_worker(rabbitmq_cluster):
 def test_slow_view_does_not_duplicate_with_single_broker_worker(rabbitmq_cluster):
     # A materialized view slower than the heartbeat timeout of the broker must not make the broker close the connection
     # of the consumer before the block is acknowledged, which would deliver and insert the block again. The streaming
-    # task occupies the only message-broker worker meanwhile, so only the streaming thread itself sends heartbeats.
+    # task occupies the only message-broker worker meanwhile, so the heartbeats must not depend on that pool.
     node = single_worker_instance
     vhost = "heartbeat_slow_view"
 

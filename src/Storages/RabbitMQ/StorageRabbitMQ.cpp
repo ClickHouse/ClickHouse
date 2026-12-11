@@ -92,7 +92,6 @@ static const auto MAX_FAILED_READ_ATTEMPTS = 10;
 static const auto RESCHEDULE_MS = 500;
 static const auto MAX_THREAD_WORK_DURATION_MS = 60000;
 static const auto PUBLISHER_CLEANUP_INTERVAL_MS = 5000;
-static constexpr size_t KEEPALIVE_DURING_STREAMING_MS = 200;
 
 namespace ErrorCodes
 {
@@ -310,7 +309,9 @@ StorageRabbitMQ::StorageRabbitMQ(
         getStorageID(), "RabbitMQPublisherCleanupTask", [this]{ publisherCleanupFunc(); });
     publisher_cleanup_task->deactivate();
 
-    consumers_keepalive_task = getContext()->getMessageBrokerSchedulePool()->createTask(
+    /// Not in the pool of the streaming tasks: a streaming task keeps its thread while it reads and inserts a block, so the
+    /// heartbeats would stop while streaming tasks take all of its threads.
+    consumers_keepalive_task = getContext()->getSchedulePool()->createTask(
         getStorageID(), "RabbitMQConsumersKeepAliveTask", [this]{ consumersKeepAliveFunc(); });
     consumers_keepalive_task->deactivate();
 }
@@ -820,7 +821,7 @@ void StorageRabbitMQ::publisherCleanupFunc()
     publisher_cleanup_task->scheduleAfter(PUBLISHER_CLEANUP_INTERVAL_MS);
 }
 
-void StorageRabbitMQ::keepConsumersAlive()
+void StorageRabbitMQ::consumersKeepAliveFunc()
 {
     try
     {
@@ -838,11 +839,7 @@ void StorageRabbitMQ::keepConsumersAlive()
     {
         tryLogCurrentException(log);
     }
-}
 
-void StorageRabbitMQ::consumersKeepAliveFunc()
-{
-    keepConsumersAlive();
     if (!shutdown_called)
         consumers_keepalive_task->scheduleAfter(RESCHEDULE_MS);
 }
@@ -1183,9 +1180,6 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
     try
     {
         CompletedPipelineExecutor executor(block_io.pipeline);
-        /// The pipeline runs in other threads, and this one keeps the connections of the consumers alive meanwhile: the
-        /// task that does it otherwise may have no thread while streaming tasks occupy the whole schedule pool.
-        executor.setCancelCallback([this] { keepConsumersAlive(); return false; }, KEEPALIVE_DURING_STREAMING_MS);
         executor.execute();
     }
     catch (...)
