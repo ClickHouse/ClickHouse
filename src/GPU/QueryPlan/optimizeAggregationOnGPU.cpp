@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Functions/FunctionFactory.h>
+#include <IO/SharedThreadPools.h>
 #include <GPU/GPUColumns.h>
 #include <GPU/GPUExpressionCompiler.h>
 #include <GPU/GPUTypeMapping.h>
@@ -34,6 +35,8 @@
 #include <Common/AlignedBuffer.h>
 #include <Common/Arena.h>
 #include <Common/assert_cast.h>
+#include <Common/setThreadName.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <base/scope_guard.h>
@@ -410,14 +413,35 @@ bool aggregatesInOrder(const ReadFromMergeTree & reading, const std::vector<Name
         IMergeTreeDataPart::IndexPtr index;
         size_t last = 0;
     };
-    std::vector<Range> ranges;
-    size_t compared_keys = keys.size();
     for (const auto & part : parts)
     {
-        const auto & granularity = *part.data_part->index_granularity;
-        if (!granularity.hasFinalMark())
+        if (!part.data_part->index_granularity->hasFinalMark())
             GPU_IN_ORDER_REFUSE("a part without a final mark, whose index does not have its last row");
-        auto index = part.data_part->getIndex();
+    }
+
+    /// The indexes not in memory yet are read at once, each a file of its own: one after another, those of 1000 parts on S3
+    /// took 31 s, 31 ms a file, of a query of 37 s.
+    /// Declared before the runner, whose destructor waits for the jobs that fill it, also on an exception.
+    std::vector<IMergeTreeDataPart::IndexPtr> indexes(parts.size());
+    {
+        ThreadPoolCallbackRunnerLocal<void> runner(getIOThreadPool().get(), ThreadName::MERGETREE_INDEX);
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            const DataPartPtr & part = parts[i].data_part;
+            if (part->isIndexInMemory())
+                indexes[i] = part->getIndex();
+            else
+                runner.enqueueAndKeepTrack([&indexes, i, part] { indexes[i] = part->getIndex(); });
+        }
+        runner.waitForAllToFinishAndRethrowFirstError();
+    }
+
+    std::vector<Range> ranges;
+    size_t compared_keys = keys.size();
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        const auto & granularity = *parts[i].data_part->index_granularity;
+        auto & index = indexes[i];
         if (!index || index->empty() || index->front()->size() != granularity.getMarksCount())
             GPU_IN_ORDER_REFUSE("a part whose index does not have every mark");
         compared_keys = std::min(compared_keys, index->size());
