@@ -81,7 +81,9 @@ def start_sentinel(retain_payload=False, **settings):
     query = ('SELECT repeat(\'ssssssssssssssssssssssssssssssss\', 524288), sleep(600) '
              if retain_payload else 'SELECT sleepEachRow(1) FROM numbers(600) ')
     query += 'SETTINGS max_block_size=1, function_sleep_max_microseconds_per_block=10000000000 FORMAT Null'
-    args = client + ['--user', user, '--query_id', query_id, '--max_untracked_memory=0', '--log_queries=0', '--max_threads=1']
+    # `ProfileEvents` packets allocate on the query while the cleanup baseline is sampled.
+    args = client + ['--user', user, '--query_id', query_id, '--max_untracked_memory=0',
+                     '--log_queries=0', '--max_threads=1', '--send_profile_events=0']
     args += [f'--{key}={value}' for key, value in settings.items()]
     process = subprocess.Popen(args + ['--query', query], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
