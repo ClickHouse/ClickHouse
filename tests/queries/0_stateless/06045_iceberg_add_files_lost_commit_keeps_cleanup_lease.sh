@@ -12,7 +12,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 TABLE="t_${CLICKHOUSE_DATABASE}_${RANDOM}"
 TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
-CH="${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_add_files=1 --allow_iceberg_remove_orphan_files=1"
+CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_add_files=1 --allow_iceberg_remove_orphan_files=1"
 
 trap '${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT iceberg_add_files_lose_metadata_commit_request" ||:; rm -rf "${TABLE_PATH}"' EXIT
 
@@ -26,7 +26,7 @@ $CH --query "ALTER TABLE ${TABLE} EXECUTE add_files('import/f.parquet')" 2>&1 \
 
 echo "add_files markers kept: $(find "${TABLE_PATH}_orphan_cleanup_leases" -name 'add_files.*' | wc -l | tr -d ' ')"
 echo "manifests kept: $(( $(find "${TABLE_PATH}" -name '*.avro' | wc -l) > 0 ))"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE remove_orphan_files()" 2>&1 | grep -o 'a concurrent `add_files` holds'
+$CH --query "ALTER TABLE ${TABLE} EXECUTE remove_orphan_files()" 2>&1 | grep -m1 -o 'a concurrent `add_files` holds'
 echo "data files: $(find "${TABLE_PATH}" -name '*.parquet' | wc -l | tr -d ' ')"
 
 # The lease of a crashed or uncertain `add_files` does not stop another `add_files`, and the file was not registered.
