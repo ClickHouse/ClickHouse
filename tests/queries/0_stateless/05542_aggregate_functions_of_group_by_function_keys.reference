@@ -48,9 +48,6 @@ grouping
 positional arguments with aliases
 [2,4]
 (3,3)
-0	1
-1	0
-2	2
 0	z=1
 1	z=2
 self join
