@@ -7,6 +7,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/Regexps.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 
@@ -85,6 +86,9 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
+        const std::function<void()> check_cancellation = makeCancellationCheck(getName());
+        CancellationBudget budget(check_cancellation);
+
         const ColumnPtr column_haystack = arguments[0].column;
         const ColumnPtr column_needle = arguments[1].column;
 
@@ -128,9 +132,16 @@ public:
                         pos - begin, current_row.size(), RE2::UNANCHORED,
                         matched_groups.data(), static_cast<int>(matched_groups.size())))
                 {
+                    size_t copied = 0;
                     // 1 is to exclude group #0 which is whole re match.
                     for (size_t group = 1; group <= groups_count; ++group)
+                    {
                         data_col->insertData(matched_groups[group].data(), matched_groups[group].size());
+                        copied += matched_groups[group].size();
+                    }
+
+                    const auto * match_end = matched_groups[0].data() + matched_groups[0].size();
+                    budget.chargeUnits(1 + groups_count + (static_cast<size_t>(match_end - pos) + copied) / CancellationBudget::bytes_per_unit);
 
                     /// If match is empty - it's technically Ok but we have to shift one character nevertheless
                     /// to avoid infinite loop.
@@ -141,6 +152,10 @@ public:
 
                     ++current_root_offset;
                 }
+
+                /// The failed search scanned the rest of the row.
+                if (pos < end)
+                    budget.charge(end - pos);
 
                 root_offsets_data[i] = current_root_offset;
             }
@@ -183,8 +198,15 @@ public:
                                 "Too many matches per row (> {}) in the result of function {}",
                                 regexp_max_matches_per_row, getName());
 
+                    const auto * match_end = matched_groups[0].data() + matched_groups[0].size();
+                    budget.chargeUnits(1 + groups_count + static_cast<size_t>(match_end - pos) / CancellationBudget::bytes_per_unit);
+
                     pos = matched_groups[0].data() + std::max<size_t>(1, matched_groups[0].size());
                 }
+
+                /// The failed search scanned the rest of the row.
+                if (pos < end)
+                    budget.charge(end - pos);
 
                 number_of_matches_per_row.push_back(matches_per_row);
             }
@@ -235,6 +257,7 @@ public:
                     {
                         const auto & match = all_matches[i];
                         data_col->insertData(match.data(), match.length());
+                        budget.charge(match.length());
                     }
                     nested_offsets_col->insertValue(data_col->size());
                 }
