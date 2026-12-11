@@ -1081,6 +1081,94 @@ void ClientBase::onData(Block & block, ASTPtr parsed_query)
 }
 
 
+void ClientBase::onResultFormat(const String & format_name, ASTPtr parsed_query)
+try
+{
+    if (std_out_wrapper)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "Unexpected second ResultFormat packet from server");
+
+    String non_empty_appended_file;
+    initOutputBuffers(parsed_query, non_empty_appended_file);
+
+    /// The client would skip the prefix of the format (e.g. the header of `CSVWithNames`), but the server writes it.
+    if (!non_empty_appended_file.empty())
+        throw Exception(
+            ErrorCodes::CANNOT_APPEND_TO_FILE,
+            "Data cannot be appended to file {} because the result is encoded by the server (--server-side-formatting). "
+            "Use TRUNCATE instead of APPEND, or write into a new file",
+            non_empty_appended_file);
+
+    discard_formatted_result = !confirmBinaryOutputToTerminal(format_name);
+}
+catch (...)
+{
+    if (out_file_buf)
+        out_file_buf->cancel();
+    out_file_buf.reset();
+
+    if (std_out_wrapper)
+        std_out_wrapper->cancel();
+    std_out_wrapper.reset();
+
+    local_format_error_happened = true;
+    throw LocalFormatError(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+}
+
+
+void ClientBase::onFormattedData(std::string_view data)
+{
+    received_formatted_result = true;
+
+    /// After a local error (e.g. in setting up the output in `onResultFormat`) the query is cancelled,
+    /// and the rest of the result that is already on the way is dropped.
+    if (local_format_error_happened)
+        return;
+
+    if (!std_out_wrapper)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "Unexpected FormattedData packet from server before ResultFormat");
+
+    if (discard_formatted_result)
+        return;
+
+    try
+    {
+        WriteBuffer & out = out_file_buf ? *out_file_buf : *std_out_wrapper;
+        out.write(data.data(), data.size());
+        /// Received data is immediately displayed to the user.
+        out.next();
+    }
+    catch (const NetException &)
+    {
+        throw;
+    }
+    catch (const ErrnoException &)
+    {
+        throw;
+    }
+    catch (const Exception &)
+    {
+        local_format_error_happened = true;
+        throw LocalFormatError(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+    }
+
+    /// Restore progress bar and progress table after the data.
+    if (need_render_progress && tty_buf)
+    {
+        if (select_into_file && !select_into_file_and_stdout)
+            error_stream << "\r";
+        std::unique_lock lock(tty_mutex);
+        progress_indication.writeProgress(*tty_buf, lock);
+    }
+    if (need_render_progress_table && tty_buf && !cancelled)
+    {
+        if (!need_render_progress && select_into_file && !select_into_file_and_stdout)
+            error_stream << "\r";
+        std::unique_lock lock(tty_mutex);
+        progress_table.writeTable(*tty_buf, lock, progress_table_toggle_on.load(), progress_table_toggle_enabled, false);
+    }
+}
+
+
 void ClientBase::onLogData(Block & block)
 {
     initLogsOutputStream();
@@ -1208,6 +1296,13 @@ void ClientBase::armResynchronizationAndSendQuery(std::function<void()> send_que
 
 void ClientBase::onProfileInfo(const ProfileInfo & profile_info)
 {
+    /// The rows of a result encoded by the server (the output buffers are set up without a format) do not pass through the client.
+    if (std_out_wrapper && !output_format)
+    {
+        processed_rows_from_blocks += profile_info.rows;
+        written_first_block |= profile_info.rows > 0;
+    }
+
     if (profile_info.hasAppliedLimit() && output_format)
         output_format->setRowsBeforeLimit(profile_info.getRowsBeforeLimit());
     if (profile_info.hasAppliedAggregation() && output_format)
@@ -2224,6 +2319,17 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
     const auto settings_without_compat = settingsWithoutCompatibilityDerived();
     const Settings * settings_to_send = settings_without_compat ? &*settings_without_compat : &settings;
 
+    auto data_encoding = Protocol::DataEncoding::Native;
+    std::optional<Settings> settings_with_output_format;
+    if (server_side_formatting)
+    {
+        /// The server encodes the result in the same format as the client would, e.g. the one of the file of `INTO OUTFILE`.
+        data_encoding = Protocol::DataEncoding::Formatted;
+        settings_with_output_format.emplace(*settings_to_send);
+        settings_with_output_format->set("output_format", getOutputFormatName(parsed_query));
+        settings_to_send = &*settings_with_output_format;
+    }
+
     int retries_left = 10;
     while (retries_left)
     {
@@ -2250,6 +2356,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
                         query_parameters,
                         client_context->getCurrentQueryId(),
                         query_processing_stage,
+                        data_encoding,
                         settings_to_send,
                         &client_context->getClientInfo(),
                         true,
@@ -2289,7 +2396,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             /// Retry when the server said "Client should retry" and no rows
             /// has been received yet.
-            if (processed_rows_from_blocks == 0 && e.code() == ErrorCodes::DEADLOCK_AVOIDED && --retries_left)
+            if (processed_rows_from_blocks == 0 && !received_formatted_result && e.code() == ErrorCodes::DEADLOCK_AVOIDED && --retries_left)
             {
                 error_stream << "Got a transient error from the server, will"
                         << " retry (" << retries_left << " retries left)";
@@ -2450,6 +2557,16 @@ bool ClientBase::receiveAndProcessPacket(ASTPtr parsed_query, bool cancelled_)
         case Protocol::Server::Data:
             if (!cancelled_)
                 onData(packet.block, parsed_query);
+            return true;
+
+        case Protocol::Server::ResultFormat:
+            if (!cancelled_)
+                onResultFormat(packet.result_format, parsed_query);
+            return true;
+
+        case Protocol::Server::FormattedData:
+            if (!cancelled_)
+                onFormattedData(packet.formatted_data);
             return true;
 
         case Protocol::Server::Progress:
@@ -2766,6 +2883,7 @@ void ClientBase::resetOutput()
 
     output_format.reset();
     pending_progress.reset();
+    discard_formatted_result = false;
 
     /// out_file_buf wraps std_out_wrapper (via a raw pointer), so it must be finalized
     /// first to flush remaining data (e.g. the gzip footer) into std_out_wrapper.
@@ -3051,6 +3169,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             query_parameters,
             client_context->getCurrentQueryId(),
             query_processing_stage,
+            Protocol::DataEncoding::Native,
             settings_to_send,
             &client_context->getClientInfo(),
             true,
@@ -3603,6 +3722,7 @@ void ClientBase::processParsedSingleQuery(
     processed_rows_from_blocks = 0;
     processed_rows_from_progress = 0;
     written_first_block = false;
+    received_formatted_result = false;
     progress_indication.resetProgress();
     progress_table.resetTable();
     profile_events.watch.restart();
@@ -7251,6 +7371,7 @@ Block ClientBase::fetchInternalQueryResult(
             params,
             internal_query_id,
             QueryProcessingStage::Complete,
+            Protocol::DataEncoding::Native,
             settings_to_send ? &*settings_to_send : nullptr,
             &client_context->getClientInfo(), /// a valid client info (with a query kind) is required by the TCP server
             false, /// with_pending_data

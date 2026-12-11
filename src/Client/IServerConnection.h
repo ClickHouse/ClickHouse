@@ -6,6 +6,7 @@
 #include <Core/QueryProcessingStage.h>
 #include <Core/Block.h>
 #include <Core/Protocol.h>
+#include <Common/StringWithMemoryTracking.h>
 
 #include <QueryPipeline/ProfileInfo.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -44,6 +45,12 @@ struct Packet
     std::optional<ParallelReadRequest> request;
 
     std::string server_timezone;
+
+    /// `ResultFormat`: the output format the result is encoded in, and its MIME type.
+    String result_format;
+    String result_content_type;
+    /// `FormattedData`: a part of the result in the output format.
+    StringWithMemoryTracking formatted_data;
 };
 
 
@@ -99,6 +106,9 @@ public:
         const NameToNameMap & query_parameters,
         const String & query_id_,
         UInt64 stage,
+        /// With `Formatted`, the result comes in `ResultFormat` and `FormattedData` packets instead of `Data` packets.
+        /// Throws if the server does not support it.
+        Protocol::DataEncoding data_encoding,
         const Settings * settings,
         const ClientInfo * client_info,
         bool with_pending_data,

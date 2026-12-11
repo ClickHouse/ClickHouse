@@ -518,6 +518,8 @@ private:
     void onProgress(const Progress & value);
     void onTimezoneUpdate(const String & tz);
     void onData(Block & block, ASTPtr parsed_query);
+    void onResultFormat(const String & format_name, ASTPtr parsed_query);
+    void onFormattedData(std::string_view data);
     void onLogData(Block & block);
     void onTotals(Block & block, ASTPtr parsed_query);
     void onExtremes(Block & block, ASTPtr parsed_query);
@@ -647,6 +649,13 @@ protected:
     bool highlight_queries = true; /// Highlight the command prompt and the echoed queries.
     bool ignore_error = false; /// In case of errors, report the error, continue to the next query and do not fail the run. Only applicable for non-interactive mode.
     bool inline_insert_data = false; /// Send INSERT data as is in the query text instead of converting to native blocks.
+    /// Ask the server to encode the result of the query in the output format, as the HTTP interface does
+    /// (`Protocol::DataEncoding::Formatted`), instead of encoding the `Native` blocks in the client.
+    bool server_side_formatting = false;
+    /// The server has sent a part of the result encoded in the output format, so the query must not be retried.
+    bool received_formatted_result = false;
+    /// The user declined writing the binary result encoded by the server into the terminal.
+    bool discard_formatted_result = false;
 
     std::optional<Suggest> suggest;
     bool load_suggestions = false;

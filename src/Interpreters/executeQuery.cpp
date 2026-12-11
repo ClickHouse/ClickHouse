@@ -4114,6 +4114,17 @@ static String resolveOutputFormatName(const ContextPtr & context, const ASTQuery
     return context->getDefaultFormat();
 }
 
+String getOutputFormatNameOfQueryResult(const ContextPtr & context, const ASTPtr & ast)
+{
+    String format_name = resolveOutputFormatName(context, dynamic_cast<const ASTQueryWithOutput *>(ast.get()));
+
+    const bool ignore_null_for_explain = context->getSettingsRef()[Setting::ignore_format_null_for_explain];
+    if (boost::iequals(format_name, "Null") && ast->as<ASTExplainQuery>() && ignore_null_for_explain)
+        return context->getDefaultFormat();
+
+    return format_name;
+}
+
 static bool isReadOnlyQuery(const ASTPtr & ast)
 {
     auto kind = ast->getQueryKind();
@@ -5280,11 +5291,7 @@ void executeQuery(
         else if (pipeline.pulling())
         {
             const ASTQueryWithOutput * ast_query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get());
-            format_name = resolveOutputFormatName(context, ast_query_with_output);
-
-            const bool ignore_null_for_explain = context->getSettingsRef()[Setting::ignore_format_null_for_explain];
-            if (boost::iequals(format_name, "Null") && ast->as<ASTExplainQuery>() && ignore_null_for_explain)
-                format_name = context->getDefaultFormat();
+            format_name = getOutputFormatNameOfQueryResult(context, ast);
 
             WriteBuffer * out_buf = &ostr;
             if (ast_query_with_output && ast_query_with_output->out_file)

@@ -1,0 +1,53 @@
+--- formats
+TabSeparated: OK
+TabSeparatedWithNamesAndTypes: OK
+CSV: OK
+CSVWithNames: OK
+JSONEachRow: OK
+JSONCompactEachRow: OK
+JSONCompact: OK
+JSON: OK
+XML: OK
+Values: OK
+Vertical: OK
+PrettyCompact: OK
+PrettySpaceNoEscapes: OK
+Markdown: OK
+TSKV: OK
+RowBinaryWithNamesAndTypes: OK
+Native: OK
+Null: OK
+--- totals, extremes, rows before limit
+JSONCompact: OK
+PrettyCompact: OK
+TabSeparatedWithNames: OK
+OK
+--- the statistics of JSON
+"rows_read": 100000
+--- a large result
+OK
+OK
+--- the output format
+OK
+OK
+OK
+OK
+"header_only"
+--- queries without a result
+0,"0"
+1,"1"
+2,"2"
+10,"ten"
+--- external tables are sent in Native blocks
+{"s":6}
+--- INTO OUTFILE
+0	a
+1	a
+2	a
+42
+CANNOT_APPEND_TO_FILE
+--- errors
+FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
+UNKNOWN_FORMAT
+BAD_ARGUMENTS
+"after error"

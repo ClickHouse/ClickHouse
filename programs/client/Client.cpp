@@ -207,6 +207,7 @@ std::vector<String> Client::loadWarningMessages()
                           {} /* query_parameters */,
                           "" /* query_id */,
                           QueryProcessingStage::Complete,
+                          Protocol::DataEncoding::Native,
                           &probe_settings,
                           &client_context->getClientInfo(), false, {}, {});
     while (true)
@@ -1238,6 +1239,10 @@ void Client::addExtraOptions(OptionsDescription & options_description)
         ("max_client_network_bandwidth",
             po::value<int>(),
             "the maximum speed of data exchange over the network for the client in bytes per second.")
+        ("server-side-formatting",
+            po::bool_switch(),
+            "Ask the server to encode the result of the query in the output format, as the HTTP interface does, "
+            "instead of receiving Native blocks and encoding them in the client. Requires a server that supports it.")
         ("compression",
             po::value<bool>(),
             "enable or disable compression (enabled by default for remote communication and disabled for localhost communication).")
@@ -1567,6 +1572,7 @@ void Client::processConfig()
         if (client_context)
             client_context->setSetting("database", default_database);
     }
+    server_side_formatting = config().getBool("server-side-formatting", false);
     inline_insert_data = config().getBool("inline-insert-data", false);
 
     if (inline_insert_data)

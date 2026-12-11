@@ -149,6 +149,7 @@ public:
         const NameToNameMap& query_parameters,
         const String & query_id_/* = "" */,
         UInt64 stage/* = QueryProcessingStage::Complete */,
+        Protocol::DataEncoding data_encoding,
         const Settings * settings/* = nullptr */,
         const ClientInfo * client_info/* = nullptr */,
         bool with_pending_data/* = false */,
@@ -330,6 +331,8 @@ private:
     std::unique_ptr<NativeReader> block_in;
     /// The result of the query that was sent can have rows that carry no columns: it is an intermediate result.
     bool rows_without_columns_expected = false;
+    /// How the result of the query that was sent is encoded, to reject the packets of the other encoding.
+    Protocol::DataEncoding data_encoding = Protocol::DataEncoding::Native;
     std::unique_ptr<NativeReader> block_logs_in;
     std::unique_ptr<NativeReader> block_profile_events_in;
 
@@ -405,6 +408,7 @@ private:
     bool isStale();
 
     Block receiveData();
+    StringWithMemoryTracking receiveFormattedData();
     Block receiveLogData();
     Block receiveDataImpl(NativeReader & reader);
     Block receiveProfileEvents();

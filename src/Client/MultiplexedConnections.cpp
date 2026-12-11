@@ -225,14 +225,14 @@ void MultiplexedConnections::sendQuery(
                 modified_settings[Setting::parallel_replica_offset] = i;
 
             replica_states[i].connection->sendQuery(
-                timeouts, query, /* query_parameters */ {}, query_id, stage, &modified_settings, &client_info, with_pending_data, external_roles, {});
+                timeouts, query, /* query_parameters */ {}, query_id, stage, Protocol::DataEncoding::Native, &modified_settings, &client_info, with_pending_data, external_roles, {});
         }
     }
     else
     {
         /// Use single replica.
         replica_states[0].connection->sendQuery(
-            timeouts, query, /* query_parameters */ {}, query_id, stage, &modified_settings, &client_info, with_pending_data, external_roles, {});
+            timeouts, query, /* query_parameters */ {}, query_id, stage, Protocol::DataEncoding::Native, &modified_settings, &client_info, with_pending_data, external_roles, {});
     }
 
     sent_query = true;

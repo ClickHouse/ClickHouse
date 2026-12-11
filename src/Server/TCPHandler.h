@@ -79,6 +79,7 @@ struct QueryState
 
     QueryProcessingStage::Enum stage = QueryProcessingStage::Complete;
     Protocol::Compression compression = Protocol::Compression::Disable;
+    Protocol::DataEncoding data_encoding = Protocol::DataEncoding::Native;
 
     /// A queue with internal logs that will be passed to client. It must be
     /// destroyed after input/output blocks, because they may contain other
@@ -154,6 +155,9 @@ struct QueryState
 
     /// To output progress, the difference after the previous sending of progress.
     Progress progress;
+    /// With `DataEncoding::Formatted`, the difference after the previous passing of progress to the output format
+    /// of the result, which writes it (e.g. the statistics of `JSON`, the progress rows of `JSONEachRowWithProgress`).
+    Progress progress_for_formatted_result;
     Stopwatch watch;
     UInt64 prev_elapsed_ns = 0;
 
@@ -347,6 +351,8 @@ private:
 
     void sendHello();
     void sendData(QueryState & state, const Block & block); /// Write a block to the network.
+    void sendResultFormat(const String & format_name, const String & content_type) TSA_REQUIRES(callback_mutex);
+    void sendFormattedData(QueryState & state, std::string_view data) TSA_REQUIRES(callback_mutex);
     static void sendLogData(QueryState & state, const Block & block, std::shared_ptr<TCPHandlerPocoChunkedWriter> out, UInt32 client_tcp_protocol_version);
     void sendTableColumns(QueryState & state, const ColumnsDescription & columns);
     void sendException(const Exception & e, bool with_stack_trace);

@@ -103,6 +103,8 @@ The limits the ClickHouse server and `clickhouse-client` enforce, and which an i
 | Number of UUIDs in a `PartUUIDs` packet (client-side) | 1000000 |
 | Number of `out_of_order_buckets` in the block info of a [`Data`](#data) block | 256 — the number of two-level aggregation buckets |
 | Number of `password_complexity_rules` in [`ServerHello`](#serverhello) | see the [note there](#serverhello) |
+| The payload of a [`FormattedData`](#formatteddata) packet | 64 MiB; a payload of `0` bytes from the server is rejected too |
+| Each `String` of a [`ResultFormat`](#resultformat) packet (client-side) | 64 KiB |
 | Any other `String` or collection without a dedicated limit | 1 GiB |
 
 Exceeding a limit is answered with an [`Exception`](#exception) carrying `TOO_LARGE_ARRAY_SIZE` (128) or `TOO_LARGE_STRING_SIZE` (131). The values above are what the current server enforces; they are not negotiated, and a client should not rely on the server accepting anything close to them.
@@ -189,6 +191,7 @@ When a feature is active, its fields **must** be present on the wire. The protoc
 | CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD | 54497 | Aggregation (two-level buckets) | The aggregation method for fixed-width keys and one `String` key, any of which can be `LowCardinality`, follows `enable_fixed_and_packed_string_keys_in_aggregation`, which the initiator always sends with its secondary queries. A peer below this revision always uses the serialized method for such keys and does not know the setting, so exchanging two-level buckets with it would place the same key in different buckets. Both sides fail closed across the boundary: the initiator zeroes the two-level thresholds for a shard below this revision and re-buckets the shard's single-level blocks itself, and a shard answering an initiator below this revision zeroes its own two-level thresholds. Peers from 54489 to 54495 agree on the method for a lone `String` key but not for these keys, so the boundary of 54489 moved here. Compared against the peer's revision rather than its version, as at 54489. No native-protocol wire change. |
 | COLUMN_LESS_BLOCK_ROW_COUNT | 54498 | Block | A block with no columns may declare `num_rows > 0`: its rows carry no values at all, and the row count is the whole result — what a shard returns for `SELECT count() OVER () FROM distributed_table WHERE x > 0`, where the window function is evaluated on the initiator and takes nothing from the shard. Only the block framing changes (`[VarUInt num_columns = 0][VarUInt num_rows = M]`, no column entries follow); it is valid only in the result of a query sent with a stage before `Complete`, and a reader treats it as corrupt data (`INCORRECT_DATA`) anywhere else. An older reader treats it as corrupt data everywhere, so below this revision such a block is not sent at all: the query fails with `NOT_IMPLEMENTED` rather than losing the rows, on the shard as well as on an initiator that expects a result with no columns from an older shard. The shard's error arrives before any data, so an older initiator with `skip_unavailable_shards_mode = 'unavailable_or_exception_before_processing'` skips that shard, as the mode asks for a shard that fails before processing. See [block variants](/resources/develop-contribute/native-protocol/format#block-variants). |
 | HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO | 54499 | ClientInfo | Adds `http_host` (`String`) and then `tls_sni` (`String`) as the last two fields of ClientInfo, after `current_roles`. They carry the `Host` header of the HTTP request and the server name of the TLS Server Name Indication (SNI) extension of the connection that the initial query came through — the host name under which the client addressed the server — so that the `http_host` and `tls_sni` columns of `system.query_log` stay populated on remote shards. Both are written for all interfaces, `http_host` too: it is not part of the **HTTP** branch, because the `query_interface` of a query that came over HTTP does not stay `HTTP` on every hop (a server that received the query through a cluster with a secret forwards it as `TCP_INTERSERVER`, and the web terminal runs it as `LOCAL`), and the value has to survive that. A server takes them from the wire only for a `SecondaryQuery`: for an `InitialQuery` it uses what it observed on the connection itself, so external clients send empty strings. Both are required once negotiated version ≥ 54499 — omitting one desynchronizes the rest of the Query packet. |
+| FORMATTED_DATA | 54500 | Query, ResultFormat, FormattedData | Adds the `data_encoding` field to the [Query](#query) packet, after `compression`. With `data_encoding = 1` (`Formatted`) the server encodes the result of the query in an output format, as the HTTP interface does, and sends it in the [`ResultFormat`](#resultformat) (19) and [`FormattedData`](#formatteddata) (20) packets instead of `Data`, `Totals` and `Extremes`. See [Formatted data](#formatted-data). External clients that do not use it send `0`. Required once negotiated version ≥ 54500 — omitting it desynchronizes the rest of the Query packet. |
 
 ## Packet envelope {#packet-envelope}
 
@@ -393,6 +396,7 @@ On error at any point the server sends an `Exception` instead of `EndOfStream`, 
    | `Log` (10)            | Server log line. |
    | `TableColumns` (11)   | Column-defaults metadata. |
    | `ProfileEvents` (14)  | Performance counters. |
+   | `ResultFormat` (19), `FormattedData` (20) | Only with `data_encoding = 1`, see [Formatted data](#formatted-data). |
    | `Exception` (2)       | Decode and return as error. Exit the loop and return to `READY`. |
    | anything else         | Unexpected during the query phase. Terminate the connection. |
 
@@ -401,6 +405,47 @@ On `EndOfStream` or a handled `Exception` the connection returns to `READY`. A p
 <Note>
 The `num_rows == 0` case trips up new implementations. A zero-row block is a boundary marker or schema header, not an end-of-stream signal. Only `EndOfStream` or `Exception` ends the response.
 </Note>
+
+### Formatted data (v54500+) {#formatted-data}
+
+By default the server sends the result of a query as `Native` blocks, and a client that needs the result in another format (CSV, JSON, Parquet, ...) encodes the blocks itself. With `data_encoding = 1` (`Formatted`) in the [Query](#query) packet, the server encodes the result in an output format, exactly as the HTTP interface does, and the client receives the bytes as they are: it does not need to decode `Native` blocks or implement any format.
+
+The data encoding is chosen per query and is never changed silently. A client must not send `data_encoding = 1` when the negotiated version is below 54500, because the field is absent on the wire then: it reports the lack of support to its user instead (`clickhouse-client` fails with `SUPPORT_IS_DISABLED`). The servers of a cluster always exchange `Native` blocks, so `Formatted` is accepted only for an `InitialQuery` with `stage = 2` (Complete).
+
+The format of the result is the one the HTTP interface would use: the `output_format` setting, then the `format` setting, then the `FORMAT` clause of the query, then the `default_format` setting, then `TabSeparated`. The format settings (`output_format_*`, `format_csv_delimiter`, ...) apply as well. To ask for a format, set `output_format` or `default_format` in the settings of the `Query` packet, or add a `FORMAT` clause; these settings can be changed even in the `readonly` mode. With `discard_query_data = 1` the format is `Null`.
+
+The flow of a query whose result is encoded by the server:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant S as Server
+
+    C->>S: Query message (data_encoding = 1)
+    C->>S: External-table Data packets (0 or more)
+    C->>S: Empty Data marker — end-of-client-data (required)
+    opt the query has a result
+        S->>C: ResultFormat — format name and content type
+        loop until the result is complete
+            S->>C: Progress / Log / ProfileEvents (interleaved)
+            S->>C: FormattedData — the next part of the result
+        end
+        S->>C: ProfileInfo
+    end
+    S->>C: Progress — final updates
+    S->>C: EndOfStream — authoritative end of query
+```
+
+1. External tables and scalars are still sent in `Data` packets with `Native` blocks, followed by the empty Data marker, as in the [Query phase](#query-phase).
+2. If the query has a result (a `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN`, ...), the server sends one [`ResultFormat`](#resultformat) packet before the first part of the result, also for an empty result. A query without a result (DDL, `SET`, `INSERT ... SELECT`, ...) gets no `ResultFormat`.
+3. The server sends the encoded result in [`FormattedData`](#formatteddata) packets. The boundaries of the packets mean nothing: they do not align with rows, blocks or values. The client concatenates the payloads in order. The prefix and the suffix of the format (e.g. the header of `CSVWithNames`, the `meta` and the `statistics` of `JSON`), the totals of `WITH TOTALS`, the extremes and `rows_before_limit_at_least` are written into the formatted bytes by the format, as with HTTP; the server sends no `Data`, `Totals` or `Extremes` packets for the query. `Progress`, `Log`, `ProfileEvents` and `ProfileInfo` packets are sent as usual, interleaved with `FormattedData`.
+4. The result is complete when `EndOfStream` arrives. An `Exception` can arrive at any point, also after some `FormattedData` packets: the bytes received before it are an incomplete result and must be discarded or reported as such. The server never writes an exception into the formatted bytes.
+5. `Cancel` works as in the [Query phase](#query-phase). With `partial_result_on_first_cancel`, the first `Cancel` makes the server finish the format with the rows read so far, so the partial result is still a valid document of the format.
+
+A `ResultFormat` or `FormattedData` packet in answer to a query with `data_encoding = 0`, or a `Data`, `Totals` or `Extremes` packet in answer to a query with `data_encoding = 1`, is a violation of the protocol by the server; `clickhouse-client` terminates the connection with `UNEXPECTED_PACKET_FROM_SERVER`.
+
+In this version `data_encoding = 1` covers the result of the query only. A query that needs data from the client (an `INSERT` without inline data, `INSERT ... SELECT ... FROM input(...)`) fails with an `Exception` (`NOT_IMPLEMENTED`) instead of the schema block of the [INSERT phase](#insert-phase).
 
 ### INSERT phase {#insert-phase}
 
@@ -590,6 +635,7 @@ Client → Server.
 | 4 | auth_hash      | String      | inter-server | INTERSERVER_SECRET (v54441)              | Inter-server authentication hash — **not** the raw cluster secret. See [Inter-server authentication](#inter-server-authentication) below. External clients (and any `InitialQuery`) send an empty string. |
 | 5 | stage          | VarUInt     | universal    | always                                   | Query processing stage. `0` = FetchColumns, `1` = WithMergeableState, `2` = Complete, `3` = WithMergeableStateAfterAggregation, `4` = WithMergeableStateAfterAggregationAndLimit, `7` = QueryPlan. Values `3`/`4` appear in distributed queries; `7` accompanies a serialized query plan. External clients normally send `2`. |
 | 6 | compression    | VarUInt     | universal    | always                                   | 0 = disabled, 1 = enabled |
+| 6a | data_encoding | VarUInt     | client       | FORMATTED_DATA (v54500)                  | How the data of the query is encoded: `0` = `Native` (`Data` packets with `Native` blocks), `1` = `Formatted` (see [Formatted data](#formatted-data)). Any other value is rejected with an `Exception` (`INCORRECT_DATA`) and the connection is closed. `1` is accepted only for an `InitialQuery` with `stage = 2` (Complete), otherwise the query fails with `BAD_ARGUMENTS`. |
 | 7 | query_body     | String      | universal    | always                                   | SQL text |
 | 8 | parameters     | Parameter[] | client       | PARAMETERS (v54459)                      | See [Parameter](#parameter). Terminated by empty key. |
 
@@ -720,6 +766,30 @@ The wire format is symmetric — both directions include a `table_name` prefix b
 The **end-of-data marker** is a packet whose Block is empty — `0` columns and `0` rows — regardless of `table_name`. The server treats a client `Data` packet as the terminator only when the decoded block is empty (`block.empty()`). While reading a query's input it applies the same check to `Scalar` packets, so an empty `Scalar` block is a terminator too; a packet with `table_name = ""` and a non-empty block is an ordinary row packet, not a terminator. So an INSERT row stream is a sequence of non-empty `Data` blocks followed by one empty `Data` block that ends it.
 
 The block variants and what they mean are documented under [Block variants](/resources/develop-contribute/native-protocol/format#block-variants).
+
+### ResultFormat (packet type 19) {#resultformat}
+
+Server → Client. Only for a query with `data_encoding = 1` (`Formatted`) — see [Formatted data](#formatted-data). Sent once, before the first [`FormattedData`](#formatteddata) packet, when the query has a result.
+
+| # | Field        | Type   | Role   | Condition               | Description |
+|---|--------------|--------|--------|-------------------------|-------------|
+| 1 | format_name  | String | client | FORMATTED_DATA (v54500) | The name of the output format the result is encoded in, e.g. `CSV`, `JSONEachRow`, `Parquet`. |
+| 2 | content_type | String | client | FORMATTED_DATA (v54500) | The MIME type of the encoded result, the same as the `Content-Type` of the HTTP interface, e.g. `text/csv; charset=UTF-8; header=absent`. |
+
+### FormattedData (packet type 20) {#formatteddata}
+
+Server → Client. Only for a query with `data_encoding = 1` (`Formatted`) — see [Formatted data](#formatted-data). The next part of the result encoded in the output format announced by [`ResultFormat`](#resultformat).
+
+```text
+[VarUInt: 20]               packet type
+[String:  data]             the next bytes of the result; compressed if the query has compression = 1
+```
+
+| # | Field | Type   | Role   | Condition               | Description |
+|---|-------|--------|--------|-------------------------|-------------|
+| 1 | data  | String | client | FORMATTED_DATA (v54500) | From 1 byte to 64 MiB; the server sends parts of about 1 MiB. |
+
+When the `compression` flag of the [Query](#query) packet is set, the whole `String` (its length and its bytes) is written in [compression frames](/resources/develop-contribute/native-protocol/format#compression-frame), like the `Block` of a [Data](#data) packet, and the last frame ends with the packet. The packet type code is not compressed.
 
 ### Progress (packet type 3) {#progress}
 
@@ -1010,6 +1080,8 @@ Below version `8` the announcement is fire-and-forget regardless of mode, and th
 | 16   | MergeTreeReadTaskRequest       | not specified       | Parallel read task assignment |
 | 17   | TimezoneUpdate                 | [TimezoneUpdate](#timezoneupdate) | Server timezone update |
 | 18   | SSHChallenge                   | [SSH auth](#ssh-authentication) | SSH auth challenge |
+| 19   | ResultFormat                   | [ResultFormat](#resultformat) | The output format of the result encoded by the server (`data_encoding = 1`) |
+| 20   | FormattedData                  | [FormattedData](#formatteddata) | A part of the result encoded by the server (`data_encoding = 1`) |
 
 ### QueryPlan {#queryplan}
 

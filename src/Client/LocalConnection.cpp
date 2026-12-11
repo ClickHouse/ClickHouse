@@ -263,12 +263,17 @@ void LocalConnection::sendQuery(
     const NameToNameMap & query_parameters,
     const String & query_id,
     UInt64 stage,
+    Protocol::DataEncoding data_encoding,
     const Settings * query_settings,
     const ClientInfo * client_info,
     bool,
     const std::vector<String> & /*external_roles*/,
     std::function<void(const Progress &)> process_progress_callback)
 {
+    /// The client encodes the result itself in the same process, so there is nothing to gain from it.
+    if (data_encoding != Protocol::DataEncoding::Native)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The formatted data encoding is supported only for a connection to a server");
+
     /// In case the client did not report releasing the output of the previous query.
     finished_query_scope = {};
 

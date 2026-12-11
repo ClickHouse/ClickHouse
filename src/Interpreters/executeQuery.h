@@ -123,6 +123,12 @@ std::pair<ASTPtr, BlockIO> executeQuery(
     QueryResultDetails * result_details = nullptr    /// If not null, filled with the details of the result.
 );
 
+/// The name of the output format the result of the query is encoded in when the server encodes it (the HTTP interface,
+/// and the native protocol with `Protocol::DataEncoding::Formatted`): the `output_format` and `format` settings, the
+/// `FORMAT` clause of the query, the default format, in this order. `Null` of `EXPLAIN` is replaced by the default format
+/// with `ignore_format_null_for_explain`.
+String getOutputFormatNameOfQueryResult(const ContextPtr & context, const ASTPtr & ast);
+
 /// Schedules the query on the background query pool. The returned future becomes ready once the query
 /// passes all the checks and starts its execution, or holds the exception thrown before that.
 std::future<void> executeQueryInBackground(std::string_view query, ContextMutablePtr context);
