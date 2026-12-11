@@ -124,6 +124,7 @@ namespace Setting
     extern const SettingsInt64 delta_lake_snapshot_start_version;
     extern const SettingsInt64 delta_lake_snapshot_version;
     extern const SettingsBool distributed_aggregation_memory_efficient;
+    extern const SettingsBool iceberg_list_only_v_prefixed_metadata_files;
     extern const SettingsInt64 iceberg_snapshot_id;
     extern const SettingsInt64 iceberg_timestamp_ms;
     extern const SettingsSeconds lock_acquire_timeout;
@@ -345,6 +346,11 @@ StorageMerge::DataLakeStateSettings StorageMerge::getDataLakeStateSettings(const
         const auto & value = settings[*setting];
         res.push_back(value.changed ? std::optional<Int64>(value.value) : std::nullopt);
     }
+    /// The other settings that choose the metadata file of an Iceberg table (`iceberg_metadata_file_path`,
+    /// `iceberg_metadata_table_uuid`, ...) are settings of the table, not of the query, so they cannot differ
+    /// between two reads of the same table. This query-level one can choose another latest metadata file.
+    const auto & list_only_v_prefixed = settings[Setting::iceberg_list_only_v_prefixed_metadata_files];
+    res.push_back(list_only_v_prefixed.changed ? std::optional<Int64>(list_only_v_prefixed.value ? 1 : 0) : std::nullopt);
     return res;
 }
 
