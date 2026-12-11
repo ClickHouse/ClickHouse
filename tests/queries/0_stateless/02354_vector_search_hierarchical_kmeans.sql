@@ -44,6 +44,12 @@ SELECT round(min(n), 5), round(max(n), 5) FROM (
             FROM numbers(20000))))) AS n
 );
 
+SELECT '-- cosine_distance = 1 keeps opposite directions apart for vectors with a small norm';
+SELECT arraySort(hierarchicalKMeans(2, 16, 20, 100, 0, 1)(v)) FROM (
+    SELECT arrayJoin([[0, 1e-8], [0, -1e-8], [0, 1e-8], [0, -1e-8]])::Array(Float32) AS v);
+SELECT arraySort(hierarchicalKMeans(4, 2, 20, 100, 0, 1)(v)) FROM (
+    SELECT arrayJoin([[0, 1e-8], [0, -1e-8], [1e-8, 0], [-1e-8, 0]])::Array(Float32) AS v FROM numbers(3));
+
 SELECT '-- degenerate input still terminates and returns k';
 SELECT length(hierarchicalKMeans(50)(v)) FROM (SELECT [1.0, 2.0, 3.0]::Array(Float32) AS v FROM numbers(5000));
 SELECT length(hierarchicalKMeans(200)(v)) FROM (SELECT [toFloat32(number % 3), 1.0]::Array(Float32) AS v FROM numbers(10000));

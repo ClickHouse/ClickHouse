@@ -192,7 +192,7 @@ void splitAdditionalColumns(const Names & key_names, const Block & sample_block,
 void changeLowCardinalityInplace(ColumnWithTypeAndName & column);
 
 template <Fn<size_t(size_t)> Sharder>
-IColumn::Selector hashToSelector(const PaddedPODArray<UInt32> & hashes, Sharder sharder)
+IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharder)
 {
     size_t num_rows = hashes.size();
 
@@ -225,7 +225,7 @@ bool hasNonJoinedBlocks(const TableJoin & table_join);
 
 /// Insert default values for rows marked in filter; the defaults of `default_type` if it is set.
 ColumnPtr filterWithBlanks(
-    ColumnPtr src_column, const IColumn::Filter & filter, bool inverse_filter = false, const DataTypePtr & default_type = nullptr);
+    ColumnPtr src_column, IColumn::FilterView filter, bool inverse_filter = false, const DataTypePtr & default_type = nullptr);
 
 }
 

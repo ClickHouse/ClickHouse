@@ -84,7 +84,7 @@ size_t stringLookupWork(const ColumnString & haystack, size_t begin, size_t end)
     return string_lookup_work * (end - begin) + string_hash_work_per_byte * stringBytes(haystack, begin, end);
 }
 
-void hasAnyStringByComparison(const ColumnString & haystack, const ColumnArray::Offsets & offsets,
+void hasAnyStringByComparison(const ColumnString & haystack, ColumnArray::OffsetsView offsets,
     const ColumnString & needle_column, const GenericArraySlice & needles, UInt8 * result, size_t from_row, size_t size)
 {
     size_t prev_offset = offsets[static_cast<ssize_t>(from_row) - 1];
