@@ -17,6 +17,7 @@ SELECT fullMatch('a_suffix', 'a)|b('); -- { serverError CANNOT_COMPILE_REGEXP }
 SELECT fullMatch('b', 'a)|b('); -- { serverError CANNOT_COMPILE_REGEXP }
 SELECT fullMatch('b', materialize('a)|b(')); -- { serverError CANNOT_COMPILE_REGEXP }
 SELECT fullMatch('a', 'a)'); -- { serverError CANNOT_COMPILE_REGEXP }
+SELECT fullMatch('b', '[-[:alpha:]])|b('); -- { serverError CANNOT_COMPILE_REGEXP }
 
 -- A `)` that is escaped, quoted, inside a character class or closing a group is valid.
 SELECT match('a)', 'a\\)');
@@ -31,6 +32,7 @@ SELECT fullMatch('ab', '(a)b'), fullMatch('xab', '(a)b');
 SELECT fullMatch('a)', '\\Qa)\\E'), fullMatch('xa)', '\\Qa)\\E');
 SELECT fullMatch('b', 'a|(b)'), fullMatch('xb', 'a|(b)');
 SELECT fullMatch('Ba:]]', '[A-[:](a:]])'), fullMatch('xBa:]]', '[A-[:](a:]])');
+SELECT fullMatch('-a', '[-[:alpha:]](a)'), fullMatch('x-a', '[-[:alpha:]](a)');
 
 -- The invalid regexp must not be hidden by a skip index that prunes every granule.
 DROP TABLE IF EXISTS t;
