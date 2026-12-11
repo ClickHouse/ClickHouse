@@ -912,6 +912,21 @@ def wait_for_no_grpc_call_threads(instance=node, timeout=60):
         time.sleep(0.5)
 
 
+def wait_for_grpc_call_threads(instance, count, timeout=30):
+    # A call runs on a thread once its `gRPCServerCall` thread exists, so it no longer waits for one.
+    deadline = time.time() + timeout
+    while (
+        int(
+            instance.query(
+                "SELECT count() FROM system.stack_trace WHERE thread_name = 'gRPCServerCall'"
+            ).strip()
+        )
+        < count
+    ):
+        assert time.time() < deadline, f"Fewer than {count} gRPC call threads"
+        time.sleep(0.2)
+
+
 def test_stream_io_client_cancelled_while_input_left_open():
     # The teardown path the other tests do not reach: here the call is destroyed *before* the
     # response stream has been finished, so `close()` runs with `responder_finished == false`.
@@ -953,6 +968,9 @@ def test_stream_io_client_cancelled_while_input_left_open():
 def test_first_query_info_timeout():
     # `node_limits` has `handshake_timeout_milliseconds` = 5000: a streaming call whose first
     # `QueryInfo` (the one with the credentials) does not arrive in time is cancelled by the server.
+    timeouts = int(
+        node_limits.count_in_log("Handshake timeout exceeded (5000 milliseconds)")
+    )
     keep_silent = Event()
 
     def send_nothing():
@@ -965,6 +983,8 @@ def test_first_query_info_timeout():
             stream_input = stub.ExecuteQueryWithStreamInput.future(
                 send_nothing(), timeout=30
             )
+            # With `listen_backlog` = 1 a second call is refused while the first one still waits for a thread.
+            wait_for_grpc_call_threads(node_limits, 1)
             stream_io = stub.ExecuteQueryWithStreamIO(send_nothing(), timeout=30)
             with pytest.raises(grpc.RpcError) as error:
                 stream_input.result()
@@ -975,9 +995,13 @@ def test_first_query_info_timeout():
         finally:
             keep_silent.set()
 
-    node_limits.wait_for_log_line(
-        r"Handshake timeout exceeded \(5000 milliseconds\)", repetitions=2
-    )
+    deadline = time.time() + 30
+    while (
+        int(node_limits.count_in_log("Handshake timeout exceeded (5000 milliseconds)"))
+        < timeouts + 2
+    ):
+        assert time.time() < deadline, "Both calls must end by the handshake timeout"
+        time.sleep(0.5)
     wait_for_no_grpc_call_threads(node_limits)
 
 

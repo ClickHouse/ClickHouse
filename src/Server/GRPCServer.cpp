@@ -371,7 +371,12 @@ namespace
             bool ipv6 = uri_encoded_peer.starts_with(ipv6_prefix);
 
             if (!ipv4 && !ipv6)
+            {
+                /// gRPC clears the peer of a call it has cancelled, for example when the call's deadline expired.
+                if (uri_encoded_peer.empty())
+                    throw Exception(ErrorCodes::NETWORK_ERROR, "Cannot get the address of the client: the call was cancelled");
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected ipv4 or ipv6 protocol in peer address, got {}", uri_encoded_peer);
+            }
 
             auto prefix = ipv4 ? ipv4_prefix : ipv6_prefix;
             auto family = ipv4 ? Poco::Net::AddressFamily::Family::IPv4 : Poco::Net::AddressFamily::Family::IPv6;
