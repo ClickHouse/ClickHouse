@@ -2384,11 +2384,17 @@ namespace
             }
         }
 
-        void insertNestedDefaults(size_t row_num, EnumWrapperDefault enum_default)
+        /// The value of an empty Google wrapper; with `is_null`, NULL over that value (an absent wrapper).
+        void insertNestedDefaults(size_t row_num, EnumWrapperDefault enum_default, bool is_null = false)
         {
             auto & column_nullable = assert_cast<ColumnNullable &>(borrowColumnRef(column));
             if (row_num < column_nullable.size())
+            {
+                /// An earlier occurrence of the parent message did not have the wrapper.
+                if (!is_null)
+                    assert_cast<ColumnUInt8 &>(borrowColumnRef(column_nullable.getNullMapColumnPtr())).getData()[row_num] = false;
                 return;
+            }
             auto & nested_column = borrowColumnRef(column_nullable.getNestedColumnPtr());
             /// A `String` gets the text of the wrapper's default value, as without `Nullable`: formatting it cannot fail.
             if (isString(nested_type))
@@ -2398,7 +2404,7 @@ namespace
             /// Same rollback contract as in `insertDefaults` above.
             try
             {
-                assert_cast<ColumnUInt8 &>(borrowColumnRef(column_nullable.getNullMapColumnPtr())).getData().push_back(false);
+                assert_cast<ColumnUInt8 &>(borrowColumnRef(column_nullable.getNullMapColumnPtr())).getData().push_back(is_null);
             }
             catch (...)
             {
@@ -2981,8 +2987,7 @@ namespace
                         {
                             if (google_wrappers_special_treatment && isNullableGoogleWrapper(*info.field_descriptor, info.column_indices))
                             {
-                                const bool is_string_wrapper = info.field_descriptor->type() == FieldTypeId::TYPE_STRING || info.field_descriptor->type() == FieldTypeId::TYPE_BYTES;
-                                const auto enum_default = is_string_wrapper ? EnumWrapperDefault::EmptyName : EnumWrapperDefault::Zero;
+                                const auto enum_default = emptyWrapperDefault(*info.field_descriptor);
                                 if (auto * low_cardinality_ser = dynamic_cast<ProtobufSerializerLowCardinality *>(info.field_serializer.get()))
                                     low_cardinality_ser->insertNestedDefaults(row_num, enum_default);
                                 else if (auto * nullable_ser = dynamic_cast<ProtobufSerializerNullable *>(info.field_serializer.get()))
@@ -3020,10 +3025,17 @@ namespace
             {
                 for (const FieldInfo & info : field_infos)
                 {
-                    if (info.field_serializer)
-                    {
+                    if (!info.field_serializer)
+                        continue;
+                    /// An absent wrapper: NULL over the empty-wrapper value, so a later empty wrapper only clears the flag.
+                    auto * nullable_ser = info.field_descriptor && google_wrappers_special_treatment
+                            && isNullableGoogleWrapper(*info.field_descriptor, info.column_indices)
+                        ? dynamic_cast<ProtobufSerializerNullable *>(info.field_serializer.get())
+                        : nullptr;
+                    if (nullable_ser)
+                        nullable_ser->insertNestedDefaults(row_num, emptyWrapperDefault(*info.field_descriptor), /* is_null = */ true);
+                    else
                         info.field_serializer->insertDefaults(row_num);
-                    }
                 }
 
                 addDefaultsToMissingColumns(row_num);
@@ -3128,6 +3140,12 @@ namespace
         {
             return isGoogleWrapperField(parent_field_descriptor) && &field_descriptor == parent_field_descriptor->message_type()->field(0)
                 && column_indices.size() == 1 && isColumnNullableOrLowCardinalityNullable(*mutable_columns[column_indices[0]]);
+        }
+
+        static EnumWrapperDefault emptyWrapperDefault(const FieldDescriptor & field_descriptor)
+        {
+            const bool is_string_wrapper = field_descriptor.type() == FieldTypeId::TYPE_STRING || field_descriptor.type() == FieldTypeId::TYPE_BYTES;
+            return is_string_wrapper ? EnumWrapperDefault::EmptyName : EnumWrapperDefault::Zero;
         }
 
         struct FieldInfo
