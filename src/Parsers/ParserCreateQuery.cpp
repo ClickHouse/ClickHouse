@@ -3624,11 +3624,11 @@ ALTER TABLE MODIFY SQL SECURITY { DEFINER | INVOKER | NONE } [DEFINER = { user |
 A `DEFINER` that is not the current user requires the `SET DEFINER` grant on that user, both when the view is created and with `MODIFY SQL SECURITY`.
 To change the query of a `SQL SECURITY DEFINER` or `SQL SECURITY NONE` view with [`ALTER TABLE ... MODIFY QUERY`](/reference/statements/alter/view#required-privileges), the same grants are necessary as to declare its SQL security.
 
-Since version 26.10, a normal view with `SQL SECURITY DEFINER` or `SQL SECURITY NONE` is read in full.
-The conditions of the query then apply to the result of the view, so the query can read much more data.
-A view is not read in full if its query only selects stored columns from one `MergeTree` table, with no other clause and no row policy: the optimizations of the query see through it.
-The columns must be selected by their names alone (`k`, not `t.k`), or as `*` or `t.*` of a table without `ALIAS` columns.
-[`sql_security_view_isolation`](/reference/settings/session-settings/other#sql_security_view_isolation) describes the exact conditions, the exceptions for the definer, what reading in full costs, and how the definer can apply conditions on key columns inside the view.
+Since version 26.10, a normal view with `SQL SECURITY DEFINER` or `SQL SECURITY NONE` is read in full if it does more than select stored columns from one `MergeTree` table.
+For example, a view with `FINAL`, `GROUP BY`, or a computed column is read in full.
+Your query's conditions then apply to the result of the view, so the query can read much more data.
+Since version 26.10.5, the definer can query a `SQL SECURITY DEFINER` view without reading it in full, under some conditions.
+See [`sql_security_view_isolation`](/reference/settings/session-settings/other#sql_security_view_isolation) for the exact conditions and the workarounds.
 
 ### Examples {#examples}
 ```sql
