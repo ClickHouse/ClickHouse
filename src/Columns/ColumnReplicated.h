@@ -291,12 +291,19 @@ struct ReplicatedRowsGroups
     /// The group of every row. The groups are numbered in the order of their first rows.
     PaddedPODArray<UInt32> group_of_row;
     size_t num_groups = 0;
+    /// The row of the nested columns that the rows of every group refer to.
+    ColumnPtr rows_of_groups;
+    /// The rows of the groups are all the rows of the nested columns in their own order.
+    bool rows_of_groups_are_identity = false;
 };
 
 /// Groups the rows by the columns at `key_positions`, if every one of them is either constant or replicated,
 /// there is a replicated one, all the replicated ones have common indexes, and many of the rows are estimated to repeat
 /// (see `ColumnIndex::hasManyRepeatedRows`): otherwise the grouping would cost more than it saves.
 std::optional<ReplicatedRowsGroups> groupRowsOfReplicatedColumns(const Columns & columns, size_t num_rows, std::span<const size_t> key_positions);
+
+/// The value of a key column (constant or replicated, see `groupRowsOfReplicatedColumns`) for every group: one row per group.
+ColumnPtr getKeyOfGroups(const ColumnPtr & key, const ReplicatedRowsGroups & groups);
 
 /// Leaves the first `max_rows_in_group` rows of every group, in all the columns. Returns the number of the rows left.
 size_t filterRowsOfGroups(Columns & columns, const ReplicatedRowsGroups & groups, UInt64 max_rows_in_group);

@@ -51,6 +51,7 @@ class CompiledAggregateFunctionsHolder;
 struct MemoryTrackerSwitcher;
 class NativeWriter;
 struct OutputBlockColumns;
+struct ReplicatedRowsGroups;
 class PartitionedRecordBuffer;
 
 struct GroupingSetsParams
@@ -1057,6 +1058,29 @@ private:
         AggregateFunctionInstruction * aggregate_instructions,
         bool no_more_keys,
         bool all_keys_are_const,
+        AggregateDataPtr overflow_row,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+
+    /// Aggregates the rows of a block whose key columns are replicated with common indexes (see `groupRowsOfReplicatedColumns`):
+    /// `key_columns` hold the keys of the groups of rows, one row per group, and every key is looked up once for its group.
+    /// The aggregate functions get the rows of the block as usual, with the states of their groups.
+    void executeImplByGroups(
+        AggregatedDataVariants & result,
+        const ReplicatedRowsGroups & groups,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        bool no_more_keys,
+        AggregateDataPtr overflow_row,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+
+    template <typename Method>
+    void executeImplByGroups(
+        Method & method,
+        Arena * aggregates_pool,
+        const ReplicatedRowsGroups & groups,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        bool no_more_keys,
         AggregateDataPtr overflow_row,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 

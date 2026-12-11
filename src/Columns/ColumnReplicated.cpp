@@ -996,7 +996,20 @@ std::optional<ReplicatedRowsGroups> groupRowsOfReplicatedColumns(const Columns &
     ReplicatedRowsGroups groups;
     const auto used = replicated->getIndexes().getUsedRows(0, num_rows, replicated->getNestedColumn()->size(), &groups.group_of_row);
     groups.num_groups = used.rows->size();
+    groups.rows_of_groups = used.rows->getPtr();
+    groups.rows_of_groups_are_identity = used.is_identity;
     return groups;
+}
+
+ColumnPtr getKeyOfGroups(const ColumnPtr & key, const ReplicatedRowsGroups & groups)
+{
+    if (isColumnConst(*key))
+        return key->cloneResized(groups.num_groups);
+
+    const auto & nested = assert_cast<const ColumnReplicated &>(*key).getNestedColumn();
+    if (groups.rows_of_groups_are_identity && nested->size() == groups.num_groups)
+        return nested;
+    return nested->index(*groups.rows_of_groups, 0);
 }
 
 size_t filterRowsOfGroups(Columns & columns, const ReplicatedRowsGroups & groups, UInt64 max_rows_in_group)
