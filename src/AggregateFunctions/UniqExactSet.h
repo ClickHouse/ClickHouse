@@ -11,6 +11,7 @@
 
 #include <base/getL2CacheSize.h>
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <utility>
@@ -53,14 +54,6 @@ class UniqExactSet
 
 public:
     using value_type = typename SingleLevelSet::value_type;
-
-    /// Estimates buffer bytes per distinct value at the maximum load of a single-level set. This
-    /// excludes fixed state storage and the spare capacity immediately after a buffer grows.
-    static size_t getEstimatedBytesPerValue()
-    {
-        const typename SingleLevelSet::grower_type grower;
-        return sizeof(typename SingleLevelSet::cell_type) * grower.bufSize() / grower.maxFill();
-    }
 
     template <typename Arg, SetLevelHint hint>
     auto ALWAYS_INLINE insert(Arg && arg)
@@ -121,69 +114,39 @@ public:
         }
     }
 
-    /// In merge, if one of the lhs and rhs is twolevelset and the other is singlelevelset, then the singlelevelset will need to convertToTwoLevel().
-    /// It's not in parallel and will cost extra large time if the thread_num is large.
-    /// This method will convert all the SingleLevelSet to TwoLevelSet in parallel if the hashsets are not all singlelevel or not all twolevel.
-    /// Accepts a container of places and an accessor that returns `UniqExactSet *` for each element.
-    /// This avoids building an intermediate vector of pointers.
+    /// Prepares `places` for a parallel merge into the first one. If the sets have mixed levels or more than 6000 values on average
+    /// (#50748, #52973) and the merged set will be two-level, the destination is converted on the pool; the sources stay as they are.
+    /// A lone set with more than 6000 values is converted too: it can be a state kept for later merges.
     template <typename Places, typename Accessor>
     static void parallelizeMergePrepare(const Places & places, Accessor && accessor, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled)
     {
-        UInt64 single_level_set_num = 0;
-        UInt64 all_single_hash_size = 0;
+        if (places.empty())
+            return;
 
+        auto * first = accessor(places[0]);
+        if (!first->isSingleLevel())
+            return;
+
+        if (places.size() == 1)
+        {
+            if (first->size() > 6000 && !is_cancelled.load(std::memory_order_seq_cst))
+                first->convertToTwoLevel();
+            return;
+        }
+
+        size_t single_level_set_num = 0;
+        size_t total_size = 0;
         for (size_t i = 0; i < places.size(); ++i)
         {
-            if (accessor(places[i])->isSingleLevel())
-                single_level_set_num ++;
+            const auto * set = accessor(places[i]);
+            if (set->isSingleLevel())
+                ++single_level_set_num;
+            total_size += set->size();
         }
 
-        if (single_level_set_num == places.size())
-        {
-            for (size_t i = 0; i < places.size(); ++i)
-                all_single_hash_size += accessor(places[i])->size();
-        }
-
-        /// If all the hashtables are mixed by singleLevel and twoLevel, or all singleLevel (larger than 6000 for average value), they could be converted into
-        /// twoLevel hashtables in parallel and then merge together. please refer to the following PR for more details.
-        /// https://github.com/ClickHouse/ClickHouse/pull/50748
-        /// https://github.com/ClickHouse/ClickHouse/pull/52973
-        if ((single_level_set_num > 0 && single_level_set_num < places.size()) || ((all_single_hash_size/places.size()) > 6000))
-        {
-            /// The pool can be shared with concurrent callers (e.g. two-level buckets are merged in parallel),
-            /// so track and wait only for our own jobs: a bare `thread_pool.wait()` would also wait for
-            /// unrelated jobs and could steal their exceptions.
-            ThreadPoolCallbackRunnerLocal<void> runner(thread_pool, ThreadName::UNIQ_EXACT_CONVERT);
-            try
-            {
-                auto data_vec_atomic_index = std::make_shared<std::atomic_uint32_t>(0);
-                auto thread_func = [&places, &accessor, data_vec_atomic_index, &is_cancelled]()
-                {
-                    while (true)
-                    {
-                        if (is_cancelled.load(std::memory_order_seq_cst))
-                            return;
-
-                        const auto i = data_vec_atomic_index->fetch_add(1);
-                        if (i >= places.size())
-                            return;
-                        if (accessor(places[i])->isSingleLevel())
-                            accessor(places[i])->convertToTwoLevel();
-                    }
-                };
-                const size_t num_jobs = std::min<size_t>(thread_pool.getMaxThreads(), single_level_set_num);
-                /// Reserve upfront, so `enqueueAndKeepTrack` cannot throw after a task is scheduled but before it is tracked.
-                runner.reserve(num_jobs);
-                for (size_t i = 0; i < num_jobs; ++i)
-                    runner.enqueueAndKeepTrack(thread_func, Priority{});
-            }
-            catch (...)
-            {
-                is_cancelled.store(true);
-                throw;
-            }
-            runner.waitForAllToFinishAndRethrowFirstError();
-        }
+        const bool mixed_levels = single_level_set_num < places.size();
+        if ((mixed_levels || total_size / places.size() > 6000) && worthConvertingToTwoLevel(total_size))
+            parallelizeMergeMultiScattered(std::array{first}, [](UniqExactSet * set) { return set; }, thread_pool, is_cancelled);
     }
 
     /// Batch merge multiple UniqExactSet into the first one in parallel.
@@ -197,6 +160,13 @@ public:
             return;
 
         auto * first = accessor(places[0]);
+
+        /// An empty destination adopts a large source by pointer in `merge`, without copying it.
+        if (places.size() == 2 && first->size() == 0)
+        {
+            first->merge(*accessor(places[1]), &thread_pool, &is_cancelled);
+            return;
+        }
 
         /// If not all are two-level, fall back to pairwise merge with thread pool.
         bool all_two_level = true;
@@ -217,9 +187,10 @@ public:
 
             /// The scattered merge costs an extra pass over the keys of the single-level sets, which only pays off
             /// if other threads of the pool help. When the pool is already busy (e.g. many groups of similar size
-            /// are merged concurrently, each one by its own thread), merge serially instead.
+            /// are merged concurrently, each one by its own thread), merge serially instead, unless the destination is two-level
+            /// (e.g. converted by `parallelizeMergePrepare`).
             /// `active` counts the running and the queued jobs; the check is racy, but it is only a heuristic.
-            if (worthConvertingToTwoLevel(total_size) && thread_pool.active() < thread_pool.getMaxThreads())
+            if (worthConvertingToTwoLevel(total_size) && (first->isTwoLevel() || thread_pool.active() < thread_pool.getMaxThreads()))
             {
                 parallelizeMergeMultiScattered(places, accessor, thread_pool, is_cancelled);
                 return;
@@ -270,21 +241,17 @@ public:
                 }
             };
 
-            /// The calling thread takes part in the work too, so one job less is enqueued (`i` starts from 1).
             const size_t max_threads_to_enqueue = std::min<size_t>(thread_pool.getMaxThreads(), NUM_BUCKETS);
-            runner.reserve(max_threads_to_enqueue);
-            for (size_t i = 1; i < max_threads_to_enqueue
+            for (size_t i = 0; i < max_threads_to_enqueue
                  && next_bucket_to_merge->load(std::memory_order_relaxed) < NUM_BUCKETS; ++i)
                 runner.enqueueAndKeepTrack(thread_func, Priority{});
-
-            thread_func();
         }
         catch (...)
         {
             is_cancelled.store(true);
             throw;
         }
-        runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
+        runner.waitForAllToFinishAndRethrowFirstError();
     }
 
     auto merge(const UniqExactSet & other, ThreadPool * thread_pool = nullptr, std::atomic<bool> * is_cancelled = nullptr)
@@ -343,7 +310,6 @@ public:
                     };
 
                     const size_t max_threads_to_enqueue = std::min<size_t>(thread_pool->getMaxThreads(), rhs.NUM_BUCKETS);
-                    runner.reserve(max_threads_to_enqueue);
                     for (size_t i = 0; i < max_threads_to_enqueue
                          && next_bucket_to_merge->load(std::memory_order_relaxed) < rhs.NUM_BUCKETS; ++i)
                         runner.enqueueAndKeepTrack(thread_func, Priority{});
@@ -416,23 +382,6 @@ public:
     }
 
     static bool worthConvertingToTwoLevel(size_t size) { return size > 100'000; }
-
-    /// Whether merging `other` into this set is heavy enough to be worth handing over to a thread pool
-    /// (via `parallelizeMergeMulti`) instead of merging serially in place.
-    /// A two-level set is always past the threshold: it converted at `worthConvertingToTwoLevel` size.
-    /// Both `size()` calls are O(1) here since they are only reached when the set is single-level.
-    bool worthMergingInParallel(const UniqExactSet & other) const
-    {
-        /// An empty destination adopts a two-level source by pointer in `merge` (or fills from a small
-        /// single-level one), which is cheaper than any parallel merge.
-        if (isSingleLevel() && size() == 0)
-            return false;
-        /// An empty source (e.g. `uniqExactIf` where the predicate never matched, or all-`NULL` input under the
-        /// `Nullable` adapter) makes `merge` a no-op; deferring it would only add the overhead of a parallel merge.
-        if (other.isSingleLevel() && other.size() == 0)
-            return false;
-        return isTwoLevel() || other.isTwoLevel() || worthConvertingToTwoLevel(size() + other.size());
-    }
 
     void convertToTwoLevel()
     {
@@ -553,8 +502,7 @@ private:
                     }
                 };
 
-                /// The calling thread takes part in the work too: when the pool is busy (e.g. with the merges
-                /// of other groups), it does not wait idle for the jobs to be picked up. So one job less is enqueued.
+                /// The calling thread takes part in the work too, so one job less is enqueued (`i` starts from 1).
                 const size_t num_jobs = std::min<size_t>(thread_pool.getMaxThreads(), single_level_sources.size());
                 runner.reserve(num_jobs);
                 for (size_t i = 1; i < num_jobs && next_source->load(std::memory_order_relaxed) < single_level_sources.size(); ++i)
@@ -567,7 +515,7 @@ private:
                 is_cancelled.store(true);
                 throw;
             }
-            runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
+            runner.waitForAllToFinishAndRethrowFirstError();
         }
 
         /// The former content of a single-level destination now lives in `scattered`.
@@ -614,7 +562,7 @@ private:
             is_cancelled.store(true);
             throw;
         }
-        runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
+        runner.waitForAllToFinishAndRethrowFirstError();
     }
 
     template <typename Set>

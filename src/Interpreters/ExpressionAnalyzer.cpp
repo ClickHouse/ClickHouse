@@ -2,7 +2,7 @@
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <WindowFunctions/IGeneralWindowFunction.h>
+#include <WindowFunctions/IWindowFunction.h>
 #include <AggregateFunctions/parseAggregateFunctionParameters.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/validateGroupByKeyType.h>
@@ -718,7 +719,7 @@ void ExpressionAnalyzer::makeWindowDescriptionFromAST(const Context & context_,
     desc.full_sort_description.insert(desc.full_sort_description.end(),
         desc.order_by.begin(), desc.order_by.end());
 
-    const auto window_function = aggregate_function ? asGeneralWindowFunction(aggregate_function) : nullptr;
+    const auto * window_function = aggregate_function ? dynamic_cast<const IWindowFunction *>(aggregate_function.get()) : nullptr;
     desc.frame.is_default = definition.frame_is_default;
     if (desc.frame.is_default && window_function)
     {
@@ -741,16 +742,20 @@ void ExpressionAnalyzer::makeWindowDescriptionFromAST(const Context & context_,
 
     if (definition.frame_end_type == WindowFrame::BoundaryType::Offset)
     {
-        auto [value, _] = evaluateConstantExpression(definition.frame_end_offset,
+        auto [value, value_type] = evaluateConstantExpression(definition.frame_end_offset,
             context_.shared_from_this());
         desc.frame.end_offset = value;
+        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(removeNullable(value_type).get()))
+            desc.frame.end_offset_interval_kind = interval_type->getKind();
     }
 
     if (definition.frame_begin_type == WindowFrame::BoundaryType::Offset)
     {
-        auto [value, _] = evaluateConstantExpression(definition.frame_begin_offset,
+        auto [value, value_type] = evaluateConstantExpression(definition.frame_begin_offset,
             context_.shared_from_this());
         desc.frame.begin_offset = value;
+        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(removeNullable(value_type).get()))
+            desc.frame.begin_offset_interval_kind = interval_type->getKind();
     }
 
     desc.checkValid();
@@ -879,7 +884,6 @@ void ExpressionAnalyzer::makeWindowDescriptions(ActionsDAG & actions)
 
     for (auto & [_, window_description] : window_descriptions)
     {
-        validateWindowFunctions(window_description);
         window_description.full_sort_description.compile_sort_description = compile_sort_description;
         window_description.full_sort_description.min_count_to_compile_sort_description = min_count_to_compile_sort_description;
 

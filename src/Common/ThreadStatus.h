@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/LogsLevel.h>
+#include <Core/Types.h>
 #include <IO/Progress.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/IThrottler.h>
@@ -115,6 +116,9 @@ public:
         String query_for_logs;
         UInt64 normalized_query_hash = 0;
 
+        /// The values the query text hides (`IAST::hasSecretParts`), hidden in the messages of the query too.
+        std::shared_ptr<const Strings> query_secrets;
+
         // Since processors might be added on the fly within expand() function we use atomic_size_t.
         // These two fields are used for EXPLAIN PLAN / PIPELINE.
         std::shared_ptr<std::atomic_size_t> plan_step_index = std::make_shared<std::atomic_size_t>(0);
@@ -137,6 +141,7 @@ public:
     /// Mutation shared data
     void attachInternalTextLogsQueue(const InternalTextLogsQueuePtr & logs_queue, LogsLevel logs_level);
     void attachQueryForLog(const String & query_, UInt64 normalized_hash = 0);
+    void attachQuerySecrets(std::shared_ptr<const Strings> secrets);
     void attachInternalProfileEventsQueue(const InternalProfileEventsQueuePtr & profile_queue);
 
     /// When new query starts, new thread group is created for it, current thread becomes master thread of the query
@@ -213,10 +218,6 @@ public:
     VariableContext untracked_memory_blocker_level = VariableContext::Max;
     /// Each thread could new/delete memory in range of (-untracked_memory_limit, untracked_memory_limit) without access to common counters.
     Int64 untracked_memory_limit = 4 * 1024 * 1024;
-    /// Bytes flushed by `flushUntrackedMemory` without a limit check (e.g. by `~MemoryTrackerSwitcher`, which cannot throw).
-    /// Once it exceeds `untracked_memory_limit`, the next allocation checks the limits. Not reset by `MemoryTrackerSwitcher`,
-    /// so allocations split over many short scopes are still checked.
-    Int64 untracked_memory_flushed_unchecked = 0;
     /// Per-CPU untracked memory
     PerCPUMemoryThreadState per_cpu_untracked_memory;
 
@@ -328,6 +329,10 @@ public:
 
     void attachQueryForLog(const String & query_);
     const String & getQueryForLog() const;
+
+    /// Adds to the values that the messages of the query hide; see `SharedData::query_secrets`.
+    void attachQuerySecrets(const Strings & secrets);
+    const std::shared_ptr<const Strings> & getQuerySecrets() const { return local_data.query_secrets; }
 
     bool isQueryCanceled() const;
 

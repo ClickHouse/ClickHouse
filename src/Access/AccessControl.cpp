@@ -28,6 +28,7 @@
 #include <base/range.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/quoteString.h>
 #include <Common/re2.h>
 
 #include <Poco/AccessExpireCache.h>
@@ -47,6 +48,7 @@ namespace ErrorCodes
     extern const int REQUIRED_PASSWORD;
     extern const int CANNOT_COMPILE_REGEXP;
     extern const int BAD_ARGUMENTS;
+    extern const int ACCESS_ENTITY_ALREADY_EXISTS;
 }
 
 namespace FailPoints
@@ -75,6 +77,9 @@ namespace
                 users_config_path, config_path);
         }
     }
+
+    /// Set while `removeReferencesToRemovedIDs` runs on this thread: `updateImpl` skips its send, the override sends once at the end.
+    thread_local bool is_removing_references = false;
 }
 
 
@@ -369,9 +374,6 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
 
     setThrowOnInvalidReplicatedAccessEntities(config_.getBool("access_control_improvements.throw_on_invalid_replicated_access_entities", false));
 
-    /// Defaults to false for backwards compatibility — some deployments create SQL policies targeting `default`.
-    setForbidSQLAccessEntitiesTargetingUsersConfig(config_.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
-
     addStoragesFromMainConfig(config_, config_path_, get_zookeeper_function_);
 
     role_cache = std::make_unique<RoleCache>(*this, config_.getInt("access_control_improvements.role_cache_expiration_time_seconds", 600));
@@ -649,10 +651,13 @@ bool AccessControl::insertUnlocked(
     bool throw_if_exists,
     UUID * conflicting_id)
 {
-    if (storage && !replace_if_exists && checkNameCollisionInOtherStorage(*storage, entity, throw_if_exists, conflicting_id))
+    auto storage_for_insertion = storage ? storage : getStorageForInsertion(entity);
+
+    /// The same name must not refer to entities in different storages, whether the storage is specified explicitly or not.
+    /// A replacement replaces only an entity of the destination storage, so it is refused too if another storage holds the name.
+    if (checkNameCollisionInOtherStorage(*storage_for_insertion, entity, throw_if_exists || replace_if_exists, conflicting_id))
         return false;
 
-    auto storage_for_insertion = storage ? storage : getStorageForInsertion(entity);
     auto existing_id = storage_for_insertion->find(entity->getType(), entity->getName());
 
     /// A name collision, and in particular a no-op `CREATE ... IF NOT EXISTS`, is not validated as an insertion.
@@ -769,9 +774,25 @@ bool AccessControl::updateImpl(const UUID & id, const UpdateFunc & update_func, 
 
         updated = MultipleAccessStorage::updateImpl(id, validating_update_func, throw_if_not_exists);
     }
-    if (updated)
+    if (updated && !is_removing_references)
         changes_notifier->sendNotifications();
     return updated;
+}
+
+void AccessControl::removeReferencesToRemovedIDs(const std::unordered_set<UUID> & removed_ids)
+{
+    try
+    {
+        is_removing_references = true;
+        SCOPE_EXIT({ is_removing_references = false; });
+        MultipleAccessStorage::removeReferencesToRemovedIDs(removed_ids);
+    }
+    catch (...)
+    {
+        changes_notifier->sendNotifications();
+        throw;
+    }
+    changes_notifier->sendNotifications();
 }
 
 std::vector<UUID> AccessControl::insertInto(
@@ -851,6 +872,24 @@ void AccessControl::moveAccessEntities(
     try
     {
         std::lock_guard lock{access_entities_mutex};
+
+        /// The same name must not refer to entities in different storages, so a move is refused if any storage
+        /// other than the source one already holds the name (e.g. a user of the config with the same name).
+        /// This is checked before anything is removed from the source storage.
+        auto source_storage = getStorageByName(source_storage_name);
+        for (const auto & entity : source_storage->read(ids))
+        {
+            for (const auto & other_storage : getStorages())
+            {
+                if (other_storage == source_storage)
+                    continue;
+                if (other_storage->find(entity->getType(), entity->getName()))
+                    throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "{}: cannot move to {} because {} already exists in {}",
+                        entity->formatTypeWithName(), backQuote(destination_storage_name), entity->formatTypeWithName(),
+                        backQuote(other_storage->getStorageName()));
+            }
+        }
+
         if (isAnyFeatureTierRestricted(*this))
             checkFeatureTierForMoveUnlocked(ids, source_storage_name, destination_storage_name);
         MultipleAccessStorage::moveAccessEntities(ids, source_storage_name, destination_storage_name);
@@ -874,22 +913,25 @@ AuthResult AccessControl::authenticate(const Credentials & credentials, const Po
     // NOTE: In the case where the user has never been logged in using LDAP,
     // Then user_id is not generated, and the authentication quota will always be nullptr.
     auto authentication_quota = getAuthenticationQuota(credentials.getUserName(), address, client_info.getLastForwardedForHost());
-    if (authentication_quota)
-    {
-        /// Reserve a single try from the quota to check whether we have another authentication try.
-        /// This is required for correct behavior in this situation:
-        /// User has 1 login failures quota.
-        /// * At the first login with an invalid password: Increase the quota counter. 1 (used) > 1 (max) is false.
-        ///   Then try to authenticate the user and throw an AUTHENTICATION_FAILED error.
-        /// * In case of the second try: increase quota counter, 2 (used) > 1 (max), then throw QUOTA_EXCEED
-        ///   and don't let the user authenticate.
-        ///
-        /// The authentication failures counter will be reset after successful authentication.
-        authentication_quota->used(QuotaType::FAILED_SEQUENTIAL_AUTHENTICATIONS, 1);
-    }
 
     try
     {
+        if (authentication_quota)
+        {
+            /// Reserve a single try from the quota to check whether we have another authentication try.
+            /// This is required for correct behavior in this situation:
+            /// User has 1 login failures quota.
+            /// * At the first login with an invalid password: Increase the quota counter. 1 (used) > 1 (max) is false.
+            ///   Then try to authenticate the user and throw an AUTHENTICATION_FAILED error.
+            /// * In case of the second try: increase quota counter, 2 (used) > 1 (max), then throw QUOTA_EXCEED
+            ///   and don't let the user authenticate.
+            ///
+            /// The authentication failures counter will be reset after successful authentication.
+            /// Inside the try block, so that an exceeded quota is reported like any other authentication failure
+            /// and doesn't reveal whether the user exists.
+            authentication_quota->used(QuotaType::FAILED_SEQUENTIAL_AUTHENTICATIONS, 1);
+        }
+
         const auto auth_result = MultipleAccessStorage::authenticate(credentials, address, *external_authenticators, client_info,
                                                                      allow_no_password, allow_plaintext_password);
         if (authentication_quota)
@@ -939,20 +981,19 @@ See also /etc/clickhouse-server/users.xml on the server where ClickHouse is inst
     }
 }
 
-void AccessControl::restoreFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup)
+AccessControl::StoragePtr AccessControl::getStorageForRestore()
 {
-    StoragePtr destination;
     for (const auto & storage : getStorages())
     {
         if (storage->isRestoreAllowed())
-        {
-            destination = storage;
-            break;
-        }
+            return storage;
     }
+    throwRestoreNotAllowed();
+}
 
-    if (!destination)
-        throwRestoreNotAllowed();
+void AccessControl::restoreFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup)
+{
+    StoragePtr destination = getStorageForRestore();
 
     if (destination->isReplicated())
     {
@@ -1216,21 +1257,6 @@ std::shared_ptr<const SettingsProfilesInfo> AccessControl::getEnabledSettingsInf
 std::shared_ptr<const SettingsProfilesInfo> AccessControl::getSettingsProfileInfo(const UUID & profile_id)
 {
     return settings_profiles_cache->getSettingsProfileInfo(profile_id);
-}
-
-
-bool AccessControl::isEntityFromUsersConfig(const UUID & id) const
-{
-    auto storage = findStorage(id);
-    return storage && (strcmp(storage->getStorageType(), UsersConfigAccessStorage::STORAGE_TYPE) == 0);
-}
-
-
-bool AccessControl::shouldSkipSQLAccessEntityForUser(const UUID & policy_id, const UUID & user_id) const
-{
-    return doesForbidSQLAccessEntitiesTargetingUsersConfig()
-        && isEntityFromUsersConfig(user_id)
-        && !isEntityFromUsersConfig(policy_id);
 }
 
 

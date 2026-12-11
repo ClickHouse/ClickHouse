@@ -324,7 +324,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 | `input_format` | Overrides the input format for `INSERT`. It takes precedence over the query's `FORMAT` clause and `format`. |
 | `format` | Overrides the format in both directions unless a direction-specific setting is provided. |
 | `default_format` | Sets the output format when the query has no `FORMAT` clause, no path extension, and no other format override. |
-| `compression` | Compresses the response body, for example with `compression=gz`. This is independent of HTTP `Content-Encoding` and the ClickHouse-native `compress` parameter. |
+| `compression` | Compresses the response body, for example with `compression=gz`. This is independent of HTTP `Content-Encoding` and the ClickHouse-native `compress` parameter. The compression level is set by [`output_format_compression_level`](/reference/settings/formats/output-format#output_format_compression_level). |
 
 The format settings also work with other protocols, including the native client and `clickhouse-local`. `input_format` and `output_format` correspond to the `--input-format` and `--output-format` options. The `--format` option maps to the bidirectional `format` setting in `clickhouse-local`, while in `clickhouse-client` it keeps its historical output-only meaning and maps to `output_format`.
 
@@ -343,41 +343,9 @@ curl 'http://localhost:8123/my_db/hits.CSV?query=SELECT+a,+b'
 
 If the query already contains a `FROM` clause, the path component only supplies the download filename.
 
-### Upload data to a path table {#path-table-inserts}
-
-An HTTP `PUT` request to `/database/table.format` inserts the request body into an existing table. The path extension supplies the input format by default. As with a regular `INSERT`, the `input_format` setting takes precedence over the path format, followed by the bidirectional `format` setting. The request must contain at least one decoded byte and must not include a `query` parameter. This is useful when a file name already contains both the target table and the input format:
-
-```bash
-printf '1,"one"\n2,"two"\n' \
-  | curl -X PUT -H 'Content-Type: text/csv' --data-binary @- \
-      'http://localhost:8123/my_db/hits.CSV'
-
-printf '{"a":3,"b":"three"}\n' \
-  | curl -X PUT -H 'Content-Type: application/json' --data-binary @- \
-      'http://localhost:8123/my_db/hits.JSONEachRow'
-```
-
-The table must already exist. For a database-prefixed upload, `http_allow_database_as_path` enables the
-`/database/table.format` path. An unqualified `/table.format` upload still requires
-`http_allow_table_as_file`. The request body may use a compression suffix such as `.CSV.gz`; the server
-decompresses it before inserting the rows. Path-table `PUT` uploads use normal `INSERT` semantics, so repeating
-the same request can insert the rows again. Auto-creation, schema inference, and multipart uploads are not
-supported. Use the regular [`INSERT` over HTTP](#insert-queries) form when the query or upload behavior needs
-to be customized.
-
-The final path component is percent-decoded after path splitting, so an encoded format dot such as
-`hits%2ECSV` is also accepted.
-
-```bash
-# The path suffix describes the compressed request body.
-gzip -c rows.csv \
-  | curl -X PUT --data-binary @- \
-      'http://localhost:8123/my_db/hits.CSV.gz'
-```
-
 ## Insert queries over HTTP/HTTPS {#insert-queries}
 
-The traditional `POST` method of transmitting data is useful when the query needs to be supplied explicitly. You can write the beginning of the query in the URL parameter, and use POST to pass the data to insert. The data to insert could be, for example, a tab-separated dump from MySQL. In this way, the `INSERT` query replaces `LOAD DATA LOCAL INFILE` from MySQL.
+The `POST` method of transmitting data is necessary for `INSERT` queries. In this case, you can write the beginning of the query in the URL parameter, and use POST to pass the data to insert. The data to insert could be, for example, a tab-separated dump from MySQL. In this way, the `INSERT` query replaces `LOAD DATA LOCAL INFILE` from MySQL.
 
 ### Examples {#examples}
 
@@ -547,7 +515,7 @@ To send a compressed `POST` request, append the request header `Content-Encoding
 
 In order for ClickHouse to compress the response, append the `Accept-Encoding: compression_method` header to the request. 
 
-You can configure the data compression level using the [`http_zlib_compression_level`](/reference/settings/session-settings/http#http_zlib_compression_level) setting for all compression methods.
+You can configure the data compression level of the `gzip` and `deflate` methods using the [`http_zlib_compression_level`](/reference/settings/session-settings/http#http_zlib_compression_level) setting. Other methods use a fixed level.
 
 <Info>
 Some HTTP clients might decompress data from the server by default (with `gzip` and `deflate`) and you might get decompressed data even if you use the compression settings correctly.
@@ -761,7 +729,7 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 
 In this case, `?role=my_role&role=my_other_role` works similarly to executing `SET ROLE my_role, my_other_role` before the statement.
 
-The `role` query parameter is not affected by the `access_control_improvements.readonly_restricts_set_role` server setting, which refuses only the `SET ROLE` statement.
+The `role` query parameter is not affected by the `access_control_improvements.readonly_restricts_set_role` server setting, which refuses only the `SET ROLE` and `SET DEFAULT ROLE` statements.
 
 ## HTTP response codes caveats {#http_response_codes_caveats}
 

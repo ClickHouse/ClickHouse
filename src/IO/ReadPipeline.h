@@ -126,7 +126,7 @@ public:
     void needFilesystemCache(FileCachePtr cache, FilesystemCacheSettings cache_settings, std::shared_ptr<FilesystemCacheLog> cache_log = nullptr);
 
     /// Overload with a custom cache key and origin, bypassing the default `FileCacheKey::fromPath` derivation.
-    /// Used by `StorageObjectStorageSource` where the cache key is `SipHash(path + etag)`.
+    /// Used by `StorageObjectStorageSource` where the cache key is `SipHash(<storage hash> + path + etag)`.
     void needFilesystemCache(
         FileCachePtr cache,
         FileCacheKey cache_key,
@@ -140,7 +140,7 @@ public:
 
     /// Overload with a fully custom page cache key (path + file_version), bypassing the default
     /// `cache_path_prefix + object.remote_path` derivation.
-    /// Used by `StorageObjectStorageSource` where the key is `"s3:" + path` with `"etag:" + etag`.
+    /// Used by `StorageObjectStorageSource` where the key is `"s3:<storage hash>:" + path` with `"etag:" + etag`.
     void needMemoryCache(
         String custom_cache_path,
         String custom_file_version,
@@ -166,6 +166,11 @@ public:
     /// The key_finder callback is called at build time with the key fingerprint
     /// read from the encryption header. It must return the decryption key.
     void needDecryption(String path, size_t buffer_size, KeyFinderFunc key_finder);
+
+    /// The end of the first range the caller will read, in the coordinates of the decrypted file. The decryption
+    /// stage reads the header before the caller sets its range, so it bounds the source with this position first:
+    /// otherwise the source request starts unbounded and is reopened when the caller sets the range.
+    void setInitialReadUntilPosition(size_t position) { initial_read_until_position = position; }
 
     /// Let the `ReaderExecutor` path reuse held source connections, bounded by this limit. When it is
     /// not set, the executor uses the stateless one-shot path.
@@ -243,6 +248,7 @@ private:
     std::optional<DistributedCacheStage> distributed_cache;
     std::optional<AsyncPrefetchStage> async_prefetch;
     VectorWithMemoryTracking<DecryptionStage> decryption_stages;
+    std::optional<size_t> initial_read_until_position;
     /// Global encryption-header cache for the executor; null unless a random-object-key disk set it.
     std::shared_ptr<EncryptionHeaderCache> encryption_header_cache;
 

@@ -2,6 +2,8 @@
 #include <ranges>
 #include <Planner/PlannerActionsVisitor.h>
 
+#include <WindowFunctions/IWindowFunction.h>
+
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -19,6 +21,7 @@
 #include <DataTypes/FieldToDataType.h>
 
 #include <Common/FieldVisitorToString.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <Columns/ColumnSet.h>
@@ -94,6 +97,8 @@ String calculateActionNodeNameWithCastIfNeeded(const ConstantNode & constant_nod
 
 bool containsQueryOrUnionInSourceExpression(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION)
         return true;
 
@@ -122,6 +127,8 @@ public:
 
     String calculateActionNodeName(const QueryTreeNodePtr & node)
     {
+        checkStackSize();
+
         auto it = node_to_name.find(node);
         if (it != node_to_name.end())
             return it->second;

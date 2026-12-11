@@ -153,6 +153,12 @@ public:
 /// Returns a copy of lhs containing only the prefix of columns matching rhs's columns.
 SortDescription commonPrefix(const SortDescription & lhs, const SortDescription & rhs);
 
+/// True if comparison can declare equal the values that hash equality - the equality of `GROUP BY`,
+/// `DISTINCT`, `LIMIT BY` and `IN` - keeps apart, and that functions can tell apart: `-0.0` and `0.0`,
+/// and the `NaN` payloads. `Dynamic`, `Variant` and `Object` are only known at run time and may hold
+/// such a value. Nested types are checked too.
+bool comparisonCanMergeDistinctValues(const IDataType & type);
+
 /// The leading run of `description` whose column names all belong to `columns` (compared as a set) and
 /// are ordered by value. A collated column is ordered by its collation key, not by value, so equal
 /// values are not adjacent; it stops the prefix (in-order DISTINCT / LIMIT BY rely on value-adjacency).
@@ -162,9 +168,6 @@ SortDescription commonPrefix(const SortDescription & lhs, const SortDescription 
 /// If the result has `columns.size()` entries, then `columns` -- in any order -- form such a prefix, so
 /// grouping by them yields contiguous groups.
 SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & description, const Names & columns, const Block & header);
-
-/// True when every key of `description` is constant in `header`, so all rows compare equal under it.
-bool sortDescriptionIsAllConstant(const SortDescription & description, const Block & header);
 
 /** Compile sort description for header_types.
   * Description is compiled only if compilation attempts to compile identical description is more than min_count_to_compile_sort_description.

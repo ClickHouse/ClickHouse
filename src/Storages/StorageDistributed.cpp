@@ -2046,7 +2046,9 @@ void StorageDistributed::initializeDirectoryQueuesForDisk(const DiskPtr & disk)
 
         if (std::filesystem::is_empty(dir_path))
         {
-            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)", dir_path.string());
+            /// An unrecognized name may hold a password, see `renameUnrecognizedDirectoryQueue`.
+            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)",
+                isDirectoryQueueName(dir_name) ? dir_path.string() : "an empty unrecognized subdirectory of " + dir_path.parent_path().string());
             /// Will be created by DistributedSink on demand.
             std::filesystem::remove(dir_path);
         }
@@ -2632,7 +2634,7 @@ void registerStorageDistributed(StorageFactory & factory)
         if (engine_args.size() >= 5)
         {
             engine_args[4] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[4], local_context);
-            storage_policy = checkAndGetLiteralArgument<String>(engine_args[4], "storage_policy");
+            storage_policy = args.getStoragePolicy(checkAndGetLiteralArgument<String>(engine_args[4], "storage_policy"))->getName();
         }
 
         /// TODO: move some arguments from the arguments to the SETTINGS.

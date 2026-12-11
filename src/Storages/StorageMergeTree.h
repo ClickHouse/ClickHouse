@@ -61,8 +61,6 @@ public:
 
     std::string getName() const override { return merging_params.getModeName() + "MergeTree"; }
 
-    bool supportsParallelInsert() const override { return true; }
-
     bool supportsStreaming() const override { return true; }
 
     CursorPromotersMap buildPromoters() override;
@@ -277,8 +275,7 @@ private:
         std::unique_lock<std::mutex> & lock,
         const MergeTreeTransactionPtr & txn,
         bool optimize_skip_merged_partitions = false,
-        const std::function<void()> & on_wait_for_running_merges = {},
-        bool merge_forced_horizontal = false);
+        const std::function<void()> & on_wait_for_running_merges = {});
 
     MergeMutateSelectedEntryPtr selectPartsToMutate(
         const StorageMetadataPtr & metadata_snapshot, PreformattedMessage & disable_reason,

@@ -47,6 +47,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NOT_IMPLEMENTED;
     extern const int ILLEGAL_COLUMN;
@@ -328,16 +329,6 @@ private:
             return total_bytes;
         }
 
-        size_t mysqlDayOfMonthSpacePadded(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-        {
-            auto day = ToDayOfMonthImpl::execute(source, timezone);
-            if (day < 10)
-                dest[1] = '0' + day;
-            else
-                writeNumber2(dest, day);
-            return 2;
-        }
-
         size_t mysqlISO8601Date(char * dest, Time source, const DateLUTImpl & timezone)
         {
             writeNumber4(dest, ToYearImpl::execute(source, timezone));
@@ -355,7 +346,12 @@ private:
         {
             auto day = ToDayOfMonthImpl::execute(source, timezone);
             if (day < 10)
+            {
+                /// The space has to be written here: the result is filled with the template in advance
+                /// only if all formatters of the format have a fixed width.
+                dest[0] = ' ';
                 dest[1] = '0' + day;
+            }
             else
                 writeNumber2(dest, day);
             return 2;
@@ -1027,14 +1023,49 @@ public:
     bool isVariadic() const override { return true; }
     size_t getNumberOfArguments() const override { return 0; }
 
-    String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if constexpr (support_integer == SupportInteger::Yes)
-            return
-                "(Integer) -> DateTime"
-                " OR (Integer | Date | Date32 | DateTime | DateTime64, const String, [String]) -> String";
+        {
+            if (arguments.size() != 1 && arguments.size() != 2 && arguments.size() != 3)
+                throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                    "Number of arguments for function {} doesn't match: passed {}, should be 1, 2 or 3",
+                    getName(), arguments.size());
+            if (arguments.size() == 1 && !isInteger(arguments[0].type))
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Illegal type {} of first argument of function {} when arguments size is 1. Should be integer",
+                    arguments[0].type->getName(), getName());
+            if (arguments.size() > 1 && !(isInteger(arguments[0].type) || isDate(arguments[0].type) || isDateTime(arguments[0].type) || isDate32(arguments[0].type) || isDateTime64(arguments[0].type)))
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                                "Illegal type {} of first argument of function {} when arguments size is 2 or 3. "
+                                "Should be a integer or a date with time",
+                                arguments[0].type->getName(), getName());
+        }
         else
-            return "(Date | Date32 | DateTime | DateTime64, const String, [String]) -> String";
+        {
+            if (arguments.size() != 2 && arguments.size() != 3)
+                throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                    "Number of arguments for function {} doesn't match: passed {}, should be 2 or 3",
+                    getName(), arguments.size());
+            if (!isDate(arguments[0].type) && !isDateTime(arguments[0].type) && !isDate32(arguments[0].type) && !isDateTime64(arguments[0].type))
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Illegal type {} of first argument of function {}. Should be a date or a date with time",
+                    arguments[0].type->getName(), getName());
+        }
+
+        if (arguments.size() == 2 && !WhichDataType(arguments[1].type).isString())
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of second argument of function {}. Must be String.",
+                arguments[1].type->getName(), getName());
+
+        if (arguments.size() == 3 && !WhichDataType(arguments[2].type).isString())
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of third argument of function {}. Must be String.",
+                arguments[2].type->getName(), getName());
+
+        if (arguments.size() == 1)
+            return std::make_shared<DataTypeDateTime>();
+        return std::make_shared<DataTypeString>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -1334,7 +1365,7 @@ public:
                         break;
                     }
 
-                    // Month as an integer number:
+                    // Month as a integer number:
                     // - if formatdatetime_format_without_leading_zeros = true: prints without leading zero, i.e. 1-12
                     // - otherwise: print with leading zeros: i.e. 01-12
                     case 'c':
@@ -1507,7 +1538,7 @@ public:
                         break;
                     }
 
-                    // Month as an integer number (01-12)
+                    // Month as a integer number (01-12)
                     case 'm':
                     {
                         Instruction<T> instruction;
@@ -2122,7 +2153,7 @@ The example column in the table below shows formatting result for `2018-01-02 22
 | %T | ISO 8601 time format (HH:MM:SS), equivalent to %H:%i:%S | 22:33:44 |
 | %u | ISO 8601 weekday as number with Monday as 1 (1-7) | 2 |
 | %V | ISO 8601 week number (01-53) | 01 |
-| %w | weekday as an integer number with Sunday as 0 (0-6) | 2 |
+| %w | weekday as a integer number with Sunday as 0 (0-6) | 2 |
 | %W | full weekday name (Monday-Sunday) | Monday |
 | %y | Year, last two digits (00-99) | 18 |
 | %Y | Year | 2018 |

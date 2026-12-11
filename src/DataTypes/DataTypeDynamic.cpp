@@ -282,8 +282,6 @@ SELECT d::Nullable(Float64) FROM test;
 └──────────────────────────────┘
 ```
 
-A type that cannot be converted to the destination type causes an error only if the column contains values of this type.
-
 ### Converting a Variant column to Dynamic column {#converting-a-variant-column-to-dynamic-column}
 
 ```sql
@@ -902,7 +900,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
         return nullptr;
     }
 
-    const auto & dynamic_serialization = assert_cast<const SerializationDynamic &>(*removeNamedSerialization(data.serialization));
+    const auto & dynamic_serialization = removeNamedSerializationAndCast<SerializationDynamic>(data.serialization);
     auto subcolumn_serialization = dynamic_serialization.createSerializationForType(subcolumn_type);
     auto res = std::make_unique<SubcolumnInfo>();
     res->data = SubstreamData(subcolumn_serialization);

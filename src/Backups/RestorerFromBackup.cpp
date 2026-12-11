@@ -1,8 +1,12 @@
 #include <Access/AccessBackup.h>
+#include <Access/AccessControl.h>
 #include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Access/Role.h>
+#include <Access/SettingsProfile.h>
+#include <Access/SettingsProfileElement.h>
+#include <Access/resolveEffectiveSettings.h>
 #include <Backups/BackupCoordinationStage.h>
 #include <Backups/BackupMetadataFinder.h>
 #include <Backups/BackupSettings.h>
@@ -26,8 +30,9 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageFactory.h>
+#include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
-#include <Common/NamedCollections/NamedCollectionsBackup.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
@@ -59,6 +64,7 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
+    extern const SettingsBool restore_replace_external_table_functions_to_null;
 }
 
 namespace FailPoints
@@ -98,12 +104,6 @@ namespace
     bool isSystemFunctionsTableName(const QualifiedTableName & table_name)
     {
         return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "functions");
-    }
-
-    /// Whether a specified name corresponds to the table backuping named collections.
-    bool isSystemNamedCollectionsTableName(const QualifiedTableName & table_name)
-    {
-        return (table_name.database == DatabaseCatalog::SYSTEM_DATABASE) && (table_name.table == "named_collections");
     }
 
     /// Whether a specified name corresponds to the system table backing WORKLOAD entities.
@@ -176,42 +176,17 @@ void RestorerFromBackup::run(Mode mode_)
     findDatabasesAndTablesInBackup();
     logNumberOfDatabasesAndTablesToRestore();
 
-    /// While still in the FINDING_TABLES_IN_BACKUP stage, tell the other hosts which directory of
-    /// the backup this host would restore the named collections from: with a shared (replicated)
-    /// named-collections storage the one host restoring it processes the directories of all the
-    /// hosts sharing it (see restoreNamedCollections below), and the stage barrier below makes
-    /// every registration visible to it before it reads them.
-    registerNamedCollectionsForRestore();
-
     /// Check access rights.
     setStage(Stage::CHECKING_ACCESS_RIGHTS);
     loadSystemAccessTables();
     checkAccessForObjectsFoundInBackup();
+    checkSettingsOfAccessEntitiesToRestore();
 
     if (mode == Mode::CHECK_ACCESS_ONLY)
         return;
 
-    context->onQueryExecutionStarted();
-
-    /// Restore named collections before any database or table is created: database engines (e.g.
-    /// `Remote(collection)`, or `Replicated` with the `collection_name` setting) and table engines
-    /// resolve named collections inside CREATE. This runs at the end of the CHECKING_ACCESS_RIGHTS
-    /// stage rather than in a stage of its own, because stage names are synchronised across hosts
-    /// through the coordination, and a new stage would require every host to be on a version that
-    /// knows it.
-    restoreNamedCollections();
-
     /// Create databases using the create queries read from the backup.
     setStage(Stage::CREATING_DATABASES);
-
-    /// With a replicated named-collections storage only one host has written the restored
-    /// collections (see restoreNamedCollections above); the other hosts observe the write through
-    /// an asynchronous Keeper watch. The stage barrier above guarantees the writer has finished,
-    /// so make the collections visible on this host synchronously before a database or table
-    /// CREATE resolves one of them.
-    if (named_collections_restored)
-        reloadNamedCollectionsAfterRestore();
-
     createAndCheckDatabases();
 
     /// Create tables using the create queries read from the backup.
@@ -384,16 +359,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     if (table_info.has_data && restore_settings.shouldRestoreFunctions())
                         required_access.emplace_back(AccessType::CREATE_FUNCTION);
                 }
-                else if (isSystemNamedCollectionsTableName(table_name))
-                {
-                    /// CREATE_NAMED_COLLECTION privilege is required to restore the "system.named_collections" table.
-                    if (table_info.has_data && restore_settings.shouldRestoreNamedCollections())
-                    {
-                        required_access.emplace_back(AccessType::CREATE_NAMED_COLLECTION);
-                        if (restore_settings.create_named_collection == RestoreNamedCollectionCreationMode::kReplace)
-                            required_access.emplace_back(AccessType::DROP_NAMED_COLLECTION);
-                    }
-                }
                 else if (isSystemWorkloadsTableName(table_name))
                 {
                     /// CREATE_WORKLOAD privilege is required to restore WORKLOAD entities from the "system.workloads" table.
@@ -427,7 +392,17 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 continue;
             }
 
-            if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
+            const ASTCreateQuery & create = table_info.create_table_query->as<const ASTCreateQuery &>();
+            const bool is_temporary = (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE);
+
+            /// The definition comes from the backup, and the table is created by an internal query that checks
+            /// nothing, so settings that send the data elsewhere are authorized here, as for `CREATE`.
+            /// An external engine replaced by `Null` sends nothing, but temporary tables keep their engine.
+            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist
+                && (is_temporary || !context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]))
+                required_access.append_range(StorageFactory::instance().getExportAccess(create));
+
+            if (is_temporary)
             {
                 if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
                     required_access.emplace_back(AccessType::CREATE_TEMPORARY_TABLE);
@@ -435,7 +410,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             }
 
             AccessFlags flags;
-            const ASTCreateQuery & create = table_info.create_table_query->as<const ASTCreateQuery &>();
 
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
             {
@@ -445,6 +419,25 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     flags |= AccessType::CREATE_VIEW;
                 else
                     flags |= AccessType::CREATE_TABLE;
+
+                /// The hosts of `RESTORE ... ON CLUSTER` create the table without the user, so the grant of a table
+                /// function it is created `AS` is checked here. Only a value in the query reaches every host: a host
+                /// may drop a session value.
+                if (mode == Mode::CHECK_ACCESS_ONLY && create.as_table_function)
+                {
+                    const auto properties = TableFunctionFactory::instance().tryGetProperties(
+                        create.as_table_function->as<const ASTFunction &>().name);
+                    /// The hosts replace the function as `setEngine` does.
+                    const bool hosts_replace_table_function_to_null
+                        = context->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null]
+                        && restore_settings.core_settings.tryGet("restore_replace_external_table_functions_to_null") != nullptr
+                        && !(properties && properties->allow_readonly);
+                    if (hosts_replace_table_function_to_null)
+                        required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
+                    else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
+                                 create.as_table_function->ptr(), context))
+                        required_access.push_back(std::move(*access));
+                }
             }
 
             if (restore_settings.shouldRestoreTableData() && table_info.has_data)
@@ -520,6 +513,71 @@ AccessEntitiesToRestore RestorerFromBackup::getAccessEntitiesToRestore(const Str
     }
 
     return entities;
+}
+
+void RestorerFromBackup::checkSettingsOfAccessEntitiesToRestore() const
+{
+    std::lock_guard lock{mutex};
+    if (!access_restorer)
+        return;
+
+    auto & access_control = context->getAccessControl();
+
+    /// References must be resolved by name first: the backup's UUIDs are unknown here, and a profile the check cannot read is skipped.
+    auto restorer_copy = access_restorer->makeCopyForChecking();
+    restorer_copy.generateRandomIDsAndResolveDependencies(access_control);
+
+    /// An entity existing here may not exist on another host of `RESTORE ON CLUSTER`, so it is checked too.
+    auto entities = restorer_copy.getEntitiesFromBackup();
+    for (const auto & [id, entity] : entities)
+    {
+        if (const auto * user = typeid_cast<const User *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{user->settings}, SettingSource::USER);
+        else if (const auto * role = typeid_cast<const Role *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{role->settings}, SettingSource::ROLE);
+        else if (const auto * profile = typeid_cast<const SettingsProfile *>(entity.get()))
+            context->checkSettingsConstraints(AlterSettingsProfileElements{profile->elements}, SettingSource::PROFILE);
+    }
+
+    if (restore_settings.create_access != RestoreAccessCreationMode::kReplace)
+        return;
+
+    /// Profiles restored by this `RESTORE` are not readable yet, so they are substituted by their elements.
+    std::unordered_map<UUID, SettingsProfilePtr> restored_profiles;
+    for (const auto & [id, entity] : entities)
+    {
+        if (auto profile = typeid_cast<SettingsProfilePtr>(entity))
+            restored_profiles.emplace(id, profile);
+    }
+    auto get_profile = [&](const UUID & profile_id) -> SettingsProfilePtr
+    {
+        auto it = restored_profiles.find(profile_id);
+        return (it != restored_profiles.end()) ? it->second : access_control.tryRead<SettingsProfile>(profile_id);
+    };
+    auto substitute = [&](SettingsProfileElements & elements)
+    {
+        std::vector<UUID> profiles;
+        std::vector<UUID> substituted_profiles;
+        std::unordered_map<UUID, String> names_of_substituted_profiles;
+        substituteProfiles(elements, get_profile, profiles, substituted_profiles, names_of_substituted_profiles);
+    };
+
+    std::vector<AccessEntityPtr> new_entities;
+    for (const auto & [id, entity] : entities)
+    {
+        auto new_entity = entity->clone();
+        if (auto * user = typeid_cast<User *>(new_entity.get()))
+            substitute(user->settings);
+        else if (auto * role = typeid_cast<Role *>(new_entity.get()))
+            substitute(role->settings);
+        else if (auto * profile = typeid_cast<SettingsProfile *>(new_entity.get()))
+            substitute(profile->elements);
+        else
+            continue;
+        new_entities.push_back(new_entity);
+    }
+
+    context->checkSettingsConstraintsForOverwrite(new_entities, access_control.getStorageForRestore()->getStorageName());
 }
 
 void RestorerFromBackup::createAndCheckDatabases()
@@ -665,11 +723,6 @@ void RestorerFromBackup::createDatabase(const String & database_name) const
         auto create_query_context = Context::createCopy(context);
         create_query_context->setSetting("allow_deprecated_database_ordinary", 1);
 
-        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
-        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
-        /// (the restore process is working in the background).
-        create_query_context->setProgressCallback(nullptr);
-
 #if CLICKHOUSE_CLOUD
         if (shared_catalog && SharedDatabaseCatalog::instance().shouldRestoreDatabase(create_database_query))
         {
@@ -743,51 +796,6 @@ void RestorerFromBackup::checkDatabase(const String & database_name)
         e.addMessage("While checking database {}", backQuoteIfNeed(database_name));
         throw;
     }
-}
-
-String RestorerFromBackup::findNamedCollectionsDataPathInBackup() const
-{
-    std::lock_guard lock{mutex};
-    for (const auto & [table_name, table_info] : table_infos)
-    {
-        if (isSystemNamedCollectionsTableName(table_name) && table_info.has_data)
-        {
-            if (table_info.partitions)
-                throw Exception(
-                    ErrorCodes::CANNOT_RESTORE_TABLE,
-                    "Cannot restore the `system.named_collections` table with a PARTITIONS clause: "
-                    "it doesn't support partitions");
-
-            return table_info.data_path_in_backup;
-        }
-    }
-    return {};
-}
-
-void RestorerFromBackup::registerNamedCollectionsForRestore()
-{
-    /// The initiating host of a RESTORE ON CLUSTER query checks access rights through a restorer
-    /// without a coordination (see BackupsWorker) and restores nothing, so it registers nothing.
-    if (!restore_coordination || !restore_settings.shouldRestoreNamedCollections())
-        return;
-
-    String data_path_in_backup = findNamedCollectionsDataPathInBackup();
-    if (data_path_in_backup.empty())
-        return;
-
-    DB::registerNamedCollectionsDirForRestore(*this, data_path_in_backup);
-}
-
-void RestorerFromBackup::restoreNamedCollections()
-{
-    if (!restore_settings.shouldRestoreNamedCollections())
-        return;
-
-    /// The data path is empty when this host's part of the backup holds no named collections, but
-    /// a host sharing a replicated storage with this one may still restore the collections of its
-    /// own part, and then this host has to reload them after the stage barrier; the return value
-    /// covers both.
-    named_collections_restored = DB::restoreNamedCollections(*this, findNamedCollectionsDataPathInBackup());
 }
 
 void RestorerFromBackup::applyCustomStoragePolicy(ASTPtr query_ptr)
@@ -1035,11 +1043,6 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         create_query_context->setSnapshotMountProvenanceToPersist(snapshot_mount_provenance);
 #endif
 
-        /// We shouldn't use the progress callback copied from the restore context because it was originally set in a
-        /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
-        /// (the restore process is working in the background).
-        create_query_context->setProgressCallback(nullptr);
-
         /// Execute CREATE TABLE query (we call IDatabase::createTableRestoredFromBackup() to allow the database to do some
         /// database-specific things).
         database->createTableRestoredFromBackup(
@@ -1142,12 +1145,6 @@ void RestorerFromBackup::insertDataToTable(const QualifiedTableName & table_name
     {
         if (!restore_settings.shouldRestoreFunctions())
             return;
-    }
-    else if (isSystemNamedCollectionsTableName(table_name))
-    {
-        /// Named collections were already restored before the databases and tables were created
-        /// (see restoreNamedCollections), don't restore them twice.
-        return;
     }
     else if (!restore_settings.shouldRestoreTableData())
     {

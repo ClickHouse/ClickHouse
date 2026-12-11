@@ -29,7 +29,6 @@ namespace Setting
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 max_bytes_before_external_group_by;
     extern const SettingsDouble max_bytes_ratio_before_external_group_by;
-    extern const SettingsUInt64 min_bytes_before_external_group_by;
     extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsMaxThreads max_threads;
     extern const SettingsUInt64 min_count_to_compile_aggregate_expression;
@@ -151,7 +150,6 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         /*group_by_two_level_threshold_bytes*/ 0,
         Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
             settings[Setting::max_bytes_before_external_group_by], settings[Setting::max_bytes_ratio_before_external_group_by]),
-        settings[Setting::min_bytes_before_external_group_by],
         settings[Setting::empty_result_for_aggregation_by_empty_set],
         storage_.getContext()->getTempDataOnDisk(),
         settings[Setting::max_threads],
@@ -171,7 +169,6 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         /* enable_adaptive_aggregator */ false,
         /* adaptive_aggregator_freeze_threshold */ 0,
         /* adaptive_aggregator_freeze_threshold_bytes */ 0,
-        /* adaptive_aggregator_disable_thaw */ false,
         /* use_aggregation_memory_tracker */ true);
 
     aggregator = std::make_unique<Aggregator>(header, params);
@@ -208,17 +205,6 @@ void TTLAggregationAlgorithm::execute(Block & block)
         PaddedPODArray<Int64> timestamps;
         extractTimestamps(ttl_column.get(), timestamps);
 
-        /// Resolve columns by name once per block, not once per row.
-        std::vector<const IColumn *> key_columns_in_block;
-        key_columns_in_block.reserve(description.group_by_keys.size());
-        for (const auto & key_column : description.group_by_keys)
-            key_columns_in_block.push_back(block.getByName(key_column).column.get());
-
-        std::vector<std::pair<const IColumn *, size_t>> columns_in_block_and_header;
-        columns_in_block_and_header.reserve(column_names.size());
-        for (const auto & name : column_names)
-            columns_in_block_and_header.emplace_back(block.getByName(name).column.get(), header.getPositionByName(name));
-
         size_t rows_aggregated = 0;
         size_t current_key_start = 0;
         size_t rows_with_current_key = 0;
@@ -230,9 +216,10 @@ void TTLAggregationAlgorithm::execute(Block & block)
             bool ttl_expired = isTTLExpired(cur_ttl) && where_filter_passed;
 
             bool same_as_current = true;
-            for (size_t j = 0; j < key_columns_in_block.size(); ++j)
+            for (size_t j = 0; j < description.group_by_keys.size(); ++j)
             {
-                const IColumn * values_column = key_columns_in_block[j];
+                const String & key_column = description.group_by_keys[j];
+                const IColumn * values_column = block.getByName(key_column).column.get();
                 if (!same_as_current || (*values_column)[i] != current_key_value[j])
                 {
                     values_column->get(i, current_key_value[j]);
@@ -267,13 +254,21 @@ void TTLAggregationAlgorithm::execute(Block & block)
             {
                 ++rows_with_current_key;
                 ++rows_aggregated;
-                for (const auto & [values_column, position] : columns_in_block_and_header)
-                    aggregate_columns[position]->insertFrom(*values_column, i);
+                for (const auto & name : column_names)
+                {
+                    const IColumn * values_column = block.getByName(name).column.get();
+                    auto & column = aggregate_columns[header.getPositionByName(name)];
+                    column->insertFrom(*values_column, i);
+                }
             }
             else
             {
-                for (const auto & [values_column, position] : columns_in_block_and_header)
-                    result_columns[position]->insertFrom(*values_column, i);
+                for (const auto & name : column_names)
+                {
+                    const IColumn * values_column = block.getByName(name).column.get();
+                    auto & column = result_columns[header.getPositionByName(name)];
+                    column->insertFrom(*values_column, i);
+                }
             }
         }
 
@@ -339,9 +334,14 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
                 /// Restore LowCardinality wrappers on SET expression results if needed
                 /// Aggregation strips LowCardinality, but result_columns expects it
                 const auto & result_column_type = header.getByName(it.column_name).type;
+                auto & column_with_type = agg_block.getByName(it.expression_result_column_name);
+
+                /// The expression can be a constant although it has an aggregate function,
+                /// e.g. `max(x) + NULL` or `toTypeName(count())`, while the rows are appended to a full column.
+                column_with_type.column = column_with_type.column->convertToFullColumnIfConst();
+
                 if (result_column_type->lowCardinality())
                 {
-                    auto & column_with_type = agg_block.getByName(it.expression_result_column_name);
                     // Only convert if the column doesn't already have LowCardinality
                     if (!column_with_type.type->lowCardinality())
                     {

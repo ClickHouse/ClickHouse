@@ -5,12 +5,20 @@
 
 #include <base/getThreadId.h>
 #include <base/range.h>
-#include <Common/SipHash.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <algorithm>
 #include <utility>
 #include <filesystem>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 
 namespace fs = std::filesystem;
+
+namespace ProfileEvents
+{
+    extern const Event RuntimeDataflowStatisticsCountedRanges;
+    extern const Event RuntimeDataflowStatisticsInputNanoseconds;
+}
 
 namespace DB
 {
@@ -79,6 +87,10 @@ void MergeTreeReaderStream::init()
     if (!read_settings.local_fs_settings.buffer_size || !read_settings.remote_fs_settings.buffer_size)
         throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read to empty buffer.");
 
+    /// The reader bounds its reads at the right offset of its last mark, see `adjustRightMark`. Knowing it up front
+    /// lets a pipeline stage that reads before the bound is set, such as the encryption header, already use it.
+    const size_t right_offset = getRightOffset(getLastMark(all_mark_ranges));
+
     auto build_read_buffer = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
     {
         ReadPipeline pipeline;
@@ -87,12 +99,11 @@ void MergeTreeReaderStream::init()
             read_settings,
             estimated_sum_mark_range_bytes,
             pipeline);
+        if (right_offset)
+            pipeline.setInitialReadUntilPosition(right_offset);
 
         return pipeline.build();
     };
-
-    /// The same for every part of the table, so that the read streams of a column share decoder statistics.
-    const UInt64 statistics_hint = sipHash64((fs::path(data_part_storage->getFullRootPath()) / (path_prefix + data_file_extension)).string()) | 1;
 
     /// Initialize the objects that shall be used to perform read operations.
     if (!settings.is_compressed)
@@ -110,7 +121,7 @@ void MergeTreeReaderStream::init()
     {
         auto buffer = std::make_unique<CachedCompressedReadBuffer>(
             std::string(fs::path(data_part_storage->getFullPath()) / (path_prefix + data_file_extension)),
-            [this, estimated_sum_mark_range_bytes, read_settings]()
+            [this, estimated_sum_mark_range_bytes, read_settings, right_offset]()
                 -> std::unique_ptr<ReadBufferFromFileBase>
             {
                 auto local_component_guard = Coordination::setCurrentComponent("MergeTreeReaderStream::create_buffer");
@@ -120,6 +131,8 @@ void MergeTreeReaderStream::init()
                     read_settings,
                     estimated_sum_mark_range_bytes,
                     pipeline);
+                if (right_offset)
+                    pipeline.setInitialReadUntilPosition(right_offset);
 
                 return pipeline.build();
             },
@@ -131,7 +144,6 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
-        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();
@@ -147,12 +159,14 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
-        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();
         compressed_data_buffer = static_cast<CompressedReadBufferFromFile *>(read_buffer_holder.get());
     }
+
+    if (compressed_data_buffer)
+        compressed_data_buffer->setRangesReadSink(ranges_read);
 
     announceReadRequestMap();
 
@@ -325,6 +339,173 @@ ReadBuffer * MergeTreeReaderStream::getDataBuffer()
 {
     init();
     return data_buffer;
+}
+
+ReadRangesRegistry::ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatisticsBlock> block_, bool duplicated_)
+    : block(std::move(block_))
+    , duplicated(duplicated_)
+{
+    block->addReadRangesRegistry(this);
+}
+
+ReadRangesRegistry::~ReadRangesRegistry()
+{
+    ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
+    /// Freed here rather than with the members, which are destroyed after the timer. Before leaving the statistics, so
+    /// that a sweep meanwhile can free the ranges too rather than see a charge it can't free.
+    countAndFree();
+    block->removeReadRangesRegistry(this);
+}
+
+void ReadRangesRegistry::countAndFree()
+{
+    size_t bytes = 0;
+    for (auto & shard : shards)
+    {
+        /// Merged and freed after the lock.
+        Ranges ranges;
+        size_t merged = 0;
+        {
+            std::lock_guard lock(shard.mutex);
+            ranges.swap(shard.ranges);
+            merged = std::exchange(shard.merged, 0);
+        }
+        const size_t capacity = ranges.capacity();
+        merge(ranges, merged);
+        for (const auto & range : ranges)
+            bytes += range.end - range.begin;
+        /// Given back shard by shard, so that a sweep makes room for the readers as it goes.
+        Ranges().swap(ranges);
+        block->read_ranges.fetch_sub(capacity, std::memory_order_relaxed);
+    }
+    (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
+}
+
+UInt64 ReadRangesRegistry::getFileKey(UInt64 part, std::string_view file_name)
+{
+    SipHash hash;
+    hash.update(part);
+    hash.update(file_name);
+    return hash.get64();
+}
+
+void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
+{
+    for (auto * file : files)
+    {
+        auto & file_ranges = file->ranges;
+        size_t range_index = 0;
+        while (range_index < file_ranges.size())
+        {
+            const size_t segment = file_ranges[range_index].first >> segment_bits;
+            const size_t segment_end = (segment + 1) << segment_bits;
+            auto & shard = shards[(file->file + segment) % shards.size()];
+            /// The ranges grow only within the limit, or within twice the limit while a sweep frees them. Past it, they
+            /// are counted and freed before going on.
+            size_t over_limit_growth = 0;
+            {
+                std::lock_guard lock(shard.mutex);
+                auto & ranges = shard.ranges;
+                while (range_index < file_ranges.size())
+                {
+                    auto & range = file_ranges[range_index];
+                    if ((range.first >> segment_bits) != segment)
+                        break;
+                    const UInt64 begin = range.first;
+                    const UInt64 end = std::min<UInt64>(range.second, segment_end);
+                    chassert(begin <= end);
+                    /// The rest of a range past the segment goes to the shard of the next one.
+                    const bool split = end < range.second;
+                    /// A file is mostly read on from where its last range ended, or, reading backwards, from where it
+                    /// began. That range is extended in place while it is among the appended ones, which are in no
+                    /// order. Whatever is there now is checked to be a range the new one touches, so a position a
+                    /// merge or a free made stale, or one in another shard, does no harm.
+                    bool extended = false;
+                    if (shard.merged <= file->last_range && file->last_range < ranges.size())
+                    {
+                        auto & last = ranges[file->last_range];
+                        if (last.file == file->file && begin <= last.end && last.begin <= end)
+                        {
+                            last.begin = std::min<UInt64>(last.begin, begin);
+                            last.end = std::max<UInt64>(last.end, end);
+                            extended = true;
+                        }
+                    }
+                    if (!extended)
+                    {
+                        if (ranges.size() == ranges.capacity())
+                        {
+                            /// A full vector doubles its capacity, at least to one range.
+                            const size_t growth = std::max<size_t>(ranges.capacity(), 1);
+                            if (block->readRangesOverLimit(growth))
+                            {
+                                over_limit_growth = growth;
+                                break;
+                            }
+                        }
+                        const size_t capacity_before = ranges.capacity();
+                        file->last_range = ranges.size();
+                        ranges.emplace_back(file->file, begin, end);
+                        /// Charged by the memory the ranges hold, which merging does not give back.
+                        if (ranges.capacity() != capacity_before)
+                            charge(ranges.capacity() - capacity_before);
+                    }
+                    if (split)
+                    {
+                        range.first = end;
+                        break;
+                    }
+                    ++range_index;
+                }
+                /// Merged in bulk, once the appended ranges are twice as many as the merged ones, so that each merge is
+                /// paid for by the ranges appended since the last one. Not as many: after a merge every stream appends
+                /// the continuation of its range once, and these alone must not bring the next merge.
+                if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
+                    merge(ranges, shard.merged);
+            }
+            if (over_limit_growth)
+                block->countAndFreeReadRanges(over_limit_growth);
+        }
+        file_ranges.clear();
+    }
+}
+
+void ReadRangesRegistry::merge(Ranges & ranges, size_t & merged) noexcept
+{
+    if (merged == ranges.size())
+        return;
+
+    const auto appended = ranges.begin() + merged;
+    std::sort(appended, ranges.end());
+    /// Without the memory for a buffer, it merges without one.
+    std::inplace_merge(ranges.begin(), appended, ranges.end());
+
+    size_t last = 0;
+    for (size_t i = 1; i < ranges.size(); ++i)
+    {
+        if (ranges[i].file == ranges[last].file && ranges[i].begin <= ranges[last].end)
+            ranges[last].end = std::max(ranges[last].end, ranges[i].end);
+        else
+            ranges[++last] = ranges[i];
+    }
+    ranges.resize(last + 1);
+    merged = ranges.size();
+}
+
+void ReadRangesRegistry::charge(size_t num_ranges)
+{
+    ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRanges, num_ranges);
+    block->read_ranges.fetch_add(num_ranges, std::memory_order_relaxed);
+}
+
+void MergeTreeReaderStream::setRangesReadSink(CompressedBlockRanges * ranges_read_)
+{
+    if (!settings.is_compressed)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot count the compressed blocks read from a stream of uncompressed data");
+    /// The buffer is created on the first read, see `init`.
+    ranges_read = ranges_read_;
+    if (compressed_data_buffer)
+        compressed_data_buffer->setRangesReadSink(ranges_read);
 }
 
 size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)

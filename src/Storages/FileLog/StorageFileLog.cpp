@@ -141,7 +141,7 @@ private:
             return Pipe(std::make_unique<NullSource>(std::make_shared<const Block>(header)));
         }
 
-        auto modified_context = Context::createCopy(file_log.filelog_context);
+        auto modified_context = configureContext(getContext());
 
         auto max_streams_number = std::min<UInt64>((*file_log.filelog_settings)[FileLogSetting::max_threads], file_log.file_infos.file_names.size());
 
@@ -920,6 +920,10 @@ bool StorageFileLog::streamToViews()
 
     auto new_context = Context::createCopy(filelog_context);
 
+    /// The files are consumed here without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    /// A direct `SELECT` is another matter: it reads the files with the context of the query, with the access rights of its user.
+    new_context->forbidExpressionsInInputData();
+
     /// Create a fresh query context from filelog_context, discarding any caches attached to the previous context to
     /// ensure no stale state is reused.
     new_context->makeQueryContext();
@@ -1104,7 +1108,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 Engine arguments:
 
 - `path_to_logs` – Path to log files to subscribe. It can be path to a directory with log files or to a single log file. A relative path is resolved against the `user_files_path` directory, like in the [file](/reference/functions/table-functions/file) table function; a relative path that is already inside `user_files_path` from the working directory of the server (for example, `user_files/my_app/app.log` when the server runs in its data directory, as in the official Docker image) keeps that meaning. The file name in the path can have [globs](/reference/functions/table-functions/file#globs-in-path) (`*`, `?`, `{abc,def}`, `{N..M}`) to read only the matching files of the directory, see [Selecting files with globs](#selecting-files-with-globs). Note that ClickHouse allows only paths inside `user_files` directory.
-- `format_name` - Record format. Note that FileLog process each line in a file as a separate record and not all data formats are suitable for it. A line is read once it ends with a newline, so a last line that is still being written is read on a later poll, after it is completed.
+- `format_name` - Record format. Note that FileLog process each line in a file as a separate record and not all data formats are suitable for it.
 
 Optional parameters:
 

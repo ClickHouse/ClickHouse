@@ -4,6 +4,7 @@
 #include <Compression/ICompressionCodec.h>
 #include <IO/BufferBase.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <city.h>
 
 
@@ -12,6 +13,9 @@ namespace DB
 
 class Exception;
 class ReadBuffer;
+
+/// Ranges in a file, [begin, end), of compressed blocks.
+using CompressedBlockRanges = VectorWithMemoryTracking<std::pair<size_t, size_t>>;
 
 /** Basic functionality for implementation of
   *  CompressedReadBuffer, CompressedReadBufferFromFile and CachedCompressedReadBuffer.
@@ -40,8 +44,6 @@ protected:
     /// Report decompression errors as CANNOT_DECOMPRESS, not CORRUPTED_DATA
     bool external_data;
 
-    UInt64 statistics_hint = 0;
-
     /// Read compressed data into compressed_buffer. Get size of decompressed data from block header. Checksum if need.
     ///
     /// If always_copy is true then even if the compressed block is already stored in compressed_in.buffer()
@@ -61,6 +63,23 @@ protected:
     /// Adds diagnostics to the error message.
     void addDiagnostics(Exception & e) const;
 
+    /// See `setRangesReadSink`. Maintained by the buffers that read from a file.
+    CompressedBlockRanges * ranges_read = nullptr;
+
+    /// A block that touches the last range extends it instead of taking a range of its own: one that follows it,
+    /// from reading on, one that precedes it, from reading backwards, or one inside it, from loading a block again.
+    void recordBlockRead(size_t begin, size_t end)
+    {
+        if (!ranges_read->empty() && begin <= ranges_read->back().second && ranges_read->back().first <= end)
+        {
+            auto & last = ranges_read->back();
+            last.first = std::min(last.first, begin);
+            last.second = std::max(last.second, end);
+        }
+        else
+            ranges_read->emplace_back(begin, end);
+    }
+
 public:
     /// 'compressed_in' could be initialized lazily, but before first call of 'readCompressedData'.
     explicit CompressedReadBufferBase(ReadBuffer * in = nullptr, bool allow_different_codecs_ = false, bool external_data_ = false);
@@ -75,8 +94,9 @@ public:
         disable_checksum = true;
     }
 
-    /// Identifies the column this buffer reads, see LZ4StatisticsHint.h.
-    void setStatisticsHint(UInt64 hint) { statistics_hint = hint; }
+    /// Makes the buffer append the range in the file, [offset, offset + compressed size with the header and the checksum),
+    /// of every block it decompresses or takes decompressed from a cache, every time it loads it. `nullptr` stops it.
+    void setRangesReadSink(CompressedBlockRanges * ranges_read_) { ranges_read = ranges_read_; }
 
     /// Some compressed read buffer can do useful seek operation
     virtual void seek(size_t /* offset_in_compressed_file */, size_t /* offset_in_decompressed_block */);

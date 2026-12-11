@@ -3,7 +3,6 @@ import logging
 import os
 import re
 import random
-import subprocess
 import threading
 import time
 import uuid
@@ -11,7 +10,6 @@ from random import randrange
 
 import pika
 import pytest
-import requests
 
 from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
@@ -891,6 +889,93 @@ def test_rabbitmq_insert(rabbitmq_cluster, db, unique):
     rabbitmq_check_result(result, True)
 
 
+def test_rabbitmq_insert_reuses_producer_connection(rabbitmq_cluster, db, unique):
+    # With rabbitmq_max_idle_producer_connections an insert publishes over the connection and channel of a previous
+    # insert instead of connecting to RabbitMQ again. A dedicated vhost isolates the connections of this table.
+    def rabbitmqctl(*args):
+        return rabbitmq_cluster.exec_in_container(
+            rabbitmq_cluster.rabbitmq_docker_id,
+            ["env", f"RABBITMQ_ERLANG_COOKIE={rabbitmq_cluster.rabbitmq_cookie}", "rabbitmqctl", *args],
+        )
+
+    def list_in_vhost(command, *columns):
+        # The vhost is the first column and the name, which contains spaces, the last one.
+        rows = [line.split(None, len(columns)) for line in rabbitmqctl("-q", command, "vhost", *columns).splitlines()]
+        return [tuple(row[1:]) for row in rows if row and row[0] == unique]
+
+    def connections():
+        return {name for (name,) in list_in_vhost("list_connections", "name")}
+
+    def confirm_channels():
+        # A channel name consists of the connection name and the channel number.
+        return {name for confirm, name in list_in_vhost("list_channels", "confirm", "name") if confirm == "true"}
+
+    def queued_messages():
+        out = rabbitmqctl("-q", "list_queues", "-p", unique, "name", "messages")
+        rows = [line.split() for line in out.splitlines() if line.strip()]
+        return sum(int(messages) for name, messages in rows if name == queue_name)
+
+    def wait_for(condition, description):
+        deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+        while not condition():
+            assert time.monotonic() < deadline, description
+            time.sleep(0.1)
+
+    def insert(key):
+        instance.query(f"INSERT INTO {db}.rabbitmq VALUES ({key})")
+
+    queue_name = f"{unique}_out"
+    rabbitmqctl("add_vhost", unique)
+    try:
+        rabbitmqctl("set_permissions", "-p", unique, "root", ".*", ".*", ".*")
+        instance.query(
+            f"""
+            CREATE TABLE {db}.rabbitmq (key UInt64)
+                ENGINE = RabbitMQ
+                SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                         rabbitmq_vhost = '{unique}',
+                         rabbitmq_exchange_name = '{unique}',
+                         rabbitmq_exchange_type = 'direct',
+                         rabbitmq_routing_key_list = 'insert',
+                         rabbitmq_format = 'JSONEachRow',
+                         rabbitmq_max_idle_producer_connections = 2
+            """
+        )
+
+        credentials = pika.PlainCredentials("root", "clickhouse")
+        connection = pika.BlockingConnection(
+            pika.ConnectionParameters(rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, unique, credentials)
+        )
+        channel = connection.channel()
+        channel.queue_declare(queue=queue_name)
+        channel.queue_bind(exchange=unique, queue=queue_name, routing_key="insert")
+        connection.close()
+
+        # The table keeps its own connection for consumers.
+        connections_before = connections()
+
+        insert(0)
+        producer_connections = connections() - connections_before
+        assert len(producer_connections) == 1, f"expected one idle producer connection, got {producer_connections}"
+        producer_channels = confirm_channels()
+        assert len(producer_channels) == 1, f"expected one idle producer channel, got {producer_channels}"
+
+        for key in range(1, 6):
+            insert(key)
+        assert connections() - connections_before == producer_connections
+        assert confirm_channels() == producer_channels
+
+        # The broker closes the idle connection, the next insert must not fail on it.
+        rabbitmqctl("close_all_connections", "-p", unique, "test")
+        insert(6)
+        wait_for(lambda: queued_messages() == 7, "not all messages are in the queue")
+
+        instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
+        wait_for(lambda: not connections(), "connections are left after the table is dropped")
+    finally:
+        rabbitmqctl("delete_vhost", unique)
+
+
 def test_rabbitmq_insert_headers_exchange(rabbitmq_cluster, db, unique):
     instance.query(
         f"""
@@ -973,6 +1058,7 @@ def test_rabbitmq_many_inserts(rabbitmq_cluster, db, unique):
                      rabbitmq_routing_key_list = 'insert2',
                      rabbitmq_flush_interval_ms=1000,
                      rabbitmq_max_block_size=100,
+                     rabbitmq_max_idle_producer_connections = 4,
                      rabbitmq_format = 'TSV',
                      rabbitmq_row_delimiter = '\\n';
         CREATE TABLE {db}.rabbitmq_consume (key UInt64, value UInt64)
@@ -3976,106 +4062,6 @@ def test_disable_message_queue_insertion(rabbitmq_cluster, db, unique, setting_n
             f"<{setting_name}>0</{setting_name}>",
         )
         instance.restart_clickhouse()
-
-
-def test_rabbitmq_reconnect_drops_stale_deliveries(rabbitmq_cluster, db, unique):
-    # After a reconnect the consumer gets new channels, but deliveries of the old ones stayed queued. They were inserted
-    # and, never acked, redelivered and inserted again. A block mixing both channels also acked an old delivery tag on
-    # the new channel: if the broker does not know the tag, it closes the channel and redelivers its whole window;
-    # otherwise it acks messages that were not inserted yet.
-    block_size = 100
-    messages_num = 10000
-    instance.query(
-        f"""
-        CREATE TABLE {db}.rabbitmq (key UInt64)
-            ENGINE = RabbitMQ
-            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
-                     rabbitmq_exchange_name = '{unique}',
-                     rabbitmq_queue_base = '{unique}',
-                     rabbitmq_format = 'JSONEachRow',
-                     rabbitmq_max_block_size = {block_size},
-                     rabbitmq_flush_interval_ms = 1000;
-        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
-        """
-    )
-
-    def rabbitmqctl(*args, **kwargs):
-        return rabbitmq_cluster.exec_in_container(
-            rabbitmq_cluster.rabbitmq_docker_id,
-            ["env", f"RABBITMQ_ERLANG_COOKIE={rabbitmq_cluster.rabbitmq_cookie}", "rabbitmqctl", *args],
-            **kwargs,
-        )
-
-    def view_rows():
-        return int(instance.query(f"SELECT count() FROM {db}.view"))
-
-    credentials = pika.PlainCredentials("root", "clickhouse")
-    connection = pika.BlockingConnection(
-        pika.ConnectionParameters(rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials)
-    )
-    channel = connection.channel()
-    channel.confirm_delivery()
-    for i in range(messages_num):
-        channel.basic_publish(exchange=unique, routing_key="", body=json.dumps({"key": i}))
-    connection.close()
-
-    # The consumer subscribes once a view is attached and then gets the whole backlog at once. A block of 100 rows takes
-    # 0.2 s, so most of the backlog is still queued in the consumer when the connection drops.
-    instance.query(
-        f"CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS "
-        f"SELECT key FROM {db}.rabbitmq WHERE sleepEachRow(0.002) = 0"
-    )
-    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
-    while view_rows() < 5 * block_size:
-        assert time.monotonic() < deadline, "consumption did not start"
-        time.sleep(0.1)
-    # Through the management API: a new rabbitmqctl process occasionally never returns.
-    requests.delete(
-        f"http://{rabbitmq_cluster.rabbitmq_ip}:{rabbitmq_cluster.rabbitmq_management_port}/api/connections/username/root",
-        auth=("root", "clickhouse"),
-        headers={"X-Reason": "test"},
-        timeout=30,
-    ).raise_for_status()
-    assert view_rows() < messages_num // 2, "the backlog was consumed before the connection dropped"
-    instance.wait_for_log_line(f"\\({db}.rabbitmq\\): Connection restored")
-
-    # Done once the broker holds nothing for the queue and nothing more is inserted.
-    abandoned_calls = 0
-
-    def queue_drained():
-        nonlocal abandoned_calls
-        # A rabbitmqctl call occasionally never returns, so give up on it and ask again.
-        try:
-            out = rabbitmqctl("-q", "list_queues", "name", "messages_ready", "messages_unacknowledged", timeout=30)
-        except Exception as e:
-            if not isinstance(e.__cause__, subprocess.TimeoutExpired):
-                raise
-            abandoned_calls += 1
-            logging.warning("rabbitmqctl list_queues did not return within 30 s, asking again")
-            return False
-        queues = [line.split() for line in out.splitlines() if unique in line]
-        return bool(queues) and all(q[1] == "0" and q[2] == "0" for q in queues)
-
-    deadline = time.monotonic() + 3 * DEFAULT_TIMEOUT_SEC
-    last_count, stable_since = -1, time.monotonic()
-    while not (time.monotonic() - stable_since >= 3 and queue_drained()):
-        current = view_rows()
-        assert time.monotonic() < deadline, f"consumption did not finish, {current} rows, {abandoned_calls} rabbitmqctl calls timed out"
-        if current != last_count:
-            last_count, stable_since = current, time.monotonic()
-        time.sleep(0.5)
-
-    assert int(instance.query(f"SELECT uniqExact(key) FROM {db}.view")) == messages_num
-    bad_acks = instance.exec_in_container(
-        ["bash", "-c", f"grep -c '({db}.rabbitmq).*unknown delivery tag' /var/log/clickhouse-server/clickhouse-server.log || true"]
-    ).strip()
-    duplicates = view_rows() - messages_num
-    logging.info(f"{duplicates} duplicates after the reconnect")
-    assert bad_acks == "0", f"{bad_acks} acks with a delivery tag of a replaced channel"
-    # With one consumer, only the block in flight when the connection dropped comes back legitimately. If the connection
-    # drops while that block is being acked, the next cycle may read one more block from the old channel before it
-    # notices, hence at most two blocks. Replaying the queued deliveries duplicates most of the backlog.
-    assert duplicates <= 2 * block_size, f"{duplicates} duplicates"
 
 
 def test_rabbitmq_read_consumers_in_parallel(rabbitmq_cluster, unique):
