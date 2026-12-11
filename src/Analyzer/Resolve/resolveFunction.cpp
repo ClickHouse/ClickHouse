@@ -1822,6 +1822,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     bool is_special_function_dict_get = false;
     bool is_special_function_assign_centroid = false;
     bool is_special_function_join_get = false;
+    /// The table name of `joinGet` was written in the identifier syntax with quoted parts, see below.
+    bool join_get_name_in_identifier_syntax = false;
     bool is_special_function_exists = false;
     bool is_special_function_if = false;
     bool is_special_function_multi_if = false;
@@ -1953,7 +1955,23 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     name_parts, [](const IdentifierPart & part) { return part.quote == IdentifierPartQuote::DoubleQuoted; });
                 if (has_double_quoted_part)
                 {
+                    join_get_name_in_identifier_syntax = true;
                     table_or_dictionary_name.clear();
+
+                    /// Bind an unqualified name to the current database here, in the identifier syntax, like
+                    /// `StorageJoin::qualifyTableNameWithDatabase` does below for a plain name (see the comment there).
+                    if (name_parts.size() == 1
+                        && (function_name == "joinGet" || function_name == "joinGetOrNull")
+                        && scope.context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
+                    {
+                        const auto current_database = scope.context->getCurrentDatabase();
+                        StorageID id_in_query("", name_parts.front().spelling);
+                        id_in_query.table_name_quote = name_parts.front().quote;
+                        auto storage_id = scope.context->tryResolveStorageID(id_in_query);
+                        if (!current_database.empty() && storage_id && storage_id.database_name == current_database)
+                            table_or_dictionary_name = backQuote(current_database);
+                    }
+
                     for (const auto & part : name_parts)
                     {
                         if (!table_or_dictionary_name.empty())
@@ -2593,7 +2611,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       */
     /// Not on a secondary query for `joinGet`: its column and set names must match the sender's, which can be an older server.
     const bool bind_join_get_name = is_special_function_join_get && (function_name == "joinGet" || function_name == "joinGetOrNull")
-        && scope.context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY;
+        && scope.context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY
+        && !join_get_name_in_identifier_syntax; /// Bound already, above.
     if (is_special_function_dict_get || is_special_function_assign_centroid || bind_join_get_name)
     {
         const size_t name_position = is_special_function_assign_centroid ? 1 : 0;
