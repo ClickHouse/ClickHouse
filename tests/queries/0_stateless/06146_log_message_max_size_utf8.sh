@@ -21,4 +21,4 @@ ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS text_log"
 ${CLICKHOUSE_CLIENT} -q "
     SELECT count(), min(isValidUTF8(message)), max(length(message)) <= 1048576
     FROM system.text_log
-    WHERE event_date >= yesterday() AND query_id LIKE '${CLICKHOUSE_DATABASE}_utf8_%' AND logger_name = 'executeQuery' AND length(message) > 500000"
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id LIKE '${CLICKHOUSE_DATABASE}_utf8_%' AND logger_name = 'executeQuery' AND length(message) > 500000"

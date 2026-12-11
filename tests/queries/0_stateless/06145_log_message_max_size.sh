@@ -22,4 +22,4 @@ ${CLICKHOUSE_CLIENT} -q "
         max(length(message)) <= 1048576,
         countIf(message LIKE '%truncated%') > 0
     FROM system.text_log
-    WHERE event_date >= yesterday() AND query_id = '$query_id' AND logger_name = 'executeQuery' AND length(message) > 500000"
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$query_id' AND logger_name = 'executeQuery' AND length(message) > 500000"

@@ -597,6 +597,7 @@ void OwnAsyncSplitChannel::log(const Poco::Message & msg)
     }
     catch (...)
     {
+        /// Ok: the error is reported to stderr.
         reportFailedToAddToLogQueue();
     }
 }
@@ -688,6 +689,7 @@ void OwnAsyncSplitChannel::logImpl(Poco::Message && msg, bool is_masked_and_cut)
     }
     catch (...)
     {
+        /// Ok: the error is reported to stderr.
         reportFailedToAddToLogQueue();
     }
 }
