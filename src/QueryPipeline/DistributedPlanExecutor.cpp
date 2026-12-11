@@ -17,6 +17,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
+#include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation.h>
@@ -634,7 +635,7 @@ private:
     ExchangeLookupPtr streaming_exchange_lookup;
 };
 
-/// Cleans up temporary files produced by distributed query execution.
+/// Removes the temporary files of a distributed query when the query pipeline is destroyed.
 class TemporaryFilesInObjectStorageCleaner : public ICustomResourceHolder
 {
 public:
@@ -648,28 +649,17 @@ public:
 
     ~TemporaryFilesInObjectStorageCleaner() override
     {
-        /// TODO: add them to some background cleanup queue to avoid garbage in case of exceptions?
         try
         {
-            cleanup();
+            StoredObjects objects;
+            for (const auto & file_name : temporary_files)
+                objects.emplace_back(object_storage_path + "/" + file_name, file_name);
+            DistributedQueryTemporaryFilesRemover::instance().remove(object_storage, object_storage_path, std::move(objects));
         }
         catch (...)
         {
             tryLogCurrentException(__PRETTY_FUNCTION__);
         }
-    }
-
-    void cleanup()
-    {
-        StoredObjects all_objects;
-        for (const auto & file_name : temporary_files)
-        {
-            StoredObject object(object_storage_path + "/" + file_name, file_name);
-            all_objects.emplace_back(std::move(object));
-        }
-        LOG_TRACE(getLogger("TemporaryFilesInObjectStorageCleaner"), "Removing temporary files at path {} : [{}]",
-            object_storage_path, fmt::join(temporary_files, ", "));
-        object_storage->removeObjectsIfExist(all_objects);
     }
 
 private:
@@ -1130,17 +1120,26 @@ static String getTemporaryFilesPath(const String & unique_temp_file_path, Contex
     return unique_temp_file_path;
 }
 
+/// All queries share one object storage, so one removal request can hold the files of several queries. It is made
+/// with the global context: the settings of one query must not change the storage of the other queries.
+/// The global context also owns it. A global variable must not: it would be destroyed at exit, after the AWS SDK
+/// is shut down, and the storage can be S3.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context)
 {
     const auto & config = context->getConfigRef();
     String config_prefix = "distributed_query.temporary_files_storage";
     String object_storage_path = getTemporaryFilesPath(unique_temp_file_path, context);
-    if (config.has(config_prefix))
+    if (!config.has(config_prefix))
+        return {nullptr, object_storage_path};
+
+    auto global_context = context->getGlobalContext();
+    auto object_storage = global_context->getOrCreateDistributedQueryTemporaryFilesStorage([&]
     {
-        ObjectStoragePtr object_storage = ObjectStorageFactory::instance().create("distributed_query_temp_files", config, config_prefix, context, /*run_access_check=*/true, /*run_local_paths_check=*/false, RemoteHostFilterCheck::None);
-        return {object_storage, object_storage_path};
-    }
-    return {nullptr, object_storage_path};
+        return ObjectStorageFactory::instance().create(
+            "distributed_query_temp_files", config, config_prefix, global_context,
+            /*run_access_check=*/true, /*run_local_paths_check=*/false, RemoteHostFilterCheck::None);
+    });
+    return {object_storage, object_storage_path};
 }
 
 /// `initial_query_id` is shared by every fragment of a plan, and is empty when the client itself sent a secondary query.
