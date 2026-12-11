@@ -169,7 +169,6 @@ public:
 
     ~QueueUsage() { release(); }
 
-    /// Stops counting the table.
     void release() noexcept
     {
         auto & users = getUsers();
@@ -177,7 +176,6 @@ public:
         releaseLocked(users);
     }
 
-    /// Whether a table of this server uses the queue.
     bool isUsed(std::string_view queue) const
     {
         const Key * key = findKey(queue);
@@ -188,8 +186,7 @@ public:
         return users.count.contains(*key);
     }
 
-    /// If no table of this server uses the queue and no table deletes it yet, the queue is marked as being deleted until
-    /// `finishDeletion`.
+    /// Marks the queue as being deleted until `finishDeletion`, unless a table of this server uses or deletes it.
     bool tryStartDeletion(std::string_view queue)
     {
         const Key * key = findKey(queue);
@@ -216,8 +213,7 @@ public:
     }
 
 private:
-    /// The virtual host and the name of the queue, not the broker address: tables that reach one broker through
-    /// different host names share its queues.
+    /// The virtual host and the queue name, not the broker address: one broker can be reached through different host names.
     using Key = std::tuple<StringWithMemoryTracking, StringWithMemoryTracking>;
 
     struct Entry
