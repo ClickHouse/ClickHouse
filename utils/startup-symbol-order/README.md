@@ -2,8 +2,8 @@
 
 The link of the `clickhouse` binary places the functions that it executes at startup and in a few common queries next
 to each other, in the order of their first execution (see `ENABLE_STARTUP_SYMBOL_ORDER_TRACING` in
-`programs/CMakeLists.txt`). It is on by default in the builds with ThinLTO that run on the platform that they are for,
-like the release builds of CI.
+`programs/CMakeLists.txt`). It is off by default; the release builds of CI enable it. The build has to run on the
+platform that it is for, because it runs the binary.
 
 Why: a cold start of the binary (the executable not in the page cache, e.g. after a reboot, on a new machine,
 or with a network disk) reads it from disk by page faults. Without the ordering, the functions that run at
@@ -18,9 +18,10 @@ instruction TLB on small blocks.
 
 `link.py` is the link launcher of the `clickhouse` target. It links the binary, runs `generate.py` on it, and runs
 the same link command again: the command reads the list of the functions with `--symbol-ordering-file` from a file in
-the build directory, which `generate.py` has rewritten in between. The second link takes the native objects of
-ThinLTO from the cache of the first one, so in a build with ThinLTO it takes about a minute and a half, and the trace
-about ten seconds.
+the build directory, which `generate.py` has rewritten in between; for the build system, the list is a byproduct of the
+link. The second link takes the native objects of ThinLTO from the cache of the first one, so in a build with ThinLTO it
+takes about a minute and a half, and the trace about ten seconds. If the trace or the second link fails, `link.py`
+removes the binary of the first link.
 
 The list comes from the binary that it orders, because `--symbol-ordering-file` needs the exact names of the
 functions, and other builds name and inline functions differently:
