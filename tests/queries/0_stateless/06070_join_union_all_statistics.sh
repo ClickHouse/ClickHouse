@@ -62,7 +62,7 @@ if grep -q 'union_input\[cache~' <<< "$cold_plan"; then
 fi
 echo "cold UNION ALL statistics OK"
 
-query_id="06070_join_union_all_statistics_optimized"
+query_id="06070_join_union_all_statistics_optimized_${CLICKHOUSE_DATABASE}"
 $CLICKHOUSE_CLIENT -nq "$query" > /dev/null
 $CLICKHOUSE_CLIENT --query_id="$query_id" -nq "$query" > /dev/null
 
