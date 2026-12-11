@@ -62,6 +62,9 @@ namespace impl
       * The dictionary does not take more memory with it: an interval is stored along with an index of 8 bytes,
       * so its two bounds are padded to 8 bytes if they are shorter.
       *
+      * A range of a 512-bit type (`Int512`, `UInt512`, `Decimal512`) is not supported: these types are too rare
+      * to compile the dictionary for one more stored type. `DictionaryStructure` refuses such a range.
+      *
       * This is an array of the stored values of a column of the range.
       */
     using RangeStorageValues = std::variant<
@@ -81,7 +84,7 @@ namespace impl
     /// `column_description` is for the message of the exception, as well as `dictionary`.
     RangeStorageValues toRangeStorageValues(
         const IColumn & column,
-        const NullMap * null_map,
+        std::optional<NullMapView> null_map,
         bool null_is_greatest,
         const DataTypePtr & range_type,
         const IDictionary & dictionary,
@@ -200,16 +203,19 @@ private:
             AttributeContainerType<UInt64>,
             AttributeContainerType<UInt128>,
             AttributeContainerType<UInt256>,
+            AttributeContainerType<UInt512>,
             AttributeContainerType<Int8>,
             AttributeContainerType<Int16>,
             AttributeContainerType<Int32>,
             AttributeContainerType<Int64>,
             AttributeContainerType<Int128>,
             AttributeContainerType<Int256>,
+            AttributeContainerType<Int512>,
             AttributeContainerType<Decimal32>,
             AttributeContainerType<Decimal64>,
             AttributeContainerType<Decimal128>,
             AttributeContainerType<Decimal256>,
+            AttributeContainerType<Decimal512>,
             AttributeContainerType<DateTime64>,
             AttributeContainerType<Time64>,
             AttributeContainerType<Float32>,
@@ -505,7 +511,7 @@ ColumnUInt8::Ptr RangeHashedDictionary<dictionary_key_type>::hasKeys(const Colum
     size_t keys_found = 0;
 
     const auto range_values = impl::toRangeStorageValues(
-        *range_column_updated, nullptr, false, dict_struct.range_min->type, *this, "range");
+        *range_column_updated, std::nullopt, false, dict_struct.range_min->type, *this, "range");
 
     std::visit([&](const auto & key_attribute_container)
     {
@@ -553,7 +559,7 @@ size_t RangeHashedDictionary<dictionary_key_type>::findValueIndexes(const Column
     const size_t keys_size = keys_extractor.getKeysSize();
     value_indexes.resize(keys_size);
 
-    const auto range_values = impl::toRangeStorageValues(*range_column, nullptr, false, dict_struct.range_min->type, *this, "range");
+    const auto range_values = impl::toRangeStorageValues(*range_column, std::nullopt, false, dict_struct.range_min->type, *this, "range");
 
     std::visit(
         [&](const auto & key_attribute_container)
@@ -881,19 +887,19 @@ void RangeHashedDictionary<dictionary_key_type>::blockToAttributes(const Block &
     const auto * min_range_column = block.getByPosition(block_attributes_skip_offset).column.get();
     const auto * max_range_column = block.getByPosition(block_attributes_skip_offset + 1).column.get();
 
-    const NullMap * min_range_null_map = nullptr;
-    const NullMap * max_range_null_map = nullptr;
+    std::optional<NullMapView> min_range_null_map;
+    std::optional<NullMapView> max_range_null_map;
 
     if (const auto * min_range_column_nullable = checkAndGetColumn<ColumnNullable>(min_range_column))
     {
         min_range_column = &min_range_column_nullable->getNestedColumn();
-        min_range_null_map = &min_range_column_nullable->getNullMapColumn().getData();
+        min_range_null_map = min_range_column_nullable->getNullMapColumn().getData();
     }
 
     if (const auto * max_range_column_nullable = checkAndGetColumn<ColumnNullable>(max_range_column))
     {
         max_range_column = &max_range_column_nullable->getNestedColumn();
-        max_range_null_map = &max_range_column_nullable->getNullMapColumn().getData();
+        max_range_null_map = max_range_column_nullable->getNullMapColumn().getData();
     }
 
     /// A bound that is NULL is the least or the greatest value of the type of the range here: the range is open.

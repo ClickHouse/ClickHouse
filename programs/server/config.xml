@@ -691,6 +691,7 @@
 
     <!-- Policy from the <storage_configuration> for the temporary files.
          If not set <tmp_path> is used, otherwise <tmp_path> is ignored.
+         With <temporary_data_in_cache>, the policy takes the temporary data that the cache has no space for.
 
          Notes:
          - move_factor              is ignored
@@ -1078,6 +1079,13 @@
 
                  And also (and which is more important), the initial_user will
                  be used as current user for the query.
+
+                 Plan-based parallel replicas (parallel_replicas_plan_based) need it for the cluster
+                 in cluster_for_parallel_replicas, or for the cluster of a Distributed table or of the
+                 cluster table function that they read: the replicas accept the plan fragments of the
+                 initiator only over a connection authenticated with the secret (or with the server
+                 setting process_query_plan_packet). Use a value of your own: whoever knows it can
+                 run queries as any user.
 
                  Right now the protocol is pretty simple, and it only takes into account:
                  - cluster name

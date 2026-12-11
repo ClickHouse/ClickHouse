@@ -1,0 +1,133 @@
+---
+title: 'Comment créer une politique de ligne dynamique avec un paramètre personnalisé'
+sidebarTitle: 'Politique de ligne dynamique avec un paramètre personnalisé'
+slug: /resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings
+description: 'Filtrez une table par locataire avec une seule politique de ligne : la politique lit un paramètre personnalisé SQL_ via getSetting, et chaque requête, session ou utilisateur en fournit la valeur.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'Settings', 'Use Cases']
+keywords: ['row policy', 'custom settings', 'getSetting', 'multi-tenancy', 'row-level security']
+---
+
+La condition d’une [politique de ligne](/fr/reference/statements/create/row-policy) peut lire un [paramètre personnalisé](/fr/concepts/features/configuration/settings/settings-query-level#custom_settings) à l’aide de la fonction `getSetting`. Une seule politique suffit alors pour filtrer la table selon une valeur fournie avec chaque requête, définie pour une session ou fixée pour un utilisateur, par exemple un identifiant de locataire.
+
+## Exemple {#example}
+
+En tant qu&#39;administrateur, créez une table, un rôle autorisé à la lire, un utilisateur et la politique :
+
+```sql
+CREATE TABLE events
+(
+    tenant_id String,
+    value UInt64
+)
+ENGINE = MergeTree
+ORDER BY tenant_id;
+
+INSERT INTO events VALUES ('tenant_a', 1), ('tenant_a', 2), ('tenant_b', 10), ('tenant_c', 100);
+
+CREATE ROLE tenant_reader;
+GRANT SELECT ON events TO tenant_reader;
+
+CREATE USER app_user IDENTIFIED WITH sha256_password BY '<password>';
+GRANT tenant_reader TO app_user;
+
+CREATE ROW POLICY tenant_filter ON events
+FOR SELECT
+USING tenant_id = getSetting('SQL_tenant_id')
+TO tenant_reader;
+```
+
+Une fois connecté en tant que `app_user`, transmettez le paramètre avec la requête :
+
+```sql
+SELECT * FROM events ORDER BY value SETTINGS SQL_tenant_id = 'tenant_a';
+```
+
+```text
+   ┌─tenant_id─┬─value─┐
+1. │ tenant_a  │     1 │
+2. │ tenant_a  │     2 │
+   └───────────┴───────┘
+```
+
+Ou définissez-le une fois pour toutes pour la session :
+
+```sql
+SET SQL_tenant_id = 'tenant_b';
+
+SELECT * FROM events ORDER BY value;
+```
+
+```text
+   ┌─tenant_id─┬─value─┐
+1. │ tenant_b  │    10 │
+   └───────────┴───────┘
+```
+
+Avec l’interface HTTP, transmettez le paramètre en tant que paramètre d’URL :
+
+```bash
+curl 'https://<host>:8443/?SQL_tenant_id=tenant_a' \
+    --user 'app_user:<password>' \
+    --data-binary 'SELECT * FROM events ORDER BY value'
+```
+
+## Valeurs manquantes et inattendues {#missing-and-unexpected-values}
+
+Une valeur qui ne correspond à aucun locataire ne renvoie aucune ligne. Si le paramètre n&#39;est pas défini du tout, la requête échoue :
+
+```text
+Code: 115. DB::Exception: Unknown setting 'SQL_tenant_id': In scope tenant_id = getSetting('SQL_tenant_id'). (UNKNOWN_SETTING)
+```
+
+Pour obtenir un ensemble de résultats vide plutôt qu&#39;une erreur, utilisez `getSettingOrDefault` dans la politique :
+
+```sql
+ALTER ROW POLICY tenant_filter ON events
+FOR SELECT
+USING tenant_id = getSettingOrDefault('SQL_tenant_id', '');
+```
+
+Un paramètre personnalisé conserve le type de la valeur que vous lui affectez. Attribuez-lui le type de la colonne à laquelle il est comparé : avec la colonne `String` de cet exemple, `SETTINGS SQL_tenant_id = 42` échoue avec une erreur `NO_COMMON_TYPE`.
+
+## Le préfixe des paramètres personnalisés {#the-prefix-of-custom-settings}
+
+Le nom d&#39;un paramètre personnalisé doit commencer par l&#39;un des préfixes indiqués dans le paramètre du serveur [`custom_settings_prefixes`](/fr/reference/settings/server-settings/settings/custom#custom_settings_prefixes). Le fichier `config.xml` fourni avec ClickHouse lui attribue la valeur `SQL_`, et dans ClickHouse Cloud, le préfixe est toujours `SQL_`. Sur un serveur où ce préfixe n&#39;est pas configuré, `SET SQL_tenant_id = 'tenant_a'` échoue avec l&#39;erreur `Unknown setting 'SQL_tenant_id'`.
+
+## Qui est autorisé à définir la valeur {#who-is-allowed-to-set-the-value}
+
+<Warning>
+  Un utilisateur capable d&#39;exécuter ses propres requêtes SQL peut attribuer n&#39;importe quelle valeur à `SQL_tenant_id` et lire les lignes de n&#39;importe quel locataire. La politique ne protège les données que si l&#39;utilisateur final ne peut pas choisir cette valeur.
+</Warning>
+
+Il existe deux façons de s&#39;en assurer :
+
+* Confier la définition de la valeur à une application de confiance. L&#39;application se connecte en tant que `app_user`, ajoute le locataire de l&#39;utilisateur final authentifié à chaque requête et ne transmet jamais de SQL ni de paramètres provenant de l&#39;utilisateur final.
+* Fixer la valeur pour un utilisateur de base de données à l&#39;aide d&#39;une [contrainte](/fr/concepts/features/configuration/settings/constraints-on-settings) `CONST` :
+
+  ```sql
+  CREATE USER tenant_a_user IDENTIFIED WITH sha256_password BY '<password>'
+  SETTINGS SQL_tenant_id = 'tenant_a' CONST;
+
+  GRANT tenant_reader TO tenant_a_user;
+  ```
+
+  Cet utilisateur voit les lignes de `tenant_a` sans avoir à transmettre le paramètre, et toute tentative de le modifier est refusée :
+
+  ```sql
+  SET SQL_tenant_id = 'tenant_b';
+  ```
+
+  ```text
+  Code: 452. DB::Exception: Setting SQL_tenant_id should not be changed. (SETTING_CONSTRAINT_VIOLATION)
+  ```
+
+La politique s&#39;applique aux sessions dans lesquelles le rôle `tenant_reader` est activé. Avec la configuration du serveur par défaut, un utilisateur qui dispose du privilège `SELECT` sur la table et auquel aucune politique ne s&#39;applique voit toutes les lignes. N&#39;accordez `SELECT` sur la table que via le rôle désigné par la politique, ou ajoutez des politiques pour les autres utilisateurs. Consultez la [clause `TO`](/fr/reference/statements/create/row-policy#to-clause) de `CREATE ROW POLICY`.
+
+## Documentation associée {#related-documentation}
+
+* [Paramètres personnalisés](/fr/concepts/features/configuration/settings/settings-query-level#custom_settings)
+* [`getSetting`](/fr/reference/functions/regular-functions/other-functions#getSetting) et [`getSettingOrDefault`](/fr/reference/functions/regular-functions/other-functions#getSettingOrDefault)
+* [`CREATE ROW POLICY`](/fr/reference/statements/create/row-policy)
+* [ClickHouse prend-il en charge la sécurité au niveau des lignes et des colonnes ?](/fr/resources/support-center/knowledge-base/security/row-column-policy)

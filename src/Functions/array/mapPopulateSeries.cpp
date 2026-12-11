@@ -17,6 +17,8 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -185,7 +187,9 @@ private:
         auto & result_offsets_column_typed = assert_cast<ColumnVector<ColumnArray::Offset> &>(*result_offset_column);
         auto & result_offsets_data = result_offsets_column_typed.getData();
 
-        const PaddedPODArray<KeyType> * max_key_data = max_key_column ? &assert_cast<const ColumnVector<KeyType> &>(*max_key_column).getData() : nullptr;
+        std::optional<PaddedSpan<const KeyType>> max_key_data;
+        if (max_key_column)
+            max_key_data = assert_cast<const ColumnVector<KeyType> &>(*max_key_column).getData();
 
         PaddedPODArray<std::pair<KeyType, ValueType>> sorted_keys_values;
 
@@ -468,6 +472,17 @@ private:
     {
         auto input = extractKeyAndValueInput(arguments);
 
+        /// The function has a kernel for every pair of the types of keys and values, so it has none for the 512-bit integers.
+        const WhichDataType key_data_type(input.key_series_type);
+        const WhichDataType value_data_type(input.value_series_type);
+        if (key_data_type.isInt512() || key_data_type.isUInt512() || value_data_type.isInt512() || value_data_type.isUInt512())
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Function {} does not support 512-bit integers. Actual types of keys and values: {}, {}",
+                getName(),
+                input.key_series_type->getName(),
+                input.value_series_type->getName());
+
         auto result_column = result_type->createColumn();
         auto result_columns = extractResultColumns(result_column, result_type);
 
@@ -481,8 +496,10 @@ private:
 
             if constexpr (key_and_value_are_numbers)
             {
-                if constexpr (is_floating_point<typename KeyType::FieldType>)
+                if constexpr (is_floating_point<typename KeyType::FieldType>
+                    || sizeof(typename KeyType::FieldType) == sizeof(Int512) || sizeof(typename ValueType::FieldType) == sizeof(Int512))
                 {
+                    /// See above about the 512-bit integers.
                     return false;
                 }
                 else
