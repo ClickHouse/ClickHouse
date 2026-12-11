@@ -42,7 +42,8 @@ public:
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
 
-    StoragePtr getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context) const;
+    /// `view_id` is the name the query found the view by.
+    StoragePtr getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context, const StorageID & view_id) const;
 
     /// A view whose query runs with privileges other than the invoker's (`SQL SECURITY DEFINER` or `NONE`)
     /// can hide rows that the invoker must not see. Such a view is sealed: it is read through an opaque step,

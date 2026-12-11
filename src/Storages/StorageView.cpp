@@ -393,12 +393,13 @@ void dropInvokerFiltersIfBodyReadsWithStoredCredentials(Context & view_context, 
 /** There are no limits on the maximum size of the result for the view.
   *  Since the result of the view is not the result of the entire query.
   */
+/// `view_id` is the name the query found the view by.
 ContextMutablePtr getViewContext(
-    ContextPtr context, const StorageSnapshotPtr & storage_snapshot, const StorageView * view, const ASTPtr & view_query, bool apply_final)
+    ContextPtr context, const StorageSnapshotPtr & storage_snapshot, const StorageView * view, const StorageID & view_id, const ASTPtr & view_query, bool apply_final)
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
     if (context->hasQueryContext())
-        context->getQueryContext()->addSQLSecurityOverriddenBody(view->getStorageID(), view_context, view_query);
+        context->getQueryContext()->addSQLSecurityOverriddenBody(view_id, view_context, view_query);
 
     Settings view_settings = view_context->getSettingsCopy();
 
@@ -406,7 +407,7 @@ ContextMutablePtr getViewContext(
     if (context->canUseParallelReplicasOnInitiator() && view_settings[Setting::parallel_replicas_allow_view_over_mergetree]
         && !view_settings[Setting::parallel_replicas_plan_based])
     {
-        if (auto storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context))
+        if (auto storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context, view_id))
             view_settings[Setting::allow_experimental_parallel_reading_from_replicas] = Field{0};
     }
 
@@ -784,7 +785,7 @@ StorageView::StorageView(
 /// Build and resolve the view's inner query tree
 /// Then find the leftmost underlying MT storage eligible for parallel replicas.
 /// Returns nullptr if the view is too complex or resolution fails.
-StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context) const
+StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context, const StorageID & view_id) const
 {
     if (isParameterizedView())
         return nullptr;
@@ -798,7 +799,7 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
 
     /// A sealed view is read through an opaque step, which parallel replicas cannot look into.
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
-    if (isSealed(*metadata_snapshot, context, getStorageID()))
+    if (isSealed(*metadata_snapshot, context, view_id))
         return nullptr;
 
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
@@ -915,7 +916,7 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
                         if (!current_context->getSettingsRef()[Setting::parallel_replicas_allow_view_over_mergetree])
                             return nullptr;
 
-                        return nested_view->getUnderlyingMergeTreeStorageForParallelReplicas(current_context);
+                        return nested_view->getUnderlyingMergeTreeStorageForParallelReplicas(current_context, table_node.getStorageID());
                     }
 
                     if (!isTableNodeEligibleForParallelReplicas(table_node, storage, current_context))
@@ -1073,7 +1074,7 @@ void StorageView::readImpl(
     /// The name the query found the view by: a concurrent rename does not change it.
     const auto view_id = query_info.getStorageIDFor(*this);
 
-    auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query, query_info.isFinal());
+    auto view_context = getViewContext(context, storage_snapshot, this, view_id, current_inner_query, query_info.isFinal());
     const bool sealed = (isSealed(metadata, context, view_context, view_id) && !isReadByDefiner(metadata, context, view_id))
         || isSealedOnlyForExplain(metadata, context, view_id);
     /// An inlined body is a part of the outer plan, whose fallback decision reads the outer query's record.

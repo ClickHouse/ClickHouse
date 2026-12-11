@@ -1903,7 +1903,9 @@ void pushOrderByIntoView(
 /// Storage-level eligibility check: is this storage on its own a candidate for
 /// reading via parallel replicas?  Strips View / MaterializedView wrappers down
 /// to the underlying MergeTree and applies the MergeTree / replication gates.
-bool parallelReplicasEnabledForStorage(const StoragePtr & current_storage, const ContextPtr & context, const Settings & query_settings)
+/// `storage_id` is the name the query found `current_storage` by.
+bool parallelReplicasEnabledForStorage(
+    const StoragePtr & current_storage, const StorageID & storage_id, const ContextPtr & context, const Settings & query_settings)
 {
     const auto * table_ptr = current_storage.get();
 
@@ -1912,7 +1914,7 @@ bool parallelReplicasEnabledForStorage(const StoragePtr & current_storage, const
         const auto * view = typeid_cast<const StorageView *>(current_storage.get());
         if (view)
         {
-            auto underlying_storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context);
+            auto underlying_storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context, storage_id);
             if (!underlying_storage)
                 return false;
 
@@ -1983,12 +1985,13 @@ bool allowParallelReplicasForJoinTree(
     {
         // check that left table expression can be used for parallel replicas
         if (left_table)
-            return parallelReplicasEnabledForStorage(left_table->getStorage(), context, query_settings);
+            return parallelReplicasEnabledForStorage(left_table->getStorage(), left_table->getStorageID(), context, query_settings);
 
         const auto * left_table_function = left_table_expr->as<TableFunctionNode>();
         if (left_table_function)
             return tableFunctionCanDriveParallelReplicasRead(*left_table_function, query_sets_additional_table_filters)
-                && parallelReplicasEnabledForStorage(left_table_function->getStorage(), context, query_settings);
+                && parallelReplicasEnabledForStorage(
+                    left_table_function->getStorage(), left_table_function->getStorageID(), context, query_settings);
 
         // check if left one is not subquery
         return left_table_expr->getNodeType() != QueryTreeNodeType::QUERY
@@ -2017,11 +2020,13 @@ bool allowParallelReplicasForJoinTree(
             return false;
 
         const auto right_storage = right_table ? right_table->getStorage() : right_table_function->getStorage();
-        if (parallelReplicasEnabledForStorage(right_storage, context, query_settings))
+        const auto right_storage_id = right_table ? right_table->getStorageID() : right_table_function->getStorageID();
+        if (parallelReplicasEnabledForStorage(right_storage, right_storage_id, context, query_settings))
         {
             const auto * left_table_function = left_table_expr->as<TableFunctionNode>();
             const auto left_storage = (left_table ? left_table->getStorage() : left_table_function->getStorage());
-            if (!parallelReplicasEnabledForStorage(left_storage, context, query_settings))
+            const auto left_storage_id = left_table ? left_table->getStorageID() : left_table_function->getStorageID();
+            if (!parallelReplicasEnabledForStorage(left_storage, left_storage_id, context, query_settings))
                 // TODO: support parallel replicas for (non_mt_table RIGHT JOIN mt_table) later
                 return false;
 
@@ -3228,7 +3233,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 /// parallel replicas are applied later as a plan transformation (see QueryPlanOptimizations::applyParallelReplicas),
                 /// so skip the parallel-replicas construction here.
                 if (query_plan.isInitialized() && !select_query_options.build_logical_plan
-                    && parallelReplicasEnabledForStorage(storage, query_context, settings))
+                    && parallelReplicasEnabledForStorage(storage, storage_id, query_context, settings))
                 {
                     /// The custom-key read below replaces the plan with a remote read at the fixed stage
                     /// `WithMergeableStateAfterAggregationAndLimit`, so it is only allowed when the requested
