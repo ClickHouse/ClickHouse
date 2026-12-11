@@ -2019,7 +2019,8 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                             isDynamic(carrier_type) ? "dynamicType" : "variantType",
                             make_intrusive<ASTIdentifier>(candidate_name));
                         auto is_array_type = makeASTFunction(
-                            "startsWith", std::move(active_type), make_intrusive<ASTLiteral>(String{"Array("}));
+                            "startsWith", makeASTFunction("toString", std::move(active_type)),
+                            make_intrusive<ASTLiteral>(String{"Array("}));
                         auto is_list = makeASTFunction(
                             "arrayExists", makeASTLambda({candidate_name}, std::move(is_array_type)),
                             node.arguments->children.at(1)->clone());

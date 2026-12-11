@@ -2205,9 +2205,11 @@ ProjectionNames QueryAnalyzer::buildHasExpression(
                 auto active_type = std::make_shared<FunctionNode>(isDynamic(carrier_type) ? "dynamicType" : "variantType");
                 active_type->getArguments().getNodes().push_back(
                     std::make_shared<IdentifierNode>(Identifier{candidate_name}));
+                auto active_type_name = std::make_shared<FunctionNode>("toString");
+                active_type_name->getArguments().getNodes().push_back(std::move(active_type));
                 auto is_array_type = std::make_shared<FunctionNode>("startsWith");
                 is_array_type->getArguments().getNodes() = {
-                    std::move(active_type), std::make_shared<ConstantNode>(String{"Array("}, std::make_shared<DataTypeString>())};
+                    std::move(active_type_name), std::make_shared<ConstantNode>(String{"Array("}, std::make_shared<DataTypeString>())};
                 auto lambda = std::make_shared<LambdaNode>(
                     std::make_shared<LambdaArgumentsNode>(Names{candidate_name}), std::move(is_array_type), false /*is_operator*/);
                 auto is_list = std::make_shared<FunctionNode>("arrayExists");
