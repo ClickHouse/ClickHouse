@@ -3671,6 +3671,82 @@ def test_attach_broken_table(rabbitmq_cluster, db, unique):
     assert "CANNOT_CONNECT_RABBITMQ" in error
 
 
+def test_rabbitmq_setup_retry_after_failure_on_second_queue(rabbitmq_cluster, db, unique):
+    # A table attached while its second queue cannot be declared retries the setup. Each attempt declared the first
+    # queue and added it to the list of queues again, so the table subscribed to it and deleted it on DROP TABLE once
+    # per failed attempt.
+    queues = [f"1_{db}_rabbitmq", f"2_{db}_rabbitmq"]
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    for queue in queues:
+        channel.queue_delete(queue=queue)  # Left over from an earlier run under the same name.
+    # The table declares its queues without arguments, so its setup fails on this one.
+    channel.queue_declare(queue=queues[1], durable=True, arguments={"x-max-length": 5})
+
+    # Counted before the table starts: the log keeps the lines of earlier runs under the same name.
+    deleted = [f"StorageRabbitMQ ({db}.rabbitmq): Successfully deleted queue {queue}," for queue in queues]
+    deleted_before = [int(instance.count_in_log(pattern)) for pattern in deleted]
+
+    # Unlike CREATE, ATTACH keeps a table whose setup failed, and the setup is retried every 500 ms.
+    instance.query(
+        f"""
+        ATTACH TABLE {db}.rabbitmq UUID '{uuid.uuid4()}' (key UInt64) ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_num_queues = 2,
+                     rabbitmq_flush_interval_ms = 500;
+        """
+    )
+    assert "CANNOT_CONNECT_RABBITMQ" in instance.query_and_get_error(f"SELECT * FROM {db}.rabbitmq")
+    instance.query(
+        f"""
+        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key FROM {db}.rabbitmq;
+        """
+    )
+    channel.queue_delete(queue=queues[1])
+
+    def consumer_count(queue):
+        # A passive declare of a missing queue closes the channel, so use a new one.
+        probe = connection.channel()
+        try:
+            count = probe.queue_declare(queue=queue, passive=True).method.consumer_count
+        except pika.exceptions.ChannelClosedByBroker:
+            return 0
+        probe.close()
+        return count
+
+    # The consumer subscribes to the queues in the order of the list, so to the first one before the second one.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while consumer_count(queues[1]) == 0:
+        assert time.monotonic() < deadline, "the table did not subscribe to the second queue"
+        time.sleep(0.1)
+    assert [consumer_count(queue) for queue in queues] == [1, 1]
+
+    for i in range(10):
+        channel.basic_publish(
+            exchange=unique,
+            routing_key="",
+            body=json.dumps({"key": i}),
+            properties=pika.BasicProperties(message_id=str(i)),
+        )
+    check_expected_result_polling(10, f"SELECT count() FROM {db}.view")
+
+    instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
+    # The queues are deleted in the order of the list, so the first one is done once the second one is.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while int(instance.count_in_log(deleted[1])) == deleted_before[1]:
+        assert time.monotonic() < deadline, "DROP TABLE did not delete the second queue"
+        time.sleep(0.1)
+    assert [int(instance.count_in_log(p)) - b for p, b in zip(deleted, deleted_before)] == [1, 1]
+    connection.close()
+
+
 def test_rabbitmq_nack_failed_insert(rabbitmq_cluster, db, unique):
     table_name = f"nack_failed_insert_{uuid.uuid4().hex}"
     exchange = f"{table_name}_exchange"
