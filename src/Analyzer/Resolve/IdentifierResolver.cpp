@@ -60,6 +60,7 @@ namespace Setting
     extern const SettingsBool joined_subquery_requires_alias;
     extern const SettingsBool analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
+    extern const SettingsBool table_alias_hides_original_name;
     extern const SettingsBool enable_table_namespaces;
     extern const SettingsBool semi_join_include_columns_from_both_sides;
     extern const SettingsBool anti_join_include_columns_from_both_sides;
@@ -829,6 +830,40 @@ size_t numberOfPartsMatchingTableName(const Identifier & identifier, size_t star
     return 0;
 }
 
+/// With this setting, an alias hides all other qualified names of its table expression.
+/// The consumed part count distinguishes an alias from a table name or a database-qualified table path.
+bool isOriginalTableQualifierHiddenByAlias(
+    const Identifier & identifier,
+    const TableExpressionNodePtr & table_expression_node,
+    const IdentifierResolveScope & scope,
+    size_t qualifier_parts)
+{
+    if (!scope.context->getSettingsRef()[Setting::table_alias_hides_original_name]
+        || !table_expression_node->hasAlias())
+        return false;
+
+    if (qualifier_parts == 1 && identifier[0] == table_expression_node->getAlias())
+        return false;
+
+    const auto & data = scope.getTableExpressionDataOrThrow(table_expression_node);
+    const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
+    if (numberOfPartsMatchingTableName(identifier, 0, data.table_name, allow_table_paths) == qualifier_parts)
+        return true;
+
+    if (!data.database_name.empty() && identifier[0] == data.database_name && qualifier_parts > 1)
+    {
+        const size_t consumed = numberOfPartsMatchingTableName(identifier, 1, data.table_name, allow_table_paths);
+        if (consumed > 0 && consumed + 1 == qualifier_parts)
+            return true;
+    }
+
+    if (qualifier_parts == 1)
+        if (const auto * table_node = table_expression_node->as<TableNode>())
+            return table_node->isMaterializedCTE() && identifier[0] == table_node->getMaterializedCTE()->cte_name;
+
+    return false;
+}
+
 }
 
 bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLookup & identifier_lookup,
@@ -876,15 +911,18 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
                 identifier_lookup.identifier.getFullName(),
                 table_expression_node->formatASTForErrorMessage());
 
-        if (parts_size == 1 && path_start == table_name)
+        if (parts_size == 1 && path_start == table_name
+            && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, 1))
             return true;
-        if (parts_size == 1 && !materialized_cte_name.empty() && path_start == materialized_cte_name)
+        if (parts_size == 1 && !materialized_cte_name.empty() && path_start == materialized_cte_name
+            && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, 1))
             return true;
         if (parts_size > 1)
         {
             IdentifierView identifier_view = identifier;
             identifier_view.popFirst();
-            if (identifier[0] == database_name && identifier_view.getFullName() == table_name)
+            if (identifier[0] == database_name && identifier_view.getFullName() == table_name
+                && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, parts_size))
                 return true;
         }
         return false;
@@ -897,13 +935,15 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
         return false;
 
     if (size_t consumed = numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths);
-        consumed > 0 && consumed < identifier.getPartsSize())
+        consumed > 0 && consumed < identifier.getPartsSize()
+            && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, consumed))
         return true;
 
     if (table_expression_node->hasAlias() && path_start == table_expression_node->getAlias())
         return true;
 
-    if (!materialized_cte_name.empty() && path_start == materialized_cte_name)
+    if (!materialized_cte_name.empty() && path_start == materialized_cte_name
+        && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, 1))
         return true;
 
     if (identifier.getPartsSize() == 2)
@@ -912,7 +952,8 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
     if (!database_name.empty() && identifier[0] == database_name)
     {
         size_t consumed = numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths);
-        if (consumed > 0 && 1 + consumed < identifier.getPartsSize())
+        if (consumed > 0 && 1 + consumed < identifier.getPartsSize()
+            && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, 1 + consumed))
             return true;
     }
 
@@ -1105,10 +1146,12 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
         const auto & table_name = table_expression_data.table_name;
         const auto & database_name = table_expression_data.database_name;
 
-        if (numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths) == parts_size)
+        if (numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths) == parts_size
+            && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, parts_size))
             return { .resolved_identifier = table_expression_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
         if (parts_size > 1 && !database_name.empty() && path_start == database_name
-            && numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths) + 1 == parts_size)
+            && numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths) + 1 == parts_size
+            && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, parts_size))
             return { .resolved_identifier = table_expression_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
 
         /** A materialized CTE is stored under an internal temporary table name, but it has to be addressable
@@ -1120,7 +1163,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
         if (parts_size == 1 && table_expression_node_type == QueryTreeNodeType::TABLE)
         {
             const auto * table_node = table_expression_node->as<TableNode>();
-            if (table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name)
+            if (table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name
+                && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, 1))
                 return { .resolved_identifier = table_expression_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
         }
 
@@ -1156,7 +1200,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
                 = table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name;
         }
         /// An alias or a CTE name is a single qualifier part and takes priority over a table path (`ns.t`)
-        if (prefix_matches_alias || prefix_matches_cte_name)
+        if (prefix_matches_alias || (prefix_matches_cte_name
+                && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, 1)))
         {
             auto alias_prefix_result = tryResolveIdentifierFromStorage(
                 identifier_lookup, table_expression_node, table_expression_data, scope,
@@ -1165,7 +1210,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
                 return alias_prefix_result;
         }
 
-        if (prefix_matches_table_name)
+        if (prefix_matches_table_name
+            && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, table_name_parts))
         {
             auto table_prefix_result = tryResolveIdentifierFromStorage(
                 identifier_lookup, table_expression_node, table_expression_data, scope,
@@ -1224,7 +1270,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
     }
 
     /// A one-part table name equal to the alias is the lookup above.
-    if (prefix_matches_table_name && !(prefix_matches_alias && table_name_parts == 1))
+    if (prefix_matches_table_name && !(prefix_matches_alias && table_name_parts == 1)
+        && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, table_name_parts))
     {
         auto lookup_result = tryResolveIdentifierFromStorage(
             identifier_lookup, table_expression_node, table_expression_data, scope, table_name_parts /*identifier_column_qualifier_parts*/);
@@ -1236,7 +1283,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
     if (table_expression_node_type == QueryTreeNodeType::TABLE)
     {
         auto * table_node = table_expression_node->as<TableNode>();
-        if (table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name)
+        if (table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name
+            && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, 1))
         {
             auto lookup_result = tryResolveIdentifierFromStorage(
                 identifier_lookup,
@@ -1256,7 +1304,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
     if (!database_name.empty() && path_start == database_name)
     {
         if (size_t consumed = numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths);
-            consumed > 0 && consumed + 1 < identifier.getPartsSize())
+            consumed > 0 && consumed + 1 < identifier.getPartsSize()
+                && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, scope, consumed + 1))
             return tryResolveIdentifierFromStorage(identifier_lookup, table_expression_node, table_expression_data, scope, consumed + 1 /*identifier_column_qualifier_parts*/);
     }
 
@@ -1332,7 +1381,8 @@ IdentifierResolver::QualifyingTableExpression IdentifierResolver::tryFindTableEx
                     if (!data.database_name.empty() && path_start == data.database_name)
                     {
                         const size_t consumed = numberOfPartsMatchingTableName(identifier, 1, data.table_name, allow_table_paths);
-                        matches = consumed > 0 && consumed + 1 < parts_size;
+                        matches = consumed > 0 && consumed + 1 < parts_size
+                            && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, *current_scope, consumed + 1);
                     }
                 }
                 else
@@ -1342,12 +1392,14 @@ IdentifierResolver::QualifyingTableExpression IdentifierResolver::tryFindTableEx
                     if (!matches)
                     {
                         const size_t consumed = numberOfPartsMatchingTableName(identifier, 0, data.table_name, allow_table_paths);
-                        matches = consumed > 0 && consumed < parts_size;
+                        matches = consumed > 0 && consumed < parts_size
+                            && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, *current_scope, consumed);
                     }
 
                     if (!matches)
                         if (const auto * table_node = table_expression_node->as<TableNode>())
-                            matches = table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name;
+                            matches = table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name
+                                && !isOriginalTableQualifierHiddenByAlias(identifier, table_expression_node, *current_scope, 1);
                 }
 
                 if (matches)
@@ -2196,6 +2248,8 @@ static bool qualifierBindsToJoinSubtree(
             return false;
 
         const size_t consumed = numberOfPartsMatchingTableName(identifier, 1, it->second.table_name, allow_table_paths);
+        if (consumed > 0 && isOriginalTableQualifierHiddenByAlias(identifier, join_tree_node, scope, consumed + 1))
+            return false;
         if (binding == QualifierBinding::DatabaseAndTableNameRescue || identifier_lookup.isTableExpressionLookup())
             return consumed > 0;
         return consumed > 0 && 1 + consumed < identifier.getPartsSize();
@@ -2203,13 +2257,15 @@ static bool qualifierBindsToJoinSubtree(
 
     /// An expression needs a part left for the column; a table lookup is the whole qualifier.
     const size_t consumed = numberOfPartsMatchingTableName(identifier, 0, it->second.table_name, allow_table_paths);
-    if (consumed > 0 && (identifier_lookup.isTableExpressionLookup() || consumed < identifier.getPartsSize()))
+    if (consumed > 0 && (identifier_lookup.isTableExpressionLookup() || consumed < identifier.getPartsSize())
+        && !isOriginalTableQualifierHiddenByAlias(identifier, join_tree_node, scope, consumed))
         return true;
 
     /// A materialized CTE is registered under its internal temporary table name;
     /// the name visible to queries is the CTE name, and it qualifies like a table name.
     if (const auto * table_node = join_tree_node->as<TableNode>())
-        if (table_node->isMaterializedCTE() && table_node->getMaterializedCTE()->cte_name == qualifier)
+        if (table_node->isMaterializedCTE() && table_node->getMaterializedCTE()->cte_name == qualifier
+            && !isOriginalTableQualifierHiddenByAlias(identifier, join_tree_node, scope, 1))
             return true;
 
     return false;

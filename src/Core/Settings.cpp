@@ -10809,6 +10809,12 @@ The `JOIN ON` expression of the same `JOIN` can access both sides regardless of 
 When enabled, the analyzer mimics the legacy behavior of moving non-aggregate AND-conjuncts from `HAVING` to `WHERE` instead of raising `NOT_AN_AGGREGATE`. The standard-compliant rejection is the default; this is a migration aid for queries that were silently accepted by the query analysis that ClickHouse used before v24.3. Conjuncts containing aggregate, `grouping`, or non-deterministic functions stay in `HAVING`. If any conjunct contains a window function or a stateful function (for example `rowNumberInBlock`), the rewrite is disabled for the whole `HAVING`, matching the behaviour of that older analysis. The setting is also ignored when `GROUP BY` uses `WITH CUBE`, `WITH ROLLUP`, `WITH TOTALS`, or `GROUPING SETS`.
 )", 0, \
         {"26.7", false, false, "New compatibility setting. When enabled, the analyzer mimics the legacy `HAVING`-to-`WHERE` rewrite for non-aggregate AND-conjuncts instead of raising `NOT_AN_AGGREGATE`."}) \
+    DECLARE(Bool, table_alias_hides_original_name, false, R"(
+When enabled, an alias is the only name that can qualify its table expression. The original table name and its database-qualified form no longer bind to that expression. An identifier using the original name can resolve in an outer scope if that scope contains a table with that name. For example, `SELECT (SELECT count() FROM t AS inner_t WHERE inner_t.x < t.x) FROM t` correlates with the outer `t`.
+
+When disabled, ClickHouse continues to accept the original table name after an alias. This is the default for compatibility with existing queries.
+)", 0, \
+        {"26.12", false, false, "New setting to make an alias the only qualifier for its table expression."}) \
     DECLARE(Bool, analyzer_compatibility_prefer_alias_over_subcolumn, false, R"(
 When a multi-part identifier like `b.id` could refer to either the column `id` of a table aliased `b` or to a Tuple subcolumn `b.id` of some other column, prefer the alias-prefix interpretation (column `id` of `b`). By default the analyzer prefers the subcolumn. Enable to match the old analyzer's resolution.
 )", 0, \
