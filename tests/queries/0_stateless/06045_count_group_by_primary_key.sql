@@ -5,6 +5,8 @@
 -- and without it, and the EXPLAIN checks show whether it is applied.
 
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 1, optimize_aggregation_in_order = 0, enable_parallel_replicas = 0;
+-- The tables below are small, so every run of granules is counted, except in the `run length` section.
+SET min_rows_to_count_from_primary_key = 0;
 
 DROP TABLE IF EXISTS t_pk_count;
 
@@ -347,5 +349,64 @@ GROUP BY event ORDER BY count DESC, event SETTINGS use_primary_key_for_group_by_
 SELECT data.commit.collection AS event, count() AS count FROM t_pk_count_json WHERE data.kind = 'commit' AND data.commit.operation = 'create'
 GROUP BY event ORDER BY count DESC, event SETTINGS use_primary_key_for_group_by_count = 0;
 DROP TABLE t_pk_count_json;
+
+SELECT '-- run length';
+-- `k` changes every two granules, so each run is one granule of 8192 rows, which is read with the default minimum.
+DROP TABLE IF EXISTS t_pk_count_short_runs;
+CREATE TABLE t_pk_count_short_runs (k UInt64) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+INSERT INTO t_pk_count_short_runs SELECT intDiv(number, 16384) FROM numbers(262144);
+SELECT countIf(explain LIKE '%_primary_key_count_projection%') FROM (EXPLAIN SELECT k, count() FROM t_pk_count_short_runs GROUP BY k SETTINGS min_rows_to_count_from_primary_key = DEFAULT);
+SELECT countIf(explain LIKE '%_primary_key_count_projection%') FROM (EXPLAIN SELECT k, count() FROM t_pk_count_short_runs GROUP BY k);
+SELECT k, count() FROM t_pk_count_short_runs GROUP BY k ORDER BY k SETTINGS min_rows_to_count_from_primary_key = DEFAULT, use_primary_key_for_group_by_count = 1;
+SELECT k, count() FROM t_pk_count_short_runs GROUP BY k ORDER BY k SETTINGS use_primary_key_for_group_by_count = 1;
+SELECT k, count() FROM t_pk_count_short_runs GROUP BY k ORDER BY k SETTINGS use_primary_key_for_group_by_count = 0;
+
+-- Runs of seven and eight granules are counted with the default minimum, in three parts.
+DROP TABLE IF EXISTS t_pk_count_long_runs;
+CREATE TABLE t_pk_count_long_runs (k UInt64) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', use_primary_key_cache = 0;
+SYSTEM STOP MERGES t_pk_count_long_runs;
+INSERT INTO t_pk_count_long_runs SELECT intDiv(number, 65536) FROM numbers(262144);
+INSERT INTO t_pk_count_long_runs SELECT intDiv(number, 65536) + 2 FROM numbers(262144);
+INSERT INTO t_pk_count_long_runs SELECT intDiv(number, 65536) + 4 FROM numbers(262144);
+SET min_rows_to_count_from_primary_key = DEFAULT;
+SELECT countIf(explain LIKE '%Count by primary key is applied: 87 granules with 712704 rows%') FROM (EXPLAIN projections = 1 SELECT k, count() FROM t_pk_count_long_runs GROUP BY k);
+SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY k SETTINGS use_primary_key_for_group_by_count = 1;
+SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY k SETTINGS use_primary_key_for_group_by_count = 0;
+
+SELECT '-- limit';
+SELECT k, count() FROM t_pk_count_short_runs GROUP BY k ORDER BY k LIMIT 3 SETTINGS use_primary_key_for_group_by_count = 1;
+SELECT k, count() FROM t_pk_count_short_runs GROUP BY k ORDER BY k LIMIT 3 SETTINGS use_primary_key_for_group_by_count = 0;
+SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY k DESC LIMIT 3 SETTINGS use_primary_key_for_group_by_count = 1;
+SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY k DESC LIMIT 3 SETTINGS use_primary_key_for_group_by_count = 0;
+SELECT k, c FROM (SELECT k, count() AS c FROM t_pk_count_long_runs GROUP BY k LIMIT 10) ORDER BY k SETTINGS use_primary_key_for_group_by_count = 1;
+SELECT k, c FROM (SELECT k, count() AS c FROM t_pk_count_long_runs GROUP BY k LIMIT 10) ORDER BY k SETTINGS use_primary_key_for_group_by_count = 0;
+
+SELECT '-- index not in memory';
+SYSTEM UNLOAD PRIMARY KEY t_pk_count_long_runs;
+SELECT countIf(explain LIKE '%_primary_key_count_projection%') FROM (EXPLAIN SELECT k, count() FROM t_pk_count_long_runs GROUP BY k);
+SYSTEM UNLOAD PRIMARY KEY t_pk_count_long_runs;
+SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY k SETTINGS use_primary_key_for_group_by_count = 1;
+ALTER TABLE t_pk_count_long_runs MODIFY SETTING use_primary_key_cache = 1;
+SYSTEM UNLOAD PRIMARY KEY t_pk_count_long_runs;
+SELECT countIf(explain LIKE '%_primary_key_count_projection%') FROM (EXPLAIN SELECT k, count() FROM t_pk_count_long_runs GROUP BY k);
+SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY k SETTINGS use_primary_key_for_group_by_count = 1;
+SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY k SETTINGS use_primary_key_for_group_by_count = 0;
+DROP TABLE t_pk_count_short_runs;
+DROP TABLE t_pk_count_long_runs;
+SET min_rows_to_count_from_primary_key = 0;
+
+SELECT '-- lightweight delete in one part';
+DROP TABLE IF EXISTS t_pk_count_delete_part;
+CREATE TABLE t_pk_count_delete_part (p UInt8, k UInt64, id UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY (k, id)
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi';
+INSERT INTO t_pk_count_delete_part SELECT intDiv(number, 1000), intDiv(number % 1000, 250), number FROM numbers(3000);
+DELETE FROM t_pk_count_delete_part IN PARTITION 2 WHERE id % 10 = 0;
+SELECT partition, has_lightweight_delete FROM system.parts WHERE database = currentDatabase() AND table = 't_pk_count_delete_part' AND active ORDER BY partition;
+SELECT countIf(explain LIKE '%Count by primary key is applied%') FROM (EXPLAIN projections = 1 SELECT k, count() FROM t_pk_count_delete_part GROUP BY k);
+SELECT k, count() FROM t_pk_count_delete_part GROUP BY k ORDER BY k SETTINGS use_primary_key_for_group_by_count = 1;
+SELECT k, count() FROM t_pk_count_delete_part GROUP BY k ORDER BY k SETTINGS use_primary_key_for_group_by_count = 0;
+DROP TABLE t_pk_count_delete_part;
 
 DROP TABLE t_pk_count;

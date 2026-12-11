@@ -21,7 +21,9 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
+#include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 
 #include <Processors/Sources/SourceFromSingleChunk.h>
@@ -68,6 +70,7 @@ namespace Setting
     extern const SettingsBool use_statistics_for_min_max_aggregation;
     extern const SettingsBool use_statistics_for_sum_avg_aggregation;
     extern const SettingsBool use_primary_key_for_group_by_count;
+    extern const SettingsUInt64 min_rows_to_count_from_primary_key;
 }
 
 namespace FailPoints
@@ -1405,16 +1408,176 @@ static Block makeBlockFromStatistics(
     return block;
 }
 
-/// Count the granules in which the primary key prefix does not change: index rows `g` and `g + 1` bound the rows of granule `g`.
-/// Cuts them from `remaining_select_result` and returns one row of keys and `count` state per run of such granules.
+/// The number of leading positions in [from, to) on which `pred` holds, when it holds on a prefix of them.
+template <typename Predicate>
+static size_t countPrefix(size_t from, size_t to, Predicate && pred)
+{
+    const size_t size = to - from;
+    /// `pred` holds on the first `holds` positions, and fails on position `fails - 1` unless it is past them.
+    size_t holds = 0;
+    size_t step = 1;
+    while (holds + step <= size && pred(from + holds + step - 1))
+    {
+        holds += step;
+        step *= 2;
+    }
+    for (size_t fails = std::min(holds + step, size + 1); fails - holds > 1;)
+    {
+        size_t middle = holds + (fails - holds) / 2;
+        if (pred(from + middle - 1))
+            holds = middle;
+        else
+            fails = middle;
+    }
+    return holds;
+}
+
+/// Count the runs of granules in which the primary key prefix does not change: index rows `g` and `g + 1` bound the rows of granule `g`.
+/// Cuts them from `remaining_select_result` and returns one row of keys and `count` state per run, or an empty block if counting does not pay.
 static Block makeBlockFromPrimaryKey(
     const PrimaryKeyCountCandidate & candidate,
     bool has_filter,
     ReadFromMergeTree::AnalysisResult & remaining_select_result,
     const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
     const StorageMetadataPtr & metadata,
+    const ContextPtr & context,
     const LoggerPtr & logger)
 {
+    const auto & settings = context->getSettingsRef();
+    auto & parts_with_ranges = remaining_select_result.parts_with_ranges;
+
+    struct PartCount
+    {
+        IMergeTreeDataPart::IndexPtr index;
+        MarkRanges counted;
+        MarkRanges to_read;
+        size_t rows_to_read = 0;
+    };
+    VectorWithMemoryTracking<PartCount> part_counts(parts_with_ranges.size());
+
+    /// Leaving the regular aggregation pays only when most rows are counted, so stop once more than half are left to read.
+    const size_t max_rows_to_read = remaining_select_result.selected_rows / 2;
+    /// A shorter run is read, because splitting the read around it costs more than reading it.
+    const size_t min_rows_to_count = settings[Setting::min_rows_to_count_from_primary_key];
+    std::atomic<size_t> rows_to_read = 0;
+
+    auto count_part = [&](size_t part_index)
+    {
+        const auto & part_with_ranges = parts_with_ranges[part_index];
+        const auto & part = part_with_ranges.data_part;
+        auto & part_count = part_counts[part_index];
+
+        auto add_to_read = [&](const MarkRange & range)
+        {
+            part_count.rows_to_read += part->index_granularity->getRowsCountInRange(range);
+            auto & to_read = part_count.to_read;
+            if (!to_read.empty() && to_read.back().end == range.begin)
+                to_read.back().end = range.end;
+            else
+                to_read.push_back(range);
+        };
+
+        /// A lightweight delete hides rows, and a pending alter changes the values, that the index does not know about.
+        /// A part with fewer rows than a counted run is read without loading its index.
+        if (part_with_ranges.getRowsCount() >= min_rows_to_count && !part->hasLightweightDelete()
+            && !MergeTreeDataSelectExecutor::partHasPendingAlterOrMetadataMutations(part, mutations_snapshot))
+            part_count.index = part->getIndex();
+
+        /// The index can keep fewer columns in memory, see `primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns`.
+        if (!part_count.index || part_count.index->size() < candidate.prefix_size)
+        {
+            for (const auto & range : part_with_ranges.ranges)
+                add_to_read(range);
+        }
+        else
+        {
+            const auto & index = *part_count.index;
+            const auto & granularity = *part->index_granularity;
+            /// It includes the final mark, which holds the last row of the part, when the part has one.
+            const size_t index_rows = index.front()->size();
+            auto same_prefix = [&](size_t lhs, size_t rhs)
+            {
+                for (size_t i = 0; i < candidate.prefix_size; ++i)
+                    if (index[i]->compareAt(lhs, rhs, *index[i], 1) != 0)
+                        return false;
+                return true;
+            };
+
+            const auto & exact_ranges = part_with_ranges.exact_ranges;
+            size_t exact_range = 0;
+            for (const auto & range : part_with_ranges.ranges)
+            {
+                size_t mark = range.begin;
+                while (mark < range.end)
+                {
+                    /// With a filter, only the granules in which the primary key analysis proves it true for every row.
+                    size_t end = range.end;
+                    bool can_count = true;
+                    if (has_filter)
+                    {
+                        while (exact_range < exact_ranges.size() && exact_ranges[exact_range].end <= mark)
+                            ++exact_range;
+                        can_count = exact_range < exact_ranges.size() && exact_ranges[exact_range].begin <= mark;
+                        if (exact_range < exact_ranges.size())
+                            end = std::min(end, can_count ? exact_ranges[exact_range].end : exact_ranges[exact_range].begin);
+                    }
+
+                    size_t next = end;
+                    if (can_count)
+                    {
+                        /// Granule `g` is counted if index rows `g` and `g + 1` are equal, so a run from `mark` ends at a row up to `max_last`.
+                        /// A long enough run reaches row `target`, the first one at least `min_rows_to_count` rows after row `mark`.
+                        const size_t max_last = std::min(end, index_rows - 1);
+                        const size_t mark_row = granularity.getMarkStartingRow(mark);
+                        const size_t target = mark + 1 + countPrefix(mark + 1, max_last + 1,
+                            [&](size_t row) { return granularity.getMarkStartingRow(row) - mark_row < min_rows_to_count; });
+
+                        if (target <= max_last && same_prefix(mark, target))
+                        {
+                            /// The index is sorted, so the run ends at the last row equal to row `mark`.
+                            const size_t last = target + countPrefix(target + 1, max_last + 1, [&](size_t row) { return same_prefix(mark, row); });
+                            auto & counted = part_count.counted;
+                            if (!counted.empty() && counted.back().end == mark)
+                                counted.back().end = last;
+                            else
+                                counted.emplace_back(mark, last);
+                            mark = last;
+                            continue;
+                        }
+
+                        /// No long enough run starts before the first row equal to row `target`.
+                        if (target <= max_last)
+                            next = mark + 1 + countPrefix(mark + 1, target + 1, [&](size_t row) { return !same_prefix(row, target); });
+                    }
+
+                    add_to_read({mark, next});
+                    if (rows_to_read.load(std::memory_order_relaxed) + part_count.rows_to_read > max_rows_to_read)
+                        return false;
+                    mark = next;
+                }
+            }
+        }
+
+        return rows_to_read.fetch_add(part_count.rows_to_read, std::memory_order_relaxed) + part_count.rows_to_read <= max_rows_to_read;
+    };
+
+    std::atomic<bool> declined = false;
+    MergeTreeDataSelectExecutor::analyzePartsInParallel(parts_with_ranges, settings, [&](size_t part_index)
+    {
+        if (count_part(part_index))
+            return true;
+        declined.store(true, std::memory_order_relaxed);
+        return false;
+    });
+    if (declined)
+        return {};
+
+    size_t counted_rows = 0;
+    for (size_t part_index = 0; part_index < parts_with_ranges.size(); ++part_index)
+        counted_rows += parts_with_ranges[part_index].data_part->index_granularity->getRowsCountInRanges(part_counts[part_index].counted);
+    if (counted_rows == 0 || counted_rows < rows_to_read)
+        return {};
+
     const auto & inputs = candidate.dag.getInputs();
     const auto & key_column_names = metadata->getPrimaryKey().column_names;
 
@@ -1433,66 +1596,21 @@ static Block makeBlockFromPrimaryKey(
     size_t counted_parts = 0;
     size_t counted_ranges = 0;
     size_t counted_marks = 0;
-    size_t counted_rows = 0;
 
-    for (auto & part_with_ranges : remaining_select_result.parts_with_ranges)
+    for (size_t part_index = 0; part_index < parts_with_ranges.size(); ++part_index)
     {
-        const auto & part = part_with_ranges.data_part;
-        MarkRanges counted;
-        MarkRanges to_read;
-
-        /// A lightweight delete hides rows, and a pending alter changes the values, that the index does not know about.
-        IMergeTreeDataPart::IndexPtr index;
-        if (!part->hasLightweightDelete() && !MergeTreeDataSelectExecutor::partHasPendingAlterOrMetadataMutations(part, mutations_snapshot))
-            index = part->getIndex();
-
-        /// The index can keep fewer columns in memory, see `primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns`.
-        if (!index || index->size() < candidate.prefix_size)
-        {
-            part_with_ranges.exact_ranges.clear();
-            continue;
-        }
-
-        /// It includes the final mark, which holds the last row of the part, when the part has one.
-        const size_t index_rows = index->front()->size();
-        auto is_counted = [&](size_t mark)
-        {
-            if (mark + 1 >= index_rows)
-                return false;
-            for (size_t i = 0; i < candidate.prefix_size; ++i)
-                if ((*index)[i]->compareAt(mark, mark + 1, *(*index)[i], 1) != 0)
-                    return false;
-            return true;
-        };
-
-        const auto & exact_ranges = part_with_ranges.exact_ranges;
-        size_t exact_range = 0;
-        for (const auto & range : part_with_ranges.ranges)
-        {
-            for (size_t mark = range.begin; mark < range.end; ++mark)
-            {
-                /// With a filter, only the granules in which the primary key analysis proves it true for every row.
-                while (exact_range < exact_ranges.size() && exact_ranges[exact_range].end <= mark)
-                    ++exact_range;
-                bool in_exact_range = exact_range < exact_ranges.size() && exact_ranges[exact_range].begin <= mark;
-
-                auto & target = (!has_filter || in_exact_range) && is_counted(mark) ? counted : to_read;
-                if (!target.empty() && target.back().end == mark)
-                    ++target.back().end;
-                else
-                    target.emplace_back(mark, mark + 1);
-            }
-        }
+        auto & part_with_ranges = parts_with_ranges[part_index];
+        auto & part_count = part_counts[part_index];
 
         /// Adjacent counted granules share the prefix values, so each run is one row.
-        for (const auto & run : counted)
+        for (const auto & run : part_count.counted)
         {
-            size_t rows = part->index_granularity->getRowsCountInRange(run);
+            size_t rows = part_with_ranges.data_part->index_granularity->getRowsCountInRange(run);
             for (size_t i = 0; i < inputs.size(); ++i)
             {
                 if (key_positions[i])
                 {
-                    columns[i]->insert((*(*index)[*key_positions[i]])[run.begin]);
+                    columns[i]->insert((*(*part_count.index)[*key_positions[i]])[run.begin]);
                 }
                 else
                 {
@@ -1501,27 +1619,21 @@ static Block makeBlockFromPrimaryKey(
                     AggregateFunctionCount::set(count_column.getData().back(), rows);
                 }
             }
-            counted_rows += rows;
             counted_marks += run.getNumberOfMarks();
         }
 
-        if (!counted.empty())
+        if (!part_count.counted.empty())
             ++counted_parts;
-        counted_ranges += counted.size();
-        remaining_select_result.selected_ranges += to_read.size();
+        counted_ranges += part_count.counted.size();
+        remaining_select_result.selected_ranges += part_count.to_read.size();
         remaining_select_result.selected_ranges -= part_with_ranges.ranges.size();
-        part_with_ranges.ranges = std::move(to_read);
-        part_with_ranges.exact_ranges = std::move(counted);
+        part_with_ranges.ranges = std::move(part_count.to_read);
+        part_with_ranges.exact_ranges = std::move(part_count.counted);
     }
 
     remaining_select_result.selected_marks -= counted_marks;
     remaining_select_result.selected_rows -= counted_rows;
 
-    /// Leaving the regular aggregation pays only when most rows are counted.
-    if (counted_rows == 0 || counted_rows < remaining_select_result.selected_rows)
-        return {};
-
-    auto & parts_with_ranges = remaining_select_result.parts_with_ranges;
     size_t filtered_parts = std::erase_if(parts_with_ranges, [](const auto & part_with_ranges) { return part_with_ranges.ranges.empty(); });
     remaining_select_result.selected_parts = parts_with_ranges.size();
     /// The original result may have exceeded_row_limits set because the full table scan was over
@@ -1563,11 +1675,27 @@ static QueryPlan::Node * findReadingStep(QueryPlan::Node & node)
     return nullptr;
 }
 
+/// Whether `LIMIT` is over the aggregation at the top of the stack, through expressions and a sort,
+/// so that `tryOptimizeGroupByTopK` may make its read a top-K read later.
+static bool isUnderLimit(const Stack & stack)
+{
+    for (size_t i = stack.size() - 1; i > 0; --i)
+    {
+        const auto * step = stack[i - 1].node->step.get();
+        if (typeid_cast<const LimitStep *>(step))
+            return true;
+        if (!typeid_cast<const ExpressionStep *>(step) && !typeid_cast<const SortingStep *>(step))
+            return false;
+    }
+    return false;
+}
+
 UseProjectionsResult optimizeUseAggregateProjections(
-    QueryPlan::Node & node,
+    const Stack & stack,
     QueryPlan::Nodes & nodes,
     const QueryPlanOptimizationSettings & optimization_settings)
 {
+    auto & node = *stack.back().node;
     UseProjectionsResult result;
     if (node.children.size() != 1)
         return result;
@@ -1706,6 +1834,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
     else if (!candidates.real.empty() || !candidates.only_count_column.empty() || candidates.primary_key_count)
     {
         parent_reading_select_result = reading->getAnalyzedResult();
+        auto analyzed_result_before = parent_reading_select_result;
         bool find_exact_ranges = !candidates.only_count_column.empty() || candidates.primary_key_count.has_value();
         if (!parent_reading_select_result || (!parent_reading_select_result->has_exact_ranges && find_exact_ranges))
             parent_reading_select_result = reading->selectRangesToRead(find_exact_ranges);
@@ -1909,12 +2038,15 @@ UseProjectionsResult optimizeUseAggregateProjections(
             inexact_ranges_select_result = std::make_shared<ReadFromMergeTree::AnalysisResult>(*parent_reading_select_result);
             primary_key_count_block = makeBlockFromPrimaryKey(
                 *candidates.primary_key_count, candidates.has_filter, *inexact_ranges_select_result,
-                reading->getMutationsSnapshot(), metadata, logger);
+                reading->getMutationsSnapshot(), metadata, context, logger);
         }
 
         /// No suitable projection found, and neither exact count nor count by primary key is used.
         if (!best_candidate && exact_count == 0 && primary_key_count_block.empty())
         {
+            /// A top-K read analyzes its ranges with the top-K filter, so it must not get the analysis made here.
+            if (candidates.primary_key_count && optimization_settings.enable_group_by_top_k_optimization && isUnderLimit(stack))
+                reading->setAnalyzedResult(std::move(analyzed_result_before));
             if (hypothetical)
                 recordHypotheticalOutcome(*hypothetical, result, findCandidate(candidates.real, hypothetical_projection), false);
             return result;
