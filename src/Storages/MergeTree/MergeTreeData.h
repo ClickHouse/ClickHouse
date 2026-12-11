@@ -261,6 +261,8 @@ public:
     using PartitionIdToMinBlockPtr = std::shared_ptr<const PartitionIdToMinBlock>;
 
     constexpr static auto FORMAT_VERSION_FILE_NAME = "format_version.txt";
+    /// Written by `ALTER TABLE ... MODIFY ENGINE`, see `max_part_level_of_previous_engines`.
+    constexpr static auto ENGINE_CHANGE_FILE_NAME = "engine_change.txt";
     constexpr static auto DETACHED_DIR_NAME = "detached";
     constexpr static auto MOVING_DIR_NAME = "moving";
 
@@ -1487,13 +1489,33 @@ public:
     /// source table in this case, and nullptr if the command is another one or the partition keys are the same.
     std::shared_ptr<const MergeTreeData> tryGetSourceTableWithDifferentPartitionKey(const PartitionCommand & command, ContextPtr local_context) const;
 
+    /// See `max_part_level_of_previous_engines`.
+    [[nodiscard]] UInt32 getMaxPartLevelOfPreviousEngines() const { return max_part_level_of_previous_engines; }
+
+    /// The level of a part if it proves that the rows of the part were merged by the current engine of the
+    /// table, and zero otherwise. Everything that relies on a non-zero level (reading with `FINAL`, the
+    /// merging algorithms, `optimize_skip_merged_partitions`) must look at this value, not at the level itself.
+    [[nodiscard]] UInt32 getLevelMergedByCurrentEngine(UInt32 part_level) const
+    {
+        return part_level > max_part_level_of_previous_engines ? part_level : 0;
+    }
+
+    /// The level of a part that the current engine produces from parts with levels up to `max_source_level`
+    /// (zero for a block that is merged on insert). It is greater than `max_part_level_of_previous_engines`.
+    [[nodiscard]] UInt32 getLevelForMergedPart(UInt32 max_source_level) const
+    {
+        return std::max(max_source_level, max_part_level_of_previous_engines) + 1;
+    }
+
     /// Level for a part adopted from `source_data` (ATTACH/REPLACE PARTITION FROM, CLONE AS,
-    /// MOVE PARTITION TO TABLE). Preserve the source level only when this table merges parts
-    /// identically; otherwise reset to 0 so FINAL/OPTIMIZE re-merge the lone part instead of
-    /// trusting it as already-merged (issue #106798).
+    /// MOVE PARTITION TO TABLE). Preserve the fact that the part is merged only when the source table
+    /// merged it by its current engine and this table merges parts identically; otherwise reset to 0
+    /// so FINAL/OPTIMIZE re-merge the lone part instead of trusting it as already-merged (issue #106798).
     UInt32 getLevelForAdoptedPart(const MergeTreeData & source_data, UInt32 source_level) const
     {
-        return merging_params.hasSameMergeSemantics(source_data.merging_params) ? source_level : 0;
+        if (!source_data.getLevelMergedByCurrentEngine(source_level) || !merging_params.hasSameMergeSemantics(source_data.merging_params))
+            return 0;
+        return std::max(source_level, getLevelForMergedPart(0));
     }
 
     /// Validate the MODIFY ENGINE target against the metadata this same ALTER produces. Must be called
@@ -2036,6 +2058,39 @@ protected:
     struct TagByStateAndInfo{};
 
     void initializeDirectoriesAndFormatVersion(const std::string & relative_data_path_, bool attach, const std::string & date_column_name, bool need_create_directories = true);
+
+    /// A non-zero level of a part is a proof that the rows of the part were merged by the engine of the table.
+    /// For example, a part of `ReplacingMergeTree` with a non-zero level has no duplicate keys, and neither
+    /// reading with `FINAL` nor merges look for them. It is not so for the parts written before
+    /// `ALTER TABLE ... MODIFY ENGINE` changed the merge semantics. All the parts that existed when the table
+    /// was loaded with the new engine for the first time have levels up to this value, and every part that
+    /// the new engine produces by a merge gets a greater level (see `getLevelForMergedPart`).
+    /// Zero if the engine was never changed. It is set while the parts are loaded and does not change
+    /// afterwards. It is stored in the file `ENGINE_CHANGE_FILE_NAME` in the directory of the table.
+    UInt32 max_part_level_of_previous_engines = 0;
+
+    /// The content of the file `ENGINE_CHANGE_FILE_NAME`.
+    struct EngineChangeState
+    {
+        UInt32 max_part_level_of_previous_engines = 0;
+        /// `MODIFY ENGINE` changed the merge semantics, and the table was not loaded with the new engine yet.
+        /// The old engine keeps writing parts until then, so the level is determined by that load.
+        bool pending = false;
+    };
+
+    /// The state from all the disks of the table, or nothing if no disk has the file.
+    [[nodiscard]] std::optional<EngineChangeState> readEngineChangeState() const;
+    /// Returns false if no disk of the table can be written to.
+    [[nodiscard]] bool writeEngineChangeState(const EngineChangeState & state) const;
+
+    /// Sets `max_part_level_of_previous_engines` from the file. If the engine change is pending, this is the
+    /// first load with the new engine: every part found on the disks, in `detached` too, was written by
+    /// another engine, so the value is raised to the maximum of their levels and stored (if `can_write`).
+    void loadMaxPartLevelOfPreviousEngines(UInt32 max_part_level_on_disks, bool can_write);
+
+    /// Makes the next load of the table distrust the levels of all the parts it finds. Called by
+    /// `MODIFY ENGINE` before the new engine is written to the metadata of the table.
+    void setEngineChangePending() const;
 
     static const MergeTreePartInfo & dataPartPtrToInfo(const DataPartPtr & part)
     {

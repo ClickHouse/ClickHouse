@@ -518,6 +518,7 @@ namespace ErrorCodes
     extern const int TOO_LARGE_LIGHTWEIGHT_UPDATES;
     extern const int FAULT_INJECTED;
     extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
+    extern const int TABLE_IS_READ_ONLY;
     extern const int TABLE_SIZE_LIMIT_EXCEEDED;
     extern const int ILLEGAL_PROJECTION;
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
@@ -817,6 +818,136 @@ void MergeTreeData::initializeDirectoriesAndFormatVersion(const std::string & re
         if (min_format_version == MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING.toUnderType())
             throw Exception(ErrorCodes::METADATA_MISMATCH, "MergeTree data format version on disk doesn't support custom partitioning");
     }
+}
+
+std::optional<MergeTreeData::EngineChangeState> MergeTreeData::readEngineChangeState() const
+{
+    const auto path = pathToGenericString(fs::path(relative_data_path) / ENGINE_CHANGE_FILE_NAME);
+    std::optional<EngineChangeState> res;
+
+    for (const auto & disk : getDisks())
+    {
+        if (disk->isBroken())
+            continue;
+
+        auto buf = disk->readFileIfExists(path, getReadSettings());
+        if (!buf)
+            continue;
+
+        EngineChangeState state;
+        try
+        {
+            UInt32 file_format_version = 0;
+            assertString("format version: ", *buf);
+            readIntText(file_format_version, *buf);
+            if (file_format_version != 1)
+                throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown format version {}", file_format_version);
+            assertString("\nmax part level of previous engines: ", *buf);
+            readIntText(state.max_part_level_of_previous_engines, *buf);
+            assertString("\npending: ", *buf);
+            readBoolText(state.pending, *buf);
+            assertString("\n", *buf);
+            assertEOF(*buf);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("While reading {}", fullPath(disk, path));
+            throw;
+        }
+
+        /// Every disk that accepts the file has a copy. The copies differ if writing them was interrupted,
+        /// or if a disk was not available at that time. Distrusting more levels than needed is always correct.
+        if (!res)
+        {
+            res = state;
+        }
+        else
+        {
+            res->max_part_level_of_previous_engines = std::max(res->max_part_level_of_previous_engines, state.max_part_level_of_previous_engines);
+            res->pending |= state.pending;
+        }
+    }
+
+    return res;
+}
+
+bool MergeTreeData::writeEngineChangeState(const EngineChangeState & state) const
+{
+    const auto path = pathToGenericString(fs::path(relative_data_path) / ENGINE_CHANGE_FILE_NAME);
+    const auto tmp_path = pathToGenericString(fs::path(relative_data_path) / (String("tmp_") + ENGINE_CHANGE_FILE_NAME));
+
+    /// To every disk, so that the loss of one of them does not make the levels of the old parts trusted again.
+    bool is_written = false;
+    for (const auto & disk : getDisks())
+    {
+        /// As for `format_version.txt`, a write-once disk is the same as a read-only one.
+        if (disk->isBroken() || disk->isReadOnly() || disk->isWriteOnce())
+            continue;
+
+        /// Replaced atomically: the table cannot be loaded with a file that is written partially.
+        {
+            auto buf = disk->writeFile(tmp_path, 256, WriteMode::Rewrite, getContext()->getWriteSettings());
+            writeString("format version: 1\nmax part level of previous engines: ", *buf);
+            writeIntText(state.max_part_level_of_previous_engines, *buf);
+            writeString("\npending: ", *buf);
+            writeBoolText(state.pending, *buf);
+            writeString("\n", *buf);
+            buf->finalize();
+            if (getContext()->getSettingsRef()[Setting::fsync_metadata])
+                buf->sync();
+        }
+        disk->replaceFile(tmp_path, path);
+        is_written = true;
+    }
+
+    return is_written;
+}
+
+void MergeTreeData::loadMaxPartLevelOfPreviousEngines(UInt32 max_part_level_on_disks, bool can_write)
+{
+    auto state = readEngineChangeState();
+    if (!state)
+        return;
+
+    if (state->pending)
+    {
+        UInt32 max_level = std::max(state->max_part_level_of_previous_engines, max_part_level_on_disks);
+
+        /// A detached part comes back with its level when it is attached.
+        for (const auto & detached_part : getDetachedParts())
+        {
+            /// The levels of the fake parts of dropped ranges are not levels of merges, and no level is above them.
+            if (detached_part.valid_name && !detached_part.isFakeDropRangePart())
+                max_level = std::max(max_level, detached_part.level);
+        }
+
+        state->max_part_level_of_previous_engines = max_level;
+        state->pending = false;
+
+        /// Without the write the same is done on the next load. It gives the same value as long as
+        /// nothing is merged in between, which is so for a table that cannot be written to.
+        const bool is_stored = can_write && writeEngineChangeState(*state);
+
+        LOG_INFO(log,
+            "The engine of the table was changed by ALTER TABLE ... MODIFY ENGINE. The parts with levels up to {} "
+            "were written by the previous engines, and their levels are not taken as a proof that their rows are merged{}",
+            max_level, is_stored ? "" : " (it is not stored, because the table cannot be written to)");
+    }
+
+    max_part_level_of_previous_engines = state->max_part_level_of_previous_engines;
+}
+
+void MergeTreeData::setEngineChangePending() const
+{
+    auto state = readEngineChangeState().value_or(EngineChangeState{});
+    if (state.pending)
+        return;
+
+    state.pending = true;
+    if (!writeEngineChangeState(state))
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "Cannot store the state of the engine change of table {}: none of its disks can be written to",
+            getStorageID().getNameForLogs());
 }
 
 namespace
@@ -3336,6 +3467,15 @@ void MergeTreeData::applyEngineModification(const ASTPtr & new_engine_ast, const
             assertNoPatchesForParts(partition_parts, getPatchPartsVectorForPartition(partition_id), "MODIFY ENGINE = " + engine_func->name);
     }
 
+    /// The parts that exist now, and the ones that this engine writes until the table is loaded with the
+    /// new one, are not merged the way the new engine merges, whatever their levels are. It must be
+    /// known on that load, so it is stored before the new engine gets into the metadata of the table.
+    /// It is not taken back if this ALTER fails later: whether the new engine got into the metadata is not
+    /// always known then, and distrusting the levels for nothing costs only the optimizations for merged
+    /// parts until the parts are merged again, while trusting them wrongly gives wrong results.
+    if (!merging_params.hasSameMergeSemantics(new_params))
+        setEngineChangePending();
+
     LOG_INFO(log, "MODIFY ENGINE: merge semantics will change from {} to {} on next table load",
         merging_params.getModeName().empty() ? "MergeTree" : merging_params.getModeName(),
         new_params.getModeName().empty() ? "MergeTree" : new_params.getModeName());
@@ -4149,6 +4289,10 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
 
     ThreadPoolCallbackRunnerLocal<void> runner(getActivePartsLoadingThreadPool().get(), ThreadName::MERGETREE_LOAD_ACTIVE_PARTS);
 
+    /// The file exists only in a table whose engine was changed, so it is looked for in the listing
+    /// of the directory, which is needed anyway, instead of asking every disk of every table for it.
+    std::atomic_bool has_engine_change_file = false;
+
     bool all_disks_are_readonly = true;
     for (size_t i = 0; i < disks.size(); ++i)
     {
@@ -4165,11 +4309,18 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
         /// expected_parts outlives runner
         /// unexpected_disk_parts references unexpected_parts_to_load_by_disk which outlives runner
         /// disk_parts references parts_to_load_by_disk which outlives runner
-        runner.enqueueAndKeepTrack([&expected_parts, &unexpected_disk_parts, &disk_parts, this, disk_ptr, component_name = Coordination::getCurrentComponent()]()
+        /// has_engine_change_file outlives runner
+        runner.enqueueAndKeepTrack([&expected_parts, &unexpected_disk_parts, &disk_parts, &has_engine_change_file, this, disk_ptr, component_name = Coordination::getCurrentComponent()]()
         {
             auto local_component_guard = Coordination::setCurrentComponent(component_name);
             for (auto it = disk_ptr->iterateDirectory(relative_data_path); it->isValid(); it->next())
             {
+                if (it->name() == MergeTreeData::ENGINE_CHANGE_FILE_NAME)
+                {
+                    has_engine_change_file = true;
+                    continue;
+                }
+
                 /// Skip temporary directories, file 'format_version.txt' and directory 'detached'.
                 if (startsWith(it->name(), "tmp")
                     || it->name() == MergeTreeData::FORMAT_VERSION_FILE_NAME
@@ -4192,6 +4343,19 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
 
     /// Check if the table is explicitly marked as readonly via the `table_readonly` setting.
     const bool is_table_readonly = (*settings)[MergeTreeSetting::table_readonly];
+
+    if (has_engine_change_file)
+    {
+        /// All the directories, not only the parts that become active: a part that is covered now
+        /// can be restored later, if the part that covers it turns out to be broken.
+        UInt32 max_part_level_on_disks = 0;
+        for (const auto * parts_by_disk : {&parts_to_load_by_disk, &unexpected_parts_to_load_by_disk})
+            for (const auto & disk_parts : *parts_by_disk)
+                for (const auto & part : disk_parts)
+                    max_part_level_on_disks = std::max(max_part_level_on_disks, part.info.level);
+
+        loadMaxPartLevelOfPreviousEngines(max_part_level_on_disks, /*can_write=*/ !is_table_readonly && !all_disks_are_readonly);
+    }
 
     PartLoadingTree::PartLoadingInfos parts_to_load;
     for (auto & disk_parts : parts_to_load_by_disk)
@@ -6513,6 +6677,10 @@ void MergeTreeData::dropAllData()
 
         LOG_INFO(log, "dropAllData: remove format_version.txt, detached, moving and write ahead logs");
         disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / FORMAT_VERSION_FILE_NAME));
+        /// Matters if the table directory is the root of the disk: it is kept, and the next table there
+        /// would take the levels of its parts for the levels of the parts of another engine.
+        disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / ENGINE_CHANGE_FILE_NAME));
+        disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / (String("tmp_") + ENGINE_CHANGE_FILE_NAME)));
 
         if ((*settings_ptr)[MergeTreeSetting::table_disk])
             removeOwnFilesInDiskRootOnDrop(disk);
@@ -6592,6 +6760,7 @@ void MergeTreeData::dropIfEmpty()
                 continue;
             /// Non recursive, exception is thrown if there are more files.
             disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / FORMAT_VERSION_FILE_NAME));
+            disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / ENGINE_CHANGE_FILE_NAME));
             disk->removeDirectory(pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME));
             disk->removeDirectory(relative_data_path);
         }
@@ -11656,6 +11825,9 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     std::map<DiskPtr, std::shared_ptr<TemporaryFileOnDisk>> temp_dirs;
     TableLockHolder table_lock;
 
+    /// The backup has the definition of the table with the new engine, while the parts are written by the old one.
+    const bool has_pending_engine_modification = hasPendingEngineModification();
+
     for (const auto & part : data_parts)
     {
         /// Hard links is the default way to ensure that we'll be keeping access to the files of parts.
@@ -11758,6 +11930,27 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
                 wrapBackupEntriesWith(backup_entries_from_part, std::make_pair(storage_and_part, table_lock));
             else
                 wrapBackupEntriesWith(backup_entries_from_part, storage_and_part);
+        }
+
+        /// A restored part keeps its level, and the table it is restored into knows nothing about
+        /// `max_part_level_of_previous_engines` of this table. So a part whose level does not prove
+        /// that it is merged by the engine in the backup is stored there as a part of level zero.
+        if (part->info.level && (has_pending_engine_modification || !getLevelMergedByCurrentEngine(part->info.level)))
+        {
+            auto part_info_in_backup = part->info;
+            part_info_in_backup.level = 0;
+
+            const String old_prefix = joinBackupPath(data_path_in_backup, part->name) + "/";
+            const String new_prefix = joinBackupPath(data_path_in_backup, part->getNewName(part_info_in_backup)) + "/";
+
+            for (auto & [path_in_backup, _] : backup_entries_from_part)
+            {
+                if (!path_in_backup.starts_with(old_prefix))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "Backup entry {} of part {} is expected to be inside {}", path_in_backup, part->name, old_prefix);
+
+                path_in_backup.replace(0, old_prefix.size(), new_prefix);
+            }
         }
 
         auto & part_backup_entries = res.emplace_back();

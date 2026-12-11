@@ -178,7 +178,13 @@ public:
         bool force_short_circuit_execution,
         bool read_ahead_prewhere_columns);
 
-    void addPartLevelToChunk(bool add_part_level_) { add_part_level = add_part_level_; }
+    /// The levels up to `max_part_level_of_previous_engines_` do not prove that a part is merged by the engine
+    /// of the table (see `MergeTreeData::getLevelMergedByCurrentEngine`), so they are passed as zero.
+    void addPartLevelToChunk(bool add_part_level_, UInt32 max_part_level_of_previous_engines_)
+    {
+        add_part_level = add_part_level_;
+        max_part_level_of_previous_engines = max_part_level_of_previous_engines_;
+    }
 
     /// Enable per-block virtual row generation for read-in-order optimization.
     /// When set, after each block read, a virtual row carrying the next mark's PK boundary
@@ -228,6 +234,12 @@ private:
 
     /// Should we add part level to produced chunk. Part level is useful for next steps if query has FINAL
     bool add_part_level = false;
+    UInt32 max_part_level_of_previous_engines = 0;
+
+    [[nodiscard]] UInt32 getLevelMergedByCurrentEngine(UInt32 part_level) const
+    {
+        return part_level > max_part_level_of_previous_engines ? part_level : 0;
+    }
 
     /// Shared context used for building indexes during query execution.
     MergeTreeIndexBuildContextPtr merge_tree_index_build_context;

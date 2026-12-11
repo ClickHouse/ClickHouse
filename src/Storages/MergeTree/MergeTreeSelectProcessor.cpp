@@ -515,7 +515,7 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
         const auto & data_part_info = current_task.getInfo().data_part_info;
 
         if (add_part_level)
-            chunk.getChunkInfos().add(std::make_shared<MergeTreeReadInfo>(data_part_info->getPartInfo().level));
+            chunk.getChunkInfos().add(std::make_shared<MergeTreeReadInfo>(getLevelMergedByCurrentEngine(data_part_info->getPartInfo().level)));
 
         /// QueryConditionCache is keyed by the storage UUID, which is only available from a
         /// concrete part; borrowed parts (stateless worker) skip it.
@@ -624,7 +624,7 @@ ChunkAndProgress MergeTreeSelectProcessor::buildVirtualRowFromIndex(
         empty_columns.push_back(result_header.getByPosition(i).type->createColumn()->cloneEmpty());
 
     Chunk chunk(std::move(empty_columns), 0);
-    auto part_level = data_part_info->getPartInfo().level;
+    auto part_level = getLevelMergedByCurrentEngine(data_part_info->getPartInfo().level);
     chunk.getChunkInfos().add(std::make_shared<MergeTreeReadInfo>(part_level, pk_block, virtual_row_conversions));
 
     return {std::move(chunk), 0, 0, false, {}};
