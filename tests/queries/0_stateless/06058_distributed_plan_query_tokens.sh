@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-parallel
 # no-fasttest: the test enables failpoints.
-# no-parallel: the failpoints lose the reply to the next `open_query`, expire every query open on the server and lose the
-# `cancel_query` requests of the next teardown.
+# no-parallel: the failpoints lose the reply to the next `open_query` and the `cancel_query` requests of the next teardown on the
+# server.
 #
 # A distributed query opens itself on each worker before its first batch there (`open_query` with the lease of
 # `distributed_plan_worker_query_lease_ms`, which returns a new token on every call), keeps it open by its status poll there, sent from the open to the cleanup also while the worker
@@ -20,8 +20,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 function cleanup()
 {
-    for failpoint in stateless_worker_open_query_reply_lost stateless_worker_expire_queries \
-        distributed_plan_cancel_query_lost
+    for failpoint in stateless_worker_open_query_reply_lost distributed_plan_cancel_query_lost
     do
         $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $failpoint" 2>/dev/null || true
     done
@@ -95,24 +94,8 @@ run_token_case "renewed_while_waiting" "SELECT count(), sum(v) FROM t_query_toke
         distributed_plan_worker_query_lease_ms = 3000" \
     "SELECT count(), sum(v) FROM t_query_tokens"
 
-# The query expires on the workers while its slow readers run: they are cancelled and the query fails. With a lease of 3 s the
-# workers look at it every few seconds, and the failpoint makes it expire at the next look.
-EXPIRED_ID="${CASE_RUN}_expired"
-$CLICKHOUSE_CLIENT --query_id "$EXPIRED_ID" --query "SELECT count() FROM t_query_tokens WHERE sleepEachRow(0.001) = 0
-    SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 4,
-        distributed_plan_worker_query_lease_ms = 3000" > /dev/null 2>&1 &
-CLIENT_PID=$!
-wait_for_running_tasks "$EXPIRED_ID" > /dev/null
-$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_expire_queries"
-wait $CLIENT_PID
-QUERY_FAILED=$?
-$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_expire_queries"
-CASES+=("('expired_while_running', '$EXPIRED_ID', '$(unique_id_of "$EXPIRED_ID")', $([[ $QUERY_FAILED != 0 ]] && echo 0 || echo 1))")
-
 echo "-- renewed_while_waiting: the query runs longer than its lease of 3 s (longer_than_lease = 1) and nothing expires."
-echo "-- expired_while_running: the leases end while the readers run, so the workers cancel the tasks (worker_expired = opens)"
-echo "-- and the query fails (result_same = 0)."
-print_token_cases renewed_while_waiting expired_while_running
+print_token_cases renewed_while_waiting
 $CLICKHOUSE_CLIENT --query "SELECT query_duration_ms > 3000 AS longer_than_lease FROM system.query_log
     WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type = 'QueryFinish'
         AND current_database = currentDatabase() AND query_id = '${CASE_RUN}_2'

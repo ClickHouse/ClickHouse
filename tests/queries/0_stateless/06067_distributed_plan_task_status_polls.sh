@@ -101,12 +101,17 @@ QUERY_FAILED=$?
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_status_poll_fails"
 FAILING_UNIQUE_ID=$(unique_id_of "$FAILING_ID")
 
-echo "-- polls_fail: the polls are retried (retried > 0) until one worker has not answered for its lease (gave_up = 1), which"
-echo "-- fails the query (failed = 1) about 3 s after the polls started to fail, long before its readers of 25 s would end"
-echo "-- (failed_before_readers_end = 1)."
+echo "-- polls_fail: no poll renews the query, so every worker it was opened on expires it and cancels its tasks"
+echo "-- (expired_on_every_worker = 1). The polls are retried (retried > 0) until one worker has not answered for its lease"
+echo "-- (gave_up = 1). The query fails (failed = 1) about 3 s after the polls started to fail, long before its readers of 25 s"
+echo "-- would end (failed_before_readers_end = 1)."
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log, text_log"
 $CLICKHOUSE_CLIENT --query "
     SELECT
+        (SELECT countIf(message LIKE 'Query $FAILING_UNIQUE_ID under token % expired%') FROM $TEXT_LOG)
+            = (SELECT any(ProfileEvents['DistributedPlanQueryOpenRequests']) FROM system.query_log
+                WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE AND type != 'QueryStart'
+                    AND query_id = '$FAILING_ID') AS expired_on_every_worker,
         (SELECT countIf(message LIKE 'Polling query $FAILING_UNIQUE_ID on %, retrying%') > 0 FROM $TEXT_LOG) AS retried,
         (SELECT countIf(message LIKE 'The stateless worker % has not answered the status polls of query $FAILING_UNIQUE_ID for % ms') > 0
             FROM $TEXT_LOG) AS gave_up,

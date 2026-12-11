@@ -47,7 +47,6 @@ namespace FailPoints
 {
     extern const char distributed_plan_delay_root_cause_report[];
     extern const char distributed_plan_delay_failed_task_release[];
-    extern const char stateless_worker_expire_queries[];
     extern const char stateless_worker_task_schedule_fault[];
 }
 
@@ -700,8 +699,6 @@ void StatelessTaskExecutor::scheduleExpiryCheck(std::chrono::steady_clock::time_
 std::optional<std::chrono::steady_clock::time_point> StatelessTaskExecutor::expireQueries()
 {
     const auto now = std::chrono::steady_clock::now();
-    bool expire_all = false;
-    fiu_do_on(FailPoints::stateless_worker_expire_queries, { expire_all = true; });
 
     std::optional<std::chrono::steady_clock::time_point> next_check;
     auto check_at = [&](std::chrono::steady_clock::time_point at)
@@ -728,7 +725,7 @@ std::optional<std::chrono::steady_clock::time_point> StatelessTaskExecutor::expi
             it = queries.erase(it);
             continue;
         }
-        if (!expire_all && now < query.expires_at)
+        if (now < query.expires_at)
         {
             check_at(query.expires_at);
             ++it;
