@@ -279,7 +279,10 @@ struct SpacesAfterEachRead : public Poco::Net::IHTTPSessionDataHooks
     }
 
     void atStart(int /*bytes*/) override {}
-    void atFinish(int bytes) override
+    void atFinish(int /*bytes*/) override {}
+    void atFail() override {}
+    /// `fillBufferNow` reports its reads here, without a request.
+    void atUnrequested(int bytes) override
     {
         if (bytes <= 0 || stopped_by_limit)
             return;
@@ -290,7 +293,6 @@ struct SpacesAfterEachRead : public Poco::Net::IHTTPSessionDataHooks
         }
         sendSpaces(peer, bytes);
     }
-    void atFail() override {}
 
     Poco::Net::StreamSocket & peer;
     const std::chrono::steady_clock::time_point limit;
