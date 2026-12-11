@@ -1,0 +1,3 @@
+Valid trailing Native block is drained after a syntax error
+Oversized trailing Native block closes the rejected query connection
+Subsequent Native query succeeds
