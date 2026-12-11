@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/SubcolumnCodecs.h>
 
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ThreadStatus.h>
@@ -542,6 +543,16 @@ MergeTaskPtr MergeTreeDataMergerMutator::mergePartsToTemporaryPart(
 
         auto patch_metadata = std::make_shared<StorageInMemoryMetadata>(*future_part->parts.front()->getMetadataSnapshot());
         patch_metadata->setMetadataVersion(metadata_version);
+
+        /// The sources keep the names of the table at their metadata version.
+        auto mutations_snapshot = data.getMutationsSnapshot(
+            {.metadata_version = metadata_snapshot->getMetadataVersion(), .min_part_metadata_version = metadata_version});
+        AlterConversions renames(mutations_snapshot->getOnFlyMutationCommandsForPart(future_part->parts.front()), PatchPartsForReader{}, context);
+        copyEncryptionCodecs(patch_metadata->columns, metadata_snapshot->getColumns(), [&](const String & name)
+        {
+            return renames.columnHasNewName(name) ? renames.getColumnNewName(name) : name;
+        });
+
         metadata_snapshot = std::move(patch_metadata);
     }
 
