@@ -520,6 +520,8 @@ private:
     void onData(Block & block, ASTPtr parsed_query);
     void onResultFormat(const String & format_name, ASTPtr parsed_query);
     void onFormattedData(std::string_view data);
+    /// Sends the data of the query from stdin (`formatted_input_from_stdin`), or no data.
+    void onFormattedDataRequest(ASTPtr parsed_query);
     void onLogData(Block & block);
     void onTotals(Block & block, ASTPtr parsed_query);
     void onExtremes(Block & block, ASTPtr parsed_query);
@@ -656,6 +658,10 @@ protected:
     bool received_formatted_result = false;
     /// The user declined writing the binary result encoded by the server into the terminal.
     bool discard_formatted_result = false;
+    /// With `server_side_formatting`, the data of the query is sent from stdin when the server asks for it.
+    bool formatted_input_from_stdin = false;
+    /// The server has asked for the data of the query, so the query must not be retried: stdin may have been consumed.
+    bool formatted_data_requested = false;
 
     std::optional<Suggest> suggest;
     bool load_suggestions = false;

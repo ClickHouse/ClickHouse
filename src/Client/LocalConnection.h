@@ -180,6 +180,8 @@ public:
     void sendCancel() override;
 
     void sendData(const Block & block, const String & name/* = "" */, bool scalar/* = false */) override;
+    void sendFormattedData(std::string_view data) override;
+    void sendEndOfFormattedData() override;
 
     bool isSendDataNeeded() const override;
 

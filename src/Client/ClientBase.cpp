@@ -1169,6 +1169,56 @@ void ClientBase::onFormattedData(std::string_view data)
 }
 
 
+void ClientBase::onFormattedDataRequest(ASTPtr parsed_query)
+{
+    if (formatted_data_requested)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "Unexpected second FormattedDataRequest packet from server");
+    formatted_data_requested = true;
+
+    /// A cancelled query does not need the data. The `Cancel` packet ends it.
+    if (cancelled)
+        return;
+
+    if (formatted_input_from_stdin)
+    {
+        try
+        {
+            if (default_input_compression_method != CompressionMethod::None)
+                std_in = wrapReadBufferWithCompressionMethod(
+                    std::move(std_in), default_input_compression_method,
+                    /*zstd_window_log_max=*/ 0, client_context->getSettingsRef()[Setting::snappy_mode]);
+
+            /// Send what has arrived, so that the server reads the data as it comes, e.g. from `tail -f`.
+            while (!std_in->eof())
+            {
+                if (query_interrupt_handler.cancelled())
+                {
+                    cancelQuery();
+                    return;
+                }
+
+                connection->sendFormattedData(std::string_view(std_in->position(), std_in->available()));
+                std_in->position() = std_in->buffer().end();
+
+                /// The server sends logs, progress and profile events while it reads the data, and they must be read.
+                receiveLogsAndProfileEvents(parsed_query);
+
+                /// The query has failed: its data is not needed. The exception is received after the end of the data.
+                if (auto packet_type = connection->checkPacket(0); packet_type && *packet_type == Protocol::Server::Exception)
+                    break;
+            }
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("data for INSERT was read from stdin");
+            throw;
+        }
+    }
+
+    connection->sendEndOfFormattedData();
+}
+
+
 void ClientBase::onLogData(Block & block)
 {
     initLogsOutputStream();
@@ -2396,7 +2446,8 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             /// Retry when the server said "Client should retry" and no rows
             /// has been received yet.
-            if (processed_rows_from_blocks == 0 && !received_formatted_result && e.code() == ErrorCodes::DEADLOCK_AVOIDED && --retries_left)
+            if (processed_rows_from_blocks == 0 && !received_formatted_result && !formatted_data_requested
+                && e.code() == ErrorCodes::DEADLOCK_AVOIDED && --retries_left)
             {
                 error_stream << "Got a transient error from the server, will"
                         << " retry (" << retries_left << " retries left)";
@@ -2567,6 +2618,10 @@ bool ClientBase::receiveAndProcessPacket(ASTPtr parsed_query, bool cancelled_)
         case Protocol::Server::FormattedData:
             if (!cancelled_)
                 onFormattedData(packet.formatted_data);
+            return true;
+
+        case Protocol::Server::FormattedDataRequest:
+            onFormattedDataRequest(parsed_query);
             return true;
 
         case Protocol::Server::Progress:
@@ -3723,6 +3778,7 @@ void ClientBase::processParsedSingleQuery(
     processed_rows_from_progress = 0;
     written_first_block = false;
     received_formatted_result = false;
+    formatted_data_requested = false;
     progress_indication.resetProgress();
     progress_table.resetTable();
     profile_events.watch.restart();
@@ -3827,70 +3883,99 @@ void ClientBase::processParsedSingleQuery(
         if (insert && insert->select)
             insert->tryFindInputFunction(input_function);
 
-        /// When the user explicitly requested inline insert data mode (via `--inline-insert-data` or
-        /// `send_table_structure_on_insert_with_inline_data = 0`), it takes precedence over `async_insert`
-        /// on the client side: both paths send the data inline with the query, and the explicit user choice
-        /// determines which client-side flow (and rejection message) applies.
-        bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data])
-            && insert && insert->hasInlinedData() && !insert->select;
-
-        /// Update async_insert after applying settings from server
-        is_async_insert_with_inlined_data = client_context->getSettingsRef()[Setting::async_insert]
-            && insert && insert->hasInlinedData() && !is_inline_insert_data;
-
-        if (is_async_insert_with_inlined_data)
+        if (server_side_formatting)
         {
-            auto stdin_state = StdinState::EndOfFile;
-            if (!is_interactive && !stdin_is_a_tty)
-                stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
+            /// The server parses the data of an `INSERT`: the data inlined in the query, followed by the data from stdin, which
+            /// is sent when the server asks for it. So the whole text of the query is sent, as with `--inline-insert-data`.
+            bool has_data = true;
+            formatted_input_from_stdin = false;
+            if (insert && (!insert->select || input_function))
+            {
+                if (insert->infile)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "INSERT ... FROM INFILE is not supported with --server-side-formatting, pass the data to stdin instead");
 
-            const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
+                /// The inline data is a complete payload of an INSERT, so an open inherited stdin must not block it.
+                if (!is_interactive && !stdin_is_a_tty)
+                    formatted_input_from_stdin = insert->data
+                        ? getStdinStateNonBlocking(*std_in, stdin_fd) == StdinState::Data && isStdinNotEmptyAndValid(*std_in)
+                        : isStdinNotEmptyAndValid(*std_in);
 
-            if (have_external_data)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
-        }
+                has_data = insert->data || formatted_input_from_stdin;
+                if (!has_data && client_context->getSettingsRef()[Setting::throw_if_no_data_to_insert])
+                    throw Exception(ErrorCodes::NO_DATA_TO_INSERT, "No data to insert");
+            }
 
-        if (is_inline_insert_data)
-        {
-            auto stdin_state = StdinState::EndOfFile;
-            if (!is_interactive && !stdin_is_a_tty)
-                stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
-
-            const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Processing inline insert data with both inlined and external data (from stdin or infile) is not supported");
-        }
-
-        String query;
-        /// An INSERT query may have the data that follows query text.
-        /// Send part of the query without data, because data will be sent separately.
-        /// But for asynchronous inserts or inline insert data mode we don't extract data,
-        /// because it's needed to be done on server side.
-        if (insert && insert->data && !is_async_insert_with_inlined_data && !is_inline_insert_data && insert_query_without_data_length)
-            query = query_.substr(0, insert_query_without_data_length);
-        else
-            query = query_;
-
-        /// INSERT query for which data transfer is needed (not an INSERT SELECT or input()) is processed separately.
-        if (insert && (!insert->select || input_function) && (!is_async_insert_with_inlined_data || input_function) && !is_inline_insert_data)
-        {
-            /// The reader format for `input()` can come from the query `FORMAT` clause or from the
-            /// `input_format` / `format` settings (mirrors `getSourceFromASTInsertQuery`); only reject
-            /// when none of them is set.
-            if (input_function && insert->format.empty()
-                && client_context->getSettingsRef()[Setting::input_format].value.empty()
-                && client_context->getSettingsRef()[Setting::format].value.empty())
-                throw Exception(ErrorCodes::INVALID_USAGE_OF_INPUT, "FORMAT must be specified for function input()");
-
-            processInsertQuery(query, parsed_query);
+            if (has_data)
+                processOrdinaryQuery(String(query_), parsed_query);
         }
         else
-            processOrdinaryQuery(query, parsed_query);
+        {
+            /// When the user explicitly requested inline insert data mode (via `--inline-insert-data` or
+            /// `send_table_structure_on_insert_with_inline_data = 0`), it takes precedence over `async_insert`
+            /// on the client side: both paths send the data inline with the query, and the explicit user choice
+            /// determines which client-side flow (and rejection message) applies.
+            bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data])
+                && insert && insert->hasInlinedData() && !insert->select;
+
+            /// Update async_insert after applying settings from server
+            is_async_insert_with_inlined_data = client_context->getSettingsRef()[Setting::async_insert]
+                && insert && insert->hasInlinedData() && !is_inline_insert_data;
+
+            if (is_async_insert_with_inlined_data)
+            {
+                auto stdin_state = StdinState::EndOfFile;
+                if (!is_interactive && !stdin_is_a_tty)
+                    stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
+
+                const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
+                bool have_external_data = have_data_in_stdin || insert->infile;
+
+                if (have_external_data)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
+            }
+
+            if (is_inline_insert_data)
+            {
+                auto stdin_state = StdinState::EndOfFile;
+                if (!is_interactive && !stdin_is_a_tty)
+                    stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
+
+                const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
+                bool have_external_data = have_data_in_stdin || insert->infile;
+
+                if (have_external_data)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Processing inline insert data with both inlined and external data (from stdin or infile) is not supported");
+            }
+
+            String query;
+            /// An INSERT query may have the data that follows query text.
+            /// Send part of the query without data, because data will be sent separately.
+            /// But for asynchronous inserts or inline insert data mode we don't extract data,
+            /// because it's needed to be done on server side.
+            if (insert && insert->data && !is_async_insert_with_inlined_data && !is_inline_insert_data && insert_query_without_data_length)
+                query = query_.substr(0, insert_query_without_data_length);
+            else
+                query = query_;
+
+            /// INSERT query for which data transfer is needed (not an INSERT SELECT or input()) is processed separately.
+            if (insert && (!insert->select || input_function) && (!is_async_insert_with_inlined_data || input_function) && !is_inline_insert_data)
+            {
+                /// The reader format for `input()` can come from the query `FORMAT` clause or from the
+                /// `input_format` / `format` settings (mirrors `getSourceFromASTInsertQuery`); only reject
+                /// when none of them is set.
+                if (input_function && insert->format.empty()
+                    && client_context->getSettingsRef()[Setting::input_format].value.empty()
+                    && client_context->getSettingsRef()[Setting::format].value.empty())
+                    throw Exception(ErrorCodes::INVALID_USAGE_OF_INPUT, "FORMAT must be specified for function input()");
+
+                processInsertQuery(query, parsed_query);
+            }
+            else
+                processOrdinaryQuery(query, parsed_query);
+        }
     }
 
     /// Do not change context (current DB, settings) in case of an exception.

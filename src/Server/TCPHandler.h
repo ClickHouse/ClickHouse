@@ -9,6 +9,7 @@
 #include <Core/QueryProcessingStage.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/Progress.h>
 #include <IO/ReadBufferFromPocoSocketChunked.h>
 #include <IO/TimeoutSetter.h>
@@ -142,6 +143,12 @@ struct QueryState
     /// sample block from StorageInput
     Block input_header;
 
+    /// With `DataEncoding::Formatted`: the server has asked the client for the data of the query (`FormattedDataRequest`).
+    /// From then on until `read_all_data`, the client sends `FormattedData` packets.
+    bool formatted_input_requested = false;
+    /// The payload of the last `FormattedData` packet of the client.
+    Memory<> formatted_input;
+
     /// If true, the data packets will be skipped instead of reading. Used to recover after errors.
     bool skipping_data = false;
     /// Whether the input is positioned at the start of a packet. Cleared before the packet type is
@@ -181,6 +188,8 @@ struct QueryState
     }
 
     bool isEnanbledPartialResultOnFirstCancel() const;
+
+    bool isReceivingFormattedInput() const { return formatted_input_requested && !read_all_data; }
 };
 
 
@@ -330,6 +339,11 @@ private:
     void killQueryIfStoppedByClient(QueryState & state);
     void processQuery(std::shared_ptr<QueryState> & state);
     bool processData(QueryState & state, bool scalar) TSA_REQUIRES(callback_mutex);
+    /// Reads a `FormattedData` packet of the client into `state.formatted_input`. False for the empty packet that ends the data.
+    bool processFormattedData(QueryState & state) TSA_REQUIRES(callback_mutex);
+    /// Receives the next part of the data of the query sent in `FormattedData` packets, asking the client for the data first.
+    /// False at the end of the data. Called by the thread that reads the data, which may be a thread of the pipeline.
+    bool receiveFormattedInput(QueryState & state, Memory<> & data);
     void processClusterNameAndSalt();
 
     void readTemporaryTables(QueryState & state) TSA_REQUIRES(callback_mutex);

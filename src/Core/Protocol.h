@@ -101,7 +101,9 @@ namespace Protocol
                                             /// output format. Only with `DataEncoding::Formatted`.
             FormattedData = 20,             /// A part of the result encoded in an output format (compressed or not). Only with
                                             /// `DataEncoding::Formatted`. The parts are not aligned to rows or blocks.
-            MAX = FormattedData,
+            FormattedDataRequest = 21,      /// The server reads the data of the query: the client sends it encoded in the input format,
+                                            /// in `FormattedData` packets. Only with `DataEncoding::Formatted`.
+            MAX = FormattedDataRequest,
 
         };
 
@@ -142,7 +144,10 @@ namespace Protocol
                                             /// Initiator's reply to a follower's announcement,
                                             /// carrying the authoritative parts list for the stream.
 
-            MAX = MergeTreeAllRangesAnnouncementResponse,
+            FormattedData = 15,             /// A part of the data of the query encoded in the input format (compressed or not), sent
+                                            /// after `FormattedDataRequest`. The parts are not aligned to rows. An empty one ends the data.
+
+            MAX = FormattedData,
         };
 
         /// See the note on Server::toString: returns the numeric value for out-of-range packets.
@@ -162,8 +167,10 @@ namespace Protocol
     {
         /// `Data` packets with `Native` blocks.
         Native = 0,
-        /// The server encodes the result of the query in an output format, as the HTTP interface does,
-        /// and sends it in `ResultFormat` and `FormattedData` packets. The client receives the bytes as they are.
+        /// As with the HTTP interface, the server encodes the result of the query in the output format and sends it in
+        /// `ResultFormat` and `FormattedData` packets, and parses the data of an `INSERT` in the input format, which the
+        /// client sends in `FormattedData` packets when the server asks for it with `FormattedDataRequest`.
+        /// The client passes the bytes as they are.
         Formatted = 1,
     };
 

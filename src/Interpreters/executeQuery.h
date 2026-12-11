@@ -120,7 +120,11 @@ std::pair<ASTPtr, BlockIO> executeQuery(
     ContextMutablePtr context,       /// DB, tables, data types, storage engines, functions, aggregate functions...
     QueryFlags flags = {},
     QueryProcessingStage::Enum stage = QueryProcessingStage::Complete,    /// To which stage the query must be executed.
-    QueryResultDetails * result_details = nullptr    /// If not null, filled with the details of the result.
+    QueryResultDetails * result_details = nullptr,    /// If not null, filled with the details of the result.
+    /// The data of an `INSERT` encoded in its input format, read after the data inlined in the query, as the body of an
+    /// HTTP request is. If set, an `INSERT` that reads data gets a completed pipeline that reads it from here.
+    /// Nothing is read from it for a query that does not read data.
+    ReadBufferUniquePtr input_data = {}
 );
 
 /// The name of the output format the result of the query is encoded in when the server encodes it (the HTTP interface,

@@ -457,7 +457,8 @@ static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INF
 
 /// The `Query` packet carries the data encoding of the query (`Protocol::DataEncoding`). With `Formatted`, the server
 /// sends the result of the query encoded in an output format (`ResultFormat` and `FormattedData` packets) instead of
-/// `Native` blocks.
+/// `Native` blocks, and the client sends the data of an `INSERT` encoded in an input format (`FormattedData` packets)
+/// when the server asks for it with a `FormattedDataRequest` packet.
 static constexpr auto DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA = 54500;
 
 /// The maximum size of the payload of a `FormattedData` packet. Senders split the data into packets of about

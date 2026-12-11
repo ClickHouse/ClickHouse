@@ -164,6 +164,8 @@ public:
     void sendCancelNoWait();
 
     void sendData(const Block & block, const String & name/* = "" */, bool scalar/* = false */) override;
+    void sendFormattedData(std::string_view data) override;
+    void sendEndOfFormattedData() override;
 
     void sendMergeTreeReadTaskResponse(const ParallelReadResponse & response) override;
 
@@ -409,6 +411,8 @@ private:
 
     Block receiveData();
     StringWithMemoryTracking receiveFormattedData();
+    void initMaybeCompressedOutput();
+    void sendFormattedDataPacket(std::string_view data);
     Block receiveLogData();
     Block receiveDataImpl(NativeReader & reader);
     Block receiveProfileEvents();

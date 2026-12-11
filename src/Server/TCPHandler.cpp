@@ -186,6 +186,7 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int TOO_LARGE_STRING_SIZE;
     extern const int SOCKET_TIMEOUT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
@@ -246,6 +247,43 @@ private:
     }
 
     Callback callback;
+};
+
+/// The data of a query sent by the client in `FormattedData` packets, for `Protocol::DataEncoding::Formatted`.
+/// `receive` replaces the memory with the next part of the data and returns false at the end of the data.
+/// The client is asked for the data on the first read, so a query that does not read data does not get it.
+class ReadBufferFromFormattedData final : public ReadBuffer
+{
+public:
+    using Receive = std::function<bool(Memory<> &)>;
+
+    explicit ReadBufferFromFormattedData(Receive receive_)
+        : ReadBuffer(nullptr, 0)
+        , receive(std::move(receive_))
+    {
+    }
+
+private:
+    bool nextImpl() override
+    {
+        /// The end of the data is not always the end of the stream of packets (e.g. the first `Cancel` with
+        /// `partial_result_on_first_cancel`), so the packets are not read again after it.
+        if (finished)
+            return false;
+
+        if (!receive(memory))
+        {
+            finished = true;
+            return false;
+        }
+
+        BufferBase::set(memory.data(), memory.size(), 0);
+        return true;
+    }
+
+    Receive receive;
+    Memory<> memory;
+    bool finished = false;
 };
 
 /// The result of a query encoded in an output format on the server, for `Protocol::DataEncoding::Formatted`.
@@ -815,7 +853,12 @@ void TCPHandler::runImpl()
                         throw;
                     }
                 });
+            }
 
+            /// With the formatted encoding, the `input` function reads the data the same way as with the HTTP interface,
+            /// from the data of the query (see `executeQuery`), not from `Native` blocks received with these callbacks.
+            if (!query_state->run_query_in_background && query_state->data_encoding == Protocol::DataEncoding::Native)
+            {
                 /// Send structure of columns to client for function input()
                 query_state->query_context->setInputInitializer([this, &query_state] (ContextPtr context, const ColumnsDescription & columns, const Block & header)
                 {
@@ -826,10 +869,6 @@ void TCPHandler::runImpl()
                     std::lock_guard lock(*callback_mutex);
 
                     checkIfQueryCanceled(*query_state);
-
-                    if (query_state->data_encoding == Protocol::DataEncoding::Formatted)
-                        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                            "Receiving the data of the query from the client is not supported with the formatted data encoding");
 
                     query_state->need_receive_data_for_input = true;
 
@@ -1077,17 +1116,31 @@ void TCPHandler::runImpl()
             connection_handle.setActive(query_state->query_context->getCurrentQueryId());
             SCOPE_EXIT(connection_handle.setIdle());
 
+            /// The data of an `INSERT` in the formatted encoding is read by the pipeline, as the body of an HTTP request is.
+            /// A query run in the background outlives the connection, so it cannot read the data from it.
+            ReadBufferUniquePtr formatted_input;
+            if (query_state->data_encoding == Protocol::DataEncoding::Formatted && !query_state->run_query_in_background)
+                formatted_input = std::make_unique<ReadBufferFromFormattedData>(
+                    [this, &query_state](Memory<> & data) { return receiveFormattedInput(*query_state, data); });
+
             /// Processing Query
-            std::tie(query_state->parsed_query, query_state->io) = executeQuery(query_state->query, query_state->query_context, QueryFlags{}, query_state->stage);
+            std::tie(query_state->parsed_query, query_state->io) = executeQuery(
+                query_state->query, query_state->query_context, QueryFlags{}, query_state->stage, /*result_details=*/ nullptr, std::move(formatted_input));
+
+            /// The result of `INSERT ... RETURNING` is sent while the data is received, so the data and the result would be
+            /// read and written under the same `callback_mutex` by different threads, which would deadlock on full socket buffers.
+            if (query_state->data_encoding == Protocol::DataEncoding::Formatted)
+                if (const auto * insert_query = query_state->parsed_query->as<ASTInsertQuery>(); insert_query && insert_query->returning)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "INSERT ... RETURNING is not supported with the formatted data encoding");
 
             after_check_cancelled.restart();
             after_send_progress.restart();
 
             if (query_state->io.pipeline.pushing())
             {
+                /// The pipeline of an `INSERT` reads the formatted data itself, so it is completed.
                 if (query_state->data_encoding == Protocol::DataEncoding::Formatted)
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                        "Receiving the data of the query from the client is not supported with the formatted data encoding");
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of a query with the formatted data encoding expects Native blocks");
 
                 /// FIXME: check explicitly that insert query suggests to receive data via native protocol,
                 query_state->need_receive_data_for_insert = true;
@@ -1532,9 +1585,25 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
             case Protocol::Client::IgnoredPartUUIDs:
                 processObsoleteIgnoredPartUUIDs();
 
+            case Protocol::Client::FormattedData:
+            {
+                /// Only after `FormattedDataRequest` and until the empty packet; otherwise the payload is not read.
+                if (!state.isReceivingFormattedInput())
+                    throwUnexpectedPacket(packet_type);
+
+                const bool has_data = processFormattedData(state);
+                if (!has_data)
+                    state.read_all_data = true;
+                return has_data;
+            }
+
             case Protocol::Client::Data:
             case Protocol::Client::Scalar:
             {
+                /// The client sends the data of the query in `FormattedData` packets.
+                if (state.isReceivingFormattedInput())
+                    throwUnexpectedPacket(packet_type);
+
                 bool empty_block = false;
                 if (state.skipping_data)
                     empty_block = !skipDataPacket(state);
@@ -3385,6 +3454,88 @@ bool TCPHandler::skipDataPacket(QueryState & state)
 }
 
 
+bool TCPHandler::processFormattedData(QueryState & state)
+{
+    /// The compressed frames end with the packet, so each packet is decompressed on its own.
+    std::unique_ptr<CompressedReadBuffer> decompressing_in;
+    ReadBuffer * body = in.get();
+    if (state.compression == Protocol::Compression::Enable)
+    {
+        decompressing_in = std::make_unique<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ true);
+        body = decompressing_in.get();
+    }
+
+    UInt64 size = 0;
+    readVarUInt(size, *body);
+    if (size > DBMS_MAX_FORMATTED_DATA_PACKET_SIZE)
+        throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large FormattedData packet: {} bytes (maximum: {})",
+            size, DBMS_MAX_FORMATTED_DATA_PACKET_SIZE);
+
+    if (state.skipping_data)
+    {
+        body->ignore(size);
+    }
+    else
+    {
+        state.formatted_input.resize(size);
+        body->readStrict(state.formatted_input.data(), size);
+    }
+
+    state.at_packet_boundary = true;
+    return size != 0;
+}
+
+
+bool TCPHandler::receiveFormattedInput(QueryState & state, Memory<> & data)
+{
+    try
+    {
+        std::lock_guard lock(*callback_mutex);
+
+        checkIfQueryCanceled(state);
+
+        try
+        {
+            if (!state.formatted_input_requested)
+            {
+                /// The input of the query (external tables) is read before the data of the query.
+                if (!state.read_all_data)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "The data of the query is read before the end of the input of the query");
+
+                state.formatted_input_requested = true;
+                state.read_all_data = false;
+
+                writeVarUInt(Protocol::Server::FormattedDataRequest, *out);
+                out->finishChunk();
+                sendLogs(state);
+                out->sync();
+            }
+
+            if (!receivePacketsExpectData(state))
+                return false;
+
+            std::swap(data, state.formatted_input);
+
+            /// Data upload can take a long time, so send logs and profile events without waiting for it to finish.
+            sendLogs(state);
+            sendInsertProfileEvents(state);
+            out->sync();
+            return true;
+        }
+        catch (...)
+        {
+            state.stop_query = true;
+            throw;
+        }
+    }
+    catch (...)
+    {
+        killQueryIfStoppedByClient(state);
+        throw;
+    }
+}
+
+
 void TCPHandler::initBlockInput(QueryState & state)
 {
     if (!state.block_in)
@@ -3539,6 +3690,10 @@ void TCPHandler::killQueryIfStoppedByClient(QueryState & state)
 void TCPHandler::receivePacketsExpectCancel(QueryState & state, bool force)
 {
     if (!force && after_check_cancelled.elapsed() / 1000 < interactive_delay)
+        return;
+
+    /// The thread that reads the data handles `Cancel` among the data packets.
+    if (state.isReceivingFormattedInput())
         return;
 
     after_check_cancelled.restart();

@@ -676,6 +676,16 @@ void LocalConnection::sendQuery(
     }
 }
 
+void LocalConnection::sendFormattedData(std::string_view)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "The formatted data encoding is not supported by LocalConnection");
+}
+
+void LocalConnection::sendEndOfFormattedData()
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "The formatted data encoding is not supported by LocalConnection");
+}
+
 void LocalConnection::sendQueryPlan(const QueryPlan &)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Not implemented");

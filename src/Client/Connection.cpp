@@ -1373,14 +1373,58 @@ void Connection::sendCancelNoWait()
 }
 
 
-void Connection::sendData(const Block & block, const String & name, bool scalar)
+void Connection::initMaybeCompressedOutput()
 {
-    if (!block_out)
+    if (!maybe_compressed_out)
     {
         if (compression == Protocol::Compression::Enable)
             maybe_compressed_out = std::make_unique<CompressedWriteBuffer>(*out, compression_codec);
         else
             maybe_compressed_out = out;
+    }
+}
+
+void Connection::sendFormattedData(std::string_view data)
+{
+    while (!data.empty())
+    {
+        const size_t size = std::min<size_t>(data.size(), DBMS_MAX_FORMATTED_DATA_PACKET_SIZE);
+        sendFormattedDataPacket(data.substr(0, size));
+        data.remove_prefix(size);
+    }
+}
+
+void Connection::sendEndOfFormattedData()
+{
+    sendFormattedDataPacket({});
+}
+
+void Connection::sendFormattedDataPacket(std::string_view data)
+{
+    initMaybeCompressedOutput();
+
+    writeVarUInt(Protocol::Client::FormattedData, *out);
+
+    size_t prev_bytes = out->count();
+
+    /// The compressed frames end with the packet, like those of a `Data` packet.
+    writeStringBinary(data, *maybe_compressed_out);
+    if (maybe_compressed_out != out)
+        maybe_compressed_out->next();
+    /// Like the `Data` packets of an `INSERT`, the packets of the data are one chunk, ended by the empty packet.
+    if (data.empty())
+        out->finishChunk();
+    out->next();
+
+    if (throttler)
+        throttler->throttle(out->count() - prev_bytes);
+}
+
+void Connection::sendData(const Block & block, const String & name, bool scalar)
+{
+    if (!block_out)
+    {
+        initMaybeCompressedOutput();
 
         block_out = std::make_unique<NativeWriter>(*maybe_compressed_out, server_revision, std::make_shared<const Block>(block.cloneEmpty()), optionalFormatSettings());
     }
@@ -1698,7 +1742,8 @@ Packet Connection::receivePacket()
         }
 
         /// A packet of the other encoding is a violation of the protocol: the packets are not read as something they are not.
-        const bool formatted_packet = res.type == Protocol::Server::ResultFormat || res.type == Protocol::Server::FormattedData;
+        const bool formatted_packet = res.type == Protocol::Server::ResultFormat || res.type == Protocol::Server::FormattedData
+            || res.type == Protocol::Server::FormattedDataRequest;
         const bool native_result_packet
             = res.type == Protocol::Server::Data || res.type == Protocol::Server::Totals || res.type == Protocol::Server::Extremes;
         if ((formatted_packet && data_encoding != Protocol::DataEncoding::Formatted)
@@ -1725,6 +1770,9 @@ Packet Connection::receivePacket()
 
             case Protocol::Server::FormattedData:
                 res.formatted_data = receiveFormattedData();
+                return res;
+
+            case Protocol::Server::FormattedDataRequest:
                 return res;
 
             case Protocol::Server::Exception:

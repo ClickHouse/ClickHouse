@@ -122,6 +122,12 @@ public:
     /// Send block of data; if name is specified, server will write it to external (temporary) table of that name.
     virtual void sendData(const Block & block, const String & name, bool scalar) = 0;
 
+    /// Send the next part of the data of the query encoded in its input format, after the server has asked for it with
+    /// `FormattedDataRequest` (`Protocol::DataEncoding::Formatted`). The parts need not be aligned to rows; empty parts are skipped.
+    virtual void sendFormattedData(std::string_view data) = 0;
+    /// Send the end of the data of the query, after its last part.
+    virtual void sendEndOfFormattedData() = 0;
+
     /// Whether the client needs to read and send the data for the INSERT.
     /// False if the server will read the data through other means (in particular if clickhouse-local added input reading step directly into the query pipeline).
     [[nodiscard]] virtual bool isSendDataNeeded() const { return true; }

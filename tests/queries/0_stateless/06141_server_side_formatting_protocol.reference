@@ -1,0 +1,77 @@
+--- the result
+SELECT number, 'a' FROM numbers(3) FORMAT CSV
+  ResultFormat CSV (text/csv; charset=UTF-8; header=absent)
+  data: 0,"a"\n1,"a"\n2,"a"\n
+  EndOfStream
+SELECT 1 AS x WHERE 0 FORMAT JSONEachRow
+  ResultFormat JSONEachRow (application/x-ndjson; charset=UTF-8)
+  EndOfStream
+SELECT 1 AS x
+  ResultFormat JSONEachRow (application/x-ndjson; charset=UTF-8)
+  data: {"x":1}\n
+  EndOfStream
+SELECT 1 AS x FORMAT CSV
+  ResultFormat TSVWithNames (text/tab-separated-values; charset=UTF-8)
+  data: x\n1\n
+  EndOfStream
+SELECT number FROM numbers(1000)
+  ResultFormat Null (text/plain; charset=UTF-8)
+  EndOfStream
+CREATE TABLE t_formatted (x UInt64, s String) ENGINE = Memory
+  EndOfStream
+--- the data of an INSERT
+INSERT INTO t_formatted FORMAT CSV [b'1,a\n2,', b'b', b'\n3,c\n']
+  FormattedDataRequest
+  EndOfStream
+INSERT INTO t_formatted FORMAT CSV 4,d
+ [b'5,e\n']
+  FormattedDataRequest
+  EndOfStream
+INSERT INTO t_formatted VALUES (6, 'f') []
+  FormattedDataRequest
+  EndOfStream
+INSERT INTO t_formatted SELECT x * 10, s FROM input('x UInt64, s String') FORMAT TSV [b'7\tg\n']
+  FormattedDataRequest
+  EndOfStream
+SELECT * FROM t_formatted ORDER BY x FORMAT CSV
+  ResultFormat CSV (text/csv; charset=UTF-8; header=absent)
+  data: 1,"a"\n2,"b"\n3,"c"\n4,"d"\n5,"e"\n6,"f"\n70,"g"\n
+  EndOfStream
+--- a failed INSERT: the server discards the rest of the data, and the connection is reused
+INSERT INTO t_formatted FORMAT CSV
+  FormattedDataRequest
+  error 27
+SELECT count() FROM t_formatted WHERE x IN (8, 9) FORMAT CSV
+  ResultFormat CSV (text/csv; charset=UTF-8; header=absent)
+  data: 0\n
+  EndOfStream
+--- the errors that keep the connection
+SELECT 1 FORMAT CSV
+  error 36
+SELECT 1 FORMAT NoSuchFormat
+  error 73
+INSERT INTO t_formatted (x) RETURNING (SELECT x) FORMAT CSV
+  error 48
+SELECT * FROM input('x UInt64') FORMAT CSV
+  error 477
+SELECT 'the connection is usable' FORMAT CSV
+  ResultFormat CSV (text/csv; charset=UTF-8; header=absent)
+  data: "the connection is usable"\n
+  EndOfStream
+DROP TABLE t_formatted
+  EndOfStream
+--- the violations of the protocol close the connection
+unknown data encoding
+  error 117
+  the connection is closed
+FormattedData before FormattedDataRequest
+  error 101
+  the connection is closed
+Data instead of FormattedData
+  FormattedDataRequest
+  error 101
+  the connection is closed
+too large FormattedData
+  FormattedDataRequest
+  error 131
+  the connection is closed
