@@ -120,8 +120,12 @@ void checkModifyQueryAccess(const ASTSelectWithUnionQuery & select, const Storag
     if (view)
         select_context->setCurrentDatabase(view->getStorageID().getDatabaseName());
 
+    /// Expand the `WITH` elements within `max_expanded_ast_elements` first, as the `ALTER` does before it builds the view.
+    auto query = select.clone();
+    ApplyWithSubqueryVisitor::visit(query->as<ASTSelectWithUnionQuery &>(), context->getSettingsRef()[Setting::max_expanded_ast_elements]);
+
     (void)InterpreterSelectQueryAnalyzer::getSampleBlock(
-        select.clone(), select_context, SelectQueryOptions{}.analyze().createView().checkSubqueryTableAccess());
+        query, select_context, SelectQueryOptions{}.analyze().createView().checkSubqueryTableAccess());
 }
 
 /// A `Replicated`-database host, or an `ON CLUSTER` host that does not run as the initiating user, applies
