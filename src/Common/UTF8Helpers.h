@@ -133,7 +133,23 @@ constexpr bool isSurrogateCodePoint(UInt32 code_point)
 }
 
 
+/// An SGR ("Select Graphic Rendition") sequence: `ESC [`, then any number of the bytes `0`-`9`, `;` and `:`, then `m`.
+/// It only sets the colors and the style of the text after it. A longer one than this does not count.
+inline constexpr size_t max_sgr_sequence_size = 256;
+
+enum class SGRSequence
+{
+    None,
+    Incomplete,
+    Complete,
+};
+
+/// Whether `data` starts with an SGR sequence (`Complete`, its size in `sequence_size`), does not (`None`), or ends
+/// before it can tell and is shorter than `max_sgr_sequence_size` (`Incomplete`).
+SGRSequence matchSGRSequence(const UInt8 * data, size_t size, size_t & sequence_size) noexcept;
+
 /// returns UTF-8 wcswidth. Invalid sequence is treated as zero width character.
+/// A complete SGR sequence has zero width; any other `ESC` is a control of zero width, and the bytes after it are text.
 /// `prefix` is used to compute the `\t` width which extends the string before
 /// and include `\t` to the nearest longer length with multiple of eight.
 size_t computeWidth(const UInt8 * data, size_t size, size_t prefix = 0) noexcept;
