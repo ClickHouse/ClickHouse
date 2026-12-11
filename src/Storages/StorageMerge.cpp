@@ -678,8 +678,8 @@ std::pair<DataTypePtr, DataTypePtr> nameTupleElementsByPositionImpl(const DataTy
         const auto & to_nested = to_nullable ? to_nullable->getNestedType() : to;
         auto [new_from_nested, new_to_nested] = nameTupleElementsByPositionImpl(from_nested, to_nested, renamed);
         return {
-            new_from_nested == from_nested ? from : (from_nullable ? std::make_shared<DataTypeNullable>(new_from_nested) : new_from_nested),
-            new_to_nested == to_nested ? to : (to_nullable ? std::make_shared<DataTypeNullable>(new_to_nested) : new_to_nested)};
+            new_from_nested == from_nested ? from : (from_nullable ? make_intrusive<DataTypeNullable>(new_from_nested) : new_from_nested),
+            new_to_nested == to_nested ? to : (to_nullable ? make_intrusive<DataTypeNullable>(new_to_nested) : new_to_nested)};
     }
 
     const auto * from_array = typeid_cast<const DataTypeArray *>(from.get());
@@ -688,8 +688,8 @@ std::pair<DataTypePtr, DataTypePtr> nameTupleElementsByPositionImpl(const DataTy
     {
         auto [from_nested, to_nested] = nameTupleElementsByPositionImpl(from_array->getNestedType(), to_array->getNestedType(), renamed);
         return {
-            from_nested == from_array->getNestedType() ? from : std::make_shared<DataTypeArray>(from_nested),
-            to_nested == to_array->getNestedType() ? to : std::make_shared<DataTypeArray>(to_nested)};
+            from_nested == from_array->getNestedType() ? from : make_intrusive<DataTypeArray>(from_nested),
+            to_nested == to_array->getNestedType() ? to : make_intrusive<DataTypeArray>(to_nested)};
     }
 
     const auto * from_map = typeid_cast<const DataTypeMap *>(from.get());
@@ -699,8 +699,8 @@ std::pair<DataTypePtr, DataTypePtr> nameTupleElementsByPositionImpl(const DataTy
         auto [from_key, to_key] = nameTupleElementsByPositionImpl(from_map->getKeyType(), to_map->getKeyType(), renamed);
         auto [from_value, to_value] = nameTupleElementsByPositionImpl(from_map->getValueType(), to_map->getValueType(), renamed);
         return {
-            from_key == from_map->getKeyType() && from_value == from_map->getValueType() ? from : std::make_shared<DataTypeMap>(from_key, from_value),
-            to_key == to_map->getKeyType() && to_value == to_map->getValueType() ? to : std::make_shared<DataTypeMap>(to_key, to_value)};
+            from_key == from_map->getKeyType() && from_value == from_map->getValueType() ? from : make_intrusive<DataTypeMap>(from_key, from_value),
+            to_key == to_map->getKeyType() && to_value == to_map->getValueType() ? to : make_intrusive<DataTypeMap>(to_key, to_value)};
     }
 
     const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.get());
@@ -743,12 +743,12 @@ std::pair<DataTypePtr, DataTypePtr> nameTupleElementsByPositionImpl(const DataTy
     auto rebuild = [&](const DataTypePtr & type, const DataTypeTuple & tuple, const DataTypes & elements) -> DataTypePtr
     {
         if (rename)
-            return std::make_shared<DataTypeTuple>(elements, tuple.getElementNames());
+            return make_intrusive<DataTypeTuple>(elements, tuple.getElementNames());
         if (elements == tuple.getElements())
             return type;
         if (tuple.hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, tuple.getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, tuple.getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     };
     return {rebuild(from, *from_tuple, from_elements), rebuild(to, *to_tuple, to_elements)};
 }
@@ -1021,8 +1021,8 @@ VirtualColumnsDescription StorageMerge::createVirtuals()
 {
     VirtualColumnsDescription desc;
 
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     return desc;
 }
@@ -2910,7 +2910,7 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
     std::function<bool(const String&,const String&)> table_filter;
     if (filter_dag && merge_storage_snapshot->metadata->isVirtualColumn("_database") && merge_storage_snapshot->metadata->isVirtualColumn("_table"))
     {
-        auto lc_string_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+        auto lc_string_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
         Block sample_block = {
             ColumnWithTypeAndName(lc_string_type, "_database"),
             ColumnWithTypeAndName(lc_string_type, "_table")
@@ -3257,7 +3257,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
                     /// Extracted with the child's type; the converting actions below cast it to the `Merge` type.
                     const String parent_name = child_column->getNameInStorage();
                     const String subcolumn_name = child_column->getSubcolumnName();
-                    auto subcolumn_name_type = std::make_shared<DataTypeString>();
+                    auto subcolumn_name_type = make_intrusive<DataTypeString>();
                     auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, subcolumn_name);
                     const auto & subcolumn_name_node = extract_subcolumns_dag.addColumn(
                         std::move(subcolumn_name_column), std::move(subcolumn_name_type), "'" + subcolumn_name + "'");
@@ -3291,7 +3291,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
                     it->second = &addCastWithTupleElementsByPosition(
                         extract_subcolumns_dag, extract_subcolumns_dag.findInOutputs(name_in_storage), merge_column->type, local_context);
 
-                auto subcolumn_name_type = std::make_shared<DataTypeString>();
+                auto subcolumn_name_type = make_intrusive<DataTypeString>();
                 auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, subcolumn_name);
                 const auto & subcolumn_name_node = extract_subcolumns_dag.addColumn(
                     std::move(subcolumn_name_column), std::move(subcolumn_name_type), "'" + subcolumn_name + "'");
