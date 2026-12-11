@@ -22,6 +22,7 @@ namespace DB
 {
 
 class KeyCondition;
+class MergeTreeIndexReader;
 class VectorSimilarityIndexCache;
 struct ProjectionDescription;
 using ProjectionDescriptionRawPtr = const ProjectionDescription *;
@@ -173,7 +174,9 @@ public:
         bool use_skip_indexes_for_disjunctions,
         PartialDisjunctionResult & partial_disjunction_result,
         const QueryStatusPtr & query_status,
-        LoggerPtr log);
+        LoggerPtr log,
+        /// A reader of the index over the whole part to read with instead of one over `ranges`, kept between calls.
+        MergeTreeIndexReader * reusable_reader = nullptr);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
         const MergeTreeDataPartInfoForReaderPtr & part_info,

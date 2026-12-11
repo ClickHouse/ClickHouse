@@ -391,7 +391,11 @@ void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPt
     /// This filter will later be used to filter granules during the first reading step.
     MergeTreeIndexReadResultPtr index_read_result;
     if (index_build_context)
+    {
+        if (index_build_context->evaluate_skip_indexes_per_task && !readers.skip_index_readers)
+            readers.skip_index_readers = std::make_shared<SkipIndexReadersOfPart>();
         index_read_result = index_build_context->getPreparedIndexReadResult(*this);
+    }
 
     const PaddedPODArray<UInt64> * part_rows = nullptr;
     if (lazy_materializing_rows)

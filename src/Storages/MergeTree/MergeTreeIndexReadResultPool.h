@@ -8,6 +8,7 @@
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Storages/MergeTree/MergeTreeIndexReader.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -22,6 +23,13 @@ class IMergeTreeDataPart;
 using DataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 
 struct SkipIndexReadInput;
+
+/// The readers of the skip indexes evaluated at read time over one part, by index name, kept by a thread that reads tasks
+/// of the part one after another and evaluates the indexes for each, so that a task does not open the index streams again.
+struct SkipIndexReadersOfPart
+{
+    std::unordered_map<String, std::unique_ptr<MergeTreeIndexReader>> readers;
+};
 
 struct SkipIndexReadResult
 {
@@ -77,14 +85,16 @@ public:
         ContextPtr context_,
         LoggerPtr log_);
 
-    /// `for_task`: the input is the ranges of one read task, not those of the part.
+    /// `for_task`: the input is the ranges of one read task, not those of the part. `readers_of_part`: the readers to
+    /// evaluate the indexes with, created over the whole part when missing.
     SkipIndexReadResultPtr read(
         const MergeTreeDataPartInfoForReaderPtr & part_info,
         const SkipIndexReadInput & input,
         const StorageMetadataPtr & metadata_snapshot,
         const NameSet & all_updated_columns,
         const NameSet & value_updated_columns,
-        bool for_task = false);
+        bool for_task = false,
+        SkipIndexReadersOfPart * readers_of_part = nullptr);
 
     /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open,
     /// so its result must not be built before the build side has published the filters.
@@ -382,7 +392,8 @@ public:
         const SkipIndexReadInput & input,
         const StorageMetadataPtr & metadata_snapshot,
         const NameSet & all_updated_columns,
-        const NameSet & value_updated_columns) const;
+        const NameSet & value_updated_columns,
+        SkipIndexReadersOfPart * readers_of_part) const;
 
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }

@@ -162,7 +162,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     const StorageMetadataPtr & metadata_snapshot,
     const NameSet & all_updated_columns,
     const NameSet & value_updated_columns,
-    bool for_task)
+    bool for_task,
+    SkipIndexReadersOfPart * readers_of_part)
 {
     CurrentMetrics::Increment metric(CurrentMetrics::FilteringMarksWithSecondaryKeys);
 
@@ -216,6 +217,30 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             continue;
         }
 
+        MergeTreeIndexReader * reusable_reader = nullptr;
+        if (readers_of_part)
+        {
+            auto & reader = readers_of_part->readers[index_and_condition.index->index.name];
+            if (!reader)
+            {
+                const size_t index_marks
+                    = part_info->getIndexGranularity().getMarksCountForSkipIndex(index_and_condition.index->index.granularity);
+                MarkRanges all_index_marks;
+                all_index_marks.emplace_back(0, index_marks);
+                reader = std::make_unique<MergeTreeIndexReader>(
+                    index_and_condition.index,
+                    part_info,
+                    index_marks,
+                    all_index_marks,
+                    mark_cache.get(),
+                    uncompressed_cache.get(),
+                    vector_similarity_index_cache.get(),
+                    reader_settings,
+                    /*interruptible_marks_read=*/true);
+            }
+            reusable_reader = reader.get();
+        }
+
         auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
             index_and_condition.index,
             index_and_condition.condition_template->generateForPart(*part_info),
@@ -231,7 +256,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             use_for_disjunctions,
             partial_eval_results,
             context->getProcessListElementSafe(),
-            log);
+            log,
+            reusable_reader);
 
         ranges = intersectWithInput(filtered_ranges, ranges);
         if (ranges.getNumberOfMarks() < total_granules)
@@ -1147,10 +1173,12 @@ MergeTreeIndexReadResultPtr MergeTreeIndexReadResultPool::buildSkipIndexReadResu
     const SkipIndexReadInput & input,
     const StorageMetadataPtr & metadata_snapshot,
     const NameSet & all_updated_columns,
-    const NameSet & value_updated_columns) const
+    const NameSet & value_updated_columns,
+    SkipIndexReadersOfPart * readers_of_part) const
 {
     chassert(skip_index_reader && !projection_index_reader);
-    auto skip_index_res = skip_index_reader->read(part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns, /*for_task=*/true);
+    auto skip_index_res = skip_index_reader->read(
+        part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns, /*for_task=*/true, readers_of_part);
     if (!skip_index_res)
         return nullptr;
     auto res = std::make_shared<MergeTreeIndexReadResult>();

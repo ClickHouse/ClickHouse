@@ -240,7 +240,8 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
                 SkipIndexReadInput{task.getMarkRanges(), skip_input.read_hints, skip_input.part_starting_offset_in_query},
                 task.getMainReader().getStorageSnapshot()->metadata,
                 alter_conversions->getColumnsInvalidatingIndexes(),
-                alter_conversions->getValueUpdatedColumns());
+                alter_conversions->getValueUpdatedColumns(),
+                task.getSkipIndexReaders());
             release_task_marks();
             return result;
         }

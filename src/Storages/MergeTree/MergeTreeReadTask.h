@@ -35,6 +35,7 @@ class IMergedPartOffsets;
 using MergedPartOffsetsPtr = std::shared_ptr<IMergedPartOffsets>;
 
 struct MergeTreeIndexReadResult;
+struct SkipIndexReadersOfPart;
 using MergeTreeIndexReadResultPtr = std::shared_ptr<MergeTreeIndexReadResult>;
 
 struct MergeTreeIndexBuildContext;
@@ -184,6 +185,9 @@ public:
         std::vector<MergeTreeReaderPtr> prewhere;
         MergeTreePatchReaders patches;
         MergeTreeReaderPtr prepared_index;
+        /// With `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task`: the readers of the skip indexes over the part,
+        /// which the next tasks of the part on this thread take over with the other readers.
+        std::shared_ptr<SkipIndexReadersOfPart> skip_index_readers;
 
         void updateAllMarkRanges(const MarkRanges & ranges, const std::vector<MarkRanges> & patches_ranges);
         void updateReadRequestMap(const MarkRangesPtr & request_map, const std::vector<MarkRangesPtr> & patch_request_maps);
@@ -258,6 +262,7 @@ public:
     [[nodiscard]] bool appliesMutationsBeforePrewhere() const;
 
     Readers releaseReaders() { return std::move(readers); }
+    [[nodiscard]] SkipIndexReadersOfPart * getSkipIndexReaders() const { return readers.skip_index_readers.get(); }
 
     [[nodiscard]] size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
     [[nodiscard]] const MarkRanges & getMarkRanges() const { return mark_ranges; }
