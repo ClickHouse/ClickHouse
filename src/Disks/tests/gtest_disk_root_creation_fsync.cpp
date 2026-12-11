@@ -45,7 +45,7 @@ protected:
         temp_dir->createDirectories();
     }
 
-    String base() const { return temp_dir->path() + "/"; }
+    [[nodiscard]] String base() const { return temp_dir->path() + "/"; }
 
     /// Starts the disk and returns how many directories were fsync'd while doing so.
     static ProfileEvents::Count startupAndCountSyncs(DiskPtr disk)
