@@ -69,11 +69,15 @@ $CLICKHOUSE_CLIENT --query_id "$qid" -q "
 synced_exactly "$(directory_syncs "$qid")" 2 && echo 'encrypted nested synced' || echo 'encrypted nested NOT synced'
 
 # A remote wrapped disk cannot synchronize a directory, so nothing is attempted for it.
+# `metadata_path` is explicit: the encrypted disk requires its root, which lives under the wrapped
+# disk's metadata path, to be inside the custom disks directory, and the default metadata path is
+# under the server's data path, which is not inside it in every CI configuration.
 qid="enc-remote-$CLICKHOUSE_DATABASE-$RUN_ID"
 $CLICKHOUSE_CLIENT --query_id "$qid" -q "
     create table t_enc_remote (a Int32) engine = MergeTree order by tuple()
     settings disk = disk(type=encrypted, key='1234567812345678',
-        disk=disk(type=object_storage, object_storage_type=local_blob_storage, path='${BASE}/obj/'),
+        disk=disk(type=object_storage, object_storage_type=local_blob_storage, path='${BASE}/obj/',
+            metadata_type=local, metadata_path='${BASE}/obj_metadata/'),
         path='enc/sub/');
 "
 remote_syncs="$(directory_syncs "$qid")"
