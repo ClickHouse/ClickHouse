@@ -462,14 +462,19 @@ std::optional<String> writeIcebergTableStatisticsNdv(
 
 bool shouldWriteIcebergTableStatisticsNdv(const ContextPtr & context, const std::shared_ptr<DataLake::ICatalog> & catalog)
 {
-    if (!USE_DATASKETCHES || !context->getSettingsRef()[Setting::iceberg_write_table_statistics_ndv])
+    const auto & write_statistics = context->getSettingsRef()[Setting::iceberg_write_table_statistics_ndv];
+    if (!USE_DATASKETCHES || !write_statistics)
         return false;
     /// TODO: send the statistics file to a transactional catalog as a `set-statistics` update.
     if (catalog && catalog->isTransactional())
+    {
+        if (!write_statistics.changed)
+            return false;
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
             "Setting `iceberg_write_table_statistics_ndv` is not supported for tables in a catalog of type {}",
             catalog->getCatalogType());
+    }
     return true;
 }
 

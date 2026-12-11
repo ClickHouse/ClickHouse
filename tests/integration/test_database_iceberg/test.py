@@ -3122,7 +3122,7 @@ def test_writes_mutate_delete(started_cluster):
 
 
 def test_writes_table_statistics_ndv_rejected(started_cluster):
-    # A REST catalog commits the table metadata itself, so every commit with the setting on throws before it writes a file.
+    # A REST catalog commits the table metadata itself: commits write no statistics, and throw if the setting is set explicitly.
     node = started_cluster.instances["node1"]
 
     test_ref = f"test_writes_table_statistics_ndv_rejected_{uuid.uuid4()}"
@@ -3152,17 +3152,19 @@ def test_writes_table_statistics_ndv_rejected(started_cluster):
         return table.metadata_location, table.metadata.current_snapshot_id, files
 
     state_before = table_state()
+    # With the default setting the commits through the REST catalog succeed and write no statistics file.
+    assert not any(f.endswith(".stats") for f in state_before[2]), state_before[2]
     statistics_settings = {
         **write_settings,
-        "iceberg_write_table_statistics_ndv": 1,
         "allow_experimental_iceberg_compaction": 1,
         "iceberg_manifest_min_count_to_compact": 1,
     }
+    # Passed in a SETTINGS clause: a client setting equal to the current value is not marked as changed.
     for query in [
-        f"INSERT INTO {table_ref} VALUES ('c', 2)",
-        f"ALTER TABLE {table_ref} DELETE WHERE x = 'a'",
-        f"OPTIMIZE TABLE {table_ref} MANIFEST",
-        f"ALTER TABLE {table_ref} DROP PARTITION 1",
+        f"INSERT INTO {table_ref} SETTINGS iceberg_write_table_statistics_ndv = 1 VALUES ('c', 2)",
+        f"ALTER TABLE {table_ref} DELETE WHERE x = 'a' SETTINGS iceberg_write_table_statistics_ndv = 1",
+        f"OPTIMIZE TABLE {table_ref} MANIFEST SETTINGS iceberg_write_table_statistics_ndv = 1",
+        f"ALTER TABLE {table_ref} DROP PARTITION 1 SETTINGS iceberg_write_table_statistics_ndv = 1",
     ]:
         with pytest.raises(QueryRuntimeException) as exc_info:
             node.query(query, settings=statistics_settings)
