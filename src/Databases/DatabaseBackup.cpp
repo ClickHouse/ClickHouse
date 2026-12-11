@@ -8,6 +8,7 @@
 #include <Poco/Util/LayeredConfiguration.h>
 
 #include <Common/HiddenSecret.h>
+#include <Common/escapeForFileName.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <Common/ThreadPool.h>
@@ -317,7 +318,10 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
     std::vector<std::string> metadata_files;
 
-    auto tables_files = backup->listFiles("/metadata/" + config.database_name, false /*recursive*/);
+    /// Names of databases and tables are escaped in the paths inside a backup.
+    const String metadata_path_in_backup = "/metadata/" + escapeForFileName(config.database_name);
+
+    auto tables_files = backup->listFiles(metadata_path_in_backup, false /*recursive*/);
 
     for (const auto & file_name : tables_files)
     {
@@ -361,11 +365,11 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
     /// NOTE No concurrent writes are possible during database loading
     const std::string current_database_name = TSA_SUPPRESS_WARNING_FOR_READ(database_name);
 
-    auto process_metadata_file = [&metadata, &current_database_name, local_context, this](const String & file_name)
+    auto process_metadata_file = [&metadata, &metadata_path_in_backup, &current_database_name, local_context, this](const String & file_name)
     {
         /// A name inside the backup, which is `/`-separated on every platform, so it is assembled as a string:
         /// `std::filesystem::path` would join it with `\` on Windows.
-        const String metadata_file_path = "/metadata/" + config.database_name + "/" + file_name;
+        const String metadata_file_path = metadata_path_in_backup + "/" + file_name;
 
         try
         {
