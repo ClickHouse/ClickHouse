@@ -53,7 +53,7 @@ constexpr UInt8 NOT_IN_ALPHABET = 0xFF;
 
 constexpr std::array<UInt8, 256> POSITION_IN_SHUFFLED_ALPHABET = []
 {
-    std::array<UInt8, 256> positions;
+    std::array<UInt8, 256> positions{};
     positions.fill(NOT_IN_ALPHABET);
     for (size_t i = 0; i < ALPHABET_SIZE; ++i)
         positions[static_cast<UInt8>(SHUFFLED_ALPHABET[i])] = static_cast<UInt8>(i);
@@ -129,7 +129,7 @@ struct Blocklist
     std::vector<std::string_view> words; // STYLE_CHECK_ALLOW_STD_CONTAINERS
     std::array<std::pair<UInt16, UInt16>, BLOCKLIST_CHARS * BLOCKLIST_CHARS> ranges{};
 
-    std::span<const std::string_view> startingWith(char first, char second) const
+    [[nodiscard]] std::span<const std::string_view> startingWith(char first, char second) const
     {
         auto [begin, end] = ranges[blocklistCharIndex(first) * BLOCKLIST_CHARS + blocklistCharIndex(second)];
         return {words.data() + begin, words.data() + end};
