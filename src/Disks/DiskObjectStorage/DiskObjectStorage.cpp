@@ -1021,7 +1021,7 @@ int64_t DiskObjectStorage::getMissingBlobsQueueEstimate() const
 
 void DiskObjectStorage::applyNewSettings(const Poco::Util::AbstractConfiguration & config, ContextPtr context, const String & config_prefix, const DisksMap & map)
 {
-    /// First: it rejects a configuration without a local location before anything of the disk is changed.
+    /// Runs before anything of the disk is changed, so a rejected reload leaves the disk as it was.
     ClusterConfiguration::checkHasLocalLocation(config, config_prefix, name);
 
     IDisk::applyNewSettings(config, context, config_prefix, map);
