@@ -55,6 +55,7 @@ public:
     bool supportsSubcolumnOptimizationWithFinal() const override { return getNested()->supportsSubcolumnOptimizationWithFinal(); }
     bool hasBucketedMapSerialization() const override { return getNested()->hasBucketedMapSerialization(); }
     bool supportsColumnsWithDynamicStructure() const override { return getNested()->supportsColumnsWithDynamicStructure(); }
+    bool supportsQuantizedCodec() const override { return getNested()->supportsQuantizedCodec(); }
     /// `ReadFromMerge::getSelectedTables` prunes children by name based on this flag; a lazy
     /// `StorageTableProxy` around a delegating storage (`Distributed`, `Merge`, `Buffer`, `Alias`)
     /// answering false would let a `_table`/`_database` filter incorrectly prune the child.
@@ -195,6 +196,18 @@ public:
     void startup() override { getNested()->startup(); }
     void shutdown(bool is_drop) override { getNested()->shutdown(is_drop); }
     void flushAndPrepareForShutdown() override { getNested()->flushAndPrepareForShutdown(); }
+    /// Only an existing nested storage can write in the background, so these must not create it.
+    bool hasBackgroundWrites() const override
+    {
+        auto nested = tryGetNested();
+        return nested && nested->hasBackgroundWrites();
+    }
+
+    void stopBackgroundWrites() override
+    {
+        if (auto nested = tryGetNested())
+            nested->stopBackgroundWrites();
+    }
 
     ActionLock getActionLock(StorageActionBlockType action_type) override { return getNested()->getActionLock(action_type); }
 

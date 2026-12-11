@@ -2755,6 +2755,7 @@ void registerStorageDistributed(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .supports_quantized_codec = true,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -3226,7 +3227,9 @@ void registerStorageRemote(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .supports_quantized_codec = true,
     };
 
     const String common_description = R"DOCS_MD(

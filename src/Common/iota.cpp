@@ -43,6 +43,7 @@ void NO_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW iotaWithStep(T * begin, size_t coun
 }
 
 template void iota(UInt8 * begin, size_t count, UInt8 first_value);
+template void iota(UInt16 * begin, size_t count, UInt16 first_value);
 template void iota(UInt32 * begin, size_t count, UInt32 first_value);
 template void iota(UInt64 * begin, size_t count, UInt64 first_value);
 #if defined(SIZE_T_IS_A_DISTINCT_TYPE)
@@ -50,6 +51,7 @@ template void iota(size_t * begin, size_t count, size_t first_value);
 #endif
 
 template void iotaWithStep(UInt8 * begin, size_t count, UInt8 first_value, UInt8 step);
+template void iotaWithStep(UInt16 * begin, size_t count, UInt16 first_value, UInt16 step);
 template void iotaWithStep(UInt32 * begin, size_t count, UInt32 first_value, UInt32 step);
 template void iotaWithStep(UInt64 * begin, size_t count, UInt64 first_value, UInt64 step);
 #if defined(SIZE_T_IS_A_DISTINCT_TYPE)
