@@ -82,7 +82,10 @@ TEST(ChangelogReadAheadFewGlobalThreads, ParkedFillTaskTakesSlotOfGlobalPool)
     changelog.readChangelogAndInitWriter(0, 0);
 
     /// The changelog has started its own permanent threads. Take all the remaining slots of the global pool
-    /// with permanent threads, then add exactly one slot (and one thread).
+    /// with permanent threads, then add exactly one slot (and one thread). A permanent thread takes its slot
+    /// and may wait in the queue: a worker can be busy for a moment with a finite job (for example, of the
+    /// changelog), and a permanent thread that required a worker right away would be rejected for that while
+    /// a slot is still left.
     global_pool.setMaxThreads(16);
     global_pool.setMaxFreeThreads(0);
     global_pool.setQueueSize(1000);
@@ -91,7 +94,7 @@ TEST(ChangelogReadAheadFewGlobalThreads, ParkedFillTaskTakesSlotOfGlobalPool)
     {
         try
         {
-            permanent_threads.emplace_back(ThreadFromGlobalPoolScheduleMode::FailIfNoWorker, [&] { release.wait(false); });
+            permanent_threads.emplace_back(ThreadFromGlobalPoolScheduleMode::ReserveSlot, [&] { release.wait(false); });
         }
         catch (const DB::Exception & e)
         {
