@@ -19,6 +19,23 @@ SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, parallel_replicas
 -- Forced parallel replicas are rejected inside a transaction, with the reason.
 SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, enable_parallel_replicas = 2; -- { serverError SUPPORT_IS_DISABLED }
 
+-- An insert does not use parallel replicas for its materialized views, so forced ones do not reject the insert.
+DROP TABLE IF EXISTS t_06070_src;
+DROP TABLE IF EXISTS t_06070_dst;
+DROP TABLE IF EXISTS t_06070_dim;
+DROP VIEW IF EXISTS v_06070;
+CREATE TABLE t_06070_src (n UInt64) ENGINE = MergeTree ORDER BY n;
+CREATE TABLE t_06070_dst (n UInt64) ENGINE = MergeTree ORDER BY n;
+CREATE TABLE t_06070_dim (n UInt64) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_06070_dim VALUES (1);
+CREATE MATERIALIZED VIEW v_06070 TO t_06070_dst AS SELECT n FROM t_06070_src WHERE n IN (SELECT n FROM t_06070_dim);
+INSERT INTO t_06070_src SETTINGS implicit_transaction = 1, async_insert = 0, enable_parallel_replicas = 2 VALUES (1);
+SELECT count() FROM t_06070_dst;
+DROP VIEW v_06070;
+DROP TABLE t_06070_dim;
+DROP TABLE t_06070_dst;
+DROP TABLE t_06070_src;
+
 -- Reads in an explicit transaction that has written something stay on the initiator too. An async insert is not supported
 -- inside a transaction.
 BEGIN TRANSACTION;
