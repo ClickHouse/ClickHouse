@@ -184,7 +184,12 @@ private:
     void evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & query_tree_node, IdentifierResolveScope & scope, bool execute_for_exists = false);
 
     /// See `static_if_was_resolved`.
-    void checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(const IdentifierResolveScope & scope) const;
+    void checkRestrictionsOfStaticIf(const IdentifierResolveScope & scope) const;
+
+    /// The analysis of an argument of `if` or `multiIf` has thrown, and the argument is going to be ignored
+    /// as unreachable. The rest of it is not analyzed, so `staticIf` that is written in it is counted here,
+    /// and then the restrictions are checked. See `static_if_was_resolved`.
+    void checkRestrictionsOfStaticIfInIgnoredArgument(const QueryTreeNodePtr & ignored_argument, const IdentifierResolveScope & scope);
 
     static void mergeWindowWithParentWindow(const QueryTreeNodePtr & window_node, const QueryTreeNodePtr & parent_window_node, IdentifierResolveScope & scope);
 
@@ -462,20 +467,30 @@ private:
     /** The function `staticIf` chooses one of its arguments by the value of its condition while the query is analyzed.
       *
       * If the query is analyzed without execution (for the structure of a view or of a table created from a query,
-      * for the type of an expression before its early short circuit), a scalar subquery is not executed:
-      * there is a placeholder in its place, and `EXISTS` is not a constant. The condition could be calculated from that,
-      * directly or in many indirect ways: through an alias, the type of a column of a subquery, a common type
-      * of `JOIN ... USING`, an argument of `if` chosen by a constant condition, `toColumnTypeName`, etc.
-      * These ways are not tracked. Instead, what the analyzer resolves cannot have both `staticIf` and a subquery
-      * that is not executed: it is an exception, see `checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted`.
+      * for the type of an expression before its early short circuit), it is analyzed again when it is executed,
+      * and the choice must be the same. There are two ways for it to be different.
       *
-      * If the query is executed, the scalar subqueries have their values, and there is no such restriction.
+      * 1. A scalar subquery is not executed in such an analysis: there is a placeholder in its place,
+      * and `EXISTS` is not a constant. The condition could be calculated from that, directly or in many indirect ways:
+      * through an alias, the type of a column of a subquery, a common type of `JOIN ... USING`, an argument of `if`
+      * chosen by a constant condition, `toColumnTypeName`, etc. These ways are not tracked. Instead, what the analyzer
+      * resolves cannot have both `staticIf` and a subquery that is not executed.
+      *
+      * 2. The condition is a constant from a function that is not deterministic, such as `randConstant` or `now`:
+      * every analysis calculates it anew. Such a condition is not allowed.
+      *
+      * Both are exceptions, see `checkRestrictionsOfStaticIf`. If the query is executed, the scalar subqueries
+      * have their values, the choice is made once, and there are no such restrictions.
       *
       * The flags are never reset, and the exception is not one of those that an unreachable argument of `if`
       * or `multiIf` is allowed to have: with a placeholder as the condition, the argument only looks unreachable.
+      * For the same reason `staticIf` counts as resolved from the moment the analysis comes to it, before its condition
+      * is analyzed, and also if it is written in the rest of an argument that is ignored after an exception,
+      * see `checkRestrictionsOfStaticIfInIgnoredArgument`.
       */
     bool static_if_was_resolved = false;
     bool subquery_was_not_executed = false;
+    bool static_if_condition_was_not_deterministic = false;
 
     /// True while arguments of a table function are resolved. Table functions are resolved
     /// into storages even in only-analyze mode (the storage is required to infer the query

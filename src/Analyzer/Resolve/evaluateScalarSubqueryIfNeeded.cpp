@@ -4,6 +4,7 @@
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/UnionNode.h>
@@ -30,6 +31,7 @@
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/ProfileEvents.h>
+#include <Common/checkStackSize.h>
 
 namespace ProfileEvents
 {
@@ -81,9 +83,28 @@ bool subtreeHasViewSource(const IQueryTreeNode * node, const Context & context)
     return false;
 }
 
+/// The subtree can be analyzed in part, and `staticIf` that the analysis has come to is replaced by its argument:
+/// what is found here is `staticIf` that was not analyzed. It is also searched for in the subqueries.
+bool subtreeHasStaticIf(const IQueryTreeNode * node)
+{
+    checkStackSize();
+
+    if (!node)
+        return false;
+
+    if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->getFunctionName() == "staticIf")
+        return true;
+
+    for (const auto & child : node->getChildren())
+        if (subtreeHasStaticIf(child.get()))
+            return true;
+
+    return false;
 }
 
-void QueryAnalyzer::checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(const IdentifierResolveScope & scope) const
+}
+
+void QueryAnalyzer::checkRestrictionsOfStaticIf(const IdentifierResolveScope & scope) const
 {
     if (static_if_was_resolved && subquery_was_not_executed)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -91,6 +112,22 @@ void QueryAnalyzer::checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(const Id
             "such as the query of a view or of CREATE TABLE ... AS SELECT: the subquery is not executed there, "
             "and the expression that 'staticIf' chooses could depend on its result. In scope {}",
             scope.scope_node->formatASTForErrorMessage());
+
+    if (static_if_condition_was_not_deterministic)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The condition of function 'staticIf' cannot be a constant from a function that is not deterministic "
+            "in a query that is analyzed without execution, such as the query of a view or of CREATE TABLE ... AS SELECT: "
+            "the query is analyzed again when it is executed, and the expression that 'staticIf' chooses could be different. "
+            "In scope {}",
+            scope.scope_node->formatASTForErrorMessage());
+}
+
+void QueryAnalyzer::checkRestrictionsOfStaticIfInIgnoredArgument(const QueryTreeNodePtr & ignored_argument, const IdentifierResolveScope & scope)
+{
+    if (subquery_was_not_executed && !static_if_was_resolved && subtreeHasStaticIf(ignored_argument.get()))
+        static_if_was_resolved = true;
+
+    checkRestrictionsOfStaticIf(scope);
 }
 
 /// Evaluate scalar subquery and perform constant folding if scalar subquery does not have constant value
@@ -132,7 +169,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     if (only_analyze_subquery)
     {
         subquery_was_not_executed = true;
-        checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
+        checkRestrictionsOfStaticIf(scope);
     }
 
     if (early_short_circuit_type_inference_in_process && (execute_for_exists || !query_node))

@@ -91,13 +91,16 @@ which is replaced by one of its branches only if the other branch is invalid, an
 
 The condition is evaluated every time the query is analyzed.
 If the query is analyzed without execution, to find the structure of a view or of a table created by `CREATE TABLE ... AS SELECT`,
-its scalar subqueries and `EXISTS` are not executed, and the condition could depend on a result that is not known.
-So the function cannot be used along with a scalar subquery or `EXISTS` in such a query: it is an exception.
-A query that is executed has no such restriction.
+it is analyzed again when it is executed, and the choice has to be the same.
+So there are two restrictions in such a query, and each of them is an exception.
+The function cannot be used along with a scalar subquery or `EXISTS`: they are not executed there, and the condition could depend on a result that is not known.
+The condition cannot be a constant from a function that is not deterministic, such as `randConstant` or `now`: every analysis calculates it anew.
+The functions that read the environment of the query, such as `hasColumnInTable`, `currentDatabase` or `getSetting`, are not deterministic in this sense as well.
+A query that is executed has no such restrictions.
 
 The function is useful in a query that is generated for a table with unknown column types,
-in combination with functions like [`toTypeName`](/reference/functions/regular-functions/other-functions#toTypeName)
-or [`hasColumnInTable`](/reference/functions/regular-functions/other-functions#hasColumnInTable).
+in combination with functions like [`toTypeName`](/reference/functions/regular-functions/other-functions#toTypeName),
+or, in a query that is executed, [`hasColumnInTable`](/reference/functions/regular-functions/other-functions#hasColumnInTable).
     )";
     FunctionDocumentation::Syntax syntax = "staticIf(condition, then, else)";
     FunctionDocumentation::Arguments arguments = {
