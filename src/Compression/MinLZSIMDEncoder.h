@@ -20,10 +20,9 @@
   * The code was ported to C++ and changed for ClickHouse.
   */
 
+#include <Compression/MinLZ.h>
 #include <Compression/MinLZPivco.h>
 #include <Compression/MinLZSIMDBlock.h>
-
-#include <Common/PODArray.h>
 
 #include <base/defines.h>
 #include <base/unaligned.h>
@@ -256,7 +255,7 @@ class Encoder
 public:
     /// `size` is above `MIN_SAVING` and at most 8 MiB; the level is 4 to 7, or 260 to 262.
     /// `dst` is where the block goes, from its indicator byte.
-    Encoder(const UInt8 * src_, size_t size_, UInt8 * dst, int level_);
+    Encoder(const UInt8 * src_, size_t size_, UInt8 * dst, int level_, Scratch & scratch_);
 
     /// Runs the parser of the level and codes the last chunk.
     void parse();
@@ -269,6 +268,9 @@ public:
 
     const UInt8 * const src;
     const size_t size;
+
+    /// The parsers take the memory of their tables from it, the encoder the rest of its memory.
+    Scratch & scratch;
 
     StreamBuffers buffers;
     StreamState state;
@@ -329,11 +331,10 @@ private:
     const int level;
 
     /// All the memory of the encoder for the block except for the tables of the parsers, in one piece
-    /// whose size depends on the size of the data: the tables of the streams, the streams of a chunk, the literals,
-    /// the records, the bounds of the blocks of literals and the memory of the entropy coder.
+    /// of the scratch memory whose size depends on the size of the data: the tables of the streams, the streams
+    /// of a chunk, the literals, the records, the bounds of the blocks of literals and the memory of the entropy coder.
     const MemoryLayout memory_layout;
-    PODArray<UInt8> memory;
-    /// The start of the parts: `memory` aligned for `size_t`.
+    /// The start of the parts. The scratch memory is aligned for `size_t`.
     UInt8 * const memory_start;
 
     /// The current table of every stream and two tables to try, in `memory`: `current_table` and `spare_table`

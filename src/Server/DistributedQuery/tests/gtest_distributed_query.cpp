@@ -840,8 +840,8 @@ String serializeTaskWithDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiv
 /// The restored task serializes to the same bytes, so no field of a descriptor is lost on the way.
 TEST(DistributedTaskSerialization, RuntimeFilterDescriptorsRoundTrip)
 {
-    auto first = makeDescriptor("key_a", std::make_shared<DataTypeUInt64>(), ExchangeStreamId("ex1", "1", "0"));
-    auto second = makeDescriptor("key_b", std::make_shared<DataTypeString>(), ExchangeStreamId("ex2", "0", "1"));
+    auto first = makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex1", "1", "0"));
+    auto second = makeDescriptor("key_b", make_intrusive<DataTypeString>(), ExchangeStreamId("ex2", "0", "1"));
     second.geometry.pass_ratio_threshold_for_disabling = 0.25;
     second.geometry.max_ratio_of_set_bits_in_bloom_filter = 0.15;
     const String bytes = serializeTaskWithDescriptors({first, second});
@@ -859,7 +859,7 @@ TEST(DistributedTaskSerialization, RuntimeFilterDescriptorsRoundTrip)
 /// `deserializeTaskBatch` rejects descriptors that a correct initiator never sends.
 TEST(DistributedTaskSerialization, InvalidRuntimeFilterDescriptorsAreRejected)
 {
-    auto valid = makeDescriptor("key_a", std::make_shared<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "0"));
+    auto valid = makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "0"));
     auto without_key = valid;
     without_key.filter_key.clear();
 
