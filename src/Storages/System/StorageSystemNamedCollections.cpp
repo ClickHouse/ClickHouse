@@ -41,14 +41,9 @@ void StorageSystemNamedCollections::fillData(MutableColumns & res_columns, Conte
 {
     const auto & access = context->getAccess();
 
-    NamedCollectionFactory::instance().loadIfNot();
-
-    auto collections = NamedCollectionFactory::instance().getAll();
+    auto collections = NamedCollectionFactory::instance().getAllVisible(context);
     for (const auto & [name, collection] : collections)
     {
-        if (!access->isGranted(AccessType::SHOW_NAMED_COLLECTIONS, name))
-            continue;
-
         res_columns[0]->insert(name);
 
         auto * column_map = typeid_cast<ColumnMap *>(res_columns[1].get());
