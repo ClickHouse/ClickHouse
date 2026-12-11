@@ -1,0 +1,116 @@
+---
+title: 'Puis-je utiliser CUBE, ROLLUP ou GROUPING SETS dans une vue matérialisée ?'
+sidebarTitle: 'CUBE, ROLLUP et GROUPING SETS dans les vues matérialisées'
+slug: /resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views
+description: 'Les modificateurs GROUP BY fonctionnent dans une vue matérialisée incrémentale. Stockez une colonne GROUPING dans la target table afin que les lignes de sous-totaux ne se confondent pas avec de véritables clés vides ou égales à zéro.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Best Practices']
+keywords: ['vue matérialisée', 'CUBE', 'ROLLUP', 'GROUPING SETS', 'GROUPING', 'sous-totaux', 'AggregatingMergeTree', 'group_by_use_nulls']
+---
+
+Oui. `WITH CUBE`, `WITH ROLLUP` et `GROUPING SETS` fonctionnent dans le `SELECT` d&#39;une vue matérialisée incrémentale. La vue calcule les sous-totaux de chaque bloc inséré et les écrit dans la target table, à côté des lignes de détail. Deux conditions rendent le résultat exploitable : une target table qui fusionne les lignes issues de différentes insertions, et une colonne qui stocke le niveau de regroupement, afin que les lignes de sous-totaux ne puissent pas être confondues avec les lignes de détail.
+
+## Exemple {#example}
+
+La target table est une table [`AggregatingMergeTree`](/fr/reference/engines/table-engines/mergetree-family/aggregatingmergetree), et le résultat de la fonction [`GROUPING`](/fr/reference/functions/aggregate-functions/grouping_function) constitue la première colonne de sa clé de tri :
+
+```sql
+CREATE TABLE visits
+(
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits UInt64
+)
+ENGINE = MergeTree
+ORDER BY (country, device);
+
+CREATE TABLE visits_cube
+(
+    grouping_id UInt64,
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits SimpleAggregateFunction(sum, UInt64)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (grouping_id, country, device);
+
+CREATE MATERIALIZED VIEW visits_cube_mv TO visits_cube AS
+SELECT
+    grouping(country, device) AS grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits
+GROUP BY
+    country,
+    device
+    WITH CUBE;
+
+INSERT INTO visits VALUES
+    ('DE', 'desktop', 10),
+    ('DE', 'mobile', 20),
+    ('FR', 'desktop', 30),
+    ('', 'mobile', 100);
+
+INSERT INTO visits VALUES ('DE', 'mobile', 5);
+```
+
+La vue agrège chaque `INSERT` séparément : la target table contient donc plusieurs lignes ayant la même clé jusqu&#39;à ce que les fusions en arrière-plan les combinent. Agrégez de nouveau les données à la lecture :
+
+```sql
+SELECT
+    grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits_cube
+GROUP BY
+    grouping_id,
+    country,
+    device
+ORDER BY
+    grouping_id,
+    country,
+    device;
+```
+
+```text
+    ┌─grouping_id─┬─country─┬─device──┬─hits─┐
+ 1. │           0 │         │ mobile  │  100 │
+ 2. │           0 │ DE      │ desktop │   10 │
+ 3. │           0 │ DE      │ mobile  │   25 │
+ 4. │           0 │ FR      │ desktop │   30 │
+ 5. │           1 │         │         │  100 │
+ 6. │           1 │ DE      │         │   35 │
+ 7. │           1 │ FR      │         │   30 │
+ 8. │           2 │         │ desktop │   40 │
+ 9. │           2 │         │ mobile  │  125 │
+10. │           3 │         │         │  165 │
+    └─────────────┴─────────┴─────────┴──────┘
+```
+
+`grouping(country, device)` renvoie un masque de bits comportant un bit par argument, mis à 1 lorsque la clé correspondante disparaît sous l’effet de l’agrégation : `0` identifie les lignes de détail, `1` les totaux par pays, `2` les totaux par appareil et `3` le total général. Pour obtenir un seul niveau, filtrez sur cette valeur, par exemple `WHERE grouping_id = 1` pour les totaux par pays.
+
+## Pourquoi la colonne de regroupement est nécessaire {#why-the-grouping-column-is-needed}
+
+Dans une ligne de sous-total, une clé qui ne fait pas partie de l&#39;ensemble de regroupement prend la valeur par défaut de son type : ici une chaîne vide, `0` pour un nombre. Une ligne de sous-total est donc impossible à distinguer d&#39;une ligne de détail dont la clé est réellement vide ou nulle. L&#39;exemple contient justement une telle ligne : une visite dont le `country` est vide.
+
+Sans `grouping_id`, les lignes 1 et 9 de l&#39;ensemble de résultats ont la même clé `('', 'mobile')`, de même que les lignes 5 et 10. Comme `AggregatingMergeTree` additionne les lignes ayant la même clé de tri, une target table triée uniquement par `(country, device)` renvoie `225` hits pour `('', 'mobile')` et `265` hits pour `('', '')`. Aucun de ces nombres ne correspond ni à une valeur de détail ni à un sous-total.
+
+## Stocker moins de niveaux {#store-fewer-levels}
+
+`CUBE` calcule toutes les combinaisons de clés : chaque clé supplémentaire double donc le nombre d&#39;ensembles de regroupement que chaque insertion doit calculer et stocker. Pour stocker moins de niveaux, remplacez `WITH CUBE` par `WITH ROLLUP`, ou énumérez uniquement les niveaux dont vous avez besoin, par exemple `GROUP BY GROUPING SETS ((country, device), (device), ())`.
+
+## Alternative : NULL dans les lignes de sous-total {#alternative-null-in-subtotal-rows}
+
+Avec le paramètre [`group_by_use_nulls`](/fr/reference/settings/session-settings/group-by#group_by_use_nulls), les clés des lignes de sous-total valent `NULL` au lieu des valeurs par défaut. Pour l’utiliser dans une vue matérialisée :
+
+* ajoutez `SETTINGS group_by_use_nulls = 1` à la fin du `SELECT` de la vue ;
+* déclarez les colonnes de clé de la target table comme `Nullable`, par exemple `LowCardinality(Nullable(String))` ;
+* créez la target table avec le paramètre de `MergeTree` [`allow_nullable_key = 1`](/fr/reference/settings/merge-tree-settings/allow#allow_nullable_key), puisque sa clé de tri contient alors des colonnes `Nullable`.
+
+## Pages connexes {#related-pages}
+
+* [Modificateurs `GROUP BY` : `ROLLUP`, `CUBE`, `GROUPING SETS`](/fr/reference/statements/select/group-by#rollup-modifier)
+* [Vues matérialisées incrémentales](/fr/concepts/features/materialized-views/incremental-materialized-view)
