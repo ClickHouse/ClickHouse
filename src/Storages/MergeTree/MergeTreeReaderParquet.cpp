@@ -472,7 +472,7 @@ void MergeTreeReaderParquet::initState()
         for (auto & column : columns_in_file)
         {
             column.binary = binary_columns.at(column.position_in_part);
-            DataTypePtr type_in_file = column.binary ? std::make_shared<DataTypeString>() : column.column_in_part.type;
+            DataTypePtr type_in_file = column.binary ? make_intrusive<DataTypeString>() : column.column_in_part.type;
             sample_block.insert({type_in_file->createColumn(), type_in_file, names_in_file.at(column.position_in_part)});
         }
     }

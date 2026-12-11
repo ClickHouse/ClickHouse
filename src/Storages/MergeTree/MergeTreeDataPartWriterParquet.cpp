@@ -478,7 +478,7 @@ MergeTreeDataPartWriterParquet::MergeTreeDataPartWriterParquet(
             /// The values in the binary format are stored as one `BYTE_ARRAY` leaf, so only the generic codecs apply.
             auto values_type = getInnermostPrimitiveType(name_and_type.type);
             auto codec = CompressionCodecFactory::instance().get(codec_desc, values_type.get(), default_codec, /*only_generic=*/ !values_type);
-            applyCodec(*codec, std::make_shared<DataTypeString>(), name_and_type.name, column.options);
+            applyCodec(*codec, make_intrusive<DataTypeString>(), name_and_type.name, column.options);
             column.leaf_options.push_back(column.options);
         }
         else
@@ -501,7 +501,7 @@ MergeTreeDataPartWriterParquet::MergeTreeDataPartWriterParquet(
         if (column.binary)
             column.options.output_string_as_string = false;
 
-        DataTypePtr type_in_file = column.binary ? std::make_shared<DataTypeString>() : name_and_type.type;
+        DataTypePtr type_in_file = column.binary ? make_intrusive<DataTypeString>() : name_and_type.type;
         size_t schema_size_before = schema.size();
         Parquet::prepareColumnForWrite(type_in_file->createColumn(), type_in_file, name_and_type.name, column.options, nullptr, &schema);
         for (size_t i = schema_size_before; i < schema.size(); ++i)
@@ -803,7 +803,7 @@ void MergeTreeDataPartWriterParquet::writeColumnChunks(size_t column_idx, const 
         /// `BFloat16`, it is the size of the values in memory, which `loadRowsCount` divides by the size of one value.
         uncompressed_bytes = chars.size();
         column_in_file = std::move(binary_column);
-        type_in_file = std::make_shared<DataTypeString>();
+        type_in_file = make_intrusive<DataTypeString>();
     }
     else
     {
