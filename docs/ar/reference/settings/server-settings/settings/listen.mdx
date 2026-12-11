@@ -12,23 +12,23 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 
 تُعِدّ هذه الإعدادات خادم ClickHouse، وهي مُولَّدة تلقائيًا من الشيفرة المصدرية لـ ClickHouse.
 
-<div id="listen_backlog">
-  ## listen_backlog
-</div>
+## listen_backlog {#listen_backlog}
 
 <SettingsInfoBlock type="UInt32" default_value="4096" changeable_without_restart="No" />
 
 قيمة Backlog (حجم queue الخاصة بالاتصالات المعلّقة) لمقبس الاستماع. القيمة الافتراضية `<4096>` هي نفسها كما في Linux 5.4+).
 
+كما تحدّ هذه القيمة من عدد الاتصالات المقبولة لدى كل مستمع والتي تنتظر أحد خيوط تنفيذ الاتصالات البالغ عددها `max_connections`: فعندما يبلغ عدد الاتصالات المنتظرة هذا الحد، يرفض المستمع الاتصالات الجديدة.
+
 عادةً لا تحتاج هذه القيمة إلى التغيير، لأن:
 
 * القيمة الافتراضية كبيرة بما يكفي،
-* لدى خادم ClickHouse مؤشر ترابط منفصل لقبول اتصالات client.
+* لدى خادم ClickHouse خيط تنفيذ منفصل لقبول اتصالات Client.
 
 لذلك، حتى إذا كانت قيمة `<TcpExtListenOverflows>` (من `<nstat>`) غير صفرية وكان هذا العداد يزداد في خادم ClickHouse، فهذا لا يعني أن هذه القيمة تحتاج إلى الزيادة، لأن:
 
 * إذا لم تكن قيمة `<4096>` كافية عادةً، فهذا يشير إلى مشكلة داخلية في قابلية التوسع في ClickHouse، لذا من الأفضل الإبلاغ عن issue.
-* كما أن ذلك لا يعني أن server سيتمكن لاحقًا من التعامل مع المزيد من connections (وحتى إن تمكن من ذلك، فقد تكون الجهات العميلة قد غادرت أو انقطع اتصالها بحلول ذلك الوقت).
+* كما أن ذلك لا يعني أن الخادم سيتمكن لاحقًا من التعامل مع المزيد من الاتصالات (وحتى إن تمكن من ذلك، فقد تكون الجهات العميلة قد غادرت أو انقطع اتصالها بحلول ذلك الوقت).
 
 **مثال**
 
@@ -37,7 +37,7 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 ```
 
 <div id="listen_host">
-  ## listen_host
+  ## listen_host {#listen_host}
 </div>
 
 تقييد للمضيفات التي يمكن أن تأتي منها الطلبات. إذا كنت تريد أن يستجيب الخادم لجميعها، فحدّد `::`.
@@ -50,7 +50,7 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 ```
 
 <div id="listen_reuse_port">
-  ## listen_reuse_port
+  ## listen_reuse_port {#listen_reuse_port}
 </div>
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="لا" />
@@ -64,7 +64,7 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 ```
 
 <div id="listen_try">
-  ## listen_try
+  ## listen_try {#listen_try}
 </div>
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="لا" />

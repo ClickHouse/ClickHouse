@@ -35,12 +35,12 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}, expected Array",
                             arguments[0]->getName(), getName());
 
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -59,7 +59,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} in argument of function {}",
                 arguments[0].column->getName(), getName());
 
-        const IColumn::Offsets * offsets = &src_col->getOffsets();
+        IColumn::OffsetsView offsets = src_col->getOffsets();
         const IColumn * data = &src_col->getData();
 
         ColumnArray::ColumnOffsets::MutablePtr flat_offsets_column;
@@ -69,12 +69,12 @@ public:
                 flat_offsets_column = ColumnArray::ColumnOffsets::create(input_rows_count);
 
             IColumn::Offsets & flat_offsets = flat_offsets_column->getData();
-            const IColumn::Offsets & nested_offsets = nested_col->getOffsets();
+            IColumn::OffsetsView nested_offsets = nested_col->getOffsets();
 
             for (size_t i = 0; i < input_rows_count; ++i)
-                flat_offsets[i] = nested_offsets[static_cast<ssize_t>((*offsets)[i]) - 1];    /// -1 array subscript is Ok, see PaddedPODArray
+                flat_offsets[i] = nested_offsets[static_cast<ssize_t>(offsets[i]) - 1];    /// -1 array subscript is Ok, see PaddedPODArray
 
-            offsets = &flat_offsets;
+            offsets = flat_offsets;
             data = &nested_col->getData();
         }
 
@@ -82,7 +82,7 @@ public:
         ColumnUInt64::Container & result_data = result_column->getData();
 
         for (size_t i = 0; i < input_rows_count; ++i)
-            result_data[i] = (*offsets)[i] - (*offsets)[static_cast<ssize_t>(i) - 1];    /// -1 array subscript is Ok, see PaddedPODArray
+            result_data[i] = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];    /// -1 array subscript is Ok, see PaddedPODArray
 
         return result_column;
     }
