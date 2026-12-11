@@ -31,15 +31,11 @@
 
 [[nodiscard]] size_t TransparentVectorHash::operator()(const std::vector<std::string> & v) const
 {
-    std::size_t seed = 0;
-    for (const auto & str : v)
-    {
-        seed ^= std::hash<std::string>{}(str) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-    }
-    return seed;
+    return (*this)(std::span<const std::string>(v));
 }
 
-[[nodiscard]] size_t TransparentVectorHash::operator()(std::span<const std::string> span) const
+/// The hashes of the words are combined modulo 2^64: the sum wraps around on purpose.
+[[nodiscard]] NO_SANITIZE_UNSIGNED_OVERFLOW size_t TransparentVectorHash::operator()(std::span<const std::string> span) const
 {
     std::size_t seed = 0;
     for (const auto & str : span)
