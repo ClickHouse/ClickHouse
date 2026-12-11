@@ -16,6 +16,11 @@ MySQLPacketPayloadReadBuffer::MySQLPacketPayloadReadBuffer(ReadBuffer & in_, uin
 {
 }
 
+bool MySQLPacketPayloadReadBuffer::isFullyReceived() const
+{
+    return !isCanceled() && has_read_header && payload_length < MAX_PACKET_LENGTH && offset == payload_length;
+}
+
 bool MySQLPacketPayloadReadBuffer::nextImpl()
 {
     if (!has_read_header || (payload_length == MAX_PACKET_LENGTH && offset == payload_length))

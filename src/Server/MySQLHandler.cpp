@@ -153,6 +153,22 @@ static bool isFederatedServerSetupSetCommand(const String & query)
     return re2::RE2::FullMatch(query, expr);
 }
 
+static void validateAndTrimSetupStatement(String & query)
+{
+    Tokens tokens(query.data(), query.data() + query.size());
+    IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    const auto begin = pos;
+    while (pos.isValid() && pos->type != TokenType::Semicolon)
+        ++pos;
+    const auto end = pos;
+
+    ParserToken(TokenType::Semicolon).ignore(pos);
+    if (begin == end || !pos->isEnd())
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "Expected a single MySQL setup statement");
+
+    query = textBetween(begin, end);
+}
+
 /// The character set that a federated `SET` statement declares for the text of the next queries:
 /// `SET NAMES <charset> [COLLATE <collation>]` or `SET @@[SESSION.]character_set_client = <charset>`.
 /// `DEFAULT` is the character set of the server. Returns nothing if the statement declares no character set.
@@ -783,6 +799,8 @@ void MySQLHandler::run()
             {
                 tryLogCurrentException(log, "MySQLHandler: Cannot read packet: ");
                 packet_endpoint->sendPacket(ERRPacket(getCurrentExceptionCode(), mysql_error_code, getCurrentExceptionMessage(false)));
+                if (!payload.isFullyReceived())
+                    return;
             }
         }
     }
@@ -949,6 +967,17 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
     // As ClickHouse doesn't support these statements, we just send OK packet in response.
     if (isFederatedServerSetupSetCommand(query))
     {
+        const size_t max_query_size = session->sessionContext()->getSettingsRef()[Setting::max_query_size];
+        LimitReadBuffer setup_payload(payload,
+        {
+            .read_no_more = max_query_size ? max_query_size : std::numeric_limits<size_t>::max(),
+            .expect_eof = true,
+            .excetion_hint = "MySQL setup query exceeds max_query_size"
+        });
+        readStringUntilEOF(query, setup_payload);
+
+        validateAndTrimSetupStatement(query);
+
         /// See `ClientCharsets.h`.
         if (const auto charset = getDeclaredClientCharset(query); charset && !isClientCharsetSupported(*charset))
             throw unsupportedClientCharsetException(*charset);

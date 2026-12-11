@@ -27,6 +27,9 @@ protected:
 
 public:
     MySQLPacketPayloadReadBuffer(ReadBuffer & in_, uint8_t & sequence_id_);
+
+    /// Whether the underlying stream has advanced past the entire logical message.
+    bool isFullyReceived() const;
 };
 
 }
