@@ -1294,6 +1294,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         .supports_settings = false,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
+        .named_collection_argument = true,
     };
 
     const String common_description = R"DOCS_MD(
