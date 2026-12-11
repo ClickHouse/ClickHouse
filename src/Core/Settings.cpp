@@ -10632,15 +10632,36 @@ Allow parallel replicas to execute the outer query of a simple view over `MergeT
 )", BETA, \
         {"26.4", false, false, "New setting"}) \
     DECLARE(SQLSecurityViewIsolation, sql_security_view_isolation, SQLSecurityViewIsolation::OPAQUE, R"(
-What a `SQL SECURITY DEFINER` or `NONE` view that hides rows from the user who reads it takes from the query of that user.
+Controls how ClickHouse reads a `SQL SECURITY DEFINER` or `SQL SECURITY NONE` view that hides rows from the user who queries it.
+
+Available since 26.10.26, 26.11.14, and 26.12.
 
 Possible values:
-- `opaque` — Nothing. The view is read in full, and the conditions of the query are applied to its result.
-- `key_lookup` — The conditions of the form `column = constant` and `column IN (constants)`, if `column` is a column of the primary key or of the partition key of the `MergeTree` table the view reads. They are applied inside the view.
 
-`key_lookup` trades isolation for performance. From the amount of data a query reads, the user can learn if the rows that the view hides contain a given value of a key column. Do not use it if the values of the key columns are confidential.
+- `opaque`: ClickHouse reads the whole view, then applies your query's conditions to the result.
+- `key_lookup`: ClickHouse pushes conditions of the form `column = constant` or `column IN (constants)` into the view, if `column` is in the primary key or partition key of the underlying `MergeTree` table.
 
-The value that the user who reads the view sets is ignored. The setting works only in the settings of the definer of the view, or in the default profile for a `SQL SECURITY NONE` view.
+With `opaque`, `max_rows_to_read` and `max_bytes_to_read` count everything the view reads. Expressions in the view are also computed for rows your query would filter out, so a `CAST` of `NULL` to a non-`Nullable` type can fail.
+
+`key_lookup` only works for views that read one `MergeTree` table and only filter rows or compute columns, for example with `WHERE`, `FINAL`, or `CAST`. It doesn't work with `GROUP BY`, `DISTINCT`, `ORDER BY`, `LIMIT`, `LIMIT BY`, `ARRAY JOIN`, `JOIN`, `UNION`, or window functions. Only conditions joined with `AND` are pushed down. Use `k IN (1, 2)` instead of `k = 1 OR k = 2`. Range conditions like `key > constant` are not pushed down.
+
+<Warning>
+`key_lookup` trades isolation for performance. A user can compare how much data their queries read to learn whether hidden rows contain a given key value. Don't use it if your key values are confidential.
+</Warning>
+
+Set this in the definer's settings. For a `SQL SECURITY NONE` view, set it in the default profile, or in the profile named by the `system_profile` server setting if it is set. The reader's value is ignored.
+
+### Which views hide rows
+
+Since 26.10, ClickHouse treats every normal `DEFINER` or `NONE` view as hiding rows, unless it:
+
+- selects only stored columns of one `MergeTree` table by plain name (`k`, not `t.k`), or with a bare `*` or `t.*` if the table has no `ALIAS` columns,
+- has no other clause, such as `WHERE`, `FINAL`, `SAMPLE`, `GROUP BY`, or `LIMIT`, and no computed columns, and
+- has no row policy from the definer on the table or from the reader on the view.
+
+Since 26.10.5, a `DEFINER` view is also not treated as hiding rows when the definer queries it directly, with exactly their default roles, in an initial query (not one sent from another server), and with no row policy on the view and no authentication-method `GRANTS` limit.
+
+`SQL SECURITY INVOKER` views are never read this way, but the reader needs `SELECT` on the underlying tables.
 )", 0, \
         {"26.12", "opaque", "opaque", "New setting"}) \
     DECLARE(Bool, distributed_index_analysis, false, R"(
