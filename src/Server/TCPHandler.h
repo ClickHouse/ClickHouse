@@ -391,6 +391,11 @@ private:
     /// Thus, if the setting changes to `true` at runtime, an open connection shows on its next query.
     void registerConnectionIfNeeded();
 
+    /// A connection of the server to itself comes from an address of the server, so the allowed hosts of the user
+    /// are checked against the addresses of the clients that the query is sent on behalf of as well.
+    /// See `ClientInfo::self_connection_client_addresses`.
+    void checkClientAddressesOfSelfConnection(const ClientInfo & client_info);
+
     Poco::Net::SocketAddress getClientAddress(const ClientInfo & client_info);
     /// `getClientAddress(session->getClientInfo())` that falls back to the peer address instead of throwing on a
     /// malformed forwarded address, so a rejected interserver connection stays `AUTHENTICATION_FAILED`.

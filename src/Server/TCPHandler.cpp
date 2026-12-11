@@ -6,6 +6,7 @@
 #include <string_view>
 #include <Access/AccessControl.h>
 #include <Access/Credentials.h>
+#include <Access/User.h>
 #include <Client/SecondaryQuerySettings.h>
 #include <Columns/ColumnBLOB.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -15,6 +16,7 @@
 #include <Core/Block.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/ServerSettings.h>
+#include <Core/ServerUUID.h>
 #include <Core/Settings.h>
 #include <Core/QueryProcessingStage.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -2953,6 +2955,16 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     else if (client_info.interface == ClientInfo::Interface::TCP_INTERSERVER)
         client_info.interface = ClientInfo::Interface::TCP;
 
+    /// The addresses of the clients of the previous hops mean something only if the previous hops were
+    /// at this server. Another sender is not followed: it is either another server, whose address the
+    /// user of the connection was already checked against, or a client, which could send anything.
+    if (client_info.sender_server_uuid == UUIDHelpers::Nil || client_info.sender_server_uuid != ServerUUID::tryGet())
+        client_info.self_connection_client_addresses.clear();
+
+    /// With a cluster secret the user is the initial one, and it was authenticated above.
+    if (!is_interserver_mode)
+        checkClientAddressesOfSelfConnection(client_info);
+
     /// `client_info` is what the upstream sent us about itself; the parallel-replicas protocol
     /// version, however, is negotiated at hello time per-connection — not over the wire as part of
     /// `ClientInfo`. Stamp it locally so downstream code (e.g. `ReadFromMergeTree`) can recognise
@@ -3769,6 +3781,35 @@ bool TCPHandler::connectionLimitReached()
     return limit_reached;
 }
 
+
+void TCPHandler::checkClientAddressesOfSelfConnection(const ClientInfo & client_info)
+{
+    if (client_info.self_connection_client_addresses.empty())
+        return;
+
+    const auto user_id = session->getUserID();
+    if (!user_id)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A query is received over a connection that is not authenticated");
+
+    const auto user = server.context()->getAccessControl().read<User>(*user_id);
+
+    for (const auto & address : client_info.self_connection_client_addresses)
+    {
+        if (user->allowed_client_hosts.contains(address))
+            continue;
+
+        LOG_INFO(log,
+            "The server is connected to by itself as user {} on behalf of a client at {}, "
+            "and connections from this address are not allowed for the user",
+            user->getName(), address.toString());
+
+        /// The same message as for a failed authentication, to tell no more than a direct connection of that client would.
+        auto exception = Exception(ErrorCodes::AUTHENTICATION_FAILED,
+            "{}: Authentication failed: password is incorrect, or there is no user with such name", user->getName());
+        session->onAuthenticationFailure(user->getName(), Poco::Net::SocketAddress(address, 0), exception);
+        throw exception; /// NOLINT
+    }
+}
 
 Poco::Net::SocketAddress TCPHandler::getClientAddress(const ClientInfo & client_info)
 {

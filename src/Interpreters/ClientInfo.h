@@ -9,6 +9,8 @@
 #include <base/types.h>
 #include <Common/HTTPFieldLess.h>
 #include <Common/OpenTelemetryTracingContext.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Core/UUID.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Poco/Net/SocketAddress.h>
 #include <base/sanitizer_defs.h>
@@ -185,6 +187,28 @@ public:
     /// Server-internal query (not user-issued), propagated to remote queries.
     /// Independent of `query_kind == SECONDARY_QUERY`: either can hold without the other.
     bool is_internal = false;
+    /// The `ServerUUID` of the server that sent the query over the native protocol. Nil if the sender is
+    /// not a server (a client application), or is too old to send it. It describes the last hop only:
+    /// every server puts its own UUID there instead of forwarding the one it received.
+    UUID sender_server_uuid{};
+
+    /// Filled only while the query travels over connections of a server to itself (the receiving server
+    /// sees its own `sender_server_uuid`): the addresses that the clients of the previous hops of this
+    /// chain were authenticated from, as the server itself saw them. The first one is the address of
+    /// the client that is outside of the server.
+    ///
+    /// A connection of a server to itself comes from an address of that server (often the loopback one),
+    /// which says nothing about where the client is. So the allowed hosts of the user of such a connection
+    /// are checked against these addresses as well, see `TCPHandler::checkClientAddressesOfSelfConnection`.
+    ///
+    /// Unlike `initial_address`, which a client is free to set in a query that it marks as secondary,
+    /// these come from `current_address` that the server sets, and a hop only adds to them. A client
+    /// that sends them itself therefore gets more addresses to pass, never fewer.
+    VectorWithMemoryTracking<Poco::Net::IPAddress> self_connection_client_addresses;
+
+    /// `self_connection_client_addresses` for the next hop: with `current_address` of this hop added.
+    VectorWithMemoryTracking<Poco::Net::IPAddress> getClientAddressesForNextHop() const;
+
     /// Not sent. A replay (`Context::setReplayNamedCollectionRights`) forwards an empty `initial_user`, which runs with full
     /// access on the next server over an interserver secret, so `Connection::sendQuery` refuses that.
     bool is_restricted_replay = false;

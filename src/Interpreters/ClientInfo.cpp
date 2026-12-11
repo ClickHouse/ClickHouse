@@ -1,5 +1,6 @@
 #include <base/getOSUserName.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/ServerUUID.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -20,6 +21,7 @@
 #include <fmt/format.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -356,6 +358,30 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
         writeBinary(http_host, out);
         writeBinary(tls_sni, out);
     }
+
+    /// Not a part of the async `Distributed` insert header: both describe the connection that the query
+    /// is sent over, not the query. `tryGet` because it is nil in a client application, and stays so.
+    if (with_trailing_fields && server_protocol_revision >= DBMS_MIN_REVISION_WITH_SENDER_SERVER_UUID_IN_CLIENT_INFO)
+    {
+        writeBinary(ServerUUID::tryGet(), out);
+
+        const auto addresses = getClientAddressesForNextHop();
+        writeVarUInt(addresses.size(), out);
+        for (const auto & address : addresses)
+            writeBinary(address.toString(), out);
+    }
+}
+
+VectorWithMemoryTracking<Poco::Net::IPAddress> ClientInfo::getClientAddressesForNextHop() const
+{
+    auto addresses = self_connection_client_addresses;
+
+    /// A query that is not run for a client (a background task, for example) has no address.
+    if (current_address && !current_address->host().isWildcard()
+        && std::ranges::find(addresses, current_address->host()) == addresses.end())
+        addresses.push_back(current_address->host());
+
+    return addresses;
 }
 
 
@@ -370,6 +396,11 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
   */
 static constexpr size_t MAX_CLIENT_INFO_ROLE_NAME_SIZE = 64 * 1024;
 static constexpr size_t MAX_CLIENT_INFO_ROLES = 65536;
+
+/// A hop adds one address at most, and only if it is a new one, so there are few of them.
+static constexpr size_t MAX_CLIENT_INFO_SELF_CONNECTION_CLIENT_ADDRESSES = 64;
+/// The longest text of an IPv6 address, with a scope.
+static constexpr size_t MAX_CLIENT_INFO_IP_ADDRESS_SIZE = 128;
 
 void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool with_trailing_fields)
 {
@@ -516,6 +547,37 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
     {
         readStringBinaryGrowing(http_host, in);
         readStringBinaryGrowing(tls_sni, in);
+    }
+
+    if (with_trailing_fields && client_protocol_revision >= DBMS_MIN_REVISION_WITH_SENDER_SERVER_UUID_IN_CLIENT_INFO)
+    {
+        readBinary(sender_server_uuid, in);
+
+        UInt64 num_addresses = 0;
+        readVarUInt(num_addresses, in);
+        if (num_addresses > MAX_CLIENT_INFO_SELF_CONNECTION_CLIENT_ADDRESSES)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Too many client addresses of a connection of a server to itself: {}", num_addresses);
+
+        self_connection_client_addresses.clear();
+        self_connection_client_addresses.reserve(num_addresses);
+        for (size_t i = 0; i < num_addresses; ++i)
+        {
+            String address_string;
+            readStringBinary(address_string, in, MAX_CLIENT_INFO_IP_ADDRESS_SIZE);
+
+            Poco::Net::IPAddress address;
+            if (!Poco::Net::IPAddress::tryParse(address_string, address))
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Malformed client address of a connection of a server to itself: expected an IP literal");
+            self_connection_client_addresses.push_back(address);
+        }
+    }
+    else
+    {
+        /// The object that is read into can be a copy of another `ClientInfo`.
+        sender_server_uuid = UUIDHelpers::Nil;
+        self_connection_client_addresses.clear();
     }
 }
 
