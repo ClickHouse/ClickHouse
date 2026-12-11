@@ -28,10 +28,12 @@ do
 done
 
 SETTINGS="stream_like_engine_allow_direct_select = 1, max_memory_usage = 67108864, max_untracked_memory = 1, max_threads = 1"
+# The server sends progress and profile events from a thread charged to the same memory limit: keep it idle.
+CLIENT="${CLICKHOUSE_CLIENT} --interactive_delay 1000000000"
 
 function read_all()
 {
-    ${CLICKHOUSE_CLIENT} --query "
+    ${CLIENT} --query "
         SELECT count(), sum(length(a)), countIf(_error ILIKE '%memory limit exceeded%') FROM file_log_$1 SETTINGS ${SETTINGS}"
 }
 
@@ -44,7 +46,7 @@ echo "too_big"
 read_all too_big
 
 echo "limit"
-${CLICKHOUSE_CLIENT} --query "SELECT length(a) FROM file_log_limit LIMIT 1 SETTINGS ${SETTINGS}"
+${CLIENT} --query "SELECT length(a) FROM file_log_limit LIMIT 1 SETTINGS ${SETTINGS}"
 # The records after the first one were not returned, so they are read now.
 read_all limit
 
