@@ -329,6 +329,25 @@ struct ALPUtils
      */
     static UInt8 calcRdRightBits(const UInt8 left_bits) { return static_cast<UInt8>(sizeof(T) * 8 - left_bits); }
 
+    /// Writes the positions of the set flags of a block, returns their count.
+    /// Exceptions are rare, so 8 flags without any are skipped at once.
+    static UInt32 collectExceptionIndices(const UInt8 * is_exception, UInt16 * exception_indices)
+    {
+        UInt32 count = 0;
+        for (UInt32 group = 0; group < ALP_BLOCK_MAX_FLOAT_COUNT; group += sizeof(UInt64))
+        {
+            if (unalignedLoad<UInt64>(is_exception + group) == 0)
+                continue;
+
+            for (UInt32 i = group; i < group + sizeof(UInt64); ++i)
+            {
+                exception_indices[count] = static_cast<UInt16>(i);
+                count += is_exception[i];
+            }
+        }
+        return count;
+    }
+
     /**
      * Write an unencoded block to the destination buffer.
      * Returns the pointer to the end of the written block.
@@ -878,7 +897,6 @@ public:
     {
         dict_params.map.reserve(ALP_RD_MAX_DICT_SIZE);
         dict_params.values.reserve(ALP_RD_MAX_DICT_SIZE);
-        block.exceptions.reserve(ALP_BLOCK_MAX_FLOAT_COUNT);
     }
 
     UInt32 encode(const char * source, const UInt32 source_size, char * dest)
@@ -928,18 +946,14 @@ private:
         VectorWithMemoryTracking<UInt16> values; /// left part value for each dictionary index, sorted by frequency desc
     };
 
-    struct EncodingException
-    {
-        UInt16 index;
-        T value;
-    };
-
     struct BlockState
     {
         alignas(ALP_BUFFER_ALIGNMENT) UInt16 encoded_left[ALP_BLOCK_MAX_FLOAT_COUNT]{};
         alignas(ALP_BUFFER_ALIGNMENT) Unsigned encoded_right[ALP_BLOCK_MAX_FLOAT_COUNT]{};
 
-        VectorWithMemoryTracking<EncodingException> exceptions;
+        UInt8 is_exception[ALP_BLOCK_MAX_FLOAT_COUNT]{};
+        UInt16 exception_indices[ALP_BLOCK_MAX_FLOAT_COUNT]{};
+        UInt32 exceptions_count{};
     };
 
     DictParams dict_params;
@@ -967,7 +981,7 @@ private:
     {
         encodeBlockToState(source, float_count);
 
-        const UInt16 exception_count = static_cast<UInt16>(block.exceptions.size());
+        const UInt16 exception_count = static_cast<UInt16>(block.exceptions_count);
         const UInt8 dict_bits = ALPUtils<T>::calcRdDictBits(static_cast<UInt8>(dict_params.values.size()));
         const UInt8 right_bits = ALPUtils<T>::calcRdRightBits(dict_params.left_bits);
         const UInt16 bitpacked_left_bytes = Compression::FFOR::calculateBitpackedBytes(dict_bits);
@@ -1001,9 +1015,9 @@ private:
         /// Write Exceptions
         for (UInt16 i = 0; i < exception_count; ++i)
         {
-            const EncodingException & exception = block.exceptions[i];
-            unalignedStoreLittleEndian<UInt16>(dest, exception.index);
-            unalignedStoreLittleEndian<T>(dest + sizeof(UInt16), exception.value);
+            const UInt16 index = block.exception_indices[i];
+            unalignedStoreLittleEndian<UInt16>(dest, index);
+            unalignedStoreLittleEndian<T>(dest + sizeof(UInt16), unalignedLoadLittleEndian<T>(source + index * sizeof(T)));
             dest += sizeof(UInt16) + sizeof(T);
         }
 
@@ -1015,20 +1029,16 @@ private:
         UInt8 right_bits = ALPUtils<T>::calcRdRightBits(dict_params.left_bits);
         Unsigned right_part_mask = (static_cast<Unsigned>(1) << right_bits) - 1;
 
-        block.exceptions.clear();
         for (UInt16 i = 0; i < float_count; ++i, source += sizeof(T))
         {
             const Unsigned value = unalignedLoadLittleEndian<Unsigned>(source); /// reinterpret float bits as unsigned integer
 
+            /// A left part that is not in the dictionary gets index 0 and becomes an exception
             const UInt16 left_part = static_cast<UInt16>(value >> right_bits);
             const auto dict_it = dict_params.map.find(left_part);
-            if (dict_it != dict_params.map.end())
-                block.encoded_left[i] = dict_it->second;
-            else
-            {
-                block.encoded_left[i] = 0;
-                block.exceptions.emplace_back(i, std::bit_cast<T>(value));
-            }
+            const bool found = dict_it != dict_params.map.end();
+            block.encoded_left[i] = found ? dict_it->second : 0;
+            block.is_exception[i] = !found;
 
             block.encoded_right[i] = static_cast<Unsigned>(value & right_part_mask); /// right part is what remains after removing the left
         }
@@ -1036,6 +1046,9 @@ private:
         /// Fill remaining positions with zeros (if any), FFOR always encodes 1024 values even if block is partial
         std::fill(block.encoded_left + float_count, block.encoded_left + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
         std::fill(block.encoded_right + float_count, block.encoded_right + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
+        std::fill(block.is_exception + float_count, block.is_exception + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
+
+        block.exceptions_count = ALPUtils<T>::collectExceptionIndices(block.is_exception, block.exception_indices);
     }
 
     void estimateDictParams(const char * source, const UInt32 float_count)
