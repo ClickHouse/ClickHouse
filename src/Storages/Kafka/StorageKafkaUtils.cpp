@@ -450,6 +450,7 @@ void registerStorageKafka(StorageFactory & factory)
             .supports_settings = true,
             .supports_sql_security = true,
             .source_access_type = AccessTypeObjects::Source::KAFKA,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = KafkaSettings::hasBuiltin,
         },
         Documentation{
