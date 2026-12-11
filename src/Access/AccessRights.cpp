@@ -117,7 +117,7 @@ namespace
                     const auto & element = sorted[i];
                     if (element.access_flags)
                     {
-                        /// `ALL` stays one element next to revokes too: every version parses it, unlike a list of this version's access types.
+                        /// Keep `ALL` as one element: every version parses it, unlike a list of this version's access types.
                         const bool all_granted = element.access_flags.contains(AccessFlags::allFlags());
                         if (all_granted)
                         {
