@@ -581,6 +581,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
     ConvertedRelation out;
 
     const auto & params = aggregating.getParams();
+    const auto & input_header = *aggregating.getInputHeaders().front();
 
     if (!aggregating.isFinal())
         return blocked("partial aggregation states have no Substrait representation");
@@ -603,7 +604,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
     auto * grouping = aggregate->add_groupings();
     for (size_t i = 0; i < params.keys.size(); ++i)
     {
-        const auto position = child.schema.positionByName(params.keys[i]);
+        const auto position = input_header.findPositionByName(params.keys[i]);
         if (!position)
             return blocked(fmt::format("grouping key {} is not present in the child schema", params.keys[i]));
         *aggregate->add_grouping_expressions() = makeColumnReference(*position);
@@ -617,7 +618,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
         VectorWithMemoryTracking<SubstraitType> argument_types;
         for (const auto & argument : description.argument_names)
         {
-            const auto position = child.schema.positionByName(argument);
+            const auto position = input_header.findPositionByName(argument);
             if (!position)
                 return blocked(fmt::format("aggregate argument {} is not present in the child schema", argument));
             argument_positions.push_back(*position);
@@ -664,6 +665,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertSorting(const
     auto * sort = sort_rel.mutable_sort();
     sort->mutable_common()->mutable_direct();
 
+    const auto & input_header = *sorting.getInputHeaders().front();
     for (const auto & column : sorting.getSortDescription())
     {
         if (column.collator)
@@ -671,7 +673,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertSorting(const
         if (column.with_fill)
             return blocked("WITH FILL is not supported");
 
-        const auto position = child.schema.positionByName(column.column_name);
+        const auto position = input_header.findPositionByName(column.column_name);
         if (!position)
             return blocked(fmt::format("sort column {} is not present in the child schema", column.column_name));
 
@@ -773,8 +775,9 @@ SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, Converte
     /// DISTINCT over a subset of columns keeps arbitrary values of the others, which has no Substrait equivalent.
     /// TODO: come up with semantically honest translation.
     VectorWithMemoryTracking<bool> is_covered(child.schema.size(), false);
+    const auto & input_header = *distinct.getInputHeaders().front();
     for (const auto & name : distinct.getColumnNames())
-        if (const auto position = child.schema.positionByName(name))
+        if (const auto position = input_header.findPositionByName(name))
             is_covered[*position] = true;
     for (size_t i = 0; i < child.schema.size(); ++i)
         if (!is_covered[i])

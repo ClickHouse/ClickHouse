@@ -13,7 +13,6 @@
 #include <Processors/QueryPlan/Substrait/SubstraitCommon.h>
 #include <base/defines.h>
 #include <substrait/type.pb.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 /// The Substrait types that the serializer emits, the conversion of DataTypePtr to them, and the schema of converted columns.
@@ -125,29 +124,16 @@ struct SubstraitColumn
 };
 
 /// The columns a converted subtree produces, in order. The Substrait-side mirror of the step's output header.
-/// Parents use it to resolve names into positions. ClickHouse references columns by name, Substrait by position.
 /// A type here is what the conversion emitted, which is not always derivable from the ClickHouse type.
 class SubstraitSchema
 {
 public:
-    /// On duplicate names, gives the first position.
-    [[nodiscard]] std::optional<size_t> positionByName(const String & name) const
-    {
-        if (const auto it = positions.find(name); it != positions.end())
-            return it->second;
-        return {};
-    }
-
     [[nodiscard]] size_t size() const { return columns.size(); }
     [[nodiscard]] const SubstraitColumn & operator[](size_t position) const { return columns[position]; }
     [[nodiscard]] auto begin() const { return columns.begin(); }
     [[nodiscard]] auto end() const { return columns.end(); }
 
-    void append(String name, SubstraitType type)
-    {
-        positions.try_emplace(name, columns.size());
-        columns.push_back({std::move(name), std::move(type)});
-    }
+    void append(String name, SubstraitType type) { columns.push_back({std::move(name), std::move(type)}); }
 
     void appendAll(const SubstraitSchema & other)
     {
@@ -157,7 +143,6 @@ public:
 
 private:
     VectorWithMemoryTracking<SubstraitColumn> columns;
-    UnorderedMapWithMemoryTracking<String, size_t> positions;
 };
 
 }

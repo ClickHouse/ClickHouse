@@ -7,6 +7,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/Substrait/SubstraitTypes.h>
 #include <substrait/algebra.pb.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 /// How Substrait vocabulary maps to ClickHouse.
 /// * Expression. The counterpart of an ActionsDAG node, computed once per row.
