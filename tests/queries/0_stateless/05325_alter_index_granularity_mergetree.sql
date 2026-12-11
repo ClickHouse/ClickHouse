@@ -70,8 +70,9 @@ INSERT INTO t_alter_granularity_fixed SELECT number FROM numbers(20000);
 ALTER TABLE t_alter_granularity_import ATTACH PARTITION ID 'all' FROM t_alter_granularity_fixed;
 ALTER TABLE t_alter_granularity_import MODIFY SETTING index_granularity = 1024; -- { serverError READONLY_SETTING }
 
--- The reload leaves the part only in the detached directory.
-ALTER TABLE t_alter_granularity_import DETACH PARTITION ID 'all';
+-- The reload leaves the part only in the detached directory. Without the setting the original would stay outdated
+-- for old_parts_lifetime and keep the change refused.
+ALTER TABLE t_alter_granularity_import DETACH PARTITION ID 'all' SETTINGS drop_partition_removes_parts_immediately = 1;
 DETACH TABLE t_alter_granularity_import;
 ATTACH TABLE t_alter_granularity_import;
 ALTER TABLE t_alter_granularity_import MODIFY SETTING index_granularity = 1024; -- { serverError READONLY_SETTING }
