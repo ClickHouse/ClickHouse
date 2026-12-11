@@ -283,6 +283,8 @@ protected:
 
     /// Whether the cache admits the stripe, see `ColumnsCache::shouldAdmit`: decided once per stripe, when the
     /// block that reads it is sized (see `canReadWholeColumnsCacheStripe`), and the same decision when it is written.
+    /// `stripe` is a stripe of the part (`part_stripes`), also where the reader goes by shorter ones: the granules of
+    /// a column with the stripes of the part are admitted together.
     bool admitStripeToColumnsCache(size_t stripe);
 
     /// Whether the cache would drop every run of granules that begins at `first_mark` and ends at `end_mark` or
@@ -298,6 +300,34 @@ protected:
 
     /// Queue an entry for the granules [first_mark, end_mark) of the result column at `pos`.
     void addPendingColumnsCacheEntry(size_t pos, size_t first_mark, size_t end_mark, ColumnPtr column);
+
+    /// Whether the stripes of the result column at `pos` are longer than the stripes the reader goes by, which are
+    /// the shortest among its columns (see `ColumnsCacheStripes::forColumn`). The blocks end at the stripes of the
+    /// reader, so such a column gets the granules of a stripe from several blocks: see `appendToColumnsCacheRun`.
+    [[nodiscard]] bool hasLongerColumnsCacheStripes(size_t pos) const
+    {
+        return column_stripes[pos].stripe_marks > stripes.stripe_marks;
+    }
+
+    /// The first granule of the run that granules beginning at `first_mark` of the column at `pos` belong to: the
+    /// first granule of the run being collected if they continue it, `first_mark` otherwise.
+    [[nodiscard]] size_t getColumnsCacheRunFirstMark(size_t pos, size_t first_mark) const;
+
+    /// The granules [first_mark, end_mark) of a column with longer stripes (see `hasLongerColumnsCacheStripes`) were
+    /// read from the part into `column`, which holds nothing else: copy them to the run of granules collected for
+    /// the stripe of the column. The run becomes an entry when the stripe ends, when granules that do not continue it
+    /// come, and in `finishColumnsCacheRuns`. `existing` is the entry of the stripe that the lookup found and
+    /// `range_end_mark` the end of the range being read: a run that the cache would drop, or has no room for, is not
+    /// begun.
+    void appendToColumnsCacheRun(
+        size_t pos, size_t first_mark, size_t end_mark, size_t range_end_mark, const ColumnsCache::MappedPtr & existing, const IColumn & column);
+
+    /// The same for granules that are a copy already, which the run takes over.
+    void appendToColumnsCacheRun(size_t pos, size_t first_mark, size_t end_mark, MutableColumnPtr column);
+
+    /// Queue the entries of the runs collected so far: the range is over, or the read.
+    void finishColumnsCacheRuns();
+    void finishColumnsCacheRun(size_t pos);
 
     /// Write the pending entries to the cache.
     void flushPendingColumnsCacheWrites();
@@ -346,9 +376,25 @@ protected:
     bool columns_cache_writes_possible = false;
 
     /// How the marks of the part are cut into stripes, and the identity of every result column
-    /// for the cache. See `ColumnsCacheKey`.
+    /// for the cache. See `ColumnsCacheKey`. `part_stripes` are the stripes of the part and
+    /// `column_stripes` the ones of every result column: the same, or shorter for a column of long
+    /// values (see `ColumnsCacheStripes::forColumn`). `stripes` are the shortest among the columns:
+    /// the reader ends its blocks at them, and looks up, serves and writes every column by the
+    /// stripes of the column.
+    ColumnsCacheStripes part_stripes;
     ColumnsCacheStripes stripes;
+    std::vector<ColumnsCacheStripes> column_stripes;
     std::vector<UInt128> column_identities;
+
+    /// The run of granules being collected for a column with longer stripes, see `appendToColumnsCacheRun`.
+    struct ColumnsCacheRun
+    {
+        size_t first_mark = 0;
+        size_t end_mark = 0;
+        MutableColumnPtr column;
+    };
+    /// Per result column; empty if no column has longer stripes.
+    std::vector<ColumnsCacheRun> columns_cache_runs;
 
     /// The name of the part in the cache, see `getColumnsCachePartName`.
     String columns_cache_part_name;

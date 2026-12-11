@@ -716,7 +716,10 @@ void IMergeTreeReader::initColumnsCache(bool can_read)
     if (!columns_cache_reads_possible && !columns_cache_writes_possible)
         return;
 
-    stripes = ColumnsCacheStripes::forPart(data_part_info_for_read->getIndexGranularity());
+    const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
+    part_stripes = ColumnsCacheStripes::forPart(index_granularity);
+    stripes = part_stripes;
+    column_stripes.assign(requested_column_names.size(), part_stripes);
     columns_cache_part_name = getColumnsCachePartName(data_part_info_for_read->getPartName(), data_part_info_for_read->getParentPartName());
 
     column_identities.reserve(requested_column_names.size());
@@ -724,6 +727,38 @@ void IMergeTreeReader::initColumnsCache(bool can_read)
         column_identities.push_back(getColumnsCacheColumnIdentity(
             data_part_info_for_read->getTableUUID(), columns_cache_part_name, requested_column_names[pos],
             settings.columns_cache_schema_identity, columns_to_read[pos].name));
+
+    /// A column of long values has shorter stripes, see `ColumnsCacheStripes::forColumn`. Only where the part tells
+    /// the size of the column: in a wide part, and not for a subcolumn, which is a part of its column.
+    const size_t marks = index_granularity.getMarksCountWithoutFinal();
+    if (part_stripes.stripe_marks > 1 && marks && data_part_info_for_read->isWidePart())
+    {
+        bool has_shorter_stripes = false;
+        for (size_t pos = 0; pos < column_stripes.size(); ++pos)
+        {
+            if (columns_to_read[pos].isSubcolumn())
+                continue;
+
+            const auto size = data_part_info_for_read->getColumnSize(columns_to_read[pos].getNameInStorage());
+            column_stripes[pos] = part_stripes.forColumn(size.data_uncompressed / marks);
+            if (column_stripes[pos].stripe_marks == part_stripes.stripe_marks)
+                continue;
+
+            stripes.stripe_marks = std::min(stripes.stripe_marks, column_stripes[pos].stripe_marks);
+            has_shorter_stripes = true;
+
+            /// The stripes are a part of the identity: an entry is found only by a reader that cuts the column the
+            /// same way, so that the number of a stripe always means the same granules.
+            SipHash hash;
+            hash.update(column_identities[pos]);
+            hash.update(column_stripes[pos].stripe_marks);
+            column_identities[pos] = hash.get128();
+        }
+
+        /// The other columns, if any, have stripes longer than the ones of the reader now: see `appendToColumnsCacheRun`.
+        if (has_shorter_stripes && columns_cache_writes_possible)
+            columns_cache_runs.resize(column_stripes.size());
+    }
 
     /// Capture the invalidation generation once, before anything is read, so that any
     /// invalidation racing with this reader is observed. It is passed to `setMany` by every
@@ -816,10 +851,100 @@ void IMergeTreeReader::addPendingColumnsCacheEntry(size_t pos, size_t first_mark
     entry->end_mark = end_mark;
     entry->row_begin = data_part_info_for_read->getIndexGranularity().getMarkStartingRow(first_mark);
     entry->rows = column->size();
-    entry->key = ColumnsCacheKey{column_identities[pos], stripes.stripeOf(first_mark)};
+    entry->key = ColumnsCacheKey{column_identities[pos], column_stripes[pos].stripeOf(first_mark)};
     entry->column = std::move(column);
 
     pending_entries.push_back(std::move(entry));
+}
+
+size_t IMergeTreeReader::getColumnsCacheRunFirstMark(size_t pos, size_t first_mark) const
+{
+    if (pos < columns_cache_runs.size() && columns_cache_runs[pos].column && columns_cache_runs[pos].end_mark == first_mark)
+        return columns_cache_runs[pos].first_mark;
+    return first_mark;
+}
+
+void IMergeTreeReader::finishColumnsCacheRun(size_t pos)
+{
+    auto & run = columns_cache_runs[pos];
+    if (!run.column)
+        return;
+
+    auto column = std::move(run.column);
+    run.column = nullptr;
+    if (column->empty())
+        return;
+
+    /// The copy grew as its granules came, see `MergeTreeReaderWide::finishAccumulatedGranules`.
+    column->shrinkToFit();
+    addPendingColumnsCacheEntry(pos, run.first_mark, run.end_mark, std::move(column));
+}
+
+void IMergeTreeReader::finishColumnsCacheRuns()
+{
+    for (size_t pos = 0; pos < columns_cache_runs.size(); ++pos)
+        finishColumnsCacheRun(pos);
+}
+
+void IMergeTreeReader::appendToColumnsCacheRun(
+    size_t pos, size_t first_mark, size_t end_mark, size_t range_end_mark, const ColumnsCache::MappedPtr & existing, const IColumn & column)
+{
+    auto & run = columns_cache_runs[pos];
+    if (run.column && run.end_mark != first_mark)
+        finishColumnsCacheRun(pos);
+
+    const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
+    const auto & column_grid = column_stripes[pos];
+    const size_t stripe_end = column_grid.endMark(column_grid.stripeOf(first_mark), index_granularity.getMarksCountWithoutFinal());
+
+    if (!run.column)
+    {
+        /// The run ends at the end of the range or of the stripe at the latest.
+        const size_t run_end = first_mark < range_end_mark ? std::min(range_end_mark, stripe_end) : stripe_end;
+        if (isColumnsCacheRunDropped(existing, first_mark, run_end))
+            return;
+
+        const size_t run_rows = index_granularity.getRowsCountInRange(first_mark, run_end);
+        if (!column.empty()
+            && !columnsCacheKeepsRun(existing, first_mark, run_end,
+                static_cast<size_t>(static_cast<double>(column.byteSize()) * static_cast<double>(run_rows) / static_cast<double>(column.size()))))
+            return;
+
+        run.first_mark = first_mark;
+        run.column = column.cloneEmpty();
+        /// See `MergeTreeReaderWide::accumulateRowsForColumnsCache`.
+        run.column->ensureOwnership();
+        /// These granules are a whole block that ends at a stripe of the reader, so the read is not skipping
+        /// granules and the rest of the run is likely to come.
+        run.column->reserve(run_rows);
+    }
+
+    run.column->insertRangeFrom(column, 0, column.size());
+    run.end_mark = end_mark;
+    if (end_mark >= stripe_end)
+        finishColumnsCacheRun(pos);
+}
+
+void IMergeTreeReader::appendToColumnsCacheRun(size_t pos, size_t first_mark, size_t end_mark, MutableColumnPtr column)
+{
+    auto & run = columns_cache_runs[pos];
+    if (run.column && run.end_mark != first_mark)
+        finishColumnsCacheRun(pos);
+
+    if (run.column)
+    {
+        run.column->insertRangeFrom(*column, 0, column->size());
+    }
+    else
+    {
+        run.first_mark = first_mark;
+        run.column = std::move(column);
+    }
+
+    run.end_mark = end_mark;
+    const auto & column_grid = column_stripes[pos];
+    if (end_mark >= column_grid.endMark(column_grid.stripeOf(first_mark), data_part_info_for_read->getIndexGranularity().getMarksCountWithoutFinal()))
+        finishColumnsCacheRun(pos);
 }
 
 void IMergeTreeReader::flushPendingColumnsCacheWrites()

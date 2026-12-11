@@ -318,6 +318,14 @@ private:
     /// granules has been read to its end, so a granule that is not read in full (skipped by
     /// `PREWHERE`, or cut short by `LIMIT` or a cancelled query) is not cached.
     ///
+    /// The stripes of a column of long values are shorter than the ones of the other columns (see
+    /// `ColumnsCacheStripes::forColumn`). The reader goes by the shortest among its columns
+    /// (`stripes`): its blocks end there, and the positions below are in these stripes. A column
+    /// with longer stripes is looked up, served and written by its own (`column_stripes`): its
+    /// blocks are parts of an entry, so they are copied out of it, and the granules read from the
+    /// part are collected over the blocks into the entry of its stripe (see
+    /// `IMergeTreeReader::appendToColumnsCacheRun`).
+    ///
     /// Serving a granule from the cache does not move the file streams, so before the next
     /// granule is read from the part its streams are positioned at that granule again. Streams
     /// can only be positioned at marks, which is why the unit is a granule.
@@ -326,9 +334,9 @@ private:
     bool columns_cache_range_started = false;
 
     /// The contiguous mark range being read, [range_first_mark, range_end_mark), the first stripe
-    /// that `cached_entries` were looked up for (the stripe the range starts in, or an earlier one,
-    /// see `startColumnsCacheRange`), and the position of the next row to produce: the granule and
-    /// the offset in it.
+    /// that `cached_entries` were looked up for (the stripe of the reader the range starts in, or an
+    /// earlier one, see `startColumnsCacheRange`), and the position of the next row to produce: the
+    /// granule and the offset in it.
     size_t range_first_mark = 0;
     size_t range_end_mark = 0;
     size_t range_first_stripe = 0;
@@ -343,8 +351,8 @@ private:
     /// read from the part for every segment, served or not, so their streams always continue.
     bool partial_columns_started = false;
 
-    /// The entries of the range, per result column, per stripe of the range (nullptr when the
-    /// stripe has no entry), and per granule how many regular columns of it are cached.
+    /// The entries of the range, per result column, per stripe of the column in the range (nullptr
+    /// when the stripe has no entry), and per granule how many regular columns of it are cached.
     std::vector<std::vector<ColumnsCache::MappedPtr>> cached_entries;
     std::vector<UInt32> granule_cached_columns;
 

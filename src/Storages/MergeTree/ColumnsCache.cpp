@@ -262,6 +262,21 @@ ColumnsCacheStripes ColumnsCacheStripes::forPart(const MergeTreeIndexGranularity
     return ColumnsCacheStripes((rows - index_granularity.getMarkRows(marks - 1)) / (marks - 1));
 }
 
+ColumnsCacheStripes ColumnsCacheStripes::forColumn(size_t avg_bytes_per_mark) const
+{
+    ColumnsCacheStripes res = *this;
+    while (res.stripe_marks > 1 && res.stripe_marks * avg_bytes_per_mark > TARGET_BYTES)
+    {
+        /// By the smallest factor, which depends only on the number of granules being divided: every
+        /// column of the part goes down the same sequence.
+        size_t factor = 2;
+        while (res.stripe_marks % factor != 0)
+            ++factor;
+        res.stripe_marks /= factor;
+    }
+    return res;
+}
+
 size_t ColumnsCache::PartIdentifierHash::operator()(const PartIdentifier & id) const
 {
     SipHash hash;

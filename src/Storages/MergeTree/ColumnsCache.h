@@ -96,14 +96,18 @@ String getColumnsCachePartName(const String & part_name, const String & parent_p
 std::optional<UUID> getColumnsCacheTableUUIDOfExternalFile(const StorageID & storage_id);
 
 /// How the marks of a part are cut into stripes: `stripe_marks` consecutive granules each, the
-/// last stripe shorter. The same for every reader of the part, since it depends only on the
-/// average size of a granule of the part.
+/// last stripe shorter. The same for every reader of a column of the part, since it depends only
+/// on the average size of a granule of the part and, for a column of long values, on the size of
+/// the column in the part.
 struct ColumnsCacheStripes
 {
     /// A stripe is about this many rows: one block of a read with the default `max_block_size`,
     /// so that a block served from the cache is one copy per column.
     static constexpr size_t TARGET_ROWS = 65536;
     static constexpr size_t MAX_STRIPE_MARKS = 256;
+
+    /// And at most about this many bytes, see `forColumn`.
+    static constexpr size_t TARGET_BYTES = 16 * 1024 * 1024;
 
     size_t stripe_marks = 1;
 
@@ -112,6 +116,16 @@ struct ColumnsCacheStripes
 
     /// The stripes of a part, from the average size of its granules.
     static ColumnsCacheStripes forPart(const MergeTreeIndexGranularity & index_granularity);
+
+    /// The stripes of a column of the part whose granule takes `avg_bytes_per_mark` on average:
+    /// the stripes of the part, divided until a stripe is at most `TARGET_BYTES`. `TARGET_ROWS`
+    /// values of several KB are hundreds of MB: a block that large is slow to process and takes
+    /// as much memory in every thread that reads one, and the cache has room for few entries
+    /// that large. The stripes of a part are divided by the same sequence of factors for every
+    /// column, so a stripe of one column is a whole number of stripes of another, or the other
+    /// way round: a block that ends at the stripes of one column never crosses a stripe of
+    /// another column.
+    [[nodiscard]] ColumnsCacheStripes forColumn(size_t avg_bytes_per_mark) const;
 
     [[nodiscard]] size_t stripeOf(size_t mark) const { return mark / stripe_marks; }
     [[nodiscard]] size_t firstMark(size_t stripe) const { return stripe * stripe_marks; }

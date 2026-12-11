@@ -161,6 +161,33 @@ TEST(ColumnsCache, Stripes)
     EXPECT_EQ(stripes.endMark(12, 100), 100u);
 }
 
+TEST(ColumnsCache, StripesOfColumn)
+{
+    const size_t mib = 1024 * 1024;
+
+    /// A stripe of 8 granules of 64 KiB is half a MiB: the stripes of the part.
+    EXPECT_EQ(ColumnsCacheStripes(8192).forColumn(65536).stripe_marks, 8u);
+    /// 8 granules of 2 MiB are 16 MiB, the target.
+    EXPECT_EQ(ColumnsCacheStripes(8192).forColumn(2 * mib).stripe_marks, 8u);
+    /// 8 granules of 3 MiB are more: 4 of them are 12 MiB.
+    EXPECT_EQ(ColumnsCacheStripes(8192).forColumn(3 * mib).stripe_marks, 4u);
+    EXPECT_EQ(ColumnsCacheStripes(8192).forColumn(5 * mib).stripe_marks, 2u);
+    /// A granule is never divided.
+    EXPECT_EQ(ColumnsCacheStripes(8192).forColumn(100 * mib).stripe_marks, 1u);
+    EXPECT_EQ(ColumnsCacheStripes(500000).forColumn(100 * mib).stripe_marks, 1u);
+
+    /// 12 granules per stripe are divided by 2, 2 and 3: every column of the part goes down the same sequence, so the
+    /// stripes of two columns never cross.
+    const ColumnsCacheStripes stripes(5461);
+    EXPECT_EQ(stripes.stripe_marks, 12u);
+    EXPECT_EQ(stripes.forColumn(mib).stripe_marks, 12u);
+    EXPECT_EQ(stripes.forColumn(2 * mib).stripe_marks, 6u);
+    EXPECT_EQ(stripes.forColumn(4 * mib).stripe_marks, 3u);
+    EXPECT_EQ(stripes.forColumn(6 * mib).stripe_marks, 1u);
+    for (size_t bytes = 1; bytes <= 64 * mib; bytes *= 2)
+        EXPECT_EQ(stripes.stripe_marks % stripes.forColumn(bytes).stripe_marks, 0u);
+}
+
 TEST(ColumnsCache, SetAndGetMany)
 {
     auto cache = makeCache();
