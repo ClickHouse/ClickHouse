@@ -1,12 +1,9 @@
 #pragma once
 
-#if USE_CAPNP
-
 #include <Columns/IColumn_fwd.h>
+#include <Formats/CapnProtoSchema.h>
 #include <Formats/FormatSettings.h>
 #include <Common/VectorWithMemoryTracking.h>
-
-#include <capnp/dynamic.h>
 
 namespace DB
 {
@@ -18,11 +15,11 @@ using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 class CapnProtoSerializer
 {
 public:
-    CapnProtoSerializer(const DataTypes & data_types, const Names & names, const capnp::StructSchema & schema, const FormatSettings::CapnProto & settings);
+    CapnProtoSerializer(const DataTypes & data_types, const Names & names, const CapnProto::StructSchema & schema, const FormatSettings::CapnProto & settings);
 
-    void writeRow(const Columns & columns, capnp::DynamicStruct::Builder builder, size_t row_num);
+    void writeRow(const Columns & columns, CapnProto::StructBuilder builder, size_t row_num);
 
-    void readRow(MutableColumns & columns, capnp::DynamicStruct::Reader & reader);
+    void readRow(MutableColumns & columns, const CapnProto::StructReader & reader);
 
     ~CapnProtoSerializer();
 
@@ -32,5 +29,3 @@ private:
 };
 
 }
-
-#endif

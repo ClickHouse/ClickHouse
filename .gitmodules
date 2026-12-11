@@ -16,9 +16,6 @@
 [submodule "contrib/googletest"]
 	path = contrib/googletest
 	url = https://github.com/google/googletest
-[submodule "contrib/capnproto"]
-	path = contrib/capnproto
-	url = https://github.com/ClickHouse/capnproto
 [submodule "contrib/re2"]
 	path = contrib/re2
 	url = https://github.com/ClickHouse/re2

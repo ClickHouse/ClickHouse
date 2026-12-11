@@ -1,5 +1,4 @@
 #include <Processors/Formats/Impl/CapnProtoRowOutputFormat.h>
-#if USE_CAPNP
 
 #include <Formats/CapnProtoSchema.h>
 #include <Formats/FormatFactory.h>
@@ -8,20 +7,8 @@
 #include <IO/WriteBuffer.h>
 #include <Processors/Port.h>
 
-#include <capnp/dynamic.h>
-#include <capnp/serialize-packed.h>
-
 namespace DB
 {
-
-CapnProtoOutputStream::CapnProtoOutputStream(WriteBuffer & out_) : out(out_)
-{
-}
-
-void CapnProtoOutputStream::write(const void * buffer, size_t size)
-{
-    out.write(reinterpret_cast<const char *>(buffer), size);
-}
 
 CapnProtoRowOutputFormat::CapnProtoRowOutputFormat(
     WriteBuffer & out_,
@@ -29,23 +16,16 @@ CapnProtoRowOutputFormat::CapnProtoRowOutputFormat(
     const CapnProtoSchemaInfo & info,
     const FormatSettings & format_settings)
     : IRowOutputFormat(header_, out_)
-    , column_names(header_->getNames())
-    , column_types(header_->getDataTypes())
-    , output_stream(std::make_unique<CapnProtoOutputStream>(out_))
 {
-    schema = schema_parser.getMessageSchema(info.getSchemaInfo());
+    schema = &schema_parser.getMessageSchema(info.getSchemaInfo());
     const auto & header = getPort(PortKind::Main).getHeader();
-    serializer = std::make_unique<CapnProtoSerializer>(header.getDataTypes(), header.getNames(), schema, format_settings.capn_proto);
-    capnp::MallocMessageBuilder message;
+    serializer = std::make_unique<CapnProtoSerializer>(header.getDataTypes(), header.getNames(), *schema, format_settings.capn_proto);
 }
 
 void CapnProtoRowOutputFormat::write(const Columns & columns, size_t row_num)
 {
-    capnp::MallocMessageBuilder message;
-    capnp::DynamicStruct::Builder root = message.initRoot<capnp::DynamicStruct>(schema);
-    serializer->writeRow(columns, std::move(root), row_num);
-    capnp::writeMessage(*output_stream, message);
-
+    serializer->writeRow(columns, message.initRoot(schema->size), row_num);
+    message.write(out);
 }
 
 void registerOutputFormatCapnProto(FormatFactory & factory);
@@ -69,13 +49,3 @@ void registerOutputFormatCapnProto(FormatFactory & factory)
 
 }
 
-#else
-
-namespace DB
-{
-class FormatFactory;
-void registerOutputFormatCapnProto(FormatFactory &);
-void registerOutputFormatCapnProto(FormatFactory &) {}
-}
-
-#endif // USE_CAPNP

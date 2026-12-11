@@ -1,0 +1,139 @@
+one segment
+Row 1:
+──────
+small:    7
+big:      18446744073709551615
+position: (-3,300,'here')
+flag:     true
+maybe:    4000000000 -- 4.00 billion
+kind:     kind of text
+color:    blue
+inner:    (true,-9000000000,'inner')
+boxes:    [('first',1),('',255)]
+tail:     2.5
+bits:     [true,false,true,true,false,false,false,false,true]
+
+Row 2:
+──────
+small:    0
+big:      0
+position: (0,0,'')
+flag:     false
+maybe:    ᴺᵁᴸᴸ
+kind:     ᴺᵁᴸᴸ
+color:    red
+inner:    (false,0,'')
+boxes:    []
+tail:     0
+bits:     []
+
+Row 3:
+──────
+small:    255
+big:      1
+position: (32767,-32768,'x')
+flag:     true
+maybe:    0
+kind:     
+color:    green
+inner:    (false,1,'n')
+boxes:    [('b',0)]
+tail:     -0.5
+bits:     [true]
+many segments
+Row 1:
+──────
+small:    7
+big:      18446744073709551615
+position: (-3,300,'here')
+flag:     true
+maybe:    4000000000 -- 4.00 billion
+kind:     kind of text
+color:    blue
+inner:    (true,-9000000000,'inner')
+boxes:    [('first',1),('',255)]
+tail:     2.5
+bits:     [true,false,true,true,false,false,false,false,true]
+
+Row 2:
+──────
+small:    0
+big:      0
+position: (0,0,'')
+flag:     false
+maybe:    ᴺᵁᴸᴸ
+kind:     ᴺᵁᴸᴸ
+color:    red
+inner:    (false,0,'')
+boxes:    []
+tail:     0
+bits:     []
+
+Row 3:
+──────
+small:    255
+big:      1
+position: (32767,-32768,'x')
+flag:     true
+maybe:    0
+kind:     
+color:    green
+inner:    (false,1,'n')
+boxes:    [('b',0)]
+tail:     -0.5
+bits:     [true]
+written
+000000001B0000000000000005000600FFFFFFFFFFFFFFFF2C01010700286BEEFDFF00000100020000000000000020400000000000000000150000002A000000150000006A000000180000000200010025000000270000000000000000000000390000004900000068657265000000006B696E64206F6620746578740000000000E68EE7FDFFFFFF01000000000000000100000032000000696E6E6572000000080000000100010001000000000000000900000032000000FF00000000000000050000000A000000666972737400000000000000000000000D010000000000000000000012000000000000000500060000000000000000000000000000000000000001000000000000000000000000000000000000000000150000000A000000000000000000000010000000020001001D0000000700000000000000000000001900000001000000000000000000000000000000000000000000000000000000010000000A00000000000000000000000000000001000100000000001700000000000000050006000100000000000000008001FF00000000FF7F00000100010000000000000000BF00000000000000001500000012000000150000000A0000001400000002000100210000001700000000000000000000002900000009000000780000000000000000000000000000000100000000000000000000000000000001000000120000006E0000000000000004000000010001000000000000000000010000001200000062000000000000000100000000000000
+Row 1:
+──────
+small:    7
+big:      18446744073709551615
+position: (-3,300,'here')
+flag:     true
+maybe:    4000000000 -- 4.00 billion
+kind:     kind of text
+color:    blue
+inner:    (true,-9000000000,'inner')
+boxes:    [('first',1),('',255)]
+tail:     2.5
+bits:     [true,false,true,true,false,false,false,false,true]
+
+Row 2:
+──────
+small:    0
+big:      0
+position: (0,0,'')
+flag:     false
+maybe:    ᴺᵁᴸᴸ
+kind:     ᴺᵁᴸᴸ
+color:    red
+inner:    (false,0,'')
+boxes:    []
+tail:     0
+bits:     []
+
+Row 3:
+──────
+small:    255
+big:      1
+position: (32767,-32768,'x')
+flag:     true
+maybe:    0
+kind:     
+color:    green
+inner:    (false,1,'n')
+boxes:    [('b',0)]
+tail:     -0.5
+bits:     [true]
+inferred
+big	UInt64					
+position	Tuple(\n    y Int16,\n    x Int16,\n    label String)					
+flag	UInt8					
+small	UInt8					
+maybe	Nullable(UInt32)					
+kind	Nullable(String)					
+color	Enum8(\'red\' = 0, \'green\' = 1, \'blue\' = 2)					
+inner	Tuple(\n    value Int64,\n    flag UInt8,\n    name String)					
+boxes	Array(Tuple(\n    value String,\n    count UInt8))					
+tail	Float32					
+bits	Array(UInt8)					

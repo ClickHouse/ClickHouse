@@ -847,10 +847,6 @@ if (TARGET ch_contrib::mecab)
     target_link_libraries(dbms PRIVATE ch_contrib::mecab)
 endif ()
 
-if (TARGET ch_contrib::capnp)
-    target_link_libraries(dbms PRIVATE ch_contrib::capnp)
-endif ()
-
 if (TARGET ch_contrib::parquet_format)
     target_link_libraries(dbms PRIVATE ch_contrib::parquet_format)
 endif ()

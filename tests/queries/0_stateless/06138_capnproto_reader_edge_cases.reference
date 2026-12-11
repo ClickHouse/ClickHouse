@@ -1,0 +1,74 @@
+plain
+42	abc	(1,-2)	[10,20,30]	[(3,4),(5,6)]
+empty root
+0		(0,0)	[]	[]
+null root
+0		(0,0)	[]	[]
+larger root
+7	x	(0,0)	[]	[]
+far pointer
+1		(7,8)	[]	[]
+double-far pointer
+1		(9,10)	[]	[]
+far pointer to a list
+1		(0,0)	[1,2]	[]
+far pointer to far pointer
+far pointer to unknown segment
+far pointer out of bounds
+double-far pointer out of bounds
+double-far pointer, first word is not far
+double-far pointer to unknown segment
+far pointer to zero, struct
+1		(0,0)	[]	[]
+far pointer to zero, text
+far pointer to zero, list
+empty struct out of bounds
+1		(0,0)	[]	[]
+empty struct before segment
+1		(0,0)	[]	[]
+empty struct, offset -1
+1		(0,0)	[]	[]
+empty list out of bounds
+1		(0,0)	[]	[]
+struct out of bounds
+struct overruns segment
+list out of bounds
+text out of bounds
+long list of empty structs
+long list of void as structs
+list of empty structs
+1		(0,0)	[]	[(0,0),(0,0),(0,0)]
+list of void as structs
+1		(0,0)	[]	[(0,0),(0,0),(0,0)]
+list of void as numbers
+numbers written as structs
+1		(0,0)	[11,12]	[]
+numbers written as structs without data
+structs written as 8 byte numbers
+1		(0,0)	[]	[(1,2),(3,4)]
+structs written as 4 byte numbers
+1		(0,0)	[]	[(5,0),(6,0),(7,0)]
+structs written as pointers
+1		(0,0)	[]	[(0,0),(0,0)]
+structs written as bits
+numbers written as bits
+numbers written as 2 byte numbers
+numbers written as 8 byte numbers
+1		(0,0)	[1,3]	[]
+list of structs overruns its size
+list of structs with a tag that is not a struct
+text is not terminated
+empty text without terminator
+text is a list of words
+text is a struct
+struct is a list
+list is a struct
+struct is a capability
+root is a list
+too many segments
+empty first segment
+truncated table
+truncated segment
+two messages
+1		(7,8)	[]	[]
+0		(0,0)	[]	[]
