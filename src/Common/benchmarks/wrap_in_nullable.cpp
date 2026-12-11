@@ -13,7 +13,7 @@ static void BM_WrapInNullable1(benchmark::State & state)
     UInt64 limit = DEFAULT_BLOCK_SIZE;
     UInt64 max_array_length = 10;
     UInt64 max_string_length = 10;
-    DataTypePtr nullable_float64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>());
+    DataTypePtr nullable_float64 = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeFloat64>());
 
     ColumnPtr arg_column = fillColumnWithRandomData(nullable_float64, limit, max_array_length, max_string_length, rng);
     ColumnsWithTypeAndName args{{arg_column, nullable_float64, "arg"}};
@@ -21,7 +21,7 @@ static void BM_WrapInNullable1(benchmark::State & state)
     ColumnPtr denull_src_column
         = fillColumnWithRandomData(removeNullable(nullable_float64), limit, max_array_length, max_string_length, rng);
 
-    DataTypePtr uint8_type = std::make_shared<DataTypeUInt8>();
+    DataTypePtr uint8_type = DB::make_intrusive<DataTypeUInt8>();
     for (auto _ [[maybe_unused]] : state)
     {
         state.PauseTiming();
@@ -41,10 +41,10 @@ static void BM_WrapInNullable2(benchmark::State & state)
     UInt64 max_array_length = 10;
     UInt64 max_string_length = 10;
 
-    DataTypePtr nullable_float64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>());
+    DataTypePtr nullable_float64 = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeFloat64>());
     ColumnPtr src_column = fillColumnWithRandomData(nullable_float64, limit, max_array_length, max_string_length, rng);
 
-    DataTypePtr uint8_type = std::make_shared<DataTypeUInt8>();
+    DataTypePtr uint8_type = DB::make_intrusive<DataTypeUInt8>();
     for (auto _ [[maybe_unused]] : state)
     {
         state.PauseTiming();
