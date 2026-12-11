@@ -4,6 +4,7 @@
 #include <Common/Wyrd/Facade/Invariants.h>
 #include <base/scope_guard.h>
 
+#include <type_traits>
 #include <utility>
 
 namespace DB
@@ -52,7 +53,8 @@ void ProcessorRunner::runPrepare(ExecutingProcessor & picked)
     {
         auto round_lock = picked.lockRound();
         picked.status.store(ExecutingProcessor::Status::Idle);
-        prepareRound(picked, std::move(round_lock));
+        if (prepareRound(picked, std::move(round_lock)))
+            strategy_order.addRunnable(picked, ExecutionStrategy::Origin::Picked);
     }
 
     while (!pending_outputs.empty() || !pending_inputs.empty())
@@ -153,7 +155,8 @@ void ProcessorRunner::visitNeighbour(PortT & neighbour)
     switch (owner.status.load())
     {
         case ExecutingProcessor::Status::Idle:
-            prepareRound(owner, std::move(round_lock));
+            if (prepareRound(owner, std::move(round_lock)))
+                strategy_order.addRunnable(owner, std::is_same_v<PortT, InputPort> ? ExecutionStrategy::Origin::Downstream : ExecutionStrategy::Origin::Upstream);
             return;
         case ExecutingProcessor::Status::Prepare:
         case ExecutingProcessor::Status::Work:
@@ -175,7 +178,7 @@ void ProcessorRunner::notifyOwner(ExecutingProcessor & owner)
     {
         case ExecutingProcessor::Status::Idle:
             owner.status.store(ExecutingProcessor::Status::Prepare);
-            runnable.push_back(&owner);
+            strategy_order.addRunnable(owner, ExecutionStrategy::Origin::Upstream);
             return;
         case ExecutingProcessor::Status::Prepare:
         case ExecutingProcessor::Status::Work:
@@ -190,7 +193,7 @@ void ProcessorRunner::notifyOwner(ExecutingProcessor & owner)
     }
 }
 
-void ProcessorRunner::prepareRound(ExecutingProcessor & owner, std::unique_lock<Wyrd::Mutex>)
+bool ProcessorRunner::prepareRound(ExecutingProcessor & owner, std::unique_lock<Wyrd::Mutex>)
 {
     IProcessor & processor = *owner.processor;
 
@@ -211,20 +214,19 @@ void ProcessorRunner::prepareRound(ExecutingProcessor & owner, std::unique_lock<
     {
         case IProcessor::Status::NeedData:
         case IProcessor::Status::PortFull:
-            return;
+            return false;
 
         case IProcessor::Status::Finished:
             owner.status.store(ExecutingProcessor::Status::Finished);
             finished_processors.push_back(&processor);
-            return;
+            return false;
 
         case IProcessor::Status::Ready:
             if (spiller.shouldSpill(processor))
                 owner.status.store(ExecutingProcessor::Status::Spill);
             else
                 owner.status.store(ExecutingProcessor::Status::Work);
-            runnable.push_back(&owner);
-            return;
+            return true;
 
         case IProcessor::Status::Async:
         {
@@ -232,7 +234,7 @@ void ProcessorRunner::prepareRound(ExecutingProcessor & owner, std::unique_lock<
             auto [fd, events, timeout_ms] = processor.scheduleForEvent();
             owner.status.store(ExecutingProcessor::Status::Async);
             poll_requests.push_back(PollRequest{.processor = &owner, .fd = fd, .events = events, .timeout_ms = timeout_ms});
-            return;
+            return false;
 #else
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Asynchronous processors are not supported on this platform");
 #endif
@@ -240,8 +242,7 @@ void ProcessorRunner::prepareRound(ExecutingProcessor & owner, std::unique_lock<
 
         case IProcessor::Status::UpdatePipeline:
             owner.status.store(ExecutingProcessor::Status::UpdatePipeline);
-            runnable.push_back(&owner);
-            return;
+            return true;
     }
 }
 
@@ -256,7 +257,7 @@ ProcessorRunner::ProcessorRunner(ExecutingPipeline & pipeline_, ProcessorsProfil
 
 void ProcessorRunner::run(ExecutingProcessor & picked)
 {
-    runnable.clear();
+    strategy_order.startRun(picked);
     poll_requests.clear();
     finished_processors.clear();
 
@@ -287,6 +288,8 @@ void ProcessorRunner::run(ExecutingProcessor & picked)
         case ExecutingProcessor::Status::Finished:
             Wyrd::abort("Processor {} was picked while not scheduled", picked.processor->getName());
     }
+
+    strategy_order.chooseRunOrder(runnable);
 }
 
 const VectorWithMemoryTracking<ExecutingProcessor *> & ProcessorRunner::getRunnable() const

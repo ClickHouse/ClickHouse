@@ -3,6 +3,7 @@
 #include <Processors/Executors/Runtime/V2/Pipeline/PollRequest.h>
 #include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingPipeline.h>
+#include <Processors/Executors/Runtime/V2/Pipeline/ExecutionStrategy.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ProcessorsProfiler.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ProcessorsSpiller.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -29,7 +30,7 @@ class ProcessorRunner
     template <class PortT>
     void visitNeighbour(PortT & neighbour);
     void notifyOwner(ExecutingProcessor & owner);
-    void prepareRound(ExecutingProcessor & owner, std::unique_lock<Wyrd::Mutex> round_lock);
+    bool prepareRound(ExecutingProcessor & owner, std::unique_lock<Wyrd::Mutex> round_lock);
 
 public:
     ProcessorRunner(ExecutingPipeline & pipeline_, ProcessorsProfiler & profiler_, ProcessorsSpiller & spiller_, const ExecutionOptions & options_, size_t worker_id_);
@@ -47,6 +48,7 @@ private:
     const size_t worker_id;
 
     /// Graph prepare temporary data.
+    ExecutionStrategy strategy_order;
     VectorWithMemoryTracking<ExecutingProcessor *> runnable;
     VectorWithMemoryTracking<PollRequest> poll_requests;
     VectorWithMemoryTracking<IProcessor *> finished_processors;
