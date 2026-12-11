@@ -695,6 +695,10 @@ void listFilesWithRegexpMatchingImpl(
     const bool prefix_exists = fs::exists(pathFromString(prefix_without_globs), prefix_exists_ec);
     if (prefix_exists_ec)
     {
+        /// A subdirectory found while listing a readable directory that cannot be searched is skipped,
+        /// as listing it would be; its parent is the one that denies access.
+        if (prefix_exists_ec == std::errc::permission_denied && depth > 0 && prefix_without_globs == path_for_ls)
+            return;
         skipUnresolvableOrThrow(prefix_exists_ec, prefix_without_globs);
         notePathLimitSkip(prefix_exists_ec, prefix_without_globs, &suffix_with_globs, pruning, SkippedYield::Walk);
     }

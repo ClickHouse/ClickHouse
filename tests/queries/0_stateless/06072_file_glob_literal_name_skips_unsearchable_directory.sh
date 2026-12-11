@@ -8,10 +8,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DIR="$(cd "${CLICKHOUSE_TMP}" && pwd)/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "$DIR"
-mkdir -p "$DIR/a/protected/sub" "$DIR/locked"
+mkdir -p "$DIR/a/protected/sub" "$DIR/locked" "$DIR/readable/sub"
 echo 1 > "$DIR/a/data.csv"
 chmod 0 "$DIR/locked" "$DIR/a/protected"
-trap 'chmod 0755 "$DIR/locked" "$DIR/a/protected"; rm -rf "$DIR"' EXIT
+# Readable but not searchable: listing works and finds a subdirectory that cannot be entered.
+chmod 0444 "$DIR/readable"
+trap 'chmod 0755 "$DIR/locked" "$DIR/a/protected" "$DIR/readable"; rm -rf "$DIR"' EXIT
 
 # Root searches any directory unless it drops the capabilities that bypass file permissions.
 DROP_CAPS=()
