@@ -958,7 +958,7 @@ void produce(
         if (!topic.partition_column.empty())
         {
             auto column = ColumnInt64::create(num_rows, partition);
-            block.insert({std::move(column), std::make_shared<DataTypeInt64>(), topic.partition_column});
+            block.insert({std::move(column), make_intrusive<DataTypeInt64>(), topic.partition_column});
         }
 
         auto add_string_column = [&](const DataTypePtr & target_type, const String & name, auto && get)
@@ -983,9 +983,9 @@ void produce(
             }
 
             if (nullable)
-                block.insert({ColumnNullable::create(std::move(strings), std::move(null_map)), makeNullable(std::make_shared<DataTypeString>()), name});
+                block.insert({ColumnNullable::create(std::move(strings), std::move(null_map)), makeNullable(make_intrusive<DataTypeString>()), name});
             else
-                block.insert({std::move(strings), std::make_shared<DataTypeString>(), name});
+                block.insert({std::move(strings), make_intrusive<DataTypeString>(), name});
         };
 
         add_string_column(topic.key_type, "key", [](const Record & record) -> const std::optional<String> & { return record.key; });
@@ -993,7 +993,7 @@ void produce(
 
         if (topic.timestamp_type)
         {
-            auto type = std::make_shared<DataTypeDateTime64>(3);
+            auto type = make_intrusive<DataTypeDateTime64>(3);
             auto column = type->createColumn();
             auto & data = assert_cast<ColumnDateTime64 &>(*column).getData();
             data.reserve(num_rows);
@@ -1004,7 +1004,7 @@ void produce(
 
         if (topic.headers_type)
         {
-            auto type = std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
+            auto type = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
             auto keys = ColumnString::create();
             auto values = ColumnString::create();
             auto offsets = ColumnArray::ColumnOffsets::create();
