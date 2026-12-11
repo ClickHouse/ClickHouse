@@ -195,7 +195,7 @@ std::optional<ColumnPtr> tryConvertNativeNumberMembersBatch(const SetMembers & m
         for (const auto & member : members)
             column->insertValue(member.column->getUInt(0));
         gathered = std::move(column);
-        source_type = std::make_shared<DataTypeUInt64>();
+        source_type = make_intrusive<DataTypeUInt64>();
     }
     else if (all_fit_int64)
     {
@@ -204,7 +204,7 @@ std::optional<ColumnPtr> tryConvertNativeNumberMembersBatch(const SetMembers & m
         for (const auto & member : members)
             column->insertValue(member.column->getInt(0));
         gathered = std::move(column);
-        source_type = std::make_shared<DataTypeInt64>();
+        source_type = make_intrusive<DataTypeInt64>();
     }
     else
         return std::nullopt;
@@ -735,9 +735,9 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
         }
 
         DataTypePtr nested_tuple_type = lhs_tuple_type->hasExplicitNames()
-            ? std::make_shared<DataTypeTuple>(nested_tuple_element_types, lhs_tuple_type->getElementNames())
-            : std::make_shared<DataTypeTuple>(nested_tuple_element_types);
-        lhs_unpacked_types = {std::make_shared<DataTypeNullable>(nested_tuple_type)};
+            ? make_intrusive<DataTypeTuple>(nested_tuple_element_types, lhs_tuple_type->getElementNames())
+            : make_intrusive<DataTypeTuple>(nested_tuple_element_types);
+        lhs_unpacked_types = {make_intrusive<DataTypeNullable>(nested_tuple_type)};
     }
 
     auto build_from_array = [&](const DataTypePtr & type)
@@ -930,7 +930,7 @@ std::optional<ColumnsWithTypeAndName> tryGetSetElementsForTupleOfPlainValues(
             return std::nullopt;
     }
 
-    DataTypePtr source_type = has_int64 ? DataTypePtr(std::make_shared<DataTypeInt64>()) : DataTypePtr(std::make_shared<DataTypeUInt64>());
+    DataTypePtr source_type = has_int64 ? DataTypePtr(make_intrusive<DataTypeInt64>()) : DataTypePtr(make_intrusive<DataTypeUInt64>());
     if (!nativeBatchApplicable(source_type, lhs_type))
         return std::nullopt;
 
