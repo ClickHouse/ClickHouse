@@ -30,15 +30,16 @@ namespace FailPoints
 {
     extern const char stateless_worker_pause_before_start_task[];
     extern const char stateless_worker_open_query_reply_lost[];
+    extern const char stateless_worker_pause_before_open_query[];
     extern const char stateless_worker_status_reply_lost[];
     extern const char stateless_worker_failing_status_reply_lost[];
     extern const char stateless_worker_status_poll_fails[];
 }
 
-StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_threads, size_t max_free_threads, size_t queue_size)
+StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_queries)
     : endpoint_name("stateless_worker/")
     , log(Poco::Logger::getShared("StatelessWorkerEndpoint"))
-    , task_runner(std::make_shared<StatelessTaskExecutor>(max_threads, max_free_threads, queue_size))
+    , task_runner(std::make_shared<StatelessTaskExecutor>(max_queries))
 {
 }
 
@@ -369,12 +370,20 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         const UInt64 lease_ms = parse<UInt64>(params.get("lease_ms"));
         body->ignoreAll();
         body.reset();
+        FailPointInjection::pauseFailPoint(FailPoints::stateless_worker_pause_before_open_query);
         const auto token = task_runner->openQuery(unique_query_id, lease_ms);
+        if (!token)
+        {
+            /// The coordinator reads 429 as a busy server (`RECEIVED_ERROR_TOO_MANY_REQUESTS`).
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_TOO_MANY_REQUESTS);
+            writeString("The stateless worker runs `stateless_worker_server.max_queries` queries already", out);
+            return;
+        }
         fiu_do_on(FailPoints::stateless_worker_open_query_reply_lost,
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of the reply to opening query {}", unique_query_id);
         });
-        writeStringBinary(token, out);
+        writeStringBinary(*token, out);
         return;
     }
     if (operation == "cancel_query" || operation == "cleanup_query")

@@ -5,6 +5,7 @@
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Logger.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SettingsChanges.h>
 #include <Common/ThreadPool.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -32,6 +33,10 @@ public:
         String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_,
         ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
 
+    /// Opens the query on `workers` in parallel and waits for them; throws the first failure, for example a refusal, or when the
+    /// query is cancelled meanwhile.
+    void openWorkers(const SetWithMemoryTracking<WorkerIndex> & workers);
+
     /// Appends each worker's part of the stage to that worker's queued batch; `flush` sends the batches.
     void enqueueStage(StagePerWorker stage);
     /// Hands the queued batches to the senders and returns without waiting for a worker's reply.
@@ -50,7 +55,7 @@ private:
         /// empty, so every batch has a sender and the next one goes only after the worker scheduled the previous one. The worker
         /// then starts its stages in the walk's order, consumers before their streaming producers.
         bool send_in_flight TSA_GUARDED_BY(mutex) = false;
-        /// The token the query is open under on the worker; set by the sender that opened it.
+        /// The token the query is open under on the worker; set by `openOnWorker`.
         std::optional<String> token TSA_GUARDED_BY(mutex);
     };
 
@@ -61,7 +66,7 @@ private:
     /// Clears the flag to enable new thread to send tasks over the same worker queue
     std::optional<DistributedQueryTaskBatch> takeNextBatch(WorkerSendQueue & queue);
 
-    /// Sends the batches of one worker in order until its queue is empty, opening the query there before the first one.
+    /// Sends the batches of one worker in order until its queue is empty, under the token `openWorkers` got there.
     void sendQueuedBatches(WorkerIndex worker, const std::shared_ptr<WorkerSendQueue> & queue);
 
     /// The token the query is open under on `worker`, opening it on the first call; nullopt once the teardown started.

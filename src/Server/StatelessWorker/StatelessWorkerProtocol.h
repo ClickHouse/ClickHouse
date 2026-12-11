@@ -2,10 +2,12 @@
 #include <IO/Progress.h>
 #include <base/types.h>
 #include <Core/Block.h>
+#include <Core/Types_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace DB
 {

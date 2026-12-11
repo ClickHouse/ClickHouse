@@ -18,7 +18,6 @@
 #include <Common/setThreadName.h>
 #include <base/sleep.h>
 #include <Common/CurrentThread.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
@@ -41,12 +40,15 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int FAULT_INJECTED;
+    extern const int QUERY_WAS_CANCELLED;
 }
 
 namespace FailPoints
 {
     extern const char distributed_plan_delay_root_cause_report[];
     extern const char distributed_plan_delay_failed_task_release[];
+    extern const char stateless_worker_fail_after_registering_task[];
+    extern const char stateless_worker_pause_task_cancel[];
     extern const char stateless_worker_expire_queries[];
     extern const char stateless_worker_task_schedule_fault[];
 }
@@ -91,6 +93,29 @@ std::optional<StatelessTaskExecutor::TaskFailure> StatelessTaskExecutor::Failure
     return failure;
 }
 
+void StatelessTaskExecutor::TaskCancellation::cancel()
+{
+    std::shared_ptr<QueryStatus> running_query;
+    {
+        std::lock_guard lock(mutex);
+        cancelled = true;
+        running_query = query.lock();
+    }
+    /// Cancels as `KILL QUERY` does: the running executor stops at once.
+    if (running_query)
+    {
+        FailPointInjection::pauseFailPoint(FailPoints::stateless_worker_pause_task_cancel);
+        running_query->cancelQuery(CancelReason::CANCELLED_BY_USER);
+    }
+}
+
+bool StatelessTaskExecutor::TaskCancellation::setQuery(std::weak_ptr<QueryStatus> query_)
+{
+    std::lock_guard lock(mutex);
+    query = std::move(query_);
+    return !cancelled;
+}
+
 void StatelessTaskExecutor::LogsQueueSlot::set(InternalTextLogsQueuePtr logs_queue_)
 {
     std::lock_guard lock(mutex);
@@ -103,33 +128,13 @@ InternalTextLogsQueuePtr StatelessTaskExecutor::LogsQueueSlot::get() const
     return logs_queue;
 }
 
-void StatelessTaskExecutor::QueryWakeup::notify()
-{
-    {
-        std::lock_guard lock(mutex);
-        ++version;
-    }
-    changed.notify_all();
-}
-
-UInt64 StatelessTaskExecutor::QueryWakeup::getVersion()
-{
-    std::lock_guard lock(mutex);
-    return version;
-}
-
-void StatelessTaskExecutor::QueryWakeup::waitUntil(UInt64 seen_version, std::chrono::steady_clock::time_point deadline)
-{
-    std::unique_lock lock(mutex);
-    changed.wait_until(lock, deadline, [&]() TSA_NO_THREAD_SAFETY_ANALYSIS { return version != seen_version; });
-}
-
-StatelessTaskExecutor::StatelessTaskExecutor(size_t max_threads, size_t max_free_threads, size_t queue_size)
-    : thread_pool(
+StatelessTaskExecutor::StatelessTaskExecutor(size_t max_queries_)
+    : max_queries(max_queries_)
+    , thread_pool(
         CurrentMetrics::StatelessWorkerThreads,
         CurrentMetrics::StatelessWorkerThreadsActive,
         CurrentMetrics::StatelessWorkerThreadsScheduled,
-        max_threads, max_free_threads, queue_size)
+        GlobalThreadPool::instance().getMaxThreads(), /*max_free_threads=*/ 0, /*queue_size=*/ 0)
 {
     expiry_thread.emplace([this]
     {
@@ -176,6 +181,8 @@ StatelessTaskExecutor::~StatelessTaskExecutor()
     expiry_wakeup.notify_all();
     if (expiry_thread && expiry_thread->joinable())
         expiry_thread->join();
+    /// The task jobs use the members declared after `thread_pool` when they end.
+    thread_pool.wait();
 }
 
 struct StatelessTaskExecutor::TaskSetup
@@ -238,7 +245,7 @@ StatelessTaskExecutor::TaskSetup StatelessTaskExecutor::setupTask(const String &
     return setup;
 }
 
-String StatelessTaskExecutor::openQuery(const String & unique_query_id, UInt64 lease_ms)
+std::optional<String> StatelessTaskExecutor::openQuery(const String & unique_query_id, UInt64 lease_ms)
 {
     if (lease_ms < MIN_QUERY_LEASE_MS || lease_ms > MAX_QUERY_LEASE_MS)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The lease of query {} must be between {} and {} ms, got {}", unique_query_id,
@@ -247,31 +254,26 @@ String StatelessTaskExecutor::openQuery(const String & unique_query_id, UInt64 l
     std::chrono::steady_clock::time_point expires_at;
     {
         std::lock_guard lock(tasks_mutex);
-        auto & query = queries[token];
-        query.unique_query_id = unique_query_id;
-        query.lease_ms = lease_ms;
-        query.expires_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(lease_ms);
-        expires_at = query.expires_at;
+        /// A refused query has no controller here, so refusing it leaves nothing behind.
+        if (query_controllers.size() >= max_queries)
+        {
+            LOG_INFO(getLogger("StatelessTaskExecutor"), "Refusing to open query {}: {} queries are open already", unique_query_id, max_queries);
+            return std::nullopt;
+        }
+        expires_at = query_controllers.emplace(token, std::make_shared<WorkerQueryController>(unique_query_id, lease_ms))
+            .first->second->getExpiresAt();
     }
     LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Opened query {} under token {} with a lease of {} ms", unique_query_id, token, lease_ms);
     scheduleExpiryCheck(expires_at);
     return token;
 }
 
-void StatelessTaskExecutor::renewLocked(QueryEntry & query)
+WorkerQueryController * StatelessTaskExecutor::findQueryLocked(const String & unique_query_id, const String & token)
 {
-    const auto now = std::chrono::steady_clock::now();
-    /// An expired query is not revived: `startTasks` already refuses it, and the next `expireQueries` cancels it.
-    if (query.open && now < query.expires_at)
-        query.expires_at = now + std::chrono::milliseconds(query.lease_ms);
-}
-
-StatelessTaskExecutor::QueryEntry * StatelessTaskExecutor::findQueryLocked(const String & unique_query_id, const String & token)
-{
-    auto it = queries.find(token);
-    if (it == queries.end() || it->second.released || it->second.unique_query_id != unique_query_id)
+    auto it = query_controllers.find(token);
+    if (it == query_controllers.end() || it->second->isReleased() || it->second->getUniqueQueryId() != unique_query_id)
         return nullptr;
-    return &it->second;
+    return it->second.get();
 }
 
 StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const String & unique_query_id, const String & token,
@@ -305,6 +307,7 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
             auto task_state = std::make_shared<TaskState>();
             task_state->completion_future = task_promise->get_future();
             task_state->collectors = collectors;
+            task_state->token = token;
             prepared.push_back({std::move(unique_task_id), std::move(task_state), std::move(task_promise), std::move(task_description)});
         }
     }
@@ -317,8 +320,7 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
         /// The token is checked and the whole batch registered under one lock, so the batch is registered before `cancelQuery`
         /// closes the token, and cancelled by it, or refused as a whole.
         auto * query = findQueryLocked(unique_query_id, token);
-        /// An expired query counts as closed already, before `expireQueries` closes it.
-        if (!query || !query->open || std::chrono::steady_clock::now() >= query->expires_at)
+        if (!query || !query->acceptsTasks(std::chrono::steady_clock::now()))
         {
             LOG_INFO(getLogger("StatelessTaskExecutor"), "Refusing {} of the {} tasks of {}: the query is not open under token {}",
                 prepared.size(), prepared.size(), unique_query_id, token);
@@ -329,19 +331,23 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
         {
             for (auto & task : prepared)
             {
-                if (!query->task_ids.insert(task.unique_task_id).second)
+                if (!query->addTask(task.unique_task_id))
                 {
                     LOG_WARNING(getLogger("StatelessTaskExecutor"), "Ignoring a repeated start of task {}", task.unique_task_id);
                     continue;
                 }
                 registering = &task;
-                task.state->query_wakeup = query->wakeup;
+                task.state->query_wakeup = query->getWakeup();
                 if (!tryRegisterTaskLocked(task.unique_task_id, task.state))
                 {
-                    query->task_ids.erase(task.unique_task_id);
+                    query->removeTask(task.unique_task_id);
                     registering = nullptr;
                     continue;
                 }
+                fiu_do_on(FailPoints::stateless_worker_fail_after_registering_task,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after registering task {}", task.unique_task_id);
+                });
                 to_start.push_back(&task);
                 registering = nullptr;
             }
@@ -352,7 +358,7 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
             auto unregister = [&](const PreparedTask & task) TSA_NO_THREAD_SAFETY_ANALYSIS
             {
                 eraseTaskLocked(task.unique_task_id);
-                query->task_ids.erase(task.unique_task_id);
+                query->removeTask(task.unique_task_id);
             };
             if (registering)
                 unregister(*registering);
@@ -360,7 +366,7 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
                 unregister(*task);
             throw;
         }
-        renewLocked(*query);
+        query->renew();
     }
 
     for (auto * task : to_start)
@@ -374,12 +380,6 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
 {
     try
     {
-        /// Callback for periodic cancellation check
-        auto is_task_cancelled = [cancelled = task_state->cancelled]() -> bool
-        {
-            return *cancelled;
-        };
-
         auto update_progress = [task_progress = task_state->progress](const Progress & progress)
         {
             task_progress->incrementPiecewiseAtomically(progress);
@@ -398,9 +398,9 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
             query_wakeup->notify();
         };
 
-        auto task_function = [unique_task_id, task_description = std::move(task_description_), distributed_query_id = unique_temp_file_path,
+        auto task_function = [this, unique_task_id, task_description = std::move(task_description_), distributed_query_id = unique_temp_file_path,
             collectors = task_state->collectors, trace_context = std::move(trace_context_), logs_queue_slot = task_state->logs_queue,
-            query_wakeup = task_state->query_wakeup, task_promise, is_task_cancelled, update_progress, report_failure] mutable
+            cancellation = task_state->cancellation, query_wakeup = task_state->query_wakeup, task_promise, update_progress, report_failure] mutable
         {
             /// The promise must be fulfilled strictly after the last log line of this task:
             /// `getStatuses` treats a ready future as a terminal state
@@ -424,11 +424,13 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                     /// Process-list insertion can throw (query limit); keep it inside the try.
                     auto process_list_entry = query_context->getProcessList().insert(task_description.task.task_id, query_plan_hash, &ast_stub, query_context, start_watch.getStart(), false);
                     query_context->setProcessListElement(process_list_entry->getQueryStatus());
+                    if (!cancellation->setQuery(process_list_entry->getQueryStatus()))
+                        throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Task {} was cancelled before it started", task_description.task.task_id);
 
                     /// A dispatched task is by definition not the initiator's in-process execution, so its
                     /// exchanges use the streaming/persisted transports rather than in-memory queues.
                     doExecuteTask(task_description, object_storage, object_storage_path, distributed_query_id, query_context,
-                        /*execute_locally=*/false, is_task_cancelled, update_progress, report_failure);
+                        /*execute_locally=*/false, /*is_cancelled=*/ {}, update_progress, report_failure);
                 }
                 catch (...)
                 {
@@ -451,6 +453,7 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
             }
             task_promise->set_value(task_failure);
             query_wakeup->notify();
+            onTaskEnded(unique_task_id);
         };
 
         fiu_do_on(FailPoints::stateless_worker_task_schedule_fault,
@@ -501,41 +504,37 @@ std::optional<TaskLogsPayload> drainLogs(const InternalTextLogsQueuePtr & logs_q
 
 }
 
-size_t StatelessTaskExecutor::closeQueryLocked(QueryEntry & query)
+StatelessTaskExecutor::TaskStatus StatelessTaskExecutor::currentStatus(
+    const TaskState & task_state, const std::shared_future<std::optional<TaskFailure>> & completion_future)
 {
-    query.open = false;
-    size_t cancelled = 0;
-    for (const auto & task_id : query.task_ids)
+    /// The task sets its promise after its last log line, so a ready future seen first means every line is drained.
+    const bool ended = !completion_future.valid() || completion_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    auto logs = drainLogs(task_state.logs_queue->get(), *task_state.forwarded_logs);
+    Progress progress_delta = task_state.progress->fetchAndResetPiecewiseAtomically();
+
+    if (!ended)
     {
-        if (auto it = tasks.find(task_id); it != tasks.end())
-        {
-            *it->second->cancelled = true;
-            ++cancelled;
-        }
+        if (auto failure = task_state.failure->get())
+            return TaskStatus{Result::TaskFailing, failure->message, std::move(progress_delta), failure->code, std::move(logs)};
+        return TaskStatus{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs)};
     }
-    query.wakeup->notify();
-    return cancelled;
+
+    const auto & failure = completion_future.get();
+    if (!failure)
+        return TaskStatus{Result::TaskFinished, "", std::move(progress_delta), 0, std::move(logs)};
+    return TaskStatus{Result::TaskFailed, failure->message, std::move(progress_delta), failure->code, std::move(logs)};
 }
 
-namespace
+bool StatelessTaskExecutor::hasUrgentNewsLocked(const WorkerQueryController & query)
 {
-
-bool hasEnded(const std::shared_future<std::optional<StatelessTaskExecutor::TaskFailure>> & completion_future)
-{
-    return completion_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-}
-
-}
-
-bool StatelessTaskExecutor::hasUrgentNewsLocked(const QueryEntry & query)
-{
-    for (const auto & task_id : query.task_ids)
+    for (const auto & task_id : query.getTaskIds())
     {
         auto it = tasks.find(task_id);
         if (it == tasks.end())
             continue;
         const auto & task_state = *it->second;
-        if (hasEnded(task_state.completion_future) || (!task_state.failure_reported && task_state.failure->get()))
+        if (task_state.completion_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready
+            || (!task_state.failure_reported && task_state.failure->get()))
             return true;
     }
     return false;
@@ -545,32 +544,32 @@ StatelessTaskExecutor::QueryStatuses StatelessTaskExecutor::getStatuses(const St
     UInt64 wait_milliseconds, const Strings & acknowledged)
 {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_milliseconds);
-    QueryWakeupPtr wakeup;
+    WorkerQueryWakeupPtr wakeup;
     UInt64 seen_version = 0;
     bool reply_now = false;
     {
         std::lock_guard lock(tasks_mutex);
         auto * query = findQueryLocked(unique_query_id, token);
-        if (!query || std::chrono::steady_clock::now() >= query->expires_at)
+        if (!query || query->expired(std::chrono::steady_clock::now()))
             return {.query_known = false, .tasks = {}};
-        renewLocked(*query);
+        query->renew();
         size_t erased = 0;
         for (const auto & task_id : acknowledged)
         {
-            if (!query->task_ids.contains(task_id))
+            if (!query->getTaskIds().contains(task_id))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Task {} acknowledged under token {} is not a task of query {}", task_id, token, unique_query_id);
             auto it = tasks.find(task_id);
             /// Erased by an earlier request whose reply was lost.
             if (it == tasks.end())
                 continue;
-            if (!hasEnded(it->second->completion_future))
+            if (it->second->completion_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Task {} is acknowledged before it has ended", task_id);
             eraseTaskLocked(task_id);
             ++erased;
         }
         if (erased != 0)
             LOG_TRACE(getLogger("StatelessTaskExecutor"), "Erased {} acknowledged tasks of query {} under token {}", erased, unique_query_id, token);
-        wakeup = query->wakeup;
+        wakeup = query->getWakeup();
         /// Read under the lock before the check, so a change after the check wakes the wait below.
         seen_version = wakeup->getVersion();
         reply_now = hasUrgentNewsLocked(*query);
@@ -579,94 +578,105 @@ StatelessTaskExecutor::QueryStatuses StatelessTaskExecutor::getStatuses(const St
     if (!reply_now)
         wakeup->waitUntil(seen_version, deadline);
 
-    VectorWithMemoryTracking<std::pair<String, TaskStatePtr>> polled;
+    struct Polled
+    {
+        String task_id;
+        TaskStatePtr state;
+        std::shared_future<std::optional<TaskFailure>> completion_future;
+    };
+    VectorWithMemoryTracking<Polled> polled;
     {
         std::lock_guard lock(tasks_mutex);
         auto * query = findQueryLocked(unique_query_id, token);
         if (!query)
             return {.query_known = false, .tasks = {}};
-        for (const auto & task_id : query->task_ids)
+        for (const auto & task_id : query->getTaskIds())
             if (auto it = tasks.find(task_id); it != tasks.end())
-                polled.emplace_back(task_id, it->second);
+                polled.push_back({task_id, it->second, it->second->completion_future});
     }
 
     QueryStatuses result;
     VectorWithMemoryTracking<TaskStatusEntry> running;
-    for (auto & [task_id, task_state] : polled)
+    for (auto & task : polled)
     {
-        const auto & completion_future = task_state->completion_future;
-        /// Drained after the future is ready for an ended task, so its reply has its last log lines.
-        const bool ended = hasEnded(completion_future);
-        auto logs = drainLogs(task_state->logs_queue->get(), *task_state->forwarded_logs);
-        Progress progress_delta = task_state->progress->fetchAndResetPiecewiseAtomically();
-        TaskStatus status{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs)};
-        if (ended)
+        auto status = currentStatus(*task.state, task.completion_future);
+        if (status.result == Result::TaskFinished || status.result == Result::TaskFailed)
         {
-            if (const auto & failure = completion_future.get())
-            {
-                status.result = Result::TaskFailed;
-                status.message = failure->message;
-                status.error_code = failure->code;
-            }
-            else
-                status.result = Result::TaskFinished;
-            result.tasks.push_back({std::move(task_id), std::move(status)});
+            result.tasks.push_back({std::move(task.task_id), std::move(status)});
             continue;
         }
-
         /// An ended task is news until it is acknowledged, a failing one until it ends, so a lost reply does not lose its failure,
         /// and a running one when it has new progress or log lines.
         bool news = !status.progress.empty() || (status.logs && status.logs->rows.rows() != 0);
-        if (auto failure = task_state->failure->get())
+        if (status.result == Result::TaskFailing)
         {
-            status.result = Result::TaskFailing;
-            status.message = failure->message;
-            status.error_code = failure->code;
-            task_state->failure_reported = true;
+            task.state->failure_reported = true;
             news = true;
         }
         if (news)
-            running.push_back({std::move(task_id), std::move(status)});
+            running.push_back({std::move(task.task_id), std::move(status)});
     }
     std::move(running.begin(), running.end(), std::back_inserter(result.tasks));
     return result;
 }
 
-StatelessTaskExecutor::DroppedTasks StatelessTaskExecutor::dropEndedTasksLocked(const QueryEntry & query)
+std::vector<std::shared_ptr<StatelessTaskExecutor::TaskCancellation>> StatelessTaskExecutor::closeQueryLocked(WorkerQueryController & query)
 {
-    DroppedTasks dropped;
-    for (const auto & task_id : query.task_ids)
-    {
-        auto it = tasks.find(task_id);
-        if (it == tasks.end())
-            continue;
-        if (it->second->completion_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-        {
-            ++dropped.running;
-            continue;
-        }
-        eraseTaskLocked(task_id);
-        ++dropped.ended;
-    }
-    return dropped;
+    query.close();
+    std::vector<std::shared_ptr<TaskCancellation>> cancellations;
+    for (const auto & unique_task_id : query.getTaskIds())
+        if (auto it = tasks.find(unique_task_id); it != tasks.end())
+            cancellations.push_back(it->second->cancellation);
+    return cancellations;
 }
 
 void StatelessTaskExecutor::cancelQuery(const String & unique_query_id, const String & token)
 {
-    std::lock_guard lock(tasks_mutex);
-    auto * query = findQueryLocked(unique_query_id, token);
-    if (!query)
+    std::vector<std::shared_ptr<TaskCancellation>> cancellations;
     {
-        LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelling query {}: token {} is unknown", unique_query_id, token);
-        return;
+        std::lock_guard lock(tasks_mutex);
+        auto * query = findQueryLocked(unique_query_id, token);
+        if (!query)
+        {
+            LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelling query {}: token {} is unknown", unique_query_id, token);
+            return;
+        }
+        cancellations = closeQueryLocked(*query);
     }
-    const size_t cancelled = closeQueryLocked(*query);
-    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelled the {} tasks of query {} under token {}", cancelled, unique_query_id, token);
+    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelled the {} tasks of query {} under token {}", cancellations.size(), unique_query_id, token);
+    /// Outside the lock: cancelling a task's query runs its processors' `onCancel`, which can block.
+    for (const auto & cancellation : cancellations)
+        cancellation->cancel();
+}
+
+std::vector<std::shared_ptr<StatelessTaskExecutor::TaskCancellation>> StatelessTaskExecutor::releaseQueryLocked(
+    const String & token, WorkerQueryController & query)
+{
+    auto cancellations = closeQueryLocked(query);
+    query.release();
+    /// Copied: forgetting the query's last task drops the controller.
+    const auto task_ids = query.getTaskIds();
+    for (const auto & task_id : task_ids)
+        forgetTaskLocked(task_id);
+    dropQueryIfDoneLocked(token);
+    return cancellations;
+}
+
+void StatelessTaskExecutor::dropQueryIfDoneLocked(const String & token)
+{
+    auto it = query_controllers.find(token);
+    if (it == query_controllers.end() || !it->second->isReleased())
+        return;
+    for (const auto & task_id : it->second->getTaskIds())
+        if (tasks.contains(task_id))
+            return;
+    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Dropped the query controller of {} under token {}", it->second->getUniqueQueryId(), token);
+    query_controllers.erase(it);
 }
 
 void StatelessTaskExecutor::cleanupQuery(const String & unique_query_id, const String & token)
 {
-    DroppedTasks dropped;
+    std::vector<std::shared_ptr<TaskCancellation>> cancellations;
     {
         std::lock_guard lock(tasks_mutex);
         auto * query = findQueryLocked(unique_query_id, token);
@@ -675,25 +685,25 @@ void StatelessTaskExecutor::cleanupQuery(const String & unique_query_id, const S
             LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaning up query {}: token {} is unknown", unique_query_id, token);
             return;
         }
-        closeQueryLocked(*query);
-        query->released = true;
-        dropped = dropEndedTasksLocked(*query);
-        if (dropped.running == 0)
-            queries.erase(token);
+        size_t ended = 0;
+        size_t running = 0;
+        for (const auto & task_id : query->getTaskIds())
+        {
+            auto it = tasks.find(task_id);
+            if (it == tasks.end())
+                continue;
+            if (it->second->completion_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                ++ended;
+            else
+                ++running;
+        }
+        LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaned up query {} under token {}: {} ended tasks dropped, {} tasks still running",
+            unique_query_id, token, ended, running);
+        cancellations = releaseQueryLocked(token, *query);
     }
-    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaned up query {} under token {}: {} ended tasks dropped, {} tasks still running",
-        unique_query_id, token, dropped.ended, dropped.running);
-    if (dropped.running != 0)
-        scheduleExpiryCheck(std::chrono::steady_clock::now() + MIN_EXPIRY_CHECK_INTERVAL);
-}
-
-void StatelessTaskExecutor::scheduleExpiryCheck(std::chrono::steady_clock::time_point at)
-{
-    std::lock_guard lock(expiry_mutex);
-    if (next_expiry_check && *next_expiry_check <= at)
-        return;
-    next_expiry_check = at;
-    expiry_wakeup.notify_all();
+    /// Outside the lock, as in `cancelQuery`.
+    for (const auto & cancellation : cancellations)
+        cancellation->cancel();
 }
 
 std::optional<std::chrono::steady_clock::time_point> StatelessTaskExecutor::expireQueries()
@@ -710,49 +720,81 @@ std::optional<std::chrono::steady_clock::time_point> StatelessTaskExecutor::expi
             next_check = at;
     };
 
-    std::lock_guard lock(tasks_mutex);
-    for (auto it = queries.begin(); it != queries.end();)
+    std::vector<std::shared_ptr<TaskCancellation>> cancellations;
     {
-        auto & [token, query] = *it;
-        if (query.released)
+        std::lock_guard lock(tasks_mutex);
+        std::vector<String> tokens;
+        for (const auto & [token, query] : query_controllers)
         {
-            if (dropEndedTasksLocked(query).running != 0)
+            /// A released controller is dropped by the end of its last task.
+            if (query->isReleased())
+                continue;
+            if (expire_all || query->expired(now))
+                tokens.push_back(token);
+            else
+                check_at(query->getExpiresAt());
+        }
+        for (const auto & token : tokens)
+        {
+            auto & query = *query_controllers.at(token);
+            if (query.isOpen())
             {
+                auto cancelled = closeQueryLocked(query);
+                LOG_WARNING(getLogger("StatelessTaskExecutor"), "Query {} under token {} expired: it was not renewed for {} ms, {} tasks cancelled",
+                    query.getUniqueQueryId(), token, query.getLeaseMs(), cancelled.size());
+                cancellations.insert(cancellations.end(), cancelled.begin(), cancelled.end());
                 check_at(now);
-                ++it;
                 continue;
             }
-            LOG_DEBUG(getLogger("StatelessTaskExecutor"), "The last task of query {} under token {} has ended after its cleanup",
-                query.unique_query_id, token);
-            it = queries.erase(it);
-            continue;
+            /// Closed by an earlier round, or by `cancel_query`, which comes with most of the lease left, as the coordinator renews
+            /// every third of it: either way the final statuses of its tasks could be collected meanwhile.
+            LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Dropped expired query {} under token {}", query.getUniqueQueryId(), token);
+            auto released = releaseQueryLocked(token, query);
+            cancellations.insert(cancellations.end(), released.begin(), released.end());
         }
-        if (!expire_all && now < query.expires_at)
-        {
-            check_at(query.expires_at);
-            ++it;
-            continue;
-        }
-        if (query.open)
-        {
-            const size_t cancelled = closeQueryLocked(query);
-            LOG_WARNING(getLogger("StatelessTaskExecutor"), "Query {} under token {} expired: it was not renewed for {} ms, {} tasks cancelled",
-                query.unique_query_id, token, query.lease_ms, cancelled);
-            check_at(now);
-            ++it;
-            continue;
-        }
-        /// A closed query waits for its tasks, so their final statuses can still be collected until they end.
-        if (dropEndedTasksLocked(query).running != 0)
-        {
-            check_at(now);
-            ++it;
-            continue;
-        }
-        LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Dropped expired query {} under token {}", query.unique_query_id, token);
-        it = queries.erase(it);
     }
+    /// Outside the lock, as in `cancelQuery`.
+    for (const auto & cancellation : cancellations)
+        cancellation->cancel();
     return next_check;
+}
+
+void StatelessTaskExecutor::scheduleExpiryCheck(std::chrono::steady_clock::time_point at)
+{
+    std::lock_guard lock(expiry_mutex);
+    if (next_expiry_check && *next_expiry_check <= at)
+        return;
+    next_expiry_check = at;
+    expiry_wakeup.notify_all();
+}
+
+void StatelessTaskExecutor::forgetTaskLocked(const String & task_id)
+{
+    auto it = tasks.find(task_id);
+    if (it == tasks.end())
+        return;
+    /// A running task stays registered until it ends, so it is never orphaned and keeps its query's slot until then.
+    if (it->second->completion_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+    {
+        it->second->forget_when_ended = true;
+        LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Task {} is forgotten while running, so it is dropped when it ends", task_id);
+        return;
+    }
+    eraseTaskLocked(task_id);
+}
+
+void StatelessTaskExecutor::onTaskEnded(const String & unique_task_id) noexcept
+{
+    try
+    {
+        std::lock_guard lock(tasks_mutex);
+        if (auto it = tasks.find(unique_task_id); it != tasks.end() && it->second->forget_when_ended)
+            eraseTaskLocked(unique_task_id);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
 }
 
 bool StatelessTaskExecutor::tryRegisterTaskLocked(const String & unique_task_id, const TaskStatePtr & task_state)
@@ -768,7 +810,14 @@ bool StatelessTaskExecutor::tryRegisterTaskLocked(const String & unique_task_id,
 
 bool StatelessTaskExecutor::eraseTaskLocked(const String & unique_task_id)
 {
-    return tasks.erase(unique_task_id) > 0;
+    auto it = tasks.find(unique_task_id);
+    if (it == tasks.end())
+        return false;
+
+    const String token = it->second->token;
+    tasks.erase(it);
+    dropQueryIfDoneLocked(token);
+    return true;
 }
 
 void StatelessTaskExecutor::shutdown()
@@ -783,7 +832,7 @@ void StatelessTaskExecutor::shutdown()
 
     std::lock_guard lock(tasks_mutex);
     for (auto & [task_id, task_state] : tasks)
-        *task_state->cancelled = true;
+        task_state->cancellation->cancel();
 
     for (auto & [task_id, task_state] : tasks)
         task_state->completion_future.wait();

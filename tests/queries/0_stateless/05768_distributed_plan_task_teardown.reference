@@ -1,0 +1,12 @@
+-- finished: a query with persisted exchanges runs its tasks in three waves, keeps its query controllers for all of them and
+-- drops them at its end (one per worker address, both addresses of the test cluster are this server); the result equals
+-- local. It polls the workers, cancels nothing and sends one cleanup_query per worker address at its end.
+┌─tasks─┬─workers─┬─controllers_created─┬─controllers_dropped─┬─result_same─┬─polled─┬─cancel_requests─┬─cleanup_requests─┐
+│     5 │       2 │                   2 │                   2 │           1 │      1 │               0 │                2 │
+└───────┴─────────┴─────────────────────┴─────────────────────┴─────────────┴────────┴─────────────────┴──────────────────┘
+-- killed: the kill ends the query's tasks (some readers end on their own before it, so only that some end after it is
+-- shown), none of the tasks that end after the kill reports a success, and the query controllers are dropped. Each worker
+-- address gets at most one cancel_query (none if its tasks had all ended) and one cleanup_query.
+┌─tasks─┬─workers─┬─tasks_ended_after_kill─┬─succeeded_after_kill─┬─controllers_created─┬─controllers_dropped─┬─polled─┬─cancels_at_most_one_per_worker─┬─cleanup_requests─┐
+│     7 │       2 │                      1 │                    0 │                   2 │                   2 │      1 │                              1 │                2 │
+└───────┴─────────┴────────────────────────┴──────────────────────┴─────────────────────┴─────────────────────┴────────┴────────────────────────────────┴──────────────────┘

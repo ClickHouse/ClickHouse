@@ -4,10 +4,10 @@
 # no-parallel: the failpoints lose the reply to the next `open_query`, expire every query open on the server and lose the
 # `cancel_query` requests of the next teardown.
 #
-# A distributed query opens itself on each worker before its first batch there (`open_query` with the lease of
-# `distributed_plan_worker_query_lease_ms`, which returns a new token on every call), keeps it open by its status poll there, sent from the open to the cleanup also while the worker
-# runs no task, and its teardown cleans it up on every worker it was opened on (`cleanup_query`), which also cancels the tasks
-# still running there.
+# A distributed query opens itself on each of its workers before its first stage (`open_query` with the lease of
+# `distributed_plan_worker_query_lease_ms`, which returns a new token on every call), keeps it open by its status poll there,
+# sent from the open to the cleanup also while the worker runs no task, and its teardown cleans it up on every worker it was
+# opened on (`cleanup_query`), which also cancels the tasks still running there.
 # A query not renewed within its lease is cancelled and dropped by the worker, which looks for expired queries at the earliest
 # lease deadline, so the cases that expire one run with a lease of 3 s. The tables show the requests of the coordinator next
 # to what the workers logged.
@@ -130,8 +130,8 @@ wait $CLIENT_PID
 LOST_LINES="SELECT countIf(message LIKE 'Opened query %') AS opened,
         countIf(message LIKE 'Cancelled the % tasks of query %') AS cancelled,
         countIf(message LIKE 'Cleaned up query %' AND message NOT LIKE '%, 0 tasks still running') AS cleaned_up_while_running,
-        countIf(message LIKE 'The last task of query % has ended after its cleanup') AS ended_after_cleanup
-    FROM $TEXT_LOG AND message LIKE '%uery $(unique_id_of "$LOST_ID") under token %'"
+        countIf(message LIKE 'Dropped the query controller of %') AS ended_after_cleanup
+    FROM $TEXT_LOG AND position(message, '$(unique_id_of "$LOST_ID") under token ') > 0"
 wait_for "SELECT opened > 0 AND ended_after_cleanup = opened FROM ($LOST_LINES)" > /dev/null
 
 echo "-- cancel_query_lost: no worker gets cancel_query (cancelled = 0), so the readers still run at the cleanup on every worker"

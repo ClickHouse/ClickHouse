@@ -39,24 +39,29 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
+    extern const int FAULT_INJECTED;
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
+    extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
 }
 
 namespace FailPoints
 {
+    extern const char distributed_plan_status_poll_pause_before_request[];
+    extern const char distributed_plan_status_poll_fault_before_request[];
     extern const char distributed_plan_cancel_query_lost[];
 }
 
 RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, size_t workers, ContextPtr context_,
     DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
-    : unique_query_id(std::move(unique_query_id_))
+    : workers_count(std::max<size_t>(workers, 1))
+    , unique_query_id(std::move(unique_query_id_))
     , context(std::move(context_))
     , query_status(context->getProcessListElement())
     , cancellation(std::move(cancellation_))
     , stage_wakeup(std::move(stage_wakeup_))
     , thread_pool(CurrentMetrics::TaskTrackerThreads, CurrentMetrics::TaskTrackerThreadsActive, CurrentMetrics::TaskTrackerThreadsScheduled,
-        std::max<size_t>(workers, 1), /*max_free_threads=*/ 0, /*queue_size=*/ std::max<size_t>(workers, 1))
+        workers_count, /*max_free_threads=*/ 0, /*queue_size=*/ workers_count)
     , logger(std::move(logger_))
 {
 }
@@ -85,18 +90,37 @@ void RemoteTaskTracker::registerTask(const String & stage_name, RunningTaskInfo 
 {
     auto task_name = task_info.task_id;
     std::lock_guard g(lock);
-    registered_tasks.try_emplace(task_name, RegisteredTask{.stage_name = stage_name, .info = std::move(task_info)});
+    registered_tasks.try_emplace(task_name, RegisteredTask{.stage_name = stage_name, .info = std::move(task_info), .dispatch = Dispatch::Queued, .status = {}});
 
     if (!all_stages.contains(stage_name))
         all_stages[stage_name] = std::make_shared<StageInfo>(stage_name);
     all_stages[stage_name]->started_tasks++;
 }
 
-void RemoteTaskTracker::markStarted(const String & task_name)
+bool RemoteTaskTracker::markSent(const Strings & task_ids)
 {
     std::lock_guard g(lock);
-    if (auto it = registered_tasks.find(task_name); it != registered_tasks.end())
-        it->second.started = true;
+    if (cancel_started)
+        return false;
+    for (const auto & task_id : task_ids)
+    {
+        auto it = registered_tasks.find(task_id);
+        if (it == registered_tasks.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Sending task {}, which was never registered", task_id);
+        it->second.dispatch = Dispatch::Sent;
+    }
+    return true;
+}
+
+void RemoteTaskTracker::markAccepted(const Strings & task_ids)
+{
+    {
+        std::lock_guard g(lock);
+        for (const auto & task_id : task_ids)
+            registered_tasks.at(task_id).dispatch = Dispatch::Accepted;
+    }
+    /// The teardown can be waiting already: the batch was registered before the query was closed, so its tasks are cancelled and end.
+    state_changed.notify_all();
 }
 
 std::optional<String> RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms)
@@ -193,8 +217,7 @@ void RemoteTaskTracker::cancel()
             worker_tokens.emplace(endpoint_uri, worker.token);
         for (const auto & [_, task] : registered_tasks)
         {
-            /// A task of a worker the query was not opened on never reached it.
-            if (!task.ended && worker_tokens.contains(task.info.endpoint_uri))
+            if (task.dispatch != Dispatch::Queued && !task.hasEnded())
                 workers_to_cancel.insert(task.info.endpoint_uri);
         }
         cancel_started = true;
@@ -203,24 +226,47 @@ void RemoteTaskTracker::cancel()
     /// Models `cancel_query` requests that do not reach the workers: only the cleanup stops their tasks.
     fiu_do_on(FailPoints::distributed_plan_cancel_query_lost, { workers_to_cancel.clear(); });
 
-    for (const auto & endpoint_uri : workers_to_cancel)
+    /// Sends a request to each of `endpoints` in parallel, so a worker that does not answer does not hold up the others.
+    auto send_to_workers = [&](const auto & endpoints, const auto & send)
+    {
+        ThreadPool teardown_pool(CurrentMetrics::TaskTrackerThreads, CurrentMetrics::TaskTrackerThreadsActive,
+            CurrentMetrics::TaskTrackerThreadsScheduled, workers_count, /*max_free_threads=*/ 0, /*queue_size=*/ 0);
+        for (const String & endpoint_uri : endpoints)
+        {
+            try
+            {
+                teardown_pool.scheduleOrThrow([this, endpoint_uri, token = worker_tokens.at(endpoint_uri), &send]
+                {
+                    ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
+                    try
+                    {
+                        send(endpoint_uri, token);
+                    }
+                    catch (...)
+                    {
+                        tryLogCurrentException(logger, fmt::format("Tearing down query {} on {}", unique_query_id, endpoint_uri));
+                    }
+                });
+            }
+            catch (...)
+            {
+                tryLogCurrentException(logger, fmt::format("Cannot tear down query {} on {}", unique_query_id, endpoint_uri));
+            }
+        }
+        teardown_pool.wait();
+    };
+
+    send_to_workers(workers_to_cancel, [this](const String & endpoint_uri, const String & token)
     {
         LOG_TRACE(logger, "Cancelling query {} on {}", unique_query_id, endpoint_uri);
-        try
-        {
-            ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCancelRequests);
-            cancelQuery(endpoint_uri, unique_query_id, worker_tokens.at(endpoint_uri), context);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("cancelQuery on {}", endpoint_uri));
-        }
-    }
+        ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCancelRequests);
+        cancelQuery(endpoint_uri, unique_query_id, token, context);
+    });
 
     /// The final statuses carry the root-cause failure and the last worker logs; the polls apply them.
     auto is_unfinished = [&](const RegisteredTask & task) TSA_NO_THREAD_SAFETY_ANALYSIS
     {
-        if (!task.started || task.ended || !workers_to_cancel.contains(task.info.endpoint_uri))
+        if (task.dispatch != Dispatch::Accepted || task.hasEnded() || !workers_to_cancel.contains(task.info.endpoint_uri))
             return false;
         auto worker = opened_workers.find(task.info.endpoint_uri);
         return worker != opened_workers.end() && worker->second.polling;
@@ -246,18 +292,11 @@ void RemoteTaskTracker::cancel()
         LOG_WARNING(logger, "Task {} on {} did not reach a terminal state after cancellation; the worker drops it when it ends",
             task.task_id, task.endpoint_uri);
 
-    for (const auto & [endpoint_uri, token] : worker_tokens)
+    send_to_workers(worker_tokens | std::views::keys, [this](const String & endpoint_uri, const String & token)
     {
-        try
-        {
-            ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCleanupRequests);
-            cleanupQuery(endpoint_uri, unique_query_id, token, context);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("cleanupQuery on {}", endpoint_uri));
-        }
-    }
+        ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCleanupRequests);
+        cleanupQuery(endpoint_uri, unique_query_id, token, context);
+    });
 }
 
 void RemoteTaskTracker::recordTaskFailureOnce(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status)
@@ -370,6 +409,12 @@ void RemoteTaskTracker::pollWorker(const String & endpoint_uri, const String & t
     bool failure_logged = false;
     while (!pollingStopped(endpoint_uri))
     {
+        FailPointInjection::pauseFailPoint(FailPoints::distributed_plan_status_poll_pause_before_request);
+        fiu_do_on(FailPoints::distributed_plan_status_poll_fault_before_request,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of the status poll of query {} on {} before its request",
+                unique_query_id, endpoint_uri);
+        });
         DistributedQueryTaskStatuses reply;
         try
         {
@@ -426,7 +471,7 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
         if (it == registered_tasks.end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Got a status of task {}, which was never registered", unique_task_id);
         /// The worker sends an ended task until a request acknowledges it, so a lost acknowledgement brings it again.
-        if (it->second.ended)
+        if (it->second.hasEnded())
             return true;
         registered = it->second;
     }
@@ -438,27 +483,50 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     if (progress_callback)
         progress_callback(update.progress);
 
-    const bool finished = update.status == "Finished";
-    if (!finished && update.status != "Running")
+    const auto status = parseWorkerTaskStatus(update.status);
+    const bool finished = status == WorkerTaskStatus::Finished;
+    if (!finished && status != WorkerTaskStatus::Running)
         recordTaskFailureOnce(task, update);
 
-    if (!isTerminalTaskStatus(update.status))
+    {
+        std::lock_guard g(lock);
+        registered_tasks.at(unique_task_id).status = status;
+    }
+    if (!isStatusEnded(status))
         return false;
 
     LOG_TRACE(logger, "Task {} on {} ended: {}", unique_task_id, task.endpoint_uri, update.status);
-    {
-        std::lock_guard g(lock);
-        registered_tasks.at(unique_task_id).ended = true;
-    }
     state_changed.notify_all();
     if (finished)
         setTaskFinished(registered.stage_name);
     return true;
 }
 
-bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)
+RemoteTaskTracker::WorkerTaskStatus RemoteTaskTracker::parseWorkerTaskStatus(const String & status)
 {
-    return status != "Running" && status != "Failing";
+    if (status == "Running")
+        return WorkerTaskStatus::Running;
+    if (status == "Failing")
+        return WorkerTaskStatus::Failing;
+    if (status == "Finished")
+        return WorkerTaskStatus::Finished;
+    if (status == "Failed")
+        return WorkerTaskStatus::Failed;
+    throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown status '{}' of a task from a stateless worker", status);
+}
+
+bool RemoteTaskTracker::isStatusEnded(WorkerTaskStatus status)
+{
+    switch (status)
+    {
+        case WorkerTaskStatus::Running:
+        case WorkerTaskStatus::Failing:
+            return false;
+        case WorkerTaskStatus::Finished:
+        case WorkerTaskStatus::Failed:
+            return true;
+    }
+    UNREACHABLE();
 }
 
 void RemoteTaskTracker::setTaskFinished(const String & stage_name)
