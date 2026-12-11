@@ -1319,8 +1319,9 @@
     <!-- Embedded Iceberg REST catalog server (experimental). Not recommended for production use.
          Disabled unless <port> or <secure_port> is set.
          Warehouses are created with the management API. Their state is stored in Keeper under <zookeeper_path>.
-         <server_credentials_allowed_locations> lists the locations where a warehouse can use the identity of the server
-         (credential type `server`). Without this section, the server refuses this credential type. -->
+         A warehouse has one of two credential types: `aws_role` or `server`.
+         <server_credentials_allowed_locations> is needed only for type `server`.
+         It lists the locations where a warehouse can use the identity of the server. -->
     <!--
     <iceberg_rest_catalog>
         <port>8182</port>
