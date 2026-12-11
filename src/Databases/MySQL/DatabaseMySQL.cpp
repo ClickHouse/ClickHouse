@@ -129,7 +129,7 @@ DatabaseMySQL::DatabaseMySQL(
     : DatabaseWithAltersOnDiskBase(database_name_)
     , WithContext(context_->getGlobalContext())
     , metadata_path(metadata_path_)
-    , database_engine_define(database_engine_define_->clone())
+    , database_engine_define(database_engine_define_->formatWithSecretsOneLine<SecretString>())
     , database_name_in_mysql(database_name_in_mysql_)
     , mysql_settings(std::move(settings_))
     , mysql_pool(std::move(pool)) /// NOLINT
@@ -268,7 +268,7 @@ ASTPtr DatabaseMySQL::getCreateTableQueryImpl(const String & table_name, Context
     }
 
     auto storage = local_tables_cache[table_name].second;
-    auto table_storage_define = database_engine_define->clone();
+    auto table_storage_define = parseDatabaseEngineDefinition(database_engine_define);
     {
         ASTStorage * ast_storage = table_storage_define->as<ASTStorage>();
         ast_storage->engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
@@ -318,7 +318,7 @@ ASTPtr DatabaseMySQL::getCreateDatabaseQueryImpl() const
 {
     const auto & create_query = make_intrusive<ASTCreateQuery>();
     create_query->setDatabase(database_name);
-    create_query->set(create_query->storage, database_engine_define);
+    create_query->set(create_query->storage, parseDatabaseEngineDefinition(database_engine_define));
     create_query->uuid = db_uuid;
 
     if (!comment.empty())
@@ -437,8 +437,8 @@ std::map<String, UInt64> DatabaseMySQL::fetchTablesWithModificationTime(ContextP
 {
     Block tables_status_sample_block
     {
-        { std::make_shared<DataTypeString>(),   "table_name" },
-        { std::make_shared<DataTypeDateTime>(), "modification_time" },
+        { make_intrusive<DataTypeString>(),   "table_name" },
+        { make_intrusive<DataTypeDateTime>(), "modification_time" },
     };
 
     WriteBufferFromOwnString query;
@@ -777,7 +777,7 @@ void DatabaseMySQL::createTable(ContextPtr local_context, const String & table_n
 
     const auto & create = create_query->as<ASTCreateQuery>();
 
-    if (!create->attach)
+    if (!create->attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "MySQL database engine does not support create table. "
                         "for tables that were detach or dropped before, you can use attach "
@@ -820,7 +820,9 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
                 /*dependent_table_id=*/ nullptr,
                 engine_define->settings))
         {
-            configuration = StorageMySQL::processNamedCollectionResult(*named_collection, *mysql_settings, args.context, false);
+            configuration = StorageMySQL::processNamedCollectionResult(
+                *named_collection, *mysql_settings, args.context,
+                globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table_or_query=*/ false);
         }
         else
         {
@@ -842,7 +844,8 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
             if (engine_name == "MySQL")
             {
                 size_t max_addresses = args.context->getSettingsRef()[Setting::glob_expansion_max_elements];
-                configuration.addresses = parseRemoteDescriptionForExternalDatabase(host_port, max_addresses, 3306);
+                configuration.addresses = parseRemoteDescriptionForExternalDatabase(
+                    host_port, max_addresses, 3306, globCaller(fmt::format("Database engine '{}'", engine_name)));
             }
             else
             {
@@ -857,15 +860,15 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         }
 
         /// Same policy as the `PostgreSQL` database engine: skip only the server's own metadata replay.
-        if (!(args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH))
+        if (!(args.is_metadata_replay && expectsExistingState(args.mode)))
         {
             for (const auto & address : configuration.addresses)
                 args.context->getRemoteHostFilter().checkHostAndPort(address.first, toString(address.second));
         }
 
         /// On `RESTORE` we don't use the session context: it may contain a conflicting `mysql_datatypes_support_level`
-        /// setting and make the `RESTORE` fail.
-        if (!args.is_restore_from_backup)
+        /// setting and make the `RESTORE` fail. A short `ATTACH` keeps the stored definition, as on startup.
+        if (!args.is_restore_from_backup && !args.create_query.attach_short_syntax)
             mysql_settings->loadFromQueryContext(args.context, *engine_define);
         if (engine_define->settings)
             mysql_settings->loadFromQuery(*engine_define);
@@ -882,7 +885,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
                 configuration.database,
                 std::move(mysql_settings),
                 std::move(mysql_pool),
-                args.create_query.attach,
+                args.create_query.attach, // STYLE_CHECK_ALLOW_ATTACH_FLAG
                 args.uuid);
         }
         catch (...)
@@ -896,6 +899,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         .supports_settings = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::MYSQL,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = MySQLSettings::hasBuiltin,
     }, Documentation{
         .description = R"DOCS_MD(
@@ -923,7 +927,7 @@ ENGINE = MySQL('host:port', ['database' | database], 'user', 'password')
 
 **Engine Parameters**
 
-- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported. Other host syntax of the MySQL client library, such as connection strings or comma-separated host lists, is rejected.
+- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported.
 - `database` — Remote database name.
 - `user` — MySQL user.
 - `password` — User password.

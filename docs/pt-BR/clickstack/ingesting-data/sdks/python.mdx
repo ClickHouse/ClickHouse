@@ -35,24 +35,13 @@ opentelemetry-bootstrap -a install
 
 Depois, você precisará configurar as seguintes variáveis de ambiente no shell para enviar telemetria ao ClickStack por meio do OpenTelemetry Collector:
 
-<Tabs>
-  <Tab title="Managed ClickStack">
-    ```shell
-    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
-    OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> 
-    ```
-  </Tab>
+```shell
+export HYPERDX_API_KEY='<YOUR_INGESTION_API_KEY>' \
+OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
+OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT>
+```
 
-  <Tab title="ClickStack Open Source">
-    ```shell
-    export HYPERDX_API_KEY='<YOUR_INGESTION_API_KEY>' \
-    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
-    OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> 
-    ```
-  </Tab>
-</Tabs>
-
-*A variável de ambiente `OTEL_SERVICE_NAME` é usada para identificar seu serviço no HyperDX e pode ter qualquer nome que você quiser.*
+*A variável de ambiente `OTEL_SERVICE_NAME` é usada para identificar seu serviço na interface do ClickStack e pode ter qualquer nome que você quiser.*
 
 ### Execute a aplicação com o agente Python do OpenTelemetry {#run-the-application-with-otel-python-agent}
 
@@ -126,7 +115,7 @@ logger.setLevel(logging.DEBUG)
 
 O SDK Python do OpenTelemetry geralmente exibe erros no console quando eles
 ocorrem. No entanto, se você não encontrar nenhum erro, mas perceber que seus dados
-não estão aparecendo no HyperDX como esperado, é possível ativar o modo de depuração.
+não estão aparecendo na interface do ClickStack como esperado, é possível ativar o modo de depuração.
 Quando o modo de depuração é ativado, todos os dados de telemetria são exibidos no console,
 permitindo verificar se a sua aplicação está devidamente instrumentada com os
 dados esperados.
