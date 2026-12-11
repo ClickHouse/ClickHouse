@@ -1773,10 +1773,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     false /*allow_table_expression*/,
                     false /*ignore_alias*/,
                     allow_niladic_functions);
-                /// An exception about a restriction of `staticIf` can be handled inside the expression
+                /// An exception about the restriction of `staticIf` can be handled inside the expression
                 /// as an invalid unreachable argument of `if`. It means that the type is not known
                 /// without execution: the exception here declines the optimization as well.
-                type_inference_analyzer.checkRestrictionsOfStaticIf(type_inference_scope);
+                type_inference_analyzer.checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(type_inference_scope);
                 type_inference_succeeded = !type_inference_analyzer.early_short_circuit_type_inference_failed;
 
                 /// Post-resolution safety is also speculative: an unfamiliar non-expression
@@ -1950,10 +1950,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
           * to the analysis of indexes, and if both arguments are aggregate functions, only one is calculated.
           *
           * If the query is analyzed without execution, the condition could be calculated from a placeholder
-          * of a scalar subquery, or by a function that is not deterministic, and the choice would be different
-          * from the choice of the query that is executed. So in such an analysis the function cannot be used
-          * along with a subquery that is not executed, and its condition cannot be a constant from a function
-          * that is not deterministic, see `static_if_was_resolved`.
+          * of a scalar subquery, and the choice would be different from the choice of the query that is executed.
+          * So the function cannot be used in such an analysis along with a subquery that is not executed,
+          * see `static_if_was_resolved`.
           */
         checkFunctionNodeHasEmptyNullsAction(*function_node_ptr);
 
@@ -1966,13 +1965,13 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         /// Before the analysis of the condition: it can throw because of a placeholder of a subquery,
         /// and if it does so inside an argument of `if` that looks unreachable, the exception is ignored.
         static_if_was_resolved = true;
-        checkRestrictionsOfStaticIf(scope);
+        checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
 
         auto static_if_condition = function_node_ptr->getArguments().getNodes()[0];
         resolveExpressionNode(static_if_condition, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, allow_niladic_functions);
 
         /// The condition can have a subquery.
-        checkRestrictionsOfStaticIf(scope);
+        checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
 
         auto constant_condition = tryExtractConstantFromConditionNode(static_if_condition);
         if (!constant_condition.has_value())
@@ -1980,15 +1979,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 "The first argument of function 'staticIf' must be a constant expression of type UInt8, Bool, or NULL. Actual {}. In scope {}",
                 static_if_condition->formatASTForErrorMessage(),
                 scope.scope_node->formatASTForErrorMessage());
-
-        /// The query that is analyzed without execution is analyzed again when it is executed,
-        /// and a function that is not deterministic gives another constant there.
-        if ((only_analyze || early_short_circuit_type_inference_in_process)
-            && !static_if_condition->as<ConstantNode &>().isDeterministic())
-        {
-            static_if_condition_was_not_deterministic = true;
-            checkRestrictionsOfStaticIf(scope);
-        }
 
         auto static_if_result_node = function_node_ptr->getArguments().getNodes()[*constant_condition ? 1 : 2];
         auto result_projection_names = resolveExpressionNode(static_if_result_node,
@@ -2047,12 +2037,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// sits in a statically unreachable branch of `if`.
                 if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
                     throw;
-                /// The same for the restrictions of `staticIf`: in an analysis without execution, the condition
+                /// The same for the restriction of `staticIf`: in an analysis without execution, the condition
                 /// can be a placeholder of a scalar subquery, and the argument that looks unreachable here
                 /// is the one that the executed query calculates. If the restriction was not an exception,
                 /// the type of the other argument would become the type of the whole expression.
-                /// The exception could be thrown before the analysis came to `staticIf` in the argument.
-                checkRestrictionsOfStaticIfInIgnoredArgument(possibly_invalid_argument_node, scope);
+                checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
                 apply_constant_if_optimization = true;
             }
 
@@ -2190,8 +2179,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         /// must not be swallowed by dead-branch folding.
                         if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
                             throw;
-                        /// And the restrictions of `staticIf`, for the same reason as in the `if` special case.
-                        checkRestrictionsOfStaticIfInIgnoredArgument(dead_branch, scope);
+                        /// And the restriction of `staticIf`, for the same reason as in the `if` special case.
+                        checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
                         apply_constant_multi_if_optimization = true;
                     }
                 }
@@ -2283,7 +2272,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 if (only_analyze && scope.context->getSettingsRef()[Setting::execute_exists_as_scalar_subquery])
                 {
                     subquery_was_not_executed = true;
-                    checkRestrictionsOfStaticIf(scope);
+                    checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
                 }
 
                 /// Rewrite EXISTS (subquery) into 1 IN (SELECT 1 FROM (subquery) LIMIT 1).
