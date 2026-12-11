@@ -614,6 +614,42 @@ def test_nats_big_message(nats_cluster):
 
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view", batch_messages * nats_messages)
 
+
+def test_nats_jet_stream_message_with_malformed_headers(nats_cluster):
+
+    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
+
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_stream = 'test_stream',
+                     nats_consumer_name = 'test_consumer',
+                     nats_subjects = 'test_subject',
+                     nats_format = 'JSONEachRow';
+        CREATE TABLE test.view (key UInt64, value UInt64)
+            ENGINE = MergeTree
+            ORDER BY key;
+        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+            SELECT * FROM test.nats;
+        """
+    )
+
+    asyncio.run(nats_helpers.publish_with_malformed_headers(nats_cluster, "test_subject", 20, 10))
+
+    expected = "[{}]".format(",".join(str(key) for key in range(1, 21)))
+    result = instance.query_with_retry(
+        "SELECT groupArray(key) FROM (SELECT key FROM test.view ORDER BY key)",
+        retry_count = 60,
+        sleep_time = 1,
+        check_callback = lambda keys: keys.strip() == expected)
+    assert result.strip() == expected
+
+    # The message without payload is acknowledged as well, so nothing is left to be delivered again.
+    _wait_for_ack_pending(0)
+
+
 def test_nats_mv_combo(nats_cluster):
 
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
