@@ -21,6 +21,14 @@ user = 'query_context_' + uuid.uuid4().hex
 payload_size = 8 * 1024 * 1024
 
 
+def context_payload(size, marker):
+    # This unused `String` setting keeps the full payload in `Context`. Its synthetic credential
+    # is masked in `session_log`, which otherwise retains the payload again on every login.
+    prefix = 'http://user:'
+    suffix = '@context.invalid/' + marker
+    return prefix + 'x' * (size - len(prefix) - len(suffix)) + suffix
+
+
 def native(query, **settings):
     args = client + [f'--{key}={value}' for key, value in settings.items()]
     result = subprocess.run(args, input=query, text=True, capture_output=True, timeout=60)
@@ -67,13 +75,13 @@ def check_peak(query_id):
 
 def open_session(size):
     session_id = uuid.uuid4().hex
-    http_request("SET log_comment = '" + 'x' * size + "'", user=user, session_id=session_id,
+    http_request("SET url_base = '" + context_payload(size, session_id) + "'", user=user, session_id=session_id,
          max_query_size=2 * size, log_queries=0)
     return session_id
 
 
 def close_session(session_id):
-    http_request('SELECT 1', user=user, session_id=session_id, log_comment='', close_session=1, log_queries=0)
+    http_request('SELECT 1', user=user, session_id=session_id, url_base='', log_comment='', close_session=1, log_queries=0)
 
 
 def start_sentinel(retain_payload=False, **settings):
@@ -99,30 +107,31 @@ def stop_sentinel(query_id, process):
     process.communicate(timeout=30)
 
 
-admin(f"CREATE USER {user} SETTINGS log_comment='" + 'x' * payload_size + "'")
+admin(f"CREATE USER {user} SETTINGS url_base='" + context_payload(payload_size, user) + "'")
 admin(f'GRANT SELECT ON *.* TO {user}')
 try:
     for protocol, request in (('native', native), ('http', http_request)):
         for batching in (0, 4 * 1024 * 1024):
             query_id = uuid.uuid4().hex
-            assert request('SELECT 1', user=user, query_id=query_id, log_comment='',
+            assert request('SELECT 1', user=user, query_id=query_id, url_base='', log_comment='',
                            max_untracked_memory=batching, log_queries=1) == '1'
             # The initial copy predates the protocol override, which retains its capacity.
             check_peak(query_id)
         print(protocol, 'records inherited context before override')
 
-    admin(f"ALTER USER {user} SETTINGS log_comment=''")
+    admin(f"ALTER USER {user} SETTINGS url_base=''")
     session_id = open_session(payload_size)
     try:
         for batching in (0, 4 * 1024 * 1024):
             query_id = uuid.uuid4().hex
             assert http_request('SELECT 1', user=user, session_id=session_id, query_id=query_id,
-                        log_comment='', max_untracked_memory=batching, log_queries=1) == '1'
+                        url_base='', log_comment='', max_untracked_memory=batching, log_queries=1) == '1'
             check_peak(query_id)
-            assert http_request("SELECT length(getSetting('log_comment'))", user=user, session_id=session_id,
-                        log_queries=0) == str(payload_size)
+            # `getSetting` masks the credential, so verify the session's unique visible suffix.
+            assert http_request(f"SELECT endsWith(getSetting('url_base'), '/{session_id}')", user=user, session_id=session_id,
+                        log_queries=0) == '1'
             error = http_request('SELECT 1', expect_error=True, user=user, session_id=session_id,
-                         log_comment='', max_memory_usage=payload_size // 2, max_untracked_memory=batching)
+                         url_base='', log_comment='', max_memory_usage=payload_size // 2, max_untracked_memory=batching)
             assert 'Query memory limit exceeded during query setup' in error, error
             assert http_request('SELECT 1', user=user, session_id=session_id, log_queries=0) == '1'
         print('http session preserves peak, settings and query admission')
@@ -173,7 +182,7 @@ try:
         query = 'SET max_block_size = 65536 /*' + 'q' * 8192 + '*/'
         for batching in (0, 4 * 1024 * 1024):
             def small_query():
-                assert http_request(query, user=user, session_id=session_id, log_comment='',
+                assert http_request(query, user=user, session_id=session_id, url_base='', log_comment='',
                             log_queries=0, max_untracked_memory=batching) == ''
 
             for _ in range(8):

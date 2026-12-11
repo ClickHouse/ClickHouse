@@ -22,6 +22,14 @@ user = 'background_override_' + uuid.uuid4().hex
 payload_size = 8 * 1024 * 1024
 
 
+def context_payload(size, marker):
+    # This unused `String` setting keeps the full payload in `Context`. Its synthetic credential
+    # is masked in `session_log`, which otherwise retains the payload again on every login.
+    prefix = 'http://user:'
+    suffix = '@context.invalid/' + marker
+    return prefix + 'x' * (size - len(prefix) - len(suffix)) + suffix
+
+
 def admin(query):
     result = subprocess.run(client + ['--max_query_size=33554432', '--log_queries=0'], input=query, text=True, capture_output=True, timeout=60)
     assert result.returncode == 0, result.stderr
@@ -29,7 +37,7 @@ def admin(query):
 
 
 def request(protocol, query, query_id, **settings):
-    settings.update(run_query_in_background=1, log_comment='', query_metric_log_interval=0, max_threads=1)
+    settings.update(run_query_in_background=1, url_base='', log_comment='', query_metric_log_interval=0, max_threads=1)
     settings.setdefault('log_queries', 0)
     settings.setdefault('max_untracked_memory', 0)
     if protocol == 'native':
@@ -55,7 +63,7 @@ def wait_until_finished(query_id):
 
 
 # Clearing the logical value preserves capacity in the request context but not its worker copy.
-admin(f"CREATE USER {user} SETTINGS log_comment='" + 'x' * payload_size + "', log_queries=0, log_query_settings=0")
+admin(f"CREATE USER {user} SETTINGS url_base='" + context_payload(payload_size, user) + "', log_queries=0, log_query_settings=0")
 admin(f'GRANT SELECT ON *.* TO {user}')
 try:
     for protocol in ('native', 'http'):

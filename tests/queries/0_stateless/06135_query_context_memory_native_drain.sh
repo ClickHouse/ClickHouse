@@ -21,6 +21,14 @@ user = 'context_drain_' + uuid.uuid4().hex
 revision = 54452
 
 
+def context_payload(size, marker):
+    # This unused `String` setting keeps the full payload in `Context`. Its synthetic credential
+    # is masked in `session_log`, which otherwise retains the payload again on every login.
+    prefix = 'http://user:'
+    suffix = '@context.invalid/' + marker
+    return prefix + 'x' * (size - len(prefix) - len(suffix)) + suffix
+
+
 def admin(query, **settings):
     args = client + ['--max_query_size=16777216', '--log_queries=0']
     args += [f'--{key}={value}' for key, value in settings.items()]
@@ -76,7 +84,7 @@ def check_drain(query, limit, expected_code, closes):
                     + string('test') + string('localhost') + string('context-drain-test')
                     + varuint(22) + varuint(3) + varuint(revision) + string('')
                     + varuint(0) + varuint(1) + b'\x00')
-            settings = dict(max_memory_usage=limit, max_untracked_memory=0, log_comment='',
+            settings = dict(max_memory_usage=limit, max_untracked_memory=0, url_base='', log_comment='',
                             send_logs_level='none', send_profile_events=0, log_queries=0)
             encoded = b''.join(string(name) + varuint(1) + string(str(value)) for name, value in settings.items())
             sock.sendall(varuint(1) + string(query_id) + info + encoded + string('')
@@ -106,7 +114,7 @@ def check_drain(query, limit, expected_code, closes):
             assert response == (b'' if closes else b'\x04'), (closes, response)
 
 
-admin(f"CREATE USER {user} SETTINGS log_comment='" + 'x' * (8 * 1024 * 1024) + "'")
+admin(f"CREATE USER {user} SETTINGS url_base='" + context_payload(8 * 1024 * 1024, user) + "'")
 try:
     admin(f'GRANT SELECT ON *.* TO {user}')
     # The control proves that the same block is valid and can be drained after an error.

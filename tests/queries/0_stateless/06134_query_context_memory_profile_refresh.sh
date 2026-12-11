@@ -28,6 +28,14 @@ worker_errors = []
 updates = 0
 
 
+def context_payload(size, marker):
+    # This unused `String` setting keeps the full payload in `Context`. Its synthetic credential
+    # is masked in `session_log`, which otherwise retains the payload again on every login.
+    prefix = 'http://user:'
+    suffix = '@context.invalid/' + marker
+    return prefix + 'x' * (size - len(prefix) - len(suffix)) + suffix
+
+
 def admin(query, **settings):
     args = client + ['--max_query_size=33554432', '--log_queries=0']
     args += [f'--{key}={value}' for key, value in settings.items()]
@@ -39,7 +47,7 @@ def admin(query, **settings):
 
 def request(protocol, **limits):
     settings = dict(user=user, query_id=uuid.uuid4().hex, run_query_in_background=1,
-                    log_comment='', log_queries=0, query_metric_log_interval=0,
+                    url_base='', log_comment='', log_queries=0, query_metric_log_interval=0,
                     max_threads=1, max_untracked_memory=0)
     settings.update(limits)
     if protocol == 'native':
@@ -83,7 +91,7 @@ def refresh_profiles():
 worker = None
 try:
     admin(f'CREATE USER {owner}')
-    admin(f"CREATE USER {user} SETTINGS log_comment='" + 'x' * payload_size + "', log_queries=0, log_query_settings=0")
+    admin(f"CREATE USER {user} SETTINGS url_base='" + context_payload(payload_size, user) + "', log_queries=0, log_query_settings=0")
     admin(f'GRANT SELECT ON *.* TO {user}')
     for protocol in ('native', 'http'):
         check_admission(protocol)
