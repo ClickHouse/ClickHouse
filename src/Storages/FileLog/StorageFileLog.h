@@ -188,8 +188,6 @@ private:
     bool has_new_events = false;
     std::condition_variable cv;
 
-    std::atomic<bool> mv_attached = false;
-
     std::mutex file_infos_mutex;
 
     /// Written by openFilesAndSetPos under file_infos_mutex, read by threadFunc without it.

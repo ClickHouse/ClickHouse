@@ -122,10 +122,13 @@ private:
     Pipe makePipe() final
     {
         auto & file_log = storage->as<StorageFileLog &>();
-        if (file_log.mv_attached)
+        if (file_log.getTableDependentCount())
             throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "Cannot read from StorageFileLog with attached materialized views");
 
         std::lock_guard lock(file_log.file_infos_mutex);
+        /// Again: a view attached while this query waited for the mutex may have streamed already.
+        if (file_log.getTableDependentCount())
+            throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "Cannot read from StorageFileLog with attached materialized views");
         if (file_log.running_streams)
             throw Exception(ErrorCodes::CANNOT_SELECT, "Another select query is running on this table, need to wait it finish.");
 
@@ -829,7 +832,6 @@ void StorageFileLog::threadFunc()
         {
             auto start_time = std::chrono::steady_clock::now();
 
-            mv_attached.store(true);
             // Keep streaming as long as there are attached views and streaming is not cancelled
             while (!task->stream_cancelled)
             {
@@ -869,8 +871,6 @@ void StorageFileLog::threadFunc()
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
     }
-
-    mv_attached.store(false);
 
     // Wait for attached views
     if (!task->stream_cancelled)
