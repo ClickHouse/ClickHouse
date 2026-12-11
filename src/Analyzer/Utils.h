@@ -11,6 +11,7 @@
 
 #include <Columns/IColumn_fwd.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <unordered_map>
@@ -27,6 +28,7 @@ class TableNode;
 using TableNodePtr = std::shared_ptr<TableNode>;
 
 class JoinNode;
+class QueryNode;
 struct Settings;
 
 struct IdentifierResolveScope;
@@ -52,8 +54,8 @@ bool isNameOfGlobalInFunction(const std::string & function_name);
 /// Returns global IN function name for local IN function name
 std::string getGlobalInFunctionNameForLocalInFunctionName(const std::string & function_name);
 
-/// Add unique suffix to names of duplicate columns in block
-void makeUniqueColumnNamesInBlock(Block & block);
+/// Add unique suffix to names of duplicate columns in block, and of those that carry a name in `taken_names`
+void makeUniqueColumnNamesInBlock(Block & block, const NameSet & taken_names = {});
 
 /// Returns true, if node is allowed to be a part of expression
 bool isExpressionNodeType(QueryTreeNodeType node_type);
@@ -80,6 +82,11 @@ bool isCorrelatedQueryOrUnionNode(const QueryTreeNodePtr & node);
 /// A correlated subquery must be evaluated exactly once, so optimizations that clone or
 /// distribute an expression must not do so when the expression contains one.
 bool containsCorrelatedSubquery(const QueryTreeNodePtr & node);
+
+/// Returns the nodes of the clauses of the query other than FROM, PREWHERE and WHERE, not descending into subqueries, and
+/// copies PREWHERE or WHERE when it shares a node with them, so that a rewrite of the filter does not change the other clauses.
+/// With `keep_subqueries`, the copy shares the subqueries of the filter with the original.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(QueryNode & query_node, bool keep_subqueries);
 
 /* Checks, if column source is not registered in scopes that appear
  * before nearest query scope.
@@ -241,11 +248,7 @@ void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const Strin
 
 /// Resolves function node as aggregate function with given name.
 /// Arguments and parameters are taken from the node.
-/// A node that carries a window definition stays a window function.
 void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const String & function_name);
-
-/// Returns the types the arguments of a window function must be cast to before it is resolved.
-DataTypes bindWindowFunctionArgumentTypes(const String & function_name, DataTypes argument_types);
 
 /// Returns single source of expression node.
 /// First element of pair is source node, can be nullptr if there are no sources or multiple sources.
@@ -294,7 +297,9 @@ TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const Names
   */
 TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const TableNodePtr & table_node, const ContextPtr & context);
 
-std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, const ContextPtr & context);
+/// The {database, table} of a parameterized view call `name(...)`: `name` split as `db.view`, or, when that is not a parameterized view
+/// and the call is not compound (`db.view(...)` as written), a view whose own name is `name` in the current database.
+std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, bool is_compound_name, const ContextPtr & context);
 
 /** Does a node or its children have a dependency on column
   * NOT from a specific table expression.

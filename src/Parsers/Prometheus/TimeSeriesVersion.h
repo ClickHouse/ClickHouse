@@ -48,6 +48,17 @@ namespace DB
 ///       `recent_samples_index_granularity_bytes` were introduced, and the defaults of `samples_index_granularity` and
 ///       `recent_samples_index_granularity` changed. Tables of earlier versions stored one sample per row in the columns
 ///       `timestamp` and `value`.
+///  12 - The "samples" and "recent samples" target tables store native histogram samples in the column `histograms` of the same
+///       rows as the float samples: an array of tuples `(timestamp, is_float, counter_reset_hint, schema, zero_threshold, sum,
+///       count_int, zero_count_int, count_float, zero_count_float, positive_int, negative_int, positive_float, negative_float,
+///       custom_values)` sorted by timestamp and merged by `timeSeriesGroupArray`. A histogram is stored as it was sent:
+///       integer and float histograms keep their own count types, the buckets are pairs of the bucket index and the count.
+///       The outer column `histograms` and the setting `native_histogram_bucket_limit` were introduced. Tables of earlier
+///       versions store no histograms.
+///  13 - The "tags" target table stores a row of a time series for each time bucket with samples of the series (the column
+///       `bucket`, the setting `tags_bucket_step_seconds`). An inner "tags" table is partitioned by the month of `bucket`
+///       (the setting `tags_partition_by`) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time
+///       with the `bucket` column, so there is no "time ranges" target table and no `store_time_ranges` setting.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -107,11 +118,20 @@ namespace TimeSeriesVersion
     /// The earlier versions stored one sample per row.
     constexpr UInt64 MIN_WITH_BUCKETED_SAMPLES = 11;
 
+    /// The first version storing native histogram samples in the rows of the "samples" and "recent samples" target tables
+    /// (see the version history above). The earlier versions store no histograms, and a table of an earlier version must not have
+    /// the settings of the histograms: an older server wouldn't understand them.
+    constexpr UInt64 MIN_WITH_NATIVE_HISTOGRAMS = 12;
+
+    /// The first version storing a row per time series and time bucket in the "tags" target table (see the version history above).
+    /// The earlier versions store one row per time series, and versions 8 to 12 can have the "time ranges" target table.
+    constexpr UInt64 MIN_WITH_BUCKETED_TAGS = 13;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 11;
+    constexpr UInt64 LATEST = 13;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -121,8 +141,10 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_DEDUPLICATION_CACHES <= LATEST);
     static_assert(MIN_WITH_TIME_RANGES_TARGET <= LATEST);
     static_assert(MIN_WITH_UTC_PARTITION_KEY <= LATEST);
+    static_assert(MIN_WITH_NATIVE_HISTOGRAMS <= LATEST);
     static_assert(MIN_WITHOUT_EXTERNAL_TARGETS <= LATEST);
     static_assert(MIN_WITH_BUCKETED_SAMPLES <= LATEST);
+    static_assert((MIN_WITH_TIME_RANGES_TARGET <= MIN_WITH_BUCKETED_TAGS) && (MIN_WITH_BUCKETED_TAGS <= LATEST));
     static_assert((MIN_WITH_ID_TYPE_SETTING <= MIN_WITHOUT_ID_SETTINGS) && (MIN_WITHOUT_ID_SETTINGS <= LATEST));
 
     static_assert(MIN_SUPPORTED <= LATEST);

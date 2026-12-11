@@ -25,6 +25,8 @@
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -214,7 +216,7 @@ void SerializationMap::serializeTextImpl(
     const auto & nested_tuple = column_map.getNestedData();
     const auto & offsets = nested_array.getOffsets();
 
-    size_t offset = offsets[row_num - 1];
+    size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
     size_t next_offset = offsets[row_num];
 
     writeChar('{', ostr);
@@ -341,7 +343,7 @@ void SerializationMap::serializeTextHive(const IColumn & column, size_t row_num,
     const auto & nested_tuple = column_map.getNestedData();
     const auto & offsets = nested_array.getOffsets();
 
-    size_t offset = offsets[row_num - 1];
+    size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
     size_t next_offset = offsets[row_num];
 
     const size_t level = settings.hive_text.nesting_level;
@@ -445,7 +447,7 @@ void SerializationMap::serializeTextJSONPretty(const IColumn & column, size_t ro
     const auto & nested_tuple = column_map.getNestedData();
     const auto & offsets = nested_array.getOffsets();
 
-    size_t offset = offsets[row_num - 1];
+    size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
     size_t next_offset = offsets[row_num];
 
     if (offset == next_offset)
@@ -536,7 +538,7 @@ void SerializationMap::serializeTextXML(const IColumn & column, size_t row_num, 
     const auto & column_map = assert_cast<const ColumnMap &>(column);
     const auto & offsets = column_map.getNestedColumn().getOffsets();
 
-    size_t offset = offsets[row_num - 1];
+    size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
     size_t next_offset = offsets[row_num];
 
     const auto & nested_data = column_map.getNestedData();
@@ -651,7 +653,7 @@ struct KeysOrValuesSubcolumnCreator : public ISerialization::ISubcolumnCreator
     }
 
     [[nodiscard]] DataTypePtr create(const DataTypePtr & prev) const override { return nested_creator->create(prev); }
-    [[nodiscard]] ColumnPtr create(const ColumnPtr & prev) const override { return nested_creator->create(prev); }
+    [[nodiscard]] ColumnPtr create(const ColumnPtr & prev, const DataTypePtr & prev_type) const override { return nested_creator->create(prev, prev_type); }
     [[nodiscard]] SerializationPtr create(const SerializationPtr & prev, const DataTypePtr & type) const override
     {
         return SerializationMapKeysOrValues::create(nested_creator->create(prev, type), serialization_version);
@@ -708,7 +710,7 @@ void SerializationMap::enumerateStreams(
         auto array_size_serialization = SerializationNamed::create(SerializationNumber<UInt64>::create(), subcolumn_name, SubstreamType::NamedOffsets);
         auto map_size_serialization = SerializationMapSize::create(array_size_serialization, serialization_version);
         settings.path.back().data = SubstreamData(map_size_serialization)
-            .withType(map_type ? std::make_shared<DataTypeUInt64>() : nullptr)
+            .withType(map_type ? make_intrusive<DataTypeUInt64>() : nullptr)
             .withColumn(map_column ? map_column->getNestedColumn().getOffsetsPtr() : nullptr);
         callback(settings.path);
         settings.path.pop_back();
@@ -1077,7 +1079,7 @@ template <typename KeyColumn, typename ValueColumn, typename IndexColumn>
 void splitMapToBucketsTyped(
     const IColumn & src_keys_col,
     const IColumn & src_values_col,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys_raw,
     std::vector<IColumn *> & dst_values_raw,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
@@ -1132,7 +1134,7 @@ void splitMapToBucketsTyped(
 template <typename KeyColumn, typename ValueColumn>
 void splitMapToBucketsDispatchByIndex(
     const IColumn & src_keys, const IColumn & src_values,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys, std::vector<IColumn *> & dst_values,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
     IColumn & bucket_index_column,
@@ -1153,7 +1155,7 @@ void splitMapToBucketsDispatchByIndex(
 template <typename KeyColumn>
 void splitMapToBucketsDispatchByValue(
     const IColumn & src_keys, const IColumn & src_values,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys, std::vector<IColumn *> & dst_values,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
     IColumn & bucket_index_column,
@@ -1175,7 +1177,7 @@ void splitMapToBucketsDispatchByValue(
 /// for any other type it falls back to the `IColumn` interface (virtual dispatch).
 void splitMapToBucketsDispatch(
     const IColumn & src_keys, const IColumn & src_values,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys, std::vector<IColumn *> & dst_values,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
     IColumn & bucket_index_column,
@@ -1202,12 +1204,12 @@ void collectMapFromBucketsWithOrderImpl(
 
     VectorWithMemoryTracking<ColumnPtr> map_keys_buckets(map_buckets.size());
     VectorWithMemoryTracking<ColumnPtr> map_values_buckets(map_buckets.size());
-    std::vector<const ColumnArray::Offsets *> map_offsets_buckets(map_buckets.size());
+    std::vector<std::optional<ColumnArray::OffsetsView>> map_offsets_buckets(map_buckets.size());
     for (size_t bucket = 0; bucket != map_buckets.size(); ++bucket)
     {
         const auto & nested_column = assert_cast<const ColumnMap &>(*map_buckets[bucket]).getNestedColumn();
         const auto & nested_data = assert_cast<const ColumnTuple &>(nested_column.getData());
-        map_offsets_buckets[bucket] = &nested_column.getOffsets();
+        map_offsets_buckets[bucket] = nested_column.getOffsets();
         map_keys_buckets[bucket] = nested_data.getColumnPtr(0);
         map_values_buckets[bucket] = nested_data.getColumnPtr(1);
     }
@@ -1322,12 +1324,12 @@ void SerializationMap::collectMapFromBuckets(const VectorWithMemoryTracking<Colu
 
     VectorWithMemoryTracking<ColumnPtr> map_keys_buckets(map_buckets.size());
     VectorWithMemoryTracking<ColumnPtr> map_values_buckets(map_buckets.size());
-    std::vector<const ColumnArray::Offsets *> map_offsets_buckets(map_buckets.size());
+    std::vector<std::optional<ColumnArray::OffsetsView>> map_offsets_buckets(map_buckets.size());
     for (size_t bucket = 0; bucket != map_buckets.size(); ++bucket)
     {
         const auto & nested_column = assert_cast<const ColumnMap &>(*map_buckets[bucket]).getNestedColumn();
         const auto & nested_data = assert_cast<const ColumnTuple &>(nested_column.getData());
-        map_offsets_buckets[bucket] = &nested_column.getOffsets();
+        map_offsets_buckets[bucket] = nested_column.getOffsets();
         map_keys_buckets[bucket] = nested_data.getColumnPtr(0);
         map_values_buckets[bucket] = nested_data.getColumnPtr(1);
     }
