@@ -2045,7 +2045,9 @@ UseProjectionsResult optimizeUseAggregateProjections(
         if (!best_candidate && exact_count == 0 && primary_key_count_block.empty())
         {
             /// A top-K read analyzes its ranges with the top-K filter, so it must not get the analysis made here.
-            if (candidates.primary_key_count && optimization_settings.enable_group_by_top_k_optimization && isUnderLimit(stack))
+            /// On a shard the top-K is already set on the aggregation, with no `LIMIT` above it.
+            if (candidates.primary_key_count && optimization_settings.enable_group_by_top_k_optimization
+                && (isUnderLimit(stack) || (aggregating && aggregating->getParams().top_k)))
                 reading->setAnalyzedResult(std::move(analyzed_result_before));
             if (hypothetical)
                 recordHypotheticalOutcome(*hypothetical, result, findCandidate(candidates.real, hypothetical_projection), false);
