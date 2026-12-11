@@ -6,6 +6,13 @@
 namespace DB
 {
 
+namespace ConfigVersionDetail
+{
+
+constinit Holder holder;
+
+}
+
 void replaceLiveConfig(
     Poco::Util::LayeredConfiguration & config,
     const String & label,

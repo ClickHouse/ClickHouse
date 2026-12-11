@@ -26,7 +26,10 @@ struct alignas(CH_CACHE_LINE_SIZE) Holder
     std::atomic<UInt64> version{1};
 };
 
-inline constinit Holder holder;
+/// It is defined in `ConfigVersion.cpp` and not here: an object that is defined in a header is one object per shared
+/// object, not one per process, when the visibility is hidden (`-Wunique-object-duplication`).
+/// `constinit` says that it has no dynamic initialization, so that reading it is a plain load and not a call.
+extern constinit Holder holder;
 
 }
 
