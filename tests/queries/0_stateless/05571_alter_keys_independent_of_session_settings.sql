@@ -155,6 +155,21 @@ SELECT name, sum(rows) FROM system.projection_parts
 WHERE database = currentDatabase() AND table = 't_scalar_subquery_projection' AND active GROUP BY name;
 DROP TABLE t_scalar_subquery_projection;
 
+SELECT '-- Projection sorting key on an if with constant strings, merge after the ALTER';
+DROP TABLE IF EXISTS t_lc_projection;
+-- optimize_if_transform_const_strings_to_lowcardinality makes an if with constant string branches LowCardinality.
+CREATE TABLE t_lc_projection (id UInt64, a UInt64, s String, PROJECTION p (SELECT id, s ORDER BY s))
+ENGINE = ReplacingMergeTree ORDER BY id SETTINGS deduplicate_merge_projection_mode = 'rebuild';
+INSERT INTO t_lc_projection VALUES (1, 0, 'x');
+INSERT INTO t_lc_projection VALUES (2, 1, 'y');
+ALTER TABLE t_lc_projection MODIFY COLUMN s ALIAS if(a = 1, 'fresh', 'old')
+SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0;
+INSERT INTO t_lc_projection (id, a) VALUES (3, 1);
+OPTIMIZE TABLE t_lc_projection FINAL;
+SELECT id, s FROM t_lc_projection ORDER BY id;
+SELECT id FROM mergeTreeProjection(currentDatabase(), t_lc_projection, p) ORDER BY id;
+DROP TABLE t_lc_projection;
+
 SELECT '-- ReplicatedMergeTree projection, INSERT after a comment-only ALTER';
 DROP TABLE IF EXISTS t_cast_projection_replicated;
 CREATE TABLE t_cast_projection_replicated (x Nullable(UInt64), y UInt64, PROJECTION p (SELECT x, y ORDER BY CAST(x, 'UInt32')))

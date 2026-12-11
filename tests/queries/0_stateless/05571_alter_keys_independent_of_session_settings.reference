@@ -46,6 +46,13 @@ p	3
 ['plus(_CAST(\'2020-01-01\', \'Nullable(Date)\'), y)']
 1
 p	3
+-- Projection sorting key on an if with constant strings, merge after the ALTER
+1	old
+2	fresh
+3	fresh
+1
+2
+3
 -- ReplicatedMergeTree projection, INSERT after a comment-only ALTER
 3
 p	3
