@@ -7571,7 +7571,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
     }
 
-    /// The parts of a projection stay sorted by its key, so an ALTER must not change the key of a projection it keeps.
+    /// The parts of a projection stay sorted by its key and hold only the rows of its WHERE, so an ALTER must not change either of a projection it keeps.
     if (!is_secondary_replay)
     {
         const NameSet added_projections = commands.getAddedProjectionNames(old_metadata.projections);
@@ -7579,14 +7579,24 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         {
             if (added_projections.contains(old_projection.name) || !new_metadata.projections.has(old_projection.name))
                 continue;
+            const auto & new_projection = new_metadata.projections.get(old_projection.name);
             const auto & old_key = old_projection.metadata->getSortingKey();
-            const auto & new_key = new_metadata.projections.get(old_projection.name).metadata->getSortingKey();
+            const auto & new_key = new_projection.metadata->getSortingKey();
             if (old_key.column_names != new_key.column_names)
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                     "Cannot ALTER table {}: it changes the sorting key of projection {} from ({}) to ({}), "
                     "while the existing parts of the projection are sorted by the old key. Drop the projection first",
                     getStorageID().getNameForLogs(), backQuoteIfNeed(old_projection.name),
                     old_key.expression_list_ast->formatForErrorMessage(), new_key.expression_list_ast->formatForErrorMessage());
+
+            const auto & old_where = old_projection.where_clause_ast;
+            const auto & new_where = new_projection.where_clause_ast;
+            if (old_where && new_where && old_where->getTreeHash(/*ignore_aliases=*/ true) != new_where->getTreeHash(/*ignore_aliases=*/ true))
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "Cannot ALTER table {}: it changes the WHERE of projection {} from ({}) to ({}), "
+                    "while the existing parts of the projection hold only the rows of the old WHERE. Drop the projection first",
+                    getStorageID().getNameForLogs(), backQuoteIfNeed(old_projection.name),
+                    old_where->formatForErrorMessage(), new_where->formatForErrorMessage());
         }
     }
 
