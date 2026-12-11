@@ -2,11 +2,8 @@
 
 # The setting `deduplicate_strings_on_read` makes the MergeTree readers return a String column
 # as a ColumnReplicated with the repeated values stored once. It must not change the result of any query,
-# so the same queries are run with and without it, for both serializations of String and both part formats.
-
-CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=../shell_config.sh
-. "$CURDIR"/../shell_config.sh
+# so the same queries are run with and without it. Each test that sources this file does it for one
+# serialization of String and one part format, so that no test runs too long in the sanitizer builds.
 
 QUERIES="
 SELECT count(), sum(cityHash64(repeated)), sum(cityHash64(runs)), sum(cityHash64(mostly_empty)), sum(cityHash64(unique)), sum(cityHash64(switching)) FROM t;
@@ -35,7 +32,7 @@ SELECT count(), max(length(value)), sum(cityHash64(value)) FROM long_values;
 SELECT substring(value, 1, 5), length(value), count() FROM long_values GROUP BY ALL ORDER BY ALL;
 "
 
-function test()
+function test_deduplicate_strings_on_read()
 {
     local serialization=$1
     local min_bytes_for_wide_part=$2
@@ -104,7 +101,7 @@ function test()
         SETTINGS index_granularity = 8192, min_bytes_for_wide_part = $min_bytes_for_wide_part, min_rows_for_wide_part = 0,
             string_serialization_version = '$serialization', serialization_info_version = 'with_types';
 
-        INSERT INTO unique_values SELECT number, 'unique_' || toString(number) FROM numbers(300000);
+        INSERT INTO unique_values SELECT number, 'unique_' || toString(number) FROM numbers(150000);
 
         -- Rows to merge at the time of the query. The deduplication is not applied to queries with FINAL.
         CREATE TABLE replacing (id UInt64, repeated String, version String)
@@ -122,18 +119,8 @@ function test()
     plain=$($CLICKHOUSE_CLIENT --deduplicate_strings_on_read 0 --query "$QUERIES" 2>&1)
     deduplicated=$($CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_min_compression_ratio 0 --query "$QUERIES" 2>&1)
 
-    # The results do not depend on the serialization and on the part format either, so they are printed once.
-    if [ -z "$REFERENCE" ]
-    then
-        REFERENCE=$plain
-        echo "$plain"
-    elif [ "$plain" == "$REFERENCE" ]
-    then
-        echo "The results are the same as of the first variant"
-    else
-        echo "The results differ from the first variant"
-        diff <(echo "$REFERENCE") <(echo "$plain")
-    fi
+    # The results do not depend on the serialization and on the part format either.
+    echo "$plain"
 
     if [ "$plain" == "$deduplicated" ]
     then
@@ -161,10 +148,10 @@ function test()
 
     # When the values turn out to be different, the match finder is given up in the middle of a block as well,
     # not only for the next blocks: 65536 values are enough to find it out, and the batch that is being read finishes.
-    # (Otherwise all the 300000 values of the block go through the match finder.)
+    # (Otherwise all the 150000 values of the block go through the match finder.)
     $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_min_compression_ratio 0 \
         --use_columns_cache 0 --optimize_functions_to_subcolumns 0 --max_threads 1 \
-        --max_block_size 300000 --preferred_block_size_bytes 0 \
+        --max_block_size 150000 --preferred_block_size_bytes 0 \
         --print-profile-events --profile-events-delay-ms=-1 \
         --query "SELECT sum(cityHash64(value)) FROM unique_values FORMAT Null" 2>&1 \
         | grep -o -e 'StringDeduplicationValuesRead: [0-9]*' -e Exception | sort -u \
@@ -204,10 +191,3 @@ function test()
         DROP TABLE copy;
     "
 }
-
-REFERENCE=""
-
-test single_stream 0
-test with_size_stream 0
-test single_stream 1000000000000
-test with_size_stream 1000000000000
