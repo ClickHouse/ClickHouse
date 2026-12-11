@@ -1826,7 +1826,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
             /// already popped it and `removeIdleThreadNoLock` is a no-op.
             while (parent_pool.jobs.empty()
                 && !initial_job
-                && !returns_when_idle
+                && (!returns_when_idle || parent_pool.waiting_schedulers > 0)
                 && !parent_pool.finished
                 && parent_pool.threads.size() <= parent_pool.threadsToKeepNoLock())
             {
@@ -1841,10 +1841,14 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                 /// up. The slot is taken and the worker is linked into `IdleGlobalSlotHolders` under its mutex,
                 /// and the global pool queues a job and then evicts an idle worker under that mutex too. So
                 /// either the worker sees the queued job here, or the global pool sees the worker to evict.
+                ///
+                /// A worker that returns when idle waits only for the schedulers that are waiting for a slot of this
+                /// pool: each of them is about to add a job. It takes no slot of the global pool for that, as a busy
+                /// worker, because the wait is short.
                 bool linked_as_slot_holder = false;
                 if constexpr (!std::is_same_v<Thread, GlobalThreadType>)
                 {
-                    if (global_slots_for_idle)
+                    if (global_slots_for_idle && !returns_when_idle)
                     {
                         auto & holders = getIdleGlobalSlotHolders();
                         lockIdleGlobalSlotHolders(holders);
@@ -1882,6 +1886,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                         || initial_job
                         || !parent_pool.jobs.empty()
                         || parent_pool.finished
+                        || (returns_when_idle && parent_pool.waiting_schedulers == 0)
                         || parent_pool.threads.size() > parent_pool.threadsToKeepNoLock();
                 };
 
