@@ -49,6 +49,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -786,6 +787,125 @@ TEST_P(CoordinationTest, SnapshotableHashMapOverlappingViews)
     EXPECT_EQ(map.size(), 1);
     EXPECT_EQ(map.listSize(), 1);
     EXPECT_EQ(map.getValue("/c"), 30);
+}
+
+/// The prefetch functions are hints: they must change nothing and must not disturb lookups,
+/// whatever the state of the table is.
+TEST_P(CoordinationTest, SnapshotableHashMapPrefetchLookups)
+{
+    using Table = DB::SnapshotableHashTable<IntNode>;
+    Table map;
+
+    std::mt19937_64 rng(42);
+    std::set<std::string> used_keys;
+    auto random_key = [&]
+    {
+        static constexpr std::string_view alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_";
+        while (true)
+        {
+            std::string key = "/k/";
+            const size_t length = 1 + rng() % 40;
+            for (size_t i = 0; i < length; ++i)
+                key += alphabet[rng() % alphabet.size()];
+            if (used_keys.insert(key).second)
+                return key;
+        }
+    };
+
+    std::vector<std::string> keys;
+    keys.emplace_back("/");
+    used_keys.insert("/");
+    while (keys.size() < 10000)
+        keys.push_back(random_key());
+
+    std::vector<std::string> probe_keys = keys;
+    for (size_t i = 0; i < 1000; ++i)
+        probe_keys.push_back(random_key()); /// never inserted
+
+    auto snapshot = [](const Table & table)
+    {
+        std::vector<std::pair<std::string, int>> result;
+        for (const auto & elem : table)
+            result.emplace_back(std::string(elem.key), elem.value.value);
+        return result;
+    };
+
+    /// Checks `find` with the precomputed hash, runs both prefetch stages for every probe key
+    /// and checks that the table did not change.
+    auto check_round = [&](const Table & table)
+    {
+        const auto size_before = table.size();
+        const auto list_size_before = table.listSize();
+        const auto content_before = snapshot(table);
+
+        for (const auto & key : probe_keys)
+            EXPECT_TRUE(table.find(key, table.hash(key)) == table.find(key)) << key;
+
+        for (const auto & key : probe_keys)
+            table.prefetchCell(table.hash(key));
+        for (const auto & key : probe_keys)
+            table.prefetchCellTargets(table.hash(key));
+        /// A stage can also run without the previous one.
+        for (const auto & key : probe_keys)
+            table.prefetchCellTargets(table.hash(key));
+
+        for (const auto & key : probe_keys)
+            EXPECT_TRUE(table.find(key, table.hash(key)) == table.find(key)) << key;
+
+        EXPECT_EQ(table.size(), size_before);
+        EXPECT_EQ(table.listSize(), list_size_before);
+        EXPECT_TRUE(snapshot(table) == content_before);
+    };
+
+    /// Empty table.
+    check_round(map);
+
+    /// Full table: 10000 keys in a table of this size have many home-cell collisions.
+    for (size_t i = 0; i < keys.size(); ++i)
+        EXPECT_TRUE(map.insert(keys[i], static_cast<int>(i)).second);
+    EXPECT_EQ(map.size(), keys.size());
+    check_round(map);
+    for (size_t i = 0; i < keys.size(); ++i)
+        EXPECT_TRUE(map.find(keys[i], map.hash(keys[i])) != map.end());
+
+    /// Erase half of the keys. The probe keys include the erased ones.
+    std::vector<std::string> live_keys;
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        if (i % 2 == 0)
+            live_keys.push_back(keys[i]);
+        else
+            EXPECT_TRUE(map.erase(keys[i]));
+    }
+    EXPECT_EQ(map.size(), live_keys.size());
+    check_round(map);
+
+    /// Insert enough keys to rehash the table.
+    for (size_t i = 0; i < 30000; ++i)
+    {
+        std::string key = random_key();
+        EXPECT_TRUE(map.insert(key, static_cast<int>(i)).second);
+        probe_keys.push_back(key);
+        live_keys.push_back(std::move(key));
+    }
+    EXPECT_EQ(map.size(), live_keys.size());
+    check_round(map);
+
+    /// An outstanding read view: updates copy the elements, erases keep them in the list.
+    auto view = map.issueReadView();
+    for (size_t i = 0; i < live_keys.size(); ++i)
+    {
+        if (i % 7 == 0)
+            map.updateValue(live_keys[i], [](IntNode & value) { value = value.value + 1; });
+        else if (i % 7 == 1)
+            EXPECT_TRUE(map.erase(live_keys[i]));
+    }
+    EXPECT_GT(map.listSize(), map.size());
+    check_round(map);
+
+    map.retireReadView(std::move(view));
+    EXPECT_EQ(map.listSize(), map.size());
+    check_round(map);
 }
 
 TEST_P(CoordinationTestWithCompression, TestStorageSnapshotSimple)

@@ -1,9 +1,12 @@
 #pragma once
 #include <Common/HashTable/HashMap.h>
+#include <Common/HashTable/Prefetching.h>
 #include <Common/ArenaUtils.h>
+#include <Common/CacheLine.h>
 #include <Common/logger_useful.h>
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <iterator>
 #include <list>
 #include <memory>
@@ -97,7 +100,17 @@ private:
     using ListElem = ListNode<V>;
     using List = std::list<ListElem>;
     using Mapped = typename List::iterator;
-    using IndexMap = HashMap<std::string_view, Mapped>;
+
+    /// `HashMap` that also gives the home cell of a hash: the cell where the lookup of a key with this hash
+    /// starts. (With linear probing, a key can also be in a later cell.)
+    class IndexMap : public HashMap<std::string_view, Mapped>
+    {
+    public:
+        using Base = HashMap<std::string_view, Mapped>;
+        using Base::Base;
+
+        const typename Base::cell_type & homeCell(size_t hash_value) const { return this->buf[this->grower.place(hash_value)]; }
+    };
 
     List list;
     IndexMap map;
@@ -456,6 +469,36 @@ public:
     }
 
 
+    /// Hash of `key`, for `find(key, hash_value)`, `prefetchCell` and `prefetchCellTargets`.
+    size_t hash(std::string_view key) const { return map.hash(key); }
+
+    /// Same as `find(key)`, with the precomputed `hash_value` = `hash(key)`.
+    const_iterator find(std::string_view key, size_t hash_value) const
+    {
+        auto map_it = map.find(key, hash_value);
+        if (map_it != map.end())
+            return map_it->getMapped();
+        return list.end();
+    }
+
+    /// Prefetches the home cell of `hash_value`. Reads no memory.
+    void prefetchCell(size_t hash_value) const { map.prefetchByHash(hash_value); }
+
+    /// Reads the home cell of `hash_value` and, if it is not empty, prefetches the key that it points to
+    /// and the value of its list element. Call `prefetchCell` some time before, otherwise this read is the
+    /// cache miss that the prefetching is meant to hide. It compares no keys: if the home cell holds another
+    /// key (a collision), it prefetches that key and value, which only wastes a little work.
+    void prefetchCellTargets(size_t hash_value) const
+    {
+        /// `Cell::State` is a protected base of the hash table, so the cell cannot be asked directly.
+        if (map.isEmptyCell(hash_value))
+            return;
+        const auto & cell = map.homeCell(hash_value);
+        const std::string_view key = cell.getKey();
+        prefetchRange(key.data(), key.size());
+        prefetchRange(&cell.getMapped()->value, sizeof(V));
+    }
+
     const V & getValue(std::string_view key) const
     {
         auto it = map.find(key);
@@ -465,6 +508,15 @@ public:
     }
 
 private:
+    /// Prefetches every cache line of `[begin, begin + size)`.
+    static void prefetchRange(const void * begin, size_t size)
+    {
+        const uintptr_t first = reinterpret_cast<uintptr_t>(begin) & ~(uintptr_t{CH_CACHE_LINE_SIZE} - 1);
+        const uintptr_t last = reinterpret_cast<uintptr_t>(begin) + size;
+        for (uintptr_t line = first; line < last; line += CH_CACHE_LINE_SIZE)
+            prefetchAddress(reinterpret_cast<const void *>(line));
+    }
+
     void clearStaleNodes() noexcept
     {
         chassert(outstanding.empty());
