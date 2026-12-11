@@ -6,21 +6,29 @@
 #include <base/defines.h>
 #include <base/types.h>
 
-#include <AggregateFunctions/TimeSeries/KahanBabuskaNeumaierSum.h>
+#include <IO/WriteHelpers.h>
+#include <IO/ReadHelpers.h>
 
+#include <AggregateFunctions/TimeSeries/KahanBabuskaNeumaierSum.h>
+#include <Common/Exception.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
 
 /// The class calculates the mean of floating-point values whose sum may not fit into `Float64`. It keeps a compensated
 /// sum while the sum is finite, and from the first addition that would make it infinite it keeps the mean instead,
 /// so the mean of large values is not lost to an overflow. Prometheus calculates a mean the same way.
 class KahanBabuskaNeumaierMean
 {
-    enum class State
+    enum class State : UInt8
     {
         /// `accumulated` is the sum of the values.
-        Sum,
+        Sum = 0,
         /// `accumulated` is the mean of the values.
         Mean,
     };
@@ -115,6 +123,34 @@ public:
             return accumulated.get();
         else
             return accumulated.get() / static_cast<Float64>(count);
+    }
+
+    /// Writes the accumulator, so that `deserialize` restores it exactly.
+    void serialize(WriteBuffer & buf) const
+    {
+        accumulated.serialize(buf);
+        writeBinaryLittleEndian(count, buf);
+        writeBinaryLittleEndian(static_cast<UInt8>(state), buf);
+    }
+
+    /// Replaces the accumulator with the one written by `serialize`. Throws if the data cannot come from `serialize`.
+    void deserialize(ReadBuffer & buf)
+    {
+        accumulated.deserialize(buf);
+        readBinaryLittleEndian(count, buf);
+
+        UInt8 state_value = 0;
+        readBinaryLittleEndian(state_value, buf);
+
+        if (state_value != static_cast<UInt8>(State::Sum) && state_value != static_cast<UInt8>(State::Mean))
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Cannot deserialize a mean: unknown state {}", static_cast<UInt32>(state_value));
+
+        state = static_cast<State>(state_value);
+
+        /// A mean of no values is not possible.
+        if (state == State::Mean && count == 0)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize a mean: it holds no values");
     }
 };
 

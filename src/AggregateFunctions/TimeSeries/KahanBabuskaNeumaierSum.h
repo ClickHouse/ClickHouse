@@ -4,6 +4,8 @@
 
 #include <base/types.h>
 
+#include <IO/WriteHelpers.h>
+#include <IO/ReadHelpers.h>
 
 namespace DB
 {
@@ -45,6 +47,21 @@ struct KahanBabuskaNeumaierSum
 
     /// The result: the sum corrected by the collected rounding errors.
     [[nodiscard]] Float64 get() const { return sum + compensation; }
+
+    /// Serilase the state into a buffer.
+    void serialize(WriteBuffer & buf) const
+    {
+        writeBinaryLittleEndian(sum, buf);
+        writeBinaryLittleEndian(compensation, buf);
+    }
+
+    /// Deserialize the state from a buffer.
+    void deserialize(ReadBuffer & buf)
+    {
+        readBinaryLittleEndian(sum, buf);
+        readBinaryLittleEndian(compensation, buf);
+    }
+
 };
 
 }
