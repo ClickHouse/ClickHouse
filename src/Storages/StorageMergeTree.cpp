@@ -7341,7 +7341,11 @@ void StorageMergeTree::restoreDataFromBackup(RestorerFromBackup & restorer, cons
     /// object storage prefix under `leader_election` — long before `attachRestoredParts`
     /// publishes anything. Without this check a follower could write the whole backup into
     /// another node's shared prefix and be rejected only at the final publish.
-    assertNotReadonly();
+    /// Only the leadership half of `assertNotReadonly` is checked here: `table_readonly` is
+    /// checked by `restoreDataFromBackupAtEpoch`, which admits a read-only table that the
+    /// `RESTORE` itself has created (`create_table = 'create'`).
+    if (leader_election_ptr)
+        leader_election_ptr->assertIsLeaderAndWritable();
 
     /// The epoch is fixed here and threaded through every stage (`RestoredPartsHolder`): the
     /// backup metadata reads and the non-empty-table check in `restoreDataFromBackupAtEpoch`
