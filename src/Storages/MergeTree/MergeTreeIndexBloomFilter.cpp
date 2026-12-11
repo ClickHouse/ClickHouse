@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <IO/ReadBufferFromString.h>
@@ -194,7 +195,7 @@ ColumnWithTypeAndName getPreparedSetInfo(const ConstSetPtr & prepared_set)
 
         set_elements.emplace_back(set_element->convertToFullColumnIfConst());
 
-    return {ColumnTuple::create(set_elements), std::make_shared<DataTypeTuple>(prepared_set->getElementsTypes()), "dummy"};
+    return {ColumnTuple::create(set_elements), make_intrusive<DataTypeTuple>(prepared_set->getElementsTypes()), "dummy"};
 }
 
 bool hashMatchesFilter(const BloomFilterPtr& bloom_filter, UInt64 hash, size_t hash_functions)
@@ -223,7 +224,7 @@ bool maybeTrueOnBloomFilter(const IColumn * hash_column, const BloomFilterPtr & 
                                  hash_functions);
     }
 
-    const ColumnUInt64::Container & hashes = non_const_column->getData();
+    ColumnUInt64::ContainerView hashes = non_const_column->getData();
 
     if (match_all)
     {
@@ -596,7 +597,7 @@ std::optional<MapIndexInfo> tryParseMapSubcolumn(
 
     auto key_column = key_type->createColumn();
     ReadBufferFromString buf(serialized_key);
-    key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, FormatSettings());
+    key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
 
     Field key_field;
     key_column->get(0, key_field);
@@ -791,7 +792,17 @@ bool MergeTreeIndexConditionBloomFilter::extractAtomFromTree(const RPNBuilderTre
         }
     }
 
-    return traverseFunction(node, out, nullptr /*parent*/);
+    if (traverseFunction(node, out, nullptr /*parent*/))
+        return true;
+
+    /// A 0/1 function used as the predicate selects the same rows as `f = 1`, e.g. `has(arr, 'x')` with `INDEX i has(arr, 'x')`.
+    if (node.isFunction() && node.toFunctionNode().getFunctionBase()->isBooleanValued())
+    {
+        out = RPNElement();
+        return traverseTreeEquals("equals", node, make_intrusive<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr);
+    }
+
+    return false;
 }
 
 namespace
@@ -857,7 +868,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
     {
         auto arg = function.getArgumentAt(0);
         if (isString(removeNullable(removeLowCardinality(arg.getDAGNode()->result_type))))
-            return traverseTreeEquals("equals", arg, std::make_shared<DataTypeString>(), Field(String()), out, nullptr);
+            return traverseTreeEquals("equals", arg, make_intrusive<DataTypeString>(), Field(String()), out, nullptr);
     }
 
     if (arguments_size != 2)
@@ -1016,6 +1027,14 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
         if ((function_name == "in" || function_name == "globalIn")
             && setHasEmptyArray(index_type, converted_column, row_size))
             return false;
+
+        /// `IN` matches `-0.` and `0.` as equal (the set holds only `0.`), but the index stores the hash of
+        /// the original representation, so a granule with only `-0.` would be skipped. Do not use the index then.
+        /// Check the set elements before the conversion as well: a zero converted to a `String` index type is `'0'`,
+        /// while `IN` compares in the type of the set, where the stored `'-0'` is equal to it.
+        for (size_t i = 0; i < row_size; ++i)
+            if (anyFieldSatisfies((*column)[i], isFloatZeroField) || anyFieldSatisfies((*converted_column)[i], isFloatZeroField))
+                return false;
 
         out.predicate.emplace_back(std::make_pair(position, BloomFilterHash::hashWithColumn(index_type, converted_column, 0, row_size)));
 
@@ -1860,7 +1879,7 @@ MergeTreeIndexPtr bloomFilterIndexCreator(
         std::move(metadata_snapshot), index, bits_per_row_and_size_of_hash_functions.first, bits_per_row_and_size_of_hash_functions.second);
 }
 
-void bloomFilterIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & /*settings*/)
+void bloomFilterIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & /*settings*/)
 {
     assertIndexColumnsType(index.sample_block);
 
@@ -1870,7 +1889,7 @@ void bloomFilterIndexValidator(const IndexDescription & index, bool attach, cons
     /// mutation of the table, and the natural recovery - `DROP INDEX` - is refused while one of those
     /// failed mutations is pending. Reject it here, like a nested array already is. Not on `ATTACH`:
     /// a table created before this check must still load, so that its index can be dropped.
-    if (!attach)
+    if (!is_stored_definition)
     {
         for (const auto & type : index.sample_block.getDataTypes())
         {
@@ -1882,7 +1901,7 @@ void bloomFilterIndexValidator(const IndexDescription & index, bool attach, cons
 
     if (index.arguments && index.arguments->children.size() > 1)
     {
-        if (!attach) /// This is for backward compatibility.
+        if (!is_stored_definition) /// This is for backward compatibility.
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "BloomFilter index cannot have more than one parameter.");
     }
 
@@ -1890,7 +1909,7 @@ void bloomFilterIndexValidator(const IndexDescription & index, bool attach, cons
     {
         auto argument = getFieldFromIndexArgumentAST(index.arguments->children[0]);
 
-        if (!attach && (argument.getType() != Field::Types::Float64 || argument.safeGet<Float64>() < 0 || argument.safeGet<Float64>() > 1))
+        if (!is_stored_definition && (argument.getType() != Field::Types::Float64 || argument.safeGet<Float64>() < 0 || argument.safeGet<Float64>() > 1))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The BloomFilter false positive must be a double number between 0 and 1.");
     }
 }
