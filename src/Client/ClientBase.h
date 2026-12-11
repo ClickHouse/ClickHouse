@@ -12,6 +12,7 @@
 #include <Common/QueryFuzzer.h>
 #include <Common/ShellCommand.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/ExternalTable.h>
 #include <Core/Field.h>
 #include <Interpreters/Context.h>
@@ -302,6 +303,20 @@ protected:
     /// chosen with `? model`.
     void forgetAIProvider();
 
+    /// Whether the `?` command has an AI provider to use without one being set up first: the
+    /// agent of this session exists already, or a provider is set in the client configuration,
+    /// was chosen with `? login` (in this session, or in an earlier one and saved), or has its
+    /// credential in the environment. The server is not asked whether its `aiGenerate` function
+    /// can be used, so that one counts only once the agent uses it.
+    bool aiProviderIsSetUp();
+
+    /// Called after an input of the SQL mode was processed: when it has failed, tell how to have
+    /// the AI agent fix it (`? fix`), and how to set the agent up first when it has no provider
+    /// to use (`? login`). `context_seqno_before_input` is `QueryContextBuffer::latestSeqno` as it
+    /// was before the input: the hint is shown only for a failure that the context of the agent
+    /// holds as the last query of the user, which is the query that `? fix` is about.
+    void suggestAIFix(UInt64 context_seqno_before_input);
+
     /// `? model`: let the user choose the model of the AI agent among the ones the provider lists
     /// for the credential. With `name_part` (`? model <name>`), the model of that name is set, or
     /// the choice is among the models with it in their names; when the models cannot be listed,
@@ -397,9 +412,9 @@ protected:
     void recordErrorForAIContext(std::string_view query_or_input, const ASTPtr & parsed_query);
 
     /// Make the error of a query that the AI agent runs without asking the user safe to print: its
-    /// message is chosen by the model as much as the result is (`throwIf(1, <escape sequence>)`), and
-    /// `processError` writes it to the terminal as it is. Called after the error is recorded into the
-    /// AI context, so the model still sees the message unchanged.
+    /// message is chosen by the model (`throwIf(1, <escape sequence>)`), and `processError` writes
+    /// it to the terminal as it is. Called after the error is recorded into the AI context, so the
+    /// model still sees the message unchanged.
     void sanitizeErrorOfUnconfirmedAIQuery();
 
     /// The same, for a query that failed to parse. In interactive mode the parse error is only
@@ -467,6 +482,9 @@ protected:
 
     /// Used to check certain things that are considered unsafe for the embedded client
     virtual bool isEmbeeddedClient() const = 0;
+
+    /// Throws if `pager_command` is not empty on a platform where a pager cannot be started.
+    static void checkPagerIsSupported(const String & pager_command);
 
     /// The setting that the `--format` option and the `format` config key are mirrored into.
     /// In `clickhouse-local`, `--format` has always set both the default input and the default output
@@ -682,9 +700,6 @@ protected:
 
     /// The user can specify to redirect query output to a file.
     std::unique_ptr<WriteBuffer> out_file_buf;
-    /// Makes the control characters in the output of a query the AI agent runs without asking the
-    /// user visible, see `initOutputFormat`. It wraps `std_out_wrapper`, and `out_file_buf` wraps it.
-    std::unique_ptr<WriteBuffer> sanitizing_out_buf;
     std::shared_ptr<IOutputFormat> output_format;
 
     /// The user could specify special file for server logs (stderr by default)
@@ -849,6 +864,8 @@ protected:
     std::string ai_environment_variable;
     /// Where the requests to the AI provider go, when it is not its default endpoint
     std::string ai_base_url;
+    /// The AWS Region of the AI provider, when it is Amazon Bedrock
+    std::string ai_aws_region;
     /// The provider chosen with `? login` in this session, whether it was saved or not. Like a
     /// saved one, it is used when the client configuration does not select a provider.
     std::optional<AIConfiguration> ai_session_provider;
@@ -880,9 +897,9 @@ protected:
     /// The interactive setup was offered in this session because no provider is configured.
     /// It is offered by itself once: after that, `? login` runs it.
     bool ai_provider_setup_offered = false;
-    /// The environment variable of another provider whose API key is also set but not used
-    /// (e.g. "ANTHROPIC_API_KEY" when both it and OPENAI_API_KEY are present)
-    std::string ai_unused_environment_key;
+    /// The environment variables of the other providers whose credentials are also set but
+    /// not used (e.g. "ANTHROPIC_API_KEY" when both it and OPENAI_API_KEY are present)
+    VectorWithMemoryTracking<std::string> ai_unused_environment_keys;
     /// Set while the AI agent runs a query through the normal query path, so the
     /// query context buffer can attribute the entry to the agent
     bool ai_running_query = false;

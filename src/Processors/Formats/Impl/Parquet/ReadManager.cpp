@@ -919,7 +919,8 @@ void ReadManager::scheduleTasksIfNeeded(ReadStage stage_idx)
                   magic_enum::enum_name(stage_idx), tasks.size(), std::min(tasks.size(), limits.parsing_threads) + 1);
 
         /// Group tiny tasks into batches to reduce scheduling overhead.
-        /// TODO [parquet]: Try removing this (along with cost_estimate_bytes field).
+        /// Batching also caps the number of jobs per stage and sets the ColumnData read-ahead depth.
+        /// Removing it was faster on big local reads but slower with many tiny tasks and on object storage.
         VectorWithMemoryTracking<std::function<void()>> funcs;
         funcs.reserve(std::min(tasks.size(), limits.parsing_threads) + 1);
         size_t bytes_per_batch = size_t(diff.by_stage[size_t(stage_idx)]) / limits.parsing_threads;
@@ -1349,7 +1350,7 @@ void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
 
         switch (task.stage)
         {
-            case ReadStage::BloomFilterHeader: /// TODO [parquet]: do all columns in one task
+            case ReadStage::BloomFilterHeader:
                 reader.processBloomFilterHeader(column, column_info);
                 column.bloom_filter_header_prefetch.reset(&diff);
                 break;

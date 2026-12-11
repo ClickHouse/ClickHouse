@@ -8,6 +8,9 @@
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeString.h>
 
+#include <fmt/format.h>
+
+#include <algorithm>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -33,8 +36,8 @@ struct MockTransportRecord
 class MockTransport : public IAIAgentTransport
 {
 public:
-    MockTransport(std::vector<AIAgentStep> steps_, std::shared_ptr<MockTransportRecord> record_)
-        : steps(std::move(steps_)), record(std::move(record_))
+    MockTransport(std::vector<AIAgentStep> steps_, std::shared_ptr<MockTransportRecord> record_, bool binds_reasoning_ = false)
+        : steps(std::move(steps_)), record(std::move(record_)), binds_reasoning(binds_reasoning_)
     {
     }
 
@@ -58,10 +61,12 @@ public:
     [[nodiscard]] String getModel() const override { return model; }
     void setModel(const String & model_) override { model = model_; }
     [[nodiscard]] AIModelList listModels() override { return {}; }
+    [[nodiscard]] bool bindsReasoningToConversation() const override { return binds_reasoning; }
 
 private:
     std::vector<AIAgentStep> steps;
     std::shared_ptr<MockTransportRecord> record;
+    bool binds_reasoning;
     size_t next = 0;
     String model;
 };
@@ -134,12 +139,19 @@ struct AgentWithMock
     /// By default the hooks are empty: the tools fail with an error result when called, which is
     /// fine for the tests that do not care - the agent loop treats it as an application-level
     /// tool failure.
-    explicit AgentWithMock(std::vector<AIAgentStep> steps, const AIAgentHooks & hooks = {}, size_t max_steps = 4)
+    /// `binds_reasoning` makes the transport one of a provider that ties the reasoning of a turn
+    /// to the conversation (see `IAIAgentTransport::bindsReasoningToConversation`).
+    explicit AgentWithMock(std::vector<AIAgentStep> steps, const AIAgentHooks & hooks = {}, size_t max_steps = 4, bool binds_reasoning = false)
     {
         AIConfiguration config;
         config.max_steps = max_steps;
         agent = std::make_unique<AIAgent>(
-            config, std::make_unique<MockTransport>(std::move(steps), transport), hooks, buffer, output, /*use_colors=*/ false);
+            config,
+            std::make_unique<MockTransport>(std::move(steps), transport, binds_reasoning),
+            hooks,
+            buffer,
+            output,
+            /*use_colors=*/ false);
     }
 };
 
@@ -585,6 +597,58 @@ TEST(AIAgent, ProviderPartsCountInTheByteBudgetAndAreGivenUpAsAWhole)
     EXPECT_EQ(partKinds(last[last.size() - 2]), "ptpc");
 }
 
+TEST(AIAgent, ReasoningTiedToTheConversationIsGivenUpWhenTheOldestTurnIsDropped)
+{
+    /// Twenty turns of four messages each fill the message count cap, and the question of the
+    /// next one makes the agent drop the first turn. A provider can tie the reasoning of a turn
+    /// to every message before it: all of the reasoning that the conversation has is invalid
+    /// then, and it is not sent. The reasoning of the steps that follow is made from the
+    /// conversation as it is now, and is sent. For another provider nothing changes: the turns
+    /// that stay keep their parts.
+    const size_t turns = 21;
+
+    const auto steps_with_provider_parts = [](const ai::Messages & messages)
+    {
+        return std::ranges::count_if(
+            messages, [](const ai::Message & message) { return partKinds(message).contains('p'); });
+    };
+
+    for (const bool binds_reasoning : {false, true})
+    {
+        SCOPED_TRACE(binds_reasoning);
+
+        std::vector<AIAgentStep> steps;
+        for (size_t turn = 0; turn < turns; ++turn)
+        {
+            steps.push_back(providerToolCallStep("list_databases"));
+            steps.push_back(textStep("done"));
+        }
+
+        AgentWithMock harness(steps, {}, /*max_steps=*/ 4, binds_reasoning);
+        for (size_t turn = 0; turn < turns; ++turn)
+            harness.agent->chat(fmt::format("question {}", turn));
+
+        /// Two model calls for a turn: the question, and the result of the tool call.
+        const auto & conversations = harness.transport->conversations;
+        ASSERT_EQ(conversations.size(), 2 * turns);
+
+        /// Up to the last turn nothing is dropped, and every step that called a tool has its parts.
+        const auto & before = conversations[2 * turns - 3];
+        EXPECT_EQ(firstUserText(before), "question 0");
+        EXPECT_EQ(steps_with_provider_parts(before), 20);
+
+        const auto & question = conversations[2 * turns - 2];
+        EXPECT_EQ(firstUserText(question), "question 1");
+        EXPECT_EQ(steps_with_provider_parts(question), binds_reasoning ? 0 : 19);
+
+        const auto & result = conversations[2 * turns - 1];
+        EXPECT_EQ(firstUserText(result), "question 1");
+        EXPECT_EQ(steps_with_provider_parts(result), binds_reasoning ? 1 : 20);
+        ASSERT_GE(result.size(), 2u);
+        EXPECT_EQ(partKinds(result[result.size() - 2]), "ptpc");
+    }
+}
+
 TEST(AIAgent, MessageCountCapKeepsTheCurrentTurn)
 {
     /// More than forty tool rounds in one turn make more messages than the count cap allows, with
@@ -985,7 +1049,7 @@ TEST(AIAgent, RecentQueryContextDoesNotCrowdOutTheQuestion)
     auto values = ColumnString::create();
     for (size_t row = 0; row < 2 * QueryContextBuffer::head_rows; ++row)
         values->insert(String(QueryContextBuffer::max_line_bytes, '&'));
-    Block result{ColumnWithTypeAndName{std::move(values), std::make_shared<DataTypeString>(), "value"}};
+    Block result{ColumnWithTypeAndName{std::move(values), DB::make_intrusive<DataTypeString>(), "value"}};
 
     for (size_t i = 0; i < QueryContextBuffer::max_entries; ++i)
     {
