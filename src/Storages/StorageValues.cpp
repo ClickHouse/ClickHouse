@@ -85,7 +85,7 @@ Pipe StorageValues::read(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} is not found in the data of table {}", name, getStorageID().getNameForLogs());
 
             const auto * column_node = dag.getOutputs()[pipe_header.getPositionByName(column.getNameInStorage())];
-            auto subcolumn_name_type = std::make_shared<DataTypeString>();
+            auto subcolumn_name_type = make_intrusive<DataTypeString>();
             auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, column.getSubcolumnName());
             const auto & subcolumn_name_node = dag.addColumn(std::move(subcolumn_name_column), std::move(subcolumn_name_type), column.getSubcolumnName());
 
@@ -112,6 +112,13 @@ Pipe StorageValues::read(
 
     Chunk chunk(block.getColumns(), block.rows());
     return Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(block.cloneEmpty()), std::move(chunk)));
+}
+
+std::optional<UInt64> StorageValues::totalRows(ContextPtr) const
+{
+    if (has_prepared_pipe)
+        return {};
+    return res_block.rows();
 }
 
 std::optional<Pipe> StorageValues::extractPreparedPipe()
