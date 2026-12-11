@@ -279,6 +279,9 @@ For a dynamic cache disk, configure `filesystem_caches_path` or `custom_cached_d
 Each argument of `disk` can be specified only once, except the ones that a disk reads as a list:
 `header` and `access_header` of an `s3` disk, and `key` and `key_hex` of an `encrypted` disk.
 
+The values of the arguments are taken as they are written. The substitutions of the server configuration files
+(`include`, `from_env` and `from_zk`) are not supported in the arguments of `disk`: a definition that uses them is rejected.
+
 A combination of config-based configuration and sql-defined configuration is 
 also possible:
 
@@ -325,11 +328,15 @@ where `web` is from the server configuration file:
 
 ### Using S3 Storage {#s3-storage}
 
+<Note>
+Before you set up a bucket for an S3 disk, see [Best practices for S3 disks](/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse#s3-disk-best-practices).
+</Note>
+
 #### Endpoint and authentication {#required-parameters-s3}
 
 | Parameter           | Description                                                                                                                                                                            |
 |---------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `endpoint`          | S3 endpoint URL in `path` or `virtual hosted` [styles](https://docs.aws.amazon.com/AmazonS3/latest/dev/VirtualHosting.html). Should include the bucket and root path for data storage. |
+| `endpoint`          | S3 endpoint URL in `path` or `virtual hosted` [styles](https://docs.aws.amazon.com/AmazonS3/latest/dev/VirtualHosting.html). Should include the bucket and root path for data storage. Can contain [macros](/reference/settings/server-settings/settings/other#macros), such as `{replica}`, to give each server its own path. |
 | `access_key_id`     | S3 access key ID. Optional when using a credential provider.                                                                                                                                              |
 | `secret_access_key` | S3 secret access key, supplied together with `access_key_id` when using explicit credentials.                                                                                                                                          |
 
@@ -403,8 +410,8 @@ Configuration:
 </s3_plain>
 ```
 
-Starting from `24.1` it is possible configure any object storage disk (`s3`, `azure`, `hdfs` (unsupported), `local`) using
-the `plain` metadata type.
+Starting from `24.1` it is possible configure any object storage disk (`s3`, `azure`, `local`) using
+the `plain` metadata type. HDFS disks do not support the `plain` metadata type.
 
 Configuration:
 
@@ -689,7 +696,7 @@ SETTINGS disk = disk(
 
 #### Parameters {#native-gcs-storage-parameters}
 
-These are the parameters of a disk defined in the server configuration. A dynamic `disk(...)` definition created from user SQL understands the same ones except the credential parameters that would make the server read a local file or act as itself: `service_account_key_file` is rejected outright (use `service_account_key` to pass the key inline), and so is a credential parameter supplied through `from_env` or `from_zk`. A literal `service_account_key`, literal `google_adc_client_id`, `google_adc_client_secret` and `google_adc_refresh_token`, `no_sign_request` and `use_environment_credentials = 0` are accepted. A definition without any of them falls back to Application Default Credentials, which can resolve the server's identity, so it is subject to [`s3_allow_server_credentials_in_user_queries`](/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
+These are the parameters of a disk defined in the server configuration. A dynamic `disk(...)` definition created from user SQL understands the same ones except the credential parameters that would make the server read a local file or act as itself: `service_account_key_file` is rejected outright (use `service_account_key` to pass the key inline). A `service_account_key`, a `google_adc_client_id`, `google_adc_client_secret` and `google_adc_refresh_token` triple, `no_sign_request` and `use_environment_credentials = 0` are accepted. A definition without any of them falls back to Application Default Credentials, which can resolve the server's identity, so it is subject to [`s3_allow_server_credentials_in_user_queries`](/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
 
 | Parameter                   | Description                                                                                                                                        | Default Value |
 |-----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|---------------|

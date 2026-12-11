@@ -1,0 +1,198 @@
+---
+title: '¿Debo usar una marca de tiempo de alta precision en la clave primaria?'
+sidebarTitle: 'Precision de la marca de tiempo en la clave primaria'
+slug: /resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key
+description: 'Mide cómo una marca de tiempo DateTime64 con precision de microsegundos, una copia redondeada de ella y una expresión de redondeo en la clave de ordenación modifican el número de gránulos que lee una consulta, y cuál conviene elegir.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Performance and Optimizations', 'Best Practices']
+keywords: ['DateTime64', 'DateTime', 'primary key', 'sorting key', 'ORDER BY', 'timestamp precision', 'time series', 'logs']
+---
+
+Una marca de tiempo `DateTime64` con precision de microsegundos o de nanosegundos no supone ningún problema en la clave primaria de una tabla `MergeTree` (la clave `ORDER BY`, a menos que defina `PRIMARY KEY` por separado), siempre que sea la última columna de clave. El índice primario es disperso: tiene una entrada por gránulo (8192 filas de forma predeterminada), por lo que no crece con el número de valores distintos y localiza un intervalo de tiempo igual de bien con cualquier precision.
+
+La precision sí importa para las columnas de clave que van después de la marca de tiempo. Cuando casi todas las filas tienen su propia marca de tiempo, las filas no quedan ordenadas por esas columnas de ninguna forma útil, y el índice no sirve de nada para los filtros sobre ellas. Si también filtra por otras columnas, colóquelas antes de la marca de tiempo o redondee la marca de tiempo en la clave. En el resto de este artículo se mide la diferencia.
+
+## Datos de ejemplo {#example-data}
+
+Cuatro tablas contienen las mismas 5 millones de filas de log: 12 horas de datos de 50 servicios, unas 116 filas por segundo, cada una con su propia marca de tiempo con precision de microsegundos. `event_time` es una copia de la marca de tiempo truncada al segundo. Las tablas solo se diferencian en la clave de ordenación.
+
+```sql
+CREATE TABLE logs_ts
+(
+    ts DateTime64(6, 'UTC'),
+    event_time DateTime('UTC') DEFAULT toDateTime(ts),
+    service LowCardinality(String),
+    duration_ms UInt32,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY (ts, service);
+
+CREATE TABLE logs_second AS logs_ts ENGINE = MergeTree ORDER BY (event_time, service, ts);
+CREATE TABLE logs_hour AS logs_ts ENGINE = MergeTree ORDER BY (toStartOfHour(ts), service, ts);
+CREATE TABLE logs_service AS logs_ts ENGINE = MergeTree ORDER BY (service, ts);
+
+INSERT INTO logs_ts (ts, service, duration_ms, message)
+SELECT
+    toDateTime64('2026-01-01 00:00:00', 6, 'UTC')
+        + toIntervalMicrosecond(number * 8640 + cityHash64(number) % 8640),
+    concat('service-', toString(cityHash64(number, 1) % 50)),
+    cityHash64(number, 2) % 2000,
+    concat('request ', toString(cityHash64(number, 3) % 100000), ' finished')
+FROM numbers(5000000);
+
+INSERT INTO logs_second SELECT * FROM logs_ts;
+INSERT INTO logs_hour SELECT * FROM logs_ts;
+INSERT INTO logs_service SELECT * FROM logs_ts;
+
+OPTIMIZE TABLE logs_ts FINAL;
+OPTIMIZE TABLE logs_second FINAL;
+OPTIMIZE TABLE logs_hour FINAL;
+OPTIMIZE TABLE logs_service FINAL;
+```
+
+```sql
+SELECT
+    count() AS rows,
+    uniqExact(ts) AS distinct_ts,
+    uniqExact(event_time) AS distinct_seconds,
+    uniqExact(toStartOfHour(ts)) AS distinct_hours,
+    uniqExact(service) AS services
+FROM logs_ts;
+```
+
+```text
+   ┌────rows─┬─distinct_ts─┬─distinct_seconds─┬─distinct_hours─┬─services─┐
+1. │ 5000000 │     5000000 │            43200 │             12 │       50 │
+   └─────────┴─────────────┴──────────────────┴────────────────┴──────────┘
+```
+
+## Gránulos leídos con cada clave de ordenación {#granules-read-by-each-sorting-key}
+
+[`EXPLAIN ESTIMATE`](/es/reference/statements/explain#explain-estimate) devuelve el número de gránulos (`marks`) que una consulta debe leer tras aplicar el índice primario. Cada una de las cuatro tablas tiene 611 gránulos.
+
+### Solo un intervalo de tiempo {#a-time-range-only}
+
+Un filtro sobre un intervalo de cinco minutos de `ts`:
+
+```sql
+SELECT table, marks
+FROM
+(
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_ts
+        WHERE ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 06:05:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_second
+        WHERE ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 06:05:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_hour
+        WHERE ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 06:05:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_service
+        WHERE ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 06:05:00')
+)
+ORDER BY table;
+```
+
+```text
+   ┌─table────────┬─marks─┐
+1. │ logs_hour    │    52 │
+2. │ logs_second  │   611 │
+3. │ logs_service │   101 │
+4. │ logs_ts      │     5 │
+   └──────────────┴───────┘
+```
+
+* `logs_ts`, con la marca de tiempo en microsegundos en primer lugar, lee 5 gránulos. Aquí, una precision alta no perjudica.
+* `logs_second` lee la tabla completa. Su primera columna de la clave es `event_time`, la consulta filtra por `ts` y ClickHouse no deriva una condición sobre una columna almacenada a partir de una condición sobre otra.
+* `logs_hour` lee los 52 gránulos de esa hora. La clave contiene la expresión `toStartOfHour(ts)` y ClickHouse le aplica una condición sobre `ts`, por lo que no es necesario modificar las consultas.
+* `logs_service` lee 101 gránulos: unos dos por cada uno de los 50 servicios.
+
+En el caso de `logs_second`, la consulta tiene que filtrar por la columna clave. Así, lee los mismos 5 gránulos que `logs_ts`, por lo que redondear al segundo no aporta ninguna ventaja para esta consulta:
+
+```sql
+SELECT table, marks
+FROM
+(
+    EXPLAIN ESTIMATE
+    SELECT avg(duration_ms)
+    FROM logs_second
+    WHERE event_time >= '2026-01-01 06:00:00' AND event_time < '2026-01-01 06:05:00'
+);
+```
+
+```text
+   ┌─table───────┬─marks─┐
+1. │ logs_second │     5 │
+   └─────────────┴───────┘
+```
+
+### Un intervalo de tiempo y otra columna {#a-time-range-and-another-column}
+
+Un filtro por un servicio y una hora (sobre `event_time` en `logs_second` y sobre `ts` en las demás tablas):
+
+```sql
+SELECT table, marks
+FROM
+(
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_ts
+        WHERE service = 'service-7' AND ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 07:00:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_second
+        WHERE service = 'service-7' AND event_time >= '2026-01-01 06:00:00' AND event_time < '2026-01-01 07:00:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_hour
+        WHERE service = 'service-7' AND ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 07:00:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_service
+        WHERE service = 'service-7' AND ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 07:00:00')
+)
+ORDER BY table;
+```
+
+```text
+   ┌─table────────┬─marks─┐
+1. │ logs_hour    │     5 │
+2. │ logs_second  │    52 │
+3. │ logs_service │     2 │
+4. │ logs_ts      │    52 │
+   └──────────────┴───────┘
+```
+
+* `logs_ts` y `logs_second` leen todos los gránulos de la hora. En sus claves, `service` va después de la marca de tiempo y no acota el rango. Redondear al segundo no cambia nada: a 116 filas por segundo, un gránulo de 8192 filas abarca unos 70 segundos, por lo que las filas con el mismo `event_time` nunca llegan a llenar un gránulo.
+* `logs_hour` lee 5 gránulos y `logs_service` lee 2, porque todas las filas de un mismo servicio dentro de una hora, o de un mismo servicio en total, se almacenan juntas.
+
+Una columna de la clave solo resulta útil cuando las columnas que la preceden mantienen los mismos valores en rangos mucho más largos que un gránulo. Esta es la regla que se indica en [Selección de una clave primaria](/es/reference/engines/table-engines/mergetree-family/mergetree#selecting-a-primary-key).
+
+## Para qué sirve una copia redondeada {#what-a-rounded-copy-is-good-for}
+
+Una copia de la marca de tiempo con precision de segundos no mejora el índice, pero es más barata de almacenar y de procesar. En una tabla ordenada por tiempo, las filas consecutivas comparten el mismo segundo y la columna se comprime hasta ocupar prácticamente nada:
+
+```sql
+SELECT
+    name,
+    type,
+    formatReadableSize(data_compressed_bytes) AS compressed,
+    formatReadableSize(data_uncompressed_bytes) AS uncompressed
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'logs_ts' AND name IN ('ts', 'event_time');
+```
+
+```text
+   ┌─name───────┬─type─────────────────┬─compressed─┬─uncompressed─┐
+1. │ ts         │ DateTime64(6, 'UTC') │ 24.47 MiB  │ 38.15 MiB    │
+2. │ event_time │ DateTime('UTC')      │ 264.82 KiB │ 19.07 MiB    │
+   └────────────┴──────────────────────┴────────────┴──────────────┘
+```
+
+Los tamaños corresponden a ClickHouse 26.12 con compresión `LZ4` y varían según la versión y el códec. Las consultas que trabajan con una granularidad de segundos o más gruesa también se ejecutan más rápido sobre la columna más pequeña. En la máquina de pruebas, `SELECT toStartOfMinute(event_time) AS minute, count() FROM logs_ts GROUP BY minute` se ejecutó entre tres y cuatro veces más rápido que la misma consulta con `toStartOfMinute(ts)`.
+
+## Recomendaciones {#recommendations}
+
+* Si las consultas filtran solo por tiempo, ordene por la marca de tiempo tal cual (`ORDER BY ts`). Redondearla no reduce el número de gránulos leídos.
+* Si las consultas filtran por otras columnas y un intervalo de tiempo, coloque primero esas columnas, en orden de cardinalidad creciente, y al final la marca de tiempo con precision completa: `ORDER BY (service, ts)`.
+* Si necesita ambas cosas, comience la clave con una marca de tiempo redondeada, por ejemplo `ORDER BY (toStartOfHour(ts), service, ts)`. Elija el redondeo de modo que un solo valor abarque muchos gránulos. Al usar una expresión en la clave, las consultas pueden seguir filtrando por `ts`.
+* Si los dashboards filtran y agrupan por segundos, minutos u horas, añada una columna `DateTime` junto a la columna `DateTime64`, como `event_time` más arriba, y úsela en esas consultas. Si incluye la copia en la clave de ordenación en lugar de una expresión, las consultas deberán filtrar por la copia.
+
+Véase también [Elegir una clave primaria](/es/concepts/best-practices/choosing-a-primary-key), [Ordenar las columnas de clave de forma eficiente](/es/guides/clickhouse/data-modelling/sparse-primary-indexes#ordering-key-columns-efficiently) y [La granularidad temporal importa](/es/resources/support-center/tips-and-tricks/performance-optimization#time-granularity).
