@@ -123,6 +123,51 @@ void throwIfCaseSiblingDestination(const RenameDescription & description, const 
     }
 }
 
+/// `throwIfCaseSiblingDestination` checks every new name against the existing objects before any of them is
+/// renamed, so also check the new names of one statement against each other, in order: a later unquoted
+/// new name must not differ only in character case from an earlier one.
+void throwIfCaseSiblingDestinationsInQuery(const ASTRenameQuery & rename, const RenameDescriptions & descriptions, ContextPtr context)
+{
+    if (rename.exchange || rename.rename_if_cannot_exchange || context->isInternalQuery()
+        || context->getSettingsRef()[Setting::database_and_table_name_matching] != NameMatchMode::Standard)
+        return;
+
+    const auto & elements = rename.getElements();
+    chassert(elements.size() == descriptions.size());
+    auto new_name = [&](const RenameDescription & description) -> const String &
+    {
+        return rename.database ? description.to_database_name : description.to_table_name;
+    };
+
+    for (size_t i = 1; i < descriptions.size(); ++i)
+    {
+        const auto & to_node = rename.database ? elements[i].to.database : elements[i].to.table;
+        if (identifierPartQuoteFromAST(to_node) == IdentifierPartQuote::DoubleQuoted)
+            continue;
+
+        const auto & current = descriptions[i];
+        const String folded_name = foldIdentifierCaseASCII(new_name(current));
+        for (size_t j = 0; j < i; ++j)
+        {
+            const auto & previous = descriptions[j];
+            if (!rename.database && previous.to_database_name != current.to_database_name)
+                continue;
+            if (new_name(previous) == new_name(current) || foldIdentifierCaseASCII(new_name(previous)) != folded_name)
+                continue;
+
+            if (rename.database)
+                throw Exception(ErrorCodes::DATABASE_ALREADY_EXISTS,
+                    "Database cannot be renamed to {}: the name differs only in character case from {}, the new name of another "
+                    "database in the same query. Double-quote the new name to rename it anyway",
+                    backQuoteIfNeed(new_name(current)), backQuoteIfNeed(new_name(previous)));
+            throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS,
+                "Table cannot be renamed to {}: the name differs only in character case from {}, the new name of another "
+                "table in the same query. Double-quote the new name to rename it anyway",
+                backQuoteIfNeed(new_name(current)), backQuoteIfNeed(new_name(previous)));
+        }
+    }
+}
+
 }
 
 BlockIO InterpreterRenameQuery::execute()
@@ -196,6 +241,8 @@ BlockIO InterpreterRenameQuery::execute()
         table_guards[from];
         table_guards[to];
     }
+
+    throwIfCaseSiblingDestinationsInQuery(rename, descriptions, getContext());
 
     if (!rename.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {
