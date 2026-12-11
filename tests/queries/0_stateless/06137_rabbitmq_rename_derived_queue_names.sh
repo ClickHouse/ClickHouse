@@ -63,6 +63,13 @@ run "rename table with queue base" "RENAME TABLE $d1.rmq_base TO $d1.rmq_base_re
 run "move table with queue base" "RENAME TABLE $d1.rmq_base_renamed TO $d2.rmq_base"
 run "rename database with queue base" "RENAME DATABASE $d2 TO $d3"
 
+# `rabbitmq_queue_consume = 1` skips the broker setup, so `CREATE` does not need the broker either.
+# These statements create the table under a temporary name and publish it with a rename.
+run "create or replace table" "CREATE OR REPLACE TABLE $d1.rmq_new (c0 UInt64) ENGINE = RabbitMQ SETTINGS $settings, rabbitmq_queue_consume = 1"
+run "replace table" "REPLACE TABLE $d1.rmq (c0 UInt64) ENGINE = RabbitMQ SETTINGS $settings, rabbitmq_queue_consume = 1, rabbitmq_queue_base = 'q2'"
+run "create or replace table with queue base" "CREATE OR REPLACE TABLE $d1.rmq_new (c0 UInt64) ENGINE = RabbitMQ SETTINGS $settings, rabbitmq_queue_consume = 1, rabbitmq_queue_base = 'q3'"
+$CLICKHOUSE_CLIENT -q "SELECT name FROM system.tables WHERE database = '$d1' ORDER BY name"
+
 attach "$o.rmq" "" ""
 attach "$o.rmq_base" "" ", rabbitmq_queue_base = 'q'"
 run "ordinary: rename table" "RENAME TABLE $o.rmq TO $o.rmq_renamed"
