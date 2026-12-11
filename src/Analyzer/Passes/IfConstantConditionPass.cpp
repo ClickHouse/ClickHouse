@@ -120,7 +120,8 @@ public:
         if (!isQueryOrUnionNode(dropped_node) && (hasAggregateFunctionNodes(dropped_node) || hasFunctionNode(dropped_node, "arrayJoin")))
             return;
 
-        if (node->getResultType()->equals(*argument_node->getResultType()))
+        /// `equals` does not tell `Bool` from `UInt8`: `if(0, x, b)` is `UInt8` for `x UInt8, b Bool`.
+        if (isSameType(*node->getResultType(), *argument_node->getResultType()))
         {
             node = argument_node;
             return;
@@ -130,7 +131,7 @@ public:
         const auto argument_node_type = argument_node->getNodeType();
         const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
             || (argument_node_type == QueryTreeNodeType::FUNCTION && argument_node->as<FunctionNode &>().isOrdinaryCall());
-        if (argument_can_be_nullable && function_node->getFunctionOrThrow()->getResultType()->equals(*argument_node->getResultType()))
+        if (argument_can_be_nullable && isSameType(*function_node->getFunctionOrThrow()->getResultType(), *argument_node->getResultType()))
         {
             auto nullable_argument_node = argument_node->clone();
             nullable_argument_node->convertToNullable();

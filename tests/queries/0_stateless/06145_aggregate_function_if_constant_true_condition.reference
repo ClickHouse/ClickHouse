@@ -19,3 +19,5 @@ projection
 0	135
 1	145
 2	155
+if keeps the type
+{"integer_condition":1,"bool_condition":1,"column_condition":1}

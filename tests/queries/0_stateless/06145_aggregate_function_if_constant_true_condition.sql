@@ -3,6 +3,8 @@
 
 SET enable_analyzer = 1;
 SET max_threads = 1;
+-- The rewrites that apply to the function without -If.
+SET optimize_normalize_count_variants = 1, optimize_aggregators_of_group_by_keys = 1;
 
 DROP TABLE IF EXISTS t_if_constant_condition;
 CREATE TABLE t_if_constant_condition (k UInt64, s LowCardinality(String), n Nullable(Int64)) ENGINE = MergeTree ORDER BY k;
@@ -44,3 +46,7 @@ CREATE TABLE t_if_constant_condition_projection (k UInt64, x UInt64, PROJECTION 
 INSERT INTO t_if_constant_condition_projection SELECT number % 3, number FROM numbers(30);
 SELECT k, sumIf(x, 1) FROM t_if_constant_condition_projection GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 DROP TABLE t_if_constant_condition_projection;
+
+SELECT 'if keeps the type';
+SELECT if(0, x, b) AS integer_condition, if(false, x, b) AS bool_condition, if(materialize(false), x, b) AS column_condition
+FROM values('b Bool, x UInt8', (true, 23)) FORMAT JSONEachRow;
