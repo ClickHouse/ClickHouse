@@ -941,9 +941,9 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
                 LOG_TRACE(log, "Failed to wait for mutation '{}', will recheck", mutation_id);
             }
 
-            /// Check if the query was cancelled while we were waiting.
+            /// Throws on `max_execution_time` with `timeout_overflow_mode = 'break'` too: the wait has no partial result.
             if (process_list_element)
-                process_list_element->checkTimeLimit();
+                process_list_element->checkTimeLimit(OverflowMode::THROW);
 
             /// If mutation status is empty, than local replica may just not loaded it into memory.
             if (mutation_status && !mutation_status->latest_fail_reason.empty())
