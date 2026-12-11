@@ -4588,10 +4588,12 @@ def test_rabbitmq_view_acks_a_window_selects_left_unacked(rabbitmq_cluster, db, 
 
 def test_rabbitmq_rejected_messages_do_not_use_up_the_prefetch_window(rabbitmq_cluster, db, unique):
     # A rejected message is settled. When rejections still counted as unacked, after 65535 of them the prefetch window
-    # looked used up after every message, and each block ended after one row: thousands of inserts. The first message
-    # is good, so the first commit acks it below the rejected ones, which must stay settled after that ack.
-    num_broken = 70000
-    _prequeue(rabbitmq_cluster, unique, [json.dumps({"key": 1})] + ["not json"] * num_broken + [json.dumps({"key": 2})])
+    # looked used up after every message, and each block ended after one row. The first message is good, so the first
+    # commit acks it below the rejected ones, which must stay settled after that ack. Without a flush interval a block
+    # ends only when the window is used up: two windows of messages are two blocks.
+    num_messages = 2 * 65535
+    bodies = [json.dumps({"key": 1})] + ["not json"] * (num_messages - 2) + [json.dumps({"key": 2})]
+    _prequeue(rabbitmq_cluster, unique, bodies)
     instance.query(
         f"""
         CREATE TABLE {db}.rabbitmq (key UInt64)
@@ -4602,21 +4604,16 @@ def test_rabbitmq_rejected_messages_do_not_use_up_the_prefetch_window(rabbitmq_c
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_handle_error_mode = 'stream',
                      reject_unhandled_messages = 1,
-                     rabbitmq_flush_interval_ms = 3000;
+                     rabbitmq_max_block_size = 200000,
+                     rabbitmq_flush_interval_ms = 0;
         CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
-        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key FROM {db}.rabbitmq;
         """
     )
-    check_expected_result_polling(num_broken + 2, f"SELECT count() FROM {db}.view")
+    _attach_view_and_check(rabbitmq_cluster, db, unique, num_messages, f"SELECT count() FROM {db}.view")
     instance.query("SYSTEM FLUSH LOGS")
     inserts = int(instance.query(
         f"SELECT count() FROM system.part_log WHERE database = '{db}' AND table = 'view' AND event_type = 'NewPart'"))
-    instance.query(f"DROP TABLE {db}.rabbitmq SYNC", timeout=60)
-    connection = _rabbitmq_connection(rabbitmq_cluster)
-    connection.channel().queue_delete(queue=unique)
-    connection.close()
-    # Blocks end on the flush interval or when 65535 messages are read and not settled yet: a few inserts.
-    assert inserts < 100, f"{inserts} inserts for {num_broken + 2} messages"
+    assert inserts == 2, f"{inserts} inserts for {num_messages} messages"
 
 
 def test_rabbitmq_empty_commit_does_not_ack_a_rejected_message(rabbitmq_cluster, db, unique):
