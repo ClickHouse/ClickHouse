@@ -14,6 +14,7 @@
 #include <Parsers/Mongo/ParserMongoAggregateExpression.h>
 #include <Parsers/Mongo/ParserMongoQuery.h>
 #include <Parsers/Mongo/Utils.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -44,7 +45,7 @@ bool isNestedProjectionDocument(const rapidjson::Value & value)
 }
 
 bool ParserMongoProjection::addMember(
-    const std::string & name, const rapidjson::Value & value, ASTPtr & result, std::vector<std::string> & excluded)
+    const std::string & name, const rapidjson::Value & value, ASTPtr & result, VectorWithMemoryTracking<std::string> & excluded)
 {
     if (name.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A field name of a projection must not be empty");
@@ -100,7 +101,7 @@ bool ParserMongoProjection::parseImpl(ASTPtr & node)
     }
 
     ASTPtr result = make_intrusive<ASTExpressionList>();
-    std::vector<std::string> excluded;
+    VectorWithMemoryTracking<std::string> excluded;
     for (auto it = data.MemberBegin(); it != data.MemberEnd(); ++it)
     {
         if (!addMember(std::string(it->name.GetString(), it->name.GetStringLength()), it->value, result, excluded))

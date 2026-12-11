@@ -24,6 +24,7 @@
 #include <Parsers/Mongo/ParserMongoFilter.h>
 #include <Parsers/Mongo/Utils.h>
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -74,7 +75,7 @@ ASTPtr makeCollectionSource(const std::string & database, const std::string & co
   * everything under it: replacing or removing `profile` drops `profile.name` and `profile.age`
   * (see `makeFieldSubtreePattern`).
   */
-ASTPtr makeAsterisk(const std::vector<std::string> & excluded)
+ASTPtr makeAsterisk(const VectorWithMemoryTracking<std::string> & excluded)
 {
     auto asterisk = make_intrusive<ASTAsterisk>();
     if (excluded.empty())
@@ -115,7 +116,7 @@ bool isNestedProjectionDocument(const rapidjson::Value & value)
 
 /// Whether a select of `* EXCEPT (excluded)` keeps every field the stream is ordered by, so a later
 /// order-sensitive stage can still name them.
-bool exclusionPreservesOrderKeys(const MongoGroupOrder & order, const std::vector<std::string> & excluded)
+bool exclusionPreservesOrderKeys(const MongoGroupOrder & order, const VectorWithMemoryTracking<std::string> & excluded)
 {
     for (const auto & [key, _] : order.keys)
     {
@@ -161,7 +162,7 @@ struct StreamFields
     Kind kind = Kind::Unknown;
     std::string database;
     std::string collection;
-    std::vector<std::string> names;
+    VectorWithMemoryTracking<std::string> names;
 
     static StreamFields ofCollection(const std::string & database, const std::string & collection)
     {
@@ -172,7 +173,7 @@ struct StreamFields
         return fields;
     }
 
-    static StreamFields ofNames(std::vector<std::string> names)
+    static StreamFields ofNames(VectorWithMemoryTracking<std::string> names)
     {
         StreamFields fields;
         fields.kind = Kind::Names;
@@ -180,9 +181,9 @@ struct StreamFields
         return fields;
     }
 
-    static StreamFields ofProjectedFields(const std::vector<MongoProjectedField> & projected)
+    static StreamFields ofProjectedFields(const VectorWithMemoryTracking<MongoProjectedField> & projected)
     {
-        std::vector<std::string> names;
+        VectorWithMemoryTracking<std::string> names;
         names.reserve(projected.size());
         for (const auto & field : projected)
             names.push_back(field.name);
@@ -190,7 +191,7 @@ struct StreamFields
     }
 
     /// The fields that remain after a `* EXCEPT` of the subtrees under `paths`.
-    void removeSubtrees(const std::vector<std::string> & paths)
+    void removeSubtrees(const VectorWithMemoryTracking<std::string> & paths)
     {
         if (paths.empty())
             return;
@@ -206,11 +207,11 @@ struct StreamFields
     }
 
     /// The fields under `path`, in their order, which is what a select of `path` as itself keeps.
-    [[nodiscard]] std::optional<std::vector<std::string>> subtree(const std::string & path) const
+    [[nodiscard]] std::optional<VectorWithMemoryTracking<std::string>> subtree(const std::string & path) const
     {
         if (kind != Kind::Names)
             return std::nullopt;
-        std::vector<std::string> result;
+        VectorWithMemoryTracking<std::string> result;
         for (const auto & name : names)
             if (isInFieldSubtree(name, path))
                 result.push_back(name);
@@ -435,7 +436,7 @@ void translateGroup(SelectChain & chain, const rapidjson::Value & stage)
 
     auto select_list = make_intrusive<ASTExpressionList>();
     auto group_by = make_intrusive<ASTExpressionList>();
-    std::vector<std::string> names;
+    VectorWithMemoryTracking<std::string> names;
 
     if (id_it->value.IsNull())
     {
@@ -449,7 +450,7 @@ void translateGroup(SelectChain & chain, const rapidjson::Value & stage)
         /// A constant key, such as `{"_id": 42}`, groups by that value: the generated query
         /// disables positional arguments, so `GROUP BY 42` is not the 42nd column of the select
         /// (see `ParserMongoAggregateQuery::parseImpl`).
-        std::vector<MongoProjectedField> key_fields;
+        VectorWithMemoryTracking<MongoProjectedField> key_fields;
         expandMongoProjectedField("_id", id_it->value, key_fields);
         for (auto & field : key_fields)
         {
@@ -485,8 +486,8 @@ void translateGroup(SelectChain & chain, const rapidjson::Value & stage)
 void collectProjectionMember(
     const std::string & name,
     const rapidjson::Value & value,
-    std::vector<MongoProjectedField> & fields,
-    std::vector<std::string> & excluded)
+    VectorWithMemoryTracking<MongoProjectedField> & fields,
+    VectorWithMemoryTracking<std::string> & excluded)
 {
     if (name.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A field name of a projection must not be empty");
@@ -518,8 +519,8 @@ void translateProject(SelectChain & chain, const rapidjson::Value & stage)
     if (!stage.IsObject() || stage.MemberCount() == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of '$project' must be a non empty document");
 
-    std::vector<MongoProjectedField> fields;
-    std::vector<std::string> excluded;
+    VectorWithMemoryTracking<MongoProjectedField> fields;
+    VectorWithMemoryTracking<std::string> excluded;
 
     for (auto it = stage.MemberBegin(); it != stage.MemberEnd(); ++it)
         collectProjectionMember(std::string(stringView(it->name)), it->value, fields, excluded);
@@ -576,7 +577,7 @@ void translateProject(SelectChain & chain, const rapidjson::Value & stage)
         return;
     }
 
-    std::vector<std::string> names;
+    VectorWithMemoryTracking<std::string> names;
     bool names_known = true;
     for (const auto & field : fields)
     {
@@ -632,8 +633,8 @@ void translateSet(SelectChain & chain, const rapidjson::Value & stage)
     /// column `profile.name` and drops every other column under `profile`, as Mongo replaces the
     /// whole subdocument. So the fields dropped from `*` are the names of the stage, not the leaves
     /// they expand into.
-    std::vector<MongoProjectedField> fields;
-    std::vector<std::string> replaced;
+    VectorWithMemoryTracking<MongoProjectedField> fields;
+    VectorWithMemoryTracking<std::string> replaced;
     for (auto it = stage.MemberBegin(); it != stage.MemberEnd(); ++it)
     {
         replaced.emplace_back(stringView(it->name));
@@ -727,7 +728,7 @@ void translateCount(SelectChain & chain, const rapidjson::Value & stage)
 
 void translateUnset(SelectChain & chain, const rapidjson::Value & stage)
 {
-    std::vector<std::string> removed;
+    VectorWithMemoryTracking<std::string> removed;
     if (stage.IsString())
         removed.emplace_back(stringView(stage));
     else if (stage.IsArray())
@@ -959,7 +960,7 @@ void translateUnwindOfChain(SelectChain & chain, const std::string & path, const
     auto join_expressions = make_intrusive<ASTExpressionList>();
     join_expressions->children.push_back(make_intrusive<ASTIdentifier>(element_column));
 
-    std::vector<std::string> helper_columns{element_column};
+    VectorWithMemoryTracking<std::string> helper_columns{element_column};
     if (!index_name.empty())
     {
         /// `arrayEnumerate` counts from one and Mongo's index from zero.
@@ -990,7 +991,7 @@ void translateUnwindOfChain(SelectChain & chain, const std::string & path, const
 
     /// The index replaces a field of the same name, as in Mongo: the field is not carried along with
     /// the other ones, or the next select would read it rather than the index.
-    std::vector<std::string> excluded = helper_columns;
+    VectorWithMemoryTracking<std::string> excluded = helper_columns;
     if (!index_name.empty())
         excluded.push_back(index_name);
     auto asterisk = makeAsterisk(excluded);
@@ -1075,7 +1076,7 @@ void translateReplaceRoot(SelectChain & chain, const rapidjson::Value & new_root
     if (stringView(new_root.MemberBegin()->name).starts_with("$"))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only a document is supported as the new root of '{}'", stage_name);
 
-    std::vector<MongoProjectedField> fields;
+    VectorWithMemoryTracking<MongoProjectedField> fields;
     for (auto it = new_root.MemberBegin(); it != new_root.MemberEnd(); ++it)
         expandMongoProjectedField(std::string(stringView(it->name)), it->value, fields);
 
@@ -1269,13 +1270,13 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
         return;
     }
 
-    auto has_duplicates = [](std::vector<std::string> names)
+    auto has_duplicates = [](VectorWithMemoryTracking<std::string> names)
     {
         std::sort(names.begin(), names.end());
         return std::adjacent_find(names.begin(), names.end()) != names.end();
     };
 
-    auto same_set = [](std::vector<std::string> lhs, std::vector<std::string> rhs)
+    auto same_set = [](VectorWithMemoryTracking<std::string> lhs, VectorWithMemoryTracking<std::string> rhs)
     {
         std::sort(lhs.begin(), lhs.end());
         std::sort(rhs.begin(), rhs.end());

@@ -31,7 +31,7 @@ bool ParserMongoFilter::parseImpl(ASTPtr & node)
     if (!data.IsObject())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A filter must be a document");
 
-    std::vector<ASTPtr> child_trees;
+    ASTs child_trees;
     for (auto it = data.MemberBegin(); it != data.MemberEnd(); ++it)
     {
         std::string_view name(it->name.GetString(), it->name.GetStringLength());

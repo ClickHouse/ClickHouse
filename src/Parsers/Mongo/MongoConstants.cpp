@@ -22,6 +22,7 @@
 #include <fmt/ranges.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -345,7 +346,7 @@ ASTPtr makeFieldOfAnotherCategory(const std::string & field, ConstantCategory ca
     /// A boolean only matches a `Bool`; a number, a string or a date matches any type that is not of
     /// another of the categories.
     const bool requires_the_types = category == ConstantCategory::Boolean;
-    std::vector<std::string_view> types = {boolean_types};
+    VectorWithMemoryTracking<std::string_view> types = {boolean_types};
     if (!requires_the_types)
     {
         if (category != ConstantCategory::Number)
@@ -470,7 +471,7 @@ ASTPtr makeNumericArrayRepresentation(const std::string & field, ASTs constants,
     }
 
     auto sample = makeASTFunction("array");
-    std::vector<const ASTLiteral *> representatives;
+    VectorWithMemoryTracking<const ASTLiteral *> representatives;
     for (const auto * literal : {min_signed, max_signed, max_unsigned, any_float})
     {
         if (!literal || std::ranges::find(representatives, literal) != representatives.end())

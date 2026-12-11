@@ -6,6 +6,7 @@
 #include <rapidjson/document.h>
 
 #include <Parsers/IAST_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -53,7 +54,7 @@ ASTPtr makeMongoDynamicFieldMembership(const std::string & field, const ASTs & c
 struct MongoGroupOrder
 {
     /// The keys of the most recent `$sort`, in order, each with its direction: 1 or -1.
-    std::vector<std::pair<ASTPtr, int>> keys;
+    VectorWithMemoryTracking<std::pair<ASTPtr, int>> keys;
 
     /** Whether those keys are still columns of the stream the `$group` reads. A stage that builds
       * new documents - a `$project`, a `$group` - may leave the key out of them, and then the
@@ -86,7 +87,7 @@ struct MongoProjectedField
   * A nested document becomes one column per leaf (`{"a": {"b": "$X"}}` produces the column `a.b`),
   * and `$regexFind` becomes the `match`, `idx` and `captures` fields of its result document.
   */
-void expandMongoProjectedField(const std::string & name, const rapidjson::Value & value, std::vector<MongoProjectedField> & result);
+void expandMongoProjectedField(const std::string & name, const rapidjson::Value & value, VectorWithMemoryTracking<MongoProjectedField> & result);
 
 }
 

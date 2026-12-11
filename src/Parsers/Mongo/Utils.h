@@ -9,6 +9,7 @@
 #include <base/types.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -104,7 +105,7 @@ bool isInFieldSubtree(std::string_view column, std::string_view path);
   * replacement of a parent path thus covers the whole subtree without knowing the columns of the
   * collection, while a leaf path matches just its own column.
   */
-String makeFieldSubtreePattern(const std::vector<String> & paths);
+String makeFieldSubtreePattern(const VectorWithMemoryTracking<String> & paths);
 
 std::optional<rapidjson::Value>
 findField(const rapidjson::Value & value, const std::string & key, rapidjson::Document::AllocatorType & allocator);

@@ -20,6 +20,9 @@
 #include <Parsers/Mongo/ParserMongoFilter.h>
 #include <Parsers/Mongo/ParserMongoQuery.h>
 #include <Parsers/Mongo/Utils.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -111,12 +114,12 @@ ASTPtr parseUpdateValue(const rapidjson::Value & value, std::string_view operato
   * column name - the same mapping of a nested document onto columns the insert paths make, so
   * `{"$set": {"profile": {"name": "x"}}}` writes the column `profile.name`.
   */
-void flattenAssignedDocument(const std::string & prefix, const rapidjson::Value & document, std::vector<ASTPtr> & assignments);
+void flattenAssignedDocument(const std::string & prefix, const rapidjson::Value & document, ASTs & assignments);
 
 /// The values `$push` and `$addToSet` append, which `$each` turns into several of them.
-std::vector<ASTPtr> parseAppendedValues(const rapidjson::Value & value, std::string_view operator_name)
+ASTs parseAppendedValues(const rapidjson::Value & value, std::string_view operator_name)
 {
-    std::vector<ASTPtr> values;
+    ASTs values;
     if (value.IsObject() && value.MemberCount() >= 1 && stringView(value.MemberBegin()->name) == "$each")
     {
         if (value.MemberCount() != 1)
@@ -213,7 +216,7 @@ ASTPtr makeBsonMaximum(const std::string & column, ASTPtr value)
         makeASTFunction("greatest", field(), value));
 }
 
-void parseUpdateOperator(std::string_view name, const rapidjson::Value & argument, std::vector<ASTPtr> & assignments)
+void parseUpdateOperator(std::string_view name, const rapidjson::Value & argument, ASTs & assignments)
 {
     if (!argument.IsObject())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of '{}' must be a document", name);
@@ -351,7 +354,7 @@ void parseUpdateOperator(std::string_view name, const rapidjson::Value & argumen
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of '$pullAll' must be an array");
                 /// The values are grouped by their type category, and each group is bracketed on its
                 /// own, the way `$in` does it: `[true, 1]` removes a boolean `true` and a number `1`.
-                std::map<ConstantCategory, ASTPtr> arrays;
+                MapWithMemoryTracking<ConstantCategory, ASTPtr> arrays;
                 for (const auto & value : it->value.GetArray())
                 {
                     auto constant = tryParseMongoConstant(value);
@@ -386,9 +389,9 @@ void parseUpdateOperator(std::string_view name, const rapidjson::Value & argumen
   * a mutation can only assign a column once, so the field is named here rather than leaving
   * the generic complaint of `ALTER TABLE ... UPDATE` to explain it.
   */
-void checkFieldsWrittenOnce(const std::vector<ASTPtr> & assignments)
+void checkFieldsWrittenOnce(const ASTs & assignments)
 {
-    std::unordered_set<std::string> written;
+    UnorderedSetWithMemoryTracking<std::string> written;
     for (const auto & assignment : assignments)
     {
         const auto & column = assignment->as<const ASTAssignment &>().column_name;
@@ -411,7 +414,7 @@ bool isDefaultValueOf(const ASTPtr & expression, const std::string & column)
     return identifier && identifier->name() == column;
 }
 
-void flattenAssignedDocument(const std::string & prefix, const rapidjson::Value & document, std::vector<ASTPtr> & assignments)
+void flattenAssignedDocument(const std::string & prefix, const rapidjson::Value & document, ASTs & assignments)
 {
     if (document.MemberCount() == 0)
         throw Exception(
@@ -452,7 +455,7 @@ ASTPtr parseMongoUpdateStatement(const rapidjson::Value & update)
 
     /// Every operator of the statement contributes to the same list of assignments, so a statement
     /// that both sets and increments is one `ALTER TABLE ... UPDATE` rather than two conditions.
-    std::vector<ASTPtr> assignments;
+    ASTs assignments;
     for (auto it = update.MemberBegin(); it != update.MemberEnd(); ++it)
     {
         auto name = stringView(it->name);
@@ -528,17 +531,17 @@ ASTPtr makeGuardedRenameValue(ASTPtr present, ASTPtr value, const std::string & 
 }
 
 void expandMongoSubtreeAssignments(
-    ASTPtr & ast, const std::vector<std::string> & columns, const std::function<void(const std::vector<std::string> &)> & check_columns)
+    ASTPtr & ast, const std::vector<std::string> & columns, const std::function<void(const std::vector<std::string> &)> & check_columns) /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- called from `Interpreters` with the columns of `getMongoCollectionColumns`
 {
     auto * alter = ast ? ast->as<ASTAlterQuery>() : nullptr;
     if (!alter || !alter->command_list)
         return;
 
-    const std::unordered_set<std::string_view> column_set(columns.begin(), columns.end());
+    const UnorderedSetWithMemoryTracking<std::string_view> column_set(columns.begin(), columns.end());
     /// The leaves of a path that is not a column itself, with the suffix that follows the path.
     auto leaves = [&](const std::string & path)
     {
-        std::vector<std::string> suffixes;
+        VectorWithMemoryTracking<std::string> suffixes;
         if (path.empty() || column_set.contains(path))
             return suffixes;
         const std::string prefix = path + ".";
@@ -555,10 +558,10 @@ void expandMongoSubtreeAssignments(
             continue;
 
         bool expanded_any = false;
-        std::vector<ASTPtr> expanded;
+        ASTs expanded;
 
         /// The columns the statement writes explicitly, which `$set` of a subdocument assigns.
-        std::unordered_set<std::string> assigned;
+        UnorderedSetWithMemoryTracking<std::string> assigned;
         for (const auto & child_assignment : command->update_assignments->children)
         {
             const auto & assignment = child_assignment->as<const ASTAssignment &>();
@@ -615,7 +618,7 @@ void expandMongoSubtreeAssignments(
                         for (const auto & suffix : suffixes)
                             present->as<ASTFunction &>().arguments->children.push_back(makeIsPresent(source->name() + suffix));
                     }
-                    const std::unordered_set<std::string> moved(suffixes.begin(), suffixes.end());
+                    const UnorderedSetWithMemoryTracking<std::string> moved(suffixes.begin(), suffixes.end());
                     for (const auto & suffix : suffixes)
                     {
                         const auto leaf = assignment.column_name + suffix;
@@ -655,7 +658,7 @@ void expandMongoSubtreeAssignments(
         /// duplicate names a leaf that the expansion may have found among the hidden columns.
         if (check_columns)
         {
-            std::vector<std::string> written;
+            std::vector<std::string> written; /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `check_columns`
             for (const auto & assignment : expanded)
                 written.push_back(assignment->as<const ASTAssignment &>().column_name);
             check_columns(written);

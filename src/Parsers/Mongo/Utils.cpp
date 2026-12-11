@@ -9,6 +9,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -210,7 +211,7 @@ bool isInFieldSubtree(std::string_view column, std::string_view path)
     return column.starts_with(path) && (column.size() == path.size() || column[path.size()] == '.');
 }
 
-String makeFieldSubtreePattern(const std::vector<String> & paths)
+String makeFieldSubtreePattern(const VectorWithMemoryTracking<String> & paths)
 {
     String pattern = "^(?:";
     for (size_t i = 0; i < paths.size(); ++i)

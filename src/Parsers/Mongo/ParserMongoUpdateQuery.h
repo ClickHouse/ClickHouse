@@ -37,8 +37,8 @@ ASTPtr parseMongoUpdateStatement(const rapidjson::Value & update);
 /// before anything else about them is checked or reported, see `expandMongoSubtreeAssignmentsCheckingAccess`.
 void expandMongoSubtreeAssignments(
     ASTPtr & ast,
-    const std::vector<std::string> & columns,
-    const std::function<void(const std::vector<std::string> &)> & check_columns = {});
+    const std::vector<std::string> & columns, /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- called from `Interpreters` with the columns of `getMongoCollectionColumns`
+    const std::function<void(const std::vector<std::string> &)> & check_columns = {}); /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- called from `Interpreters` with the columns of `getMongoCollectionColumns`
 
 class ParserMongoUpdateQuery : public IMongoParser
 {

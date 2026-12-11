@@ -22,6 +22,9 @@
 #include <base/scope_guard.h>
 
 #include <Common/re2.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -55,7 +58,7 @@ ASTPtr makeNull()
     return makeLiteral(Field());
 }
 
-ASTPtr makeFunction(const std::string & name, std::vector<ASTPtr> arguments)
+ASTPtr makeFunction(const std::string & name, ASTs arguments)
 {
     auto function = makeASTFunction(name);
     for (auto & argument : arguments)
@@ -65,9 +68,9 @@ ASTPtr makeFunction(const std::string & name, std::vector<ASTPtr> arguments)
 
 /// The arguments of an operator: Mongo lets an operator that takes a single argument spell it
 /// either as the argument itself or as an array holding it.
-std::vector<ASTPtr> parseArguments(const rapidjson::Value & value)
+ASTs parseArguments(const rapidjson::Value & value)
 {
-    std::vector<ASTPtr> arguments;
+    ASTs arguments;
     if (value.IsArray())
     {
         arguments.reserve(value.Size());
@@ -79,7 +82,7 @@ std::vector<ASTPtr> parseArguments(const rapidjson::Value & value)
     return arguments;
 }
 
-void requireArgumentCount(std::string_view operator_name, const std::vector<ASTPtr> & arguments, size_t expected)
+void requireArgumentCount(std::string_view operator_name, const ASTs & arguments, size_t expected)
 {
     if (arguments.size() != expected)
         throw Exception(
@@ -87,7 +90,7 @@ void requireArgumentCount(std::string_view operator_name, const std::vector<ASTP
 }
 
 /// Operators that map onto a ClickHouse function of the same arity, argument for argument.
-const std::unordered_map<std::string_view, std::string> direct_functions = {
+const UnorderedMapWithMemoryTracking<std::string_view, std::string> direct_functions = {
     {"$strLenBytes", "length"},
     {"$strLenCP", "lengthUTF8"},
     {"$abs", "abs"},
@@ -118,7 +121,7 @@ struct DatePartFunction
   * `$dayOfWeek` numbers the days from Sunday as 1, `$isoDayOfWeek` from Monday as 1; those are
   * the modes 3 and 0 of `toDayOfWeek`.
   */
-const std::unordered_map<std::string_view, DatePartFunction> date_part_functions = {
+const UnorderedMapWithMemoryTracking<std::string_view, DatePartFunction> date_part_functions = {
     {"$year", {"toYear", {}}},
     {"$month", {"toMonth", {}}},
     {"$dayOfMonth", {"toDayOfMonth", {}}},
@@ -135,7 +138,7 @@ const std::unordered_map<std::string_view, DatePartFunction> date_part_functions
 };
 
 /// Operators that fold their arguments with a binary function, see `makeBalancedFold` and `makeSequentialFloatFold`.
-const std::unordered_map<std::string_view, std::string> folded_functions = {
+const UnorderedMapWithMemoryTracking<std::string_view, std::string> folded_functions = {
     {"$add", "plus"},
     {"$multiply", "multiply"},
 };
@@ -148,7 +151,7 @@ const std::unordered_map<std::string_view, std::string> folded_functions = {
   * exact arithmetic - of integers, whose overflow is checked, or of decimals - but it does change
   * the rounding of a floating point one, see `makeSequentialFloatFold`.
   */
-ASTPtr makeBalancedFold(const std::string & function, const std::vector<ASTPtr> & operands, size_t begin, size_t end)
+ASTPtr makeBalancedFold(const std::string & function, const ASTs & operands, size_t begin, size_t end)
 {
     if (end - begin == 1)
         return operands[begin]->clone();
@@ -173,7 +176,7 @@ ASTPtr withValue(ASTPtr value, const std::function<ASTPtr(const ASTPtr &)> & bod
   * `Nullable(Float64)`. Nothing here throws: `accurateCastOrNull` gives `NULL` for an operand that
   * is not an integer, whose exact value is not used.
   */
-ASTPtr makeSequentialFloatFold(const std::string & function, const std::vector<ASTPtr> & operands)
+ASTPtr makeSequentialFloatFold(const std::string & function, const ASTs & operands)
 {
     static const String accumulator_type = "Tuple(Nullable(Int128), Nullable(Float64), UInt8)";
     static const String operand_type = "Tuple(Nullable(Float64), Nullable(Int128), UInt8)";
@@ -189,7 +192,7 @@ ASTPtr makeSequentialFloatFold(const std::string & function, const std::vector<A
             makeLiteral(Field(type)));
     };
 
-    std::vector<ASTPtr> values;
+    ASTs values;
     values.reserve(operands.size());
     for (const auto & operand : operands)
     {
@@ -585,9 +588,9 @@ ASTPtr withIntegerOverflowCheck(const ASTPtr & exact, ASTPtr approximate)
 
 /// `body` applied to the values of all of `values`, each bound once, see `withValue`.
 ASTPtr withValues(
-    const std::vector<ASTPtr> & values,
-    const std::function<ASTPtr(const std::vector<ASTPtr> &)> & body,
-    std::vector<ASTPtr> bound = {})
+    const ASTs & values,
+    const std::function<ASTPtr(const ASTs &)> & body,
+    ASTs bound = {})
 {
     if (bound.size() == values.size())
         return body(bound);
@@ -620,7 +623,7 @@ std::string dateIntervalFunction(const rapidjson::Value & unit, std::string_view
     if (!unit.IsString())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'unit' of '{}' must be a string", operator_name);
 
-    static const std::unordered_map<std::string_view, std::string> intervals = {
+    static const UnorderedMapWithMemoryTracking<std::string_view, std::string> intervals = {
         {"year", "toIntervalYear"},
         {"quarter", "toIntervalQuarter"},
         {"month", "toIntervalMonth"},
@@ -1041,7 +1044,7 @@ ASTPtr makeDateToString(std::string_view format, const ASTPtr & value, const AST
     /// Every part of the format reads the date, so it is bound once (see `withValue`).
     return withValue(value, [&](const ASTPtr & date)
     {
-        std::vector<ASTPtr> parts;
+        ASTs parts;
         std::string pending_format;
 
         const auto with_timezone = [&](ASTPtr function)
@@ -1286,7 +1289,7 @@ ASTPtr makeDateDiff(const rapidjson::Value & argument)
     if (!unit_value.IsString())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'unit' of '$dateDiff' must be a string");
     const String unit(stringView(unit_value));
-    static const std::unordered_set<std::string_view> units
+    static const UnorderedSetWithMemoryTracking<std::string_view> units
         = {"year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond"};
     if (!units.contains(unit))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown unit '{}' of '$dateDiff'", unit);
@@ -1300,7 +1303,7 @@ ASTPtr makeDateDiff(const rapidjson::Value & argument)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only a constant string is supported as the 'startOfWeek' of '$dateDiff'");
         String day(stringView(it->value));
         std::transform(day.begin(), day.end(), day.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        static const std::unordered_map<std::string_view, UInt64> days = {
+        static const UnorderedMapWithMemoryTracking<std::string_view, UInt64> days = {
             {"monday", 0}, {"mon", 0}, {"tuesday", 6}, {"tue", 6}, {"wednesday", 5}, {"wed", 5}, {"thursday", 4}, {"thu", 4},
             {"friday", 3}, {"fri", 3}, {"saturday", 2}, {"sat", 2}, {"sunday", 1}, {"sun", 1}};
         auto day_it = days.find(day);
@@ -1507,7 +1510,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     {
         auto arguments = parseArguments(argument);
         requireArgumentCount(name, arguments, 2);
-        return withValues(arguments, [&](const std::vector<ASTPtr> & values)
+        return withValues(arguments, [&](const ASTs & values)
         {
             const auto & dividend = values[0];
             const auto & divisor = values[1];
@@ -1615,7 +1618,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     if (auto it = date_part_functions.find(name); it != date_part_functions.end())
     {
         /// Either the date itself, or the document `{"date" : ..., "timezone" : ...}`.
-        std::vector<ASTPtr> arguments;
+        ASTs arguments;
         ASTPtr timezone;
         if (argument.IsObject() && argument.HasMember("date"))
         {
@@ -1648,9 +1651,9 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
                 max_folded_operands);
         /// The operands are bound once, as they appear both in the result and in the computation
         /// that checks it, see `withIntegerOverflowCheck`.
-        return withValues(arguments, [&](const std::vector<ASTPtr> & operands)
+        return withValues(arguments, [&](const ASTs & operands)
         {
-            std::vector<ASTPtr> approximate_operands;
+            ASTs approximate_operands;
             approximate_operands.reserve(operands.size());
             for (const auto & operand : operands)
                 approximate_operands.push_back(makeASTFunction("toFloat64", operand->clone()));
@@ -1672,7 +1675,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
                   * `makeRuntimeTypeName`, so then the choice is made for each row.
                   */
                 const String float_type_pattern = R"(^(Nullable\(|LowCardinality\()*B?Float)";
-                std::vector<ASTPtr> runtime_float_operands;
+                ASTs runtime_float_operands;
                 runtime_float_operands.reserve(operands.size());
                 for (const auto & operand : operands)
                     runtime_float_operands.push_back(
@@ -1697,7 +1700,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
                 return checked;
             /// The sum is a date exactly when one of the operands is, see `date_arithmetic_message`.
             /// A date held by a `Dynamic` operand makes a `Dynamic` sum, so it is checked in each row.
-            std::vector<ASTPtr> runtime_dates;
+            ASTs runtime_dates;
             runtime_dates.reserve(operands.size());
             for (const auto & operand : operands)
                 runtime_dates.push_back(makeIsDynamicHoldingDate(operand));
@@ -1920,7 +1923,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
 
     if (name == "$cond")
     {
-        std::vector<ASTPtr> arguments;
+        ASTs arguments;
         if (argument.IsObject())
         {
             arguments.push_back(parseMongoAggregateExpression(requireMember(argument, "if", name)));
@@ -1939,7 +1942,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         const auto & branches = requireMember(argument, "branches", name);
         if (!branches.IsArray() || branches.Empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'branches' of '$switch' must be a non empty array");
-        std::vector<ASTPtr> arguments;
+        ASTs arguments;
         for (const auto & branch : branches.GetArray())
         {
             arguments.push_back(makeTruthValue(parseMongoAggregateExpression(requireMember(branch, "case", name))));
@@ -2004,7 +2007,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         requireArgumentCount(name, arguments, 2);
         /// Mongo rejects a number that is not positive, and a base that is not positive or is `1`,
         /// see `$ln`.
-        return withValues(arguments, [](const std::vector<ASTPtr> & values)
+        return withValues(arguments, [](const ASTs & values)
         {
             const auto & number = values[0];
             const auto & base = values[1];
@@ -2150,7 +2153,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         if (arguments.empty())
             return makeASTFunction("array");
         auto element = make_intrusive<ASTIdentifier>("__mongo_element");
-        std::vector<ASTPtr> conditions;
+        ASTs conditions;
         for (size_t i = 1; i < arguments.size(); ++i)
             conditions.push_back(makeMongoHas(arguments[i], element));
         auto first = makeArrayWithCanonicalNumbers(arguments[0]);
@@ -2340,7 +2343,7 @@ ASTPtr parseMongoAggregateExpression(const rapidjson::Value & value)
             /// document being processed, the pruning decision of `$redact`, the current cluster
             /// time. A user variable, which only `$map` and `$filter` can bind, names their lambda
             /// parameter, see `variableIdentifier`.
-            static const std::unordered_set<std::string_view> system_variables = {
+            static const UnorderedSetWithMemoryTracking<std::string_view> system_variables = {
                 "ROOT", "CURRENT", "REMOVE", "DESCEND", "PRUNE", "KEEP", "CLUSTER_TIME", "SEARCH_META", "USER_ROLES"};
             if (variable.empty() || system_variables.contains(variable))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The aggregation system variable '{}' is not supported", text);
@@ -2362,7 +2365,7 @@ ASTPtr parseMongoAggregateExpression(const rapidjson::Value & value)
 
     if (value.IsArray())
     {
-        std::vector<ASTPtr> elements;
+        ASTs elements;
         elements.reserve(value.Size());
         for (const auto & element : value.GetArray())
             elements.push_back(parseMongoAggregateExpression(element));
@@ -2399,7 +2402,7 @@ ASTPtr parseMongoAggregateCondition(const rapidjson::Value & value)
     /// The operators that already answer a boolean, or `NULL`, which a condition takes as false
     /// the same way. They are kept as they are, so that a comparison of a column can still use
     /// the primary key.
-    static const std::unordered_set<std::string_view> boolean_operators
+    static const UnorderedSetWithMemoryTracking<std::string_view> boolean_operators
         = {"$eq", "$ne", "$lt", "$lte", "$gt", "$gte", "$and", "$or", "$not", "$in", "$regexMatch", "$anyElementTrue",
            "$allElementsTrue"};
     if (value.IsObject() && value.MemberCount() == 1 && boolean_operators.contains(stringView(value.MemberBegin()->name)))
@@ -2681,14 +2684,14 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
     auto name = stringView(member.name);
 
     /// The accumulators that ignore a `null`, as the aggregate functions they map onto do.
-    static const std::unordered_map<std::string_view, std::string> accumulators = {
+    static const UnorderedMapWithMemoryTracking<std::string_view, std::string> accumulators = {
         {"$min", "min"},
         {"$max", "max"},
     };
 
     /// The accumulators that keep a `null`, see `wrapIntoTuple`; the boolean says whether the
     /// result is an array.
-    static const std::unordered_map<std::string_view, std::pair<std::string, bool>> null_preserving_accumulators = {
+    static const UnorderedMapWithMemoryTracking<std::string_view, std::pair<std::string, bool>> null_preserving_accumulators = {
         {"$first", {"any", false}},
         {"$last", {"anyLast", false}},
         {"$push", {"groupArray", true}},
@@ -2820,7 +2823,7 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The accumulator '{}' is not supported", name);
 }
 
-void expandMongoProjectedField(const std::string & name, const rapidjson::Value & value, std::vector<MongoProjectedField> & result)
+void expandMongoProjectedField(const std::string & name, const rapidjson::Value & value, VectorWithMemoryTracking<MongoProjectedField> & result)
 {
     if (name.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A field name of a projection must not be empty");

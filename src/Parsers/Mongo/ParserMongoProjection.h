@@ -9,6 +9,7 @@
 
 #include <Parsers/Mongo/Metadata.h>
 #include <Parsers/Mongo/ParserMongoQuery.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -31,7 +32,7 @@ public:
 private:
     /// Adds one member of the projection to `result`, or to `excluded` when it removes a field.
     /// `name` is the dotted path of the member, which is longer than its key in the nested form.
-    bool addMember(const std::string & name, const rapidjson::Value & value, ASTPtr & result, std::vector<std::string> & excluded);
+    bool addMember(const std::string & name, const rapidjson::Value & value, ASTPtr & result, VectorWithMemoryTracking<std::string> & excluded);
 };
 
 }
