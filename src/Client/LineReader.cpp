@@ -43,6 +43,7 @@
 #include <fmt/format.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/UTF8Helpers.h>
 #include <Common/quoteString.h>
 #include "config.h" // USE_CLIENT_AI
 
@@ -436,6 +437,15 @@ LineReader::Suggest::Words LineReader::Suggest::getMatchingWords(
         last_word = std::string_view{prefix}.substr(last_word_pos + 1, std::string::npos);
 
     last_word_empty = last_word.empty();
+
+    /// The line editor measures the word being typed in code points, and here the words are compared and
+    /// cut in bytes of UTF-8: with a word like `да`, two bytes are only its first letter.
+    {
+        const auto * prefix_data = reinterpret_cast<const UInt8 *>(prefix.data());
+        const size_t code_points = UTF8::countCodePoints(prefix_data, prefix.size());
+        prefix_length = prefix.size()
+            - UTF8::computeBytesBeforeCodePoint(prefix_data, prefix.size(), code_points - std::min(prefix_length, code_points));
+    }
 
     std::pair<Words::const_iterator, Words::const_iterator> range;
 
