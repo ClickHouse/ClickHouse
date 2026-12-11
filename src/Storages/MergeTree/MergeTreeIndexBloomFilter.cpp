@@ -225,7 +225,7 @@ bool maybeTrueOnBloomFilter(const IColumn * hash_column, const BloomFilterPtr & 
                                  hash_functions);
     }
 
-    const ColumnUInt64::Container & hashes = non_const_column->getData();
+    ColumnUInt64::ContainerView hashes = non_const_column->getData();
 
     if (match_all)
     {

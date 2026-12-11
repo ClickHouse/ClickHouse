@@ -125,8 +125,8 @@ struct ArrayDifferenceImpl
         if (!column)
             return false;
 
-        const IColumn::Offsets & offsets = array.getOffsets();
-        const typename ColVecType::Container & data = column->getData();
+        IColumn::OffsetsView offsets = array.getOffsets();
+        typename ColVecType::ContainerView data = column->getData();
 
         typename ColVecResult::MutablePtr res_nested;
         if constexpr (is_decimal<Element>)
