@@ -28,6 +28,8 @@ node = cluster.add_instance(
         "configs/clusters.xml",
     ],
     user_configs=["configs/users.xml"],
+    # `test_attach_detached_table_with_remote_disk` edits the stored definition of a table in the local filesystem.
+    with_remote_database_disk=False,
 )
 
 # The same, but Keeper has no password: it is read at the start of the server.
