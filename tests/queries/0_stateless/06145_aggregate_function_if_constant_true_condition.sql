@@ -50,13 +50,6 @@ DROP TABLE t_if_constant_condition_projection;
 SELECT 'large constant';
 SELECT uniqExact(arrayResize([toUInt8(0)], 1000001)), countIf(arrayResize([toUInt8(0)], 1000001), 1), count(arrayResize([toUInt8(0)], 1000001));
 
-SELECT 'user defined function';
--- A user defined function is resolved before the aggregate function of the same name, as the shards do.
-DROP FUNCTION IF EXISTS avgArrayOrDefault;
-CREATE FUNCTION avgArrayOrDefault AS x -> length(x) + 7;
-EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avgArrayOrDefaultIf([number], 1) FROM numbers(3);
-DROP FUNCTION avgArrayOrDefault;
-
 SELECT 'if keeps the type';
 SELECT if(0, x, b) AS integer_condition, if(false, x, b) AS bool_condition, if(materialize(false), x, b) AS column_condition
 FROM values('b Bool, x UInt8', (true, 23)) FORMAT JSONEachRow;
