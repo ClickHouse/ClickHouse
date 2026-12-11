@@ -395,7 +395,7 @@ DeleteOrphanResult deleteOrphanFiles(
             /// A failed request does not prove that the deletion cannot still happen: a request that timed out on the
             /// client can reach the storage later. Until it can no longer, `add_files` must not register this file, so
             /// the marker that excludes it stays until it expires.
-            // cleanup_lease.keepMarker();
+            cleanup_lease.keepMarker();
             ++result.failed_count;
             LOG_WARNING(log, "Failed to delete orphan file {}: {}", path, getCurrentExceptionMessage(false));
         }
