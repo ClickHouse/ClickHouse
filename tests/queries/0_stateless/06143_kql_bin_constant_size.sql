@@ -31,26 +31,36 @@ FROM
 );
 
 SELECT '-- rows that differ from the general calculation, by the size of the bin';
+-- The size is a parameter of the view, so it is a constant in every query, and `materialize` of it is not.
+DROP VIEW IF EXISTS v_kql_bin_differences;
+CREATE VIEW v_kql_bin_differences AS
 SELECT
-    name,
-    sum(NOT (kqlBin(t0, size) <=> kqlBin(t0, materialize(size)))) AS d0,
-    sum(NOT (kqlBin(t3, size) <=> kqlBin(t3, materialize(size)))) AS d3,
-    sum(NOT (kqlBin(t7, size) <=> kqlBin(t7, materialize(size)))) AS d7,
-    sum(NOT (kqlBin(t9, size) <=> kqlBin(t9, materialize(size)))) AS d9,
-    sum(NOT (kqlBin(n7, size) <=> kqlBin(n7, materialize(size)))) AS dn,
-    sum(NOT (kqlBin(dt, size) <=> kqlBin(dt, materialize(size)))) AS ddt,
-    countIf(kqlBin(n7, size) IS NULL) AS nulls,
-    uniqExact(kqlBin(t7, size)) > 1 AS many_bins
-FROM t_kql_bin_values
-ARRAY JOIN
-    [toIntervalNanosecond(60000000000), toIntervalNanosecond(3600000000000), toIntervalNanosecond(86400000000000), toIntervalNanosecond(604800000000000),
-     toIntervalNanosecond(1000000000), toIntervalNanosecond(37000000000), toIntervalNanosecond(1500000000), toIntervalNanosecond(1000000),
-     toIntervalNanosecond(100), toIntervalNanosecond(1), toIntervalNanosecond(150), toIntervalNanosecond(3153600000000000000),
-     toIntervalNanosecond(0), toIntervalNanosecond(-60000000000)] AS size,
-    ['1 minute', '1 hour', '1 day', '1 week', '1 second', '37 seconds', '1.5 seconds', '1 millisecond',
-     '1 tick', '1 nanosecond', '1.5 ticks', '100 years', 'zero', 'negative'] AS name
-GROUP BY name
-ORDER BY min(abs(toInt64(size))), name;
+    isConstant(toIntervalNanosecond({size:Int64})) AND NOT isConstant(materialize(toIntervalNanosecond({size:Int64}))) AS constant_size,
+    sum(NOT (kqlBin(t0, toIntervalNanosecond({size:Int64})) <=> kqlBin(t0, materialize(toIntervalNanosecond({size:Int64}))))) AS d0,
+    sum(NOT (kqlBin(t3, toIntervalNanosecond({size:Int64})) <=> kqlBin(t3, materialize(toIntervalNanosecond({size:Int64}))))) AS d3,
+    sum(NOT (kqlBin(t7, toIntervalNanosecond({size:Int64})) <=> kqlBin(t7, materialize(toIntervalNanosecond({size:Int64}))))) AS d7,
+    sum(NOT (kqlBin(t9, toIntervalNanosecond({size:Int64})) <=> kqlBin(t9, materialize(toIntervalNanosecond({size:Int64}))))) AS d9,
+    sum(NOT (kqlBin(n7, toIntervalNanosecond({size:Int64})) <=> kqlBin(n7, materialize(toIntervalNanosecond({size:Int64}))))) AS dn,
+    sum(NOT (kqlBin(dt, toIntervalNanosecond({size:Int64})) <=> kqlBin(dt, materialize(toIntervalNanosecond({size:Int64}))))) AS ddt,
+    countIf(kqlBin(n7, toIntervalNanosecond({size:Int64})) IS NULL) AS nulls,
+    uniqExact(kqlBin(t7, toIntervalNanosecond({size:Int64}))) > 1 AS many_bins
+FROM t_kql_bin_values;
+
+SELECT '1 nanosecond', * FROM v_kql_bin_differences(size = 1);
+SELECT '1 tick', * FROM v_kql_bin_differences(size = 100);
+SELECT '1.5 ticks', * FROM v_kql_bin_differences(size = 150);
+SELECT '1 millisecond', * FROM v_kql_bin_differences(size = 1000000);
+SELECT '1 second', * FROM v_kql_bin_differences(size = 1000000000);
+SELECT '1.5 seconds', * FROM v_kql_bin_differences(size = 1500000000);
+SELECT '37 seconds', * FROM v_kql_bin_differences(size = 37000000000);
+SELECT '1 minute', * FROM v_kql_bin_differences(size = 60000000000);
+SELECT '1 hour', * FROM v_kql_bin_differences(size = 3600000000000);
+SELECT '1 day', * FROM v_kql_bin_differences(size = 86400000000000);
+SELECT '1 week', * FROM v_kql_bin_differences(size = 604800000000000);
+SELECT '100 years', * FROM v_kql_bin_differences(size = 3153600000000000000);
+SELECT 'zero', * FROM v_kql_bin_differences(size = 0);
+SELECT 'negative', * FROM v_kql_bin_differences(size = -60000000000);
+DROP VIEW v_kql_bin_differences;
 
 SELECT '-- the same with the other kinds of intervals';
 SELECT

@@ -1,18 +1,18 @@
 -- rows that differ from the general calculation, by the size of the bin
-zero	0	0	0	0	0	0	20000	0
-1 nanosecond	0	0	0	0	0	0	2858	1
-1 tick	0	0	0	0	0	0	2858	1
-1.5 ticks	0	0	0	0	0	0	2858	1
-1 millisecond	0	0	0	0	0	0	2858	1
-1 second	0	0	0	0	0	0	2858	1
-1.5 seconds	0	0	0	0	0	0	2858	1
-37 seconds	0	0	0	0	0	0	2858	1
-1 minute	0	0	0	0	0	0	2858	1
-negative	0	0	0	0	0	0	20000	0
-1 hour	0	0	0	0	0	0	2858	1
-1 day	0	0	0	0	0	0	2858	1
-1 week	0	0	0	0	0	0	2858	1
-100 years	0	0	0	0	0	0	2858	1
+1 nanosecond	1	0	0	0	0	0	0	2858	1
+1 tick	1	0	0	0	0	0	0	2858	1
+1.5 ticks	1	0	0	0	0	0	0	2858	1
+1 millisecond	1	0	0	0	0	0	0	2858	1
+1 second	1	0	0	0	0	0	0	2858	1
+1.5 seconds	1	0	0	0	0	0	0	2858	1
+37 seconds	1	0	0	0	0	0	0	2858	1
+1 minute	1	0	0	0	0	0	0	2858	1
+1 hour	1	0	0	0	0	0	0	2858	1
+1 day	1	0	0	0	0	0	0	2858	1
+1 week	1	0	0	0	0	0	0	2858	1
+100 years	1	0	0	0	0	0	0	2858	1
+zero	1	0	0	0	0	0	0	20000	0
+negative	1	0	0	0	0	0	0	20000	0
 -- the same with the other kinds of intervals
 0	0	0	0	0	0
 -- bin_at: a fixed point before, inside and after the values, with a fraction
