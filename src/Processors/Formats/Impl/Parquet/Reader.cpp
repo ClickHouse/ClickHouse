@@ -31,6 +31,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
 #include <Common/findExtreme.h>
+#include <Common/iota.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/castColumnToRequestedType.h>
 #include <Functions/FunctionTopKFilter.h>
@@ -61,7 +62,6 @@
 #include <algorithm>
 #include <bit>
 #include <mutex>
-#include <numeric>
 #include <fmt/ranges.h>
 #include <lz4.h>
 #include <zstd.h>
@@ -1923,7 +1923,7 @@ std::shared_ptr<const VectorWithMemoryTracking<size_t>> Reader::collectSortedMet
     for (size_t row_group_idx = 0; row_group_idx < file_metadata().row_groups.size(); ++row_group_idx)
         max_column_chunks = std::max(max_column_chunks, numColumnChunks(row_group_idx));
     ColumnIndices all_column_indices(max_column_chunks);
-    std::iota(all_column_indices.begin(), all_column_indices.end(), 0);
+    iota(all_column_indices.data(), all_column_indices.size(), size_t{0});
     ensureColumnChunks(all_column_indices);
 
     VectorWithMemoryTracking<size_t> all_offsets;
@@ -2894,7 +2894,7 @@ struct DictionaryValueHashes
 static MutableColumnPtr materializeDictionary(Dictionary & dictionary, const IDataType & type)
 {
     auto indexes = ColumnUInt32::create(dictionary.count);
-    std::iota(indexes->getData().begin(), indexes->getData().end(), UInt32(0));
+    iota(indexes->getData().data(), indexes->getData().size(), UInt32(0));
     auto values = type.createColumn();
     values->reserve(dictionary.count);
     /// One entry per distinct value says nothing about scan frequency, so it must not feed `StringValueFilter` statistics.
