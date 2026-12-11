@@ -186,6 +186,8 @@ struct RegexpBitstreamMatcher
     bool matches_empty = false;
     /// Every match starts at `^`, see `BitstreamProgram::anchored_start`.
     bool anchored_start = false;
+    /// The ops run on a block of ASCII bytes, which the time per byte grows with.
+    size_t block_ops = 0;
     /// A substring of every match from `OptimizedRegularExpression::analyze`, or empty. Owned by `keep_alive`.
     std::string_view required_substring;
     std::shared_ptr<void> keep_alive;
