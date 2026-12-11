@@ -1106,7 +1106,8 @@ Aws::String SSOCredentialsProvider::loadAccessTokenFile(const Aws::String & sso_
         expiration_str = token_view.GetString("expiresAt");
         Aws::Utils::DateTime expiration(expiration_str, Aws::Utils::DateFormat::ISO_8601);
 
-        LOG_TEST(logger, "Token cache file contains accessToken [{}], expiration [{}]", tmp_access_token, expiration_str);
+        /// Do not log the value of the access token for security purposes.
+        LOG_TEST(logger, "Token cache file contains an access token with expiration [{}]", expiration_str);
 
         if (tmp_access_token.empty() || !expiration.WasParseSuccessful())
         {
