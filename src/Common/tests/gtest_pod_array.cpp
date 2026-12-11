@@ -798,10 +798,9 @@ TEST(Common, PODArrayBorrow)
         EXPECT_EQ(arr.getBorrowedMemoryHolder(), holder);
         check(arr, length);
 
-        /// It counts the memory that it refers to as allocated, as an array with a copy of the elements would:
-        /// whoever holds the array keeps that memory in use.
-        const size_t padding = PaddedPODArray<UInt64>::pad_left + PaddedPODArray<UInt64>::pad_right;
-        EXPECT_EQ(arr.allocated_bytes(), length * sizeof(UInt64) + padding);
+        /// It counts the memory of the elements that it refers to as allocated: whoever holds the array
+        /// keeps that memory in use. It has no capacity and no paddings of its own.
+        EXPECT_EQ(arr.allocated_bytes(), length * sizeof(UInt64));
 
         /// A span of it is like a span of any other array.
         PaddedSpan<const UInt64> span = arr;
@@ -841,7 +840,7 @@ TEST(Common, PODArrayBorrow)
         arr.pop_back();
         EXPECT_TRUE(arr.isBorrowed());
         EXPECT_EQ(arr.size(), length - 1);
-        EXPECT_EQ(arr.allocated_bytes(), (length - 1) * sizeof(UInt64) + PaddedPODArray<UInt64>::pad_left + PaddedPODArray<UInt64>::pad_right);
+        EXPECT_EQ(arr.allocated_bytes(), (length - 1) * sizeof(UInt64));
         arr.resize_assume_reserved(10);
         EXPECT_TRUE(arr.isBorrowed());
         EXPECT_EQ(arr.size(), 10);

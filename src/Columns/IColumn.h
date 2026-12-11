@@ -292,9 +292,10 @@ public:
     /// and this column must not be modified in place (through `assumeMutable`) while the result exists.
     /// So it is for a range that does not outlive the column by much, or that is a large part of it:
     /// a block served from a cache entry, a piece of a block that is passed on in pieces.
-    /// As with `cut`, use `IColumn::mutate` before modifying the result: a column that refers to the memory
-    /// of another one copies it before it changes anything, so the other column is never affected.
-    /// `ensureOwnership` makes the result independent of this column.
+    /// The result is the only owner of itself, but not of the memory that it refers to. So it is to be treated
+    /// as a column that has other owners: modified only after `IColumn::mutate`, which copies that memory
+    /// (see `copyBorrowedMemory`), and not through `assumeMutable`.
+    /// `ensureOwnership` makes the result independent of this column as well.
     /// Columns that cannot share their memory copy the range, as `cut` does.
     [[nodiscard]] Ptr slice(size_t start, size_t length) const
     {
@@ -739,7 +740,18 @@ public:
     virtual void shrinkToFit() {}
 
     /// If we have another column as a source (owner of data), copy all data to ourself and reset source.
-    virtual void ensureOwnership() {}
+    virtual void ensureOwnership() { copyBorrowedMemory(); }
+
+    /// Whether the arrays of this column refer to the memory of another column, see `slice`.
+    /// It is about this column itself, not about its subcolumns.
+    [[nodiscard]] virtual bool refersToBorrowedMemory() const { return false; }
+
+    /// If the arrays of this column refer to the memory of another column, copies that memory, so that the values
+    /// can be modified in place. It is about this column itself, not about its subcolumns: `mutate` calls it
+    /// for every column of the tree.
+    /// The non-constant accessors of the columns do not do that (the test would be in every loop that calls them):
+    /// they only assert, in debug and sanitizer builds, that the column owns its memory.
+    virtual void copyBorrowedMemory() {}
 
     /// Size of column data in memory (may be approximate) - for profiling. Zero, if could not be determined.
     [[nodiscard]] virtual size_t byteSize() const = 0;
@@ -908,6 +920,10 @@ public:
     /// reported as shared and the ownership assertions still surface the sites we look for.
     static void mutateSubcolumnsDeeply(IColumn & column)
     {
+        /// A column that refers to the memory of another column (see `slice`) is the only owner of itself
+        /// but not of that memory: what `mutate` returns is modified in place, so the memory is copied.
+        column.copyBorrowedMemory();
+
         column.forEachMutableSubcolumn([](WrappedPtr & subcolumn)
         {
             if (std::as_const(subcolumn)->use_count() == 1)
@@ -946,7 +962,9 @@ public:
         std::as_const(*res).forEachSubcolumnRecursively([](const IColumn & sub)
         {
             chassert(sub.use_count() == 1);
+            chassert(!sub.refersToBorrowedMemory());
         });
+        chassert(!res->refersToBorrowedMemory());
 #endif
         /// Only now the source can be released: until this point an exception has to leave it valid.
         /// Keeping it alive does not affect the sub-column counters, so it does not hide sharing.

@@ -222,9 +222,14 @@ public:
     }
 
     /// A column that refers to the memory of another column (see `slice`) copies it.
-    void ensureOwnership() override
+    void copyBorrowedMemory() override
     {
         chars.makeOwned();
+    }
+
+    bool refersToBorrowedMemory() const override
+    {
+        return chars.isBorrowed();
     }
 
     void resize(size_t size)
@@ -256,11 +261,11 @@ public:
     /// Specialized part of interface, not from IColumn.
     void insertString(const String & string) { insertData(string.c_str(), string.size()); }
 
-    /// If the column refers to the memory of another column (see `slice`), the non-constant method copies it first,
-    /// so what it returns can be modified.
+    /// A column that refers to the memory of another column (see `slice`) is not modified in place:
+    /// `IColumn::mutate` copies that memory, and the non-constant method only asserts that it was done.
     Chars & getChars()
     {
-        chars.makeOwned();
+        chars.assertOwned();
         return chars;
     }
 

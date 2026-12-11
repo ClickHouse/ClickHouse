@@ -408,6 +408,8 @@ void ColumnNullable::filter(FilterView filt)
 void ColumnNullable::expand(IColumn::FilterView mask, bool inverted)
 {
     nested_column->expand(mask, inverted);
+    /// The null map is expanded in place, so it must not be in the memory of another column (see `slice`).
+    getNullMapColumn().copyBorrowedMemory();
     /// Use 1 as default value so column will contain NULLs on rows where filter has 0.
     expandDataByMask<UInt8>(getNullMapData(), mask, inverted, 1);
 }
@@ -1050,6 +1052,8 @@ ColumnPtr ColumnNullable::replicate(OffsetsView offsets) const
 template <bool negative>
 void ColumnNullable::applyNullMapImpl(NullMapView map, size_t offset)
 {
+    /// The null map is modified in place, so it must not be in the memory of another column (see `slice`).
+    getNullMapColumn().copyBorrowedMemory();
     NullMap & arr = getNullMapData();
 
     if (offset + map.size() != arr.size())

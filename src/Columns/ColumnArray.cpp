@@ -1219,6 +1219,11 @@ ColumnPtr ColumnArray::filter(FilterView filt, ssize_t result_size_hint) const
 
 void ColumnArray::filter(FilterView filt)
 {
+    /// The offsets are moved in place, so they must not be in the memory of another column (see `slice`).
+    /// The same holds for the nested values that are moved here, see `filterNumber`, `filterString` and `filterNullable`.
+    /// The other nested columns are filtered by their own methods.
+    getOffsetsColumn().copyBorrowedMemory();
+
     /// `data.get()` from a non-const method goes through `WrappedPtr::operator->` ->
     /// `assumeMutableRef`, which `chassert(use_count() == 1)`. The typeid checks below
     /// are read-only — use the const overload via `std::as_const` so callers passing
@@ -1340,6 +1345,8 @@ void ColumnArray::filter(FilterView filt)
 
 void ColumnArray::expand(IColumn::FilterView mask, bool inverted)
 {
+    /// The offsets are moved in place, so they must not be in the memory of another column (see `slice`).
+    getOffsetsColumn().copyBorrowedMemory();
     auto & offsets_data = getOffsets();
     if (mask.size() < offsets_data.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
@@ -1563,6 +1570,7 @@ void ColumnArray::filterNumber(FilterView filt)
     if (getOffsets().empty())
         return;
 
+    getData().copyBorrowedMemory();
     auto & res_elems = assert_cast<ColVecType &>(getData()).getData();
     Offsets & res_offsets = getOffsets();
 
@@ -1579,6 +1587,7 @@ void ColumnArray::filterString(FilterView filt)
         return;
 
     ColumnString & src_string = assert_cast<ColumnString &>(*data);
+    src_string.copyBorrowedMemory();
     ColumnString::Char * src_chars = src_string.getChars().data();
     Offset * src_string_offsets = src_string.getOffsets().data();
     Offset * src_offsets = getOffsets().data();
@@ -1757,6 +1766,7 @@ void ColumnArray::filterNullable(FilterView filt)
     }
     else
     {
+        mutable_nullable.getNullMapColumn().copyBorrowedMemory();
         filterArraysImplInPlace<UInt8>(mutable_nullable.getNullMapData(), res_offsets, filt);
     }
 }

@@ -332,17 +332,6 @@ void ColumnString::filter(FilterView filt)
     if (offsets.empty())
         return;
 
-    if (chars.isBorrowed() || offsets.isBorrowed())
-    {
-        /// The bytes and the offsets cannot be moved within the memory of another column (see `slice`): the strings
-        /// that pass the filter go to memory of this column's own, and the others are not copied at all.
-        auto filtered = static_cast<const ColumnString &>(*this).filter(filt, countBytesInFilter(filt));
-        auto & filtered_string = assert_cast<ColumnString &>(filtered->assumeMutableRef());
-        chars.swap(filtered_string.chars);
-        offsets.swap(filtered_string.offsets);
-        return;
-    }
-
     filterArraysImplInPlace<UInt8>(chars, offsets, filt);
 }
 
@@ -390,7 +379,9 @@ ColumnPtr ColumnString::sliceImpl(size_t start, size_t length, const IColumn & o
 
 void ColumnString::expand(IColumn::FilterView mask, bool inverted)
 {
-    auto & offsets_data = getOffsets();
+    /// The offsets are moved in place, so they must not be in the memory of another column (see `slice`).
+    offsets.makeOwned();
+    auto & offsets_data = offsets;
     if (mask.size() < offsets_data.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
 
@@ -1071,8 +1062,7 @@ size_t ColumnString::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int 
 
 void ColumnString::protect()
 {
-    /// The arrays themselves, not the non-constant accessors, which would copy the memory that the column
-    /// refers to without owning it.
+    /// The arrays themselves, not the non-constant accessors, which are for a column that owns its memory.
     chars.protect();
     offsets.protect();
 }

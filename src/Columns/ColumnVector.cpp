@@ -1076,14 +1076,8 @@ void ColumnVector<T>::filter(IColumn::FilterView filt)
     if (size != filter_size)
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filter_size, size);
 
-    if (data.isBorrowed())
-    {
-        /// The values cannot be moved within the memory of another column (see `slice`): the ones that pass
-        /// the filter go to memory of this column's own, and the others are not copied at all.
-        auto filtered = static_cast<const Self &>(*this).filter(filt, countBytesInFilter(filt));
-        data.swap(assert_cast<Self &>(filtered->assumeMutableRef()).data);
-        return;
-    }
+    /// The values are moved in place, so they must not be in the memory of another column (see `slice`).
+    data.makeOwned();
 
     const UInt8 * filt_pos = filt.data();
     const UInt8 * filt_end = filt_pos + size;
@@ -1127,8 +1121,6 @@ void ColumnVector<T>::filter(IColumn::FilterView filt)
 template <typename T>
 void ColumnVector<T>::expand(IColumn::FilterView mask, bool inverted)
 {
-    /// The values are moved in place.
-    data.makeOwned();
     expandDataByMask<T>(data, mask, inverted);
 }
 

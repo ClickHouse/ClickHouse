@@ -319,10 +319,15 @@ public:
     void shrinkToFit() override;
 
     /// A column that refers to the memory of another column (see `slice`) copies it.
-    void ensureOwnership() override
+    void copyBorrowedMemory() override
     {
         chars.makeOwned();
         offsets.makeOwned();
+    }
+
+    bool refersToBorrowedMemory() const override
+    {
+        return chars.isBorrowed() || offsets.isBorrowed();
     }
 
     void getExtremes(Field & min, Field & max, size_t start, size_t end) const override;
@@ -334,11 +339,11 @@ public:
         return typeidEquals(typeid(rhs), typeid(ColumnString));
     }
 
-    /// If the column refers to the memory of another column (see `slice`), the non-constant methods copy it first,
-    /// so what they return can be modified.
+    /// A column that refers to the memory of another column (see `slice`) is not modified in place:
+    /// `IColumn::mutate` copies that memory, and the non-constant methods only assert that it was done.
     Chars & getChars()
     {
-        chars.makeOwned();
+        chars.assertOwned();
         return chars;
     }
 
@@ -346,7 +351,7 @@ public:
 
     Offsets & getOffsets()
     {
-        offsets.makeOwned();
+        offsets.assertOwned();
         return offsets;
     }
 

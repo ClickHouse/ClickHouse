@@ -33,6 +33,13 @@ void releaseBorrowedMemoryHolder(const IBorrowedMemoryHolder * holder) noexcept
     intrusive_ptr_release(holder);
 }
 
+void abortOnModificationOfBorrowedMemory()
+{
+    abortOnFailedAssertion(
+        "An array that refers to memory that it does not own is given out for modification: "
+        "a column that refers to the memory of another column (see `IColumn::slice`) is modified without `IColumn::mutate`");
+}
+
 }
 
 

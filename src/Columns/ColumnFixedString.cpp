@@ -427,14 +427,8 @@ void ColumnFixedString::filter(IColumn::FilterView filt)
     if (col_size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), col_size);
 
-    if (chars.isBorrowed())
-    {
-        /// The bytes cannot be moved within the memory of another column (see `slice`): the values that pass
-        /// the filter go to memory of this column's own, and the others are not copied at all.
-        auto filtered = static_cast<const ColumnFixedString &>(*this).filter(filt, countBytesInFilter(filt));
-        chars.swap(assert_cast<ColumnFixedString &>(filtered->assumeMutableRef()).chars);
-        return;
-    }
+    /// The bytes are moved in place, so they must not be in the memory of another column (see `slice`).
+    chars.makeOwned();
 
     const UInt8 * filt_pos = filt.data();
     const UInt8 * filt_end = filt_pos + col_size;

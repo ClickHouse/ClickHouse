@@ -395,6 +395,10 @@ void filterArraysImplInPlace(
     if (size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size);
 
+    /// The elements and the offsets are moved in place, so they must not be in memory that the arrays do not own.
+    elems.makeOwned();
+    offsets.makeOwned();
+
     const UInt8 * filt_pos = filt.data();
     const auto * filt_end = filt_pos + size;
 

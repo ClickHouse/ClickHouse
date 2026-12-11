@@ -4,7 +4,7 @@
 -- so that the first read may write nothing to it.
 
 -- A read that needs a part of an entry of the columns cache gets columns that refer to the memory of the cached columns
--- instead of copies of the rows. Whatever the query does with such columns - filters them in place, appends to them,
+-- instead of copies of the rows. Whatever the query does with such columns - filters them, appends to them,
 -- sorts them, aggregates them - the results are the same as without the cache, and the cached columns stay intact
 -- for the next read.
 
@@ -101,12 +101,12 @@ SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE 
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE k BETWEEN 10000 AND 12500 SETTINGS use_columns_cache = 0;
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact WHERE k BETWEEN 10000 AND 12500 SETTINGS log_comment = 'cc_slices_compact_range';
 
-SELECT 'rows filtered in place';
+SELECT 'rows filtered by the read';
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide PREWHERE n % 3 = 1 SETTINGS max_block_size = 2048, log_comment = 'cc_slices_wide_prewhere';
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide PREWHERE n % 3 = 1 SETTINGS max_block_size = 2048, use_columns_cache = 0;
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact PREWHERE n % 3 = 1 SETTINGS max_block_size = 2048, log_comment = 'cc_slices_compact_prewhere';
 
-SELECT 'rows filtered into new columns';
+SELECT 'rows filtered after the read';
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE n % 3 = 1 AND length(s) > 2 SETTINGS max_block_size = 2048, optimize_move_to_prewhere = 0;
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE n % 3 = 1 AND length(s) > 2 SETTINGS max_block_size = 2048, optimize_move_to_prewhere = 0, use_columns_cache = 0;
 

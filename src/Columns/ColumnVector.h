@@ -198,9 +198,14 @@ public:
     }
 
     /// A column that refers to the memory of another column (see `slice`) copies it.
-    void ensureOwnership() override
+    void copyBorrowedMemory() override
     {
         data.makeOwned();
+    }
+
+    [[nodiscard]] bool refersToBorrowedMemory() const override
+    {
+        return data.isBorrowed();
     }
 
     [[nodiscard]] const char * getFamilyName() const override { return TypeName<T>.data(); }
@@ -354,12 +359,12 @@ public:
     void batchSerializeAsComparable(size_t num_rows, VectorWithMemoryTracking<String> & out, const IColumn::Permutation * permutation, const UInt8 * null_map) const override;
 
     /** More efficient methods of manipulation - to manipulate with data directly.
-      * If the column refers to the memory of another column (see `slice`), the non-constant methods copy it first,
-      * so what they return can be modified.
+      * A column that refers to the memory of another column (see `slice`) is not modified in place:
+      * `IColumn::mutate` copies that memory, and the non-constant methods only assert that it was done.
       */
     Container & getData()
     {
-        data.makeOwned();
+        data.assertOwned();
         return data;
     }
 
@@ -375,7 +380,7 @@ public:
 
     T & getElement(size_t n)
     {
-        data.makeOwned();
+        data.assertOwned();
         return data[n];
     }
 

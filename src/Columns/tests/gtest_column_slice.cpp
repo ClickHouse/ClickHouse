@@ -1,6 +1,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/FilterDescription.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
@@ -246,7 +247,8 @@ TEST(ColumnSlice, EqualsCut)
     }
 }
 
-/// Whatever is done to a slice, it gives what it gives for a copy of the rows, and the source column stays intact.
+/// Whatever is done to a slice after `IColumn::mutate`, it gives what it gives for a copy of the rows,
+/// and the source column stays intact: `mutate` copies the memory that the slice refers to.
 TEST(ColumnSlice, ModificationsDoNotReachTheSource)
 {
     for (const auto * type_name : type_names)
@@ -274,6 +276,8 @@ TEST(ColumnSlice, ModificationsDoNotReachTheSource)
                 }
 
                 auto slice = IColumn::mutate(source->slice(start, length));
+                /// Nothing refers to the source anymore.
+                ASSERT_EQ(source->use_count(), 1);
                 modify(*slice, *source);
                 ASSERT_TRUE(equalColumns(*slice, *expected));
                 ASSERT_TRUE(equalColumns(*source, *reference));
@@ -289,6 +293,50 @@ TEST(ColumnSlice, ModificationsDoNotReachTheSource)
                     ASSERT_TRUE(equalColumns(*inner, *expected_inner));
                     ASSERT_TRUE(equalColumns(*source, *reference));
                 }
+            }
+        }
+    }
+}
+
+/// A slice must be modified only after `IColumn::mutate`, and the non-constant accessors of the columns assert that
+/// in debug builds. The methods that move the rows of a column in place do not depend on it: they never write
+/// to the memory of another column, also for a slice that was made mutable without `mutate`.
+TEST(ColumnSlice, InPlaceMethodsDoNotWriteToTheSource)
+{
+    for (const auto * type_name : type_names)
+    {
+        SCOPED_TRACE(type_name);
+        auto source = createColumn(type_name);
+        auto reference = copyOf(*source);
+
+        for (const auto & [start, length] : ranges)
+        {
+            SCOPED_TRACE(fmt::format("rows [{}, {})", start, start + length));
+            for (const auto & [name, modify] : modifications)
+            {
+                if (name != std::string_view("filter") && name != std::string_view("expand") && name != std::string_view("ensureOwnership"))
+                    continue;
+                SCOPED_TRACE(name);
+
+                auto expected = copyOf(*source->cut(start, length));
+                try
+                {
+                    modify(*expected, *reference);
+                }
+                catch (const Exception &)
+                {
+                    /// The column does not support the modification at all, e.g. `expand` of a `Map`.
+                    continue;
+                }
+
+                auto slice = source->slice(start, length);
+                /// The whole column is the column itself: it has another owner here.
+                if (slice.get() == source.get())
+                    continue;
+
+                modify(slice->assumeMutableRef(), *source);
+                ASSERT_TRUE(equalColumns(*slice, *expected));
+                ASSERT_TRUE(equalColumns(*source, *reference));
             }
         }
     }
@@ -328,8 +376,9 @@ TEST(ColumnSlice, RefersToTheMemoryOfTheSource)
         EXPECT_EQ(assert_cast<const ColumnUInt64 &>(*slice).getData().data(), source_data + 10);
         EXPECT_EQ(source->use_count(), 2);
 
-        /// It has allocated nothing, and it counts the memory of its rows, with the padding of an array.
-        EXPECT_EQ(slice->allocatedBytes(), 20 * sizeof(UInt64) + ColumnUInt64::Container::pad_left + ColumnUInt64::Container::pad_right);
+        /// It has allocated nothing, and it counts the memory of its rows, so it has nothing to give back.
+        EXPECT_EQ(slice->allocatedBytes(), 20 * sizeof(UInt64));
+        EXPECT_EQ(slice->allocatedBytes(), slice->byteSize());
 
         /// A slice of the slice refers to the source directly, through what already keeps the source alive.
         auto inner = slice->slice(5, 10);
@@ -337,8 +386,13 @@ TEST(ColumnSlice, RefersToTheMemoryOfTheSource)
         EXPECT_EQ(source->use_count(), 2);
         EXPECT_EQ(slice->use_count(), 1);
 
-        /// The values are copied when the slice is about to change.
+        /// A slice is not filtered in place: what filters it writes the rows that pass to a new column.
+        EXPECT_FALSE(canInplaceFilter(slice));
+        EXPECT_TRUE(slice->refersToBorrowedMemory());
+
+        /// `mutate` copies the values: what it returns can be modified in place.
         auto mutable_slice = IColumn::mutate(std::move(slice));
+        EXPECT_FALSE(mutable_slice->refersToBorrowedMemory());
         auto & mutable_data = assert_cast<ColumnUInt64 &>(*mutable_slice).getData();
         EXPECT_NE(mutable_data.data(), source_data + 10);
         mutable_data[0] = 0;
@@ -348,9 +402,9 @@ TEST(ColumnSlice, RefersToTheMemoryOfTheSource)
         EXPECT_EQ(assert_cast<const ColumnUInt64 &>(*inner).getData().data(), source_data + 15);
         EXPECT_EQ(source->use_count(), 2);
 
-        auto mutable_inner = IColumn::mutate(std::move(inner));
-        mutable_inner->ensureOwnership();
+        inner->assumeMutableRef().ensureOwnership();
         EXPECT_EQ(source->use_count(), 1);
+        EXPECT_TRUE(canInplaceFilter(inner));
     }
 
     {
@@ -377,17 +431,19 @@ TEST(ColumnSlice, RefersToTheMemoryOfTheSource)
         EXPECT_EQ(middle_nullable.getNullMapData().data(), source_nullable.getNullMapData().data() + 10);
         EXPECT_EQ(source->use_count(), 6);
 
-        /// The in-place filter of a slice writes the rows that pass to memory of its own.
-        auto mutable_middle = IColumn::mutate(std::move(middle));
-        mutable_middle->filter(filterFor(20));
+        /// A slice is not filtered in place, also when it is a column of several parts.
+        EXPECT_FALSE(canInplaceFilter(middle));
+
+        /// The in-place filter of a slice never writes to the memory of the source.
+        middle->assumeMutableRef().filter(filterFor(20));
         EXPECT_EQ(source->use_count(), 4);
 
-        auto mutable_slice = IColumn::mutate(std::move(slice));
-        mutable_slice->ensureOwnership();
+        ColumnPtr owned_slice = IColumn::mutate(std::move(slice));
         EXPECT_EQ(source->use_count(), 1);
+        EXPECT_TRUE(canInplaceFilter(owned_slice));
     }
 
-    /// `ensureOwnership` leaves nothing that refers to the source, whatever the column consists of.
+    /// `mutate` and `ensureOwnership` leave nothing that refers to the source, whatever the column consists of.
     for (const auto * type_name : type_names)
     {
         SCOPED_TRACE(type_name);
@@ -395,12 +451,11 @@ TEST(ColumnSlice, RefersToTheMemoryOfTheSource)
         auto expected = source->cut(10, 50);
 
         auto slice = IColumn::mutate(source->slice(10, 50));
-        slice->ensureOwnership();
         EXPECT_EQ(source->use_count(), 1);
         EXPECT_TRUE(equalColumns(*slice, *expected));
 
-        auto prefix = IColumn::mutate(source->slice(0, 50)->slice(0, 20));
-        prefix->ensureOwnership();
+        auto prefix = source->slice(0, 50)->slice(0, 20);
+        prefix->assumeMutableRef().ensureOwnership();
         EXPECT_EQ(source->use_count(), 1);
         EXPECT_TRUE(equalColumns(*prefix, *source->cut(0, 20)));
     }

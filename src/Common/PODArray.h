@@ -120,6 +120,10 @@ struct NoBorrowedMemoryHolder
 /// Not inlined: the arrays only test a pointer in the code that is repeated wherever an array is destroyed or modified.
 void releaseBorrowedMemoryHolder(const IBorrowedMemoryHolder * holder) noexcept;
 
+/// For `PODArray::assertOwned`. Not inlined and without arguments: the call is repeated wherever an array
+/// is given out for modification.
+[[noreturn]] void abortOnModificationOfBorrowedMemory();
+
 }
 
 /** Base class that depend only on size of element, not on element itself.
@@ -248,7 +252,7 @@ protected:
         releaseBorrowedMemory();
     }
 
-    /// For `makeOwned`, which is inlined into every non-constant accessor of a column: only the test stays there.
+    /// For `makeOwned`: only the test is inlined into its callers.
     NO_INLINE void makeOwnedImpl()
     {
         reallocBorrowed(roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(size(), ELEMENT_SIZE, pad_left, pad_right)));
@@ -317,8 +321,14 @@ protected:
         }
         else
         {
-            /// For borrowed memory, which has no capacity, this is twice the memory of the elements, as if the array was full.
-            realloc(allocated_bytes() * 2, std::forward<TAllocatorParams>(allocator_params)...);
+            size_t bytes = allocated_bytes();
+            if constexpr (can_borrow)
+            {
+                /// Borrowed memory has no capacity and no paddings: count what a full array with these elements has.
+                if (borrowed_memory_holder) [[unlikely]]
+                    bytes += pad_left + pad_right;
+            }
+            realloc(bytes * 2, std::forward<TAllocatorParams>(allocator_params)...);
         }
     }
 
@@ -355,15 +365,16 @@ public:
     [[nodiscard]] size_t capacity() const { return (c_end_of_storage - c_start) / ELEMENT_SIZE; }
 
     /// This method is safe to use only for information about memory usage.
-    /// For an array that refers to borrowed memory it is the memory that the array refers to, as if it was
-    /// the array's own: whoever holds such an array keeps that much memory in use, and what decides
-    /// by the memory of columns (when to spill a join or a sort to disk) must count it.
+    /// For an array that refers to borrowed memory it is the memory of its elements: whoever holds such an array
+    /// keeps that much memory in use, and what decides by the memory of columns (when to spill a join or a sort
+    /// to disk) must count it. Such an array has no capacity and no paddings of its own, so what compares
+    /// this to the size of the elements, to give unused memory back, finds nothing to give back.
     size_t allocated_bytes() const /// NOLINT
     {
         if constexpr (can_borrow)
         {
             if (borrowed_memory_holder) [[unlikely]]
-                return c_end - c_start + pad_right + pad_left;
+                return c_end - c_start;
         }
 
         return c_end_of_storage - c_start + pad_right + pad_left;
@@ -448,6 +459,21 @@ public:
             if (borrowed_memory_holder) [[unlikely]]
                 makeOwnedImpl();
         }
+    }
+
+    /// For what gives the array out for modification without `makeOwned`, such as the non-constant accessors
+    /// of columns: the array must own its memory. It is checked in debug and sanitizer builds only, as `chassert` is.
+    /// Unlike `chassert`, it is a test of a pointer and a call without arguments: no message is built at the place
+    /// of the check, which is repeated at every call of such an accessor.
+    void assertOwned() const
+    {
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+        if constexpr (can_borrow)
+        {
+            if (borrowed_memory_holder) [[unlikely]]
+                PODArrayDetails::abortOnModificationOfBorrowedMemory();
+        }
+#endif
     }
 
     void protect()
