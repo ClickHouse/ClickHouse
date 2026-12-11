@@ -149,6 +149,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     const String & initial_user_,
     const String & authenticated_user_,
     const String & quota_key_,
+    const String & current_database_,
     const Settings & settings_,
     AsynchronousInsertQueueDataKind data_kind_,
     const String & quota_client_address_,
@@ -165,6 +166,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     , initial_user(initial_user_)
     , authenticated_user(authenticated_user_)
     , quota_key(quota_key_)
+    , current_database(current_database_)
     , quota_client_address(quota_client_address_)
     , quota_forwarded_address(quota_forwarded_address_)
     , quota_normalized_query_hash(quota_normalized_query_hash_)
@@ -209,7 +211,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
 
     /// Length-prefix each field: update(String) streams only bytes and the queue is keyed
     /// by hash alone, so otherwise "a"/"a"/"aaa" and "aa"/"aa"/"a" would collide.
-    for (const String & identity_field : {current_user, initial_user, authenticated_user, quota_key, quota_client_address, quota_forwarded_address})
+    for (const String & identity_field : {current_user, initial_user, authenticated_user, quota_key, current_database, quota_client_address, quota_forwarded_address})
     {
         siphash.update(identity_field.size());
         siphash.update(identity_field);
@@ -250,6 +252,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     initial_user = other.initial_user;
     authenticated_user = other.authenticated_user;
     quota_key = other.quota_key;
+    current_database = other.current_database;
     quota_client_address = other.quota_client_address;
     quota_forwarded_address = other.quota_forwarded_address;
     quota_normalized_query_hash = other.quota_normalized_query_hash;
@@ -275,6 +278,7 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         initial_user = other.initial_user;
         authenticated_user = other.authenticated_user;
         quota_key = other.quota_key;
+        current_database = other.current_database;
         quota_client_address = other.quota_client_address;
         quota_forwarded_address = other.quota_forwarded_address;
         quota_normalized_query_hash = other.quota_normalized_query_hash;
@@ -833,6 +837,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         client_info.initial_user,
         client_info.authenticated_user,
         client_info.quota_key,
+        query_context->getCurrentDatabase(),
         settings,
         data_kind,
         quota_client_address,
@@ -1415,6 +1420,9 @@ try
             /// granted current roles are kept and the external ones come from `setUser`.
             insert_context->setCurrentRoles(key.current_roles, /*check_grants=*/ false);
         }
+
+        if (!key.current_database.empty())
+            insert_context->setCurrentDatabaseUnchecked(key.current_database);
     }
     catch (...)
     {
