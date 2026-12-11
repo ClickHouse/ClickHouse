@@ -87,6 +87,7 @@ String makeFullClientInfoWire(
     writeBinary(String(""), buf);                              /// http_host (>= 54499)
     writeBinary(String(""), buf);                              /// tls_sni (>= 54499)
     writeBinary(UUIDHelpers::Nil, buf);                        /// sender_server_uuid (>= 54500)
+    writeBinary(String(""), buf);                              /// sender_user (>= 54500)
     buf.finalize();
     return buf.str();
 }

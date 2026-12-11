@@ -188,6 +188,8 @@ public:
     bool is_internal = false;
     /// The `ServerUUID` of the server that sent the query, nil for a client application. Not forwarded.
     UUID sender_server_uuid{};
+    /// The user on whose behalf this server sent the query to itself. Empty if the query came from elsewhere.
+    String sender_user;
 
     /// Not sent. A replay (`Context::setReplayNamedCollectionRights`) forwards an empty `initial_user`, which runs with full
     /// access on the next server over an interserver secret, so `Connection::sendQuery` refuses that.

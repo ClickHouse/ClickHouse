@@ -37,6 +37,11 @@ run "$bob" "DESCRIBE ${as_svc}"
 run "$bob" "INSERT INTO FUNCTION ${as_svc} VALUES (2)"
 run "$bob" "SELECT x FROM ${as_svc_in_two_hops}"
 
+echo "The user of the query is allowed to describe the table only"
+$CLICKHOUSE_CLIENT --query "GRANT SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.t TO ${svc}, ${bob}"
+run "$bob" "SELECT x FROM ${as_svc}"
+run "$bob" "INSERT INTO FUNCTION ${as_svc} VALUES (2)"
+
 echo "The user of the query is allowed to select"
 $CLICKHOUSE_CLIENT --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t TO ${bob}"
 run "$bob" "SELECT x FROM ${as_svc}"

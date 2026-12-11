@@ -3780,18 +3780,13 @@ void TCPHandler::limitAccessOfQueryFromThisServer(const ContextMutablePtr & quer
 {
     const auto & client_info = query_context->getClientInfo();
 
-    /// With a cluster secret the query runs as the initial user already.
-    if (is_interserver_mode
-        || client_info.sender_server_uuid == UUIDHelpers::Nil
-        || client_info.sender_server_uuid != ServerUUID::tryGet()
-        || client_info.query_kind != ClientInfo::QueryKind::SECONDARY_QUERY
-        || client_info.initial_user.empty()
-        || client_info.initial_user == client_info.current_user)
+    /// `sender_user` is set only if this server has sent the query to itself.
+    if (client_info.sender_user.empty() || client_info.sender_user == client_info.current_user)
         return;
 
-    auto initial_user_context = Context::createCopy(server.context());
-    initial_user_context->setUser(server.context()->getAccessControl().getID<User>(client_info.initial_user));
-    AccessRights access_rights = *initial_user_context->getAccess()->getAccessRights();
+    auto sender_user_context = Context::createCopy(server.context());
+    sender_user_context->setUser(server.context()->getAccessControl().getID<User>(client_info.sender_user));
+    AccessRights access_rights = *sender_user_context->getAccess()->getAccessRights();
 
     if (const auto authentication_grants = query_context->getAuthenticationGrants())
         access_rights.makeIntersection(AccessRights{*authentication_grants});
