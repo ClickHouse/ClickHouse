@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-fasttest
+# Tags: no-ordinary-database, no-fasttest, no-random-detach
+# no-random-detach: an `INSERT` runs in the background while other queries reattach its table, and fails with
+#   `UNKNOWN_TABLE`
 
 set -e
 
