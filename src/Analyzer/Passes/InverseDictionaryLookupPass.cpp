@@ -51,7 +51,6 @@ extern const SettingsOverflowMode set_overflow_mode;
 extern const SettingsBool make_distributed_plan;
 extern const SettingsBool enable_cascades_optimizer;
 extern const SettingsBool optimize_inverse_dictionary_lookup;
-extern const SettingsBool rewrite_in_to_join;
 extern const SettingsBool validate_enum_literals_in_operators;
 }
 
@@ -317,11 +316,11 @@ bool convertSimpleKeyProbe(QueryTreeNodePtr & key_expr_node, const ContextPtr & 
     if (!WhichDataType(removeLowCardinalityAndNullable(probe_type)).isNativeInt())
         return false;
 
-    DataTypePtr lookup_type = std::make_shared<DataTypeUInt64>();
+    DataTypePtr lookup_type = make_intrusive<DataTypeUInt64>();
     if (isNullableOrLowCardinalityNullable(probe_type))
         lookup_type = makeNullable(lookup_type);
 
-    auto lookup_type_node = std::make_shared<ConstantNode>(lookup_type->getName(), std::make_shared<DataTypeString>());
+    auto lookup_type_node = std::make_shared<ConstantNode>(lookup_type->getName(), make_intrusive<DataTypeString>());
     key_expr_node = createResolvedFunction(context, "accurateCast", {key_expr_node, std::move(lookup_type_node)});
     return true;
 }
@@ -644,7 +643,7 @@ public:
                 if (keys_size == 0 && original_result_type && !isNullableOrLowCardinalityNullable(original_result_type)
                     && !hasAggregateFunctionNodes(node) && !hasFunctionNode(node, "arrayJoin"))
                 {
-                    auto zero_type = std::make_shared<DataTypeUInt8>();
+                    auto zero_type = make_intrusive<DataTypeUInt8>();
                     auto zero_node = std::make_shared<ConstantNode>(Field(UInt8(0)), zero_type);
                     node = preserveResultType(zero_node, original_result_type);
                     return;
@@ -929,11 +928,9 @@ private:
     /// Whether the `IN (SELECT ... FROM dictionary(...))` rewrite is allowed.
     bool canBuildDictionarySubquery()
     {
-        /// The `IN (SELECT ... FROM dictionary(...))` rewrite conflicts with a forced IN->JOIN
-        /// rewrite and with the Cascades distributed planner's own IN handling, so skip it in those
-        /// cases. The constant-fold rewrites stay enabled.
-        if (getSettings()[Setting::rewrite_in_to_join]
-            || (getSettings()[Setting::make_distributed_plan] && getSettings()[Setting::enable_cascades_optimizer]))
+        /// The `IN (SELECT ... FROM dictionary(...))` rewrite conflicts with the Cascades distributed
+        /// planner's own IN handling, so skip it in that case. The constant-fold rewrites stay enabled.
+        if (getSettings()[Setting::make_distributed_plan] && getSettings()[Setting::enable_cascades_optimizer])
             return false;
 
         /// We build an `IN` set from the dictionary subquery, which respects `max_rows_in_set`,

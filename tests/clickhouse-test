@@ -1889,6 +1889,7 @@ class SettingsRandomizer:
         # change a written or inferred type are not randomized.
         "input_format_parquet_filter_push_down": lambda: random.random() > 0.1,
         "input_format_parquet_bloom_filter_push_down": lambda: random.random() > 0.1,
+        "input_format_parquet_skip_prewhere_for_matching_row_groups": lambda: random.random() > 0.1,
         "input_format_parquet_page_filter_push_down": lambda: random.random() > 0.1,
         "input_format_parquet_use_offset_index": lambda: random.random() > 0.1,
         "input_format_parquet_verify_checksums": lambda: random.random() > 0.2,
@@ -2183,6 +2184,7 @@ class SettingsRandomizer:
         "query_plan_optimize_join_order_limit": lambda: 0 if random.random() < 0.05 else random.choice([1, 5, 10, 20, 64]),
         "query_plan_direct_read_from_text_index": lambda: random.random() > 0.05,
         "query_plan_text_index_add_hint": lambda: random.random() > 0.05,
+        "query_plan_push_limit_by_into_sort": lambda: random.random() > 0.05,
         "optimize_truncate_order_by_after_group_by_keys": lambda: random.random() > 0.05,
         "enable_automatic_decision_for_merging_across_partitions_for_final": lambda: random.random() > 0.05,
         "parallel_non_joined_rows_processing": lambda: random.random() > 0.05,
@@ -2425,6 +2427,7 @@ class MergeTreeSettingsRandomizer:
         "text_index_dictionary_block_frontcoding_compression": lambda: random.randint(0, 1),
         "text_index_posting_list_block_size": lambda: random.choice([16, 64, 256, 1024, 65536, 1048576]),
         "text_index_posting_list_codec": lambda: random.choice(["none", "bitpacking", "pfor"]),
+        "merge_text_indexes_and_projections_on_delete_only_merges": lambda: random.randint(0, 1),
         "map_serialization_version": lambda: random.choice(["basic", "with_buckets"]),
         "map_serialization_version_for_zero_level_parts": lambda: random.choice(["basic", "with_buckets"]),
         "max_buckets_in_map": lambda: random.randint(1, 100),
@@ -2978,6 +2981,17 @@ class TestCase:
 
     def has_show_create_table_in_test(self):
         return not subprocess.call(["grep", "-iq", "show create", self.case_file])
+
+    def enables_automatic_parallel_replicas_in_test(self):
+        # `automatic_parallel_replicas_mode = 1`, `--automatic_parallel_replicas_mode 2`, `'automatic_parallel_replicas_mode', 1`, ...
+        return not subprocess.call(
+            [
+                "grep",
+                "-iqE",
+                "automatic_parallel_replicas_mode['\"]?[[:space:]=,]*['\"]?[12]",
+                self.case_file,
+            ]
+        )
 
     def has_transactions_in_test(self):
         return not subprocess.call(
@@ -3552,6 +3566,18 @@ class TestCase:
             )
             self.apply_random_settings_limits(base_mt_settings)
 
+        # The automatic parallel replicas plan is adopted only with one storage snapshot per table for
+        # the whole query: with `enable_shared_storage_snapshot_in_query` = 0 it is not even built
+        # (`buildQueryPlanForAutomaticParallelReplicas`), and the test would silently cover nothing.
+        # Keep it at its default wherever the automatic mode is on: the AutoPR job's profile, a
+        # randomized mode 2, or a test that sets the mode itself.
+        if "enable_shared_storage_snapshot_in_query" in base_mt_settings and (
+            args.autopr
+            or base_settings.get("automatic_parallel_replicas_mode", 0) != 0
+            or self.enables_automatic_parallel_replicas_in_test()
+        ):
+            del base_mt_settings["enable_shared_storage_snapshot_in_query"]
+
         # User-specified fixed dicts
         fixed_settings = dict(args.fixed_settings or {})
         fixed_mt_settings = dict(args.fixed_merge_tree_settings or {})
@@ -3905,6 +3931,7 @@ class TestCase:
             r"FROM\s*file\(",
             r"FROM\s*fileCluster\(",
             r"FROM\s*mysql\(",
+            r"TABLE\s+OVERRIDE\s+mysql\(",
             r"FROM\s*s3\(",
             r" file\(",
             # cloud tests connect to remote nodes
@@ -5836,6 +5863,8 @@ def run_tests_array(
                 not in (
                     FailureReason.SERVER_DIED,
                     FailureReason.LIVENESS_CHECK_FAILED,
+                    # Every diagnosis rerun would wait out the whole `--timeout`, far beyond the step budget.
+                    FailureReason.TIMEOUT,
                 )
             ):
                 save_random_settings_artifact(
@@ -7777,6 +7806,13 @@ ORDER BY (test_name, callee_offset)
             blacklist_tolerate_only.extend(blacklist)
         else:
             blacklist_check.extend(blacklist)
+
+    # The bundled musl shifts the clocks (`MUSL_CLOCK_REALTIME_OFFSET`, used by the `clock offset` CI job). Some
+    # tests fail only after a certain date, so their failures are tolerated, but they are not required to fail.
+    if os.getenv("MUSL_CLOCK_REALTIME_OFFSET", "0") not in ("", "0"):
+        blacklist_tolerate_only.extend(
+            try_get_skip_list(base_dir, "../clock_offset_blacklist.txt")
+        )
 
     if args.no_async_insert is True:
         skip_list_async_inserts = try_get_skip_list(

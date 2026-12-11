@@ -134,7 +134,9 @@ void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeInd
     readBinary(rows_to_read, istr);
     if (rows_to_read == 0)
     {
-        block.clear();
+        /// Keep the columns: the reader reuses this object for the next granule of the part.
+        block = block.cloneEmpty();
+        set_hyperrectangle.clear();
         return;
     }
 
@@ -182,7 +184,7 @@ MergeTreeIndexBulkGranulesSet::MergeTreeIndexBulkGranulesSet(
     block.insert(ColumnWithTypeAndName
     {
         ColumnUInt64::create(),
-        std::make_shared<DataTypeUInt64>(),
+        make_intrusive<DataTypeUInt64>(),
         granule_num_name
     });
 }
@@ -432,6 +434,23 @@ bool MergeTreeIndexConditionSet::alwaysUnknownOrTrue() const
     return isUseless();
 }
 
+/// The condition runs on every stored value, also on those the filter's own guard excludes (`a != 0 AND intDiv(1, a) = 1`),
+/// so an error other than an outer guard of the query only means that the index cannot rule the granules out.
+static bool tryExecuteCondition(const ExpressionActions & actions, Block & block)
+{
+    try
+    {
+        actions.execute(block);
+        return true;
+    }
+    catch (const Exception & e)
+    {
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return false;
+    }
+}
+
 bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     if (isUseless())
@@ -447,7 +466,8 @@ bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx
         return false;
 
     Block result = granule.block;
-    actions->execute(result);
+    if (!tryExecuteCondition(*actions, result))
+        return true;
 
     const auto & column = result.getByName(actions_output_column_name).column;
     const bool nullable = column->isNullable();
@@ -575,7 +595,8 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
     const ColumnPtr granule_num_column = block.getByPosition(block.columns() - 1).column;
 
     /// Calculate the condition expression on top of every element of every set.
-    actions->execute(block);
+    if (!tryExecuteCondition(*actions, block))
+        return whole_range();
 
     /// This is the UInt8 mask of elements that passed the condition.
     const auto & column = block.getByName(actions_output_column_name).column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
@@ -583,13 +604,13 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         return whole_range();
 
     const auto * col_uint8 = typeid_cast<const ColumnUInt8 *>(column.get());
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
     bool nullable = false;
 
     if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(&*column))
     {
         col_uint8 = typeid_cast<const ColumnUInt8 *>(&col_nullable->getNestedColumn());
-        null_map = &col_nullable->getNullMapData();
+        null_map = col_nullable->getNullMapData();
         nullable = true;
     }
 
@@ -712,7 +733,7 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
                 if (isNullableOrLowCardinalityNullable(result_node->result_type))
                 {
                     auto false_name = calculateConstantActionNodeName(FALSE_FIELD);
-                    auto false_type = std::make_shared<DataTypeUInt8>();
+                    auto false_type = make_intrusive<DataTypeUInt8>();
                     ColumnConstPtr false_column = false_type->createColumnConst(1, FALSE_FIELD);
                     const auto & false_node = result_dag.addColumn(std::move(false_column), std::move(false_type), std::move(false_name));
 
@@ -723,7 +744,7 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
             else
             {
                 auto name = calculateConstantActionNodeName(UNKNOWN_FIELD);
-                auto type = std::make_shared<DataTypeUInt8>();
+                auto type = make_intrusive<DataTypeUInt8>();
                 ColumnConstPtr column = type->createColumnConst(1, UNKNOWN_FIELD);
                 result_node = &result_dag.addColumn(std::move(column), std::move(type), std::move(name));
             }
@@ -731,7 +752,7 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
     }
     else
     {
-        auto unknown_field_type = std::make_shared<DataTypeUInt8>();
+        auto unknown_field_type = make_intrusive<DataTypeUInt8>();
         auto unknown_field_column = unknown_field_type->createColumnConst(0, UNKNOWN_FIELD);
         result_node = &result_dag.addColumn(std::move(unknown_field_column), unknown_field_type, calculateConstantActionNodeName(UNKNOWN_FIELD));
     }
@@ -1005,7 +1026,7 @@ MergeTreeIndexPtr setIndexCreator(StorageMetadataPtr metadata_snapshot, const In
     return std::make_shared<MergeTreeIndexSet>(std::move(metadata_snapshot), index, max_rows);
 }
 
-void setIndexValidator(const IndexDescription & index, bool /*attach*/, const MergeTreeSettings & /*settings*/)
+void setIndexValidator(const IndexDescription & index, bool /*is_stored_definition*/, const MergeTreeSettings & /*settings*/)
 {
     if (!index.arguments || index.arguments->children.size() != 1)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Set index must have exactly one argument");

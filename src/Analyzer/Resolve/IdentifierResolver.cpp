@@ -160,7 +160,7 @@ static FunctionNodePtr wrapExpressionNodeInFunctionWithSecondConstantStringArgum
 {
     auto function_node = std::make_shared<FunctionNode>(std::move(function_name));
 
-    auto constant_node_type = std::make_shared<DataTypeString>();
+    auto constant_node_type = make_intrusive<DataTypeString>();
     auto constant_value = ConstantValue{second_argument, std::move(constant_node_type)};
 
     ColumnsWithTypeAndName argument_columns;
@@ -281,7 +281,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
     auto nested_function_node = std::make_shared<FunctionNode>("nested");
     auto & nested_function_node_arguments = nested_function_node->getArguments().getNodes();
 
-    auto nested_function_names_array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    auto nested_function_names_array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     auto nested_function_names_constant_node = std::make_shared<ConstantNode>(std::move(nested_names_array),
         std::move(nested_function_names_array_type));
     nested_function_node_arguments.push_back(std::move(nested_function_names_constant_node));
@@ -1759,11 +1759,6 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromCrossJoin(co
                 identifier_lookup.dump(),
                 scope.scope_node->formatASTForErrorMessage());
 
-        /// If columns from left or right table were missed Object(Nullable('json')) subcolumns, they will be replaced
-        /// to ConstantNode(NULL), which can't be cast to ColumnNode, so we resolve it here.
-        // if (auto missed_subcolumn_identifier = checkIsMissedObjectJSONSubcolumn(left_resolved_identifier, right_resolved_identifier))
-        //     return missed_subcolumn_identifier;
-
         if (resolve_result.resolved_identifier->isEqual(*identifier.resolved_identifier, IQueryTreeNode::CompareOptions{.compare_aliases = false}))
         {
             /** Two structurally equal table expressions still hold different rows of the result: a cross join pairs
@@ -2480,10 +2475,6 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
     /// to ConstantNode(NULL), which can't be cast to ColumnNode, so we resolve it here.
     if (auto missed_subcolumn_identifier = checkIsMissedObjectJSONSubcolumn(left_resolved_identifier, right_resolved_identifier))
         return { .resolved_identifier = missed_subcolumn_identifier, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
-
-
-    // for (const auto & [k, v] : join_using_column_name_to_column_node)
-    //     std::cerr << k << " -> " << v->dumpTree() << std::endl;
 
     if (left_resolved_identifier && right_resolved_identifier)
     {

@@ -105,6 +105,11 @@ static bool memoryBoundMergingWillBeUsed(
     return should_produce_results_in_order_of_bucket_number && memory_bound_merging_of_aggregation_results_enabled && !sort_description_for_merging.empty();
 }
 
+static bool spillKeepsSingleLevel(const Aggregator::Params & params, bool final)
+{
+    return !final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0;
+}
+
 static ITransformingStep::Traits getTraits(bool should_produce_results_in_order_of_bucket_number)
 {
     return ITransformingStep::Traits
@@ -181,7 +186,7 @@ bool isSortKeyPassThrough(const ActionsDAG & dag, const String & name)
 Block appendGroupingSetColumn(Block header)
 {
     Block res;
-    res.insert({std::make_shared<DataTypeUInt64>(), "__grouping_set"});
+    res.insert({make_intrusive<DataTypeUInt64>(), "__grouping_set"});
 
     for (auto & col : header)
         res.insert(std::move(col));
@@ -407,7 +412,7 @@ ActionsDAG AggregatingStep::makeCreatingMissingKeysForGroupingSetDAG(
 
     ColumnConst::Ptr grouping_col = ColumnConst::create(ColumnUInt64::create(1, group), 0);
     const auto * grouping_node = &dag.addColumn(
-        std::move(grouping_col), std::make_shared<DataTypeUInt64>(), "__grouping_set");
+        std::move(grouping_col), make_intrusive<DataTypeUInt64>(), "__grouping_set");
 
     grouping_node = &dag.materializeNode(*grouping_node);
     outputs.push_back(grouping_node);
@@ -642,6 +647,8 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
         params.aggregation_in_order = true;
     }
 
+    /// Reads the thresholds of the settings, before the zeroing below.
+    params.spill_keeps_single_level = spillKeepsSingleLevel(params, final);
     if (!allow_to_use_two_level_group_by)
     {
         params.group_by_two_level_threshold = 0;
@@ -1295,6 +1302,8 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
         many_data->enableSharedKeptKeys();
     }
 
+    params.spill_keeps_single_level = spillKeepsSingleLevel(params, final);
+
     AggregatorListPtr aggregator_list_ptr = std::make_shared<AggregatorList>();
 
     /// TODO apply optimize_aggregation_in_order here somehow
@@ -1598,6 +1607,12 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "The merge-only aggregation flag in a version {} query plan stream; it requires version >= {}",
             ctx.version, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ONLY_MERGE_AGGREGATION);
+
+    /// Aggregation in order never emits the `is_overflows` chunk that carries the overflow row, so the
+    /// two are mutually exclusive. A peer's plan is not planned here, so reject rather than execute it.
+    if (overflow_row && has_in_order)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "A query plan stream with both aggregation in order and the aggregation overflow row");
 
     SortDescription sort_description_for_merging;
     SortDescription group_by_sort_description;
