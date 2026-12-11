@@ -3,6 +3,7 @@
 #include <unordered_map>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -156,9 +157,10 @@ static bool dependsOnItsBlock(const ActionsDAG::Node & node)
         && (node.function_base->isStateful() || !node.function_base->isDeterministicInScopeOfQuery());
 }
 
-/// Mark as required the outputs of the DAG that are computed by a function depending on its block,
-/// so that they are calculated in the main half, before the `LIMIT`.
-static void markBlockDependentOutputsAsRequired(const ActionsDAG & dag, VectorWithMemoryTracking<bool> & required_output_positions)
+/// Mark as required the outputs of the DAG that are computed from a node for which `must_be_main` is true, so that they
+/// are calculated in the main half, before the `LIMIT`.
+template <typename Predicate>
+static void markDependentOutputsAsRequired(const ActionsDAG & dag, VectorWithMemoryTracking<bool> & required_output_positions, Predicate must_be_main)
 {
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> depends;
     StackWithMemoryTracking<std::pair<const ActionsDAG::Node *, size_t>> stack;
@@ -180,7 +182,7 @@ static void markBlockDependentOutputsAsRequired(const ActionsDAG & dag, VectorWi
                 continue;
             }
 
-            bool result = dependsOnItsBlock(*node);
+            bool result = must_be_main(*node);
             for (const auto * child : node->children)
                 result = result || depends[child];
             depends[node] = result;
@@ -195,6 +197,20 @@ static void markBlockDependentOutputsAsRequired(const ActionsDAG & dag, VectorWi
     for (size_t i = 0; i < num_matched_outputs; ++i)
         if (!required_output_positions[i] && calculate(outputs[i]))
             required_output_positions[i] = true;
+}
+
+/// Mark as required the outputs of the DAG that must be calculated before the `LIMIT`:
+/// - the ones computed by a function depending on its block;
+/// - for a step below an `ARRAY JOIN`, the ones computed from a column that the `ARRAY JOIN` changes. The lazy half runs
+///   after the `LIMIT`, so also after the `ARRAY JOIN`, and a column of `array_joined_columns` has the element there,
+///   not the array. A node with such a name is computed in the main half, and passes through the `ARRAY JOIN`.
+static void markMainOutputsAsRequired(
+    const ActionsDAG & dag, VectorWithMemoryTracking<bool> & required_output_positions, const NameSet & array_joined_columns)
+{
+    markDependentOutputsAsRequired(dag, required_output_positions, [&](const ActionsDAG::Node & node)
+    {
+        return dependsOnItsBlock(node) || array_joined_columns.contains(node.result_name);
+    });
 }
 
 struct SplitExpressionStepResult
@@ -473,7 +489,7 @@ static IQueryPlanStep * findReadingStep(QueryPlan::Node & node, StepStack & back
     if (node.children.size() != 1)
         return nullptr;
 
-    if (typeid_cast<ExpressionStep *>(step) || typeid_cast<FilterStep *>(step))
+    if (typeid_cast<ExpressionStep *>(step) || typeid_cast<FilterStep *>(step) || typeid_cast<ArrayJoinStep *>(step))
         return findReadingStep(*node.children.front(), backward_path);
 
     return nullptr;
@@ -492,6 +508,12 @@ static bool allExpressionsSuitableForLazyMaterialization(const QueryPlan::Node *
         else if (const auto * filter_step = typeid_cast<FilterStep *>(node->step.get()))
         {
             if (filter_step->getExpression().hasArrayJoin() || filter_step->getExpression().hasInputNameShadowedByComputedNode())
+                return false;
+        }
+        else if (const auto * array_join_step = typeid_cast<ArrayJoinStep *>(node->step.get()))
+        {
+            /// The pass finds the columns that the step reads by name.
+            if (!array_join_step->canRemoveUnusedColumns())
                 return false;
         }
         else
@@ -597,6 +619,9 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
 
     bool has_filter = false;
 
+    /// The columns that the `ARRAY JOIN` steps above the current step change.
+    NameSet array_joined_columns;
+
     VectorWithMemoryTracking<PlanStepWithRequiredDAGPositions> steps_to_split;
 
     auto * node = chain_top_node;
@@ -621,7 +646,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             /// `tryExecuteFunctionsAfterSorting` in `liftUpFunctions.cpp`.
             if (expr.hasArrayJoin())
                 return false;
-            markBlockDependentOutputsAsRequired(expr, required_columns);
+            markMainOutputsAsRequired(expr, required_columns, array_joined_columns);
             /// The number of DAG outputs can be less than the number of columns in the header.
             step_to_split.required_positions.insert(step_to_split.required_positions.end(), required_columns.begin(), required_columns.begin() + expr.getOutputs().size());
             required_columns = getRequiredHeaderPositions(expr, *expr_step->getInputHeaders().front() , std::move(required_columns));
@@ -634,10 +659,21 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             if (expr.hasArrayJoin())
                 return false;
             updateRequiredColumnsForFilterDAG(required_columns, *filter_step);
-            markBlockDependentOutputsAsRequired(expr, required_columns);
+            markMainOutputsAsRequired(expr, required_columns, array_joined_columns);
             step_to_split.required_positions.insert(step_to_split.required_positions.end(), required_columns.begin(), required_columns.begin() + expr.getOutputs().size());
             required_columns = getRequiredHeaderPositions(expr, *filter_step->getInputHeaders().front(), std::move(required_columns));
             has_filter = true;
+        }
+        else if (const auto * array_join_step = typeid_cast<ArrayJoinStep *>(step))
+        {
+            /// The step stays in the main plan as a whole: it repeats the row index with the other columns, and the lazy
+            /// read gives the repeated rows the same values. Each column of the input is a column of the output at the same
+            /// position, so the positions do not change. The columns that the step reads are required.
+            const auto & input_header = *array_join_step->getInputHeaders().front();
+            for (const auto & name : array_join_step->getReadColumns())
+                required_columns[input_header.getPositionByName(name)] = true;
+            for (const auto & name : array_join_step->getColumns())
+                array_joined_columns.insert(name);
         }
         else
             return false;
@@ -752,8 +788,9 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         // std::cerr << ".. Main header " << reading_step->getOutputHeader()->dumpNames() << std::endl;
     }
 
-    ListWithMemoryTracking<std::variant<ActionsDAG, MainFilterStep>> main_steps;
-    ListWithMemoryTracking<ActionsDAG> lazy_steps;
+    ListWithMemoryTracking<std::variant<ActionsDAG, MainFilterStep, QueryPlanStepPtr>> main_steps;
+    /// A step that is not split, `ArrayJoinStep`, has no lazy half.
+    ListWithMemoryTracking<std::optional<ActionsDAG>> lazy_steps;
     /// Each element of `main_steps` and `lazy_steps` is split from the step at the same position here, whose description
     /// it takes. The steps stay in the plan until `replaceNodeWithPlan` below.
     auto steps_to_split_reverse = steps_to_split | std::views::reverse;
@@ -779,6 +816,12 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             main_steps.push_back(std::move(split_result.main_filter_step));
             lazy_steps.push_back(std::move(split_result.lazy_expression_step));
             required_columns = std::move(split_result.available_input_positions);
+        }
+        else if (const auto * array_join_step = typeid_cast<ArrayJoinStep *>(step_to_split.step))
+        {
+            /// The positions of the available columns do not change, see above.
+            main_steps.push_back(array_join_step->clone());
+            lazy_steps.push_back(std::nullopt);
         }
         else
             return false;
@@ -811,6 +854,11 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         {
             auto dag = std::move(std::get<ActionsDAG>(step));
             new_step = std::make_unique<ExpressionStep>(main_plan.getCurrentHeader(), std::move(dag));
+        }
+        else if (std::holds_alternative<QueryPlanStepPtr>(step))
+        {
+            new_step = std::move(std::get<QueryPlanStepPtr>(step));
+            new_step->updateInputHeader(main_plan.getCurrentHeader());
         }
         else
         {
@@ -885,16 +933,25 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
 
     convertLogicalJoinToPhysical(*result_plan.getRootNode(), nodes, settings);
 
+    /// The lazy halves, each with the step it is split from.
+    ListWithMemoryTracking<std::pair<ActionsDAG, const IQueryPlanStep *>> lazy_halves;
     auto lazy_split_step = steps_to_split_reverse.begin();
-    while (!lazy_steps.empty())
+    for (auto & dag : lazy_steps)
     {
-        auto dag = std::move(lazy_steps.front());
-        lazy_steps.pop_front();
+        const auto * split_step = (lazy_split_step++)->step;
+        if (dag)
+            lazy_halves.emplace_back(std::move(*dag), split_step);
+    }
+
+    while (!lazy_halves.empty())
+    {
+        auto [dag, split_step] = std::move(lazy_halves.front());
+        lazy_halves.pop_front();
         /// Remove dangling nodes from the DAG. Some of them may not exist anymore (e.g. filter column)
-        if (!lazy_steps.empty())
+        if (!lazy_halves.empty())
             removeDanglingNodes(dag);
         auto lazy_step = std::make_unique<ExpressionStep>(result_plan.getCurrentHeader(), std::move(dag));
-        lazy_step->setStepDescription(*(lazy_split_step++)->step);
+        lazy_step->setStepDescription(*split_step);
         result_plan.addStep(std::move(lazy_step));
     }
 
