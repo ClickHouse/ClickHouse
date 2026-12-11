@@ -13,10 +13,20 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int INCORRECT_DATA;
 }
 
 namespace
 {
+
+[[noreturn]] void throwPathIsReservedForSource(std::string_view path)
+{
+    throw Exception(
+        ErrorCodes::INCORRECT_DATA,
+        "Path '{}' is not allowed in JSON types with 'with_source=1' because the name '{}' and paths nested in it are reserved for the subcolumn with JSON source",
+        path,
+        DataTypeObject::SOURCE_SUBCOLUMN_NAME);
+}
 
 /// `__jsonWithSource(object, text)`: a value of a JSON type with the source made of the object (a value of the same type
 /// without the source) and the text. A constant with the source is sent to remote servers this way, because its text is
@@ -59,10 +69,30 @@ public:
         for (const auto & [path, column] : object.getTypedPaths())
             typed_paths[path] = column;
 
+        /// The paths of the source subcolumn are reserved, as in the parser: a path with a value is rejected, and a dynamic
+        /// path with only NULLs (e.g. after a filter) is dropped.
         UnorderedMapWithMemoryTracking<String, ColumnPtr> dynamic_paths;
         dynamic_paths.reserve(object.getDynamicPaths().size());
         for (const auto & [path, column] : object.getDynamicPaths())
+        {
+            if (DataTypeObject::isSourceSubcolumnPath(path))
+            {
+                for (size_t i = 0; i != column->size(); ++i)
+                {
+                    if (!column->isNullAt(i))
+                        throwPathIsReservedForSource(path);
+                }
+                continue;
+            }
             dynamic_paths[path] = column;
+        }
+
+        const auto [shared_data_paths, _] = object.getSharedDataPathsAndValues();
+        for (size_t i = 0; i != shared_data_paths->size(); ++i)
+        {
+            if (DataTypeObject::isSourceSubcolumnPath(shared_data_paths->getDataAt(i)))
+                throwPathIsReservedForSource(shared_data_paths->getDataAt(i));
+        }
 
         return ColumnObject::create(
             typed_paths,

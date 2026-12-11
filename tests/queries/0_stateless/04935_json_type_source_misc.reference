@@ -79,4 +79,5 @@ Int64
 __jsonWithSource
 {"a":1}	{ "a" : "1" }	JSON(with_source=1, a UInt32)
 {"a":1}	{ "a" : 1 }
+{"a":1}	{"a" : 1}	['a']
 dictionary attributes cannot have the source

@@ -158,6 +158,15 @@ SELECT j, j.__source, toTypeName(j) FROM (SELECT __jsonWithSource('{"a" : 1}'::J
 SELECT j, j.__source FROM (SELECT __jsonWithSource(materialize('{"a" : 1}'::JSON), materialize('{ "a" : 1 }')) AS j);
 SELECT __jsonWithSource('{}'::JSON(with_source=1), '{}'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT __jsonWithSource('{}'::JSON, 1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+-- The paths reserved for the source are rejected in dynamic paths and in the shared data, and dropped without values.
+SELECT __jsonWithSource('{"__source" : 42}'::JSON, '{}'); -- { serverError INCORRECT_DATA }
+SELECT __jsonWithSource('{"__source" : {"x" : 42}}'::JSON, '{}'); -- { serverError INCORRECT_DATA }
+SELECT __jsonWithSource('{"__source" : 42}'::JSON(max_dynamic_paths=0), '{}'); -- { serverError INCORRECT_DATA }
+DROP TABLE IF EXISTS t_json_with_source_function;
+CREATE TABLE t_json_with_source_function (j JSON) ENGINE = Memory;
+INSERT INTO t_json_with_source_function VALUES ('{"__source" : 1}'), ('{"a" : 1}');
+SELECT j2, j2.__source, JSONAllPaths(j2) FROM (SELECT __jsonWithSource(j, '{"a" : 1}') AS j2 FROM t_json_with_source_function WHERE isNull(j.__source));
+DROP TABLE t_json_with_source_function;
 
 SELECT 'dictionary attributes cannot have the source';
 CREATE DICTIONARY d_json_source (id UInt64, json JSON(with_source=1)) PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0); -- { serverError BAD_ARGUMENTS }
