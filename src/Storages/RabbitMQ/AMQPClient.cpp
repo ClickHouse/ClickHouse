@@ -255,8 +255,7 @@ void enableKeepAlive(Poco::Net::StreamSocket & socket)
 }
 
 #if USE_SSL
-/// Without a CA the certificate of the broker is not verified. With one, only that CA is trusted,
-/// and the chain and the host name of the broker are verified.
+/// Without a CA the certificate of the broker is not verified. With one, only that CA is trusted.
 Poco::Net::Context::Ptr makeTLSContext(const TLSSettings & tls)
 {
     if (tls.ca_file.empty() && tls.client_cert_file.empty())
