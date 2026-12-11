@@ -1053,7 +1053,13 @@ void compactIcebergTable(
             for (const auto & manifest_file : current_manifest_list)
             {
                 auto files_handle = getManifestFileEntriesHandle(
-                    object_storage, persistent_table_components, context, log, manifest_file, current_schema_id);
+                    object_storage,
+                    persistent_table_components,
+                    context,
+                    log,
+                    manifest_file,
+                    current_schema_id,
+                    metadata_object->getValue<Int32>(Iceberg::f_format_version));
                 if (manifest_file.content_type == ManifestFileContentType::DELETE)
                 {
                     if (const auto & equality_deletes = files_handle.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE);
