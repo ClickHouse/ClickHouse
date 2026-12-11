@@ -13,11 +13,16 @@ user="u_05627_${CLICKHOUSE_DATABASE}"
 # The user may connect only from the loopback, so the insert must reach the shard with the client's address.
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP USER IF EXISTS ${user};
+CREATE USER ${user} HOST IP '127.0.0.1', IP '::1' SETTINGS prefer_localhost_replica = 0, distributed_foreground_insert = 1;
 CREATE TABLE ${db}.dst (s String) ENGINE = MergeTree ORDER BY s;
 CREATE TABLE ${db}.dist (s String) ENGINE = Distributed(test_cluster_interserver_secret, ${db}, dst, 0);
-CREATE TABLE ${db}.buf (s String) ENGINE = Buffer(${db}, dist, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
-CREATE USER ${user} HOST IP '127.0.0.1', IP '::1' SETTINGS prefer_localhost_replica = 0, distributed_foreground_insert = 1;
+-- A flush runs with the settings of the buffer profile, which write a local shard directly; the view of a definer with
+-- the settings above sends the rows to the shard.
+CREATE TABLE ${db}.src (s String) ENGINE = Null;
+CREATE MATERIALIZED VIEW ${db}.to_dist TO ${db}.dist DEFINER = ${user} SQL SECURITY DEFINER AS SELECT s FROM ${db}.src;
+CREATE TABLE ${db}.buf (s String) ENGINE = Buffer(${db}, src, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
 GRANT INSERT ON ${db}.* TO ${user};
+GRANT SELECT ON ${db}.src TO ${user};
 EOF
 
 # An asynchronous insert is flushed in a context of its own, which must keep the client's address.
@@ -52,6 +57,7 @@ ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.mv_buf" 2>/dev/null
 echo -n "denied by the shard, dropped: "
 ${CLICKHOUSE_CLIENT} --query "SELECT (SELECT total_rows FROM system.tables WHERE database = '${db}' AND name = 'mv_buf') + (SELECT count() FROM ${db}.mv_dst)"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE ${db}.mv"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE ${db}.to_dist"
 
 ${CLICKHOUSE_CLIENT} --query "DROP USER ${user}"
 ${CLICKHOUSE_CLIENT} --query "DROP USER ${mv_user}"

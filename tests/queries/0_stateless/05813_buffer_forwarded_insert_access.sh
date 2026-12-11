@@ -26,12 +26,11 @@ DROP DATABASE IF EXISTS ${protected_db};
 CREATE DATABASE ${protected_db};
 CREATE TABLE ${protected_db}.t (s String) ENGINE = MergeTree ORDER BY s;
 DROP USER IF EXISTS ${user}, ${definer_ok}, ${definer_no}, ${shard_user};
--- The profile of the user decides whether the flush writes a local shard here.
-CREATE USER ${user} SETTINGS prefer_localhost_replica = 1;
+CREATE USER ${user};
 CREATE USER ${definer_ok}, ${definer_no};
 GRANT INSERT, SELECT, OPTIMIZE ON ${db}.* TO ${user};
 -- A table named without a database is not looked up in the default database of the user.
-CREATE USER ${shard_user} DEFAULT DATABASE ${protected_db} SETTINGS prefer_localhost_replica = 1;
+CREATE USER ${shard_user} DEFAULT DATABASE ${protected_db};
 GRANT INSERT ON ${db}.* TO ${shard_user};
 EOF
 
@@ -71,7 +70,8 @@ EOF
 run_shard_user --query "INSERT INTO ${db}.dist_nodb_buf SETTINGS async_insert = 0 VALUES ('nodb')"
 echo -n "flush fails:                "
 if ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_nodb_buf" 2>&1 | grep -q "UNKNOWN_DATABASE"; then echo "OK"; else echo "UNEXPECTED"; fi
-# A read of a buffer reads its destination too; `total_rows` counts only the rows buffered in it.
+# A read of a buffer reads its destination too; `total_rows` counts only the rows buffered in it, as a `Distributed`
+# destination reports none.
 echo -n "retained:                   "
 ${CLICKHOUSE_CLIENT} --query "SELECT total_rows FROM system.tables WHERE database = '${db}' AND name = 'dist_nodb_buf'"
 echo -n "not in the user's database: "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${protected_db}.t_nodb"
@@ -98,7 +98,8 @@ echo -n "direct insert denied:       "; denied run_user --query "INSERT INTO ${d
 run_user --query "INSERT INTO ${db}.buf_no SETTINGS async_insert = 0 VALUES ('mv')"
 ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.buf_no" 2>/dev/null
 echo -n "denied by the definer:      "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.buf_no"
-# With `materialized_views_ignore_errors` in the profile of the user, the flush skips the denied view.
+# `materialized_views_ignore_errors` in the profile of the user lets a direct insert skip the denied view, but not the
+# flush, which runs with the settings of the buffer profile.
 ignore_user="u_05813_ignore_${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP USER IF EXISTS ${ignore_user};
@@ -108,8 +109,12 @@ CREATE TABLE ${db}.buf_ignore (s String) ENGINE = Buffer(${db}, src_no, 1, 3600,
 EOF
 ${CLICKHOUSE_CLIENT} --user "${ignore_user}" --query "INSERT INTO ${db}.src_no SETTINGS async_insert = 0 VALUES ('direct')"
 ${CLICKHOUSE_CLIENT} --user "${ignore_user}" --query "INSERT INTO ${db}.buf_ignore SETTINGS async_insert = 0 VALUES ('buffered')"
-${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.buf_ignore"
-echo -n "view skipped, rows written: "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray(s) FROM (SELECT s FROM ${db}.src_no ORDER BY s)"
+${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.buf_ignore" 2>/dev/null
+echo -n "direct insert skips view:   "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray(s) FROM ${db}.src_no"
+# `total_rows` of a buffer counts the rows of its destination too.
+echo -n "flush denied, dropped:      "
+${CLICKHOUSE_CLIENT} --query "
+    SELECT (SELECT total_rows FROM system.tables WHERE database = '${db}' AND name = 'buf_ignore') - (SELECT count() FROM ${db}.src_no)"
 echo -n "view target untouched:      "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${protected_db}.mv_no_dst"
 
 echo "## A privilege lost before the flush"
