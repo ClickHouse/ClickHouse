@@ -360,6 +360,8 @@ For same-region access, creating a VPC Resource is the recommended approach.
    DNS name isn't a complete network address.
    Add the port according to the data source.
 
+   If the certificate of a Postgres, MySQL, or MongoDB source doesn't include this DNS name, set `TLS Host` in the ClickPipe's TLS settings ([Postgres](/integrations/clickpipes/postgres#optional-changing-tls-settings), [MySQL](/integrations/clickpipes/mysql#optional-changing-tls-settings), [MongoDB](/integrations/clickpipes/mongodb#optional-changing-tls-settings)).
+
    MSK connection string can be accessed in the AWS console.
 
    To see a full list of DNS names, access it in the cloud service settings.
