@@ -3,6 +3,8 @@
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
@@ -127,6 +129,78 @@ TEST(ColumnInsertFrom, ArraySelfInsertionWithGrowth)
     EXPECT_EQ(column->getData().getUInt(old_size), old_size + 16);
     for (size_t i = 0; i < column->size(); ++i)
         EXPECT_EQ(column->getOffsets()[i], i + 1);
+}
+
+TEST(ColumnInsertFrom, SparseSelfInsertionOfRangeWithOffsetsGrowth)
+{
+    /// The offsets of the rows with non-default values occupy the whole capacity,
+    /// so the insertion has to reallocate them while it reads them as the source.
+    auto offsets = ColumnUInt64::create();
+    auto & offsets_data = offsets->getData();
+    offsets_data.resize(1);
+    offsets_data.resize(offsets_data.capacity());
+    const size_t num_non_default_rows = offsets_data.size();
+
+    /// Every odd row has a non-default value.
+    auto values = ColumnUInt64::create();
+    values->insertDefault();
+    for (size_t i = 0; i < num_non_default_rows; ++i)
+    {
+        offsets_data[i] = 2 * i + 1;
+        values->insertValue(i + 17);
+    }
+    const size_t old_size = 2 * num_non_default_rows;
+    auto column = ColumnSparse::create(std::move(values), std::move(offsets), old_size);
+
+    column->insertRangeFrom(*column, 0, old_size);
+
+    ASSERT_EQ(column->size(), 2 * old_size);
+    ASSERT_EQ(column->getNumberOfDefaultRows(), old_size);
+    for (size_t i = 0; i < 2 * old_size; ++i)
+    {
+        const size_t source_row = i % old_size;
+        EXPECT_EQ(column->getUInt(i), source_row % 2 ? source_row / 2 + 17 : 0);
+    }
+}
+
+TEST(ColumnInsertFrom, ReplicatedSelfInsertionWithIndexesGrowth)
+{
+    /// The indexes occupy the whole capacity, so the insertion has to reallocate them while it reads them as the source.
+    /// With 200 values, the new rows also do not fit into the type of the indexes, so their column is replaced.
+    /// A part of the column and the whole column are inserted in different ways.
+    for (size_t num_values : {size_t{3}, size_t{200}})
+    {
+        for (bool whole_column : {false, true})
+        {
+            auto nested = ColumnUInt64::create();
+            for (size_t i = 0; i < num_values; ++i)
+                nested->insertValue(i + 17);
+
+            auto indexes = ColumnUInt8::create();
+            auto & indexes_data = indexes->getData();
+            indexes_data.resize(num_values + 1);
+            indexes_data.resize(indexes_data.capacity());
+            for (size_t i = 0; i < indexes_data.size(); ++i)
+                indexes_data[i] = static_cast<UInt8>(i % num_values);
+            const size_t old_size = indexes_data.size();
+
+            MutableColumnPtr nested_column = std::move(nested);
+            MutableColumnPtr indexes_column = std::move(indexes);
+            auto column = ColumnReplicated::create(std::move(nested_column), std::move(indexes_column));
+
+            const size_t start = whole_column ? 0 : 1;
+            const size_t length = old_size - start;
+            column->insertRangeFrom(*column, start, length);
+
+            ASSERT_EQ(column->size(), old_size + length);
+            const size_t expected_size_of_index = num_values == 3 ? 1 : 2;
+            ASSERT_EQ(column->getIndexesColumn()->sizeOfValueIfFixed(), expected_size_of_index);
+            for (size_t i = 0; i < old_size; ++i)
+                EXPECT_EQ(column->getUInt(i), i % num_values + 17);
+            for (size_t i = 0; i < length; ++i)
+                EXPECT_EQ(column->getUInt(old_size + i), (start + i) % num_values + 17);
+        }
+    }
 }
 
 TEST(ColumnInsertFrom, ArrayPreservesDynamicRangeStructure)
