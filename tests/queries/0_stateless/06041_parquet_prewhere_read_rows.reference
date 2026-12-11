@@ -1,8 +1,10 @@
 2
 0
 0
+1
 6
 2
+06041_prewhere_aggregate_function_states	100000
 06041_prewhere_missing_column	100000
 06041_prewhere_no_row	100000
 06041_prewhere_some_rows	100000

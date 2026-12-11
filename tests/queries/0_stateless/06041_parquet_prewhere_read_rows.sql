@@ -29,6 +29,13 @@ SELECT count() FROM file(currentDatabase() || '_06041.parquet', Parquet, 'missin
 PREWHERE missing = 1
 SETTINGS input_format_parquet_allow_missing_columns = 1, log_comment = '06041_prewhere_missing_column';
 
+-- With `aggregate_function_input_format = 'value'`, another input format wraps the Parquet reader, and passes on the
+-- rows it read.
+SELECT length(maxMerge(s))
+FROM file(currentDatabase() || '_06041.parquet', Parquet, 'number UInt64, s AggregateFunction(max, String)')
+PREWHERE number % 50000 = 7
+SETTINGS aggregate_function_input_format = 'value', log_comment = '06041_prewhere_aggregate_function_states';
+
 -- The same filter, moved to `PREWHERE` by the optimizer, as it is in most queries.
 SELECT sum(length(s)) FROM file(currentDatabase() || '_06041.parquet', Parquet)
 WHERE number % 50000 = 7
@@ -41,12 +48,12 @@ SETTINGS optimize_move_to_prewhere = 0, log_comment = '06041_where_without_prewh
 
 SYSTEM FLUSH LOGS query_log;
 
--- All five read all the 100000 rows of the file.
+-- All six read all the 100000 rows of the file.
 SELECT log_comment, read_rows
 FROM system.query_log
 WHERE event_date >= yesterday()
     AND current_database = currentDatabase()
     AND type = 'QueryFinish'
     AND log_comment IN ('06041_prewhere_some_rows', '06041_prewhere_no_row', '06041_prewhere_missing_column',
-        '06041_where_moved_to_prewhere', '06041_where_without_prewhere')
+        '06041_prewhere_aggregate_function_states', '06041_where_moved_to_prewhere', '06041_where_without_prewhere')
 ORDER BY log_comment;
