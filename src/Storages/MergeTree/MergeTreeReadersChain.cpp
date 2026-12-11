@@ -17,6 +17,7 @@
 #include <Functions/IFunction.h>
 
 #include <algorithm>
+#include <optional>
 #include <unordered_set>
 
 namespace ProfileEvents
@@ -1229,7 +1230,9 @@ void MergeTreeReadersChain::evaluateDefaultsInRowsFilledByDefaults(
             if (const auto * valid_rows = result.default_intermediates_rows.findByName(it->name))
             {
                 const auto & valid_data = assert_cast<const ColumnUInt8 &>(*valid_rows->column).getData();
-                const auto * mask_data = filter ? &assert_cast<const ColumnUInt8 &>(*filter).getData() : nullptr;
+                std::optional<ColumnUInt8::ContainerView> mask_data;
+                if (filter)
+                    mask_data = assert_cast<const ColumnUInt8 &>(*filter).getData();
                 auto rows_to_evaluate = ColumnUInt8::create(valid_data.size());
                 auto & rows_to_evaluate_data = rows_to_evaluate->getData();
                 for (size_t row = 0; row < valid_data.size(); ++row)
@@ -1284,7 +1287,9 @@ void MergeTreeReadersChain::evaluateDefaultsInRowsFilledByDefaults(
             const auto & valid_data = assert_cast<const ColumnUInt8 &>(*valid_rows->column).getData();
             auto rows_to_evaluate = ColumnUInt8::create(valid_data.size());
             auto & rows_to_evaluate_data = rows_to_evaluate->getData();
-            const auto * needed_data = filter ? &assert_cast<const ColumnUInt8 &>(*filter).getData() : nullptr;
+            std::optional<ColumnUInt8::ContainerView> needed_data;
+            if (filter)
+                needed_data = assert_cast<const ColumnUInt8 &>(*filter).getData();
             for (size_t row = 0; row < valid_data.size(); ++row)
                 rows_to_evaluate_data[row] = !valid_data[row] && (!needed_data || (*needed_data)[row]);
             filter = std::move(rows_to_evaluate);
@@ -2212,9 +2217,9 @@ NameSet MergeTreeReadersChain::applyPatches(
             continue;
         }
 
-        const PaddedPODArray<UInt64> * before = nullptr;
+        std::optional<PaddedSpan<const UInt64>> before;
         if (auto before_it = versions_before.find(version_name); before_it != versions_before.end())
-            before = &assert_cast<const ColumnUInt64 &>(*before_it->second).getData();
+            before = assert_cast<const ColumnUInt64 &>(*before_it->second).getData();
 
         const auto & after = getColumnUInt64Data(std::as_const(versions_block), version_name);
         chassert(!before || before->size() == after.size());
