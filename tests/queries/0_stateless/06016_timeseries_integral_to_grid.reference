@@ -29,6 +29,8 @@ b	[75,37.5]
 [inf]	[nan]
 -- values near the Float64 limit
 [1.5e308]	[1.5e308]
+-- areas that overflow, average that does not
+[inf]	[-inf]	[0]
 -- nanosecond timestamps
 [2.25e-8]
 -- small values next to large ones

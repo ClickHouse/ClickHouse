@@ -42,11 +42,11 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         Trapezoidal = 2, /// The average of the two values.
     };
 
-    /// The areas of a part of the window, with the first and the last sample of the part and the number of samples
-    /// in it. Two areas give the result of every strategy, because a summary is calculated once and then read by
-    /// several grid points, which can ask for different strategies.
-    /// The compensation makes the result nearly independent of how the two-stacks queue groups the buckets
-    /// (see `merge` for where it is not).
+    /// The struct holds a part of the window: its area under each strategy, its first and last sample, and its
+    /// number of samples. All three areas are kept, because several grid points read one summary and can ask for
+    /// different strategies; calculating only the ones in use was measured and saves a few percent of the time.
+    /// The sums are compensated, so the result barely depends on how the two-stacks queue groups the buckets
+    /// (see `merge` for the limits).
     /// No `unmerge`: a floating-point subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
     struct Summary
     {
@@ -57,11 +57,14 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
             Float64 value;
         };
 
-        /// Half of the sum of the areas of the intervals by left point strategy, and by right point strategy.
-        /// The trapezoidal area is the sum of the two. The halves are kept, because that sum can be finite
-        /// where the sum of the two whole areas overflows.
-        KahanBabuskaNeumaierSum half_left_area;
-        KahanBabuskaNeumaierSum half_right_area;
+        /// The sum of the areas of the intervals by left point strategy.
+        KahanBabuskaNeumaierSum left_point_area;
+
+        /// The sum of the areas of the intervals by right point strategy.
+        KahanBabuskaNeumaierSum right_point_area;
+
+        /// The sum of the areas of the intervals by trapezoidal strategy.
+        KahanBabuskaNeumaierSum trapezoidal_area;
 
         /// The first and the last sample of the part. Not set while there are no samples.
         Sample first{};
@@ -131,14 +134,16 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
                 first = added.first;
             }
 
-            half_left_area.add(added.half_left_area);
-            half_right_area.add(added.half_right_area);
+            left_point_area.add(added.left_point_area);
+            right_point_area.add(added.right_point_area);
+            trapezoidal_area.add(added.trapezoidal_area);
             sample_count += added.sample_count;
         }
 
     private:
-        /// Adds the area of the interval between two samples to the summary: half of the height of the interval
-        /// times the seconds between the samples. As in Prometheus, NaN counts as 0.
+        /// Adds the area of the interval between two samples to the summary, under each strategy: the height of the
+        /// interval times the seconds between the samples. As in Prometheus, NaN counts as 0 and the rounding error
+        /// of the average is kept, so a small value next to a large one is not lost.
         NO_SANITIZE_UNSIGNED_OVERFLOW
         void addIntervalArea(const Sample & left, const Sample & right)
         {
@@ -154,8 +159,28 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
                 static_cast<UInt64>(static_cast<Int64>(right.timestamp)) - static_cast<UInt64>(static_cast<Int64>(left.timestamp)));
             const Float64 seconds = ticks / static_cast<Float64>(column_ticks_per_second);
 
-            half_left_area.add(left_value / 2 * seconds);
-            half_right_area.add(right_value / 2 * seconds);
+            left_point_area.add(left_value * seconds);
+            right_point_area.add(right_value * seconds);
+
+            /// The average of this interval alone: the summary already holds the areas of other intervals.
+            KahanBabuskaNeumaierSum average;
+            average.add(left_value);
+            average.add(right_value);
+
+            if (std::isinf(average.get()) && std::isfinite(left_value) && std::isfinite(right_value)) [[unlikely]]
+            {
+                /// Two finite values near the floating-point limit overflow, add their halves instead.
+                average = {};
+                average.add(left_value / 2);
+                average.add(right_value / 2);
+            }
+            else
+            {
+                average.scale(0.5);
+            }
+
+            average.scale(seconds);
+            trapezoidal_area.add(average);
         }
     };
 
@@ -208,15 +233,11 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
             switch (strategy)
             {
                 case Strategy::LeftPoint:
-                    return static_cast<ResultType>(combined.half_left_area.get() * 2);
+                    return static_cast<ResultType>(combined.left_point_area.get());
                 case Strategy::RightPoint:
-                    return static_cast<ResultType>(combined.half_right_area.get() * 2);
+                    return static_cast<ResultType>(combined.right_point_area.get());
                 case Strategy::Trapezoidal:
-                {
-                    KahanBabuskaNeumaierSum trapezoidal_area = combined.half_left_area;
-                    trapezoidal_area.add(combined.half_right_area);
-                    return static_cast<ResultType>(trapezoidal_area.get());
-                }
+                    return static_cast<ResultType>(combined.trapezoidal_area.get());
             }
         }
 
