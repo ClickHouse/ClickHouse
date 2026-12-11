@@ -36,8 +36,8 @@ def native(query, **settings):
     return result.stdout.strip()
 
 
-def admin(query):
-    return native(query, max_query_size=128 * 1024 * 1024, log_queries=0)
+def admin(query, **settings):
+    return native(query, max_query_size=128 * 1024 * 1024, log_queries=0, **settings)
 
 
 def http_request(query, expect_error=False, **settings):
@@ -56,9 +56,12 @@ def http_request(query, expect_error=False, **settings):
         connection.close()
 
 
-def wait_for(query, expected):
+def wait_for(query, expected, process=None):
     deadline = time.monotonic() + 30
     while True:
+        if process is not None and process.poll() is not None:
+            output, error = process.communicate(timeout=30)
+            raise AssertionError(('Sentinel exited before becoming ready', process.returncode, output, error))
         result = admin(query)
         if result == expected:
             return
@@ -95,16 +98,26 @@ def start_sentinel(retain_payload=False, **settings):
     args += [f'--{key}={value}' for key, value in settings.items()]
     process = subprocess.Popen(args + ['--query', query], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        wait_for(f"SELECT count() FROM system.processes WHERE query_id = '{query_id}'", '1')
-    except BaseException:
-        stop_sentinel(query_id, process)
+        wait_for(f"SELECT count() FROM system.processes WHERE query_id = '{query_id}'", '1', process)
+    except BaseException as error:
+        try:
+            stop_sentinel(query_id, process)
+        except BaseException as cleanup_error:
+            raise error from cleanup_error
         raise
     return query_id, process
 
 
 def stop_sentinel(query_id, process):
-    admin(f"KILL QUERY WHERE query_id = '{query_id}' SYNC")
-    process.communicate(timeout=30)
+    try:
+        admin(f"KILL QUERY WHERE query_id = '{query_id}' SYNC", kill_throw_if_noop=0)
+    finally:
+        try:
+            process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate(timeout=30)
+            raise
 
 
 admin(f"CREATE USER {user} SETTINGS url_base='" + context_payload(payload_size, user) + "'")
@@ -140,8 +153,12 @@ try:
 
     user_limit = 16 * 1024 * 1024
     session_id = open_session(2 * user_limit)
-    sentinel_id, sentinel = start_sentinel(max_memory_usage_for_user=user_limit)
+    sentinel = None
     try:
+        # Concurrent `system.processes` readers can retain a finished `SET` query's thread group
+        # beyond HTTP socket closure. Require its user charge to settle before admitting the sentinel.
+        wait_for(f"SELECT sum(memory_usage) FROM system.user_processes WHERE user = '{user}'", '0')
+        sentinel_id, sentinel = start_sentinel(max_memory_usage_for_user=user_limit)
         assert http_request('SELECT 1', user=user, max_memory_usage_for_user=user_limit) == '1'
         before = int(admin(f"SELECT memory_usage FROM system.user_processes WHERE user = '{user}'"))
         for _ in range(10):
@@ -155,12 +172,16 @@ try:
         assert http_request('SELECT 1', user=user, max_memory_usage_for_user=user_limit) == '1'
         print('rejected admission balances with another active query')
     finally:
-        stop_sentinel(sentinel_id, sentinel)
-        close_session(session_id)
+        try:
+            if sentinel is not None:
+                stop_sentinel(sentinel_id, sentinel)
+        finally:
+            close_session(session_id)
 
     session_id = open_session(256 * 1024)
-    sentinel_id, sentinel = start_sentinel(retain_payload=True)
+    sentinel = None
     try:
+        sentinel_id, sentinel = start_sentinel(retain_payload=True)
         def setup_balance():
             deadline = time.monotonic() + 30
             previous = None
@@ -198,8 +219,11 @@ try:
             assert max(abs(sample - before) for sample in samples) < 2048, (batching, before, samples)
         print('synchronous setup cleanup balances in both batching modes')
     finally:
-        stop_sentinel(sentinel_id, sentinel)
-        close_session(session_id)
+        try:
+            if sentinel is not None:
+                stop_sentinel(sentinel_id, sentinel)
+        finally:
+            close_session(session_id)
 finally:
     admin(f'DROP USER {user}')
 PYTHON
