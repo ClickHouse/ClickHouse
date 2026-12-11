@@ -94,12 +94,16 @@ def execute_query_in_clickhouse_http_api(query, timestamp, expect_error=False):
     )
 
 
-# Executes a prometheus query in ClickHouse via SQL query
-def execute_query_in_clickhouse_sql(query, timestamp, expect_error=False):
+# Executes a prometheus query in ClickHouse via SQL query.
+# The data of these tests has no native histograms, so unless `with_native_histograms` is set, the columns of the histogram samples
+# are left out: `histogram` of a vector (always NULL) and `histograms` of a matrix (always empty). `EXCEPT` without `STRICT` also
+# accepts the results without such a column (a matrix has no `histogram`, scalars and strings have neither).
+def execute_query_in_clickhouse_sql(
+    query, timestamp, expect_error=False, table="prometheus", with_native_histograms=False
+):
     quoted_query = "'" + query.replace("'", "''") + "'"
-    sql_query = (
-        f"SELECT * FROM prometheusQuery(prometheus, {quoted_query}, {timestamp})"
-    )
+    columns = "*" if with_native_histograms else "* EXCEPT (histogram, histograms)"
+    sql_query = f"SELECT {columns} FROM prometheusQuery({table}, {quoted_query}, {timestamp})"
     if expect_error:
         return node.query_and_get_error(sql_query)
     return node.query(sql_query)
@@ -147,10 +151,14 @@ def execute_range_query_in_clickhouse_http_api(query, start_time, end_time, step
     )
 
 
-# Executes a range query in ClickHouse via SQL query
-def execute_range_query_in_clickhouse_sql(query, start_time, end_time, step):
+# Executes a range query in ClickHouse via SQL query. Unless `with_native_histograms` is set, the column `histograms` is left out
+# (see execute_query_in_clickhouse_sql); a range query has no `histogram` column.
+def execute_range_query_in_clickhouse_sql(
+    query, start_time, end_time, step, table="prometheus", with_native_histograms=False
+):
+    columns = "*" if with_native_histograms else "* EXCEPT (histograms)"
     return node.query(
-        f"SELECT * FROM prometheusQueryRange(prometheus, '{query}', {start_time}, {end_time}, {step})"
+        f"SELECT {columns} FROM prometheusQueryRange({table}, '{query}', {start_time}, {end_time}, {step})"
     )
 
 
@@ -1547,6 +1555,42 @@ def test_function_over_time():
         [["{}", "1970-01-01 00:03:30.000", "nan"]],
     )
 
+    # double_exponential_smoothing: the windows at 120, 135, 150, 165 and 210 hold {1,1}, {1,1,3}, {1,1,3,4}, {3,4}
+    # and {5,5,8}; the other windows hold fewer than two samples and give nothing.
+    do_query_test(
+        "double_exponential_smoothing(test[45s], 0.5, 0.5)[120s:15s]",
+        210,
+        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "1"], [135, "2"], [150, "3.25"], [165, "4"], [210, "6.5"]]}]}',
+        [
+            [
+                "{}",
+                "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',2),('1970-01-01 00:02:30.000',3.25),('1970-01-01 00:02:45.000',4),('1970-01-01 00:03:30.000',6.5)]",
+            ]
+        ],
+    )
+
+    # The smoothing factor `time() / 300` is another one at every step: 0.4, 0.45, 0.5, 0.55 and 0.7.
+    do_query_test(
+        "double_exponential_smoothing(test[45s], time() / 300, 0.5)[120s:15s]",
+        210,
+        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "1"], [135, "1.9"], [150, "3.25"], [165, "4"], [210, "7.1"]]}]}',
+        [
+            [
+                "{}",
+                "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',1.9),('1970-01-01 00:02:30.000',3.25),('1970-01-01 00:02:45.000',4),('1970-01-01 00:03:30.000',7.1)]",
+            ]
+        ],
+        eps=1e-9,
+    )
+
+    # A factor must be greater than 0 and less than 1. One sample in the window is enough for the check.
+    do_query_test_expect_error(
+        "double_exponential_smoothing(test[45s], 2, 0.5)",
+        180,
+        "invalid smoothing factor",
+        "Invalid smoothing factor",
+    )
+
     # mad_over_time: the median absolute deviation `median(|x - median(x)|)`, on `resets` because it goes up and down.
     # The windows hold one to five samples. At 140 the window holds {1,5,8,2}: median 3.5, deviations {2.5,1.5,1.5,4.5}
     # -> 2. At 150 it holds {1,5,8,2,6}: median 5, deviations {4,0,3,3,1} -> 3. At 160 it holds {5,8,2,6}: median 5.5,
@@ -2544,37 +2588,27 @@ def test_date_time_functions_zero_arg_with_float32_scalar():
 
     try:
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute()', 1770582700)"
-            ),
+            execute_query_in_clickhouse_sql("minute()", 1770582700, table="prometheus_f32"),
             [["{}", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute(vector(time()))', 1770582700)"
-            ),
+            execute_query_in_clickhouse_sql("minute(vector(time()))", 1770582700, table="prometheus_f32"),
             [["{}", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute(vector(scalar(vector(time()))))', 1770582700)"
-            ),
+            execute_query_in_clickhouse_sql("minute(vector(scalar(vector(time()))))", 1770582700, table="prometheus_f32"),
             [["{}", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute(vector(+time()))', 1770582700)"
-            ),
+            execute_query_in_clickhouse_sql("minute(vector(+time()))", 1770582700, table="prometheus_f32"),
             [["{}", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute()', 1770582580, 1770582700, 60)"
-            ),
+            execute_range_query_in_clickhouse_sql("minute()", 1770582580, 1770582700, 60, table="prometheus_f32"),
             [
                 [
                     "{}",
@@ -2584,9 +2618,7 @@ def test_date_time_functions_zero_arg_with_float32_scalar():
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute(vector(time()))', 1770582580, 1770582700, 60)"
-            ),
+            execute_range_query_in_clickhouse_sql("minute(vector(time()))", 1770582580, 1770582700, 60, table="prometheus_f32"),
             [
                 [
                     "{}",
@@ -2596,9 +2628,7 @@ def test_date_time_functions_zero_arg_with_float32_scalar():
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute(vector(scalar(vector(time()))))', 1770582580, 1770582700, 60)"
-            ),
+            execute_range_query_in_clickhouse_sql("minute(vector(scalar(vector(time()))))", 1770582580, 1770582700, 60, table="prometheus_f32"),
             [
                 [
                     "{}",
@@ -2608,9 +2638,7 @@ def test_date_time_functions_zero_arg_with_float32_scalar():
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute(vector(+time()))', 1770582580, 1770582700, 60)"
-            ),
+            execute_range_query_in_clickhouse_sql("minute(vector(+time()))", 1770582580, 1770582700, 60, table="prometheus_f32"),
             [
                 [
                     "{}",
@@ -2642,9 +2670,7 @@ def test_range_functions_with_varying_scalar_on_float32_table():
         # The prediction horizon is the evaluation time itself, so the predicted values are the fitted value at
         # t=110 plus 110 seconds of growth (20 + 110) and the fitted value at t=120 plus 120 seconds (30 + 120).
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32_range, 'predict_linear(m[30], time())', 110, 120, 10)"
-            ),
+            execute_range_query_in_clickhouse_sql("predict_linear(m[30], time())", 110, 120, 10, table="prometheus_f32_range"),
             [
                 [
                     "{'host':'h1'}",
@@ -2656,9 +2682,7 @@ def test_range_functions_with_varying_scalar_on_float32_table():
         # The quantile level is 0 at the first evaluation step and 1 at the second one, so the results are the
         # smallest value in the first window (10) and the greatest value in the second one (30).
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32_range, 'quantile_over_time(scalar(q), m[30])', 110, 120, 10)"
-            ),
+            execute_range_query_in_clickhouse_sql("quantile_over_time(scalar(q), m[30])", 110, 120, 10, table="prometheus_f32_range"),
             [
                 [
                     "{'host':'h1'}",
@@ -6162,17 +6186,14 @@ def test_standalone_step_range_range():
         [["{}", "[('1970-01-01 00:16:40.125',7.25),('1970-01-01 00:16:40.625',7.25),('1970-01-01 00:16:41.125',7.25),('1970-01-01 00:16:41.625',7.25),('1970-01-01 00:16:42.125',7.25)]"]],
     )
 
-    # A one-point range query: Prometheus returns 0 from `step` when the start equals the end, while ClickHouse returns
-    # the requested step. Prometheus gets the ClickHouse result as a constant; once ClickHouse returns 0, this check fails:
-    # remove `prometheus_query` and expect 0.
+    # A one-point range query: `step` returns 0 when the start equals the end.
     do_range_query_test(
         "vector(step() + range())",
         1000.125,
         1000.125,
         7.5,
-        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1000.125, "7.5"]]}]}',
-        [["{}", "[('1970-01-01 00:16:40.125',7.5)]"]],
-        prometheus_query="vector(7.5)",
+        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1000.125, "0"]]}]}',
+        [["{}", "[('1970-01-01 00:16:40.125',0)]"]],
     )
 
     # Subqueries and offsets must not replace the outer step.

@@ -729,9 +729,8 @@ static std::optional<IcebergPathFromMetadata> getCurrentManifestListPath(const P
     for (size_t i = 0; i < snapshots->size(); ++i)
     {
         auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
-        if (snapshot->has(f_metadata_snapshot_id) && snapshot->getValue<Int64>(f_metadata_snapshot_id) == current_snapshot_id
-            && snapshot->has(f_manifest_list))
-            return IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(f_manifest_list));
+        if (snapshot->has(f_metadata_snapshot_id) && snapshot->getValue<Int64>(f_metadata_snapshot_id) == current_snapshot_id)
+            return IcebergPathFromMetadata::deserialize(getManifestListPathForWrite(snapshot));
     }
     return std::nullopt;
 }
@@ -783,7 +782,9 @@ static DeletionVectorPlan planDeletionVectors(
     for (size_t manifest_index = 0; manifest_index < manifest_list.size(); ++manifest_index)
     {
         const auto & manifest = manifest_list[manifest_index];
-        auto files_handle = getManifestFileEntriesHandle(object_storage, persistent_table_components, context, log, manifest, current_schema_id);
+        auto files_handle = getManifestFileEntriesHandle(
+            object_storage, persistent_table_components, context, log, manifest, current_schema_id,
+            metadata->getValue<Int32>(f_format_version));
 
         for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -1351,7 +1352,13 @@ void validateSnapshotForMutation(
     for (const auto & manifest_list_entry : manifest_list_entries)
     {
         auto files_handle = getManifestFileEntriesHandle(
-            object_storage, persistent_table_components, context, log, manifest_list_entry, current_schema_id);
+            object_storage,
+            persistent_table_components,
+            context,
+            log,
+            manifest_list_entry,
+            current_schema_id,
+            metadata->getValue<Int32>(f_format_version));
 
         for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {

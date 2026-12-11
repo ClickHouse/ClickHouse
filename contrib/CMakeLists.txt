@@ -12,9 +12,7 @@ if (SANITIZE STREQUAL "undefined" OR SANITIZE STREQUAL "address,undefined")
     # `unsigned-integer-overflow` is not a part of the `undefined` group and has to be listed
     # separately. Header-only third-party code, which is compiled as a part of our own translation
     # units and therefore is not affected by these options, is excluded in `tests/ubsan_ignorelist.txt`.
-    # Only C/C++ (and GNU-style ASM handled by clang) understand these; scope them away from other
-    # languages such as ASM_NASM (ISA-L on amd64), whose nasm assembler reads `-fno-sanitize=undefined`
-    # as `-f no-sanitize=undefined`, an output format, and fails with `unrecognised output format`.
+    # Only C/C++ (and GNU-style ASM handled by clang) understand these; scope them away from other languages.
     add_compile_options(
         $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=undefined>
         $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=unsigned-integer-overflow>)
@@ -63,7 +61,16 @@ if (USE_MUSL)
     add_contrib (libucontext-cmake libucontext)
 endif()
 add_contrib (abseil-cpp-cmake abseil-cpp)
-add_contrib (zlib-ng-cmake zlib-ng)
+
+# zlib is not a third-party library: DEFLATE and the zlib and gzip formats are implemented in `src/IO/Deflate`,
+# which also provides the C API of zlib (`zlib.h`) for the third-party libraries.
+# The code generators of this section link with it, so in the clang-tidy build `clickhouse_deflate` is compiled
+# with the original launchers as well: see `src/IO/Deflate/CMakeLists.txt`.
+add_library (_zlib INTERFACE)
+target_link_libraries (_zlib INTERFACE clickhouse_deflate)
+target_include_directories (_zlib SYSTEM BEFORE INTERFACE "${ClickHouse_SOURCE_DIR}/src/IO/Deflate/compat")
+add_library (ch_contrib::zlib ALIAS _zlib)
+
 add_contrib (google-protobuf-cmake google-protobuf)
 add_contrib (grpc-cmake grpc)
 # Declared here rather than in `arrow-cmake`, because `flatbuffers-cmake` below builds `flatc` only
@@ -84,9 +91,6 @@ enable_dummy_launchers_if_needed()
 enable_heavy_build_check_if_needed()
 
 add_contrib (miniselect-cmake miniselect)
-# mapbox-geometry must precede wagyu: the wagyu interface target links ch_contrib::mapbox_geometry.
-add_contrib (mapbox-geometry-cmake mapbox-geometry)
-add_contrib (wagyu-cmake wagyu)
 add_contrib (pdqsort-cmake pdqsort)
 add_contrib (ipnsort-cmake ipnsort)
 add_contrib (driftsort-cmake driftsort)
@@ -103,21 +107,18 @@ add_contrib (jemalloc-cmake jemalloc)
 add_contrib (libdivide-cmake)
 add_contrib (libmetrohash)
 add_contrib (lz4-cmake lz4)
-add_contrib (libdeflate-cmake libdeflate)
 add_contrib (gdeflate-cmake gdeflate)
 add_contrib (murmurhash)
-add_contrib (replxx-cmake replxx)
 add_contrib (capnproto-cmake capnproto)
 add_contrib (yaml-cpp-cmake yaml-cpp)
 add_contrib (re2-cmake re2)
-add_contrib (xz-cmake xz)
 add_contrib (brotli-cmake brotli)
 add_contrib (double-conversion-cmake double-conversion)
 add_contrib (croaring-cmake croaring)
 add_contrib (zstd-cmake zstd)
 add_contrib (zxc-cmake zxc)
+add_contrib (misa77-cmake misa77)
 add_contrib (bzip2-cmake bzip2)
-add_contrib (minizip-ng-cmake minizip-ng)
 add_contrib (snappy-cmake snappy)
 add_contrib (thrift-cmake thrift)
 add_contrib (StringZilla-cmake StringZilla)
@@ -154,6 +155,7 @@ elseif (ENABLE_RUST)
     add_contrib (pcodec-cmake)
     add_contrib (vortex-cmake)
     add_contrib (wasmtime-cmake)
+    add_contrib (dwarf-cmake)
 endif()
 
 if (ENABLE_FUZZING)
@@ -165,7 +167,6 @@ add_contrib (cityhash102)
 add_contrib (libfarmhash)
 add_contrib (icu-cmake icu)
 add_contrib (h3-cmake h3)
-add_contrib (mariadb-connector-c-cmake mariadb-connector-c)
 add_contrib (libfiu-cmake libfiu)
 
 if (ENABLE_TESTS)
@@ -200,13 +201,10 @@ add_contrib (liburing-cmake liburing)
 add_contrib (azure-cmake azure)
 add_contrib (fmtlib-cmake fmtlib)
 add_contrib (krb5-cmake krb5)
-add_contrib (cyrus-sasl-cmake cyrus-sasl) # for krb5
-add_contrib (libgsasl-cmake libgsasl) # requires krb5
-add_contrib (librdkafka-cmake librdkafka) # requires: libgsasl
-add_contrib (isa-l-cmake isa-l)
-add_contrib (libhdfs3-cmake libhdfs3) # requires: google-protobuf, krb5, isa-l
-add_contrib (hive-metastore-cmake hive-metastore) # requires: thrift, avro, arrow, libhdfs3
-add_contrib (cppkafka-cmake cppkafka)
+# The HDFS client is implemented in `src/Storages/ObjectStorage/HDFS/Client` and does not need third-party libraries
+# besides `krb5` for Kerberos.
+option(ENABLE_HDFS "Enable HDFS" ${ENABLE_LIBRARIES})
+add_contrib (hive-metastore-cmake hive-metastore) # requires: thrift, avro, arrow, HDFS
 
 option(ENABLE_LIBPQXX "Enable PostgreSQL" ${ENABLE_LIBRARIES})
 if (ENABLE_LIBPQXX)

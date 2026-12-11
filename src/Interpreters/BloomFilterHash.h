@@ -88,6 +88,8 @@ struct BloomFilterHash
             return build_hash_column(getNumberTypeHash<UInt128, UInt256>(field));
         if (which.isUInt256())
             return build_hash_column(getNumberTypeHash<UInt256, UInt256>(field));
+        if (which.isUInt512())
+            return build_hash_column(getNumberTypeHash<UInt512, UInt512>(field));
         if (which.isInt8())
             return build_hash_column(getNumberTypeHash<Int64, Int8>(field));
         if (which.isInt16())
@@ -100,6 +102,8 @@ struct BloomFilterHash
             return build_hash_column(getNumberTypeHash<Int128, Int128>(field));
         if (which.isInt256())
             return build_hash_column(getNumberTypeHash<Int256, Int256>(field));
+        if (which.isInt512())
+            return build_hash_column(getNumberTypeHash<Int512, Int512>(field));
         if (which.isEnum8())
             return build_hash_column(getNumberTypeHash<Int64, Int8>(field));
         if (which.isEnum16())
@@ -246,12 +250,14 @@ struct BloomFilterHash
         else if (which.isUInt64()) getNumberTypeHash<UInt64, is_first>(column, vec, pos);
         else if (which.isUInt128()) getNumberTypeHash<UInt128, is_first>(column, vec, pos);
         else if (which.isUInt256()) getNumberTypeHash<UInt256, is_first>(column, vec, pos);
+        else if (which.isUInt512()) getNumberTypeHash<UInt512, is_first>(column, vec, pos);
         else if (which.isInt8()) getNumberTypeHash<Int8, is_first>(column, vec, pos);
         else if (which.isInt16()) getNumberTypeHash<Int16, is_first>(column, vec, pos);
         else if (which.isInt32()) getNumberTypeHash<Int32, is_first>(column, vec, pos);
         else if (which.isInt64()) getNumberTypeHash<Int64, is_first>(column, vec, pos);
         else if (which.isInt128()) getNumberTypeHash<Int128, is_first>(column, vec, pos);
         else if (which.isInt256()) getNumberTypeHash<Int256, is_first>(column, vec, pos);
+        else if (which.isInt512()) getNumberTypeHash<Int512, is_first>(column, vec, pos);
         else if (which.isEnum8()) getNumberTypeHash<Int8, is_first>(column, vec, pos);
         else if (which.isEnum16()) getNumberTypeHash<Int16, is_first>(column, vec, pos);
         else if (which.isDate()) getNumberTypeHash<UInt16, is_first>(column, vec, pos);
@@ -276,7 +282,7 @@ struct BloomFilterHash
         if (unlikely(!index_column))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column type was passed to the bloom filter index.");
 
-        const typename ColumnDecimal<Type>::Container & vec_from = index_column->getData();
+        typename ColumnDecimal<Type>::ContainerView vec_from = index_column->getData();
 
         for (size_t index = 0, size = vec.size(); index < size; ++index)
         {
@@ -297,7 +303,7 @@ struct BloomFilterHash
         if (unlikely(!index_column))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} was passed to the bloom filter index", column->getName());
 
-        const typename ColumnVector<Type>::Container & vec_from = index_column->getData();
+        typename ColumnVector<Type>::ContainerView vec_from = index_column->getData();
 
         /// Because we're missing the precision of float in the Field.h
         /// to be consistent, we need to convert Float32 to Float64 processing, also see: BloomFilterHash::hashWithField
@@ -332,8 +338,8 @@ struct BloomFilterHash
     {
         if (const auto * index_column = typeid_cast<const ColumnString *>(column))
         {
-            const ColumnString::Chars & data = index_column->getChars();
-            const ColumnString::Offsets & offsets = index_column->getOffsets();
+            ColumnString::CharsView data = index_column->getChars();
+            ColumnString::OffsetsView offsets = index_column->getOffsets();
 
             for (size_t index = 0, size = vec.size(); index < size; ++index)
             {

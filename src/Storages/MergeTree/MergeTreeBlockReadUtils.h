@@ -37,6 +37,9 @@ void addPatchPartsColumns(
     const Names & all_columns_to_read,
     bool has_lightweight_delete);
 
+/// The options with which `getReadTaskColumns` looks up the columns to read.
+GetColumnsOptions getReadTaskColumnsOptions(bool with_subcolumns);
+
 MergeTreeReadTaskColumns getReadTaskColumns(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,

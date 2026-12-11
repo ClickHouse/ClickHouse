@@ -31,6 +31,10 @@ Número de órdenes de certificados ACME emitidas.
 
 Número de buckets de dos niveles cuyo slot de arena liberó la fusión de la agregación adaptativa justo después de convertirse la última unidad del bucket. El slot contiene los estados fusionados de una sola unidad a la vez, por lo que los estados de cada unidad anterior se liberan tras su propia conversión.
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+Número de filas no encontradas que un thread de la agregación adaptativa combinó en un registro que ya había preparado para su clave, en lugar de preparar registros propios para ellas.
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 Número de unidades de fusión de la agregación adaptativa que primero contaron sus grupos y construyeron los demás estados de agregación solo para los grupos con mayor recuento, ya que la agregación alimenta `ORDER BY count() LIMIT n` y su conversión final conserva únicamente esos grupos.
@@ -82,6 +86,10 @@ Cuántos bytes de claves preparó la agregación adaptativa en sus búferes de p
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 Cuántos registros diferidos preparó la agregación adaptativa en sus búferes de partición.
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+Número de veces que un thread de la agregación adaptativa dejó de buscar sus filas no encontradas en los últimos registros de sus particiones porque muy pocas de las búsquedas encontraron un registro con su clave.
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -146,6 +154,10 @@ Número de tablas hash de agregación de un solo nivel cuyas celdas se indexaron
 ### AggregationOptimizedEqualRangesOfKeys {#aggregationoptimizedequalrangesofkeys}
 
 Para cuántos bloques se aplicó la optimización de rangos de claves iguales
+
+### AggregationPartitionsMergedByCellIndex {#aggregationpartitionsmergedbycellindex}
+
+Número de particiones hash que la fusión paralela de tablas hash de agregación single-level leyó mediante los índices de celdas de las tablas (consulte `AggregationIndexedTables`), en lugar de escanear todas las celdas de todas las tablas para cada partición (consulte `enable_parallel_single_level_merge_by_index`).
 
 ### AggregationPreallocatedElementsInHashTables {#aggregationpreallocatedelementsinhashtables}
 
@@ -445,7 +457,7 @@ Número de veces que las réplicas paralelas automáticas llegaron al modelo de 
 
 ### AutoParallelReplicasNoStatistics {#autoparallelreplicasnostatistics}
 
-Número de veces que las réplicas paralelas automáticas aún no disponían de estadísticas, por lo que las recopilaron en lugar de tomar una decisión
+Número de veces que las réplicas paralelas automáticas aún no disponían de estadísticas, por lo que las recopilaron en lugar de tomar una decisión. También se contabiliza, junto con `AutoParallelReplicasRetryDeferred`, cuando el motivo por el que no se vuelve a construir el plan con réplicas paralelas es una recopilación reciente en la que un paso no pudo participar o que no midió nada
 
 ### AutoParallelReplicasOptimizationMicroseconds {#autoparallelreplicasoptimizationmicroseconds}
 
@@ -457,11 +469,11 @@ Tiempo empleado en construir el plan con réplicas paralelas que la función de 
 
 ### AutoParallelReplicasPlansNotComparable {#autoparallelreplicasplansnotcomparable}
 
-Número de veces que las réplicas paralelas automáticas omitieron una consulta tras construir el plan con réplicas paralelas, o en un límite recordado de una construcción anterior, porque no pudieron hacer corresponder ese plan con el local lo suficiente como para compararlo o utilizarlo: por ejemplo, no pudieron emparejar sus lecturas ni determinar qué lectura dividirían las réplicas. El logger `AutoParallelReplicas` indica de qué caso se trató
+Número de veces que las réplicas paralelas automáticas omitieron una consulta tras construir el plan con réplicas paralelas, o en un límite recordado de una construcción anterior, porque no pudieron hacer corresponder ese plan con el local lo suficiente como para compararlo o utilizarlo: por ejemplo, no pudieron emparejar sus lecturas ni determinar qué lectura dividirían las réplicas. El logger `AutoParallelReplicas` indica de qué caso se trató. También se contabiliza, junto con `AutoParallelReplicasRetryDeferred`, cuando el plan no se vuelve a construir debido a una construcción reciente de este tipo
 
 ### AutoParallelReplicasPlanWithoutParallelReplicas {#autoparallelreplicasplanwithoutparallelreplicas}
 
-Número de veces que las réplicas paralelas automáticas omitieron una consulta después de construir el plan con réplicas paralelas, porque el planificador no llegó a utilizarlas, por ejemplo, por haber muy pocas filas por réplica o por una subconsulta correlacionada. El logger `Planner` indica el motivo
+Número de veces que las réplicas paralelas automáticas omitieron una consulta después de construir el plan con réplicas paralelas, porque el planificador no llegó a utilizarlas, por ejemplo, por haber muy pocas filas por réplica o por una subconsulta correlacionada. El logger `Planner` indica el motivo. También se contabiliza, junto con `AutoParallelReplicasRetryDeferred`, cuando no se vuelve a construir el plan porque ya se ha construido recientemente en esas condiciones
 
 ### AutoParallelReplicasRejectedByCostModel {#autoparallelreplicasrejectedbycostmodel}
 
@@ -474,6 +486,10 @@ Número de veces que se descartaron las réplicas paralelas automáticas, aunque
 ### AutoParallelReplicasRejectedByThreshold {#autoparallelreplicasrejectedbythreshold}
 
 Número de veces que se descartaron las réplicas paralelas automáticas, aunque el modelo de costes favorecía las réplicas paralelas, porque la lectura estaba por debajo de `automatic_parallel_replicas_min_bytes_per_replica`
+
+### AutoParallelReplicasRetryDeferred {#autoparallelreplicasretrydeferred}
+
+Número de veces que las réplicas paralelas automáticas no construyeron el plan con réplicas paralelas porque el último intento de construirlo para el mismo plan terminó sin una decisión y, desde entonces, menos de `automatic_parallel_replicas_undecided_retry_after_executions` ejecuciones lo han omitido. El evento correspondiente a ese resultado anterior, como `AutoParallelReplicasPlansNotComparable`, se contabiliza junto con este
 
 ### AutoParallelReplicasSkippedDueToQuery {#autoparallelreplicasskippedduetoquery}
 
@@ -663,6 +679,26 @@ Tiempo total que una consulta estuvo en pausa para respetar la limitación de ve
 
 Tiempo dedicado a escribir los metadatos de la copia de seguridad en el archivo .backup
 
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+El tamaño de los datos que, según la estimación de BigQuery, escanearían las sesiones de lectura de la API BigQuery Storage Read, que es lo que se factura si se leen hasta el final. Se conoce antes de leer ninguna fila y no depende de cuántas filas cumplan la restricción de filas.
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+Tamaño de los lotes de registros de Arrow recibidos de la API BigQuery Storage Read.
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+Número de sesiones de lectura creadas en la API BigQuery Storage Read.
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+Número de veces que un stream de la API BigQuery Storage Read se reabrió en la fila en la que se había detenido tras interrumpirse la conexión.
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+Número de streams en los que BigQuery dividió las sesiones de lectura de la API BigQuery Storage Read.
+
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
 Número de errores al bloquear blobs durante la ejecución de BlobCopier
@@ -826,6 +862,10 @@ Cantidad de datos descargados a la caché del sistema de archivos por hilos dedi
 ### CacheWarmerDataPartsDownloaded {#cachewarmerdatapartsdownloaded}
 
 Número de partes de datos que CacheWarmer descargó por completo.
+
+### CacheWarmerDataPartsSkippedSameAvailabilityZone {#cachewarmerdatapartsskippedsameavailabilityzone}
+
+Número de partes de datos que `CacheWarmer` no recuperó porque la Distributed Cache era la única caché que había que precalentar y la parte se generó en la zona de disponibilidad actual, por lo que esa caché ya la contiene.
 
 ### CannotRemoveEphemeralNode {#cannotremoveephemeralnode}
 
@@ -1322,6 +1362,58 @@ Número de conexiones reiniciadas del disco
 
 Número de conexiones reutilizadas del disco
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+Número de llamadas a RewriteObject de la API de GCS para un disco GCS.
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+Número de llamadas a DeleteObject de la API de GCS para un disco de GCS.
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+Número de llamadas a ReadObject de la API de GCS para un disco de GCS.
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+Número de llamadas a GetObjectMetadata de la API de GCS para un disco de GCS.
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+Número de solicitudes GET nativas al disco GCS bloqueadas por el limitador de tasa.
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+Número de solicitudes GET nativas al disco GCS que pasaron por el limitador de tasa, tanto bloqueadas como no bloqueadas.
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+Tiempo total que una consulta permaneció en suspensión temporal para respetar la limitación de la tasa de solicitudes GET al disco GCS nativo.
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+Número de llamadas a la API de GCS para la carga en una sola solicitud (InsertObject) en un disco GCS.
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+Número de llamadas a ListObjects de la API de GCS para un disco de GCS.
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+Número de solicitudes PUT, POST y PATCH nativas al disco GCS (cargas, copias) bloqueadas por el limitador de tasa.
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+Número de solicitudes PUT, POST y PATCH nativas al disco GCS (cargas, copias) que pasaron por el limitador de tasa, tanto bloqueadas como no bloqueadas.
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+Tiempo total que una consulta permaneció en suspensión temporal para respetar la limitación de la tasa de solicitudes PUT, POST y PATCH del disco GCS nativo.
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+Número de llamadas a la API de GCS para cargas reanudables (WriteObject) en un disco de GCS.
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 Tiempo de espera hasta que se complete la eliminación pendiente del blob tras confirmar la transacción de metadatos
@@ -1602,6 +1694,10 @@ Evento de conexión de Distributed Cache. El número de conexiones abiertas al D
 
 Evento de conexión de Distributed Cache. El número de conexiones abiertas a Distributed Cache sin pasar por el pool
 
+### DistrCachePooledConnectionsDroppedOnSlowDown {#distrcachepooledconnectionsdroppedonslowdown}
+
+Evento del Client de la caché distribuida. Número de conexiones agrupadas inactivas que se cerraron porque su servidor solicitó a este Client que redujera la velocidad
+
 ### DistrCachePrecomputeRangesMicroseconds {#distrcacheprecomputerangesmicroseconds}
 
 Evento del búfer de lectura de Distributed Cache. Tiempo empleado en precalcular los rangos de lectura
@@ -1658,6 +1754,10 @@ Evento del búfer de lectura de Distributed Cache. Número de reintentos de la s
 
 Evento del búfer de lectura de Distributed Cache. Número de veces que un error de lectura reintentable no se resolvió dentro del límite de reintentos de la solicitud de lectura
 
+### DistrCacheReadsSkippedRegistryNotReady {#distrcachereadsskippedregistrynotready}
+
+Evento del cliente de la caché distribuida. Número de búferes de lectura de discos de almacenamiento de objetos que solicitaron la Distributed Cache, pero se crearon sin ella porque el registro de la Distributed Cache no estaba listo (p. ej., no había ningún servidor de caché registrado)
+
 ### DistrCacheReadThrottlerBytes {#distrcachereadthrottlerbytes}
 
 Bytes que pasaron por el limitador de tasa &#39;max&#95;distributed&#95;cache&#95;read&#95;bandwidth&#95;for&#95;server&#39;.
@@ -1688,7 +1788,7 @@ Evento de cliente de Distributed Cache. Número total de paquetes Ok recibidos d
 
 ### DistrCacheReceivedSlowDownPackets {#distrcachereceivedslowdownpackets}
 
-Distributed Cache client event. Número total de paquetes SlowDown recibidos desde la distributed cache (el servidor rechazó una nueva connection porque este client tiene demasiadas connections abiertas en relación con su peso)
+Evento del cliente de la caché distribuida. Número total de paquetes SlowDown recibidos desde los servidores de la distributed cache: o bien se rechazó una nueva conexión porque este Client tiene demasiadas conexiones abiertas en relación con su peso, o bien demasiadas solicitudes de este Client están bloqueadas en ese servidor
 
 ### DistrCacheReceivedStopPackets {#distrcachereceivedstoppackets}
 
@@ -1782,17 +1882,29 @@ Evento del servidor de Distributed Cache. Número de bytes escritos en la caché
 
 Evento del servidor de Distributed Cache. Número de bytes leídos del almacenamiento de objetos en Distributed Cache al leer desde la caché del sistema de archivos
 
+### DistrCacheServerClientDisconnectedMidRequest {#distrcacheserverclientdisconnectedmidrequest}
+
+Evento del servidor de caché distribuida. Número de solicitudes `Read` que el servidor dejó de atender porque la conexión llegó al final del stream a mitad de la solicitud: el Client la cerró o el registro cerró el socket
+
+### DistrCacheServerClientSlowDownWindowsOpened {#distrcacheserverclientslowdownwindowsopened}
+
+Evento del servidor de caché distribuida. Número de veces que el escaneo de solicitudes bloqueadas abrió la ventana de ralentización de un Client, porque las solicitudes en curso bloqueadas de ese Client alcanzaron `distributed_cache_slow_down_min_stuck_requests` y una proporción de `distributed_cache_slow_down_stuck_requests_ratio`
+
 ### DistrCacheServerCommittedTemporaryFilesLockWaitMicroseconds {#distrcacheservercommittedtemporaryfileslockwaitmicroseconds}
 
 Evento del servidor de caché distribuida. Tiempo de espera del mutex de archivos temporales committed cuando hay contención.
 
 ### DistrCacheServerConnectionRegistryClientLockWaitMicroseconds {#distrcacheserverconnectionregistryclientlockwaitmicroseconds}
 
-Evento del Distributed Cache server. Tiempo de espera de un mutex del bucket de connection por client en caso de contention (registro/cancelación de registro/identificación/eviction)
+Evento del servidor de caché distribuida. Tiempo de espera de un mutex del bucket de conexión por Client en caso de contención (registro/cancelación de registro/identificación/desalojo, el escaneo de solicitudes bloqueadas, las retenciones de datos temporales, `system.distributed_cache_server_connections`)
 
 ### DistrCacheServerConnectionRegistryLockWaitMicroseconds {#distrcacheserverconnectionregistrylockwaitmicroseconds}
 
 Evento del servidor de Distributed Cache. Tiempo de espera del mutex del registro global de connections en caso de contention (identify, setClientWeight, eviction y unregister cuando corresponde un reindexado o la removal de un bucket)
+
+### DistrCacheServerConnectionsClosedOnStuckRequest {#distrcacheserverconnectionsclosedonstuckrequest}
+
+Evento del servidor de caché distribuida. Número de conexiones cerradas por el escaneo de solicitudes bloqueadas porque su solicitud en curso no registró ningún progreso durante al menos `distributed_cache_stuck_request_no_progress_timeout_ms` o se prolongó más allá de `distributed_cache_max_request_processing_time_ms`
 
 ### DistrCacheServerConnectionsDroppedOverLimit {#distrcacheserverconnectionsdroppedoverlimit}
 
@@ -1830,6 +1942,10 @@ Evento del servidor de Distributed Cache. Número de paquetes RefreshCredentials
 
 Evento del servidor de caché distribuida. Número de solicitudes cuyo cliente cerró la conexión sin enviar EndRequest (un cliente terminado, un cliente cuyo socket no tenía permiso de escritura o un cliente antiguo), por lo que el servidor dejó de atenderlas al recibir EOF. No se contabilizan los cierres iniciados por este servidor (apagado o desalojo de conexiones)
 
+### DistrCacheServerRequestsEndedOnProcessingTime {#distrcacheserverrequestsendedonprocessingtime}
+
+Evento del servidor de caché distribuida. Número de solicitudes en curso finalizadas porque el servidor llevaba procesándolas más tiempo del indicado en `distributed_cache_max_request_processing_time_ms`: con un `Error` o un `Stop`, o con un `SlowDown` cuando además se pide al Client que espere antes de reintentar
+
 ### DistrCacheServerReusedS3CachedClients {#distrcacheserverreuseds3cachedclients}
 
 Evento del servidor Distributed Cache. La cantidad de clientes de S3 en caché reutilizados
@@ -1841,6 +1957,10 @@ Evento del servidor de Distributed Cache. Tiempo dedicado en shutdownAllConnecti
 ### DistrCacheServerSkipped {#distrcacheserverskipped}
 
 Evento del servidor de Distributed Cache. Número de veces que se omitió el servidor de Distributed Cache debido a intentos fallidos previos de conexión.
+
+### DistrCacheServerSlowDownRequests {#distrcacheserverslowdownrequests}
+
+Evento del servidor de caché distribuida. Número de solicitudes que finalizaron con un paquete SlowDown mientras la ventana de ralentización de su Client estaba abierta: al inicio de una solicitud de lectura o escritura, o porque el servidor llevaba procesando una solicitud durante un tiempo superior a `distributed_cache_max_request_processing_time_ms`
 
 ### DistrCacheServerStartRequestPackets {#distrcacheserverstartrequestpackets}
 
@@ -1889,6 +2009,10 @@ Evento de Distributed Cache. Número de cambios de servidor durante la lectura o
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
 Evento del búfer de escritura de Distributed Cache. Número de búferes de escritura que omitieron la escritura en la caché con lectura/escritura directa porque no había ningún slot de escritura en segundo plano disponible (se alcanzó el límite establecido por el server setting `distributed_cache_write_pool_size`) o porque no se pudo iniciar una escritura en segundo plano. Los datos se escriben igualmente en el almacenamiento de objetos
+
+### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
+
+Evento del cliente de la caché distribuida. Número de veces que se omitió un servidor de Distributed Cache porque había solicitado a este cliente que redujera el ritmo
 
 ### DistrCacheStaleReconnections {#distrcachestalereconnections}
 
@@ -2098,6 +2222,18 @@ Tiempo total empleado durante el análisis distribuido de índices
 
 Número de partes faltantes durante el análisis distribuido de índices que se resolverán de forma local
 
+### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
+
+Número de partes analizadas por un stateless worker durante el análisis de índices
+
+### DistributedIndexAnalysisOnWorkersParts {#distributedindexanalysisonworkersparts}
+
+Número de partes enviadas a los trabajadores sin estado para el análisis de índices (en el coordinador)
+
+### DistributedIndexAnalysisOnWorkersTasks {#distributedindexanalysisonworkerstasks}
+
+Número de tareas enviadas a trabajadores sin estado para el análisis de índices (en el coordinador)
+
 ### DistributedIndexAnalysisReplicaFallback {#distributedindexanalysisreplicafallback}
 
 Número de veces que el análisis distribuido de índices falló en una de las réplicas y se recurrió a la réplica local
@@ -2298,6 +2434,30 @@ Cantidad de datos sin comprimir (antes de la compresión) escritos para JOIN en 
 
 Número de veces que se escribió un archivo temporal en disco para un JOIN con memoria externa.
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+Número de bytes comprimidos escritos para LIMIT BY en memoria externa.
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+Número de veces que se fusionaron archivos temporales para LIMIT BY en memoria externa.
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+Número de filas almacenadas temporalmente en el búfer que se conservan en memoria para la fusión externa final de LIMIT BY.
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+Número de filas almacenadas temporalmente en el búfer que se seleccionan para el volcado a disco antes de la fusión final del LIMIT BY externo.
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+Cantidad de datos (sin comprimir, antes de la compresión) escritos en memoria externa para LIMIT BY.
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+Número de veces que se escribió un archivo temporal en disco para LIMIT BY con memoria externa.
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 Número de bytes comprimidos escritos en archivos temporales para liberar la memoria ocupada por los datos almacenados temporalmente en el búfer de las partes de datos empaquetadas que se están escribiendo.
@@ -2432,7 +2592,7 @@ Tiempo dedicado a esperar a que finalice el ejecutor Fetch.
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-Número de bytes asignados a las pilas de fibras, incluidas las páginas de guarda (las páginas de guarda solo se usan en builds de depuración y con sanitizador).
+Número de bytes asignados a las pilas de fibras, incluidas las páginas de guarda.
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2516,7 +2676,7 @@ Número de segmentos de archivo desalojados por el hilo en segundo plano
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-Número de entradas invalidadas de la cola de prioridad (eliminadas de forma diferida) purgadas por el hilo de limpieza en segundo plano
+Número de entradas invalidadas de la cola de prioridad (eliminadas de forma diferida) purgadas por la tarea de mantenimiento en segundo plano
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2634,6 +2794,10 @@ Tiempo de bloqueo de los metadatos de la caché del sistema de archivos
 
 Tiempo de bloqueo del grupo de origen compartido de la caché del sistema de archivos
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+Número de veces que la tarea de mantenimiento en segundo plano de una caché del sistema de archivos se inició antes de lo previsto en su programación, ya sea porque se acumularon suficientes entradas invalidadas de la cola de prioridad o porque se modificó un parámetro de configuración de la limpieza de entradas invalidadas o del desalojo de Clients inactivos
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 Número de iteraciones externas que realizó el bucle de expulsión por overcommit después de su primera pasada para cubrir el déficit de una reserva
@@ -2661,6 +2825,10 @@ Intento de reservar espacio en la caché del sistema de archivos
 ### FilesystemCacheReserveMicroseconds {#filesystemcachereservemicroseconds}
 
 Tiempo de reserva de espacio en la caché del sistema de archivos
+
+### FilesystemCacheSkippedBusyPriorityLock {#filesystemcacheskippedbusyprioritylock}
+
+Número de recorridos de degradación de una promoción en la caché SLRU del sistema de archivos que se omitieron porque un escritor retenía o estaba esperando el bloqueo de prioridad
 
 ### Tiempo de bloqueo de la caché del sistema de archivos para el bloqueo de estado, en microsegundos {#filesystemcachestatelockmicroseconds}
 
@@ -2706,6 +2874,58 @@ Número de columnas recopiladas durante la fase vertical de las fusiones.
 
 Tiempo total invertido en recopilar columnas para la fusión vertical
 
+### GCSCopyObject {#gcscopyobject}
+
+Número de llamadas a RewriteObject de la API de GCS.
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+Número de llamadas a DeleteObject de la API de GCS.
+
+### GCSGetObject {#gcsgetobject}
+
+Número de llamadas a ReadObject de la API de GCS (backend nativo de google-cloud-cpp).
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+Número de llamadas a la API GetObjectMetadata de GCS.
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+Número de solicitudes GET nativas a GCS bloqueadas por el limitador de tasa.
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+Número de solicitudes GET nativas de GCS que han pasado por el limitador de tasa, tanto bloqueadas como no bloqueadas.
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+Tiempo total que una consulta permaneció en suspensión temporal para cumplir con la limitación de la tasa de solicitudes GET nativa de GCS.
+
+### GCSInsertObject {#gcsinsertobject}
+
+Número de llamadas a la API de GCS para la carga en una única solicitud (InsertObject), que se utilizan para objetos cuyo tamaño no supera `max_single_part_upload_size`.
+
+### GCSListObjects {#gcslistobjects}
+
+Número de llamadas a ListObjects de la API de GCS.
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+Número de solicitudes nativas PUT, POST y PATCH de GCS (cargas, copias) bloqueadas por el limitador de tasa.
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+Número de solicitudes nativas PUT, POST y PATCH de GCS (cargas, copias) que pasaron por el limitador de tasa: bloqueadas y no bloqueadas.
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+Tiempo total que una consulta permaneció en suspensión temporal para cumplir con la limitación de la tasa de solicitudes nativa de GCS para PUT, POST y PATCH.
+
+### GCSWriteObject {#gcswriteobject}
+
+Número de llamadas a la API de GCS para carga reanudable (WriteObject).
+
 ### GlobalMemoryLimitExceeded {#globalmemorylimitexceeded}
 
 Número de veces que se superó el límite global de memoria.
@@ -2734,6 +2954,30 @@ Recuento del número total de veces que el pool global de hilos se ha reducido a
 
 Tiempo total de espera para que se inicien nuevos hilos.
 
+### GPUAggregationBatches {#gpuaggregationbatches}
+
+Número de lotes de filas que la agregación experimental en GPU envía a una GPU. Cada batch equivale a una transferencia y a una reducción o agrupación.
+
+### GPUAggregationMicroseconds {#gpuaggregationmicroseconds}
+
+Tiempo total empleado en transferir lotes de filas a una GPU y agregarlos en ella.
+
+### GPUAggregationRows {#gpuaggregationrows}
+
+Número de filas agregadas en una GPU por la agregación experimental en GPU.
+
+### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
+
+Número de marcas (gránulos de índice) que la clave de partición y su índice min-max excluyen de la lectura de una tabla MergeTree durante el análisis de índices.
+
+### GranulesDroppedByPrimaryKey {#granulesdroppedbyprimarykey}
+
+Número de marcas (gránulos de índice) que la clave primaria excluye de la lectura de una tabla MergeTree durante el análisis de índices.
+
+### GranulesDroppedBySkipIndexes {#granulesdroppedbyskipindexes}
+
+Número de marcas (gránulos de índice) que los índices de omisión de datos excluyen de la lectura de una tabla MergeTree durante el análisis de índices. No se contabilizan los índices aplicados en el momento de la lectura (`use_skip_indexes_on_data_read`).
+
 ### GranulesReadByPrewhereReaders {#granulesreadbyprewherereaders}
 
 Número de gránulos leídos por los lectores de PREWHERE (los gránulos sobre los que se evaluó PREWHERE). Cada gránulo se cuenta una sola vez, aunque esté repartido entre varios bloques de lectura.
@@ -2748,11 +2992,11 @@ El número de fallos de página mayores en los hilos de ejecución de consultas.
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-Número de tablas hash construidas en varias partes para uniones hash. Hasta `max_threads` thread rellenan las partes simultáneamente y, con `max_threads = 1`, un único thread las rellena todas. El parámetro de configuración `parallel_hash_join_threshold` determina qué uniones hash se construyen de esta forma.
+Número de tablas hash construidas en varias partes para uniones hash. Hasta `max_threads` thread rellenan las partes simultáneamente y, con `max_threads = 1`, un único thread las rellena todas. El parámetro de configuración `parallel_hash_join_threshold` determina qué uniones hash se construyen de esta forma. Un join hash Grace suma uno por cada bucket que construye con esta disposición.
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-Número de tablas hash construidas para uniones hash como una sola parte, con una inserción cada vez. Cada tabla hash se cuenta una sola vez, por lo que una unión hash Grace suma una por cada bucket que carga en memoria. Consulte HashJoinBuiltWithParallelLayout.
+Número de tablas hash construidas para uniones hash como una sola parte, con una inserción cada vez. Cada tabla hash se cuenta una sola vez, por lo que un join hash Grace suma una por cada bucket que construye con esta disposición. Consulte HashJoinBuiltWithParallelLayout.
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -2820,11 +3064,7 @@ Número de conexiones HTTP reutilizadas del servidor
 
 ### IcebergCompactionCleanupDeferredByReaders {#icebergcompactioncleanupdeferredbyreaders}
 
-Número de veces que se pospuso la eliminación de archivos de datos reemplazados por la compactación de Iceberg porque una consulta en esta u otra réplica aún estaba leyendo una instantánea que hacía referencia a ellos.
-
-### IcebergCompactionCleanupDeferredBySnapshotLifetime {#icebergcompactioncleanupdeferredbysnapshotlifetime}
-
-Número de veces que se pospuso la eliminación de archivos de datos reemplazados por la compactación de Iceberg porque la compactación, o una instantánea reemplazada por ella, era más reciente que `iceberg_outdated_snapshot_lifetime_seconds`.
+Número de instantáneas obsoletas que la limpieza de una tabla Iceberg conservó hasta una ejecución posterior porque una consulta en esta u otra réplica aún las estaba leyendo.
 
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
@@ -2893,6 +3133,10 @@ Tiempo total empleado en leer los archivos `metadata.json` de Iceberg desde el a
 ### IcebergMetadataJSONReads {#icebergmetadatajsonreads}
 
 Número de archivos `metadata.json` de Iceberg leídos desde el almacenamiento (no obtenidos de la caché de metadatos de Iceberg).
+
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+Número de veces que todos los esquemas e instantáneas de un `metadata.json` de Iceberg se registraron en el procesador de esquemas de la tabla.
 
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
@@ -3146,6 +3390,14 @@ Tiempo total dedicado a ejecutar el algoritmo de reordenación de JOIN.
 
 Número total de filas en el resultado de una operación JOIN.
 
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+Número de buckets de las tablas hash de una unión hash que se reconstruyeron en modo Robin Hood con la mitad de sus celdas cuando la unión alcanzó su umbral de volcado a disco. Consulte `enable_robin_hood_hash_under_memory_pressure`.
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+Número de veces que un bucket de la tabla hash de una unión hash cambió in situ al modo Robin Hood en lugar de crecer, o se dimensionó de antemano en ese modo. El cambio se produce cuando el crecimiento obligaría a la unión a realizar un volcado a disco o a superar el límite de memoria, o después de que la unión haya reducido a la mitad sus tablas hash. Consulte `enable_robin_hood_hash_under_memory_pressure`.
+
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
 Número de veces que un HashJoin se sustituyó por GraceHashJoin debido al límite de memoria en SpillingHashJoin.
@@ -3369,6 +3621,14 @@ Número de veces que no se pudo crear un lector de lectura anticipada del change
 ### KeeperLogsReadAheadTimeoutFallbacks {#keeperlogsreadaheadtimeoutfallbacks}
 
 Número de veces que una request de servicio de lectura anticipada del changelog de Keeper superó el timeout mientras esperaba la tarea de relleno y recurrió a una lectura directa del tail restante
+
+### KeeperLogStoreAppend {#keeperlogstoreappend}
+
+Número de entradas añadidas al final del almacén de registros de Keeper
+
+### KeeperLogStoreAppendMicroseconds {#keeperlogstoreappendmicroseconds}
+
+Tiempo dedicado a añadir entradas al almacén de registros de Keeper, incluida la espera del bloqueo del registro de cambios (el escritor del registro de cambios en segundo plano escribe la entrada y la sincroniza con fsync; consulte KeeperChangelogFileSyncMicroseconds)
 
 ### KeeperLSMTCommittedEntryBytes {#keeperlsmtcommittedentrybytes}
 
@@ -3646,6 +3906,10 @@ Número de solicitudes de tipo set
 
 Número de solicitudes para establecer watches
 
+### KeeperSnapshotApplyMicroseconds {#keepersnapshotapplymicroseconds}
+
+Tiempo empleado en aplicar una instantánea de Keeper a la máquina de estados de Keeper
+
 ### KeeperSnapshotApplys {#keepersnapshotapplys}
 
 Número de aplicaciones de instantáneas
@@ -3669,6 +3933,10 @@ Tiempo invertido en `fsync` de los archivos de instantánea de Keeper
 ### Errores del cargador remoto de instantáneas de Keeper {#keepersnapshotremoteloadererrors}
 
 Número de errores de lectura remota en `RemoteSnapshotLoader` al servir una instantánea a un follower
+
+### KeeperSnapshotWriteMicroseconds {#keepersnapshotwritemicroseconds}
+
+Tiempo dedicado a la escritura de un archivo de instantánea de Keeper (serialización, compresión y sincronización)
 
 ### KeeperSnapshotWrittenBytes {#keepersnapshotwrittenbytes}
 
@@ -3784,7 +4052,7 @@ Tiempo total que los hilos han dedicado a ejecutar el trabajo propiamente dicho.
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-Cuenta el número total de veces que se han tomado prestados hilos del pool global de hilos para ampliar los pools de hilos locales.
+Cuenta el número total de veces que los pools de hilos locales se han ampliado con un hilo tomado prestado del pool global de hilos o, en el caso de los pools que atienden conexiones, con un hilo nuevo.
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3800,11 +4068,11 @@ Tiempo total que los hilos han pasado esperando bloqueos en los pools de hilos l
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-Cuenta el número total de veces que los hilos se han devuelto al pool global de hilos desde los pools locales de hilos.
+Cuenta el número total de veces que los pools locales de hilos han liberado un hilo, ya sea devolviéndolo al pool global de hilos o, en el caso de los pools que atienden conexiones, finalizándolo.
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-Tiempo total que los pools locales de hilos han pasado esperando para obtener prestado un hilo del pool global.
+Tiempo total que los pools locales de hilos han pasado esperando para obtener prestado un hilo del pool global o, en el caso de los pools que atienden conexiones, para crear uno.
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -4762,9 +5030,13 @@ Número de réplicas usadas para ejecutar una consulta con réplicas paralelas b
 
 El número total de grupos de filas Parquet descartados por filtros de bloom.
 
+### ParquetColumnChunksPagesLocatedFromHeaders {#parquetcolumnchunkspageslocatedfromheaders}
+
+Número de fragmentos de columna de Parquet sin índice de offset en los que las páginas que contienen las filas leídas por la materialización diferida se localizaron a partir de sus encabezados de página, de modo que solo se leyeron esas páginas
+
 ### ParquetColumnDataReadAheadRowGroups {#parquetcolumndatareadaheadrowgroups}
 
-Grupos de filas cuyos datos de columna empezó a leer un lector de Parquet de un archivo en almacenamiento de objetos o en una URL antes de que se programara su decodificación, dentro de su cuota de max&#95;download&#95;threads
+Grupos de filas cuyos datos de columna empezó a leer un lector de Parquet de un archivo en almacenamiento de objetos o en una URL antes de que se programara su decodificación, dentro de su cuota de max&#95;download&#95;threads, o uno más si la decodificación agota esa cuota y la lectura es pequeña e independiente
 
 ### ParquetColumnsFilterExpression {#parquetcolumnsfilterexpression}
 
@@ -4798,6 +5070,10 @@ Número de archivos Parquet que una lectura omitió sin abrirlos porque las esta
 
 Tiempo total empleado en leer y deserializar los pies de los archivos Parquet (que no se obtuvieron de la caché de metadatos de Parquet).
 
+### ParquetMetadataCacheColumnIndexHits {#parquetmetadatacachecolumnindexhits}
+
+Número de fragmentos de columna de Parquet cuyo índice de columna se obtuvo de la caché de metadata de Parquet en lugar de leerse del archivo.
+
 ### ParquetMetadataCacheHits {#parquetmetadatacachehits}
 
 Número de veces que se han encontrado metadatos de Parquet en la caché.
@@ -4805,6 +5081,10 @@ Número de veces que se han encontrado metadatos de Parquet en la caché.
 ### ParquetMetadataCacheMisses {#parquetmetadatacachemisses}
 
 Número de veces que no se encontraron metadatos de Parquet en la caché y fue necesario leerlos del disco.
+
+### ParquetMetadataCacheOffsetIndexHits {#parquetmetadatacacheoffsetindexhits}
+
+Número de fragmentos de columna de Parquet cuyo índice de offsets se obtuvo de la caché de metadatos de Parquet en lugar de leerse del archivo.
 
 ### ParquetMetadataCacheWeightLost {#parquetmetadatacacheweightlost}
 
@@ -4877,6 +5157,10 @@ Número de grupos de filas de Parquet cuyo rango de la columna de ordenación de
 ### ParquetTopKSkippedRowGroups {#parquettopkskippedrowgroups}
 
 Número de grupos de filas de Parquet omitidos durante la lectura porque sus estadísticas de mínimo/máximo indicaban que no podían contener filas del resultado de `ORDER BY ... LIMIT` (consulte `use_top_k_dynamic_filtering`)
+
+### PartCheckPassedAfterPageCacheReadError {#partcheckpassedafterpagecachereaderror}
+
+Número de veces que una parte de datos de una table ReplicatedMergeTree que no se pudo leer superó la verificación mediante E/S directa, sin pasar por la caché de páginas del sistema operativo. El error de lectura probablemente se debió a datos incorrectos en la caché de páginas y no a los datos almacenados en disco.
 
 ### PartsLockHoldMicroseconds {#partslockholdmicroseconds}
 
@@ -5037,6 +5321,18 @@ Número de veces que se encontró una entrada en la caché del índice primario,
 ### PrimaryIndexCacheMisses {#primaryindexcachemisses}
 
 Número de veces que no se encontró una entrada en la caché del índice primario, por lo que fue necesario cargar un archivo de índice en memoria, una operación costosa que aumenta la latencia de la consulta.
+
+### PrometheusRemoteWriteDroppedExemplars {#prometheusremotewritedroppedexemplars}
+
+Número de exemplars recibidos mediante el protocolo remote-write de Prometheus y descartados porque la table TimeSeries no almacena exemplars. Solo se contabilizan cuando la escritura se almacena; en el caso de una inserción asíncrona, cuando su vaciado se realiza correctamente.
+
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+Número de muestras de histogramas nativos recibidas mediante el protocolo remote-write de Prometheus y descartadas porque la table TimeSeries no almacena histogramas (su versión es anterior a su incorporación)
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+Número de muestras de histogramas nativos recibidas a través del protocolo remote-write de Prometheus, incluidas las descartadas
 
 ### QueriesWithSubqueries {#querieswithsubqueries}
 
@@ -5254,6 +5550,22 @@ Número de bytes leídos desde descriptores de archivo. Si el archivo está comp
 
 Número de veces que han fallado las operaciones de lectura (`read`/`pread`) de un descriptor de archivo.
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+Bytes leídos desde GCS.
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+Tiempo dedicado a abrir un flujo de lectura de un objeto de GCS, incluido el tiempo de conexión.
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+Tiempo dedicado a la lectura desde GCS.
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+Número de excepciones durante la lectura de GCS.
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 Bytes leídos de S3.
@@ -5410,6 +5722,10 @@ Cuántas veces falló la actualización de las vistas materializadas actualizabl
 
 Número de veces que se actualizaron las vistas materializadas actualizables
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+Número de veces que una vista materializada actualizable no pudo persistir el estado de la programación de su actualización, por lo que la transición de estado de la programación no se aplicó y se volverá a intentar
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 Cuántas veces falló un SELECT de una vista materializada actualizable y se reintentó una SYNC REPLICA implícita
@@ -5542,6 +5858,10 @@ Número de veces que falló la descarga de una parte de datos desde una réplica
 
 Número de veces que se descargó una parte de datos desde una réplica de una tabla ReplicatedMergeTree.
 
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+Número de veces que no se pudo iniciar la recuperación de una parte de datos porque ninguna réplica activa de una tabla ReplicatedMergeTree tenía (todavía) la parte o una parte que la abarcara. Suele ser transitorio: la parte aún no se ha publicado o se fusionó en una parte más grande, que es la que se recupera en su lugar.
+
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 
 Número de veces que preferimos descargar una parte ya fusionada desde una réplica de una tabla ReplicatedMergeTree, en lugar de realizar la fusión nosotros mismos (normalmente preferimos hacerla nosotros mismos para ahorrar tráfico de red). Esto ocurre cuando no tenemos todas las partes de origen necesarias para realizar la fusión o cuando la parte de datos es lo bastante antigua.
@@ -5621,6 +5941,10 @@ Número de builds de bloom filter del filtro en tiempo de ejecución de JOIN que
 ### RuntimeFilterDeliveriesAbandoned {#runtimefilterdeliveriesabandoned}
 
 Número de entregas de Filtro de JOIN en Tiempo de Ejecución abandonadas porque el receptor se desconectó o dejó de leer; el destino afectado no recibe ningún filtro y sus filas pasan sin filtrarse
+
+### RuntimeFilterDenseBitsetsBuilt {#runtimefilterdensebitsetsbuilt}
+
+Número de filtros de JOIN en tiempo de ejecución sobre claves de tipo (U)Int8 o (U)Int16 que pasaron de un conjunto exacto de claves a un conjunto de bits denso en lugar de a un filtro de Bloom
 
 ### RuntimeFilterGranulesConsidered {#runtimefiltergranulesconsidered}
 
@@ -6149,6 +6473,10 @@ Cuánto tiempo se tarda en eliminar partes (ejecutado por múltiples hilos)
 ### SharedMergeTreePartsKillerRuns {#sharedmergetreepartskillerruns}
 
 Número de veces que se ha ejecutado parts killer
+
+### SharedMergeTreePartsUpdateLeaderElectionsSkippedByBudget {#sharedmergetreepartsupdateleaderelectionsskippedbybudget}
+
+Elecciones de líder para la actualización de partes en las que no se intentó adquirir un bloqueo porque esta réplica ya mantiene el número máximo permitido de bloqueos de líder
 
 ### SharedMergeTreeReplicaSetUpdatesFromZooKeeper {#sharedmergetreereplicasetupdatesfromzookeeper}
 
@@ -6802,6 +7130,10 @@ Número de segmentos omitidos porque la región de salida ya se había resuelto 
 
 Número de veces que se omitió el escaneo del diccionario para un patrón de índice de texto porque un escaneo anterior de la misma parte superó el umbral de la lista de postings (posting list).
 
+### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
+
+Número de veces que se omitió una exploración del diccionario de un índice de texto para buscar un patrón en una parte porque los bloques de diccionario que se debían escanear ocupaban más bytes que las filas que aún podían leerse en las columnas indexadas tras aplicar la clave primaria y los índices de omisión anteriores.
+
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 
 Filas candidatas (intersección de postings) examinadas por la búsqueda de frase basada en candidatos.
@@ -6957,6 +7289,14 @@ Tiempo dedicado a obtener los datos durante la lectura asíncrona
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 Tiempo total que una consulta permaneció en espera para ajustarse a toda la configuración de limitación de velocidad.
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+Número de resultados de la función de agregación timeSeriesGroupArray sobre muestras de histograma construidas añadiendo, en el orden de sus marcas de tiempo, arrays de entrada que no se solapan en el tiempo, sin ordenar sus muestras.
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+Número de resultados de la función de agregación timeSeriesGroupArray sobre muestras de histograma, obtenidos mediante la ordenación y la eliminación de duplicados de las muestras de los arrays de entrada que se solapan en el tiempo.
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 
@@ -7130,6 +7470,10 @@ Número de claves de filas nuevas que reemplazaron una fila activa en una parte 
 
 Número de claves de filas nuevas que se comprueban frente a las partes existentes en la ruta de escritura de UNIQUE KEY INSERT.
 
+### UniqueKeyDeleteRows {#uniquekeydeleterows}
+
+Número de filas marcadas como muertas por una operación DELETE síncrona en tablas UNIQUE KEY.
+
 ### UniqueKeyIndexCacheHits {#uniquekeyindexcachehits}
 
 Número de veces que se encontró una entrada en la caché del índice UNIQUE KEY, por lo que no fue necesario cargar un bloque SST.
@@ -7153,6 +7497,14 @@ Tiempo total dedicado a reconstruir `unique_key_index.sst` durante la carga (lec
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 Tiempo de reloj total durante el que se mantuvo el mutex de UNIQUE KEY por partición, sumando todas las adquisiciones en este servidor (suma de los microsegundos de retención).
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+Número de veces que se encontró un lector SST de UNIQUE KEY ya abierto en la caché de lectores, de modo que no fue necesario volver a abrir el SST.
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+Número de veces que un lector SST de UNIQUE KEY abierto no se encontraba en la caché de lectores, por lo que hubo que reabrir el SST (se cargaron los bloques de pie, índice y filtro).
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 
@@ -7212,7 +7564,7 @@ Tiempo total invertido en el colapsado por versión de columnas ordenadas
 
 ### VortexConvertMicroseconds {#vortexconvertmicroseconds}
 
-Tiempo dedicado a convertir en columnas de ClickHouse las matrices de Arrow que devuelve un escaneo de Vortex
+Tiempo dedicado a exportar las divisiones decodificadas de Vortex a bloques de ClickHouse
 
 ### VortexFilterPushdownConjunctsDropped {#vortexfilterpushdownconjunctsdropped}
 
@@ -7270,6 +7622,10 @@ Tiempo empleado en ejecutar código WebAssembly
 
 Tiempo invertido en ejecutar código WebAssembly
 
+### WriteBufferFromAzureBytes {#writebufferfromazurebytes}
+
+Bytes escritos en Azure.
+
 ### WriteBufferFromFileDescriptorWrite {#writebufferfromfiledescriptorwrite}
 
 Número de escrituras (write/pwrite) en un descriptor de archivo. No incluye sockets.
@@ -7281,6 +7637,18 @@ Número de bytes escritos en los descriptores de archivo. Si el archivo está co
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 Número de veces que ha fallado la escritura (`write`/`pwrite`) en un descriptor de archivo.
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+Bytes escritos en GCS.
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+Tiempo dedicado a la escritura en GCS.
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+Número de excepciones producidas durante la escritura en GCS.
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 

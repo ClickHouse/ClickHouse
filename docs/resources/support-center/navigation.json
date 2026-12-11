@@ -1,9 +1,13 @@
 {
   "groups": [
     {
+      "group": "Explore articles",
+      "root": "resources/support-center/home",
+      "pages": []
+    },
+    {
       "group": "Knowledgebase",
       "pages": [
-        "resources/support-center/home",
         {
           "group": "Performance & optimization",
           "pages": [
@@ -39,7 +43,11 @@
             "resources/support-center/knowledge-base/cloud-services/ingest-failures-23-9-release",
             "resources/support-center/knowledge-base/cloud-services/multi-region-replication",
             "resources/support-center/knowledge-base/cloud-services/opt-out-core-dump-collection",
-            "resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service"
+            "resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service",
+            "resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+            "resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+            "resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+            "resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules"
           ]
         },
         {
@@ -59,7 +67,12 @@
             "resources/support-center/knowledge-base/data-import-export/mysql-to-parquet-csv-json",
             "resources/support-center/knowledge-base/data-import-export/parquet-to-csv-json",
             "resources/support-center/knowledge-base/data-import-export/postgresql-to-parquet-csv-json",
-            "resources/support-center/knowledge-base/data-import-export/s3-export-data-year-month-folders"
+            "resources/support-center/knowledge-base/data-import-export/s3-export-data-year-month-folders",
+            "resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+            "resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+            "resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+            "resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+            "resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials"
           ]
         },
         {
@@ -89,7 +102,8 @@
             "resources/support-center/knowledge-base/integrations/terraform-example",
             "resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size",
             "resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size",
-            "resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps"
+            "resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps",
+            "resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list"
           ]
         },
         {
@@ -130,7 +144,9 @@
             "resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
             "resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
             "resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
-            "resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote"
+            "resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
+            "resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+            "resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud"
           ]
         },
         {
@@ -169,7 +185,8 @@
             "resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
             "resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
             "resources/support-center/knowledge-base/queries-sql/softmax-udf",
-            "resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column"
+            "resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+            "resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator"
           ]
         },
         {
@@ -179,7 +196,12 @@
             "resources/support-center/knowledge-base/materialized-views/how-to-display-queries-using-mv",
             "resources/support-center/knowledge-base/materialized-views/how-to-use-parametrised-views",
             "resources/support-center/knowledge-base/materialized-views/projection-example",
-            "resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts"
+            "resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts",
+            "resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+            "resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+            "resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+            "resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+            "resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view"
           ]
         },
         {
@@ -216,7 +238,8 @@
             "resources/support-center/knowledge-base/security/create-read-only-user",
             "resources/support-center/knowledge-base/security/grafana-dashboard-grants",
             "resources/support-center/knowledge-base/security/remove-default-user-in-cluster-use-secret",
-            "resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings"
+            "resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings",
+            "resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database"
           ]
         },
         {
@@ -324,5 +347,5 @@
       ]
     }
   ],
-  "item": "Support center"
+  "item": "Knowledge base & FAQ"
 }
