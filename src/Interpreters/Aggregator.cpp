@@ -296,7 +296,7 @@ DB::DataTypes calculateAggregateStateTypes(const DB::Block & header, const DB::A
         argument_types.reserve(aggregate.argument_names.size());
         for (const auto & name : aggregate.argument_names)
             argument_types.push_back(header.getByName(name).type);
-        types.push_back(std::make_shared<DB::DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters));
+        types.push_back(make_intrusive<DB::DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters));
     }
     return types;
 }
@@ -596,7 +596,7 @@ Block Aggregator::Params::getHeader(
             if (final)
                 type = aggregate.function->getResultType();
             else
-                type = std::make_shared<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
+                type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
 
             res.insert({ type, aggregate.column_name });
         }
@@ -629,9 +629,10 @@ static ColumnRawPtrs makeRawKeyColumnsForMerging(const Columns & columns, size_t
 /// Extract aggregate column data from columns with fixed layout (aggregates at positions keys_size..keys_size+aggregates_size-1).
 static Aggregator::AggregateColumnsConstData makeAggregateColumnsData(const Columns & columns, size_t keys_size, size_t aggregates_size)
 {
-    Aggregator::AggregateColumnsConstData aggregate_columns(aggregates_size);
+    Aggregator::AggregateColumnsConstData aggregate_columns;
+    aggregate_columns.reserve(aggregates_size);
     for (size_t i = 0; i < aggregates_size; ++i)
-        aggregate_columns[i] = &typeid_cast<const ColumnAggregateFunction &>(*columns[keys_size + i]).getData();
+        aggregate_columns.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[keys_size + i]).getData());
     return aggregate_columns;
 }
 
@@ -1006,21 +1007,19 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
             method_chosen_for_in_order = AggregatedDataVariants::Type::nullable_serialized_void;
     }
 
-    /// The GROUP BY top-K heap ranks the rows one by one, so there a `LowCardinality` key keeps the count state
-    /// and the cached lookups of its dictionary positions.
+    /// Under the GROUP BY top-K heap only a single `LowCardinality` column keeps the inline count.
     if (params.top_k)
     {
         switch (method_chosen)
         {
-        #define M(NAME) \
-            case AggregatedDataVariants::Type::NAME: \
-                is_simple_count = false; \
+            case AggregatedDataVariants::Type::low_cardinality_keys128:
+            case AggregatedDataVariants::Type::low_cardinality_keys256:
+            case AggregatedDataVariants::Type::low_cardinality_keys128_two_level:
+            case AggregatedDataVariants::Type::low_cardinality_keys256_two_level:
+                is_simple_count = false;
                 break;
-
-            APPLY_FOR_LOW_CARDINALITY_VARIANTS(M)
-        #undef M
             default:
-                ;
+                break;
         }
     }
 
@@ -1656,14 +1655,16 @@ class TopKRowFilter
 public:
     explicit TopKRowFilter(Heap & heap_) : heap(heap_) {}
 
-    /// Before a loop that passes every row of `[begin, end)` to `skip`, and every row not skipped to `admit`.
-    void startBatch(const ColumnRawPtrs & key_columns, size_t begin, size_t end)
+    /// Before a loop over `[begin, end)` that passes to `skip` every row the returned bitmap does not mark (or one row
+    /// for all rows with the same key), and every row not skipped to `admit`. Null when disabled.
+    const UInt8 * startBatch(const ColumnRawPtrs & key_columns, size_t begin, size_t end)
     {
         if constexpr (enabled)
         {
             skip_bitmap = heap.startBatch(key_columns, begin, end);
             batch_rows = end - begin;
         }
+        return skip_bitmap;
     }
 
     [[nodiscard]] ALWAYS_INLINE bool skip(size_t row) const
@@ -1674,11 +1675,11 @@ public:
     }
 
     template <typename State, typename EmplaceResult>
-    ALWAYS_INLINE void admit(State & state, size_t row, EmplaceResult & emplace_result)
+    ALWAYS_INLINE void admit(State & state, size_t row, EmplaceResult & emplace_result, size_t rows = 1)
     {
         if constexpr (enabled)
         {
-            ++admitted_rows;
+            admitted_rows += rows;
             if (!emplace_result.isInserted())
                 return;
             if (state.isNullAt(row))
@@ -2015,16 +2016,52 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
     PrefetchingHelper prefetching;
     size_t prefetch_look_ahead = PrefetchingHelper::getInitialLookAheadValue();
 
-    if constexpr (Method::low_cardinality_optimization && !top_k)
+    TopKRowFilter<top_k, decltype(method.top_k_heap)> top_k_rows(method.top_k_heap);
+
+    if constexpr (Method::low_cardinality_optimization)
     {
         if (!all_keys_are_const && state.canCountPositions(row_begin, row_end))
         {
-            executeImplBatchCountPositions<prefetch>(method, state, aggregates_pool, row_begin, row_end, no_more_keys, overflow_row, prefetch_look_ahead);
+            if constexpr (top_k)
+            {
+                if (!no_more_keys)
+                {
+                    /// A dictionary position has one key, so the heap decides all its rows at once: the bitmap marks
+                    /// them all or none, and `skip` re-decides the position at its first row.
+                    const UInt8 * skip_rows = top_k_rows.startBatch(key_columns, row_begin, row_end);
+                    state.template forEachPositionCount</*skip_marked_rows=*/true>(row_begin, row_end,
+                        [&](size_t first_row, UInt64 count)
+                        {
+                            if (top_k_rows.skip(first_row))
+                                return;
+
+                            auto emplace_result = state.emplaceKey(method.data, first_row, *aggregates_pool);
+                            top_k_rows.admit(state, first_row, emplace_result, count);
+
+                            if (emplace_result.isInserted())
+                                getInlineCountState(emplace_result.getMapped()) = count;
+                            else
+                                getInlineCountState(emplace_result.getMapped()) += count;
+
+                            if (top_k_rows.needsTrim())
+                            {
+                                trimHeapAndPruneHashTable(method, nullptr, first_row);
+                                state.resetCache();
+                            }
+                        },
+                        skip_rows);
+                    top_k_rows.finish(row_end - row_begin);
+                    return;
+                }
+            }
+
+            executeImplBatchCountPositions<prefetch>(
+                method, state, aggregates_pool, row_begin, row_end, no_more_keys, overflow_row, prefetch_look_ahead);
+            top_k_rows.finish(row_end - row_begin);
             return;
         }
     }
 
-    TopKRowFilter<top_k, decltype(method.top_k_heap)> top_k_rows(method.top_k_heap);
     const DistinctKeyCounterFeed<typename Method::Data, State> distinct_key_feed{
         distinct_key_counter, method.data, state, *aggregates_pool};
 
@@ -2307,8 +2344,8 @@ void NO_INLINE Aggregator::executeImplBatch(
 
     if (is_simple_count)
     {
-        /// Under the top-K heap a `LowCardinality` key keeps the count state (see the constructor).
-        if constexpr (top_k && LowCardinalityAggregationMethod<Method>)
+        /// Under the top-K heap the packed `LowCardinality` keys keep the count state (see the constructor).
+        if constexpr (top_k && LowCardinalityAggregationMethod<Method> && !Method::low_cardinality_optimization)
         {
             throwLowCardinalityMethodCountsInCellsUnderTopK();
         }
@@ -6857,7 +6894,7 @@ void NO_INLINE Aggregator::mergeStreamsImplCase(
                 row_end,
                 places.get(),
                 offsets_of_aggregate_states[j],
-                aggregate_columns_data[j]->data(),
+                aggregate_columns_data[j].data(),
                 (*deferred_ptr)[j].dst_places,
                 (*deferred_ptr)[j].src_places,
                 aggregates_pool);
@@ -6867,7 +6904,7 @@ void NO_INLINE Aggregator::mergeStreamsImplCase(
                 row_end,
                 places.get(),
                 offsets_of_aggregate_states[j],
-                aggregate_columns_data[j]->data(),
+                aggregate_columns_data[j].data(),
                 *thread_pool,
                 is_cancelled,
                 aggregates_pool);
@@ -6943,7 +6980,7 @@ void NO_INLINE Aggregator::mergeStreamsImpl(
         chassert(aggregate_columns_data.size() == 1);
         if (!arena_for_keys)
             arena_for_keys = aggregates_pool;
-        const auto & other_aggregated_counts = *aggregate_columns_data[0];
+        const auto & other_aggregated_counts = aggregate_columns_data[0];
         if (no_more_keys)
         {
             for (size_t row = row_begin; row < row_end; row++)
@@ -7066,7 +7103,7 @@ void NO_INLINE Aggregator::mergeWithoutKeyStreamsImpl(
     if (is_simple_count)
     {
         chassert(aggregate_columns_data.size() == 1);
-        const auto & other_aggregated_counts = *aggregate_columns_data[0];
+        const auto & other_aggregated_counts = aggregate_columns_data[0];
         for (size_t row = row_begin; row < row_end; ++row)
             getCountState(res) += getCountState(other_aggregated_counts[row]);
 
@@ -7080,21 +7117,21 @@ void NO_INLINE Aggregator::mergeWithoutKeyStreamsImpl(
         {
             if (aggregate_functions[i]->isParallelizeMergePrepareNeeded())
             {
-                AggregateDataPtrs data_vec{res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row]};
+                AggregateDataPtrs data_vec{res + offsets_of_aggregate_states[i], aggregate_columns_data[i][row]};
                 aggregate_functions[i]->parallelizeMergePrepare(data_vec, *thread_pool, is_cancelled);
             }
 
             if (aggregate_functions[i]->isAbleToParallelizeMerge() && aggregate_functions[i]->isParallelizeMergePrepareNeeded())
             {
-                AggregateDataPtrs places{res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row]};
+                AggregateDataPtrs places{res + offsets_of_aggregate_states[i], aggregate_columns_data[i][row]};
                 aggregate_functions[i]->parallelizeMergeMulti(places, *thread_pool, is_cancelled, result.aggregates_pool);
             }
             else if (aggregate_functions[i]->isAbleToParallelizeMerge())
                 aggregate_functions[i]->merge(
-                    res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row], *thread_pool, is_cancelled, result.aggregates_pool);
+                    res + offsets_of_aggregate_states[i], aggregate_columns_data[i][row], *thread_pool, is_cancelled, result.aggregates_pool);
             else
                 aggregate_functions[i]->merge(
-                    res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row], result.aggregates_pool);
+                    res + offsets_of_aggregate_states[i], aggregate_columns_data[i][row], result.aggregates_pool);
         }
     }
 }

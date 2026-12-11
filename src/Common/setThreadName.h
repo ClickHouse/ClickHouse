@@ -65,6 +65,7 @@ namespace DB
     M(DISTRIBUTED_SINK, "DistrOutStrProc") \
     M(DISTRIBUTED_INDEX_ANALYSIS, "DistIdxAnalysis") \
     M(DISTRIBUTED_QUERY_TASK, "DistQueryTask") \
+    M(DISTRIBUTED_TEMPORARY_FILES_REMOVER, "DistTmpRemover") \
     M(DROP_TABLES, "DropTables") \
     M(SHUTDOWN_TABLES, "ShutdownTables") \
     M(DWARF_DECODER, "DWARFDecoder") \
@@ -181,6 +182,7 @@ namespace DB
     M(UNIQ_EXACT_MERGER, "UniqExactMerger") \
     M(USER_DEFINED_WATCH, "UserDefWatch") \
     M(VORTEX_DECODER, "VortexDecoder") \
+    M(VORTEX_ENCODER, "VortexEncoder") \
     M(VORTEX_READER, "VortexReader") \
     M(WORKLOAD_ENTRY_WATCH, "WrkldEntWatch") \
     M(WORKLOAD_RESOURCE_MANAGER, "WorkloadResMgr") \
