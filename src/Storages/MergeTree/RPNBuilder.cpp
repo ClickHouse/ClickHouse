@@ -10,6 +10,8 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/TypeTree.h>
@@ -89,8 +91,11 @@ static DataTypePtr getTypeOfLiteral(const IColumn & column, size_t row, const Da
         return FieldToDataType()(value);
     }
 
-    if (which.isFloat64() || which.isString())
-        return type;
+    /// The plain type, not `type`: a type with a custom name, e.g. `SimpleAggregateFunction(any, Float64)`, is not a literal type.
+    if (which.isFloat64())
+        return make_intrusive<DataTypeFloat64>();
+    if (which.isString())
+        return make_intrusive<DataTypeString>();
 
     if (which.isArray())
     {

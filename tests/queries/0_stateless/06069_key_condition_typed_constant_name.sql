@@ -143,3 +143,18 @@ INSERT INTO t_nan SELECT number FROM numbers(1000);
 SELECT 'pk LowCardinality(Nullable(Float64)) constant', count() FROM t_nan WHERE f = toLowCardinality(toNullable(1.0));
 SELECT 'pk LowCardinality(Nullable(Float64)) NaN', count() FROM t_nan WHERE f = toLowCardinality(toNullable(nan));
 DROP TABLE t_nan;
+
+-- A `Float64` or `String` constant of a type with a custom name is not a literal, even if the spelling is the same.
+-- https://github.com/ClickHouse/ClickHouse/pull/139025#discussion_r4890333954
+CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree
+ORDER BY cityHash64(dynamicType(CAST(tuple(x, CAST(1., 'SimpleAggregateFunction(any, Float64)')), 'Dynamic'))) SETTINGS index_granularity = 1;
+INSERT INTO t_pk SELECT number FROM numbers(10);
+SELECT 'pk SimpleAggregateFunction(any, Float64)', count() FROM t_pk
+WHERE dynamicType(CAST(tuple(x, 1.), 'Dynamic')) = 'Tuple(UInt64, Float64)' SETTINGS enable_named_columns_in_function_tuple = 0;
+DROP TABLE t_pk;
+CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree
+ORDER BY cityHash64(dynamicType(CAST(tuple(x, CAST('a', 'SimpleAggregateFunction(any, String)')), 'Dynamic'))) SETTINGS index_granularity = 1;
+INSERT INTO t_pk SELECT number FROM numbers(10);
+SELECT 'pk SimpleAggregateFunction(any, String)', count() FROM t_pk
+WHERE dynamicType(CAST(tuple(x, 'a'), 'Dynamic')) = 'Tuple(UInt64, String)' SETTINGS enable_named_columns_in_function_tuple = 0;
+DROP TABLE t_pk;
