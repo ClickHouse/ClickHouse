@@ -489,8 +489,8 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     /// host clamps that to its own constraints and may drop it, so a session value is not a reliable signal here.
     /// Only a value written in the query's `SETTINGS` clause is sure to take effect on every host, so treat the
     /// engines as replaced only then.
-    const bool engines_replaced_to_null = context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]
-        && (mode != Mode::CHECK_ACCESS_ONLY || restore_settings.core_settings.tryGet(REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING) != nullptr);
+    const bool engines_replaced_to_null
+        = replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
 
     {
         std::lock_guard lock{mutex};
@@ -547,7 +547,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 {
                     const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
                     const bool skipped = !getSkippedDatabaseEngine(database_info.create_database_query, context).empty()
-                        && replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
+                        && engines_replaced_to_null;
                     if (!skipped && create.storage && create.storage->engine)
                         required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
                 }
@@ -663,7 +663,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             /// query skips it on every host.
             const auto database_it = database_infos.find(table_name.database);
             const bool database_skipped = (database_it != database_infos.end())
-                && replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING)
+                && engines_replaced_to_null
                 && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty();
 
             /// The restored `CREATE` runs as internal, so `getRequiredAccess` imposes nothing; targets are authorized here.

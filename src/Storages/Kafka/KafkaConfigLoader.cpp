@@ -1651,7 +1651,7 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
     {
         const auto metadata_snapshot = storage.getInMemoryMetadataPtr(params.context, /*bypass_metadata_cache=*/ false);
         if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER && !params.collection_name.empty()
-            && NamedCollectionFactory::instance().get(params.collection_name)->getSourceId() != NamedCollection::SourceId::CONFIG)
+            && NamedCollectionFactory::instance().tryGetSourceId(params.collection_name) != NamedCollection::SourceId::CONFIG)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "The named collection `{}` sets the Kafka broker list, but the table parses the data it consumes as its "
