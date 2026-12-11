@@ -120,7 +120,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (arm)' --workflow "WeeklyCFI" --ci --timestamp
 
   build_amd_cfi:
-    runs-on: [self-hosted, arm-medium-cpu]
+    runs-on: [self-hosted, amd-medium-cpu]
     needs:
     - config_workflow
     - dockers_build_amd
