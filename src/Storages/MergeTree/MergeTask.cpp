@@ -6,6 +6,8 @@
 #include <Storages/MergeTree/MergeTask.h>
 #include <Storages/MergeTree/MergedPartOffsets.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/SubcolumnCodecs.h>
 
 #include <memory>
 #include <fmt/format.h>
@@ -638,6 +640,46 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     data_part_storage->beginTransaction();
     if (auto max_bytes_to_buffer = (*global_ctx->data_settings)[MergeTreeSetting::max_bytes_to_buffer_for_packed_part])
         data_part_storage->setTemporaryDataForTransaction(global_ctx->context->getTempDataOnDisk(), max_bytes_to_buffer);
+
+    if (global_ctx->future_part->isResultPatch())
+    {
+        /** The synthetic metadata of a patch part describes only the patch's own structure and is shared by every
+          * patch of that structure, so it carries no metadata version, and the merged patch would be written at
+          * version 0: behind every metadata mutation there has ever been. `ReplicatedMergeTree` applies a pending
+          * `RENAME COLUMN` on read to every part whose metadata version predates it, so the merged patch would be
+          * looked up under the column's old name and the updates it carries would become invisible again until the
+          * rename materialized, which is the bug `updateLightweightImpl` avoids for a freshly written patch by
+          * stamping it with the table's version.
+          *
+          * The merged patch keeps the structure of its sources: a rename of a column that the patch stores puts
+          * patches written before and after it in different partitions, so all the sources are on the same side of
+          * every such rename, and so is any version between theirs. The lowest one is what the mutations snapshot
+          * of this merge takes for `min_part_metadata_version`, so the result carries exactly what its sources did.
+          *
+          * The exception is a name reused by `RENAME COLUMN a TO b, ADD COLUMN a`: patches of the old and of the new
+          * `a` of the same type share a partition. That case is already wrong for ordinary parts, because a pending
+          * rename does not fence its source name the way `DROP COLUMN` does in `AlterConversions`, and it is no worse
+          * here than with the version 0 the merged patch had before.
+          */
+        int32_t metadata_version = std::numeric_limits<int32_t>::max();
+        for (const auto & part : global_ctx->future_part->parts)
+            metadata_version = std::min(metadata_version, part->getMetadataVersion());
+
+        auto patch_metadata = std::make_shared<StorageInMemoryMetadata>(*global_ctx->future_part->parts.front()->getMetadataSnapshot());
+        patch_metadata->setMetadataVersion(metadata_version);
+
+        /// The sources keep the names of the table at their metadata version.
+        auto table_mutations_snapshot = global_ctx->data->getMutationsSnapshot(
+            {.metadata_version = global_ctx->metadata_snapshot->getMetadataVersion(), .min_part_metadata_version = metadata_version});
+        AlterConversions renames(
+            table_mutations_snapshot->getOnFlyMutationCommandsForPart(global_ctx->future_part->parts.front()), PatchPartsForReader{}, global_ctx->context);
+        copyEncryptionCodecs(patch_metadata->columns, global_ctx->metadata_snapshot->getColumns(), [&](const String & name)
+        {
+            return renames.columnHasNewName(name) ? renames.getColumnNewName(name) : name;
+        });
+
+        global_ctx->metadata_snapshot = std::move(patch_metadata);
+    }
 
     global_ctx->storage_snapshot = std::make_shared<StorageSnapshot>(*global_ctx->data, global_ctx->metadata_snapshot);
     global_ctx->storage_columns = global_ctx->metadata_snapshot->getColumns().getAllPhysical();
