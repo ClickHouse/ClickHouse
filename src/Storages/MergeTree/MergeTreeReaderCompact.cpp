@@ -95,7 +95,7 @@ void MergeTreeReaderCompact::fillColumnPositions()
 
         /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
         if (position.has_value()
-            && (isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i) || isSubcolumnOfColumnWithReplacedNulls(i)))
+            && (isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i) || isSubcolumnFromConvertedColumn(i)))
             position.reset();
 
         if (position.has_value() && column_to_read.isSubcolumn())
@@ -129,7 +129,7 @@ void MergeTreeReaderCompact::fillColumnPositions()
 
         /// If array of Nested column is missing in part,
         /// we have to read its offsets if they exist.
-        if (!column_positions[i] && !isSubcolumnOfColumnWithReplacedNulls(i))
+        if (!column_positions[i] && !isSubcolumnFromConvertedColumn(i))
             findPositionForMissedNested(i);
 
         if (column_positions[i] && !column_cacheable[i])

@@ -88,7 +88,7 @@ IMergeTreeReader::IMergeTreeReader(
     CurrentMemoryTracker::check();
 
     columns_to_read.reserve(getColumns().size());
-    subcolumns_of_columns_with_replaced_nulls.reserve(getColumns().size());
+    subcolumns_from_converted_columns.reserve(getColumns().size());
     serializations.reserve(getColumns().size());
 
     const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
@@ -98,14 +98,14 @@ IMergeTreeReader::IMergeTreeReader(
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
 
         /// A patch part provides a subcolumn as stored, or not at all when the patched part extracts it (see `addPatchPartsColumns`).
-        bool replaced_nulls = false;
+        bool from_converted_column = false;
         if (column.isSubcolumn() && !data_part_info_for_read->getPartInfo().isPatch())
         {
             auto parent_in_part = data_part_info_for_read->getColumnsDescription().tryGetPhysical(
                 getStorageAndSubcolumnNameInPart(column).first);
-            replaced_nulls = parent_in_part && isSubcolumnReadFromConvertedColumn(storage_snapshot, column, parent_in_part->type);
+            from_converted_column = parent_in_part && isSubcolumnReadFromConvertedColumn(storage_snapshot, column, parent_in_part->type);
         }
-        subcolumns_of_columns_with_replaced_nulls.push_back(replaced_nulls);
+        subcolumns_from_converted_columns.push_back(from_converted_column);
 
         auto & serialization = column_and_serialization_in_part.serialization;
 
@@ -238,9 +238,9 @@ bool IMergeTreeReader::isSystemColumnInvalidated(size_t pos) const
     return data_part_info_for_read->isSystemColumnInvalidated(columns_to_read[pos].getNameInStorage());
 }
 
-bool IMergeTreeReader::isSubcolumnOfColumnWithReplacedNulls(size_t pos) const
+bool IMergeTreeReader::isSubcolumnFromConvertedColumn(size_t pos) const
 {
-    return subcolumns_of_columns_with_replaced_nulls[pos];
+    return subcolumns_from_converted_columns[pos];
 }
 
 void IMergeTreeReader::fillVirtualColumns(Columns & columns, size_t rows) const

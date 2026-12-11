@@ -1,3 +1,4 @@
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
@@ -131,7 +132,8 @@ bool injectRequiredColumnsRecursively(
             }
 
             /// Parent is present, but the part's (older) type lacks the requested subcolumn (metadata-only
-            /// `ALTER MODIFY COLUMN T -> Nullable(T)`), or converting the parent replaces its NULLs with the DEFAULT.
+            /// `ALTER MODIFY COLUMN T -> Nullable(T)`), converting the parent replaces its NULLs with the DEFAULT,
+            /// or the subcolumn is a key of a `Map` whose type changed.
             /// Read the parent so it can be converted and the subcolumn extracted from it.
             add_column(column_in_storage->getNameInStorage());
             return true;
@@ -178,7 +180,9 @@ bool injectRequiredColumnsRecursively(
 bool isSubcolumnReadFromConvertedColumn(
     const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & subcolumn, const DataTypePtr & column_type_in_part)
 {
-    if (!conversionReplacesNullsWithDefault(column_type_in_part, subcolumn.getTypeInStorage()))
+    const auto & type_in_storage = subcolumn.getTypeInStorage();
+    if (!conversionReplacesNullsWithDefault(column_type_in_part, type_in_storage)
+        && !isKeyValueSubcolumnOfChangedMap(*column_type_in_part, *type_in_storage, subcolumn.getSubcolumnName()))
         return false;
 
     const auto & metadata = storage_snapshot->metadata;
