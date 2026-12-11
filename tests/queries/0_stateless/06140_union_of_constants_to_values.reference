@@ -1,21 +1,139 @@
 -- UNION ALL
-SELECT __table1.c1 AS id, __table1.c2 AS name FROM `values`(\'c1 UInt8, c2 String\', _CAST((1, \'a\'), \'Tuple(UInt8, String)\'), _CAST((2, \'b\'), \'Tuple(UInt8, String)\'), _CAST((3, \'c\'), \'Tuple(UInt8, String)\')) AS __table1
+UNION id: 0, union_mode: UNION_ALL
+  QUERIES
+    LIST id: 1, nodes: 1
+      QUERY id: 2, alias: __table1
+        PROJECTION COLUMNS
+          id UInt8
+          name String
+        PROJECTION
+          LIST id: 3, nodes: 2
+            COLUMN id: 4, column_name: c1, result_type: UInt8, source_id: 5
+            COLUMN id: 6, column_name: c2, result_type: String, source_id: 5
+        JOIN TREE
+          TABLE_FUNCTION id: 5, alias: __table2, table_function_name: values, is_union_of_constants: 1
+            ARGUMENTS
+              LIST id: 7, nodes: 4
+                CONSTANT id: 8, constant_value: \'c1 UInt8, c2 String\', constant_value_type: String
+                CONSTANT id: 9, constant_value: Tuple_(UInt64_1, \'a\'), constant_value_type: Tuple(UInt8, String)
+                CONSTANT id: 10, constant_value: Tuple_(UInt64_2, \'b\'), constant_value_type: Tuple(UInt8, String)
+                CONSTANT id: 11, constant_value: Tuple_(UInt64_3, \'c\'), constant_value_type: Tuple(UInt8, String)
+SELECT 1 AS id, \'a\' AS name UNION ALL SELECT 2, \'b\' UNION ALL SELECT 3, \'c\'
 -- UNION DISTINCT
-SELECT DISTINCT __table1.c1 AS id, __table1.c2 AS name FROM `values`(\'c1 UInt8, c2 String\', _CAST((1, \'a\'), \'Tuple(UInt8, String)\'), _CAST((2, \'b\'), \'Tuple(UInt8, String)\'), _CAST((1, \'a\'), \'Tuple(UInt8, String)\')) AS __table1
+UNION id: 0, union_mode: UNION_ALL
+  QUERIES
+    LIST id: 1, nodes: 1
+      QUERY id: 2, alias: __table1, is_distinct: 1
+        PROJECTION COLUMNS
+          id UInt8
+          name String
+        PROJECTION
+          LIST id: 3, nodes: 2
+            COLUMN id: 4, column_name: c1, result_type: UInt8, source_id: 5
+            COLUMN id: 6, column_name: c2, result_type: String, source_id: 5
+        JOIN TREE
+          TABLE_FUNCTION id: 5, alias: __table2, table_function_name: values, is_union_of_constants: 1
+            ARGUMENTS
+              LIST id: 7, nodes: 4
+                CONSTANT id: 8, constant_value: \'c1 UInt8, c2 String\', constant_value_type: String
+                CONSTANT id: 9, constant_value: Tuple_(UInt64_1, \'a\'), constant_value_type: Tuple(UInt8, String)
+                CONSTANT id: 10, constant_value: Tuple_(UInt64_2, \'b\'), constant_value_type: Tuple(UInt8, String)
+                CONSTANT id: 11, constant_value: Tuple_(UInt64_1, \'a\'), constant_value_type: Tuple(UInt8, String)
+SELECT 1 AS id, \'a\' AS name UNION DISTINCT SELECT 2, \'b\' UNION DISTINCT SELECT 1, \'a\'
 -- One column
-SELECT __table1.c1 AS name FROM `values`(\'c1 String\', \'a\', \'b\', \'c\') AS __table1
+UNION id: 0, union_mode: UNION_ALL
+  QUERIES
+    LIST id: 1, nodes: 1
+      QUERY id: 2, alias: __table1
+        PROJECTION COLUMNS
+          name String
+        PROJECTION
+          LIST id: 3, nodes: 1
+            COLUMN id: 4, column_name: c1, result_type: String, source_id: 5
+        JOIN TREE
+          TABLE_FUNCTION id: 5, alias: __table2, table_function_name: values, is_union_of_constants: 1
+            ARGUMENTS
+              LIST id: 6, nodes: 4
+                CONSTANT id: 7, constant_value: \'c1 String\', constant_value_type: String
+                CONSTANT id: 8, constant_value: \'a\', constant_value_type: String
+                CONSTANT id: 9, constant_value: \'b\', constant_value_type: String
+                CONSTANT id: 10, constant_value: \'c\', constant_value_type: String
+SELECT \'a\' AS name UNION ALL SELECT \'b\' UNION ALL SELECT \'c\'
 -- The names of the columns are the names in the first query
-SELECT __table1.c1 AS `1`, __table1.c2 AS x, __table1.c3 AS `NULL` FROM `values`(\'c1 UInt8, c2 String, c3 Nullable(UInt8)\', _CAST((1, \'a\', NULL), \'Tuple(UInt8, String, Nullable(UInt8))\'), _CAST((2, \'b\', 3), \'Tuple(UInt8, String, Nullable(UInt8))\'), _CAST((4, \'c\', 5), \'Tuple(UInt8, String, Nullable(UInt8))\')) AS __table1
+UNION id: 0, union_mode: UNION_ALL
+  QUERIES
+    LIST id: 1, nodes: 1
+      QUERY id: 2, alias: __table1
+        PROJECTION COLUMNS
+          1 UInt8
+          x String
+          NULL Nullable(UInt8)
+        PROJECTION
+          LIST id: 3, nodes: 3
+            COLUMN id: 4, column_name: c1, result_type: UInt8, source_id: 5
+            COLUMN id: 6, column_name: c2, result_type: String, source_id: 5
+            COLUMN id: 7, column_name: c3, result_type: Nullable(UInt8), source_id: 5
+        JOIN TREE
+          TABLE_FUNCTION id: 5, alias: __table2, table_function_name: values, is_union_of_constants: 1
+            ARGUMENTS
+              LIST id: 8, nodes: 4
+                CONSTANT id: 9, constant_value: \'c1 UInt8, c2 String, c3 Nullable(UInt8)\', constant_value_type: String
+                CONSTANT id: 10, constant_value: Tuple_(UInt64_1, \'a\', NULL), constant_value_type: Tuple(UInt8, String, Nullable(UInt8))
+                CONSTANT id: 11, constant_value: Tuple_(UInt64_2, \'b\', UInt64_3), constant_value_type: Tuple(UInt8, String, Nullable(UInt8))
+                CONSTANT id: 12, constant_value: Tuple_(UInt64_4, \'c\', UInt64_5), constant_value_type: Tuple(UInt8, String, Nullable(UInt8))
+SELECT 1 AS `1`, \'a\' AS x, NULL AS `NULL` UNION ALL SELECT 2, \'b\', 3 UNION ALL SELECT 4, \'c\', 5
 -- The type of a column is the common type of its values
-SELECT __table1.c1 AS a, __table1.c2 AS b, __table1.c3 AS c, __table1.c4 AS d FROM `values`(\'c1 Int32, c2 Nullable(Float64), c3 Array(Nullable(UInt16)), c4 Tuple(Int64, Nullable(String))\', _CAST((1, 1., [], (1, \'a\')), \'Tuple(Int32, Nullable(Float64), Array(Nullable(UInt16)), Tuple(Int64, Nullable(String)))\'), _CAST((1000, 1.5, [1], (-1, NULL)), \'Tuple(Int32, Nullable(Float64), Array(Nullable(UInt16)), Tuple(Int64, Nullable(String)))\'), _CAST((-1, NULL, [NULL, 300], (65536, \'b\')), \'Tuple(Int32, Nullable(Float64), Array(Nullable(UInt16)), Tuple(Int64, Nullable(String)))\')) AS __table1
+UNION id: 0, union_mode: UNION_ALL
+  QUERIES
+    LIST id: 1, nodes: 1
+      QUERY id: 2, alias: __table1
+        PROJECTION COLUMNS
+          a Int32
+          b Nullable(Float64)
+          c Array(Nullable(UInt16))
+          d Tuple(Int64, Nullable(String))
+        PROJECTION
+          LIST id: 3, nodes: 4
+            COLUMN id: 4, column_name: c1, result_type: Int32, source_id: 5
+            COLUMN id: 6, column_name: c2, result_type: Nullable(Float64), source_id: 5
+            COLUMN id: 7, column_name: c3, result_type: Array(Nullable(UInt16)), source_id: 5
+            COLUMN id: 8, column_name: c4, result_type: Tuple(Int64, Nullable(String)), source_id: 5
+        JOIN TREE
+          TABLE_FUNCTION id: 5, alias: __table2, table_function_name: values, is_union_of_constants: 1
+            ARGUMENTS
+              LIST id: 9, nodes: 4
+                CONSTANT id: 10, constant_value: \'c1 Int32, c2 Nullable(Float64), c3 Array(Nullable(UInt16)), c4 Tuple(Int64, Nullable(String))\', constant_value_type: String
+                CONSTANT id: 11, constant_value: Tuple_(Int64_1, Float64_1, Array_[], Tuple_(Int64_1, \'a\')), constant_value_type: Tuple(Int32, Nullable(Float64), Array(Nullable(UInt16)), Tuple(Int64, Nullable(String)))
+                CONSTANT id: 12, constant_value: Tuple_(Int64_1000, Float64_1.5, Array_[UInt64_1], Tuple_(Int64_-1, NULL)), constant_value_type: Tuple(Int32, Nullable(Float64), Array(Nullable(UInt16)), Tuple(Int64, Nullable(String)))
+                CONSTANT id: 13, constant_value: Tuple_(Int64_-1, NULL, Array_[NULL, UInt64_300], Tuple_(Int64_65536, \'b\')), constant_value_type: Tuple(Int32, Nullable(Float64), Array(Nullable(UInt16)), Tuple(Int64, Nullable(String)))
+SELECT 1 AS a, 1 AS b, [] AS c, (1, \'a\') AS d UNION ALL SELECT 1000, 1.5, [1], (-1, NULL) UNION ALL SELECT -1, NULL, [NULL, 300], (65536, \'b\')
 -- A column of the chain that is named as a column of the table function
-SELECT __table1._c1 AS c2, __table1._c2 AS c1 FROM `values`(\'_c1 UInt8, _c2 UInt8\', _CAST((1, 2), \'Tuple(UInt8, UInt8)\'), _CAST((3, 4), \'Tuple(UInt8, UInt8)\'), _CAST((5, 6), \'Tuple(UInt8, UInt8)\')) AS __table1
+UNION id: 0, union_mode: UNION_ALL
+  QUERIES
+    LIST id: 1, nodes: 1
+      QUERY id: 2, alias: __table1
+        PROJECTION COLUMNS
+          c2 UInt8
+          c1 UInt8
+        PROJECTION
+          LIST id: 3, nodes: 2
+            COLUMN id: 4, column_name: _c1, result_type: UInt8, source_id: 5
+            COLUMN id: 6, column_name: _c2, result_type: UInt8, source_id: 5
+        JOIN TREE
+          TABLE_FUNCTION id: 5, alias: __table2, table_function_name: values, is_union_of_constants: 1
+            ARGUMENTS
+              LIST id: 7, nodes: 4
+                CONSTANT id: 8, constant_value: \'_c1 UInt8, _c2 UInt8\', constant_value_type: String
+                CONSTANT id: 9, constant_value: Tuple_(UInt64_1, UInt64_2), constant_value_type: Tuple(UInt8, UInt8)
+                CONSTANT id: 10, constant_value: Tuple_(UInt64_3, UInt64_4), constant_value_type: Tuple(UInt8, UInt8)
+                CONSTANT id: 11, constant_value: Tuple_(UInt64_5, UInt64_6), constant_value_type: Tuple(UInt8, UInt8)
+SELECT 1 AS c2, 2 AS c1 UNION ALL SELECT 3, 4 UNION ALL SELECT 5, 6
 -- Parentheses, and the settings of the chain
-SELECT __table1.c1 AS x FROM `values`(\'c1 UInt8\', 1, 2, 3) AS __table1
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3
 -- In a subquery, with a list of column aliases, in IN
-SELECT __table1.x AS x, __table3.a AS a, __table3.b AS b FROM (SELECT __table2.c1 AS x FROM `values`(\'c1 UInt8\', 1, 2, 3) AS __table2) AS __table1 ALL INNER JOIN (SELECT __table4.c1 AS a, __table4.c2 AS b FROM `values`(\'c1 UInt8, c2 String\', _CAST((1, \'a\'), \'Tuple(UInt8, String)\'), _CAST((2, \'b\'), \'Tuple(UInt8, String)\'), _CAST((3, \'c\'), \'Tuple(UInt8, String)\')) AS __table4) AS __table3 ON equals(__table3.a, __table1.x) WHERE in(__table1.x, (SELECT __table1.c1 AS `1` FROM `values`(\'c1 UInt8\', 1, 2, 4) AS __table1))
+SELECT __table1.x AS x, __table4.a AS a, __table4.b AS b FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3) AS __table1 ALL INNER JOIN (SELECT 1 AS a, \'a\' AS b UNION ALL SELECT 2, \'b\' UNION ALL SELECT 3, \'c\') AS __table4 ON equals(__table4.a, __table1.x) WHERE in(__table1.x, (SELECT 1 AS `1` UNION ALL SELECT 2 UNION ALL SELECT 4))
 -- A part of a chain
-(SELECT DISTINCT __table2.c1 AS x FROM `values`(\'c1 UInt8\', 1, 2, 3, 3) AS __table2) UNION ALL (SELECT __table4.number AS number FROM numbers(2) AS __table4)
+(SELECT 1 AS x UNION DISTINCT SELECT 2 UNION DISTINCT SELECT 3 UNION DISTINCT SELECT 3) UNION ALL (SELECT __table5.number AS number FROM numbers(2) AS __table5)
 -- Not replaced: the chain is too short
 (SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4)
 -- Not replaced: the optimization is disabled
@@ -36,7 +154,14 @@ SELECT __table1.x AS x, __table3.a AS a, __table3.b AS b FROM (SELECT __table2.c
 ((SELECT 1 AS x FROM system.one AS __table3) INTERSECT ALL (SELECT 1 AS `1` FROM system.one AS __table5)) INTERSECT ALL (SELECT 1 AS `1` FROM system.one AS __table7)
 ((SELECT 1 AS x FROM system.one AS __table3) EXCEPT ALL (SELECT 2 AS `2` FROM system.one AS __table5)) EXCEPT ALL (SELECT 3 AS `3` FROM system.one AS __table7)
 -- The errors are the same
--- The rows are in the order of the queries
+-- The rows are read in several streams, as the queries of a chain are: what is done with every row next is done in parallel
+UnionOfConstants × 3 0 → 1
+UnionOfConstants × 5 0 → 1
+0	z
+1	a
+2	b
+3	c
+-- In one stream the rows are in the order of the queries
 3	c
 1	a
 2	b
@@ -96,3 +221,14 @@ b
 -- Not replaced: the filter of the result is applied to every query of the chain, with the names of its columns
 5	1
 (SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS x FROM system.one AS __table4) UNION ALL SELECT 3 AS x FROM system.one AS __table6 SETTINGS additional_result_filter = \'x != 2\'
+-- Not replaced: a chain that exceeds a limit on sorting as a whole. The limit is checked for every stream of data, and every query of a chain is a stream of one row
+1
+2
+3
+SELECT __table1.x AS x FROM ((SELECT 3 AS x FROM system.one AS __table3) UNION ALL (SELECT 1 AS `1` FROM system.one AS __table5) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table7)) AS __table1 ORDER BY __table1.x ASC SETTINGS max_rows_to_sort = 2
+SELECT __table1.x AS x FROM ((SELECT 3 AS x FROM system.one AS __table3) UNION ALL (SELECT 1 AS `1` FROM system.one AS __table5) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table7)) AS __table1 ORDER BY __table1.x ASC SETTINGS max_bytes_to_sort = 2
+-- A chain within the limits on sorting is replaced
+1
+2
+3
+SELECT __table1.x AS x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) AS __table1 ORDER BY __table1.x ASC SETTINGS max_rows_to_sort = 3, max_bytes_to_sort = 3

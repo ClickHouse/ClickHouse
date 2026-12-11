@@ -86,7 +86,7 @@ Pipe StorageValues::read(
     ContextPtr context,
     QueryProcessingStage::Enum /*processed_stage*/,
     size_t /*max_block_size*/,
-    size_t /*num_streams*/)
+    size_t num_streams)
 {
     storage_snapshot->check(column_names);
 
@@ -150,10 +150,35 @@ Pipe StorageValues::read(
     /// the identical calls of a table function in a query share one storage (see `Context::executeTableFunction`),
     /// and a call of `values` written in the query shares it with the one made of a chain of `UNION` of the same constants.
     const auto * table_function_node = query_info.table_expression ? query_info.table_expression->as<TableFunctionNode>() : nullptr;
-    if (table_function_node && table_function_node->isUnionOfConstants())
+    if (!table_function_node || !table_function_node->isUnionOfConstants())
+        return Pipe(std::make_shared<SourceFromSingleChunk>(std::move(header), std::move(chunk)));
+
+    /// Every query of the chain was a stream of its own, so what the query around the chain does with every row
+    /// (an expensive function, `ARRAY JOIN`) was done for the rows in parallel. It is kept so: the rows are spread
+    /// evenly over as many streams as the query reads a table in. The order of the rows was arbitrary, and so it is.
+    size_t rows = chunk.getNumRows();
+    size_t streams = std::min(num_streams, rows);
+    if (streams <= 1)
         return Pipe(std::make_shared<UnionOfConstantsSource>(std::move(header), std::move(chunk)));
 
-    return Pipe(std::make_shared<SourceFromSingleChunk>(std::move(header), std::move(chunk)));
+    const auto & columns = chunk.getColumns();
+
+    Pipes pipes;
+    pipes.reserve(streams);
+    for (size_t stream = 0; stream < streams; ++stream)
+    {
+        size_t begin = rows * stream / streams;
+        size_t end = rows * (stream + 1) / streams;
+
+        Columns columns_of_stream;
+        columns_of_stream.reserve(columns.size());
+        for (const auto & column : columns)
+            columns_of_stream.push_back(column->cut(begin, end - begin));
+
+        pipes.emplace_back(std::make_shared<UnionOfConstantsSource>(header, Chunk(std::move(columns_of_stream), end - begin)));
+    }
+
+    return Pipe::unitePipes(std::move(pipes));
 }
 
 std::optional<UInt64> StorageValues::totalRows(ContextPtr) const

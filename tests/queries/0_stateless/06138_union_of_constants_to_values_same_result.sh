@@ -37,11 +37,31 @@ WITH 5 AS c1 SELECT c1, a FROM (SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELEC
 WITH RECURSIVE t AS (SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3) SELECT a FROM t
 SELECT n.number, t.b FROM numbers(4) AS n LEFT JOIN (SELECT 1 AS a, 'x' AS b UNION ALL SELECT 2, 'y' UNION ALL SELECT 2, 'z') AS t ON n.number = t.a
 SELECT a, c FROM (SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3) AS l, (SELECT 'x' AS c UNION DISTINCT SELECT 'y' UNION DISTINCT SELECT 'x') AS r WHERE a IN (SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4)
+SELECT 4294967296 AS a UNION ALL SELECT 18446744073709551615 UNION ALL SELECT -1
+SELECT 18446744073709551615 AS a UNION ALL SELECT 4294967296 UNION ALL SELECT -1
+SELECT 4294967296 AS a UNION ALL SELECT 4294967297 UNION ALL SELECT -1
+SELECT 4294967296 AS a UNION ALL SELECT 4294967297 UNION ALL SELECT 4294967298
+SELECT 18446744073709551615 AS a UNION ALL SELECT 4294967297 UNION ALL SELECT 4294967298
+SELECT 4294967296 AS a UNION ALL SELECT 18446744073709551615 UNION ALL SELECT 4294967298
+SELECT 4294967296 AS a UNION ALL SELECT 1 UNION ALL SELECT 2
+SELECT NULL AS a UNION ALL SELECT 4294967296 UNION ALL SELECT 4294967297
+SELECT [4294967296] AS a, (4294967296, 'x') AS b UNION ALL SELECT [18446744073709551615], (18446744073709551615, 'y') UNION ALL SELECT [-1], (-1, 'z')
+SELECT [4294967296] AS a, (4294967296, 'x') AS b UNION ALL SELECT [4294967297], (4294967297, 'y') UNION ALL SELECT [], (4294967298, 'z')
+SELECT 0 AS a, 1 AS b, 'x' AS c UNION ALL SELECT 0, 2, 'x' UNION ALL SELECT 0, 3, 'x'
+SELECT 0 AS a UNION ALL SELECT 0 UNION ALL SELECT 0
+SELECT 7 AS a, 'x' AS b UNION DISTINCT SELECT 7, 'x' UNION DISTINCT SELECT 7, 'x'
+SELECT NULL AS a, [1, 2] AS b, (1, 'a') AS c, nan AS d, true AS e UNION ALL SELECT NULL, [1, 2], (1, 'a'), nan, true UNION ALL SELECT NULL, [1, 2], (1, 'a'), nan, true
+SELECT 1 AS a UNION ALL SELECT 1.0 UNION ALL SELECT 1
+SELECT 0 AS a UNION ALL SELECT 0 UNION ALL SELECT 0 UNION ALL SELECT 0 FROM numbers(2)
 EOF
 )
 
 # All the queries as subqueries of one query: a row of the result is the number of the query, the types of its columns,
-# and a row of its result with the names of the columns.
+# a row of its result with the names of the columns, and two things about the columns that neither of these shows:
+# - which of them are constants: a column of `UNION` is a constant if all the queries select the same constant for it,
+#   and there are functions that require a constant argument when they are executed;
+# - the type of an array of a column and a negative number: the type of a literal that is `UInt64` remembers whether
+#   the literal fits `Int64`, the common type of the queries can remember it too, and then the array is `Array(Int64)`.
 function run_in_subqueries()
 {
     {
@@ -51,7 +71,24 @@ function run_in_subqueries()
         do
             [ "$number" -gt 0 ] && echo "UNION ALL"
             number=$((number + 1))
-            echo "SELECT $number AS query, toTypeName(tuple(*)) AS types, formatRowNoNewline('JSONEachRow', *) AS row FROM ($query)"
+            echo "SELECT $number AS query, toTypeName(tuple(*)) AS types, formatRowNoNewline('JSONEachRow', *) AS row, toString(tuple(* APPLY isConstant)) AS constants, toTypeName(tuple(* APPLY (x -> [x, -1]))) AS with_signed FROM ($query)"
+        done <<< "$queries"
+        echo ") ORDER BY ALL"
+    } | $CLICKHOUSE_CLIENT --output_format_json_quote_denormals 1 --optimize_min_union_of_constants_chain_length "$1"
+}
+
+# The same through `view(...)`: there the query is written as a query and a query tree is built from it again,
+# and the types of the columns are taken from the header of the query.
+function run_in_views()
+{
+    {
+        echo "SELECT * FROM ("
+        number=0
+        while IFS= read -r query
+        do
+            [ "$number" -gt 0 ] && echo "UNION ALL"
+            number=$((number + 1))
+            echo "SELECT $number AS query, toTypeName(tuple(*)) AS types, formatRowNoNewline('JSONEachRow', *) AS row, toTypeName(tuple(* APPLY (x -> [x, -1]))) AS with_signed FROM view($query)"
         done <<< "$queries"
         echo ") ORDER BY ALL"
     } | $CLICKHOUSE_CLIENT --output_format_json_quote_denormals 1 --optimize_min_union_of_constants_chain_length "$1"
@@ -65,13 +102,18 @@ function run_at_top_level()
 }
 
 echo "The first query is replaced"
-head -n 1 <<< "$queries" | sed 's/^/EXPLAIN SYNTAX run_query_tree_passes = 1 /' \
-    | $CLICKHOUSE_CLIENT --optimize_min_union_of_constants_chain_length 3 | grep -c -F 'FROM `values`('
+head -n 1 <<< "$queries" | sed 's/^/EXPLAIN QUERY TREE /' \
+    | $CLICKHOUSE_CLIENT --optimize_min_union_of_constants_chain_length 3 | grep -c -F 'table_function_name: values, is_union_of_constants: 1'
 
 echo "In subqueries"
 with_replacement=$(run_in_subqueries 3)
 diff <(run_in_subqueries 0) <(echo "$with_replacement") && echo "The results are the same"
 echo "$with_replacement"
+
+echo "In views"
+with_replacement=$(run_in_views 3)
+diff <(run_in_views 0) <(echo "$with_replacement") && echo "The results are the same"
+echo "$with_replacement" | wc -l
 
 echo "At the top level"
 with_replacement=$(run_at_top_level 3)

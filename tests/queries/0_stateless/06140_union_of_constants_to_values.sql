@@ -1,29 +1,44 @@
 -- A chain of `UNION ALL` / `UNION DISTINCT` of queries that select only literals is replaced
--- by a single query from the `values` table function.
+-- by a single query from the `values` table function, which is seen in `EXPLAIN QUERY TREE`.
+-- `EXPLAIN SYNTAX` with `run_query_tree_passes` writes the query tree as a query again: a replaced chain
+-- is written as the chain of literals, and the queries of a chain that is not replaced are resolved one by one,
+-- so each of them reads `system.one` there.
 
 SET optimize_min_union_of_constants_chain_length = 3;
 
 SELECT '-- UNION ALL';
+EXPLAIN QUERY TREE
+SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'b' UNION ALL SELECT 3, 'c';
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'b' UNION ALL SELECT 3, 'c';
 
 SELECT '-- UNION DISTINCT';
+EXPLAIN QUERY TREE
+SELECT 1 AS id, 'a' AS name UNION DISTINCT SELECT 2, 'b' UNION DISTINCT SELECT 1, 'a';
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT 1 AS id, 'a' AS name UNION DISTINCT SELECT 2, 'b' UNION DISTINCT SELECT 1, 'a';
 
 SELECT '-- One column';
+EXPLAIN QUERY TREE
+SELECT 'a' AS name UNION ALL SELECT 'b' UNION ALL SELECT 'c';
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT 'a' AS name UNION ALL SELECT 'b' UNION ALL SELECT 'c';
 
 SELECT '-- The names of the columns are the names in the first query';
+EXPLAIN QUERY TREE
+SELECT 1, 'a' AS x, NULL UNION ALL SELECT 2 AS y, 'b', 3 UNION ALL SELECT 4, 'c' AS z, 5;
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT 1, 'a' AS x, NULL UNION ALL SELECT 2 AS y, 'b', 3 UNION ALL SELECT 4, 'c' AS z, 5;
 
 SELECT '-- The type of a column is the common type of its values';
+EXPLAIN QUERY TREE
+SELECT 1 AS a, 1 AS b, [] AS c, (1, 'a') AS d UNION ALL SELECT 1000, 1.5, [1], (-1, NULL) UNION ALL SELECT -1, NULL, [NULL, 300], (65536, 'b');
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT 1 AS a, 1 AS b, [] AS c, (1, 'a') AS d UNION ALL SELECT 1000, 1.5, [1], (-1, NULL) UNION ALL SELECT -1, NULL, [NULL, 300], (65536, 'b');
 
 SELECT '-- A column of the chain that is named as a column of the table function';
+EXPLAIN QUERY TREE
+SELECT 1 AS c2, 2 AS c1 UNION ALL SELECT 3, 4 UNION ALL SELECT 5, 6;
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT 1 AS c2, 2 AS c1 UNION ALL SELECT 3, 4 UNION ALL SELECT 5, 6;
 
@@ -85,8 +100,13 @@ SELECT 1 AS x, 2 AS x UNION ALL SELECT 3, 4 UNION ALL SELECT 5, 6; -- { serverEr
 SELECT 1 AS x, 2 AS y UNION ALL SELECT 3 AS z, 4 AS z UNION ALL SELECT 5, 6; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 'a' SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
 
-SELECT '-- The rows are in the order of the queries';
-SELECT 3 AS x, 'c' AS y UNION ALL SELECT 1, 'a' UNION ALL SELECT 2, 'b' UNION ALL SELECT 0, 'z';
+SELECT '-- The rows are read in several streams, as the queries of a chain are: what is done with every row next is done in parallel';
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 0 UNION ALL SELECT 4) SETTINGS max_threads = 3, max_threads_min_free_memory_per_thread = 0) WHERE explain LIKE '%UnionOfConstants%';
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 0 UNION ALL SELECT 4) SETTINGS max_threads = 8, max_threads_min_free_memory_per_thread = 0) WHERE explain LIKE '%UnionOfConstants%';
+SELECT x, y FROM (SELECT 3 AS x, 'c' AS y UNION ALL SELECT 1, 'a' UNION ALL SELECT 2, 'b' UNION ALL SELECT 0, 'z') ORDER BY x SETTINGS max_threads = 3;
+
+SELECT '-- In one stream the rows are in the order of the queries';
+SELECT 3 AS x, 'c' AS y UNION ALL SELECT 1, 'a' UNION ALL SELECT 2, 'b' UNION ALL SELECT 0, 'z' SETTINGS max_threads = 1;
 
 SELECT '-- INSERT ... SELECT, a view';
 CREATE TABLE t_union_values (id UInt64, name String, value Nullable(Float64)) ENGINE = MergeTree ORDER BY id;
@@ -160,3 +180,15 @@ SELECT '-- Not replaced: the filter of the result is applied to every query of t
 SELECT 1 AS x, 2 AS y UNION ALL SELECT 5 AS y, 1 AS x UNION ALL SELECT 3 AS x, 3 AS y SETTINGS additional_result_filter = 'x = 1 AND y = 5';
 EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
 SELECT 1 AS x UNION ALL SELECT 2 AS x UNION ALL SELECT 3 AS x SETTINGS additional_result_filter = 'x != 2';
+
+SELECT '-- Not replaced: a chain that exceeds a limit on sorting as a whole. The limit is checked for every stream of data, and every query of a chain is a stream of one row';
+SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) ORDER BY x SETTINGS max_rows_to_sort = 2;
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) ORDER BY x SETTINGS max_rows_to_sort = 2;
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) ORDER BY x SETTINGS max_bytes_to_sort = 2;
+
+SELECT '-- A chain within the limits on sorting is replaced';
+SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) ORDER BY x SETTINGS max_rows_to_sort = 3, max_bytes_to_sort = 3;
+EXPLAIN SYNTAX oneline = 1, run_query_tree_passes = 1
+SELECT x FROM (SELECT 3 AS x UNION ALL SELECT 1 UNION ALL SELECT 2) ORDER BY x SETTINGS max_rows_to_sort = 3, max_bytes_to_sort = 3;

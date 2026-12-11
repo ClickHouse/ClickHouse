@@ -2276,13 +2276,15 @@ For example, `SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'b' UNION ALL ...`
 
 Chains of thousands of such queries are written by code generators and by tools that export a table as SQL. Without the replacement, every query of a chain is analyzed, planned and executed separately, which takes a lot of time and memory.
 
-The replacement does not change the names and the types of the columns, nor the rows of the result. Only the order of the rows can differ: without the replacement it is arbitrary, and with the replacement it is the order of the queries in the chain.
+The replacement does not change the names and the types of the columns, nor the rows of the result. The order of the rows is arbitrary, as it is without the replacement: the rows are read in several streams, so that what the query does with every row next is done in parallel, as it is for the queries of a chain.
 
-A chain is replaced only if the values of every column have a common type that is a number, a string, `Bool`, or `Nullable`, `Array` or `Tuple` of them.
+A chain is replaced only if the values of every column have a common type that is a number, a string, `Bool`, or `Nullable`, `Array` or `Tuple` of them. A chain is not replaced either if a column of the type `UInt64` starts with a value from 4294967296 to 9223372036854775807: the type of such a literal keeps track of the fact that the value fits `Int64`, so that it can be combined with signed numbers, and a column of the table function would lose it.
 
 The rows of a replaced chain are treated as the constants of queries with no `FROM`, not as the data of a table function: the limits on reading, such as `max_rows_to_read`, do not apply to them, every row counts as one row of one byte in the progress of reading, and a query that consists only of such a chain is exempt from quotas.
 
-A chain is not replaced if `enable_scopes_for_with_statement` is disabled, if `additional_table_filters` or `additional_result_filter` is set, or if there is a row policy on `system.one`.
+The chain remains a `UNION` for everything that distinguishes a `UNION` from a single query, and a query that is sent to another server contains the chain itself, which that server replaces according to its own settings. The replacement is visible in the output of `EXPLAIN QUERY TREE` and `EXPLAIN PLAN`.
+
+A chain is not replaced if `enable_scopes_for_with_statement` is disabled, if `additional_table_filters` or `additional_result_filter` is set, if the chain as a whole exceeds `max_rows_to_sort` or `max_bytes_to_sort` (these limits are checked for every stream of data, and every query of a chain is a stream of its own), if `use_query_cache` is enabled, if there is a row policy on `system.one`, or if the chain is an element of `WITH RECURSIVE`.
 
 Possible values:
 

@@ -1,10 +1,14 @@
 #include <Analyzer/UnionOfConstantsToValues.h>
 
+#include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/ListNode.h>
+#include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/UnionNode.h>
 
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/ContextAccess.h>
@@ -16,12 +20,14 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
+#include <Core/Field.h>
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 
 #include <Functions/CastOverloadResolver.h>
@@ -34,6 +40,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSetQuery.h>
 
 
 namespace DB
@@ -45,8 +52,11 @@ namespace Setting
     extern const SettingsMap additional_table_filters;
     extern const SettingsBool enable_scopes_for_with_statement;
     extern const SettingsString implicit_table_at_top_level;
+    extern const SettingsUInt64 max_bytes_to_sort;
     extern const SettingsUInt64 max_columns_to_read;
+    extern const SettingsUInt64 max_rows_to_sort;
     extern const SettingsUInt64 optimize_min_union_of_constants_chain_length;
+    extern const SettingsBool use_query_cache;
     extern const SettingsBool use_variant_as_common_type;
 }
 
@@ -87,6 +97,13 @@ bool isSupportedScalarType(const DataTypePtr & type)
 {
     if (type->hasCustomName())
         return isBool(type);
+
+    /// The type of a literal that is `UInt64` remembers whether the literal fits `Int64`, so that the common type
+    /// of it and of a signed number is `Int64` (see `convertUInt64toInt64IfPossible`). The common type of the column
+    /// of `UNION` can be this very type, and then the queries around the chain see what it remembers:
+    /// `[x, -1]` is `Array(Int64)`. The name of the type in the structure of the table function does not tell it.
+    if (isUInt64ThatCanBeInt64(type))
+        return false;
 
     WhichDataType which(type);
     return which.isNativeNumber() || which.isString();
@@ -148,11 +165,32 @@ struct ValuesOfColumn
     VectorWithMemoryTracking<UInt8> type_of_row;
     size_t rows = 0;
 
+    /// The type of the value of every row, in the order of the queries: what `UNION` finds the common type from.
+    /// The types with one name cannot stand for each other here: `UInt64` of a literal remembers whether the literal
+    /// fits `Int64`, and the common type of equal types is the first of them, with what it remembers.
+    DataTypes types_of_rows;
+
+    /// Whether the values of all rows are the same constant, as `getLeastSuperColumn` compares them:
+    /// the column of `UNION` is a constant then, and there are functions that require a constant argument
+    /// when they are executed (`sleep`).
+    bool is_constant = true;
+    Field first_value;
+
     /// Returns false if there are too many types.
     bool add(const ConstantNode & constant)
     {
         const auto & type = constant.getResultType();
         String type_name = type->getName();
+
+        types_of_rows.push_back(type);
+        if (is_constant)
+        {
+            auto value = constant.getColumn()->getField();
+            if (rows == 0)
+                first_value = std::move(value);
+            else if (value != first_value)
+                is_constant = false;
+        }
 
         size_t index = 0;
         while (index < values_of_types.size() && values_of_types[index].type_name != type_name)
@@ -183,25 +221,21 @@ std::optional<ColumnWithTypeAndName> convertToCommonType(ValuesOfColumn && colum
 {
     auto & values_of_types = column.values_of_types;
 
-    DataTypePtr common_type;
-    if (values_of_types.size() == 1)
-    {
-        common_type = values_of_types.front().type;
-    }
-    else
-    {
-        /// As in `UnionNode::computeProjectionColumns`.
-        DataTypes types;
-        types.reserve(values_of_types.size());
-        for (const auto & values : values_of_types)
-            types.push_back(values.type);
-
-        common_type = context->getSettingsRef()[Setting::use_variant_as_common_type]
-            ? getLeastSupertypeOrVariant(types)
-            : tryGetLeastSupertype(types);
-    }
+    /// As in `UnionNode::computeProjectionColumns`: from the types of all the queries, in their order.
+    DataTypePtr common_type = context->getSettingsRef()[Setting::use_variant_as_common_type]
+        ? getLeastSupertypeOrVariant(column.types_of_rows)
+        : tryGetLeastSupertype(column.types_of_rows);
 
     if (!common_type || !isSupportedType(common_type))
+        return {};
+
+    /// The header of `UNION` is the header of its first query, and that query is not converted if its types are
+    /// the common types already. So where the types are taken from the header, as for `view(...)` with the chain,
+    /// the type of the column is the type of the literal of the first query, with what it remembers
+    /// (see `isSupportedScalarType`), even if the common type is found anew and remembers nothing.
+    /// With the same name, the type of the first query differs from the common one only in that.
+    const auto & first_type = column.types_of_rows.front();
+    if (first_type->equals(*common_type) && !isSupportedType(first_type))
         return {};
 
     if (values_of_types.size() == 1)
@@ -275,8 +309,9 @@ ColumnNames chooseColumnNames(const ColumnNames & names_of_chain)
 
 }
 
-std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(const ASTs & selects, const ContextPtr & context)
+std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(const ASTPtr & list_of_selects, const ContextPtr & context)
 {
+    const ASTs & selects = list_of_selects->children;
     const auto & settings = context->getSettingsRef();
 
     size_t min_length = settings[Setting::optimize_min_union_of_constants_chain_length];
@@ -298,6 +333,12 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
     if (!settings[Setting::additional_result_filter].value.empty())
         return {};
 
+    /// The query cache refuses a query that reads a system table (`query_cache_system_table_handling`), and it looks
+    /// for the tables in every subquery it is asked to cache: a query with no `FROM` reads `system.one` there.
+    /// The table function is not a system table, so with the query cache in use the chain is left as it is.
+    if (settings[Setting::use_query_cache])
+        return {};
+
     /// With this setting disabled, the aliases from `WITH` of the outer queries are aliases of every inner query as well.
     /// An alias takes precedence over a column, so the columns of the table function could not be referred to by name:
     /// `WITH 99 AS c1 SELECT * FROM (SELECT 1 AS a UNION ALL ...)` would read 99 instead of the column `c1`.
@@ -310,6 +351,14 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
 
     size_t rows = selects.size();
     size_t columns_size = first_select->select()->children.size();
+
+    /// The limits on sorting are checked for every stream of a pipeline on its own (see `PartialSortingTransform`).
+    /// Every query of a chain is a stream of one row, so the rows of a chain are sorted whatever the limit on the rows is.
+    /// The rows of the table function are read in as many streams as there are threads (see `StorageValues::read`),
+    /// several rows in a stream if there are more rows than threads. A chain that exceeds a limit as a whole
+    /// is left as it is: then no stream of the rows of a replaced chain exceeds it. See also the limit on the bytes below.
+    if (settings[Setting::max_rows_to_sort] && rows > settings[Setting::max_rows_to_sort])
+        return {};
 
     /// A query with no `FROM` reads one column, whatever number of constants it selects,
     /// and the single query would read all the columns of the table function.
@@ -366,13 +415,26 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
     }
 
     VectorWithMemoryTracking<ColumnWithTypeAndName> columns;
+    VectorWithMemoryTracking<bool> is_constant;
     columns.reserve(columns_size);
+    is_constant.reserve(columns_size);
     for (auto & values : values_of_columns)
     {
+        is_constant.push_back(values.is_constant);
         auto column = convertToCommonType(std::move(values), context);
         if (!column)
             return {};
         columns.push_back(std::move(*column));
+    }
+
+    if (size_t max_bytes_to_sort = settings[Setting::max_bytes_to_sort])
+    {
+        size_t bytes = 0;
+        for (const auto & column : columns)
+            bytes += column.column->byteSize();
+
+        if (bytes > max_bytes_to_sort)
+            return {};
     }
 
     auto column_names = chooseColumnNames(names);
@@ -380,14 +442,32 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
     auto projection = std::make_shared<ListNode>();
     projection->getNodes().reserve(columns_size);
 
+    TableFunctionNode::UnionOfConstantsConstantColumns constant_columns;
+
     String structure;
     for (size_t column = 0; column < columns_size; ++column)
     {
         columns[column].name = column_names[column];
 
-        auto identifier = std::make_shared<IdentifierNode>(Identifier(columns[column].name));
-        identifier->setAlias(names[column]);
-        projection->getNodes().push_back(std::move(identifier));
+        /// A column of `UNION` is a constant if all the queries select the same constant for it (see `getLeastSuperColumn`).
+        /// The columns of the table function are not constants, so such a column is the constant itself here.
+        /// The table function has it nevertheless: its rows are the rows of the result even if all the columns are constants.
+        QueryTreeNodePtr projection_node;
+        if (is_constant[column])
+        {
+            auto constant_node = std::make_shared<ConstantNode>(ColumnConst::create(columns[column].column->cut(0, 1), 1), columns[column].type);
+            /// For the constant to be written as the literals of the column, see `tryConvertValuesToUnionOfConstants`.
+            constant_columns.push_back(
+                {.column_index = column, .name = names[column], .value = constant_node->getValue(), .type_name = columns[column].type->getName()});
+            projection_node = std::move(constant_node);
+        }
+        else
+        {
+            projection_node = std::make_shared<IdentifierNode>(Identifier(columns[column].name));
+        }
+
+        projection_node->setAlias(names[column]);
+        projection->getNodes().push_back(std::move(projection_node));
 
         if (column)
             structure += ", ";
@@ -419,7 +499,7 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
 
     auto table_function = std::make_shared<TableFunctionNode>("values");
     /// The rows are constants of the query: they are not read as the data of a table function is.
-    table_function->setIsUnionOfConstants(true);
+    table_function->setUnionOfConstants(list_of_selects, std::move(column_names), std::move(constant_columns));
     auto & arguments = table_function->getArguments().getNodes();
     arguments.reserve(rows + 1);
     arguments.push_back(std::make_shared<ConstantNode>(Field(structure)));
@@ -448,6 +528,151 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
     }
 
     return ValuesFromUnionOfConstants{.projection = std::move(projection), .table_function = std::move(table_function)};
+}
+
+namespace
+{
+
+/// Whether the expression is made of constants and ordinary functions of them: it does not depend on a row,
+/// so it is the same in every query of the chain.
+bool isExpressionOfConstants(const QueryTreeNodePtr & node)
+{
+    switch (node->getNodeType())
+    {
+        case QueryTreeNodeType::CONSTANT:
+            return true;
+        case QueryTreeNodeType::FUNCTION:
+            if (!node->as<const FunctionNode &>().isOrdinaryCall())
+                return false;
+            [[fallthrough]];
+        case QueryTreeNodeType::LIST:
+        {
+            for (const auto & child : node->getChildren())
+                if (child && !isExpressionOfConstants(child))
+                    return false;
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+}
+
+std::optional<UnionOfConstantsFromValues> tryConvertValuesToUnionOfConstants(const UnionNode & union_node, const ConvertToASTOptions & options)
+{
+    const auto & queries = union_node.getQueries().getNodes();
+    if (queries.size() != 1 || union_node.getUnionMode() != SelectUnionMode::UNION_ALL)
+        return {};
+
+    const auto * query_node = queries.front()->as<QueryNode>();
+    if (!query_node)
+        return {};
+
+    const auto & join_tree = query_node->getJoinTreeNode();
+    const auto * table_function_node = join_tree ? join_tree->as<TableFunctionNode>() : nullptr;
+    if (!table_function_node || !table_function_node->isUnionOfConstants() || table_function_node->hasTableExpressionModifiers())
+        return {};
+
+    /// The query was built as a list of columns to select from the table function and nothing else.
+    const auto & projection = query_node->getProjectionNode();
+    for (const auto & child : query_node->getChildren())
+    {
+        if (!child || child == projection || child == join_tree)
+            continue;
+
+        const auto * list_node = child->as<ListNode>();
+        if (!list_node || !list_node->getNodes().empty())
+            return {};
+    }
+
+    const auto & projection_nodes = query_node->getProjection().getNodes();
+    const auto & projection_columns = query_node->getProjectionColumns();
+    if (projection_nodes.empty() || (!projection_columns.empty() && projection_columns.size() != projection_nodes.size()))
+        return {};
+
+    TableFunctionNode::UnionOfConstantsColumns columns;
+    columns.reserve(projection_nodes.size());
+
+    for (size_t i = 0; i < projection_nodes.size(); ++i)
+    {
+        const auto & projection_node = projection_nodes[i];
+        auto & column = columns.emplace_back();
+
+        /// The name of the column in the chain, as long as nothing has renamed it.
+        const auto & name = projection_node->getAlias();
+
+        std::optional<size_t> column_index;
+        if (const auto * column_node = projection_node->as<ColumnNode>())
+        {
+            if (column_node->getColumnSourceOrNull().get() == join_tree.get())
+                column_index = table_function_node->tryGetUnionOfConstantsColumnIndex(column_node->getColumnName());
+        }
+        else if (const auto * identifier_node = projection_node->as<IdentifierNode>())
+        {
+            if (identifier_node->getIdentifier().isShort())
+                column_index = table_function_node->tryGetUnionOfConstantsColumnIndex(identifier_node->getIdentifier().getFullName());
+        }
+        else if (const auto * constant_node = projection_node->as<ConstantNode>())
+        {
+            /// A column of the same literals in all the queries: the literals are written, as for the other columns.
+            column_index = table_function_node->tryGetUnionOfConstantsColumnIndex(constant_node->getValue(), constant_node->getResultType(), name);
+        }
+
+        if (!projection_columns.empty())
+        {
+            /// The names of the columns are known once the query is resolved.
+            column.alias = projection_columns[i].name;
+        }
+        else
+        {
+            /// Before that, the columns are named as the first query of the chain names them in the text that
+            /// it is written as (`view(...)` takes the names of its columns from there): a literal with an alias
+            /// by the alias, and a literal without one by what its constant is written as. It is not always
+            /// the literal: `NULL` is `_CAST(NULL, 'Nullable(Nothing)')`, see `ConstantNode::toASTImpl`.
+            column.alias = name;
+            if (column_index)
+            {
+                const auto & first_literal = table_function_node->getUnionOfConstantsFirstLiteral(*column_index)->as<const ASTLiteral &>();
+                if (first_literal.alias.empty())
+                    column.alias = buildConstantNodeFromLiteral(first_literal.value, query_node->getContext())->toAST(options)->getColumnName();
+            }
+        }
+
+        if (column_index)
+        {
+            column.column_index = *column_index;
+        }
+        else if (isExpressionOfConstants(projection_node))
+        {
+            /// Such a constant has been changed, for example, a long one is replaced by `__getScalar`
+            /// in a query for another server. Every query of the chain selects what it is now.
+            column.expression = projection_node->toAST(options);
+        }
+        else
+        {
+            return {};
+        }
+    }
+
+    UnionOfConstantsFromValues result;
+    result.list_of_selects = table_function_node->getUnionOfConstantsQueries(columns);
+    result.union_mode = query_node->isDistinct() ? SelectUnionMode::UNION_DISTINCT : SelectUnionMode::UNION_ALL;
+
+    /// The `SETTINGS` clause of the query is the trailing clause of the chain: the clause of its last query.
+    if (query_node->hasSettingsChanges())
+    {
+        auto settings_query = make_intrusive<ASTSetQuery>();
+        settings_query->changes = query_node->getSettingsChanges();
+        settings_query->default_settings = query_node->getDefaultSettings();
+        settings_query->query_parameters = query_node->getQueryParameters();
+        settings_query->is_standalone = false;
+
+        auto & last_select = result.list_of_selects->children.back()->as<ASTSelectQuery &>();
+        last_select.setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings_query));
+    }
+
+    return result;
 }
 
 }

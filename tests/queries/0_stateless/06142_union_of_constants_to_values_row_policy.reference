@@ -1,5 +1,5 @@
 no row policy
-SELECT __table1.c1 AS x FROM `values`(\'c1 UInt8\', 1, 2, 3) AS __table1
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3
 3	6
 row policy that filters the row out
 (SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL (SELECT 3 AS `3` FROM system.one AS __table6)

@@ -1,0 +1,74 @@
+-- The type of a UInt64 literal remembers whether the literal fits Int64, and the common type is found from the types of all the queries
+-1	Variant(Int8, UInt64)
+18446744073709551615	Variant(Int8, UInt64)
+4294967296	Variant(Int8, UInt64)
+[-1]	Variant(Array(Int8), Array(UInt64))
+[18446744073709551615]	Variant(Array(Int8), Array(UInt64))
+[4294967296]	Variant(Array(Int8), Array(UInt64))
+-1	Int64
+4294967296	Int64
+4294967297	Int64
+SELECT 4294967296 AS x UNION ALL SELECT 4294967297 UNION ALL SELECT -1
+SELECT 18446744073709551615 AS x UNION ALL SELECT 4294967297 UNION ALL SELECT 4294967298
+-- Not replaced: the common type remembers that the literals fit Int64, and the query around the chain depends on it
+[4294967296,-1]	Array(Int64)
+[4294967297,-1]	Array(Int64)
+[4294967298,-1]	Array(Int64)
+(SELECT 4294967296 AS x FROM system.one AS __table2) UNION ALL (SELECT 4294967297 AS `4294967297` FROM system.one AS __table4) UNION ALL (SELECT 4294967298 AS `4294967298` FROM system.one AS __table6)
+-- A column of the same constants is a constant, as it is in UNION
+0
+0
+0
+0	1
+0	2
+0	3
+1	0	1	0	1	a
+1	0	1	0	2	a
+1	0	1	0	3	a
+1	7
+0	1
+0	1
+0	1
+UNION id: 0, union_mode: UNION_ALL
+  QUERIES
+    LIST id: 1, nodes: 1
+      QUERY id: 2, alias: __table1
+        PROJECTION COLUMNS
+          x UInt8
+          y UInt8
+          z String
+        PROJECTION
+          LIST id: 3, nodes: 3
+            CONSTANT id: 4, constant_value: UInt64_0, constant_value_type: UInt8
+            COLUMN id: 5, column_name: c2, result_type: UInt8, source_id: 6
+            CONSTANT id: 7, constant_value: \'a\', constant_value_type: String
+        JOIN TREE
+          TABLE_FUNCTION id: 6, alias: __table2, table_function_name: values, is_union_of_constants: 1
+            ARGUMENTS
+              LIST id: 8, nodes: 4
+                CONSTANT id: 9, constant_value: \'c1 UInt8, c2 UInt8, c3 String\', constant_value_type: String
+                CONSTANT id: 10, constant_value: Tuple_(UInt64_0, UInt64_1, \'a\'), constant_value_type: Tuple(UInt8, UInt8, String)
+                CONSTANT id: 11, constant_value: Tuple_(UInt64_0, UInt64_2, \'a\'), constant_value_type: Tuple(UInt8, UInt8, String)
+                CONSTANT id: 12, constant_value: Tuple_(UInt64_0, UInt64_3, \'a\'), constant_value_type: Tuple(UInt8, UInt8, String)
+SELECT 0 AS x, 1 AS y, \'a\' AS z UNION ALL SELECT 0, 2, \'a\' UNION ALL SELECT 0, 3, \'a\'
+SELECT 7 AS x UNION DISTINCT SELECT 7 UNION DISTINCT SELECT 7
+-- The chain is still a UNION: its step rejects a ratio of its streams to the threads that does not suit, as it did
+6
+6
+SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 SETTINGS max_streams_for_union_step_to_max_threads_ratio = 0.5, max_threads = 1
+-- Not replaced: an element of WITH RECURSIVE is a recursive CTE, and a recursive CTE is a UNION
+6
+108	9
+0	1
+1	1
+0
+1
+-- A chain in PASTE JOIN requires an alias for a column of an ambiguous name, as a UNION does and a subquery does not
+1
+1	5
+1	5
+-- What is done for a subquery and not for a UNION is not done for a chain: uniq is not replaced by count, IN is not replaced by GLOBAL IN
+SELECT uniq(__table1.x) AS `uniq(x)` FROM (SELECT 1 AS x UNION DISTINCT SELECT 2 UNION DISTINCT SELECT 3) AS __table1
+2
+-- Not replaced: the query cache is in use, and it refuses the queries that read system tables, which a query with no FROM does
+(SELECT 1 AS x FROM system.one AS __table2) UNION ALL (SELECT 2 AS `2` FROM system.one AS __table4) UNION ALL SELECT 3 AS `3` FROM system.one AS __table6 SETTINGS use_query_cache = 1

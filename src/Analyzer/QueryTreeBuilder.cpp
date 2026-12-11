@@ -133,6 +133,8 @@ private:
     {
         std::string_view cte_name;
         bool is_materialized = false;
+        /// The common table expression is in the list of `WITH RECURSIVE`.
+        bool is_recursive = false;
     };
 
     [[nodiscard]] QueryTreeNodePtr buildSelectOrUnionExpression(
@@ -169,7 +171,10 @@ private:
 
     [[nodiscard]] QueryTreeNodePtr buildWindowList(const ASTPtr & window_definition_list, const ContextPtr & context) const;
 
-    [[nodiscard]] QueryTreeNodePtr buildExpressionList(const ASTPtr & expression_list, const ContextPtr & context) const;
+    /// `is_recursive_with` is for the list of `WITH RECURSIVE`: its common table expressions can be recursive.
+    [[nodiscard]] QueryTreeNodePtr buildExpressionList(const ASTPtr & expression_list, const ContextPtr & context, bool is_recursive_with = false) const;
+
+    [[nodiscard]] QueryTreeNodePtr buildWithElement(const ASTWithElement & with_element, const ContextPtr & context, bool is_recursive) const;
 
     [[nodiscard]] QueryTreeNodePtr buildExpression(const ASTPtr & expression, const ContextPtr & context) const;
 
@@ -333,34 +338,21 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     apply_settings(select_with_union_query_typed.settings_ast);
     apply_settings(ASTSelectIntersectExceptQuery::getTrailingSettings(select_lists.children.back()));
 
+    /// A long chain of queries that select only constants is replaced by one query from the `values` table function
+    /// (see `tryBuildValuesFromUnionOfConstants`). It stays a `UNION` in the query tree, now of that one query,
+    /// so everything that is done for a `UNION` and not for a query is done as before. A `UNION` in the list of
+    /// `WITH RECURSIVE` is marked as a recursive common table expression by the caller, whether it refers to itself
+    /// or not, and such a `UNION` is of the non-recursive query and the recursive ones: it is left as it is.
     const auto union_mode = select_with_union_query_typed.union_mode;
-    if (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT)
-    {
-        if (auto values = tryBuildValuesFromUnionOfConstants(select_lists.children, updated_context))
-        {
-            auto query_node = std::make_shared<QueryNode>(
-                std::move(updated_context), std::move(settings_changes), std::move(default_settings), std::move(query_parameters));
+    std::optional<ValuesFromUnionOfConstants> values;
+    if (!cte_data.is_recursive && (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT))
+        values = tryBuildValuesFromUnionOfConstants(select_with_union_query_typed.list_of_selects, updated_context);
 
-            query_node->setIsSubquery(is_subquery);
-            query_node->setIsCTE(!cte_data.cte_name.empty());
-            query_node->setCTEName(std::string(cte_data.cte_name));
-            query_node->setIsMaterialized(cte_data.is_materialized);
-            query_node->setIsDistinct(union_mode == SelectUnionMode::UNION_DISTINCT);
-            query_node->setOriginalAST(select_with_union_query);
-
-            query_node->getJoinTreeNode() = std::move(values->table_function);
-            query_node->getProjectionNode() = std::move(values->projection);
-
-            if (aliases)
-                query_node->setProjectionAliasesToOverride(getColumnAliasNames(aliases));
-
-            return query_node;
-        }
-    }
-
+    /// `UNION DISTINCT` has no place in the text of a query if there is only one query,
+    /// so the one query is `SELECT DISTINCT`, and the mode is `UNION ALL`.
     auto union_node = std::make_shared<UnionNode>(
         std::move(updated_context),
-        select_with_union_query_typed.union_mode,
+        values ? SelectUnionMode::UNION_ALL : union_mode,
         std::move(settings_changes),
         std::move(default_settings),
         std::move(query_parameters));
@@ -371,6 +363,36 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     union_node->setOriginalAST(select_with_union_query);
 
     auto union_context = union_node->getContext();
+
+    if (values)
+    {
+        /// The trailing `SETTINGS` clause of the chain is the clause of its last query, and the one query
+        /// carries it as the last query does: it is where `UnionNode::toASTImpl` writes it from.
+        auto query_context = Context::createCopy(union_context);
+        SettingsChanges query_settings_changes;
+        std::vector<String> query_default_settings;
+        NameToNameVector query_parameters_of_query;
+
+        auto trailing_settings = ASTSelectIntersectExceptQuery::getTrailingSettings(select_lists.children.back());
+        if (auto * set_query = trailing_settings ? trailing_settings->as<ASTSetQuery>() : nullptr)
+            applyQueryLevelSettings(*set_query, query_context, query_settings_changes, query_default_settings, query_parameters_of_query);
+
+        auto query_node = std::make_shared<QueryNode>(
+            std::move(query_context), std::move(query_settings_changes), std::move(query_default_settings), std::move(query_parameters_of_query));
+
+        query_node->setIsDistinct(union_mode == SelectUnionMode::UNION_DISTINCT);
+        query_node->setOriginalAST(select_with_union_query);
+
+        query_node->getJoinTreeNode() = std::move(values->table_function);
+        query_node->getProjectionNode() = std::move(values->projection);
+
+        if (aliases)
+            query_node->setProjectionAliasesToOverride(getColumnAliasNames(aliases));
+
+        union_node->getQueries().getNodes().push_back(std::move(query_node));
+        return union_node;
+    }
+
     size_t select_lists_children_size = select_lists.children.size();
 
     for (size_t i = 0; i < select_lists_children_size; ++i)
@@ -510,7 +532,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
     auto select_with_list = select_query_typed.with();
     if (select_with_list)
     {
-        current_query_tree->getWithNode() = buildExpressionList(select_with_list, current_context);
+        current_query_tree->getWithNode() = buildExpressionList(select_with_list, current_context, select_query_typed.recursive_with);
 
         if (select_query_typed.recursive_with)
         {
@@ -739,7 +761,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildWindowList(const ASTPtr & window_definit
     return list_node;
 }
 
-QueryTreeNodePtr QueryTreeBuilder::buildExpressionList(const ASTPtr & expression_list, const ContextPtr & context) const
+QueryTreeNodePtr QueryTreeBuilder::buildExpressionList(const ASTPtr & expression_list, const ContextPtr & context, bool is_recursive_with) const
 {
     auto list_node = std::make_shared<ListNode>();
 
@@ -748,11 +770,23 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpressionList(const ASTPtr & expression
 
     for (auto & expression : expression_list_typed.children)
     {
-        auto expression_node = buildExpression(expression, context);
+        const auto * with_element = is_recursive_with ? expression->as<ASTWithElement>() : nullptr;
+        auto expression_node = with_element ? buildWithElement(*with_element, context, /*is_recursive=*/ true) : buildExpression(expression, context);
         list_node->getNodes().push_back(std::move(expression_node));
     }
 
     return list_node;
+}
+
+QueryTreeNodePtr QueryTreeBuilder::buildWithElement(const ASTWithElement & with_element, const ContextPtr & context, bool is_recursive) const
+{
+    auto with_element_subquery = with_element.subquery->as<ASTSubquery &>().children.at(0);
+    CommonTableExpressionData cte_data = {
+        .cte_name = with_element.name,
+        .is_materialized = with_element.is_materialized,
+        .is_recursive = is_recursive,
+    };
+    return buildSelectWithUnionExpression(with_element_subquery, true /*is_subquery*/, cte_data /*cte_data*/, with_element.aliases /*aliases*/, context);
 }
 
 QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, const ContextPtr & context) const
@@ -881,14 +915,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     }
     else if (const auto * with_element = expression->as<ASTWithElement>())
     {
-        auto with_element_subquery = with_element->subquery->as<ASTSubquery &>().children.at(0);
-        CommonTableExpressionData cte_data = {
-            .cte_name = with_element->name,
-            .is_materialized = with_element->is_materialized,
-        };
-        auto query_node = buildSelectWithUnionExpression(with_element_subquery, true /*is_subquery*/, cte_data /*cte_data*/, with_element->aliases /*aliases*/, context);
-
-        result = std::move(query_node);
+        result = buildWithElement(*with_element, context, /*is_recursive=*/ false);
     }
     else if (const auto * columns_regexp_matcher = expression->as<ASTColumnsRegexpMatcher>())
     {
