@@ -470,6 +470,9 @@ private:
       * that is not executed: it is an exception, see `checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted`.
       *
       * If the query is executed, the scalar subqueries have their values, and there is no such restriction.
+      *
+      * The flags are never reset, and the exception is not one of those that an unreachable argument of `if`
+      * or `multiIf` is allowed to have: with a placeholder as the condition, the argument only looks unreachable.
       */
     bool static_if_was_resolved = false;
     bool subquery_was_not_executed = false;

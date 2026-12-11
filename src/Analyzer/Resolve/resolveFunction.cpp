@@ -1773,6 +1773,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     false /*allow_table_expression*/,
                     false /*ignore_alias*/,
                     allow_niladic_functions);
+                /// An exception about `staticIf` along with a subquery that is not executed can be handled
+                /// inside the expression as an invalid unreachable argument of `if`. It means that the type
+                /// is not known without execution: the exception here declines the optimization as well.
+                type_inference_analyzer.checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(type_inference_scope);
                 type_inference_succeeded = !type_inference_analyzer.early_short_circuit_type_inference_failed;
 
                 /// Post-resolution safety is also speculative: an unfamiliar non-expression
@@ -2028,6 +2032,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// sits in a statically unreachable branch of `if`.
                 if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
                     throw;
+                /// The same for the restriction of `staticIf`: in an analysis without execution, the condition
+                /// can be a placeholder of a scalar subquery, and the argument that looks unreachable here
+                /// is the one that the executed query calculates. If the restriction was not an exception,
+                /// the type of the other argument would become the type of the whole expression.
+                checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
                 apply_constant_if_optimization = true;
             }
 
@@ -2165,6 +2174,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         /// must not be swallowed by dead-branch folding.
                         if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
                             throw;
+                        /// And the restriction of `staticIf`, for the same reason as in the `if` special case.
+                        checkStaticIfIsNotUsedWithSubqueryThatIsNotExecuted(scope);
                         apply_constant_multi_if_optimization = true;
                     }
                 }
