@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/validateGroupByKeyType.h>
@@ -323,7 +324,7 @@ void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
             /// For GROUPING SETS with multiple groups we always add virtual __grouping_set column
             /// With set number, which is used as an additional key at the stage of merging aggregating data.
             if (group_by_kind != GroupByKind::ORDINARY)
-                aggregated_columns.emplace_back("__grouping_set", std::make_shared<DataTypeUInt64>());
+                aggregated_columns.emplace_back("__grouping_set", make_intrusive<DataTypeUInt64>());
 
             for (ssize_t i = 0; i < static_cast<ssize_t>(group_asts.size()); ++i)
             {
@@ -596,6 +597,9 @@ void ExpressionAnalyzer::makeAggregateDescriptions(ActionsDAG & actions, Aggrega
         aggregate.parameters = (node.parameters) ? getAggregateFunctionParametersArray(node.parameters, "", getContext()) : Array();
         aggregate.function
             = AggregateFunctionFactory::instance().get(node.name, node.getNullsAction(), types, aggregate.parameters, properties);
+        /// Not for stored definitions (TTL, projections), see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
+        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
+            aggregate.function->checkAllowedBySettings(getContext()->getSettingsRef());
 
         descriptions.push_back(aggregate);
     }
@@ -729,16 +733,20 @@ void ExpressionAnalyzer::makeWindowDescriptionFromAST(const Context & context_,
 
     if (definition.frame_end_type == WindowFrame::BoundaryType::Offset)
     {
-        auto [value, _] = evaluateConstantExpression(definition.frame_end_offset,
+        auto [value, value_type] = evaluateConstantExpression(definition.frame_end_offset,
             context_.shared_from_this());
         desc.frame.end_offset = value;
+        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(removeNullable(value_type).get()))
+            desc.frame.end_offset_interval_kind = interval_type->getKind();
     }
 
     if (definition.frame_begin_type == WindowFrame::BoundaryType::Offset)
     {
-        auto [value, _] = evaluateConstantExpression(definition.frame_begin_offset,
+        auto [value, value_type] = evaluateConstantExpression(definition.frame_begin_offset,
             context_.shared_from_this());
         desc.frame.begin_offset = value;
+        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(removeNullable(value_type).get()))
+            desc.frame.begin_offset_interval_kind = interval_type->getKind();
     }
 
     desc.checkValid();
@@ -838,8 +846,7 @@ void ExpressionAnalyzer::makeWindowDescriptions(ActionsDAG & actions)
                 function_node.getNullsAction(),
                 window_function.argument_types,
                 window_function.function_parameters,
-                properties,
-                AggregateFunctionStateVariant::Window);
+                properties);
         }
 
         // Find the window corresponding to this function. It may be either

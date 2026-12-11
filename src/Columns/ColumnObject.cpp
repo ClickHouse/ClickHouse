@@ -32,12 +32,6 @@ namespace ErrorCodes
 namespace
 {
 
-const FormatSettings & getFormatSettings()
-{
-    static thread_local const FormatSettings settings;
-    return settings;
-}
-
 template <typename Container, typename Compare>
 void sortAndKeepTop(Container & container, size_t limit, Compare compare)
 {
@@ -332,7 +326,7 @@ Field ColumnObject::operator[](size_t n) const
         auto value_data = shared_values->getDataAt(i);
         ReadBufferFromMemory buf(value_data);
         Field value;
-        getDynamicSerialization()->deserializeBinary(value, buf, getFormatSettings());
+        getDynamicSerialization()->deserializeBinary(value, buf, getDefaultFormatSettings());
         object[path] = value;
     }
 
@@ -418,7 +412,7 @@ void ColumnObject::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t 
             }
 
             const auto column = decoded_type->createColumn();
-            decoded_type->getDefaultSerialization()->deserializeBinary(*column, buf, getFormatSettings());
+            decoded_type->getDefaultSerialization()->deserializeBinary(*column, buf, getDefaultFormatSettings());
 
             column->getValueNameImpl(name_buf, 0, options);
         }
@@ -681,7 +675,7 @@ void ColumnObject::insert(const Field & x)
             auto & shared_data_values_chars = shared_data_values->getChars();
             {
                 WriteBufferFromVector<ColumnString::Chars> value_buf(shared_data_values_chars, AppendModeTag());
-                getDynamicSerialization()->serializeBinary(value_field, value_buf, getFormatSettings());
+                getDynamicSerialization()->serializeBinary(value_field, value_buf, getDefaultFormatSettings());
             }
             shared_data_values->getOffsets().push_back(shared_data_values_chars.size());
         }
@@ -778,7 +772,7 @@ bool ColumnObject::tryInsert(const Field & x)
         else if (!value_field.isNull())
         {
             WriteBufferFromOwnString value_buf;
-            getDynamicSerialization()->serializeBinary(value_field, value_buf, getFormatSettings());
+            getDynamicSerialization()->serializeBinary(value_field, value_buf, getDefaultFormatSettings());
             shared_data_paths->insertData(path.data(), path.size());
             shared_data_values->insertData(value_buf.str().data(), value_buf.str().size());
         }
@@ -901,8 +895,10 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
     std::sort(src_dynamic_paths_for_shared_data.begin(), src_dynamic_paths_for_shared_data.end());
 
     /// Check if src object doesn't have any paths in shared data in specified range.
-    const auto & src_shared_data_offsets = src_object_column.getSharedDataOffsets();
-    if (src_shared_data_offsets[static_cast<ssize_t>(start) - 1] == src_shared_data_offsets[static_cast<ssize_t>(start) + length - 1])
+    /// The offsets of the source are not kept in a variable across the insertion,
+    /// because the source can be this column, and then the insertion moves them.
+    if (auto src_shared_data_offsets = src_object_column.getSharedDataOffsets();
+        src_shared_data_offsets[static_cast<ssize_t>(start) - 1] == src_shared_data_offsets[static_cast<ssize_t>(start) + length - 1])
     {
         size_t current_size = size();
 
@@ -944,6 +940,7 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
         size_t current_size = shared_data_offsets.size();
         /// Use separate index to iterate over sorted src_dynamic_paths_for_shared_data.
         size_t src_dynamic_paths_for_shared_data_index = 0;
+        auto src_shared_data_offsets = src_object_column.getSharedDataOffsets();
         size_t offset = src_shared_data_offsets[static_cast<ssize_t>(row) - 1];
         size_t end = src_shared_data_offsets[row];
         for (size_t i = offset; i != end; ++i)
@@ -1009,7 +1006,7 @@ void ColumnObject::serializePathAndValueIntoSharedData(ColumnString * shared_dat
     auto & shared_data_values_chars = shared_data_values->getChars();
     {
         WriteBufferFromVector<ColumnString::Chars> value_buf(shared_data_values_chars, AppendModeTag());
-        getDynamicSerialization()->serializeBinary(column, n, value_buf, getFormatSettings());
+        getDynamicSerialization()->serializeBinary(column, n, value_buf, getDefaultFormatSettings());
     }
     shared_data_values->getOffsets().push_back(shared_data_values_chars.size());
 }
@@ -1018,7 +1015,7 @@ void ColumnObject::deserializeValueFromSharedData(const ColumnString * shared_da
 {
     auto value_data = shared_data_values->getDataAt(n);
     ReadBufferFromMemory buf(value_data);
-    getDynamicSerialization()->deserializeBinary(column, buf, getFormatSettings());
+    getDynamicSerialization()->deserializeBinary(column, buf, getDefaultFormatSettings());
 }
 
 void ColumnObject::insertDefault()
@@ -1197,7 +1194,7 @@ void ColumnObject::serializeDynamicPathsAndSharedDataIntoArena(size_t n, Arena &
             if (!dynamic_column->isNullAt(n))
             {
                 WriteBufferFromOwnString buf;
-                getDynamicSerialization()->serializeBinary(*dynamic_column, n, buf, getFormatSettings());
+                getDynamicSerialization()->serializeBinary(*dynamic_column, n, buf, getDefaultFormatSettings());
                 serializePathAndValueIntoArena(arena, begin, std::string_view(*dynamic_paths_it), buf.str(), res);
             }
             ++dynamic_paths_it;
@@ -1212,7 +1209,7 @@ void ColumnObject::serializeDynamicPathsAndSharedDataIntoArena(size_t n, Arena &
         if (!dynamic_column->isNullAt(n))
         {
             WriteBufferFromOwnString buf;
-            getDynamicSerialization()->serializeBinary(*dynamic_column, n, buf, getFormatSettings());
+            getDynamicSerialization()->serializeBinary(*dynamic_column, n, buf, getDefaultFormatSettings());
             serializePathAndValueIntoArena(arena, begin, std::string_view(*dynamic_paths_it), buf.str(), res);
         }
     }
@@ -1265,6 +1262,12 @@ void ColumnObject::deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in
         /// Deserialize binary value and try to insert it to dynamic paths or shared data.
         size_t value_size = 0;
         readBinaryLittleEndian<size_t>(value_size, in);
+        if (in.available() < value_size)
+            throw Exception(
+                ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF,
+                "Attempt to read {} bytes for the value size, but only {} bytes are available",
+                value_size,
+                in.available());
 
         /// `serializeDynamicPathsAndSharedDataIntoArena` writes every path of a row once. A path repeated
         /// in the row would get several values in a column of a dynamic path, or break the order of shared data.
@@ -1272,28 +1275,34 @@ void ColumnObject::deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in
         if (typed_paths.contains(path))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Typed path '{}' in dynamic paths of a serialized value of JSON column", path);
 
+        /// The value takes exactly `value_size` bytes, as written by `serializeDynamicPathsAndSharedDataIntoArena`.
+        auto deserialize_dynamic_value = [&](IColumn & column)
+        {
+            const size_t value_start = in.count();
+            getDynamicSerialization()->deserializeBinary(column, in, getDefaultFormatSettings());
+            const size_t read_size = in.count() - value_start;
+            if (read_size != value_size)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The value of path '{}' in a serialized value of JSON column has {} bytes, but its size is {}",
+                    path, read_size, value_size);
+        };
+
         /// Check if we have this path in dynamic paths.
         if (auto dynamic_it = dynamic_paths.find(path); dynamic_it != dynamic_paths.end())
         {
             if (dynamic_it->second->size() != current_size)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Duplicate path '{}' in a serialized value of JSON column", path);
-            getDynamicSerialization()->deserializeBinary(*dynamic_it->second, in, getFormatSettings());
+            deserialize_dynamic_value(*dynamic_it->second);
         }
         /// Try to add a new dynamic path.
         else if (auto * dynamic_path_column = tryToAddNewDynamicPath(path))
         {
-            getDynamicSerialization()->deserializeBinary(*dynamic_path_column, in, getFormatSettings());
+            deserialize_dynamic_value(*dynamic_path_column);
         }
         /// Limit on dynamic paths is reached, add this path to shared data.
         /// Serialized paths are sorted, so we can insert right away.
         else
         {
-            if (in.available() < value_size)
-                throw Exception(
-                    ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF,
-                    "Attempt to read {} bytes for the value size, but only {} bytes are available",
-                    value_size,
-                    in.available());
             if (shared_data_paths->size() > shared_data_row_start && shared_data_paths->getDataAt(shared_data_paths->size() - 1) >= path)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "Paths of a serialized value of JSON column are not sorted or have duplicates (at path '{}')", path);
@@ -1371,7 +1380,7 @@ void ColumnObject::updateHashWithValue(size_t n, SipHash & hash) const
         auto type_name = value_type->getName();
         ColumnDynamic::updateHashWithTypeName(hash, type_name);
         auto tmp_column = value_type->createColumn();
-        getDataTypesCache().getSerialization(type_name, value_type)->deserializeBinary(*tmp_column, buf, getFormatSettings());
+        getDataTypesCache().getSerialization(type_name, value_type)->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
         tmp_column->updateHashWithValue(0, hash);
     }
 
@@ -1485,7 +1494,7 @@ void ColumnObject::updateHashFast(SipHash & hash) const
     shared_data->updateHashFast(hash);
 }
 
-ColumnPtr ColumnObject::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnObject::filter(FilterView filt, ssize_t result_size_hint) const
 {
     /// The columns below are freshly created here and nobody else references them, so
     /// `IColumn::mutate` on an rvalue only detaches them without copying. Passing them to the
@@ -1505,7 +1514,7 @@ ColumnPtr ColumnObject::filter(const Filter & filt, ssize_t result_size_hint) co
     return ColumnObject::create(std::move(filtered_typed_paths), std::move(filtered_dynamic_paths), std::move(filtered_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
 }
 
-void ColumnObject::filter(const Filter & filt)
+void ColumnObject::filter(FilterView filt)
 {
     for (auto & [path, column] : typed_paths)
         column->assumeMutable()->filter(filt);
@@ -1518,7 +1527,7 @@ void ColumnObject::filter(const Filter & filt)
     statistics.reset();
 }
 
-void ColumnObject::expand(const Filter & mask, bool inverted)
+void ColumnObject::expand(FilterView mask, bool inverted)
 {
     for (auto & [_, column] : typed_paths)
         column->expand(mask, inverted);
@@ -1527,7 +1536,7 @@ void ColumnObject::expand(const Filter & mask, bool inverted)
     shared_data->expand(mask, inverted);
 }
 
-ColumnPtr ColumnObject::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnObject::permute(PermutationView perm, size_t limit) const
 {
     /// See the comment in `filter`: these columns are exclusively owned here, so `IColumn::mutate`
     /// on an rvalue is free, while the `const ColumnPtr &` overload of `create` would deep copy them.
@@ -1563,7 +1572,7 @@ ColumnPtr ColumnObject::index(const IColumn & indexes, size_t limit) const
     return ColumnObject::create(std::move(indexed_typed_paths), std::move(indexed_dynamic_paths), std::move(indexed_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
 }
 
-ColumnPtr ColumnObject::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnObject::replicate(OffsetsView replicate_offsets) const
 {
     /// See the comment in `filter`: these columns are exclusively owned here, so `IColumn::mutate`
     /// on an rvalue is free, while the `const ColumnPtr &` overload of `create` would deep copy them.
@@ -1581,7 +1590,7 @@ ColumnPtr ColumnObject::replicate(const Offsets & replicate_offsets) const
     return ColumnObject::create(std::move(replicated_typed_paths), std::move(replicated_dynamic_paths), std::move(replicated_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnObject::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnObject::scatter(size_t num_columns, SelectorView selector) const
 {
     VectorWithMemoryTracking<UnorderedMapWithMemoryTracking<String, MutableColumnPtr>> scattered_typed_paths(num_columns);
     for (auto & typed_paths_ : scattered_typed_paths)
@@ -2440,7 +2449,7 @@ void ColumnObject::fillPathColumnFromSharedData(IColumn & path_column, std::stri
         {
             auto value_data = shared_data_values.getDataAt(lower_bound_path_index);
             ReadBufferFromMemory buf(value_data);
-            dynamic_serialization->deserializeBinary(path_column, buf, getFormatSettings());
+            dynamic_serialization->deserializeBinary(path_column, buf, getDefaultFormatSettings());
         }
         else
         {
@@ -2610,7 +2619,7 @@ void ColumnObject::SortedPathsIterator::serializeCurrentValueBinary(
     {
         const auto & dynamic_col = assert_cast<const ColumnDynamic &>(
             *column_object.dynamic_paths.find(*dynamic_paths_it)->second);
-        getDynamicSerialization()->serializeBinary(dynamic_col, row, buf, getFormatSettings());
+        getDynamicSerialization()->serializeBinary(dynamic_col, row, buf, getDefaultFormatSettings());
         return;
     }
 
@@ -2625,7 +2634,7 @@ void ColumnObject::SortedPathsIterator::serializeCurrentValueBinary(
 
     /// Write the value bare — no type tag — so the blob can be deserialized
     /// directly with the same serialization.
-    ser_it->second->serializeBinary(col, row, buf, getFormatSettings());
+    ser_it->second->serializeBinary(col, row, buf, getDefaultFormatSettings());
 }
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
