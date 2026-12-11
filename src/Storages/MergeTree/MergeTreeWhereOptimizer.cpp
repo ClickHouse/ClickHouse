@@ -154,6 +154,19 @@ NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_sna
 namespace
 {
 
+/// `Collapsing` and `VersionedCollapsing` cancel rows, `Replacing` with an is-deleted column hides deleted rows,
+/// so `FINAL` can remove all rows of a sorting key value. The other engines keep at least one row of every key.
+bool finalCanDropAllRowsOfKey(const StorageSnapshotPtr & storage_snapshot)
+{
+    const auto * data = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage);
+    if (!data)
+        return false;
+    const auto & params = data->merging_params;
+    return params.mode == MergeTreeData::MergingParams::Collapsing
+        || params.mode == MergeTreeData::MergingParams::VersionedCollapsing
+        || !params.is_deleted_column.empty();
+}
+
 bool isReadByTopKFilterOnly(const RPNBuilderTreeNode & conjunct, const NameSet & columns, const String & top_k_filter_column)
 {
     return !top_k_filter_column.empty() && columns.size() == 1 && *columns.begin() == top_k_filter_column
@@ -176,6 +189,7 @@ MergeTreeWhereOptimizer::MergeTreeWhereOptimizer(
     , supported_columns{supported_columns_}
     , supported_columns_include_subcolumns{supported_columns_include_subcolumns_}
     , sorting_key_names{getSortingKeyNamesSafeBeforeFinal(storage_snapshot)}
+    , final_can_drop_all_rows_of_key{finalCanDropAllRowsOfKey(storage_snapshot)}
     , primary_key_names_positions(fillNamesPositions(storage_snapshot->metadata->getPrimaryKey().column_names))
     , storage_metadata(storage_snapshot->metadata)
     , log{log_}
@@ -675,7 +689,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             && !cannotBeMoved(conjunct, where_optimizer_context)
             /// When use final, do not take into consideration the conditions with non-sorting keys. Because final select
             /// need to use all sorting keys, it will cause correctness issues if we filter other columns before final merge.
-            && (!where_optimizer_context.is_final || isDeterministicExpressionOverSortingKey(conjunct, where_optimizer_context.context))
+            && (!where_optimizer_context.is_final || canBeEvaluatedBeforeFinal(conjunct, where_optimizer_context.context))
             /// Some identifiers can unable to support PREWHERE (usually because of different types in Merge engine)
             && columnsSupportPrewhere(info.columns)
             /// Do not move conditions involving all queried columns,
@@ -924,7 +938,7 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
                 !has_invalid_column
                 && !columns.empty()
                 && !cannotBeMoved(conjunct, where_optimizer_context)
-                && (!where_optimizer_context.is_final || isDeterministicExpressionOverSortingKey(conjunct, where_optimizer_context.context))
+                && (!where_optimizer_context.is_final || canBeEvaluatedBeforeFinal(conjunct, where_optimizer_context.context))
                 && columnsSupportPrewhere(columns)
                 && (columns.size() < queried_columns.size()
                     || isReadByTopKFilterOnly(conjunct, columns, where_optimizer_context.top_k_filter_column)
@@ -1303,6 +1317,18 @@ bool MergeTreeWhereOptimizer::isDeterministicExpressionOverSortingKey(const RPNB
     }
 
     return node.isConstant() || sorting_key_names.contains(node.getColumnName());
+}
+
+bool MergeTreeWhereOptimizer::canBeEvaluatedBeforeFinal(const RPNBuilderTreeNode & node, const ContextPtr & context) const
+{
+    if (!isDeterministicExpressionOverSortingKey(node, context))
+        return false;
+    if (!final_can_drop_all_rows_of_key)
+        return true;
+
+    /// PREWHERE also runs on the rows of keys that `FINAL` removes, so the condition must not throw there
+    const auto * dag_node = node.getDAGNode();
+    return dag_node && prewhereConditionCannotThrow(dag_node);
 }
 
 bool MergeTreeWhereOptimizer::isSortingKey(const String & column_name) const
