@@ -406,8 +406,8 @@ void IcebergWriteSession::readLatestMetadata()
             filename_generator.setDataLocation(properties->getValue<String>("write.data.path"));
     }
 
-    partition_spec_id = metadata->getValue<Int64>(Iceberg::f_default_spec_id);
-    auto partitions_specs = metadata->getArray(Iceberg::f_partition_specs);
+    partititon_spec = Iceberg::getDefaultPartitionSpec(metadata);
+    partition_spec_id = partititon_spec->getValue<Int64>(Iceberg::f_spec_id);
 
     sort_description = Iceberg::getSortingKeyDescriptionFromMetadata(metadata, sample_block->getNamesAndTypesList(), context, &sort_order_description);
     /// Files sorted by a key ClickHouse orders differently from Iceberg are sorted but not tagged.
@@ -419,17 +419,8 @@ void IcebergWriteSession::readLatestMetadata()
         sortBlockByKeyDescription(extended_block_for_sorting, sort_description, sort_order_description, context);
     header_with_sort_columns = std::make_shared<const Block>(std::move(extended_block_for_sorting));
 
-    for (size_t i = 0; i < partitions_specs->size(); ++i)
-    {
-        auto current_partition_spec = partitions_specs->getObject(static_cast<UInt32>(i));
-        if (current_partition_spec->getValue<Int64>(Iceberg::f_spec_id) == partition_spec_id)
-        {
-            partititon_spec = current_partition_spec;
-            if (current_partition_spec->getArray(Iceberg::f_fields)->size() > 0)
-                partitioner = ChunkPartitioner(current_partition_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, header_with_sort_columns);
-            break;
-        }
-    }
+    if (partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
+        partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, header_with_sort_columns);
 
     write_column_sketches = shouldWriteIcebergTableStatisticsNdv(context, catalog);
 }
@@ -922,7 +913,7 @@ Iceberg::Manifest IcebergWriteSession::createManifest()
         Iceberg::ManifestPartitioning{
             .spec_id = partition_spec_id,
             .spec = partititon_spec,
-            .columns = partitioner ? partitioner->getColumns() : std::vector<String>{},
+            .columns = partitioner ? partitioner->getPartitionFieldNames() : std::vector<String>{},
             .types = partitioner ? partitioner->getResultTypes() : DataTypes{}},
         write_format,
         sample_block,
@@ -1211,12 +1202,14 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     if (compaction_searcher)
                     {
                         const auto schema_id = static_cast<Int32>(current_schema_id);
+                        const auto table_format_version = metadata->getValue<Int32>(Iceberg::f_format_version);
                         const auto manifests_to_merge = compaction_searcher->getManifestsForMerge(
                             partition_key,
                             [&](const ManifestFileCacheKey & candidate)
                             {
                                 return Iceberg::readManifestIfMergeable(
-                                    candidate, partition_key, schema_id, write_format, persistent_table_components, object_storage, context);
+                                    candidate, partition_key, schema_id, table_format_version, write_format, persistent_table_components,
+                                    object_storage, context);
                             });
                         Iceberg::mergeManifests(manifest, manifests_to_merge);
                         for (const auto & merged_manifest : manifests_to_merge)
