@@ -1101,7 +1101,7 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
     return false;
 }
 
-[[maybe_unused]] static void validateWatermarkSettings(
+static void validateWatermarkSettings(
     const WatermarkSettings & watermark,
     const StorageSnapshotPtr & storage_snapshot,
     IdentifierResolveScope & scope)
@@ -1147,7 +1147,7 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
             "WATERMARK expression is computed for each row, so it cannot contain aggregate functions, window functions or arrayJoin");
 }
 
-[[maybe_unused]] static void validateWindowSettings(
+static void validateWindowSettings(
     const StreamSettings & stream_settings,
     const StorageSnapshotPtr & storage_snapshot)
 {
