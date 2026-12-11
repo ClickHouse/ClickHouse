@@ -3,14 +3,14 @@
 #include <DataTypes/IDataType_fwd.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 
-#include <absl/functional/function_ref.h>
-
 namespace DB
 {
 
 class SerializationArray final : public SimpleTextSerialization
 {
 private:
+    static void restoreArrayAfterFailedRead(IColumn & column, size_t initial_size);
+
     SerializationPtr nested;
     /// Used only for the defaults of null elements. Not part of the pool key: the key of the nested serialization already
     /// determines the default of its type.
@@ -100,7 +100,21 @@ public:
     static bool deserializeOffsetsBinaryBulk(IColumn & offsets_column, size_t limit, DeserializeBinaryBulkSettings & settings, SubstreamsCache * cache);
     static size_t deserializeOffsetsBinaryBulkAndGetNestedLimit(IColumn & offsets_column, size_t limit, DeserializeBinaryBulkSettings & settings, SubstreamsCache * cache);
 
-    static void readArraySafe(IColumn & column, absl::FunctionRef<void()> read_func);
+    /// Calls `read_func`, which appends one array to `column`, and removes what it appended if it throws.
+    template <typename ReadFunc>
+    static void readArraySafe(IColumn & column, ReadFunc && read_func)
+    {
+        const size_t initial_size = column.size();
+        try
+        {
+            read_func();
+        }
+        catch (...)
+        {
+            restoreArrayAfterFailedRead(column, initial_size);
+            throw;
+        }
+    }
 
     struct SubcolumnCreator : public ISubcolumnCreator
     {
