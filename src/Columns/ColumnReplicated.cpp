@@ -3,10 +3,16 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnReplicated.h>
 #include <Common/HashTable/HashMap.h>
+#include <Common/ProfileEvents.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
+
+namespace ProfileEvents
+{
+    extern const Event ReplicatedColumnsRepeatedRowsSkipped;
+}
 
 namespace DB
 {
@@ -311,9 +317,6 @@ ColumnPtr convertToFullColumnArray(const ColumnArray & src, const IColumn & row_
 
 }
 
-/// The generic index path (nested_column->index()) builds a UInt64 index per nested element which is inefficient for nested ColumnArray.
-/// For ColumnArray, the convertToFullColumnArray is called instead, so each array is copied once per row instead of per-element
-/// Range copying pays one virtual call to insertRangeFrom per row; the generic path pays 8 bytes of scratch memory and one write element
 ColumnPtr ColumnReplicated::getUsedValues(size_t start, size_t length) const
 {
     auto used = indexes.getUsedRows(start, start + length, nested_column->size());
@@ -322,6 +325,9 @@ ColumnPtr ColumnReplicated::getUsedValues(size_t start, size_t length) const
     return nested_column->index(*used.rows, 0);
 }
 
+/// The generic index path (nested_column->index()) builds a UInt64 index per nested element which is inefficient for nested ColumnArray.
+/// For ColumnArray, the convertToFullColumnArray is called instead, so each array is copied once per row instead of per-element
+/// Range copying pays one virtual call to insertRangeFrom per row; the generic path pays 8 bytes of scratch memory and one write element
 ColumnPtr ColumnReplicated::convertToFullColumnIfReplicated() const
 {
     if (const auto * src_array = typeid_cast<const ColumnArray *>(nested_column.get()))
@@ -956,6 +962,77 @@ void transformColumnsWithSharedIndex(
         transform,
         [&](ColumnPtr & col) { col = transform(col); },
         positions);
+}
+
+std::optional<ReplicatedRowsGroups> groupRowsOfReplicatedColumns(const Columns & columns, size_t num_rows, std::span<const size_t> key_positions)
+{
+    /// The groups are numbered with 32 bits.
+    if (num_rows == 0 || num_rows >= std::numeric_limits<UInt32>::max())
+        return {};
+
+    const ColumnReplicated * replicated = nullptr;
+    for (size_t position : key_positions)
+    {
+        const IColumn & column = *columns[position];
+        if (isColumnConst(column))
+            continue;
+
+        const auto * replicated_key = typeid_cast<const ColumnReplicated *>(&column);
+        if (!replicated_key)
+            return {};
+        if (replicated && replicated->getIndexesColumn().get() != replicated_key->getIndexesColumn().get())
+            return {};
+        replicated = replicated_key;
+    }
+
+    if (!replicated)
+        return {};
+
+    chassert(replicated->size() == num_rows);
+
+    ReplicatedRowsGroups groups;
+    const auto used = replicated->getIndexes().getUsedRows(0, num_rows, replicated->getNestedColumn()->size(), &groups.group_of_row);
+    groups.num_groups = used.rows->size();
+    return groups;
+}
+
+size_t filterRowsOfGroups(Columns & columns, const ReplicatedRowsGroups & groups, UInt64 max_rows_in_group)
+{
+    const size_t num_rows = groups.group_of_row.size();
+    const UInt32 * group_of_row = groups.group_of_row.data();
+
+    IColumn::Filter filter(num_rows);
+    size_t rows_left = 0;
+
+    if (max_rows_in_group == 1)
+    {
+        /// The first row of a group is the row of the next group that was not seen yet.
+        UInt32 next_group = 0;
+        for (size_t i = 0; i < num_rows; ++i)
+        {
+            const bool is_first = group_of_row[i] == next_group;
+            filter[i] = is_first;
+            next_group += is_first;
+        }
+        rows_left = groups.num_groups;
+    }
+    else
+    {
+        PaddedPODArray<UInt32> rows_in_group(groups.num_groups, 0);
+        for (size_t i = 0; i < num_rows; ++i)
+        {
+            const bool is_kept = rows_in_group[group_of_row[i]]++ < max_rows_in_group;
+            filter[i] = is_kept;
+            rows_left += is_kept;
+        }
+    }
+
+    if (rows_left == num_rows)
+        return num_rows;
+
+    transformColumnsWithSharedIndex(columns, [&](const ColumnPtr & column) { return column->filter(filter, rows_left); });
+    ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, num_rows - rows_left);
+    return rows_left;
 }
 
 namespace
