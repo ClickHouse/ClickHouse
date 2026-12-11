@@ -14,7 +14,7 @@ metadata="s3('$s3_url/.backup', 'test', 'testtest', 'LineAsString')"
 
 db=$CLICKHOUSE_DATABASE
 $CLICKHOUSE_CLIENT -m -q "
-    CREATE TABLE $db.t (x UInt64) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE $db.t (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_full_part_storage = 0, min_bytes_for_full_part_storage_on_object_storage = 0;
     INSERT INTO $db.t SELECT number FROM numbers(10);
 "
 $CLICKHOUSE_CLIENT -q "BACKUP TABLE $db.t TO $s3_location FORMAT Null"
