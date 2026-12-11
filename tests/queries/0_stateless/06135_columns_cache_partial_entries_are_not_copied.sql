@@ -32,12 +32,12 @@ CREATE TABLE t_cc_slices_wide
     sp UInt64
 )
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 128, index_granularity_bytes = '1G', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+SETTINGS index_granularity = 32, index_granularity_bytes = '1G', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     ratio_of_defaults_for_sparse_serialization = 0.9;
 
 CREATE TABLE t_cc_slices_compact AS t_cc_slices_wide
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 128, index_granularity_bytes = '1G', min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000000,
+SETTINGS index_granularity = 256, index_granularity_bytes = '1G', min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000000,
     ratio_of_defaults_for_sparse_serialization = 0.9;
 
 CREATE TABLE t_cc_slices_copy AS t_cc_slices_wide ENGINE = MergeTree ORDER BY k;
@@ -47,7 +47,10 @@ CREATE TABLE t_cc_slices_fixed (k UInt64, n UInt32, f1 FixedString(100), f2 Fixe
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, index_granularity_bytes = '1G', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
--- 625 granules of 128 rows: a stripe of the columns cache is 256 granules, so there are two whole stripes and a part of one.
+-- A stripe of the columns cache is 256 granules. The wide part has 625 granules of 32 rows: two whole stripes and a part
+-- of one. The compact part has 79 granules of 256 rows, less than a stripe: an entry of the cache is the whole part,
+-- and the blocks of the reads below are parts of it. It has few granules because a compact part has a compressed block
+-- for every column of every granule, and the test has to be fast under sanitizers.
 INSERT INTO t_cc_slices_wide SELECT
     number,
     number % 1000,
@@ -55,7 +58,7 @@ INSERT INTO t_cc_slices_wide SELECT
     toFixedString(toString(number % 100000), 5),
     repeat(toString(number % 97), number % 5),
     if(number % 3 = 0, NULL, toString(number)),
-    if(number % 5 = 0, NULL, toInt64(number) - 40000),
+    if(number % 5 = 0, NULL, toInt64(number) - 10000),
     arrayMap(x -> toUInt16(x + number % 10), range(number % 4)),
     arrayMap(x -> if(x % 2 = 0, NULL, toString(x + number)), range(number % 3)),
     (number * 3, toString(number % 13)),
@@ -64,7 +67,7 @@ INSERT INTO t_cc_slices_wide SELECT
     if(number % 7 = 0, NULL, toString(number % 20)),
     multiIf(number % 3 = 0, NULL::Variant(String, UInt64), number % 3 = 1, toString(number)::Variant(String, UInt64), number::Variant(String, UInt64)),
     if(number % 100 = 0, number, 0)
-FROM numbers(80000);
+FROM numbers(20000);
 
 INSERT INTO t_cc_slices_compact SELECT * FROM t_cc_slices_wide SETTINGS use_columns_cache = 0;
 
@@ -81,52 +84,48 @@ SET enable_parallel_replicas = 0;
 -- The tests that ran before may have lowered the admission probability of the cache; dropping the cache resets it.
 SYSTEM DROP COLUMNS CACHE;
 
--- Every query below runs with the cache and without it.
+-- Every query below runs with the cache, on both tables, and without it on the wide one: the tables have the same rows.
 
 SELECT 'full scan';
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide;
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS use_columns_cache = 0;
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact;
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact SETTINGS use_columns_cache = 0;
 
 SELECT 'blocks smaller than a stripe';
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS max_block_size = 4096, log_comment = 'cc_slices_wide_blocks';
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS max_block_size = 4096, use_columns_cache = 0;
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact SETTINGS max_block_size = 4096, log_comment = 'cc_slices_compact_blocks';
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact SETTINGS max_block_size = 4096, use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS max_block_size = 1024, log_comment = 'cc_slices_wide_blocks';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide SETTINGS max_block_size = 1024, use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact SETTINGS max_block_size = 1024, log_comment = 'cc_slices_compact_blocks';
 
 SELECT 'a range inside a stripe';
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE k BETWEEN 40000 AND 50000 SETTINGS log_comment = 'cc_slices_wide_range';
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE k BETWEEN 40000 AND 50000 SETTINGS use_columns_cache = 0;
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact WHERE k BETWEEN 40000 AND 50000 SETTINGS log_comment = 'cc_slices_compact_range';
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact WHERE k BETWEEN 40000 AND 50000 SETTINGS use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE k BETWEEN 10000 AND 12500 SETTINGS log_comment = 'cc_slices_wide_range';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE k BETWEEN 10000 AND 12500 SETTINGS use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact WHERE k BETWEEN 10000 AND 12500 SETTINGS log_comment = 'cc_slices_compact_range';
 
 SELECT 'rows filtered in place';
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide PREWHERE n % 3 = 1 SETTINGS max_block_size = 8192, log_comment = 'cc_slices_wide_prewhere';
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide PREWHERE n % 3 = 1 SETTINGS max_block_size = 8192, use_columns_cache = 0;
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact PREWHERE n % 3 = 1 SETTINGS max_block_size = 8192, log_comment = 'cc_slices_compact_prewhere';
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact PREWHERE n % 3 = 1 SETTINGS max_block_size = 8192, use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide PREWHERE n % 3 = 1 SETTINGS max_block_size = 2048, log_comment = 'cc_slices_wide_prewhere';
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide PREWHERE n % 3 = 1 SETTINGS max_block_size = 2048, use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact PREWHERE n % 3 = 1 SETTINGS max_block_size = 2048, log_comment = 'cc_slices_compact_prewhere';
 
 SELECT 'rows filtered into new columns';
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE n % 3 = 1 AND length(s) > 2 SETTINGS max_block_size = 8192, optimize_move_to_prewhere = 0;
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE n % 3 = 1 AND length(s) > 2 SETTINGS max_block_size = 8192, optimize_move_to_prewhere = 0, use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE n % 3 = 1 AND length(s) > 2 SETTINGS max_block_size = 2048, optimize_move_to_prewhere = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE n % 3 = 1 AND length(s) > 2 SETTINGS max_block_size = 2048, optimize_move_to_prewhere = 0, use_columns_cache = 0;
 
 SELECT 'sorting';
-SELECT k, s, ns, a, ans, m, lcn, v FROM t_cc_slices_wide ORDER BY s DESC, k DESC LIMIT 3 SETTINGS max_block_size = 4096;
-SELECT k, s, ns, a, ans, m, lcn, v FROM t_cc_slices_wide ORDER BY s DESC, k DESC LIMIT 3 SETTINGS max_block_size = 4096, use_columns_cache = 0;
+SELECT k, s, ns, a, ans, m, lcn, v FROM t_cc_slices_wide ORDER BY s DESC, k DESC LIMIT 3 SETTINGS max_block_size = 1024;
+SELECT k, s, ns, a, ans, m, lcn, v FROM t_cc_slices_wide ORDER BY s DESC, k DESC LIMIT 3 SETTINGS max_block_size = 1024, use_columns_cache = 0;
 
 SELECT 'aggregation';
-SELECT lc, count(), sum(n), max(s), uniqExact(ns), sum(length(a)), sum(t.x), min(lcn) FROM t_cc_slices_compact GROUP BY lc ORDER BY lc LIMIT 3 SETTINGS max_block_size = 4096;
-SELECT lc, count(), sum(n), max(s), uniqExact(ns), sum(length(a)), sum(t.x), min(lcn) FROM t_cc_slices_compact GROUP BY lc ORDER BY lc LIMIT 3 SETTINGS max_block_size = 4096, use_columns_cache = 0;
+SELECT lc, count(), sum(n), max(s), uniqExact(ns), sum(length(a)), sum(t.x), min(lcn) FROM t_cc_slices_compact GROUP BY lc ORDER BY lc LIMIT 3 SETTINGS max_block_size = 1024;
+SELECT lc, count(), sum(n), max(s), uniqExact(ns), sum(length(a)), sum(t.x), min(lcn) FROM t_cc_slices_wide GROUP BY lc ORDER BY lc LIMIT 3 SETTINGS max_block_size = 1024, use_columns_cache = 0;
 
 -- The blocks of the read are squashed for the insertion: the rows of the next blocks are appended to the columns of the first one.
 SELECT 'appending to the columns of a block';
-INSERT INTO t_cc_slices_copy SELECT * FROM t_cc_slices_wide SETTINGS max_block_size = 4096, log_comment = 'cc_slices_wide_insert';
+INSERT INTO t_cc_slices_copy SELECT * FROM t_cc_slices_wide SETTINGS max_block_size = 1024, log_comment = 'cc_slices_wide_insert';
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_copy SETTINGS use_columns_cache = 0;
 TRUNCATE TABLE t_cc_slices_copy;
-INSERT INTO t_cc_slices_copy SELECT * FROM t_cc_slices_compact WHERE k % 2 = 1 SETTINGS max_block_size = 4096;
+INSERT INTO t_cc_slices_copy SELECT * FROM t_cc_slices_compact WHERE k % 2 = 1 SETTINGS max_block_size = 1024;
 SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_copy SETTINGS use_columns_cache = 0;
-SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_compact WHERE k % 2 = 1 SETTINGS use_columns_cache = 0;
+SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM t_cc_slices_wide WHERE k % 2 = 1 SETTINGS use_columns_cache = 0;
 
 -- What keeps the blocks of a read counts their memory: here it is the right side of a join, against `max_bytes_in_join`.
 -- A column that refers to the memory of a cached column counts the rows that it refers to, so the limit is reached
