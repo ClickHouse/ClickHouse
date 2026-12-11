@@ -107,6 +107,7 @@
     M(UniqueKeyBitmapRowsSkipped, "Number of rows filtered out by the UNIQUE KEY delete bitmap at row-level, before PREWHERE.", ValueType::Number) \
     M(UniqueKeyMutexHoldMicroseconds, "Total wall-clock time the per-partition UNIQUE KEY mutex was held across all acquisitions on this server (sum of hold-time microseconds).", ValueType::Microseconds) \
     M(UniqueKeyDedupProbes, "Number of new-row keys probed against existing parts on the UNIQUE KEY INSERT write-path.", ValueType::Number) \
+    M(UniqueKeyProbeKeysOutOfRange, "Number of keys the UNIQUE KEY probe skipped in a part because they lie outside the key range of its SST.", ValueType::Number) \
     M(UniqueKeyConflictOverwriteRows, "Number of new-row keys that superseded a live row in an existing part on the UNIQUE KEY INSERT write-path.", ValueType::Number) \
     M(UniqueKeyConflictIgnoredRows, "Number of incoming rows dropped by unique_key_conflict_action = ignore because the key was already live in the partition.", ValueType::Number) \
     M(UniqueKeyDeleteRows, "Number of rows marked dead by synchronous DELETE on UNIQUE KEY tables.", ValueType::Number) \
@@ -152,6 +153,7 @@
     M(IcebergManifestFilesReadBytes, "Total size of Iceberg manifest files read from storage.", ValueType::Bytes) \
     M(IcebergManifestFilesReadMicroseconds, "Total time spent reading and decoding Iceberg manifest files from storage.", ValueType::Microseconds) \
     M(IcebergManifestFileIteratorCreateMicroseconds, "Total time spent preparing Iceberg manifest files for iteration: parsing their partition spec and schema headers and checking the schema against the table metadata. It is paid for every manifest file in every query, also when the manifest file is served from the Iceberg metadata cache.", ValueType::Microseconds) \
+    M(IcebergCompactionRejectedByMemoryLimit, "Number of rounds of the background compaction of Iceberg tables that started no merges, because the memory usage of the background tasks was over `merges_mutations_memory_usage_soft_limit`.", ValueType::Number) \
     M(IcebergCompactionCleanupDeferredByReaders, "Number of outdated snapshots that the cleanup of an Iceberg table kept until a later run, because a query on this or another replica was still reading them.", ValueType::Number) \
     M(ObjectStorageSharedLeasesAcquired, "Number of shared leases of keys, such as Iceberg snapshots being read, written to object storage when a query of this server acquired a key that was not leased by the server yet.", ValueType::Number) \
     M(ObjectStorageSharedLeasesRenewed, "Number of shared leases rewritten in object storage by the renewal task while the queries of this server held the key.", ValueType::Number) \
@@ -192,6 +194,9 @@
     M(TextIndexPhraseCursorSearches, "Number of phrase searches that found their candidate rows with posting list cursors instead of intersecting bitmaps.", ValueType::Number) \
     M(TextIndexPhraseFallbacks, "Number of times a phrase query skipped the text index because the phrase was estimated to match more rows than 'text_index_hint_max_selectivity', and was evaluated on the column instead.", ValueType::Number) \
     M(TextIndexReadPostings, "Number of times a posting list has been read from the text index.", ValueType::Number) \
+    M(TextIndexDecodedArrayContainers, "Number of array containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk.", ValueType::Number) \
+    M(TextIndexDecodedBitsetContainers, "Number of bitset containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk.", ValueType::Number) \
+    M(TextIndexDecodedRunContainers, "Number of run containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk. A run container stores up to 65536 consecutive row ids as one range.", ValueType::Number) \
     M(TextIndexUsedEmbeddedPostings, "Number of times a posting list embedded in the dictionary has been used.", ValueType::Number) \
     M(TextIndexUseHint, "Number of index granules where a direct reading from the text index was added as hint and was used.", ValueType::Number) \
     M(TextIndexDiscardHint, "Number of index granules where a direct reading from the text index was added as hint and was discarded due to low selectivity.", ValueType::Number) \
@@ -482,12 +487,18 @@
     M(ZooKeeperOtherExceptions, "Number of exceptions while working with ZooKeeper other than ZooKeeperUserExceptions and ZooKeeperHardwareExceptions.", ValueType::Number) \
     M(ZooKeeperWaitMicroseconds, "Number of microseconds spent waiting for responses from ZooKeeper after creating a request, summed across all the requesting threads.", ValueType::Microseconds) \
     M(ZooKeeperBytesSent, "Number of bytes send over network while communicating with ZooKeeper.", ValueType::Bytes) \
+    M(ZooKeeperCoalescedRequests, "Number of ZooKeeper requests that were sent with the same flush of the socket as an earlier request, on a connection with pipelined requests.", ValueType::Number) \
     M(ZooKeeperBytesReceived, "Number of bytes received over network while communicating with ZooKeeper.", ValueType::Bytes) \
     \
     M(DistributedConnectionTries, "Total count of distributed connection attempts.", ValueType::Number) \
     M(DistributedConnectionUsable, "Total count of successful distributed connections to a usable server (with required table, but maybe stale).", ValueType::Number) \
     M(DistributedConnectionFailTry, "Total count when distributed connection fails with retry.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesRemoved, "Number of temporary files of distributed queries that were removed.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesRemovedByQuery, "Number of temporary files of distributed queries that a query removed itself, because the background removal was off or had too many files to remove.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesRemoveFailed, "Number of temporary files of distributed queries that could not be removed.", ValueType::Number) \
+    M(DistributedQueryTemporaryFilesNotRemovedAtShutdown, "Number of temporary files of distributed queries that waited for removal when the server stopped.", ValueType::Number) \
     M(DistributedConnectionMissingTable, "Number of times we rejected a replica from a distributed query, because it did not contain a table needed for the query.", ValueType::Number) \
+    M(ParallelReplicasExcludedReplicaWithChangedTableSchema, "Number of times a replica of plan-based parallel replicas was excluded from a query, because its table had a different schema from the one in the shipped plan.", ValueType::Number) \
     M(DistributedConnectionStaleReplica, "Number of times we rejected a replica from a distributed query, because some table needed for a query had replication lag higher than the configured threshold.", ValueType::Number) \
     M(DistributedConnectionSkipReadOnlyReplica, "Number of replicas skipped during INSERT into Distributed table due to replicas being read-only", ValueType::Number) \
     M(DistributedConnectionFailAtAll, "Total count when distributed connection fails after all retries finished.", ValueType::Number) \
@@ -504,12 +515,17 @@
     M(CompileExpressionsMicroseconds, "Total time spent for compilation of expressions to LLVM code.", ValueType::Microseconds) \
     M(CompileExpressionsBytes, "Number of bytes used for expressions compilation.", ValueType::Bytes) \
     M(CompileRegexpFunction, "Number of times a regular expression was JIT-compiled to machine code.", ValueType::Number) \
+    M(RegexpBitstreamRows, "Number of rows that `match` searched with a regular expression compiled to bit streams (setting `compile_regular_expressions_to_bitstreams`).", ValueType::Number) \
     \
     M(ExecuteShellCommand, "Number of shell command executions.", ValueType::Number) \
     \
     M(ExternalProcessingCompressedBytesTotal, "Number of compressed bytes written by external processing (sorting/aggregating/joining)", ValueType::Bytes) \
     M(ExternalProcessingUncompressedBytesTotal, "Amount of data (uncompressed, before compression) written by external processing (sorting/aggregating/joining)", ValueType::Bytes) \
     M(ExternalProcessingFilesTotal, "Number of files used by external processing (sorting/aggregating/joining)", ValueType::Number) \
+    M(ExternalProcessingFilesFallbackFromCache, "Number of files used by external processing that the filesystem cache had no space for, so the rest of the file was written to the volume of `tmp_policy`", ValueType::Number) \
+    M(ExternalProcessingCompressedBytesFallbackFromCache, "Number of compressed bytes written by external processing to the volume of `tmp_policy` because the filesystem cache had no space for them", ValueType::Bytes) \
+    M(ExternalProcessingIntermediateMerge, "Number of intermediate merges performed by external sorting, external DISTINCT and LIMIT BY, and partial merge JOIN. An intermediate merge combines several temporary files into one new temporary file when more files remain than the final merge accepts (`max_external_merge_fan_in` or `join_on_disk_max_files_to_merge`). The final merge is not counted.", ValueType::Number) \
+    M(ExternalProcessingIntermediateMergeInputs, "Total number of temporary files read by intermediate merges, summed over all intermediate merges. A file produced by one intermediate merge is counted again if a later intermediate merge reads it. Subtracting ExternalProcessingIntermediateMerge gives the number of files eliminated by intermediate merges.", ValueType::Number) \
     M(ExternalSortWritePart, "Number of times a temporary file was written to disk for sorting in external memory.", ValueType::Number) \
     M(ExternalSortMerge, "Number of times temporary files were merged for sorting in external memory.", ValueType::Number) \
     M(ExternalSortCompressedBytes, "Number of compressed bytes written for sorting in external memory.", ValueType::Bytes) \
@@ -555,6 +571,7 @@
     M(IcebergPartitionPrunedFiles, "Number of skipped files during Iceberg partition pruning", ValueType::Number) \
     M(IcebergPartitionPrunedManifestFiles, "Number of Iceberg manifest files skipped without being read, using the partition summaries of the manifest list", ValueType::Number) \
     M(IcebergTrivialCountOptimizationApplied, "Trivial count optimization applied while reading from Iceberg", ValueType::Number) \
+    M(IcebergMinMaxOptimizationApplied, "`min`, `max` and `count` aggregates of an Iceberg table answered from the column statistics in manifest files, without reading data files", ValueType::Number) \
     M(IcebergVersionHintUsed, "Number of times version-hint.text has been used.", ValueType::Number) \
     M(IcebergMinMaxIndexPrunedFiles, "Number of skipped files by using MinMax index in Iceberg", ValueType::Number) \
     M(IcebergRuntimeFilterPrunedFiles, "Number of Iceberg data files skipped because their manifest bounds cannot contain a key of a JOIN runtime filter", ValueType::Number) \
@@ -658,6 +675,8 @@
     M(GatheredColumns, "Number of columns gathered during the vertical stage of merges.", ValueType::Number) \
     M(MergedProjections, "Number of projections merged (not rebuilt) during MergeTree merges.", ValueType::Number) \
     M(RebuiltProjections, "Number of projections rebuilt from scratch during MergeTree merges.", ValueType::Number) \
+    M(MergedTextIndexes, "Number of text indexes merged (not rebuilt) during MergeTree merges.", ValueType::Number) \
+    M(RebuiltTextIndexes, "Number of text indexes rebuilt from scratch during MergeTree merges.", ValueType::Number) \
     M(MergedUncompressedBytes, "Uncompressed bytes (for columns as they stored in memory) that was read for background merges. This is the number before merge.", ValueType::Bytes) \
     M(MergeWrittenRows, "Number of rows written during the merge.", ValueType::Number) \
     M(MergeTotalMilliseconds, "Total time spent for background merges", ValueType::Milliseconds) \
@@ -1113,12 +1132,16 @@ The server successfully detected this situation and will download merged part fr
     M(FilesystemCacheEvictedBytes, "Number of bytes evicted from filesystem cache", ValueType::Bytes) \
     M(FilesystemCacheCreatedKeyDirectories, "Number of created key directories", ValueType::Bytes) \
     M(FilesystemCacheEvictedFileSegments, "Number of file segments evicted from filesystem cache", ValueType::Number) \
+    M(FilesystemCacheEvictedNoHitBytes, "Number of bytes evicted from filesystem cache from file segments that the cache did not serve after it cached or loaded them. A file segment loaded on startup counts as not served until its first cache hit. Needs `efficiency_window_sec` > 0", ValueType::Bytes) \
     M(FilesystemCacheDowngradedFileSegments, "Number of file segments downgraded (moved) from the protected to the probationary queue in SLRU cache policy. This is an internal move within the cache, not an eviction.", ValueType::Number) \
     M(FilesystemCachePromotedFileSegments, "Number of file segments promoted (moved) from the probationary to the protected queue in SLRU cache policy.", ValueType::Number) \
     M(FilesystemCacheBackgroundDownloadQueuePush, "Number of file segments sent for background download in filesystem cache", ValueType::Number) \
     M(FilesystemCacheEvictionSkippedFileSegments, "Number of file segments skipped for eviction because of being in unreleasable state", ValueType::Number) \
     M(FilesystemCacheEvictionSkippedEvictingFileSegments, "Number of file segments skipped for eviction because of being in evicting state", ValueType::Number) \
     M(FilesystemCacheEvictionSkippedMovingFileSegments, "Number of file segments skipped for eviction because of being in moving state", ValueType::Number) \
+    M(FilesystemCacheEvictionSkippedLockedKeyFileSegments, "Number of file segments skipped for eviction because their cache key was locked by another thread", ValueType::Number) \
+    M(FilesystemCacheEvictionCollectCandidatesMicroseconds, "Time spent collecting filesystem cache eviction candidates while holding the priority read lock", ValueType::Microseconds) \
+    M(FilesystemCacheRemoveFileMicroseconds, "Time spent removing files of filesystem cache file segments from the filesystem", ValueType::Microseconds) \
     M(FilesystemCacheEvictionTries, "Number of filesystem cache eviction attempts", ValueType::Number) \
     M(FilesystemCacheSkippedBusyPriorityLock, "Number of downgrade walks of an SLRU filesystem cache promotion skipped because a writer held or waited for the priority lock", ValueType::Number) \
     M(FilesystemCacheEvictionReusedIterator, "Number of filesystem cache iterator reusing", ValueType::Number) \
@@ -1162,6 +1185,12 @@ The server successfully detected this situation and will download merged part fr
     M(FilesystemCacheFreeSpaceKeepingThreadRun, "Number of times background thread executed free space keeping job", ValueType::Number) \
     M(FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds, "Time for which background thread executed free space keeping job", ValueType::Milliseconds) \
     M(FilesystemCacheFreeSpaceKeepingThreadErrors, "Number of exceptions caught by the background free space keeping job (collection, removal or finalization)", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadNothingToEvict, "Number of times the background free space keeping job found the cache within the free space target and had nothing to evict", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts, "Number of times the background free space keeping job gave up because it could not acquire the cache state lock within `keep_free_space_state_lock_timeout_ms`", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadNoCandidates, "Number of times the background free space keeping job stopped because the cache was above the free space target but no file segment could be evicted", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts, "Number of times the background free space keeping job stopped because the eviction threads did not take a collected batch in time", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadCollectedBatches, "Number of batches of file segments which the background free space keeping job handed to the eviction threads", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments, "Number of file segments which the background eviction threads failed to remove", ValueType::Number) \
     M(FilesystemCacheFailedEvictionCandidates, "Number of file segments which unexpectedly failed to be evicted during dynamic filesystem cache eviction", ValueType::Number) \
     \
     M(RemoteFSSeeks, "Total number of seeks for async buffer", ValueType::Number) \
@@ -1217,6 +1246,7 @@ The server successfully detected this situation and will download merged part fr
     M(AdaptiveAggregationStagedRecords, "How many delayed records the adaptive aggregation staged into its partition buffers.", ValueType::Number) \
     M(AdaptiveAggregationStagedBytes, "How many key bytes the adaptive aggregation staged into its partition buffers.", ValueType::Bytes) \
     M(AdaptiveAggregationCombinedRows, "How many missed rows a thread of the adaptive aggregation combined into a record it had already staged for their key, instead of staging records of their own.", ValueType::Number) \
+    M(AdaptiveAggregationDirectlyStagedBlocks, "How many blocks a thread of the adaptive aggregation staged in a loop of its own, without looking their rows up: the thread had stopped probing its frozen local table and stopped looking its missed rows up in the last records of their partitions, and the query groups by fixed-width keys, other than a single `Nullable` or `LowCardinality` key, with no aggregate function or with a lone `count`.", ValueType::Number) \
     M(AdaptiveAggregationTailClosures, "How many times a thread of the adaptive aggregation stopped looking its missed rows up in the last records of their partitions, because too few of the lookups found a record of their key.", ValueType::Number) \
     M(AdaptiveAggregationDrainedRecords, "How many staged records the adaptive aggregation drained into the merge's tables.", ValueType::Number) \
     M(AdaptiveAggregationSpills, "How many times a thread of the adaptive aggregation wrote its staged records to disk, because the query crossed the external aggregation threshold or the memory scheduler asked for a spill.", ValueType::Number) \
@@ -1292,7 +1322,7 @@ The server successfully detected this situation and will download merged part fr
     M(KafkaRebalanceRevocations, "Number of partition revocations (the first stage of consumer group rebalance)", ValueType::Number) \
     M(KafkaRebalanceAssignments, "Number of partition assignments (the final stage of consumer group rebalance)", ValueType::Number) \
     M(KafkaRebalanceErrors, "Number of failed consumer group rebalances", ValueType::Number) \
-    M(KafkaMessagesPolled, "Number of Kafka messages polled from librdkafka to ClickHouse", ValueType::Number) \
+    M(KafkaMessagesPolled, "Number of Kafka messages polled from the brokers to ClickHouse", ValueType::Number) \
     M(KafkaMessagesRead, "Number of Kafka messages already processed by ClickHouse", ValueType::Number) \
     M(KafkaMessagesFailed, "Number of Kafka messages ClickHouse failed to parse", ValueType::Number) \
     M(KafkaRowsRead, "Number of rows parsed from Kafka messages", ValueType::Number) \
@@ -1301,7 +1331,7 @@ The server successfully detected this situation and will download merged part fr
     M(KafkaBackgroundReads, "Number of background reads populating materialized views from Kafka since server start", ValueType::Number) \
     M(KafkaCommits, "Number of successful commits of consumed offsets to Kafka (normally should be the same as KafkaBackgroundReads)", ValueType::Number) \
     M(KafkaCommitFailures, "Number of failed commits of consumed offsets to Kafka (usually is a sign of some data duplication)", ValueType::Number) \
-    M(KafkaConsumerErrors, "Number of errors reported by librdkafka during polls", ValueType::Number) \
+    M(KafkaConsumerErrors, "Number of errors reported by the Kafka client during polls", ValueType::Number) \
     M(KafkaMVNotReady, "Number of failed attempts to stream data to a materialized view that is not ready", ValueType::Number) \
     M(KafkaWrites, "Number of writes (inserts) to Kafka tables ", ValueType::Number) \
     M(KafkaRowsWritten, "Number of rows inserted into Kafka tables", ValueType::Number) \
@@ -1324,6 +1354,7 @@ The server successfully detected this situation and will download merged part fr
     \
     M(KeeperPacketsSent, "Packets sent by keeper server", ValueType::Number) \
     M(KeeperPacketsReceived, "Packets received by keeper server", ValueType::Number) \
+    M(KeeperHandlerBufferedRequests, "Requests that the Keeper connection handler read from a pipelined connection without a poll of the socket in between, because they were already buffered", ValueType::Number) \
     M(KeeperRequestTotal, "Total requests number on keeper server", ValueType::Number) \
     M(KeeperRequestTotalWithSubrequests, "Total requests number on keeper server, counting each subrequest within a multi request", ValueType::Number) \
     M(KeeperLatency, "Keeper latency", ValueType::Milliseconds) \
@@ -1458,6 +1489,8 @@ The server successfully detected this situation and will download merged part fr
     M(BackupReadRemoteFilesToCalculateChecksums, "Number of files read from remote disks to calculate checksums for backup entries", ValueType::Number) \
     M(BackupReadRemoteBytesToCalculateChecksums, "Total size of files read from remote disks to calculate checksums for backup entries", ValueType::Number) \
     M(BackupLockFileReads, "How many times the '.lock' file was read while making backup", ValueType::Number) \
+    M(BackupPackDownloads, "Number of pack objects of a packed backup downloaded whole to the temporary disk while restoring from object storage", ValueType::Number) \
+    M(BackupPackDownloadBytes, "Number of bytes of the pack objects of a packed backup downloaded to the temporary disk while restoring from object storage", ValueType::Bytes) \
     M(RestorePartsSkippedFiles, "Number of files skipped while restoring parts", ValueType::Number) \
     M(RestorePartsSkippedBytes, "Total size of files skipped while restoring parts", ValueType::Number) \
     \
@@ -1662,7 +1695,8 @@ The server successfully detected this situation and will download merged part fr
     M(DistributedPlanWorkerPartsPruned, "Number of the assigned data parts the worker's own index analysis pruned, so the worker does not read them. The coordinator selects parts without that analysis, so it can assign a part no row of the query can match. `DistributedPlanWorkerPartsReceived` is the sum of this and `DistributedPlanWorkerPartsScanned`.", ValueType::Number) \
     M(StreamingExchangeSendBytes, "Bytes written to the sockets of the streaming exchanges of a distributed query plan. `NetworkSendBytes` does not count them.", ValueType::Bytes) \
     M(StreamingExchangeReceiveBytes, "Bytes read from the sockets of the streaming exchanges of a distributed query plan. `NetworkReceiveBytes` does not count them.", ValueType::Bytes) \
-    M(StreamingExchangePacketsSent, "Data packets written whole to the sockets of streaming exchanges, one per chunk plus one end-of-stream packet per stream. A packet is counted when it is written whole; a packet cut short because the receiver needed no more data is not counted.", ValueType::Number) \
+    M(StreamingExchangeSendCalls, "Calls that wrote bytes to the sockets of streaming exchanges. One call can write many small packets.", ValueType::Number) \
+    M(StreamingExchangePacketsSent, "Data packets written whole to the sockets of streaming exchanges, one per chunk plus one end-of-stream packet per stream. Packets that leave in one buffer are counted when the last of them is written whole; the packets of a buffer that is not written whole, because the receiver needed no more data, are not counted.", ValueType::Number) \
     M(StreamingExchangePacketsReceived, "Data packets read from streaming exchanges, one per chunk plus one end-of-stream packet per stream.", ValueType::Number) \
     M(StreamingExchangeSerializedBytes, "Bytes of the Native blocks in streaming exchange packets before compression, counted once per packet where it is serialized. Against `StreamingExchangeSendBytes` this gives the compression ratio of a shuffle or a gather; a broadcast sends every packet to each destination, so there `StreamingExchangeSendBytes` grows with the number of destinations.", ValueType::Bytes) \
     M(StreamingExchangeSerializeMicroseconds, "Time spent serializing and compressing chunks into streaming exchange packets.", ValueType::Microseconds) \
@@ -1960,12 +1994,14 @@ The server successfully detected this situation and will download merged part fr
     M(ParquetColumnsFilterExpression, "The total number of columns that were passed through filter", ValueType::Number) \
     M(VortexFilterPushdownConjunctsPushed, "Number of top-level WHERE conjuncts translated and pushed into a Vortex scan", ValueType::Number) \
     M(VortexFilterPushdownConjunctsDropped, "Number of top-level WHERE conjuncts that could not be translated for a Vortex scan and are only applied by ClickHouse afterwards", ValueType::Number) \
+    M(VortexTopKFilterPushdown, "Number of Vortex scans that compare the running threshold of `ORDER BY ... LIMIT`, skipping the zones and rows beyond it", ValueType::Number) \
     M(VortexScanSplits, "Number of splits delivered by Vortex scans", ValueType::Number) \
     M(VortexScanEmptySplits, "Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it", ValueType::Number) \
     M(VortexReadRequests, "Number of read requests a Vortex scan issued through the ClickHouse read buffer", ValueType::Number) \
     M(VortexReadBytes, "Number of bytes a Vortex scan read through the ClickHouse read buffer", ValueType::Bytes) \
     M(VortexConvertMicroseconds, "Time spent exporting decoded Vortex splits into ClickHouse chunks", ValueType::Microseconds) \
     M(VortexReadWaitMicroseconds, "Time the pipeline spent waiting for a Vortex scan to deliver the next split", ValueType::Microseconds) \
+    M(VortexReadMinMaxFromStatistics, "The number of Vortex files whose `min` / `max` were computed from the file statistics instead of reading the data (see `optimize_min_max_from_files`)", ValueType::Number) \
     M(ParquetRowsDecodedAsDictionaryIndexes, "Number of rows of Parquet PREWHERE input columns read as dictionary indexes, so that the functions applied to such a column are evaluated once per dictionary value", ValueType::Number) \
     M(FilterTransformPassedRows, "Number of rows that passed the filter in the query", ValueType::Number) \
     M(FilterTransformPassedBytes, "Number of bytes that passed the filter in the query", ValueType::Bytes) \
@@ -2030,6 +2066,8 @@ The server successfully detected this situation and will download merged part fr
     \
     M(RuntimeDataflowStatisticsInputBytes, "Collected statistics on the number of bytes replicas would read if the query was executed with parallel replicas", ValueType::Number) \
     M(RuntimeDataflowStatisticsOutputBytes, "Collected statistics on the number of bytes replicas would send to the initiator if the query was executed with parallel replicas", ValueType::Number) \
+    M(RuntimeDataflowStatisticsCountedRanges, "Number of slots for ranges of compressed blocks that automatic parallel replicas allocated to measure the bytes the query read. It accumulates over the query, while `automatic_parallel_replicas_max_counted_ranges` limits only the slots kept at a time", ValueType::Number) \
+    M(RuntimeDataflowStatisticsCountedRangesLimitReached, "Number of times the ranges that automatic parallel replicas kept to measure the bytes the query read reached `automatic_parallel_replicas_max_counted_ranges`", ValueType::Number) \
     M(RuntimeDataflowStatisticsInputNanoseconds, "Time spent during query execution collecting statistics on the number of bytes replicas would read, for automatic parallel replicas", ValueType::Nanoseconds) \
     M(RuntimeDataflowStatisticsOutputNanoseconds, "Time spent during query execution collecting statistics on the number of bytes replicas would send to the initiator, for automatic parallel replicas", ValueType::Nanoseconds) \
     \
@@ -2073,6 +2111,9 @@ The server successfully detected this situation and will download merged part fr
     M(AIRetryBackoffMicroseconds, "Total time spent waiting before retries of failed AI provider requests. Summed across threads.", ValueType::Microseconds) \
     M(AIRowsProcessed, "Number of rows that received an AI result.", ValueType::Number) \
     M(AIRowsSkipped, "Number of rows that received a default value due to quota or error.", ValueType::Number) \
+    M(AICallResultCacheHits, "Number of AI function requests answered from the AI call result cache.", ValueType::Number) \
+    M(AICallResultCacheMisses, "Number of AI function requests not found in the AI call result cache.", ValueType::Number) \
+    M(AICallResultCacheEvictions, "Number of responses removed from the AI call result cache because it was full or because they were older than `ai_call_result_cache_ttl`.", ValueType::Number) \
     \
     M(YTsaurusLookupThrottled, "Number of lookup requests to YTsaurus that were throttled", ValueType::Number) \
     \
@@ -2080,6 +2121,7 @@ The server successfully detected this situation and will download merged part fr
     M(StatelessWorkerProvided, "Number of stateless workers provided to queries for distributed query execution.", ValueType::Number) \
     M(StatelessWorkerProvisioningMicroseconds, "Total time queries spent waiting for stateless workers to be provisioned.", ValueType::Microseconds) \
     M(StatelessWorkerProvisioningWaits, "Number of times a query had to wait for the stateless worker discovery service to provide workers.", ValueType::Number) \
+    M(StatelessWorkerProvisioningTimeouts, "Number of times a query reached `distributed_plan_workers_provisioning_timeout_ms` before it got all the stateless workers it asked for.", ValueType::Number) \
     M(StatelessWorkerNotAccessible, "Number of times a leased stateless worker was found not yet reachable and excluded from query allocation until it passes the accessibility check.", ValueType::Number) \
     M(StatelessWorkerTimeToAvailableMicroseconds, "Total time (summed across workers) between a leased stateless worker first appearing from the discovery service and it passing the accessibility check to become available for query execution.", ValueType::Microseconds) \
     M(StatelessWorkerCreateLeaseRequests, "Number of create_lease requests sent to the stateless worker discovery service to acquire workers.", ValueType::Number) \
@@ -2091,6 +2133,7 @@ The server successfully detected this situation and will download merged part fr
     M(StatelessWorkerUpdateLeaseRequests, "Number of update_lease requests sent to the stateless worker discovery service to renew worker leases.", ValueType::Number) \
     M(StatelessWorkerUpdateLeaseMicroseconds, "Total time spent in update_lease requests to the stateless worker discovery service.", ValueType::Microseconds) \
     M(StatelessWorkerUpdateLeaseErrors, "Number of failed update_lease requests to the stateless worker discovery service (any error or timeout).", ValueType::Number) \
+    M(StatelessWorkerDiscoveryCallDeadlineExceeded, "Number of requests to the stateless worker discovery service that did not complete by their deadline.", ValueType::Number) \
     M(StatelessWorkerServerRegisterRequests, "Number of registration requests a stateless worker sent to the stateless worker discovery service.", ValueType::Number) \
     M(StatelessWorkerServerRegisterMicroseconds, "Total time stateless workers spent registering with the stateless worker discovery service.", ValueType::Microseconds) \
     M(StatelessWorkerServerRegisterErrors, "Number of failed registration requests from stateless workers to the stateless worker discovery service (any error or timeout).", ValueType::Number) \

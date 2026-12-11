@@ -31,12 +31,12 @@ namespace
 {
 
 SharedHeader makeHeader(
-    const DataTypePtr & seen_rows_type = std::make_shared<DataTypeUInt8>(),
-    const DataTypePtr & key_type = std::make_shared<DataTypeUInt64>())
+    const DataTypePtr & seen_rows_type = DB::make_intrusive<DataTypeUInt8>(),
+    const DataTypePtr & key_type = DB::make_intrusive<DataTypeUInt64>())
 {
     return std::make_shared<const Block>(Block{
         ColumnWithTypeAndName(key_type, "key"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "payload"),
         ColumnWithTypeAndName(seen_rows_type, "seen_rows")});
 }
 
@@ -107,22 +107,14 @@ std::vector<UInt64> pullPayloads(const Processors & sources, ProcessorPtr merge,
     return payloads;
 }
 
-/// Merges `sources` through `GroupLimitSortedTransform` and returns the payloads of the output rows. With
-/// `dynamic_inputs`, the inputs are added after the transform is constructed.
+/// Merges `sources` through `GroupLimitSortedTransform` and returns the payloads of the output rows.
 std::vector<UInt64> mergePayloads(
     const SharedHeaders & headers, const NameAndTypePair & seen_rows, SharedHeader output_header,
-    std::vector<Chunks> sources, size_t block_size, Window window, bool dynamic_inputs, SortDescription key_description)
+    std::vector<Chunks> sources, size_t block_size, Window window, SortDescription key_description)
 {
     auto merge = std::make_shared<GroupLimitSortedTransform>(
-        "GroupLimitSortedTransform", dynamic_inputs ? SharedHeaders{} : headers, std::move(output_header),
-        std::move(key_description), seen_rows, window.offset, window.end, block_size, /*max_block_size_bytes=*/ 0,
-        !dynamic_inputs);
-    if (dynamic_inputs)
-    {
-        for (size_t i = 0; i < sources.size(); ++i)
-            merge->addInput(*headers[i]);
-        merge->setHaveAllInputs();
-    }
+        "GroupLimitSortedTransform", headers, std::move(output_header), std::move(key_description), seen_rows,
+        /*precedence_description=*/ SortDescription{}, window.offset, window.end, block_size, /*max_block_size_bytes=*/ 0);
     Processors source_processors;
     for (size_t i = 0; i < sources.size(); ++i)
         source_processors.push_back(std::make_shared<SourceFromChunks>(headers[i], std::move(sources[i])));
@@ -133,7 +125,7 @@ std::vector<UInt64> mergePayloads(
 /// seen counts holds input rows, which reach the merge without the seen-rows column, as input runs do.
 std::vector<UInt64> mergePayloads(
     const SharedHeader & header, std::vector<Chunks> sources, size_t block_size, Window window,
-    bool dynamic_inputs = false, SortDescription key_description = keyDescription())
+    SortDescription key_description = keyDescription())
 {
     const auto input_header = inputRowsHeader(header);
     const size_t seen_rows_pos = header->getPositionByName("seen_rows");
@@ -151,7 +143,7 @@ std::vector<UInt64> mergePayloads(
     }
     return mergePayloads(
         headers, {"seen_rows", header->getByName("seen_rows").type}, input_header, std::move(sources), block_size,
-        window, dynamic_inputs, std::move(key_description));
+        window, std::move(key_description));
 }
 
 /// The window of `DISTINCT` with its expected payloads, and a ranked window with its own.
@@ -164,7 +156,7 @@ TEST(GroupLimitSortedAlgorithm, SeenOnlyProgressIsBounded)
     /// Consumed seen rows count toward the block size, in the window of `DISTINCT` and in ranked windows.
     /// The ranks `[0, 1)` of `DISTINCT` and `LIMIT 1 BY` use the distinct merge path; any other window ranks
     /// rows one by one. The seen counts of an unbounded window need 64 bits.
-    const auto limit_by_header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto limit_by_header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     struct Case
     {
         SharedHeader header;
@@ -182,8 +174,8 @@ TEST(GroupLimitSortedAlgorithm, SeenOnlyProgressIsBounded)
         output_header.erase("seen_rows");
         GroupLimitSortedAlgorithm algorithm(
             {header}, std::make_shared<const Block>(output_header), keyDescription(),
-            NameAndTypePair{"seen_rows", header->getByName("seen_rows").type}, offset, end, 2,
-            /*max_block_size_bytes=*/ 0);
+            NameAndTypePair{"seen_rows", header->getByName("seen_rows").type}, /*precedence_description=*/ SortDescription{},
+            offset, end, 2, /*max_block_size_bytes=*/ 0);
         IMergingAlgorithm::Inputs inputs(1);
         inputs[0].chunk = makeChunk(*header, {1u, 1u, 2u, 3u, 4u}, 0, seen_rows);
         algorithm.initialize(std::move(inputs));
@@ -207,7 +199,7 @@ TEST(GroupLimitSortedAlgorithm, WholeChunkOfDistinctKeysForwardsColumns)
     const auto header = inputRowsHeader(seen_header);
     GroupLimitSortedAlgorithm algorithm(
         {header}, header, keyDescription(), NameAndTypePair{"seen_rows", seen_header->getByName("seen_rows").type},
-        /*group_offset_=*/ 0, /*group_limit_end_=*/ 1, 64, /*max_block_size_bytes=*/ 0);
+        /*precedence_description=*/ SortDescription{}, /*group_offset_=*/ 0, /*group_limit_end_=*/ 1, 64, /*max_block_size_bytes=*/ 0);
     IMergingAlgorithm::Inputs inputs(1);
     inputs[0].chunk = makeChunk(*header, {1u, 2u, 3u}, 100);
     const auto * payload = inputs[0].chunk.getColumns()[1].get();
@@ -226,8 +218,8 @@ TEST(GroupLimitSortedAlgorithm, WithoutSeenRowsEveryRowIsAnInputRow)
     /// takes a rank in its group: the distinct window keeps the first row of each key in source order, and a
     /// ranked window keeps the rows at its ranks.
     const auto header = std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "payload")});
     auto make_input = [&](const std::vector<UInt64> & keys, UInt64 first_payload)
     {
         auto columns = header->cloneEmptyColumns();
@@ -257,8 +249,8 @@ TEST(GroupLimitSortedAlgorithm, WithoutSeenRowsEveryRowIsAnInputRow)
     {
         SCOPED_TRACE(::testing::Message() << "window=[" << offset << ", " << end << ")");
         GroupLimitSortedAlgorithm algorithm(
-            {header, header}, header, keyDescription(), /*seen_rows_column=*/ std::nullopt, offset, end, 64,
-            /*max_block_size_bytes=*/ 0);
+            {header, header}, header, keyDescription(), /*seen_rows_column=*/ std::nullopt,
+            /*precedence_description=*/ SortDescription{}, offset, end, 64, /*max_block_size_bytes=*/ 0);
         IMergingAlgorithm::Inputs inputs(2);
         inputs[0].chunk = make_input(first_keys, 10);
         inputs[1].chunk = make_input(second_keys, 20);
@@ -284,12 +276,12 @@ TEST(GroupLimitSortedAlgorithm, InputRowsWithoutSeenCountsRankAfterSeenRows)
 {
     /// Input runs store no seen counts. The merge adds zero counts of the seen-count type, so input rows rank
     /// after the seen rows of their key, in the window of `DISTINCT` and in a ranked window.
-    const auto seen_type = std::make_shared<DataTypeUInt8>();
+    const auto seen_type = DB::make_intrusive<DataTypeUInt8>();
     const auto seen_header = std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key"), ColumnWithTypeAndName(seen_type, "seen_rows")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"), ColumnWithTypeAndName(seen_type, "seen_rows")});
     const auto input_header = std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "payload")});
 
     struct Case
     {
@@ -308,8 +300,8 @@ TEST(GroupLimitSortedAlgorithm, InputRowsWithoutSeenCountsRankAfterSeenRows)
     {
         SCOPED_TRACE(::testing::Message() << "window=[" << offset << ", " << end << ")");
         GroupLimitSortedAlgorithm algorithm(
-            {seen_header, input_header}, input_header, keyDescription(), NameAndTypePair{"seen_rows", seen_type}, offset, end, 64,
-            /*max_block_size_bytes=*/ 0);
+            {seen_header, input_header}, input_header, keyDescription(), NameAndTypePair{"seen_rows", seen_type},
+            /*precedence_description=*/ SortDescription{}, offset, end, 64, /*max_block_size_bytes=*/ 0);
         IMergingAlgorithm::Inputs inputs(2);
         auto seen_columns = seen_header->cloneEmptyColumns();
         seen_columns[0]->insert(1u);
@@ -342,7 +334,7 @@ TEST(GroupLimitSortedAlgorithm, InputRowsWithoutSeenCountsRankAfterSeenRows)
 
 TEST(GroupLimitSortedAlgorithm, SeenRowsAndFirstPayloadsAcrossInputs)
 {
-    /// Inputs of input rows and of seen rows interleave in every registration order. Equal keys take their
+    /// Inputs of input rows and of seen rows interleave in every order. Equal keys take their
     /// input rows in source order, also when the earlier source has to refill first.
     const auto header = makeHeader();
     const WindowCases cases{{{0, 1}, {102, 104, 204}}, {{0, 2}, {100, 101, 102, 103, 104, 203, 204}}};
@@ -364,7 +356,7 @@ TEST(GroupLimitSortedAlgorithm, SeenRowsAndFirstPayloadsAcrossInputs)
         std::vector<Chunks> ordered;
         for (const auto source : order)
             ordered.push_back(std::move(sources[source]));
-        EXPECT_EQ(mergePayloads(header, std::move(ordered), block_size, window, /*dynamic_inputs=*/ true), expected);
+        EXPECT_EQ(mergePayloads(header, std::move(ordered), block_size, window), expected);
     }
 }
 
@@ -372,14 +364,14 @@ TEST(GroupLimitSortedAlgorithm, BoundaryKeysSurviveSourceRefills)
 {
     /// The last key of a group can belong to a chunk that a refill replaces, so the merge keeps a copy of it.
     /// The key types own their values in different ways.
-    const auto numbers = std::make_shared<DataTypeUInt64>();
+    const auto numbers = DB::make_intrusive<DataTypeUInt64>();
     const String long_key(65536, 'x');
     const std::vector<std::pair<DataTypePtr, Array>> key_cases{
         {numbers, {1u, 2u, 3u, 4u}},
-        {std::make_shared<DataTypeNullable>(numbers), {1u, 2u, 3u, Null{}}},
-        {std::make_shared<DataTypeString>(), {long_key + "a", long_key + "b", long_key + "c", long_key + "d"}},
-        {std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), {"a", "b", "c", "d"}},
-        {std::make_shared<DataTypeArray>(numbers), {Array{1u}, Array{2u}, Array{3u}, Array{4u}}}};
+        {DB::make_intrusive<DataTypeNullable>(numbers), {1u, 2u, 3u, Null{}}},
+        {DB::make_intrusive<DataTypeString>(), {long_key + "a", long_key + "b", long_key + "c", long_key + "d"}},
+        {DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>()), {"a", "b", "c", "d"}},
+        {DB::make_intrusive<DataTypeArray>(numbers), {Array{1u}, Array{2u}, Array{3u}, Array{4u}}}};
     const WindowCases cases{{{0, 1}, {101, 103}}, {{0, 2}, {100, 101, 201, 102, 103, 203}}};
     for (const auto & [type, keys] : key_cases)
     for (const auto & [window, expected] : cases)
@@ -387,7 +379,7 @@ TEST(GroupLimitSortedAlgorithm, BoundaryKeysSurviveSourceRefills)
     {
         SCOPED_TRACE(::testing::Message() << type->getName() << ", window=[" << window.offset << ", " << window.end
             << "), block_size=" << block_size);
-        const auto header = makeHeader(std::make_shared<DataTypeUInt8>(), type);
+        const auto header = makeHeader(DB::make_intrusive<DataTypeUInt8>(), type);
         std::vector<Chunks> sources(3);
         sources[0].push_back(makeChunk(*header, {keys[0]}, 0, 1));
         sources[0].push_back(makeChunk(*header, {keys[2]}, 0, 1));
@@ -419,7 +411,7 @@ TEST(GroupLimitSortedAlgorithm, SeenRowsMayContainSortEqualKeys)
 {
     /// Seen runs keep the keys that the in-memory filter tells apart by their bits, which can be equal in the
     /// sort order: -0 and 0, or NaNs with different bits. They form one group, whose seen counts add up.
-    const auto header = makeHeader(std::make_shared<DataTypeUInt8>(), std::make_shared<DataTypeFloat64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt8>(), DB::make_intrusive<DataTypeFloat64>());
     const Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
     const Float64 other_nan = std::bit_cast<Float64>(std::bit_cast<UInt64>(nan) ^ 1);
     const WindowCases cases{{{0, 1}, {201}}, {{0, 3}, {100, 201, 101}}};
@@ -440,7 +432,7 @@ TEST(GroupLimitSortedAlgorithm, SortEqualKeysKeepTheirRepresentation)
 {
     /// -0 and 0, or NaNs with different bits, are one key in the sort order. The kept rows keep their own
     /// values.
-    const auto header = makeHeader(std::make_shared<DataTypeUInt8>(), std::make_shared<DataTypeFloat64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt8>(), DB::make_intrusive<DataTypeFloat64>());
     const Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
     const Float64 other_nan = std::bit_cast<Float64>(std::bit_cast<UInt64>(nan) ^ 1);
     const WindowCases cases{{{0, 1}, {100, 101}}, {{0, 2}, {100, 200, 101, 201}}};
@@ -459,18 +451,17 @@ TEST(GroupLimitSortedAlgorithm, EmptyInputsAndChunks)
     const auto header = makeHeader();
     const WindowCases cases{{{0, 1}, {100, 102}}, {{0, 2}, {100, 101, 102}}};
     for (const auto & [window, expected] : cases)
-    for (const bool dynamic_inputs : {false, true})
     {
-        SCOPED_TRACE(::testing::Message() << "window=[" << window.offset << ", " << window.end << "), dynamic_inputs=" << dynamic_inputs);
-        EXPECT_TRUE(mergePayloads(header, {}, 2, window, dynamic_inputs).empty());
-        EXPECT_TRUE(mergePayloads(header, std::vector<Chunks>(2), 2, window, dynamic_inputs).empty());
+        SCOPED_TRACE(::testing::Message() << "window=[" << window.offset << ", " << window.end << ")");
+        EXPECT_TRUE(mergePayloads(header, {}, 2, window).empty());
+        EXPECT_TRUE(mergePayloads(header, std::vector<Chunks>(2), 2, window).empty());
         std::vector<Chunks> sources(2);
         sources[0].push_back(makeChunk(*header, {}, 0));
         sources[0].push_back(makeChunk(*header, {1u}, 100));
         sources[0].push_back(makeChunk(*header, {}, 0));
         sources[0].push_back(makeChunk(*header, {1u, 2u}, 101));
         sources[0].push_back(makeChunk(*header, {}, 0));
-        EXPECT_EQ(mergePayloads(header, std::move(sources), 2, window, dynamic_inputs), expected);
+        EXPECT_EQ(mergePayloads(header, std::move(sources), 2, window), expected);
     }
 }
 
@@ -488,7 +479,7 @@ TEST(GroupLimitSortedAlgorithm, CompositeKeysAndDescendingOrder)
         sources[0].push_back(makeChunk(*header, {1u, 2u}, 100));
         sources[1].push_back(makeChunk(*header, {1u, 2u}, 200));
         sources[2].push_back(makeChunk(*header, {1u, 2u}, 100));
-        EXPECT_EQ(mergePayloads(header, std::move(sources), 2, window, /*dynamic_inputs=*/ false, description), expected);
+        EXPECT_EQ(mergePayloads(header, std::move(sources), 2, window, description), expected);
     }
 }
 
@@ -540,8 +531,8 @@ TEST(GroupLimitSortedAlgorithm, RowsOfAKeyInConsecutiveChunksOfOneInput)
             /*preferred_block_bytes=*/ 0, group_limit);
         auto merge = std::make_shared<GroupLimitSortedTransform>(
             "GroupLimitSortedTransform", SharedHeaders{header}, header, keyDescription(),
-            NameAndTypePair{"seen_rows", seen_header->getByName("seen_rows").type}, /*group_offset=*/ 0, group_limit, 2,
-            /*max_block_size_bytes=*/ 0);
+            NameAndTypePair{"seen_rows", seen_header->getByName("seen_rows").type},
+            /*precedence_description=*/ SortDescription{}, /*group_offset=*/ 0, group_limit, 2, /*max_block_size_bytes=*/ 0);
         EXPECT_EQ(pullPayloads({std::move(sort)}, std::move(merge), 2), expected);
     }
 }
@@ -586,10 +577,9 @@ TEST(GroupLimitSortedAlgorithm, KeyOnlySeenRowsAndDifferentInputLayouts)
         {{0, 2}, {100, 101, 200, 102, 103, 104, 201, 202, 203, 105, 204}}};
     for (const auto & [window, expected] : cases)
     for (const size_t block_size : {1, 2, 64})
-    for (const bool dynamic_inputs : {false, true})
     {
         SCOPED_TRACE(::testing::Message() << "window=[" << window.offset << ", " << window.end << "), block_size="
-            << block_size << ", dynamic_inputs=" << dynamic_inputs);
+            << block_size);
         std::vector<Chunks> inputs(3);
         inputs[0].push_back(makeChunk(*input_header, {1u, 2u, 3u, 4u}, 100));
         inputs[0].push_back(makeChunk(*input_header, {4u, 8u}, 104));
@@ -601,7 +591,7 @@ TEST(GroupLimitSortedAlgorithm, KeyOnlySeenRowsAndDifferentInputLayouts)
         inputs[2].push_back(makeChunk(*reordered_header, {2u, 5u, 6u}, 200));
         inputs[2].push_back(makeChunk(*reordered_header, {7u, 9u}, 203));
         EXPECT_EQ(mergePayloads({input_header, seen_header, reordered_header}, seen_rows, input_header,
-            std::move(inputs), block_size, window, dynamic_inputs, keyDescription()), expected);
+            std::move(inputs), block_size, window, keyDescription()), expected);
     }
 }
 
@@ -616,7 +606,8 @@ TEST(GroupLimitSortedAlgorithm, RepeatedOutputColumns)
         SCOPED_TRACE(block_size);
         GroupLimitSortedAlgorithm algorithm(
             {header}, output_header, keyDescription(), NameAndTypePair{"seen_rows", seen_header->getByName("seen_rows").type},
-            /*group_offset_=*/ 0, /*group_limit_end_=*/ 1, block_size, /*max_block_size_bytes=*/ 0);
+            /*precedence_description=*/ SortDescription{}, /*group_offset_=*/ 0, /*group_limit_end_=*/ 1, block_size,
+            /*max_block_size_bytes=*/ 0);
         IMergingAlgorithm::Inputs inputs(1);
         inputs[0].chunk = makeChunk(*header, {1u, 2u, 3u}, 100);
         algorithm.initialize(std::move(inputs));

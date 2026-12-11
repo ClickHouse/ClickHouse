@@ -31,44 +31,15 @@ namespace DB::Parquet
 {
 
 // TODO [parquet]:
-//  * test on files from https://www.timestored.com/data/sample/parquet
-//  * check fields for false sharing, add cacheline padding as needed
 //  * support newer parquet versions: https://github.com/apache/parquet-format/blob/master/CHANGES.md
-//  * make writer write DELTA_LENGTH_BYTE_ARRAY
-//  * try adding [[unlikely]] to all ifs
-//  * try adding __restrict to pointers on hot paths
 //  * add comments everywhere
 //  * progress indication and estimating bytes to read; allow negative total_bytes_to_read?
-//  * TSA
 //  * check if prewhere works with datalakes
 //  * remember to test these:
-//     - expression appearing both in prewhere and in select list (presumably remove_prewhere_column = false)
-//     - reading tuple element without reading the whole tuple
-//     - `select t, t.x`, `select t.x.x, t.x`, `select t.x.dyn_col`, `select t.`1``
-//        -- somehow assert that only the expected subcolumns are read
-//        -- also tuples inside arrays:
-//           insert into function file('p4.parquet') select [((number*100 + 10,number*100+11),number*100+20)::Tuple(x Tuple(x Int64, y String), y Int64)] as a from numbers(3)
-//     - prewhere with tuple element access (prepareReadingFromFormat looks like it won't work)
-//     - prewhere condition that uses no columns (e.g. rand()%2=0)
-//     - prewhere and other skipping with defaults (it probably doesn't fill them correctly, see MergeTreeRangeReader::executeActionsBeforePrewhere)
-//     - prewhere on virtual columns (do they end up in additional_columns?)
-//     - prewhere with const UInt8 filter
-//     - tuple elements with url() and s3()
-//     - IN with subqueries with and without prewhere
-//     - compare performance to MergeTree (full scan, prewhere, skipping granules)
-//     - `insert into function file('t.parquet') select number as k, toString(number)||':'||randomPrintableASCII(1000) as v from numbers(1000000) settings engine_file_truncate_on_insert=1; select count(), sum(length(v)) from file('t.parquet')` - new reader is slower than default
-//     - array touching >2 pages
-//     - bf and page filtering on prewhere-only columns
-//     - all types of filtering by IS NULL / IS NOT NULL
 //     - looking for NaN using min/max indices; try it with merge tree too
-//     - input_format_parquet_skip_columns_with_unsupported_types_in_schema_inference, make a file by hacking PrepareForWrite.cpp to use garbage physical type for some data type (~/t/invalid_type.parquet has column `invalid` that's FixedString(5) but has type=42 instead of type=FIXED_LEN_BYTE_ARRAY)
-//  * write a comment explaining the advantage of the weird complicated two-step scheduling
-//    (tasks_to_schedule -> task queue -> run) and per-stage memory accounting - maximizing prefetch
-//    parallelism; contrast with a simpler strategy of having no queues, and worker threads e.g.
-//    choosing the column with least <row group idx, subgroup idx> among runnable ones, with one total
-//    memory budget; but also think about memory locality - is it worse than for simple solution?
-//    is there a way to make it better or to support simple solution as special case?
-//  * make sure ~all reader and writer settings are randomized in tests
+//  * compare the two-step scheduling (see ReadManager::Stage) with a simpler strategy: no queues, worker threads
+//    choosing the column with least <row group idx, subgroup idx> among runnable ones, one total memory budget;
+//    is its memory locality worse? can it be supported as a special case?
 
 /// Components of this parquet reader implementation:
 ///  * Prefetcher is responsible for coalescing nearby short reads into bigger reads.
@@ -506,7 +477,7 @@ struct Reader
         VectorWithMemoryTracking<ColumnSubchunk> columns;
         BlockMissingValues block_missing_values;
 
-        VectorWithMemoryTracking<OutputColumnState> output; // parallel to extended_sample_block
+        VectorWithMemoryTracking<OutputColumnState> output; // parallel to extended_sample_block, followed by prewhere_intermediates
 
         std::atomic<ReadStage> stage {ReadStage::NotStarted};
         std::atomic<size_t> stage_tasks_remaining {0};
@@ -592,7 +563,7 @@ struct Reader
     {
         ExpressionActions actions;
         std::optional<String> filter_column_name {};
-        VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block
+        VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block, or past its end for prewhere_intermediates
         VectorWithMemoryTracking<std::pair<String, size_t>> idxs_in_output_block {};
         /// A step of PREWHERE, as opposed to the row-level filter and the TopN filter.
         /// Not run in a row group with `filter_passes_all_rows`.
@@ -644,6 +615,9 @@ struct Reader
     Block extended_sample_block;
     DataTypes extended_sample_block_data_types; // = extended_sample_block.getDataTypes()
     VectorWithMemoryTracking<Step> steps;
+    /// Columns that a PREWHERE step computes only for a later step. Row subgroups keep them in the `output`
+    /// slots after the columns of `extended_sample_block`, in this order.
+    VectorWithMemoryTracking<NameAndTypePair> prewhere_intermediates;
 
     /// Per-column KeyConditions for page-level filter push-down (column index).
     /// Stored here to keep the shared_ptrs alive, since raw pointers from them
@@ -705,7 +679,7 @@ struct Reader
 
     void init(const ReadOptions & options_, const Block & sample_block_, FormatFilterInfoPtr format_filter_info_);
 
-    /// `footer_read_size` overrides the initial footer read size; 0 reads 64 KiB of a local file and sizes the read to the file otherwise.
+    /// `footer_read_size` overrides the initial footer read size; 0 reads 64 KiB of a local file or cached tail, else sizes it to the file.
     static std::shared_ptr<const FileFooter> readFileFooter(Prefetcher & prefetcher, size_t footer_read_size);
     /// Works around writer bugs in column chunk metadata.
     static void fixUpColumnChunk(parq::ColumnChunk & column, bool written_by_old_duckdb);

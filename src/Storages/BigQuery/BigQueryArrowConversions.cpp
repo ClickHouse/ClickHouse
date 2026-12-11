@@ -7,7 +7,10 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsCommon.h>
+#include <Columns/ColumnsDateTime.h>
+#include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -15,11 +18,15 @@
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCMessages.h>
 #include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
 #include <Storages/BigQuery/BigQueryConversions.h>
+#include <base/arithmeticOverflow.h>
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
+#include <optional>
 
 namespace DB
 {
@@ -38,32 +45,37 @@ using ArrowIPC::ArrowField;
 using ArrowIPC::ArrowType;
 using ArrowIPC::TypeKind;
 
+bool isReadableAsArrow(BigQueryField::Type type)
+{
+    return type != BigQueryField::Type::Interval && type != BigQueryField::Type::Range;
+}
+
 /// The rows of `column` that have no value of their own: NULLs, and the rows inside a NULL record.
 /// The values of a column that is not converted are left as the Arrow reader made them.
-ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, const NullMap * ancestor_nulls);
+ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, std::optional<NullMapView> ancestor_nulls);
 
 /// Converts the values of a field that are not in an array: `column` is `Nullable` exactly if the field is NULLABLE.
-ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, const NullMap * ancestor_nulls)
+ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, std::optional<NullMapView> ancestor_nulls)
 {
     ColumnPtr values = column;
     const ColumnNullable * nullable = typeid_cast<const ColumnNullable *>(column.get());
-    const NullMap * own_nulls = nullptr;
+    std::optional<NullMapView> own_nulls;
     if (nullable)
     {
         values = nullable->getNestedColumnPtr();
-        own_nulls = &nullable->getNullMapData();
+        own_nulls = nullable->getNullMapData();
     }
 
     const size_t rows = values->size();
 
     NullMap combined_nulls;
-    const NullMap * nulls = own_nulls ? own_nulls : ancestor_nulls;
+    std::optional<NullMapView> nulls = own_nulls ? own_nulls : ancestor_nulls;
     if (own_nulls && ancestor_nulls)
     {
         combined_nulls.resize(rows);
         for (size_t i = 0; i < rows; ++i)
             combined_nulls[i] = (*own_nulls)[i] | (*ancestor_nulls)[i];
-        nulls = &combined_nulls;
+        nulls = combined_nulls;
     }
 
     switch (field.type)
@@ -82,6 +94,34 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
                     insertBigQueryGeographyValue(*result, declared_type, field, String(texts.getDataAt(i)));
             }
             return result;
+        }
+        case BigQueryField::Type::DateTime:
+        {
+            /// The value is the civil time read as if it were in UTC; it becomes the point in time the column's zone shows it.
+            const auto & type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(declared_type));
+            const auto & time_zone = type.hasExplicitTimeZone() ? type.getTimeZone() : DateLUT::instance();
+            const Int64 multiplier = DecimalUtils::scaleMultiplier<Int64>(type.getScale());
+            const auto & civil = assert_cast<const ColumnDateTime64 &>(*values).getData();
+            auto result = ColumnDateTime64::create(rows, type.getScale());
+            auto & data = result->getData();
+            for (size_t i = 0; i < rows; ++i)
+            {
+                if (nulls && (*nulls)[i])
+                {
+                    data[i] = 0;
+                    continue;
+                }
+                const Int64 value = civil[i].value;
+                const Int64 seconds = value / multiplier - (value % multiplier < 0 ? 1 : 0);
+                Int64 point = 0;
+                if (common::subOverflow(value, time_zone.timezoneOffsetAtLocalTime(seconds) * multiplier, point))
+                    throw Exception(
+                        ErrorCodes::INCORRECT_DATA, "The value of the BigQuery DATETIME field '{}' is out of range", field.name);
+                data[i] = DateTime64(point);
+            }
+            if (!nullable)
+                return result;
+            return ColumnNullable::create(std::move(result), nullable->getNullMapColumnPtr());
         }
         case BigQueryField::Type::Record:
         {
@@ -117,9 +157,9 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
     }
 }
 
-ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, const NullMap * ancestor_nulls)
+ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, std::optional<NullMapView> ancestor_nulls)
 {
-    if (!bigQueryFieldNeedsArrowConversion(field))
+    if (!bigQueryFieldNeedsArrowConversion(field, declared_type))
         return column;
 
     if (field.repeated)
@@ -127,7 +167,7 @@ ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, co
         /// The elements of an array are rows of their own, and an array cannot have a NULL element.
         const auto & array = assert_cast<const ColumnArray &>(*column);
         const auto & element_type = assert_cast<const DataTypeArray &>(*declared_type).getNestedType();
-        return ColumnArray::create(convertValues(array.getDataPtr(), field, element_type, nullptr), array.getOffsetsPtr());
+        return ColumnArray::create(convertValues(array.getDataPtr(), field, element_type, std::nullopt), array.getOffsetsPtr());
     }
 
     return convertValues(column, field, declared_type, ancestor_nulls);
@@ -199,6 +239,13 @@ DataTypePtr valueTypeOfField(const BigQueryField & field)
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
         type = array->getNestedType();
     return removeNullable(type);
+}
+
+DataTypePtr declaredValueTypeOfField(const BigQueryField & field, const DataTypePtr & declared_type)
+{
+    if (field.repeated)
+        return removeNullable(assert_cast<const DataTypeArray &>(*declared_type).getNestedType());
+    return removeNullable(declared_type);
 }
 
 /// https://cloud.google.com/bigquery/docs/reference/storage#arrow_schema_details
@@ -318,7 +365,7 @@ void checkBigQueryFieldIsReadableAsArrow(const BigQueryField & field)
     /// The Arrow form of these types and the text form `tabledata.list` returns them in (which is what a column
     /// of the type `String` they are mapped to holds) are different representations, and the conversion between
     /// them is not implemented.
-    if (field.type == BigQueryField::Type::Interval || field.type == BigQueryField::Type::Range)
+    if (!isReadableAsArrow(field.type))
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
             "Reading a BigQuery {} column ('{}') through the Storage Read API is not supported. "
@@ -328,27 +375,53 @@ void checkBigQueryFieldIsReadableAsArrow(const BigQueryField & field)
         checkBigQueryFieldIsReadableAsArrow(child);
 }
 
-bool bigQueryFieldNeedsArrowConversion(const BigQueryField & field)
+bool bigQueryFieldIsReadableAsArrow(const BigQueryField & field)
 {
-    if (field.type == BigQueryField::Type::Geography)
-        return true;
-    return std::ranges::any_of(field.children, bigQueryFieldNeedsArrowConversion);
+    return isReadableAsArrow(field.type) && std::ranges::all_of(field.children, bigQueryFieldIsReadableAsArrow);
+}
+
+bool bigQueryFieldNeedsArrowConversion(const BigQueryField & field, const DataTypePtr & declared_type)
+{
+    switch (field.type)
+    {
+        case BigQueryField::Type::Geography:
+            return true;
+        case BigQueryField::Type::DateTime:
+        {
+            /// A type without a time zone takes the time zone of the query, which may be another one than UTC.
+            const auto & type = assert_cast<const DataTypeDateTime64 &>(*declaredValueTypeOfField(field, declared_type));
+            return !type.hasExplicitTimeZone() || type.getTimeZone().getTimeZone() != "UTC";
+        }
+        case BigQueryField::Type::Record:
+        {
+            const auto & declared_tuple = assert_cast<const DataTypeTuple &>(*declaredValueTypeOfField(field, declared_type));
+            for (size_t i = 0; i < field.children.size(); ++i)
+                if (bigQueryFieldNeedsArrowConversion(field.children[i], declared_tuple.getElement(i)))
+                    return true;
+            return false;
+        }
+        default:
+            return false;
+    }
 }
 
 DataTypePtr bigQueryArrowReadType(const BigQueryField & field, const DataTypePtr & declared_type)
 {
-    if (!bigQueryFieldNeedsArrowConversion(field))
+    if (!bigQueryFieldNeedsArrowConversion(field, declared_type))
         return declared_type;
 
     DataTypePtr base;
     if (field.type == BigQueryField::Type::Geography)
     {
-        base = std::make_shared<DataTypeString>();
+        base = make_intrusive<DataTypeString>();
+    }
+    else if (field.type == BigQueryField::Type::DateTime)
+    {
+        base = valueTypeOfField(field);
     }
     else
     {
-        const auto & declared_value_type = field.repeated ? assert_cast<const DataTypeArray &>(*declared_type).getNestedType() : declared_type;
-        const auto & declared_tuple = assert_cast<const DataTypeTuple &>(*removeNullable(declared_value_type));
+        const auto & declared_tuple = assert_cast<const DataTypeTuple &>(*declaredValueTypeOfField(field, declared_type));
 
         DataTypes elements;
         Names names;
@@ -359,11 +432,11 @@ DataTypePtr bigQueryArrowReadType(const BigQueryField & field, const DataTypePtr
             elements.push_back(bigQueryArrowReadType(field.children[i], declared_tuple.getElement(i)));
             names.push_back(field.children[i].name);
         }
-        base = std::make_shared<DataTypeTuple>(elements, names);
+        base = make_intrusive<DataTypeTuple>(elements, names);
     }
 
     if (field.repeated)
-        return std::make_shared<DataTypeArray>(base);
+        return make_intrusive<DataTypeArray>(base);
     /// The NULLs are kept, whatever the column is declared as, to tell a row without a value from an empty one.
     if (!field.required)
         return makeNullable(base);
@@ -372,7 +445,7 @@ DataTypePtr bigQueryArrowReadType(const BigQueryField & field, const DataTypePtr
 
 ColumnPtr convertBigQueryArrowColumn(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type)
 {
-    return convertField(column->convertToFullColumnIfConst(), field, declared_type, nullptr);
+    return convertField(column->convertToFullColumnIfConst(), field, declared_type, std::nullopt);
 }
 
 void checkBigQueryArrowSchema(std::string_view serialized_schema, const BigQueryFields & fields, const String & table_name)

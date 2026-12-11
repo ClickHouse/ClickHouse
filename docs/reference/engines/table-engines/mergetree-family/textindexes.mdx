@@ -7,6 +7,7 @@ title: 'Full-text Search with Text Indexes'
 doc_type: 'reference'
 ---
 
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
 Text indexes (also known as [inverted indexes](https://en.wikipedia.org/wiki/Inverted_index)) enable fast full-text search on text data.
@@ -93,13 +94,13 @@ CREATE TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
-                                [, position_increment_gap = G ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 )
 ENGINE = MergeTree
@@ -134,13 +135,13 @@ ALTER TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
-                                [, position_increment_gap = G ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 
 ```
@@ -612,26 +613,16 @@ See [LIKE/ILIKE queries](#like-ilike-queries-perf).
 
 ⁵ The *compatible tokenizers* column ignores the [`keyValuePairs`](#tokenizer-key-value-pairs) tokenizer, which is a specialized tokenizer for `Map` columns.
 
-**Experimental: Support phrase search argument (optional)**.
+**Phrase search support (optional)**.
 
-Experimental parameter `support_phrase_search` (default: `0`) controls whether the index stores token positions.
+<BetaBadge/>
+
+Parameter `support_phrase_search` (default: `0`) controls whether the index stores token positions.
 When set to `1`, the index additionally stores positional data (in a `.pos` file) which enables exact phrase matching via direct reads for the [`hasPhrase`](#functions-example-hasphrase) function.
 Storing positions increases the on-disk size of the index and the write cost, so it is opt-in.
-The on-disk format is not yet stable, so this parameter is experimental and may change in a future release.
-Creating an index with `support_phrase_search = 1` therefore requires the MergeTree setting [`allow_experimental_text_index_phrase_search`](/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) to be enabled.
+Creating an index with `support_phrase_search = 1` requires the MergeTree setting `enable_text_index_phrase_search` (enabled by default).
 Set `support_phrase_search = 0` (the default) to keep the posting-list-only storage; text indexes created without this argument remain position-less.
 The stored positions can be inspected in the column `positions` of the table function [mergeTreeTextIndex](/reference/functions/table-functions/mergeTreeTextIndex).
-
-For an index on an `Array` column, the tokens of all elements of a row share one sequence of positions, and experimental parameter `position_increment_gap` (default: `63`, between `1` and `127`) sets the number of free positions between two elements.
-The gap keeps a phrase within one element, as [`hasPhrase`](#functions-example-hasphrase) requires, so that the function is answered by direct reads from the index.
-A larger gap increases the size of the positions.
-Elements without tokens (empty strings, `NULL`) add no gap.
-The parameter requires `support_phrase_search = 1`. A phrase never spans two elements, also with the `array` tokenizer, where every element is one token.
-
-<Warning>
-This argument is experimental and should only be used for testing.
-Set MergeTree setting [`allow_experimental_text_index_phrase_search`](/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) to enable storing positions.
-</Warning>
 
 <details markdown="1">
 
@@ -649,7 +640,7 @@ Optional parameter `posting_list_block_size` (default: 1048576) specifies the si
 Optional parameter `posting_list_codec` (default: `pfor`) specifies the codec for posting list:
 - `none` - the posting lists are stored without additional compression.
 - `bitpacking` - apply [differential (delta) coding](https://en.wikipedia.org/wiki/Delta_encoding), followed by [bit-packing](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70) (each within blocks of fixed-size). Slows down SELECT queries, not recommended at the moment.
-- `pfor` - apply differential (delta) coding, followed by PFor bit-packing (each within blocks of fixed size). Like `bitpacking`, but the per-block bit width is chosen to minimise the total size and the values that do not fit are stored separately as patched exceptions, so a single large gap no longer widens the whole block. Blocks whose deltas are all equal collapse to a constant.
+- `pfor` (case-insensitive, so also `PFOR` or `PFor`) - apply differential (delta) coding, followed by PFor bit-packing (each within blocks of fixed size). Like `bitpacking`, but the per-block bit width is chosen to minimise the total size and the values that do not fit are stored separately as patched exceptions, so a single large gap no longer widens the whole block. Blocks whose deltas are all equal collapse to a constant.
 
 The advanced parameters above can alternatively be set at the table level through the corresponding MergeTree settings: [`text_index_dictionary_block_size`](/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size), [`text_index_dictionary_block_frontcoding_compression`](/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_frontcoding_compression), [`text_index_posting_list_block_size`](/reference/settings/merge-tree-settings/text-index#text_index_posting_list_block_size), and [`text_index_posting_list_codec`](/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec).
 They apply to every text index of the table that does not specify the parameter explicitly.
@@ -670,6 +661,13 @@ ENGINE = MergeTree()
 ORDER BY tuple()
 SETTINGS text_index_posting_list_codec = 'none';
 ```
+
+Optional parameter `position_increment_gap` (default: `63`, between `1` and `127`) applies to an index on an `Array` column with `support_phrase_search = 1`.
+The tokens of all elements of a row share one sequence of positions, and the parameter sets the number of free positions between two elements.
+The gap keeps a phrase within one element, as [`hasPhrase`](#functions-example-hasphrase) requires, so that the function is answered by direct reads from the index.
+A larger gap increases the size of the positions.
+Elements without tokens (empty strings, `NULL`) add no gap.
+A phrase never spans two elements, also with the `array` tokenizer, where every element is one token.
 </details>
 
 *Index granularity.*
@@ -1595,12 +1593,13 @@ FROM [...]
 WHERE hasToken(column_with_text_index, 'token')
 -- or: hasAllTokens(column_with_text_index, ['token', ...])
 -- or: hasAnyTokens(column_with_text_index, ['token', ...])
+-- or: hasPhrase(column_with_text_index, 'phrase'), if the index has `support_phrase_search = 1`
 ```
 
 is answered from the text index, without reading the matching rows.
-ClickHouse takes the count from the posting-list cardinalities in the index, skipping the virtual column that marks matching rows and the aggregation over it. A single token needs only its dictionary cardinality, so no posting list is read; multi-token predicates read the postings just to union (`hasAnyTokens`) or intersect (`hasAllTokens`) them. As a text index covers the whole part, the count is exact and stays fast even on very large parts.
+ClickHouse takes the count from the posting-list cardinalities in the index, skipping the virtual column that marks matching rows and the aggregation over it. A single token needs only its dictionary cardinality, so no posting list is read; multi-token predicates read the postings just to union (`hasAnyTokens`) or intersect (`hasAllTokens`) them, and a phrase is matched from the positions of its tokens. As a text index covers the whole part, the count is exact and stays fast even on very large parts.
 
-The optimization applies to a bare `count()` filtered by a single `hasToken`, `hasAnyTokens`, or `hasAllTokens` predicate (or an `Array`/`Map` equivalent). Predicates combined with `AND`/`OR`/`NOT`, an extra filter (e.g. `... AND id > 10`), a hint-mode predicate like `m['key'] = 'value'`, selecting anything besides the count, or phrase or `LIKE`/pattern search makes the query read rows instead. Parts without a materialized index are still counted correctly by reading their rows.
+The optimization applies to a bare `count()` filtered by a single `hasToken`, `hasAnyTokens`, `hasAllTokens`, or `hasPhrase` predicate (or an `Array`/`Map` equivalent). Predicates combined with `AND`/`OR`/`NOT`, an extra filter (e.g. `... AND id > 10`), a hint-mode predicate like `m['key'] = 'value'`, selecting anything besides the count, a phrase search on an index without `support_phrase_search = 1`, or `LIKE`/pattern search makes the query read rows instead. Parts without a materialized index are still counted correctly by reading their rows.
 
 To confirm the optimization is engaged, check for `ReadFromTextIndexCount` in the query plan:
 
