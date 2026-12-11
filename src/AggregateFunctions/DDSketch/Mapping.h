@@ -35,8 +35,6 @@ public:
         updateBounds();
     }
 
-    ~DDSketchLogarithmicMapping() = default;
-
     [[nodiscard]] int key(Float64 value) const
     {
         if (value < min_possible || value > max_possible)
