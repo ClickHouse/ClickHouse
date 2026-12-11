@@ -28,6 +28,7 @@
 
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageFactory.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -150,6 +151,11 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
     {
         engine->name = storage->engine->name;
     }
+
+    /// Only one prefix is removed, so a name like `ReplicatedReplicatedMergeTree` still names a replicated engine.
+    const auto & storages = StorageFactory::instance().getAllStorages();
+    if (auto it = storages.find(engine->name); it != storages.end() && it->second.features.supports_replication)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table engine {} is not supported in Backup database", storage->engine->name);
 
     /// Add old engine's arguments
     auto args = make_intrusive<ASTExpressionList>();
