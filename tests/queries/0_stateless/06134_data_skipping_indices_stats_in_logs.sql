@@ -21,14 +21,16 @@ INSERT INTO t_skip_index_stats SELECT number, number, concat('w', toString(numbe
 INSERT INTO t_skip_index_stats SELECT number + 10000, number + 10000, concat('w', toString(number % 10)) FROM numbers(10000);
 OPTIMIZE TABLE t_skip_index_stats FINAL;
 
--- A merge that can remove rows calculates the text index again from the merged rows, through temporary segments.
+-- Without `merge_text_indexes_and_projections_on_delete_only_merges`, a merge that can remove rows
+-- calculates the text index again from the merged rows, through temporary segments.
 CREATE TABLE t_skip_index_stats_replacing
 (
     k UInt64,
     s String,
     INDEX s_text s TYPE text(tokenizer = 'splitByNonAlpha')
 )
-ENGINE = ReplacingMergeTree ORDER BY k;
+ENGINE = ReplacingMergeTree ORDER BY k
+SETTINGS merge_text_indexes_and_projections_on_delete_only_merges = 0;
 
 INSERT INTO t_skip_index_stats_replacing SELECT number, concat('w', toString(number % 10)) FROM numbers(10000);
 INSERT INTO t_skip_index_stats_replacing SELECT number, concat('x', toString(number % 10)) FROM numbers(10000);
