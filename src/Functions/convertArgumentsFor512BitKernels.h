@@ -1,9 +1,11 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
@@ -100,7 +102,7 @@ inline ColumnWithTypeAndName decimalValuesTo512(const ColumnWithTypeAndName & ar
 /// where the divisor is `NULL`, so a value in such a row cannot be an overflow. It has one element if the divisor
 /// is a constant.
 inline ColumnWithTypeAndName narrowIntegerFrom512(
-    const ColumnWithTypeAndName & argument, bool check_overflow, const PaddedPODArray<UInt8> * rows_without_result = nullptr)
+    const ColumnWithTypeAndName & argument, bool check_overflow, std::optional<NullMapView> rows_without_result = std::nullopt)
 {
     const WhichDataType which(argument.type);
     if (!which.isInt512() && !which.isUInt512())
