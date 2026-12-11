@@ -841,6 +841,9 @@ private:
     /// `ClusterProxy::getReplicasCountForParallelReplicas`, cached: it may read Keeper.
     size_t getReplicasCountForParallelReading();
 
+    /// Whether the conditions of this read may be estimated from the statistics of its parts.
+    bool canEstimateFromStatistics() const;
+
     /// What removing the columns at `unneeded_output_positions` comes to, worked out without changing anything.
     struct ColumnPruning
     {
