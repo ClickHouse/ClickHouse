@@ -77,27 +77,6 @@ std::set<std::string> getCalculatedProjectionNames(const MergeTreeDataPartPtr & 
     return projection_names;
 }
 
-struct BlockColumnsPresence
-{
-    bool has_block_number = false;
-    bool has_block_offset = false;
-};
-
-BlockColumnsPresence getBlockColumnsPresence(const MergeTreeDataPartPtr & part)
-{
-    BlockColumnsPresence stored{
-        .has_block_number = part->getColumns().contains(BlockNumberColumn::name),
-        .has_block_offset = part->getColumns().contains(BlockOffsetColumn::name),
-    };
-
-    if (stored.has_block_number || stored.has_block_offset)
-        return stored;
-
-    /// Only merges and mutations store the columns. A part that stores neither of them
-    /// is merged with the parts that store both.
-    return {.has_block_number = true, .has_block_offset = true};
-}
-
 }
 
 PartProperties buildPartProperties(
@@ -106,14 +85,12 @@ PartProperties buildPartProperties(
     const StoragePolicyPtr & storage_policy,
     time_t current_time)
 {
-    const auto block_columns = getBlockColumnsPresence(part);
-
     return PartProperties{
         .name = part->name,
         .info = part->info,
         .projection_names = getCalculatedProjectionNames(part),
-        .has_block_number_column = block_columns.has_block_number,
-        .has_block_offset_column = block_columns.has_block_offset,
+        .has_block_number_column = part->getColumns().contains(BlockNumberColumn::name),
+        .has_block_offset_column = part->getColumns().contains(BlockOffsetColumn::name),
         .all_ttl_calculated_if_any = part->checkAllTTLCalculated(metadata_snapshot),
         .is_in_volume_where_merges_avoid = !part->shallParticipateInMerges(storage_policy),
         .size = part->getExistingBytesOnDisk(),

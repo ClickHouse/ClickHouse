@@ -126,19 +126,8 @@ MergeTreeMergePredicate::canMergeParts(const PartProperties & left, const PartPr
                 right.name));
     }
 
-    if (left.has_block_number_column != right.has_block_number_column || left.has_block_offset_column != right.has_block_offset_column)
-    {
-        return std::unexpected(
-            PreformattedMessage::create(
-                "Parts have different sets of block columns: `_block_number` is {} and `_block_offset` is {} in '{}', "
-                "`_block_number` is {} and `_block_offset` is {} in '{}'",
-                left.has_block_number_column ? "present" : "absent",
-                left.has_block_offset_column ? "present" : "absent",
-                left.name,
-                right.has_block_number_column ? "present" : "absent",
-                right.has_block_offset_column ? "present" : "absent",
-                right.name));
-    }
+    if (auto result = checkBlockColumnsOfPartsForMerge(left, right); !result)
+        return result;
 
     {
         uint64_t left_mutation_version = storage.getCurrentMutationVersion(left.info.getDataVersion(), merge_mutate_lock);

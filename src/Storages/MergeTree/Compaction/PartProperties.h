@@ -26,8 +26,7 @@ struct PartProperties
     const MergeTreePartInfo info;
     const std::set<std::string> projection_names = {};
 
-    /// Whether the part stores the `_block_number` and `_block_offset` columns. Only merges and mutations store them,
-    /// so a part that stores neither of them counts as having both: it is merged with the parts that store both.
+    /// Whether the part stores the `_block_number` and `_block_offset` columns.
     const bool has_block_number_column = false;
     const bool has_block_offset_column = false;
 
