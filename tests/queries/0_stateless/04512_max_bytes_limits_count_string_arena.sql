@@ -5,6 +5,8 @@
 
 SET max_threads = 1;
 SET max_block_size = 8192;
+-- A spilled DISTINCT is not bounded by max_bytes_in_distinct.
+SET max_bytes_before_external_distinct = 0, max_bytes_ratio_before_external_distinct = 0.5;
 
 -- 10000 distinct ~1 KB keys = ~10 MB of state vs a 1 MB limit. The hash buffer alone
 -- (2^14 cells) stays well under the limit, so without arena accounting nothing trips.

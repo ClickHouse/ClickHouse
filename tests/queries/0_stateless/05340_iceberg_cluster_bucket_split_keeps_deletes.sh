@@ -35,7 +35,7 @@ ${CLICKHOUSE_CLIENT} --query "${CHECK_QUERY} FROM ${TABLE}"
 echo "--- cluster, whole files"
 ${CLICKHOUSE_CLIENT} --query "${CHECK_QUERY} FROM ${CLUSTER_FN} SETTINGS cluster_table_function_split_granularity = 'file'"
 echo "--- cluster, a task per row group"
-${CLICKHOUSE_CLIENT} --query "${CHECK_QUERY} FROM ${CLUSTER_FN} SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_buckets_batch_size = 0"
+${CLICKHOUSE_CLIENT} --query "${CHECK_QUERY} FROM ${CLUSTER_FN} SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_buckets_batch_size = 0, use_roaring_bitmap_iceberg_positional_deletes = 0"
 echo "--- cluster, a task per row group, bitmap deletes"
 ${CLICKHOUSE_CLIENT} --query "${CHECK_QUERY} FROM ${CLUSTER_FN} SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_buckets_batch_size = 0, use_roaring_bitmap_iceberg_positional_deletes = 1"
 

@@ -122,7 +122,9 @@ SELECT count() FROM (EXPLAIN indexes = 1 SELECT id FROM t_vec ORDER BY L2Distanc
 SETTINGS vector_search_filter_strategy = 'postfilter', vector_search_index_fetch_multiplier = 1, vector_search_with_rescoring = 1) WHERE explain ILIKE '%vector_similarity%';
 SELECT sum(q.k) FROM (SELECT k FROM t) AS q INNER JOIN t_l1 AS l ON q.k = l.k
 SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, enable_join_runtime_filters_index_analysis = 1,
-    use_skip_indexes_on_data_read = 1, query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false', log_comment = '06037_runtime_filter_twin' FORMAT Null;
+    use_skip_indexes_on_data_read = 1, query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false', log_comment = '06037_runtime_filter_twin',
+    -- CI may inject `enable_join_seal_gated_reading = 1`, whose read skips the granules without counting them in the index analysis.
+    enable_join_seal_gated_reading = 0 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['RuntimeFilterGranulesDropped'] > 0 FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND log_comment = '06037_runtime_filter_twin' AND type = 'QueryFinish';

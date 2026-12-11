@@ -1,3 +1,6 @@
+-- Pin (randomized in CI): a spilled `IN` set keeps no explicit elements, so the index analysis
+-- and key lookups by the set that this test checks do not happen.
+SET max_bytes_before_external_set = 0;
 -- Disable force_primary_key_reverse_order: Tests data skipping index behavior sensitive to sort order
 SET force_primary_key_reverse_order = 0;
 

@@ -1,4 +1,4 @@
--- Random settings limits: materialize_statistics_on_insert=(1, 1)
+-- Random settings limits: materialize_statistics_on_insert=(1, 1); use_statistics_for_part_pruning=(1, 1)
 -- A hash join whose serial layout `parallel_hash_join_threshold` chose still runs a single-stream probe in `max_threads` streams,
 -- unless the probe has no work for them.
 -- https://github.com/ClickHouse/ClickHouse/issues/131379
@@ -10,6 +10,8 @@ SET query_plan_optimize_join_order_limit = 10;
 SET query_plan_optimize_join_order_randomize = 0;
 SET enable_join_runtime_filters = 0;
 SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+-- The test reads `JoinBuildRowStoreMicroseconds`: CI may disable the row store or require a huge ratio for it.
+SET enable_hash_join_row_store = 1, min_rows_ratio_for_hash_join_row_store = 3;
 SET join_algorithm = 'direct,hash';
 SET hash_join_layout = 'auto';
 SET parallel_hash_join_threshold = 100000;

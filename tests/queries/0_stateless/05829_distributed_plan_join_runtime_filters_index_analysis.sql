@@ -40,6 +40,12 @@ SET use_skip_indexes_on_data_read = 1;
 SET use_skip_indexes = 1;
 -- A `bloom_filter` index is used only while the filter keeps at most this limit / 100 exact keys (64 here).
 SET join_runtime_filter_exact_values_limit = 10000;
+-- CI may inject a small `join_runtime_bloom_filter_bytes`, which also bounds the exact keys of the filter by bytes, so the filter
+-- is a bloom filter that cannot probe the `bloom_filter` index.
+SET join_runtime_bloom_filter_bytes = 524288;
+-- CI may inject `enable_join_seal_gated_reading`: a gated read prunes by the runtime filter before it creates its tasks and
+-- skips the read-time index analysis counted below.
+SET enable_join_seal_gated_reading = 0;
 SET join_runtime_filter_min_probe_rows = 0;
 -- Which side builds the runtime filter decides whether the probe side can be pruned at all.
 SET query_plan_optimize_join_order_randomize = 0;

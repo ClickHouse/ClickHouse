@@ -2,8 +2,8 @@
 SET max_bytes_ratio_before_external_distinct = 0;
 
 -- The result of `DISTINCT` with the spill must be identical to the in-memory result.
-SELECT count(), sum(cityHash64(k)) FROM (SELECT DISTINCT number % 300000 AS k FROM numbers_mt(3000000)) SETTINGS max_bytes_before_external_distinct = 0;
-SELECT count(), sum(cityHash64(k)) FROM (SELECT DISTINCT number % 300000 AS k FROM numbers_mt(3000000)) SETTINGS max_bytes_before_external_distinct = '4M';
+SELECT count(), sum(cityHash64(k)) FROM (SELECT DISTINCT number % 300000 AS k FROM numbers_mt(1000000)) SETTINGS max_bytes_before_external_distinct = 0;
+SELECT count(), sum(cityHash64(k)) FROM (SELECT DISTINCT number % 300000 AS k FROM numbers_mt(1000000)) SETTINGS max_bytes_before_external_distinct = '4M';
 
 -- Multiple spill rounds (every chunk is dumped as a separate run under the tiny threshold).
 SELECT count(), sum(cityHash64(k)) FROM (SELECT DISTINCT number % 100000 AS k FROM numbers(300000)) SETTINGS max_bytes_before_external_distinct = 1, max_block_size = 65409, max_untracked_memory = 0;

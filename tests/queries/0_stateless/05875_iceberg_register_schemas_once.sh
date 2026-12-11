@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option).
+# The registrations counted below are those of a table that caches its metadata files, which it decides when it is created.
+# Random settings limits: use_iceberg_metadata_files_cache=(1, 1)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

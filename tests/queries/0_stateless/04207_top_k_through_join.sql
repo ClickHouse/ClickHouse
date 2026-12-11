@@ -4,6 +4,7 @@
 SET explain_query_plan_default = 'legacy';
 
 SET query_plan_optimize_join_order_randomize = 0; -- Pinned because the test asserts on join plan/order
+SET query_plan_top_k_through_join = 1; -- the optimization under test, randomized off in CI: the unmarked arms must run it
 DROP TABLE IF EXISTS t_l;
 DROP TABLE IF EXISTS t_r;
 DROP TABLE IF EXISTS t_r2;

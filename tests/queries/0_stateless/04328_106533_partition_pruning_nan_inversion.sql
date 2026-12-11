@@ -180,8 +180,10 @@ INSERT INTO t_106533_pk_minmax VALUES (1, 1.0), (1, nan), (2, 2.0), (2, 3.0), (3
 
 -- The query condition cache is keyed on the condition, not on the settings, so the second arm would
 -- otherwise reuse the first arm's granule verdict and stop being an independent oracle.
+-- The first arm pins `use_partition_minmax_for_primary_key_pruning = 1`: CI may inject 0, which would turn the mapping
+-- off in both arms.
 SELECT count() FROM t_106533_pk_minmax WHERE NOT ((val >= 0.) AND (val <= 3.))
-SETTINGS use_skip_indexes = 0, use_statistics_for_part_pruning = 0, use_query_condition_cache = 0;
+SETTINGS use_skip_indexes = 0, use_statistics_for_part_pruning = 0, use_query_condition_cache = 0, use_partition_minmax_for_primary_key_pruning = 1;
 SELECT count() FROM t_106533_pk_minmax WHERE NOT ((val >= 0.) AND (val <= 3.))
 SETTINGS use_skip_indexes = 0, use_statistics_for_part_pruning = 0, use_query_condition_cache = 0, use_partition_minmax_for_primary_key_pruning = 0;
 
