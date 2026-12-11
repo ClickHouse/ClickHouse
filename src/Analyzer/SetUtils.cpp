@@ -137,7 +137,7 @@ bool nativeBatchApplicable(const DataTypePtr & source_type, const DataTypePtr & 
 
 /// Build an `IColumn::filter` (1 = keep) that drops the NULL rows of `null_map` (keeps row `i` where
 /// `null_map[i] == 0`); `kept` receives the number of kept rows.
-IColumn::Filter keepNotNullFilter(const NullMap & null_map, size_t & kept)
+IColumn::Filter keepNotNullFilter(NullMapView null_map, size_t & kept)
 {
     IColumn::Filter filter(null_map.size());
     kept = 0;
@@ -446,12 +446,12 @@ SetMembers membersFromArray(const ColumnPtr & rhs_column, const DataTypePtr & ar
 ///   - otherwise -> insert the converted value.
 ColumnPtr buildSingleNativeKey(
     const ColumnPtr & source, const DataTypePtr & source_type, const DataTypePtr & lhs_type,
-    const NullMap * element_null, bool transform_null_in)
+    std::optional<NullMapView> element_null, bool transform_null_in)
 {
     ColumnPtr casted = castColumnAccurateOrNull({source, removeNullable(source_type), ""}, removeNullable(lhs_type));
     casted = casted->convertToFullColumnIfConst();
     const auto & casted_nullable = assert_cast<const ColumnNullable &>(*casted);
-    const NullMap & casted_null = casted_nullable.getNullMapData();
+    NullMapView casted_null = casted_nullable.getNullMapData();
 
     const size_t n = source->size();
     const bool lhs_nullable = lhs_type->isNullable();
@@ -494,7 +494,7 @@ ColumnPtr buildSingleNativeKey(
 /// `transform_null_in` never keeps a NULL). This matches the general per-element multi-key loop exactly,
 /// but converts each key column as a whole instead of cutting per element.
 ColumnsWithTypeAndName buildNativeKeysBatch(
-    const Columns & sources, const DataTypes & source_types, const DataTypes & target_types, const NullMap * element_null)
+    const Columns & sources, const DataTypes & source_types, const DataTypes & target_types, std::optional<NullMapView> element_null)
 {
     const size_t k = sources.size();
     const size_t n = sources.empty() ? 0 : sources[0]->size();
@@ -558,10 +558,10 @@ std::optional<ColumnsWithTypeAndName> tryBuildFromNativeArray(
 
         /// Unwrap a `Nullable` element type into the inner native column + the element null-map.
         ColumnPtr source = data;
-        const NullMap * element_null = nullptr;
+        std::optional<NullMapView> element_null;
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(data.get()))
         {
-            element_null = &nullable->getNullMapData();
+            element_null = nullable->getNullMapData();
             source = nullable->getNestedColumnPtr();
         }
 
@@ -571,7 +571,7 @@ std::optional<ColumnsWithTypeAndName> tryBuildFromNativeArray(
     {
         Columns sources;
         DataTypes source_types;
-        const NullMap * element_null = nullptr;
+        std::optional<NullMapView> element_null;
         /// Multi-column key: the elements must be tuples of matching arity, all key columns native.
         DataTypePtr inner = nested_type;
         if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(inner.get()))
@@ -590,7 +590,7 @@ std::optional<ColumnsWithTypeAndName> tryBuildFromNativeArray(
         const IColumn * data_col = data.get();
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(data_col))
         {
-            element_null = &nullable->getNullMapData();
+            element_null = nullable->getNullMapData();
             data_col = &nullable->getNestedColumn();
         }
         const auto & tuple_column = assert_cast<const ColumnTuple &>(*data_col);
@@ -962,7 +962,7 @@ std::optional<ColumnsWithTypeAndName> tryGetSetElementsForTupleOfPlainValues(
     }
 
     return ColumnsWithTypeAndName{
-        {buildSingleNativeKey(gathered, source_type, lhs_type, /*element_null=*/nullptr, params.transform_null_in), lhs_type, ""}};
+        {buildSingleNativeKey(gathered, source_type, lhs_type, /*element_null=*/std::nullopt, params.transform_null_in), lhs_type, ""}};
 }
 
 }

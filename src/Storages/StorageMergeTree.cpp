@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageProxy.h>
 
@@ -7,6 +8,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/MergeSelectorAlgorithm.h>
@@ -134,6 +136,7 @@ namespace Setting
     extern const SettingsBool allow_replace_partition_from_empty_source;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsUInt64 alter_sync;
+    extern const SettingsBool drop_partition_removes_parts_immediately;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool materialize_ttl_after_modify;
     extern const SettingsUInt64 max_expanded_ast_elements;
@@ -155,6 +158,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsMergeTreePatchPartsVersion patch_parts_version;
     extern const MergeTreeSettingsBool always_use_copy_instead_of_hardlinks;
     extern const MergeTreeSettingsBool assign_part_uuids;
+    extern const MergeTreeSettingsBool count_affected_rows_in_mutations;
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
     extern const MergeTreeSettingsBool enable_replacing_merge_with_cleanup_for_min_age_to_force_merge;
     extern const MergeTreeSettingsUInt64 finished_mutations_to_keep;
@@ -575,10 +579,10 @@ void StorageMergeTree::removeOwnFilesInDiskRootOnDrop(const DiskPtr & disk)
 
     /// Otherwise the next table created on the same disk loads the block numbers of this one and deduplicates
     /// (silently skips) its inserts.
-    const auto deduplication_logs_path = fs::path(relative_data_path) / DEDUPLICATION_LOGS_DIR_NAME;
+    const auto deduplication_logs_path = pathToGenericString(fs::path(relative_data_path) / DEDUPLICATION_LOGS_DIR_NAME);
     if (disk->existsDirectory(deduplication_logs_path))
     {
-        LOG_DEBUG(log, "Removing the deduplication log {} on drop", deduplication_logs_path.string());
+        LOG_DEBUG(log, "Removing the deduplication log {} on drop", deduplication_logs_path);
         disk->removeRecursive(deduplication_logs_path);
         ++removed_count;
     }
@@ -1435,6 +1439,21 @@ void StorageMergeTree::updateMutationEntriesErrors(FutureMergedMutatedPartPtr re
     mutation_wait_event.notify_all();
 }
 
+void StorageMergeTree::addAffectedRowsToMutationEntries(const AffectedRowsByMutationCommandsMap & affected_rows)
+{
+    if (affected_rows.empty())
+        return;
+
+    std::lock_guard lock(currently_processing_in_background_mutex);
+    for (const auto & [command_identifier, rows] : affected_rows)
+    {
+        /// The mutation is removed if it is killed while the part is mutated.
+        if (auto it = current_mutations_by_version.find(command_identifier.mutation_number); it != current_mutations_by_version.end())
+            addAffectedRowsToMutation(
+                it->second.affected_rows_by_command, command_identifier.command_index, rows, it->second.file_name, log.load());
+    }
+}
+
 void StorageMergeTree::waitForMutation(Int64 version, bool wait_for_another_mutation)
 {
     String mutation_id = MergeTreeMutationEntry::versionToFileName(version);
@@ -1473,9 +1492,9 @@ void StorageMergeTree::waitForMutation(Int64 version, const String & mutation_id
         {
             mutation_wait_event.wait_for(lock, std::chrono::seconds(1));
 
-            /// Check if the query was cancelled while we were waiting.
+            /// Throws on `max_execution_time` with `timeout_overflow_mode = 'break'` too: the wait has no partial result.
             if (process_list_element)
-                process_list_element->checkTimeLimit();
+                process_list_element->checkTimeLimit(OverflowMode::THROW);
         }
     }
 
@@ -1849,6 +1868,9 @@ std::optional<MergeTreeMutationStatus> StorageMergeTree::getIncompleteMutationsS
 std::map<std::string, MutationCommands> StorageMergeTree::getUnfinishedMutationCommands() const
 {
     std::lock_guard lock(currently_processing_in_background_mutex);
+    if (current_mutations_by_version.empty())
+        return {};
+
     std::vector<PartVersionWithName> part_versions_with_names;
     auto data_parts = getDataPartsVectorForInternalUsage();
     part_versions_with_names.reserve(data_parts.size());
@@ -1925,12 +1947,12 @@ std::vector<MergeTreeMutationStatus> StorageMergeTree::getMutationsStatus() cons
             }
         }
 
-        for (const MutationCommand & command : *entry.commands)
+        for (size_t command_index = 0; command_index < entry.commands->size(); ++command_index)
         {
             result.push_back(MergeTreeMutationStatus
             {
                 entry.file_name,
-                command.ast_text,
+                (*entry.commands)[command_index].ast_text,
                 entry.create_time,
                 entry.author,
                 entry.finish_time,
@@ -1943,6 +1965,8 @@ std::vector<MergeTreeMutationStatus> StorageMergeTree::getMutationsStatus() cons
                 entry.latest_fail_time,
                 entry.latest_fail_reason,
                 entry.latest_fail_error_code_name,
+                /* is_killed = */ false,
+                entry.affected_rows_by_command[command_index],
             });
         }
     }
@@ -2011,13 +2035,19 @@ void StorageMergeTree::loadDeduplicationLog()
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Deduplication for non-replicated MergeTree in old syntax is not supported");
 
     auto disk = getDisks()[0];
-    std::string path = fs::path(relative_data_path) / DEDUPLICATION_LOGS_DIR_NAME;
+    std::string path = pathToGenericString(fs::path(relative_data_path) / DEDUPLICATION_LOGS_DIR_NAME);
 
     /// Deduplication log only matters on INSERTs.
     if (!disk->isReadOnly())
     {
         deduplication_log = std::make_unique<MergeTreeDeduplicationLog>(path, (*settings)[MergeTreeSetting::non_replicated_deduplication_window], format_version, disk);
         deduplication_log->load();
+
+        /// An INSERT whose transaction was unresolved at shutdown keeps its entries, and the part loads rolled back
+        /// if the transaction never committed.
+        for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
+            if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
+                dropDeduplicationOfRolledBackPart(*part);
     }
 }
 
@@ -2042,7 +2072,7 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
         bool object_exists = true;
         try
         {
-            object_exists = disk->checkUniqueId(disk->getUniqueId(fs::path(relative_data_path) / file_name));
+            object_exists = disk->checkUniqueId(disk->getUniqueId(pathToGenericString(fs::path(relative_data_path) / file_name)));
         }
         catch (...)
         {
@@ -2086,7 +2116,7 @@ void StorageMergeTree::loadMutations()
             names.push_back(it->name());
         for (const auto & name : names)
         {
-            const String path = fs::path(relative_data_path) / name;
+            const String path = pathToGenericString(fs::path(relative_data_path) / name);
             if (startsWith(name, "mutation_"))
             {
                 FailPointInjection::pauseFailPoint(FailPoints::storage_merge_tree_load_mutations_pause_before_read);
@@ -2271,6 +2301,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
 
         UInt64 max_source_parts_bytes_for_merge = CompactionStatistics::getMaxSourcePartsBytesForMerge(*this);
         UInt64 max_result_part_rows = CompactionStatistics::getMaxResultPartRowsCount(*this);
+        size_t max_parts_to_merge_for_memory = CompactionStatistics::getMaxPartsToMergeAtOnceForMemory(*this);
         bool merge_with_ttl_allowed = getTotalMergesWithTTLInMergeList() < (*getSettings())[MergeTreeSetting::max_number_of_merges_with_ttl_in_pool];
 
         /// TTL requirements is much more strict than for regular merge, so
@@ -2287,7 +2318,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
             parts_collector,
             merge_predicate,
             MergeSelectorApplier(
-                /*merge_constraints=*/{{max_source_parts_bytes_for_merge, max_result_part_rows}},
+                /*merge_constraints=*/{{max_source_parts_bytes_for_merge, max_result_part_rows, max_parts_to_merge_for_memory}},
                 /*merge_with_ttl_allowed=*/merge_with_ttl_allowed,
                 /*aggressive=*/aggressive,
                 /*range_filter_=*/nullptr,
@@ -2741,6 +2772,19 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
         Strings mutation_ids;
         size_t current_ast_elements = 0;
         auto last_mutation_to_apply = mutations_end_it;
+
+        /// Add commands to the list and remember which mutation each command comes from to count the rows it affects.
+        const bool count_affected_rows = (*getSettings())[MergeTreeSetting::count_affected_rows_in_mutations];
+        auto add_mutation_commands = [&commands, count_affected_rows](UInt64 mutation_version, const MutationCommands & mutation_commands)
+        {
+            for (size_t i = 0; i < mutation_commands.size(); ++i)
+            {
+                auto & command = commands->emplace_back(mutation_commands[i]);
+                if (count_affected_rows)
+                    command.command_identifier = MutationCommandIdentifier{mutation_version, i};
+            }
+        };
+
         for (auto it = mutations_begin_it; it != mutations_end_it; ++it)
         {
             /// Do not squash mutations from different transactions to be able to commit/rollback them independently.
@@ -2805,7 +2849,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
             {
                 if (commands->empty())
                 {
-                    commands->insert(commands->end(), single_mutation_commands->begin(), single_mutation_commands->end());
+                    add_mutation_commands(it->first, *single_mutation_commands);
                     mutation_ids.push_back(it->second.file_name);
                     last_mutation_to_apply = it;
                 }
@@ -2813,7 +2857,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
             }
 
             current_ast_elements += commands_size;
-            commands->insert(commands->end(), single_mutation_commands->begin(), single_mutation_commands->end());
+            add_mutation_commands(it->first, *single_mutation_commands);
             mutation_ids.push_back(it->second.file_name);
             last_mutation_to_apply = it;
 
@@ -3713,8 +3757,7 @@ void StorageMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
     {
         if (auto part = outdatePart(NO_TRANSACTION_RAW, part_name, /*force=*/ false, /*clear_without_timeout=*/ false))
         {
-            if (deduplication_log)
-                deduplication_log->dropPart(part->info);
+            dropDeduplicationLogParts({part});
             outdated_any = true;
         }
         /// Else nothing to do, part was removed in some different way
@@ -3723,6 +3766,15 @@ void StorageMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
     /// Once per batch: each call scans all outdated parts.
     if (outdated_any)
         clearOldPartsFromFilesystem();
+}
+
+void StorageMergeTree::dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part)
+{
+    if (!deduplication_log)
+        return;
+
+    /// Only the part's own entries: a rolled back merge or mutation must keep the entries of its committed sources.
+    deduplication_log->dropPart(part.info, /*sync_to_disk=*/ false, /*include_covered_parts=*/ false);
 }
 
 struct FutureNewEmptyPart
@@ -3958,11 +4010,18 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(MutableDataPartsVect
         for (auto & part : removed_parts)
             part->remove_time.store(0, std::memory_order_relaxed);
 
-    if (deduplication_log)
-        for (const auto & part : removed_parts)
-            deduplication_log->dropPart(part->info);
+    dropDeduplicationLogParts(removed_parts);
 
     return removed_parts;
+}
+
+void StorageMergeTree::dropDeduplicationLogParts(const DataPartsVector & parts)
+{
+    if (!deduplication_log)
+        return;
+
+    for (const auto & part : parts)
+        deduplication_log->dropPart(part->info);
 }
 
 void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context)
@@ -3998,10 +4057,13 @@ void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
         auto txn = query_context->getCurrentTransaction();
         if (txn)
         {
-            auto data_parts_lock = lockParts();
-            auto parts_to_remove = getVisibleDataPartsVectorUnlocked(query_context, data_parts_lock);
-            removePartsFromWorkingSet(txn.get(), parts_to_remove, /*clear_without_timeout=*/ remove_parts_immediately, data_parts_lock);
-            LOG_INFO(log, "Removed {} parts: [{}]", parts_to_remove.size(), fmt::join(getPartsNames(parts_to_remove), ", "));
+            DataPartsVector parts_to_remove;
+            {
+                auto data_parts_lock = lockParts();
+                parts_to_remove = getVisibleDataPartsVectorUnlocked(query_context, data_parts_lock);
+                removePartsFromWorkingSet(txn.get(), parts_to_remove, /*clear_without_timeout=*/ remove_parts_immediately, data_parts_lock);
+            }
+            dropPartsImpl(std::move(parts_to_remove), /*detach=*/ false, query_context);
         }
         else
         {
@@ -4062,12 +4124,14 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
         Stopwatch watch;
         ProfileEventsScope profile_events_scope;
 
+        const bool remove_parts_immediately = query_context->getSettingsRef()[Setting::drop_partition_removes_parts_immediately];
+
         /// It's important to create it outside of lock scope because
         /// otherwise it can lock parts in destructor and deadlock is possible.
         auto txn = query_context->getCurrentTransaction();
         if (txn)
         {
-            if (auto part = outdatePart(txn.get(), part_name, /*force=*/ true))
+            if (auto part = outdatePart(txn.get(), part_name, /*force=*/ true, /*clear_without_timeout=*/ remove_parts_immediately))
                 dropPartsImpl({part}, detach, query_context);
         }
         else
@@ -4094,7 +4158,7 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
                          transaction.getTID());
 
                 auto [new_data_parts, tmp_dir_holders] = createEmptyDataParts(*this, future_parts, txn);
-                auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, /*remove_covered_parts_immediately=*/ true);
+                auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, remove_parts_immediately);
 
                 if (detach)
                     clonePartsToDetached(removed_parts, query_context);
@@ -4170,6 +4234,8 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
         Stopwatch watch;
         ProfileEventsScope profile_events_scope;
 
+        const bool remove_parts_immediately = query_context->getSettingsRef()[Setting::drop_partition_removes_parts_immediately];
+
         /// It's important to create it outside of lock scope because
         /// otherwise it can lock parts in destructor and deadlock is possible.
         auto txn = query_context->getCurrentTransaction();
@@ -4185,7 +4251,7 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
                 {
                     parts_to_remove = getVisibleDataPartsVectorInPartition(query_context, partition_id_to_drop, data_parts_lock);
                 }
-                removePartsFromWorkingSet(txn.get(), parts_to_remove, true, data_parts_lock);
+                removePartsFromWorkingSet(txn.get(), parts_to_remove, /*clear_without_timeout=*/ remove_parts_immediately, data_parts_lock);
             }
             dropPartsImpl(std::move(parts_to_remove), detach, query_context);
         }
@@ -4219,7 +4285,7 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
 
 
             auto [new_data_parts, tmp_dir_holders] = createEmptyDataParts(*this, future_parts, txn);
-            auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, /*remove_covered_parts_immediately=*/ true);
+            auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, remove_parts_immediately);
 
             if (detach)
                 clonePartsToDetached(removed_parts, query_context);
@@ -4246,11 +4312,7 @@ void StorageMergeTree::dropPartsImpl(DataPartsVector && parts_to_remove, bool de
         clonePartsToDetached(parts_to_remove, query_context);
     }
 
-    if (deduplication_log)
-    {
-        for (const auto & part : parts_to_remove)
-            deduplication_log->dropPart(part->info);
-    }
+    dropDeduplicationLogParts(parts_to_remove);
 
     if (detach)
         LOG_INFO(log, "Detached {} parts: [{}]", parts_to_remove.size(), fmt::join(getPartsNames(parts_to_remove), ", "));
@@ -4551,6 +4613,7 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
     /// Atomically add new parts and remove old ones
     try
     {
+        DataPartsVector replaced_parts;
         {
             /// Here we use the transaction just like RAII since rare errors in renameTempPartAndReplace() are possible
             ///  and we should be able to rollback already added (Precomitted) parts
@@ -4592,8 +4655,14 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
 
             /// If it is REPLACE (not ATTACH), remove all parts which max_block_number less then min_block_number of the first new block
             if (replace)
-                removePartsInRangeFromWorkingSet(local_context->getCurrentTransaction().get(), drop_range, data_parts_lock);
+                replaced_parts = removePartsInRangeFromWorkingSet(
+                    local_context->getCurrentTransaction().get(),
+                    drop_range,
+                    data_parts_lock,
+                    /*clear_without_timeout=*/ local_context->getSettingsRef()[Setting::drop_partition_removes_parts_immediately]);
         }
+
+        dropDeduplicationLogParts(replaced_parts);
 
         /// Note: same elapsed time and profile events for all parts is used
         PartLog::addNewParts(getContext(), PartLog::createPartLogEntries(dst_parts, watch.elapsed(), profile_events_scope.getSnapshot()));
@@ -4776,6 +4845,7 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
         Transaction dest_transaction(*dest_table_storage, txn.get());
         Transaction src_transaction(*this, txn.get());
 
+        DataPartsVector moved_out_parts;
         bool src_empty_parts_renaming = false;
         try
         {
@@ -4817,7 +4887,7 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
                 throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after renaming empty parts");
             });
 
-            src_transaction.commit(src_data_parts_lock);
+            moved_out_parts = src_transaction.commit(src_data_parts_lock);
         }
         catch (...)
         {
@@ -4827,6 +4897,8 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
                 removeRolledBackEmptyPartsAndRethrow(new_empty_covering_src_parts, src_transaction);
             throw;
         }
+
+        dropDeduplicationLogParts(moved_out_parts);
 
         /// Note: same elapsed time and profile events for all parts is used
         PartLog::addNewParts(getContext(), PartLog::createPartLogEntries(dst_parts, watch.elapsed(), profile_events_scope.getSnapshot()));
@@ -4975,10 +5047,10 @@ BackupEntries StorageMergeTree::backupMutations(UInt64 version, const String & d
 {
     std::lock_guard lock(currently_processing_in_background_mutex);
 
-    fs::path mutations_path_in_backup = fs::path{data_path_in_backup} / "mutations";
+    const String mutations_path_in_backup = joinBackupPath(data_path_in_backup, "mutations");
     BackupEntries backup_entries;
     for (auto it = current_mutations_by_version.lower_bound(version); it != current_mutations_by_version.end(); ++it)
-        backup_entries.emplace_back(mutations_path_in_backup / fmt::format("{:010}.txt", it->first), it->second.backup());
+        backup_entries.emplace_back(joinBackupPath(mutations_path_in_backup, fmt::format("{:010}.txt", it->first)), it->second.backup());
     return backup_entries;
 }
 

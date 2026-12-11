@@ -427,6 +427,10 @@ class BuildTypes(metaclass=MetaClasses.WithIter):
     ARM_TIDY_CHANGED_FILES = "arm_tidy_changed_files"
     AMD_DARWIN = "amd_darwin"
     ARM_DARWIN = "arm_darwin"
+    # Cross-build for Windows (mingw-w64). It links a native PE `clickhouse.exe`, runs it under
+    # Wine and publishes it. The port is not finished. See
+    # docs/resources/develop-contribute/build/build-cross-windows.mdx.
+    AMD_WINDOWS = "amd_windows"
     ARM_V80COMPAT = "arm_v80compat"
     AMD_FREEBSD = "amd_freebsd"
     AMD_ILLUMOS = "amd_illumos"
@@ -566,6 +570,7 @@ class ArtifactNames:
     CH_ARM_V80COMPAT = "CH_ARMV80C_DARWIN_BIN"
     CH_AMD_FREEBSD = "CH_ARM_FREEBSD_BIN"
     CH_AMD_ILLUMOS = "CH_AMD_ILLUMOS_BIN"
+    CH_AMD_WINDOWS = "CH_AMD_WINDOWS_BIN"
     CH_PPC64LE = "CH_PPC64LE_BIN"
     CH_AMD_COMPAT = "CH_AMD_COMPAT_BIN"
     CH_RISCV64 = "CH_RISCV64_BIN"
@@ -696,7 +701,6 @@ BINARIES_WITH_LONG_RETENTION = [
     ArtifactNames.CH_AMD_ASAN_UBSAN,
     ArtifactNames.CH_AMD_TSAN,
     ArtifactNames.CH_AMD_MSAN,
-    ArtifactNames.CH_AMD_BINARY,
     ArtifactNames.CH_ARM_RELEASE,
     ArtifactNames.CH_ARM_DEBUG,
     ArtifactNames.CH_ARM_ASAN_UBSAN,
@@ -734,14 +738,12 @@ class ArtifactConfigs:
             ArtifactNames.CH_AMD_ASAN_UBSAN,
             ArtifactNames.CH_AMD_TSAN,
             ArtifactNames.CH_AMD_MSAN,
-            ArtifactNames.CH_AMD_BINARY,
             ArtifactNames.CH_ARM_RELEASE,
             ArtifactNames.CH_ARM_DEBUG,
             ArtifactNames.CH_ARM_ASAN_UBSAN,
             ArtifactNames.CH_ARM_TSAN,
             ArtifactNames.CH_ARM_MSAN,
             ArtifactNames.CH_COV_BIN,
-            ArtifactNames.CH_ARM_BINARY,
             ArtifactNames.CH_TIDY_BIN,
             ArtifactNames.CH_AMD_DARWIN_BIN,
             ArtifactNames.CH_ARM_DARWIN_BIN,
@@ -761,6 +763,16 @@ class ArtifactConfigs:
             type=Artifact.Type.S3,
             path=f"{TEMP_DIR}/build/programs/stripped/bin/clickhouse",
             compress_zst=True,
+        )
+    )
+    # The self-extracting `clickhouse.exe`, as for the other platforms: it is meant to be
+    # downloaded and run on a Windows machine, which has nothing to decompress a `.zst` file with.
+    # It replaces itself with the program on the first run. There is no stripped variant.
+    clickhouse_binaries.append(
+        Artifact.Config(
+            name=ArtifactNames.CH_AMD_WINDOWS,
+            type=Artifact.Type.S3,
+            path=f"{TEMP_DIR}/build/programs/self-extracting/clickhouse.exe",
         )
     )
     # Built by MasterCI only, hence not part of the shared `clickhouse_binaries`.
