@@ -1,0 +1,8 @@
+a definition without the SETTINGS clause is loaded
+20	190
+1
+a definition with an engine that stays replicated without one Replicated prefix is rejected
+Table engine ReplicatedReplicatedMergeTree is not supported in Backup database
+a definition without the ENGINE clause is rejected
+has a storage definition without an engine
+0
