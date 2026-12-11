@@ -4,6 +4,7 @@
 #include <DataTypes/NumberTraits.h>
 #include <base/demangle.h>
 #include <Common/HashTable/Hash.h>
+#include <Common/HashTable/HashMap.h>
 
 namespace DB
 {
@@ -550,6 +551,72 @@ void ColumnIndex::countRowsInIndexedData(ColumnUInt64::Container & counts) const
             ++counts[pos];
     };
     callForType(std::move(counter), size_of_type);
+}
+
+ColumnIndex::UsedRows ColumnIndex::getUsedRows(size_t start, size_t end, size_t indexed_data_size, PaddedPODArray<UInt32> * positions) const
+{
+    static constexpr UInt32 not_used = std::numeric_limits<UInt32>::max();
+
+    const size_t num_rows = end - start;
+    if (num_rows >= not_used)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Too many rows ({}) to find the used rows of the indexed data", num_rows);
+
+    auto rows_column = ColumnUInt64::create();
+    auto & rows = rows_column->getData();
+
+    PaddedPODArray<UInt32> own_positions;
+    if (!positions)
+        positions = &own_positions;
+    positions->resize(num_rows);
+    UInt32 * positions_data = positions->data();
+
+    auto find = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    {
+        const auto & data = getIndexesData<CurIndexType>();
+
+        /// A table of positions by the row of the indexed data. But the indexed data may be much larger than the range
+        /// (the right table of a join, which all blocks share): then the table would take its memory and time for every range.
+        if (indexed_data_size <= 4 * num_rows + 1024)
+        {
+            PaddedPODArray<UInt32> position_by_row(indexed_data_size, not_used);
+            for (size_t i = 0; i < num_rows; ++i)
+            {
+                const size_t row = data[start + i];
+                chassert(row < indexed_data_size);
+                UInt32 & position = position_by_row[row];
+                if (position == not_used)
+                {
+                    position = static_cast<UInt32>(rows.size());
+                    rows.push_back(row);
+                }
+                positions_data[i] = position;
+            }
+        }
+        else
+        {
+            HashMap<UInt64, UInt32> position_by_row;
+            for (size_t i = 0; i < num_rows; ++i)
+            {
+                const UInt64 row = data[start + i];
+                typename HashMap<UInt64, UInt32>::LookupResult it;
+                bool inserted = false;
+                position_by_row.emplace(row, it, inserted);
+                if (inserted)
+                {
+                    it->getMapped() = static_cast<UInt32>(rows.size());
+                    rows.push_back(row);
+                }
+                positions_data[i] = it->getMapped();
+            }
+        }
+    };
+    callForType(std::move(find), size_of_type);
+
+    bool is_identity = rows.size() == indexed_data_size;
+    for (size_t i = 0; is_identity && i < rows.size(); ++i)
+        is_identity = rows[i] == i;
+
+    return {.rows = std::move(rows_column), .is_identity = is_identity};
 }
 
 bool ColumnIndex::containsDefault() const

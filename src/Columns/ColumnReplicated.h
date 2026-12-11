@@ -213,6 +213,11 @@ public:
     const ColumnPtr & getNestedColumn() const { return nested_column; }
     WrappedPtr & getNestedColumn() { return nested_column; }
 
+    /// The values of the nested column that the rows `[start, start + length)` refer to: each row of the nested column once,
+    /// in the order of the first row that refers to it. A consumer that does not care how many times a value occurs
+    /// (`uniq`, `min`, a set) takes them instead of the rows.
+    [[nodiscard]] ColumnPtr getUsedValues(size_t start, size_t length) const;
+
     /// Frees the insertion cache once no more inserts from other ColumnReplicated are expected.
     void dropInsertionCache();
 

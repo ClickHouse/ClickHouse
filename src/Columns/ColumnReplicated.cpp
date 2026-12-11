@@ -314,6 +314,14 @@ ColumnPtr convertToFullColumnArray(const ColumnArray & src, const IColumn & row_
 /// The generic index path (nested_column->index()) builds a UInt64 index per nested element which is inefficient for nested ColumnArray.
 /// For ColumnArray, the convertToFullColumnArray is called instead, so each array is copied once per row instead of per-element
 /// Range copying pays one virtual call to insertRangeFrom per row; the generic path pays 8 bytes of scratch memory and one write element
+ColumnPtr ColumnReplicated::getUsedValues(size_t start, size_t length) const
+{
+    auto used = indexes.getUsedRows(start, start + length, nested_column->size());
+    if (used.is_identity)
+        return nested_column;
+    return nested_column->index(*used.rows, 0);
+}
+
 ColumnPtr ColumnReplicated::convertToFullColumnIfReplicated() const
 {
     if (const auto * src_array = typeid_cast<const ColumnArray *>(nested_column.get()))
