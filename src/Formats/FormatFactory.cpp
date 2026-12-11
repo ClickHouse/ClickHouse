@@ -426,6 +426,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.vortex.max_block_size = settings[Setting::input_format_vortex_max_block_size];
     format_settings.vortex.output_string_as_string = settings[Setting::output_format_vortex_string_as_string];
     format_settings.vortex.output_compression = settings[Setting::output_format_vortex_compression];
+    format_settings.vortex.parallel_encoding = settings[Setting::output_format_vortex_parallel_encoding];
     for (const auto & entry : settings[Setting::output_format_vortex_compression_by_column].value)
     {
         const auto & pair = entry.safeGet<Tuple>();
@@ -1330,14 +1331,6 @@ void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
     target = false;
 }
 
-void FormatFactory::markOutputFormatSanitizesDataForTerminal(const String & name)
-{
-    auto & target = getOrCreateCreators(name).sanitizes_data_for_terminal;
-    if (target)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as sanitizing the data for a terminal", name);
-    target = true;
-}
-
 void FormatFactory::markOutputFormatMayProduceRawBytes(const String & name)
 {
     auto & target = getOrCreateCreators(name).may_produce_raw_bytes;
@@ -1456,12 +1449,6 @@ bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
 {
     const auto & target = getCreators(name);
     return target.is_tty_friendly;
-}
-
-bool FormatFactory::checkIfOutputFormatSanitizesDataForTerminal(const String & name) const
-{
-    const auto & target = getCreators(name);
-    return target.sanitizes_data_for_terminal;
 }
 
 bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const
