@@ -366,7 +366,8 @@ YAMLRegExpTreeDictionarySource::YAMLRegExpTreeDictionarySource(
 
     const auto user_files_path = context->getUserFilesPath();
 
-    if (created_from_ddl && !fileOrSymlinkPathStartsWith(filepath_, user_files_path))
+    if (created_from_ddl && context->getApplicationType() != Context::ApplicationType::LOCAL
+        && !fileOrSymlinkPathStartsWith(filepath_, user_files_path))
     {
         throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File {} is not inside {}", filepath_, user_files_path);
     }

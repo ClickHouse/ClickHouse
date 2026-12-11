@@ -495,6 +495,9 @@ SerializationPtr IDataType::getDefaultSerialization() const
 
 SerializationPtr IDataType::wrapSerializationBasedOnKindStack(SerializationPtr serialization, const ISerialization::KindStack & kind_stack, const SerializationInfoSettings & settings) const
 {
+    /// The loop below builds a wrapper for each kind. A stack with a wrong order or a repeat gives wrappers that no reader can unwrap.
+    ISerialization::checkKindStack(kind_stack, ISerialization::KindSet::all());
+
     for (auto kind : kind_stack)
     {
         if (settings.canUseSparseSerialization(*this) && kind == ISerialization::Kind::SPARSE)
@@ -575,6 +578,7 @@ bool isUInt32(TYPE data_type) { return WhichDataType(data_type).isUInt32(); } \
 bool isUInt64(TYPE data_type) { return WhichDataType(data_type).isUInt64(); } \
 bool isUInt128(TYPE data_type) { return WhichDataType(data_type).isUInt128(); } \
 bool isUInt256(TYPE data_type) { return WhichDataType(data_type).isUInt256(); } \
+bool isUInt512(TYPE data_type) { return WhichDataType(data_type).isUInt512(); } \
 bool isNativeUInt(TYPE data_type) { return WhichDataType(data_type).isNativeUInt(); } \
 bool isUInt(TYPE data_type) { return WhichDataType(data_type).isUInt(); } \
 \
@@ -584,6 +588,7 @@ bool isInt32(TYPE data_type) { return WhichDataType(data_type).isInt32(); } \
 bool isInt64(TYPE data_type) { return WhichDataType(data_type).isInt64(); } \
 bool isInt128(TYPE data_type) { return WhichDataType(data_type).isInt128(); } \
 bool isInt256(TYPE data_type) { return WhichDataType(data_type).isInt256(); } \
+bool isInt512(TYPE data_type) { return WhichDataType(data_type).isInt512(); } \
 bool isNativeInt(TYPE data_type) { return WhichDataType(data_type).isNativeInt(); } \
 bool isInt(TYPE data_type) { return WhichDataType(data_type).isInt(); } \
 \

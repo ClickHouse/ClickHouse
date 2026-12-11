@@ -10,6 +10,8 @@
 #include <Storages/ColumnDependency.h>
 #include <Storages/ColumnSize.h>
 #include <Storages/IStorage_fwd.h>
+#include <Storages/IStorageWriteSession.h>
+#include <Storages/MinMaxCountStatistics.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Storages/TableLockHolder.h>
@@ -22,7 +24,7 @@
 #include <expected>
 #include <functional>
 #include <optional>
-#include <list>
+#include <Processors/IProcessor_fwd.h>
 #include <Poco/Timespan.h>
 
 
@@ -49,10 +51,6 @@ using PartitionCommands = std::vector<PartitionCommand>;
 
 class DDLGuard;
 using DDLGuardPtr = std::unique_ptr<DDLGuard>;
-
-class IProcessor;
-using ProcessorPtr = std::shared_ptr<IProcessor>;
-using Processors = std::list<ProcessorPtr>;
 
 class Pipe;
 class QueryPlan;
@@ -296,6 +294,10 @@ public:
     /// Same as getColumnSizes() but may return nullopt in some specific engines like Merge/Alias,
     /// and covers only the data visible to the user of `query_context`.
     virtual std::optional<ColumnSizeByName> tryGetColumnSizes(const ContextPtr & /*query_context*/) const { return getColumnSizes(); }
+
+    /// The physical columns that `read` with `query_context` cannot read, e.g. of a type the read path chosen by the
+    /// settings of the query does not support. A query that needs no column reads another column to count its rows.
+    virtual NameSet getUnreadableColumns(const ContextPtr & /*query_context*/) const { return {}; }
 
     /// Optional size information of each secondary index.
     /// Valid only for MergeTree family.
@@ -582,6 +584,17 @@ public:
         const StorageMetadataPtr & /*metadata_snapshot*/,
         ContextPtr /*context*/,
         bool /*async_insert*/);
+
+    /** Starts one `INSERT` into the table. The arguments are the same as in `write`.
+      * The session creates a sink for every stream of the insert, and its `commit` is called once
+      * after all of them finished, e.g. to commit everything the sinks wrote at once.
+      * By default, the sinks are the ones from `write`, which finish their part of the insert themselves, and `commit` does nothing.
+      */
+    virtual StorageWriteSessionPtr beginWrite(
+        const ASTPtr & query,
+        const StorageMetadataPtr & metadata_snapshot,
+        ContextPtr context,
+        bool async_insert);
 
     /** Checks on the initiator that the current user is allowed to insert into this table, in
       * addition to the `INSERT` privilege on the table name checked by the interpreter.
@@ -903,6 +916,11 @@ public:
     };
     virtual std::optional<ColumnDefaultnessStats>
     getColumnDefaultnessStats(const String & /*column_name*/, ContextPtr) const { return {}; }
+
+    /// Exact `min`, `max` (both `Null` if there are no non-NULL values) and number of non-NULL values of each column,
+    /// together with the number of rows, taken from the table metadata without reading the data.
+    virtual std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & /*columns*/, const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr) const { return {}; }
 
     /// If it is possible to quickly determine exact number of bytes for the table on storage:
     /// - memory (approximated, resident)

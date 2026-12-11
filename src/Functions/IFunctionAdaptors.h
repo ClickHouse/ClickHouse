@@ -183,6 +183,7 @@ public:
 
     String getName() const override { return function->getName(); }
     void checkAccessOnBuild() const override { function->checkAccessOnBuild(); }
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { function->checkArgumentsAccessOnBuild(arguments); }
     bool isStateful() const override { return function->isStateful(); }
     bool isVariadic() const override { return function->isVariadic(); }
     bool isServerConstant() const override { return function->isServerConstant(); }
