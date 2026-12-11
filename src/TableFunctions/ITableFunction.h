@@ -263,6 +263,9 @@ struct TableFunctionProperties
       * In those cases, the table function should not be allowed in readonly mode.
       */
     bool allow_readonly = false;
+    /// The position among the arguments of the name of a named collection, if the function takes one as an identifier.
+    /// The hosts of a replay may use the collection named this way, see `getNamedCollectionsOfQuery`.
+    std::optional<size_t> named_collection_argument = std::nullopt;
 };
 
 

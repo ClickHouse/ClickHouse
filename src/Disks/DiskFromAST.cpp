@@ -22,6 +22,7 @@
 #include <IO/WriteHelpers.h>
 #include <Parsers/IAST.h>
 #include <Common/NamedCollections/NamedCollectionConfiguration.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Poco/DOM/Document.h>
 
 #include "config.h"
@@ -235,11 +236,28 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     /// A short `ATTACH` is exempt like loading at start: it uses the disks of its own stored definition.
     const bool check_remote_hosts = !attach && !stored_definition;
 
+    /// The collection of this definition, checked before the disk is created. The collections of a disk that is reused
+    /// or wrapped are checked below: their creator, which looks them up, does not run again.
+    const auto cache_name = getCacheNameOfDisk(*config, "");
+    if (!cache_name.empty())
+        NamedCollectionFactory::checkAccess(cache_name, context);
+
     auto disk = context->getOrCreateDisk(disk_name, [&](const DisksMap & disks_map) -> DiskPtr {
         /// A wrapper (`encrypted`, `cache`) names a disk another session may have created with the opt-in. It is looked up
         /// in the map the wrapper is created from, so that it cannot be registered in between.
         const auto wrapped = disks_map.find(config->getString(".disk", ""));
         const bool wraps_server_credentials = wrapped != disks_map.end() && wrapped->second->customDiskUsesServerCredentials();
+        NameSet named_collections;
+        if (!cache_name.empty())
+            named_collections.insert(cache_name);
+        if (wrapped != disks_map.end())
+        {
+            for (const auto & name : wrapped->second->getCustomDiskNamedCollections())
+            {
+                NamedCollectionFactory::checkAccess(name, context);
+                named_collections.insert(name);
+            }
+        }
         if (wraps_server_credentials && restricted)
             throw Exception(
                 ErrorCodes::ACCESS_DENIED,
@@ -259,7 +277,7 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
         auto result = DiskFactory::instance().create(
             disk_name, *config, /* config_path */"", context, disks_map, /* attach */attach, /* custom_disk */true);
         /// Mark that disk can be used without storage policy.
-        result->markDiskAsCustom(disk_settings_hash, uses_server_credentials || wraps_server_credentials);
+        result->markDiskAsCustom(disk_settings_hash, uses_server_credentials || wraps_server_credentials, std::move(named_collections));
         return result;
     });
 
@@ -290,6 +308,9 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     /// disks it holds, not those its definition names now. For a disk created just now this repeats the factory check.
     if (check_remote_hosts)
         checkCustomDiskRemoteHosts(disk, context);
+
+    for (const auto & name : disk->getCustomDiskNamedCollections())
+        NamedCollectionFactory::checkAccess(name, context);
 
     return matches;
 }
@@ -669,6 +690,10 @@ DiskPtr DiskFromAST::createTransientDisk(const ASTPtr & disk_function_ast, Conte
 
 void DiskFromAST::ensureDiskIsAllowed(const DiskPtr & disk, ContextPtr context, bool check_remote_hosts)
 {
+    /// A custom disk can be named by another session than the one that created it, through its storage policy.
+    for (const auto & name : disk->getCustomDiskNamedCollections())
+        NamedCollectionFactory::checkAccess(name, context);
+
     /// A custom disk can be named by another session than the one that created it.
     if (disk->customDiskUsesServerCredentials() && context->shouldRestrictUserQueryS3Credentials())
         throw Exception(
