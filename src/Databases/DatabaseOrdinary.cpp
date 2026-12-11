@@ -236,30 +236,16 @@ bool refersToMissingDiskByName(const ASTCreateQuery & create_query, const Contex
 /// loaded, the tables of its database defining a disk inline that are not loaded yet are loaded, as without `lazy_load_tables`
 /// a table defining a disk is loaded before the tables referring to it. Such a table does not load other tables itself
 /// (see the caller), so this cannot recurse.
-void loadLazyTablesDefiningDisks(const StorageID & table_id, const ContextPtr & context)
+void loadLazyTablesDefiningDisksOfDatabase(const StorageID & table_id)
 {
+    /// Looked up in the catalog, without the mutex of the database.
     DatabasePtr database;
     if (table_id.hasUUID())
         database = DatabaseCatalog::instance().tryGetByUUID(table_id.uuid).first;
     else
         database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
-    if (!database)
-        return;
-
-    for (auto it = database->getTablesIterator(context); it->isValid(); it->next())
-    {
-        if (it->name() == table_id.table_name)
-            continue;
-
-        const auto table = it->table();
-        const auto * proxy = dynamic_cast<const StorageProxy *>(table.get());
-        if (!proxy || !proxy->isLazyStandIn() || proxy->tryGetNested())
-            continue;
-
-        auto create_query = database->tryGetCreateTableQuery(it->name(), context);
-        if (const auto * create = create_query ? create_query->as<ASTCreateQuery>() : nullptr; create && hasInlineDiskDefinition(*create))
-            proxy->getNested();
-    }
+    if (const auto * ordinary = dynamic_cast<const DatabaseOrdinary *>(database.get()))
+        ordinary->loadLazyTablesDefiningDisks();
 }
 
 }
@@ -1041,7 +1027,7 @@ void DatabaseOrdinary::loadTableLazy(
         const auto & create_query = parsed_ast->as<const ASTCreateQuery &>();
         /// A table defining a disk inline does not load other tables: two such tables could wait for each other otherwise.
         if (!hasInlineDiskDefinition(create_query) && refersToMissingDiskByName(create_query, load_context))
-            loadLazyTablesDefiningDisks(table_id, load_context);
+            loadLazyTablesDefiningDisksOfDatabase(table_id);
         auto [_, table] = createTableFromAST(
             create_query, db_name, table_data_path, load_context, mode);
         return table;
@@ -1050,7 +1036,34 @@ void DatabaseOrdinary::loadTableLazy(
     auto proxy = std::make_shared<StorageTableProxy>(
         table_id, std::move(get_nested), std::move(columns));
 
+    if (hasInlineDiskDefinition(query))
+    {
+        std::lock_guard lock(lazy_tables_defining_disks_mutex);
+        std::erase_if(lazy_tables_defining_disks, [](const auto & table) { return table.expired(); });
+        lazy_tables_defining_disks.push_back(proxy);
+    }
+
     attachTable(local_context, query.getTable(), proxy, table_data_path);
+}
+
+void DatabaseOrdinary::loadLazyTablesDefiningDisks() const
+{
+    std::vector<std::shared_ptr<StorageTableProxy>> tables;
+    {
+        std::lock_guard lock(lazy_tables_defining_disks_mutex);
+        for (const auto & weak_table : lazy_tables_defining_disks)
+        {
+            if (auto table = weak_table.lock())
+                tables.push_back(std::move(table));
+        }
+    }
+
+    /// The loading of such a table waits for no other table, so waiting for it cannot form a cycle.
+    for (const auto & table : tables)
+    {
+        if (!table->is_dropped && !table->is_detached && !table->getLoadedTable())
+            table->getNested();
+    }
 }
 
 LoadTaskPtr DatabaseOrdinary::loadTableFromMetadataAsync(

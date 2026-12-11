@@ -10,6 +10,8 @@
 namespace DB
 {
 
+class StorageTableProxy;
+
 /** Default engine of databases.
   * It stores tables list in filesystem using list of .sql files,
   *  that contain declaration of table represented by SQL ATTACH TABLE query.
@@ -171,6 +173,18 @@ protected:
     /// by name to a disk that another table defines (e.g. `disk(type = cache, disk = '<name>')`).
     /// Released when the database is started up or its loading is stopped.
     CustomDiskRegistrations custom_disk_registrations_of_metadata_scan TSA_GUARDED_BY(mutex);
+
+    /// With `lazy_load_tables`, the stand-ins of the tables defining a disk inline with `disk(...)`, see
+    /// `loadLazyTablesDefiningDisks`. Not under `mutex`: a table is loaded while the database holds `mutex`, e.g. by
+    /// `RENAME TABLE` of an `Atomic` database, which asks the table for its data paths.
+    mutable std::mutex lazy_tables_defining_disks_mutex;
+    std::vector<std::weak_ptr<StorageTableProxy>> lazy_tables_defining_disks TSA_GUARDED_BY(lazy_tables_defining_disks_mutex);
+
+public:
+    /// With `lazy_load_tables`, loads the tables defining a disk inline with `disk(...)` that are not loaded yet. Called
+    /// before a table referring by name to a disk that does not exist is loaded. Locks neither `mutex` nor a stand-in of a
+    /// table that does not define a disk, so a table loaded while they are held does not wait for them.
+    void loadLazyTablesDefiningDisks() const;
 
 private:
     bool shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const;
