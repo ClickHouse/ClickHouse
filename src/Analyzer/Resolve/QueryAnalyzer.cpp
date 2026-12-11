@@ -6528,6 +6528,10 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         }
     }
 
+    /// A table function or a parameterized view in a row policy must not see the external and temporary tables of the query either.
+    if (scope_context->areExternalTablesIsolated() && !execution_context->areExternalTablesIsolated())
+        execution_context = makeContextForRowPolicyFilter(execution_context);
+
     TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().tryGet(table_function_name, scope_context);
     if (!table_function_ptr)
     {
@@ -6919,9 +6923,6 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         overridden_context->setSetting("parallel_replicas_for_cluster_engines", false);
         execution_context = overridden_context;
     }
-    /// A table function in a row policy must not see the external and temporary tables of the query either.
-    if (scope_context->areExternalTablesIsolated() && !execution_context->areExternalTablesIsolated())
-        execution_context = makeContextForRowPolicyFilter(execution_context);
     auto table_function_storage = scope_context->getQueryContext()->executeTableFunction(table_function_ast, table_function_ptr, execution_context);
 
     /// `merge` with one argument or with a database that evaluates to '' reads the current database, which the servers this query

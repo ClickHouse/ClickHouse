@@ -15,7 +15,7 @@ RO="ro_${DB}"
 F="f_${DB}"
 POLICY="rp_${DB}"
 
-FORMS="sub tbl cte udf scalar ifscalar jg jgid glob tv tr ts mcte"
+FORMS="sub tbl cte udf scalar ifscalar jg jgid glob tv tr ts mcte pvj pvt"
 
 function cleanup()
 {
@@ -38,6 +38,7 @@ INSERT INTO allowed VALUES (1);
 CREATE TABLE allowed_dist AS allowed ENGINE = Distributed(test_cluster_two_shards, ${DB}, allowed);
 CREATE TABLE allowed_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant);
 INSERT INTO allowed_join VALUES (1, 1);
+CREATE VIEW pvj AS SELECT joinGet('allowed_join', 'ok', toUInt8({p:UInt8})) AS tenant;
 CREATE TABLE allowed_ts ENGINE = TimeSeries SETTINGS allow_experimental_time_series_table = 1;
 
 CREATE DATABASE ${DB}_other;
@@ -57,6 +58,7 @@ GRANT SELECT ON ${DB}.allowed TO ${U}, ${RO};
 GRANT SELECT ON ${DB}.allowed_dist TO ${U}, ${RO};
 GRANT SELECT ON ${DB}.allowed_join TO ${U}, ${RO};
 GRANT SELECT ON ${DB}.allowed_ts TO ${U}, ${RO};
+GRANT SELECT ON ${DB}.pvj TO ${U}, ${RO};
 GRANT SELECT ON ${DB}_other.allowed TO ${U}, ${RO};
 GRANT SELECT ON ${DB}_star.* TO ${U}, ${RO};
 GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U};
@@ -99,6 +101,9 @@ create_policy "${DB}.protected_tv" "tenant IN (SELECT tenant FROM view(SELECT te
 create_policy "${DB}.protected_tr" "tenant IN (SELECT tenant FROM remote('127.0.0.2', view(SELECT tenant FROM allowed), '${U}'))"
 create_policy "${DB}.protected_ts" "tenant IN (SELECT count() + 1 FROM timeSeriesTags(allowed_ts))"
 create_policy "${DB}.protected_mcte" "tenant IN (WITH m AS MATERIALIZED (SELECT tenant FROM allowed_dist) SELECT tenant FROM m WHERE tenant IN m)"
+create_policy "${DB}.protected_pvj" "tenant IN (SELECT tenant FROM pvj(p = 1))"
+# Passes every row while the column of `pvj` has the type of the real `allowed_join`.
+create_policy "${DB}.protected_pvt" "(SELECT any(toTypeName(tenant)) FROM pvj(p = 1)) = 'UInt8'"
 create_policy "${DB}.v" "tenant IN (SELECT tenant FROM allowed)"
 create_policy "${DB}_star.*" "tenant IN (SELECT tenant FROM allowed)"
 
@@ -231,3 +236,12 @@ echo -n "T2 remote(), whose query text the remote server resolves (t1): "
 native "${U}" allowed "SELECT secret FROM protected_tr ORDER BY secret SETTINGS prefer_localhost_replica = 0" 2
 echo -n "T3 timeSeriesTags() resolves its table name in the database (t1): "
 native "${U}" allowed_ts "SELECT secret FROM protected_ts ORDER BY secret" 2
+# CREATE VIEW does not qualify the table name in the string literal of `joinGet`, so `pvj` reads a bare `allowed_join`.
+echo -n "T4 a parameterized view in the policy (t1): "; session "
+CREATE TEMPORARY TABLE allowed_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant);
+INSERT INTO allowed_join VALUES (1, 2);
+SELECT secret FROM protected_pvj ORDER BY secret"
+echo -n "T4 the columns of a parameterized view, over a temporary table of another type (t1 t2 t3): "; session "
+CREATE TEMPORARY TABLE allowed_join (tenant UInt8, ok Bool) ENGINE = Join(ANY, LEFT, tenant);
+INSERT INTO allowed_join VALUES (1, true);
+SELECT secret FROM protected_pvt ORDER BY secret"

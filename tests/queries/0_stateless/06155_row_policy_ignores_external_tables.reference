@@ -12,6 +12,8 @@ A1 tv: t1
 A1 tr: t1
 A1 ts: t1
 A1 mcte: t1
+A1 pvj: t1
+A1 pvt: t1 t2 t3
 A2 Native: t1
 A3 HTTP: t1
 A4 temporary table: t1
@@ -57,3 +59,5 @@ T1 view() over an external table of another type (t1): t1
 T1 view() also called by the reader (t1): t1
 T2 remote(), whose query text the remote server resolves (t1): t1
 T3 timeSeriesTags() resolves its table name in the database (t1): t1
+T4 a parameterized view in the policy (t1): t1
+T4 the columns of a parameterized view, over a temporary table of another type (t1 t2 t3): t1 t2 t3
