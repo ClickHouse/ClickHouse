@@ -105,6 +105,9 @@ public:
         /// `StorageFactory::get` stores the `SQL SECURITY` clause in the metadata of the table. Implies `supports_sql_security`.
         bool parses_background_data_as_definer = false;
         std::optional<AccessTypeObjects::Source> source_access_type = std::nullopt;
+        /// The first argument of the engine, if it is an identifier, names a named collection.
+        /// The hosts of a replay may use it, see `getNamedCollectionsOfQuery`.
+        bool named_collection_argument = false;
 
         HasBuiltinSettingFn * has_builtin_setting_fn = nullptr;
         GetExportAccessFn * get_export_access_fn = nullptr;
@@ -160,6 +163,7 @@ public:
         .supports_sql_security = false,
         .parses_background_data_as_definer = false,
         .source_access_type = std::nullopt,
+        .named_collection_argument = false,
         .has_builtin_setting_fn = nullptr,
         .get_export_access_fn = nullptr,
         .get_create_access_fn = nullptr,

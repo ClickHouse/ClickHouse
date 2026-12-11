@@ -1309,6 +1309,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
             .supports_settings = true,
             .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = RabbitMQSettings::hasBuiltin,
         },
         Documentation{

@@ -29,13 +29,15 @@ ContextAccessParams::ContextAccessParams(
     const Settings & settings_,
     const String & current_database_,
     const ClientInfo & client_info_,
-    const std::optional<UUID> & initial_user_id_)
+    const std::optional<UUID> & initial_user_id_,
+    const std::shared_ptr<const AccessRightsElements> & replay_named_collection_rights_)
     : user_id(user_id_)
     , full_access(full_access_)
     , use_default_roles(use_default_roles_)
     , current_roles(current_roles_)
     , external_roles(external_roles_)
     , authentication_grants(authentication_grants_)
+    , replay_named_collection_rights(replay_named_collection_rights_)
     , readonly(settings_[Setting::readonly])
     , allow_ddl(settings_[Setting::allow_ddl])
     , allow_introspection(settings_[Setting::allow_introspection_functions])
@@ -84,6 +86,8 @@ String ContextAccessParams::toString() const
     }
     if (authentication_grants && !authentication_grants->structurallyEmpty())
         out << separator() << "authentication_grants = [" << authentication_grants->toStringWithoutOptions() << "]";
+    if (replay_named_collection_rights)
+        out << separator() << "replay_named_collection_rights = [" << replay_named_collection_rights->toStringWithoutOptions() << "]";
     if (readonly)
         out << separator() << "readonly = " << readonly;
     if (allow_ddl)
@@ -141,6 +145,7 @@ bool operator ==(const ContextAccessParams & left, const ContextAccessParams & r
     CONTEXT_ACCESS_PARAMS_EQUALS(current_roles)
     CONTEXT_ACCESS_PARAMS_EQUALS(external_roles)
     CONTEXT_ACCESS_PARAMS_EQUALS(authentication_grants)
+    CONTEXT_ACCESS_PARAMS_EQUALS(replay_named_collection_rights)
     CONTEXT_ACCESS_PARAMS_EQUALS(readonly)
     CONTEXT_ACCESS_PARAMS_EQUALS(allow_ddl)
     CONTEXT_ACCESS_PARAMS_EQUALS(allow_introspection)
@@ -194,6 +199,7 @@ bool operator <(const ContextAccessParams & left, const ContextAccessParams & ri
     CONTEXT_ACCESS_PARAMS_LESS(current_roles)
     CONTEXT_ACCESS_PARAMS_LESS(external_roles)
     CONTEXT_ACCESS_PARAMS_LESS(authentication_grants)
+    CONTEXT_ACCESS_PARAMS_LESS(replay_named_collection_rights)
     CONTEXT_ACCESS_PARAMS_LESS(readonly)
     CONTEXT_ACCESS_PARAMS_LESS(allow_ddl)
     CONTEXT_ACCESS_PARAMS_LESS(allow_introspection)
