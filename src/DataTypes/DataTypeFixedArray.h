@@ -57,7 +57,7 @@ public:
     void insertDefaultInto(IColumn & column) const override;
     bool isDefaultInsertTrivial() const override { return nested->isDefaultInsertTrivial(); }
 
-    DataTypePtr getNormalizedType() const override { return std::make_shared<DataTypeFixedArray>(n, nested->getNormalizedType()); }
+    DataTypePtr getNormalizedType() const override { return make_intrusive<DataTypeFixedArray>(n, nested->getNormalizedType()); }
     bool equals(const IDataType & rhs) const override;
     bool isParametric() const override { return true; }
     bool haveSubtypes() const override { return true; }

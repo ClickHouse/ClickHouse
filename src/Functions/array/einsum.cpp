@@ -220,12 +220,12 @@ DataTypePtr getAccumulatorType(const DataTypes & types, std::string_view functio
 
     /// Integers up to 16 bits are represented exactly in Float32.
     if (has_float64 || (has_float32 && has_wide_integer))
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     if (has_float32)
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     if (has_signed)
-        return std::make_shared<DataTypeInt64>();
-    return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeInt64>();
+    return make_intrusive<DataTypeUInt64>();
 }
 
 
@@ -936,7 +936,7 @@ public:
             element_types.push_back(getTensorType(recursiveRemoveLowCardinality(arguments[i + 2])).element);
         }
 
-        arguments[1] = std::make_shared<DataTypeFunction>(element_types);
+        arguments[1] = make_intrusive<DataTypeFunction>(element_types);
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
@@ -1064,9 +1064,9 @@ private:
         {
             size_t index = spec.output[dim - 1];
             if (is_static)
-                result = std::make_shared<DataTypeFixedArray>(*signature.static_sizes[index], result);
+                result = make_intrusive<DataTypeFixedArray>(*signature.static_sizes[index], result);
             else
-                result = std::make_shared<DataTypeArray>(result);
+                result = make_intrusive<DataTypeArray>(result);
         }
         signature.result_type = result;
         return signature;
@@ -1091,7 +1091,7 @@ private:
     {
         static_assert(sizeof(T) == sizeof(ComputeT));
         const auto & spec = signature.spec;
-        auto result_element_type = std::make_shared<DataTypeNumber<T>>();
+        auto result_element_type = make_intrusive<DataTypeNumber<T>>();
 
         /// The elements of all tensors in the type of the result.
         VectorWithMemoryTracking<ColumnPtr> elements;

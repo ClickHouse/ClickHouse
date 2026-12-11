@@ -30,18 +30,17 @@ namespace ErrorCodes
     extern const int TYPE_MISMATCH;
 }
 
-std::shared_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type)
+boost::intrusive_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type)
 {
-    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::shared_ptr<const DataTypeArray>{type, array_type};
+    if (typeid_cast<const DataTypeArray *>(type.get()))
+        return boost::static_pointer_cast<const DataTypeArray>(type);
     /// The elements of FixedArray keep their type: the elements of a multidimensional FixedArray are FixedArray.
     if (const auto * fixed_array_type = typeid_cast<const DataTypeFixedArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(fixed_array_type->getNestedType());
+        return make_intrusive<DataTypeArray>(fixed_array_type->getNestedType());
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
     {
         const auto & nested_type = map_type->getNestedType();
-        const auto * nested_array_type = typeid_cast<const DataTypeArray *>(nested_type.get());
-        return std::shared_ptr<const DataTypeArray>{nested_type, nested_array_type};
+        return boost::static_pointer_cast<const DataTypeArray>(nested_type);
     }
     return nullptr;
 }
@@ -187,7 +186,7 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
     {
         /// Resize all array joined columns to the longest one, (at least 1 if LEFT ARRAY JOIN), padded with default values.
         auto rows = block.rows();
-        auto uint64 = std::make_shared<DataTypeUInt64>();
+        auto uint64 = make_intrusive<DataTypeUInt64>();
         auto max_length = ColumnUInt64::create(rows, (is_left ? 1u : 0u));
 
         for (const auto & name : columns)
@@ -255,7 +254,7 @@ void ArrayJoinResultIterator::initAnyArray()
     }
 }
 
-const IColumn::Offsets & ArrayJoinResultIterator::anyOffsets() const
+IColumn::OffsetsView ArrayJoinResultIterator::anyOffsets() const
 {
     return any_array ? any_array->getOffsets() : replicated_offsets;
 }
@@ -405,23 +404,23 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// Avoids copying the whole filter into a fresh vector on every window.
         IColumn::Filter constant_mask;
         std::optional<FilterDescription> filter_description;
-        const IColumn::Filter * mask_data = nullptr;
+        std::optional<IColumn::FilterView> mask_data;
         if (constant_filter.always_true)
         {
             constant_mask.assign(num_elements, static_cast<UInt8>(1));
-            mask_data = &constant_mask;
+            mask_data = constant_mask;
         }
         else if (constant_filter.always_false)
         {
             constant_mask.assign(num_elements, static_cast<UInt8>(0));
-            mask_data = &constant_mask;
+            mask_data = constant_mask;
         }
         else
         {
             filter_description.emplace(*filter_column);
             mask_data = filter_description->data;
         }
-        const IColumn::Filter & mask = *mask_data;
+        IColumn::FilterView mask = *mask_data;
 
         size_t survivors = countBytesInFilter(mask);
         /// Skip dead windows, but still emit one structured empty block for the last one
@@ -438,7 +437,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// first use: a query without eagerly-replicated passengers (e.g. count()) never needs them.
         IColumn::Offsets new_offsets;
         bool new_offsets_built = false;
-        auto get_result_offsets = [&]() -> const IColumn::Offsets &
+        auto get_result_offsets = [&]() -> IColumn::OffsetsView
         {
             if (all_survive)
                 return win_offsets;

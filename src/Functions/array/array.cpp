@@ -94,9 +94,9 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (use_variant_as_common_type)
-            return std::make_shared<DataTypeArray>(getLeastSupertypeOrVariant(arguments, allow_lossy_numeric_supertype));
+            return make_intrusive<DataTypeArray>(getLeastSupertypeOrVariant(arguments, allow_lossy_numeric_supertype));
 
-        return std::make_shared<DataTypeArray>(getLeastSupertype(arguments, allow_lossy_numeric_supertype));
+        return make_intrusive<DataTypeArray>(getLeastSupertype(arguments, allow_lossy_numeric_supertype));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -186,14 +186,16 @@ private:
     bool executeNumber(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count) const
     {
         using Container = ColumnVectorOrDecimal<T>::Container;
-        VectorWithMemoryTracking<const Container *> containers(columns.size(), nullptr);
-        for (size_t i = 0; i < columns.size(); ++i)
+        using ContainerView = ColumnVectorOrDecimal<T>::ContainerView;
+        VectorWithMemoryTracking<ContainerView> containers;
+        containers.reserve(columns.size());
+        for (const IColumn * column : columns)
         {
-            const ColumnVectorOrDecimal<T> * concrete_column = checkAndGetColumn<ColumnVectorOrDecimal<T>>(columns[i]);
+            const ColumnVectorOrDecimal<T> * concrete_column = checkAndGetColumn<ColumnVectorOrDecimal<T>>(column);
             if (!concrete_column)
                 return false;
 
-            containers[i] = &concrete_column->getData();
+            containers.push_back(concrete_column->getData());
         }
 
         ColumnVectorOrDecimal<T> & concrete_out_data = assert_cast<ColumnVectorOrDecimal<T> &>(out_data);
@@ -201,7 +203,7 @@ private:
         out_container.resize_exact(columns.size() * input_rows_count);
 
         /// `containers` has an element for every column, so the loop below indexes it without checks.
-        const Container * const * containers_data = containers.data();
+        const ContainerView * containers_data = containers.data();
         for (size_t row_i = 0; row_i < input_rows_count; ++row_i)
         {
             const size_t base = row_i * columns.size();
@@ -212,7 +214,7 @@ private:
 #pragma clang loop unroll(disable) vectorize(disable)
 #endif
             for (size_t col_i = 0; col_i < columns.size(); ++col_i)
-                out_container[base + col_i] = (*containers_data[col_i])[row_i];
+                out_container[base + col_i] = containers_data[col_i][row_i];
         }
         return true;
     }
@@ -290,12 +292,14 @@ private:
     static bool executeArrayNumber(const ColumnRawPtrs & columns, ColumnArray & out_array, size_t input_rows_count)
     {
         using ColVecType = ColumnVectorOrDecimal<T>;
-        using Container = ColVecType::Container;
+        using ContainerView = ColVecType::ContainerView;
         size_t result_size = 0;
         if (common::mulOverflow(columns.size(), input_rows_count, result_size))
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested arrays to construct an array");
-        VectorWithMemoryTracking<const Container *> values(columns.size(), nullptr);
-        VectorWithMemoryTracking<const IColumn::Offsets *> offsets(columns.size(), nullptr);
+        VectorWithMemoryTracking<ContainerView> values;
+        VectorWithMemoryTracking<IColumn::OffsetsView> offsets;
+        values.reserve(columns.size());
+        offsets.reserve(columns.size());
         size_t total_values = 0;
         for (size_t i = 0; i < columns.size(); ++i)
         {
@@ -306,9 +310,9 @@ private:
             if (!data)
                 return false;
 
-            values[i] = &data->getData();
-            offsets[i] = &array->getOffsets();
-            if (input_rows_count && common::addOverflow(total_values, static_cast<size_t>((*offsets[i])[input_rows_count - 1]), total_values))
+            values.push_back(data->getData());
+            offsets.push_back(array->getOffsets());
+            if (input_rows_count && common::addOverflow(total_values, static_cast<size_t>(offsets[i][input_rows_count - 1]), total_values))
                 throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested elements to construct an array");
         }
 
@@ -318,18 +322,18 @@ private:
         result.resize_exact(total_values);
         result_offsets.resize_exact(result_size);
         size_t position = 0;
-        const Container * const * values_data = values.data();
-        const IColumn::Offsets * const * offsets_data = offsets.data();
+        const ContainerView * values_data = values.data();
+        const IColumn::OffsetsView * offsets_data = offsets.data();
         for (size_t row = 0; row < input_rows_count; ++row)
         {
             for (size_t column = 0; column < columns.size(); ++column)
             {
-                const size_t start = (*offsets_data[column])[static_cast<ssize_t>(row) - 1];
-                const size_t length = (*offsets_data[column])[row] - start;
+                const size_t start = offsets_data[column][static_cast<ssize_t>(row) - 1];
+                const size_t length = offsets_data[column][row] - start;
                 if (length == 1)
-                    result[position] = (*values_data[column])[start];
+                    result[position] = values_data[column][start];
                 else if (length)
-                    memcpy(result.data() + position, values_data[column]->data() + start, length * sizeof(T));
+                    memcpy(result.data() + position, values_data[column].data() + start, length * sizeof(T));
                 position += length;
                 result_offsets[row * columns.size() + column] = position;
             }

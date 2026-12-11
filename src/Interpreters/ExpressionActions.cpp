@@ -1304,7 +1304,7 @@ void ExpressionActions::execute(
     execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled, check_query_cancellation);
 
     if (block.empty())
-        block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), std::make_shared<DataTypeUInt8>(), "_dummy"});
+        block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), make_intrusive<DataTypeUInt8>(), "_dummy"});
 }
 
 Names ExpressionActions::getRequiredColumns() const

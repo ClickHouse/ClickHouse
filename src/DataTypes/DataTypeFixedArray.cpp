@@ -139,7 +139,7 @@ SerializationPtr DataTypeFixedArray::doGetSerialization(const SerializationInfoS
 
 DataTypePtr DataTypeFixedArray::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return std::make_shared<DataTypeFixedArray>(n, new_children[0]);
+    return make_intrusive<DataTypeFixedArray>(n, new_children[0]);
 }
 
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeFixedArray::getDynamicSubcolumnInfo(
@@ -172,7 +172,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeFixedArray::getDynamicSubcolum
 DataTypePtr recursiveRemoveFixedArray(const DataTypePtr & type)
 {
     if (const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(recursiveRemoveFixedArray(fixed_array->getNestedType()));
+        return make_intrusive<DataTypeArray>(recursiveRemoveFixedArray(fixed_array->getNestedType()));
 
     WhichDataType which(type);
     if (!which.isArray() && !which.isTuple() && !which.isMap() && !which.isNullable())
@@ -214,7 +214,7 @@ static DataTypePtr create(const ASTPtr & arguments)
             throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE,
                 "The sizes of FixedArray must be positive integer literals, got {}", children[i - 1]->formatForErrorMessage());
 
-        result = std::make_shared<DataTypeFixedArray>(argument->value.safeGet<UInt64>(), result);
+        result = make_intrusive<DataTypeFixedArray>(argument->value.safeGet<UInt64>(), result);
     }
 
     return result;

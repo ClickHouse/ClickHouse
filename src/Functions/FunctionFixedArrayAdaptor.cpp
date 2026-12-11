@@ -102,7 +102,7 @@ ColumnPtr FunctionBaseFixedArrayAdaptor::getConstantResultForNonConstArguments(c
 DataTypePtr removeOuterFixedArray(const DataTypePtr & type)
 {
     if (const auto * fixed_array_type = typeid_cast<const DataTypeFixedArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(fixed_array_type->getNestedType());
+        return make_intrusive<DataTypeArray>(fixed_array_type->getNestedType());
     return type;
 }
 

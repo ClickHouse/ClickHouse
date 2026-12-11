@@ -90,7 +90,7 @@ void SerializationArray::deserializeBinary(Field & field, ReadBuffer & istr, con
 void SerializationArray::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+    ColumnArray::OffsetsView offsets = column_array.getOffsets();
 
     size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
     size_t next_offset = offsets[row_num];
@@ -140,7 +140,7 @@ void SerializationArray::deserializeBinary(IColumn & column, ReadBuffer & istr, 
 void SerializationArray::serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const
 {
     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+    ColumnArray::OffsetsView offsets = column_array.getOffsets();
 
     size_t offset = offsets[ssize_t(row_num) - 1];
     size_t next_offset = offsets[row_num];
@@ -157,7 +157,7 @@ namespace
 {
     void serializeArraySizesPositionIndependent(const IColumn & offsets_column, WriteBuffer & ostr, UInt64 offset, UInt64 limit)
     {
-        const ColumnArray::Offsets & offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
+        ColumnArray::OffsetsView offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
         size_t size = offset_values.size();
 
         if (!size)
@@ -242,7 +242,7 @@ ColumnPtr arrayOffsetsToSizes(const IColumn & column)
 
 DataTypePtr SerializationArray::SubcolumnCreator::create(const DataTypePtr & prev) const
 {
-    return std::make_shared<DataTypeArray>(prev);
+    return make_intrusive<DataTypeArray>(prev);
 }
 
 SerializationPtr SerializationArray::SubcolumnCreator::create(const SerializationPtr & prev, const DataTypePtr & prev_type) const
@@ -275,7 +275,7 @@ void SerializationArray::enumerateStreams(
 
     settings.path.push_back(Substream::ArraySizes);
     settings.path.back().data = SubstreamData(offsets_serialization)
-        .withType(type_array ? std::make_shared<DataTypeUInt64>() : nullptr)
+        .withType(type_array ? make_intrusive<DataTypeUInt64>() : nullptr)
         .withColumn(std::move(offsets_column))
         .withSerializationInfo(data.serialization_info);
 
@@ -367,7 +367,7 @@ void SerializationArray::serializeBinaryBulkWithMultipleStreams(
 
     /// Then serialize contents of arrays.
     settings.path.back() = Substream::ArrayElements;
-    const ColumnArray::Offsets & offset_values = column_array.getOffsets();
+    ColumnArray::OffsetsView offset_values = column_array.getOffsets();
 
     if (offset > offset_values.size())
         return;
@@ -459,7 +459,7 @@ size_t SerializationArray::deserializeOffsetsBinaryBulkAndGetNestedLimit(
     if (!deserializeOffsetsBinaryBulk(offsets_column, limit, settings, cache))
         return 0;
 
-    const ColumnArray::Offsets & offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
+    ColumnArray::OffsetsView offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
 
     /// Number of values corresponding with `offset_values` must be read.
     size_t last_offset = offset_values.back();
@@ -534,7 +534,7 @@ ArrayRowElements getArrayRowElements(const IColumn & column, size_t row_num)
     }
 
     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+    ColumnArray::OffsetsView offsets = column_array.getOffsets();
     return {column_array.getData(), offsets[static_cast<ssize_t>(row_num) - 1], offsets[row_num]};
 }
 

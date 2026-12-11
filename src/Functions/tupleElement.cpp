@@ -390,9 +390,9 @@ private:
         for (auto it = arrays.rbegin(); it != arrays.rend(); ++it)
         {
             if (*it)
-                nested_type = std::make_shared<DataTypeFixedArray>(**it, nested_type);
+                nested_type = make_intrusive<DataTypeFixedArray>(**it, nested_type);
             else
-                nested_type = std::make_shared<DataTypeArray>(nested_type);
+                nested_type = make_intrusive<DataTypeArray>(nested_type);
         }
 
         return nested_type;

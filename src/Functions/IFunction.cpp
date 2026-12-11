@@ -653,6 +653,10 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
             bool has_low_cardinality = false;
             for (const auto & argument : arguments)
             {
+                /// Only types with subtypes and `LowCardinality` itself can change, skip the type copy for the rest.
+                if (!argument.type->haveSubtypes() && !argument.type->lowCardinality())
+                    continue;
+
                 if (recursiveRemoveLowCardinality(argument.type).get() != argument.type.get())
                 {
                     has_low_cardinality = true;
@@ -941,7 +945,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 
         if (canBeExecutedOnLowCardinalityDictionary() && has_low_cardinality && num_full_low_cardinality_columns <= 1
             && num_full_ordinary_columns == 0 && type_without_low_cardinality->canBeInsideLowCardinality())
-            return std::make_shared<DataTypeLowCardinality>(type_without_low_cardinality);
+            return make_intrusive<DataTypeLowCardinality>(type_without_low_cardinality);
         return type_without_low_cardinality;
     }
 
@@ -1061,7 +1065,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
         for (const auto & arg : arguments)
         {
             if (isNothing(arg.type))
-                return std::make_shared<DataTypeNothing>();
+                return make_intrusive<DataTypeNothing>();
         }
     }
 
@@ -1071,7 +1075,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
 
         if (null_presence.has_null_constant)
         {
-            return makeNullable(std::make_shared<DataTypeNothing>());
+            return makeNullable(make_intrusive<DataTypeNothing>());
         }
         if (null_presence.has_nullable)
         {
@@ -1138,7 +1142,7 @@ namespace
         {
             const NullPresence null_presence = getNullPresense(arguments);
             if (null_presence.has_null_constant)
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
             if (null_presence.has_nullable)
             {
                 const ColumnsWithTypeAndName nested_columns = createBlockWithNestedColumns(arguments);

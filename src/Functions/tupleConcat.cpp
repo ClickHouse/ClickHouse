@@ -50,7 +50,7 @@ public:
             }
         }
 
-        return std::make_shared<DataTypeTuple>(tuple_arg_types);
+        return make_intrusive<DataTypeTuple>(tuple_arg_types);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

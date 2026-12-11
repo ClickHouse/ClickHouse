@@ -86,6 +86,12 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool isHigherOrderFunction() const override { return true; }
+    [[nodiscard]] bool isBooleanValued() const override
+    {
+        if constexpr (requires { Impl::is_boolean_valued; })
+            return Impl::is_boolean_valued;
+        return false;
+    }
     [[nodiscard]] bool isDeterministic() const override { return IsDeterministic; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return IsDeterministic; }
 
@@ -129,7 +135,7 @@ public:
     {
         auto return_type = getReturnTypeForArrays(removeFixedArrayFromArguments(arguments));
         if (auto size = getSizeOfFixedArrayResult(arguments))
-            return std::make_shared<DataTypeFixedArray>(*size, assert_cast<const DataTypeArray &>(*return_type).getNestedType());
+            return make_intrusive<DataTypeFixedArray>(*size, assert_cast<const DataTypeArray &>(*return_type).getNestedType());
         return return_type;
     }
 
@@ -252,7 +258,7 @@ private:
                 nested_types.size(),
                 arguments[0]->getName());
 
-        arguments[0] = std::make_shared<DataTypeFunction>(nested_types);
+        arguments[0] = make_intrusive<DataTypeFunction>(nested_types);
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForArrays(const ColumnsWithTypeAndName & arguments) const
@@ -270,7 +276,7 @@ private:
                 return IFunction::getReturnTypeImpl(arguments);
 
             ColumnsWithTypeAndName normalized_arguments = arguments;
-            normalized_arguments[0].type = std::make_shared<DataTypeFunction>(
+            normalized_arguments[0].type = make_intrusive<DataTypeFunction>(
                 lambda_type->getArgumentTypes(), removeLowCardinality(lambda_type->getReturnType()));
             return IFunction::getReturnTypeImpl(normalized_arguments);
         }
@@ -401,7 +407,7 @@ private:
         auto size = getSizeOfFixedArrayResult(arguments);
         DataTypePtr result_type_for_arrays = result_type;
         if (size)
-            result_type_for_arrays = std::make_shared<DataTypeArray>(assert_cast<const DataTypeFixedArray &>(*result_type).getNestedType());
+            result_type_for_arrays = make_intrusive<DataTypeArray>(assert_cast<const DataTypeFixedArray &>(*result_type).getNestedType());
 
         auto result = executeForArrays(removeFixedArrayFromArguments(arguments), result_type_for_arrays, dry_run);
 
@@ -561,7 +567,7 @@ private:
                 /// If result column is Nothing or Nullable(Nothing), just create const UInt8 column with 0 value.
                 if (isNothing(removeNullable(lambda_result.type)))
                 {
-                    auto result_type = std::make_shared<DataTypeUInt8>();
+                    auto result_type = make_intrusive<DataTypeUInt8>();
                     lambda_result.column = result_type->createColumnConst(lambda_result.column->size(), 0);
                 }
                 /// If result column is Nullable(UInt8), then extract nested column and write 0 in all rows
@@ -573,7 +579,7 @@ private:
                     if (isColumnConst(*result_column))
                     {
                         UInt8 value = result_column->empty() ? 0 : result_column->getBool(0);
-                        auto result_type = std::make_shared<DataTypeUInt8>();
+                        auto result_type = make_intrusive<DataTypeUInt8>();
                         lambda_result.column = result_type->createColumnConst(result_column->size(), value);
                     }
                     else

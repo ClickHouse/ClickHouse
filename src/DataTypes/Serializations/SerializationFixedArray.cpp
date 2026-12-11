@@ -159,7 +159,7 @@ void SerializationFixedArray::serializeTextHive(const IColumn & column, size_t r
 
 DataTypePtr SerializationFixedArray::SubcolumnCreator::create(const DataTypePtr & prev) const
 {
-    return std::make_shared<DataTypeFixedArray>(n, prev);
+    return make_intrusive<DataTypeFixedArray>(n, prev);
 }
 
 SerializationPtr SerializationFixedArray::SubcolumnCreator::create(const SerializationPtr & prev, const DataTypePtr & prev_type) const

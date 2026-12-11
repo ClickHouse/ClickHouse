@@ -3,6 +3,7 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Common/PODArray.h>
+#include <Common/PaddedSpan.h>
 
 #include <map>
 
@@ -17,7 +18,7 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 class DataTypeArray;
 class ColumnArray;
-std::shared_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type);
+boost::intrusive_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type);
 /// The column of FixedArray is replaced with the column of Array of the same elements, which the functions above expect.
 /// The result must be kept alive while the pointer returned by getArrayJoinColumnRawPtr is used.
 ColumnPtr convertFixedArrayForArrayJoin(const ColumnPtr & column);
@@ -74,7 +75,7 @@ private:
     Block nextWithElementFilter();
 
     void initAnyArray();
-    [[nodiscard]] const PaddedPODArray<UInt64> & anyOffsets() const;
+    [[nodiscard]] PaddedSpan<const UInt64> anyOffsets() const;
     [[nodiscard]] ColumnPtr cutAnyArray(size_t start, size_t length) const;
     /// Window of the joined column `name` as a full ColumnArray, padded for aligned LEFT ARRAY JOIN.
     [[nodiscard]] ColumnPtr cutArrayJoinColumn(const String & name, const ColumnPtr & column, const ColumnPtr & cut_any_col, size_t window_rows) const;
