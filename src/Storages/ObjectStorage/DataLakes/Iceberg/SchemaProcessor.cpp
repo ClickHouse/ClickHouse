@@ -1594,31 +1594,31 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
     if (type_name == f_boolean)
         return DataTypeFactory::instance().get("Bool");
     if (type_name == f_int)
-        return std::make_shared<DataTypeInt32>();
+        return make_intrusive<DataTypeInt32>();
     if (type_name == f_long || type_name == f_bigint)
-        return std::make_shared<DataTypeInt64>();
+        return make_intrusive<DataTypeInt64>();
     if (type_name == f_float)
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     if (type_name == f_double)
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     if (type_name == f_date)
-        return std::make_shared<DataTypeDate32>();
+        return make_intrusive<DataTypeDate32>();
     if (type_name == f_time)
-        return std::make_shared<DataTypeInt64>();
+        return make_intrusive<DataTypeInt64>();
     if (type_name == f_timestamp)
-        return std::make_shared<DataTypeDateTime64>(6);
+        return make_intrusive<DataTypeDateTime64>(6);
     if (type_name == f_timestamptz)
-        return std::make_shared<DataTypeDateTime64>(6, timezone_for_timestamptz);
+        return make_intrusive<DataTypeDateTime64>(6, timezone_for_timestamptz);
     if (type_name == f_timestamp_ns)
-        return std::make_shared<DataTypeDateTime64>(9);
+        return make_intrusive<DataTypeDateTime64>(9);
     if (type_name == f_timestamptz_ns)
-        return std::make_shared<DataTypeDateTime64>(9, timezone_for_timestamptz);
+        return make_intrusive<DataTypeDateTime64>(9, timezone_for_timestamptz);
     if (type_name == f_string || type_name == f_binary)
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     if (type_name == f_variant)
-        return std::make_shared<DataTypeDynamic>();
+        return make_intrusive<DataTypeDynamic>();
     if (type_name == f_unknown)
-        return makeNullable(std::make_shared<DataTypeNothing>());
+        return makeNullable(make_intrusive<DataTypeNothing>());
 
     if (type_name.starts_with(f_geometry) || type_name.starts_with(f_geography))
     {
@@ -1629,7 +1629,7 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
         return DataTypeFactory::instance().get("Geometry");
     }
     if (type_name == f_uuid)
-        return std::make_shared<DataTypeUUID>();
+        return make_intrusive<DataTypeUUID>();
 
     if (type_name.starts_with("fixed[") && type_name.ends_with(']'))
     {
@@ -1639,7 +1639,7 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
         /// Reject trailing garbage such as embedded whitespace ("fixed[1 6]"): the canonicalized
         /// form of a valid spelling has no characters left after the size.
         assertEOF(buf);
-        return std::make_shared<DataTypeFixedString>(n);
+        return make_intrusive<DataTypeFixedString>(n);
     }
 
     if (type_name.starts_with("decimal(") && type_name.ends_with(')'))
@@ -1663,7 +1663,7 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
     {
         bool element_required = type->getValue<bool>("element-required");
         auto element_type = getFieldType(type, f_element, element_required);
-        return std::make_shared<DataTypeArray>(element_type);
+        return make_intrusive<DataTypeArray>(element_type);
     }
 
     if (type_name == f_map)
@@ -1671,7 +1671,7 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
         auto key_type = getFieldType(type, f_key, true);
         auto value_required = type->getValue<bool>("value-required");
         auto value_type = getFieldType(type, f_value, value_required);
-        return std::make_shared<DataTypeMap>(key_type, value_type);
+        return make_intrusive<DataTypeMap>(key_type, value_type);
     }
 
     if (type_name == f_struct)
@@ -1707,7 +1707,7 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
             }
         }
 
-        return std::make_shared<DataTypeTuple>(element_types, element_names);
+        return make_intrusive<DataTypeTuple>(element_types, element_names);
     }
 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown Iceberg type: {}", type_name);
