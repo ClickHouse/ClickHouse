@@ -1780,7 +1780,7 @@ Chunk StorageObjectStorageSource::generate()
         {
             const auto * input_format = reader.getInputFormat();
             const auto query_condition_cache_key = makeQueryConditionCacheKey(*reader.getObjectInfo(), configuration->isDataLakeConfiguration());
-            auto buckets_opt = input_format->getMatchedBuckets();
+            auto buckets_opt = input_format->getTopKMatchedBuckets();
             if (query_condition_cache_key && buckets_opt.has_value())
                 pending_top_k_query_condition_cache_entries.push_back(PendingTopKQueryConditionCacheEntry{
                     .cache_file_key = *query_condition_cache_key,
@@ -1949,7 +1949,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     /// setting is on), a file also consults the entries a previous run of the same TopN over the same
     /// set of files has written. They tell which row groups hold no row of the result, which holds whether
     /// or not this file applies the filter. A row group may be skipped iff either verdict excludes it.
-    /// A statistics-only TopN read (`filter_rows = false`) is a plain read for the cache.
+    /// A statistics-only TopN read (`filter_rows = false`) consults the plain predicate key even with the setting off.
     const bool use_query_condition_cache_for_top_k = context_->getSettingsRef()[Setting::use_query_condition_cache_for_top_k];
     QueryConditionCachePtr query_condition_cache;
     if ((format_filter_info && format_filter_info->condition_hash) || top_k_query_condition_cache_key)

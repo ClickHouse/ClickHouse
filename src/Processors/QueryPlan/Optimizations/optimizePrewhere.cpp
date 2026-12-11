@@ -13,6 +13,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
+#include <Formats/FormatFilterInfo.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -440,6 +441,12 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
         if (settings[Setting::enable_multiple_prewhere_read_steps]
             && read_from_merge_tree_step->canReadColumnsAhead({column}, read_from_merge_tree_step->getParts()))
             top_k_filter_column = column;
+    }
+    else if (const auto * top_k_filter = source_step_with_filter->getTopKFilter();
+             top_k_filter && !top_k_filter->filter_rows && source_step_with_filter->canUseTopKQueryConditionCache())
+    {
+        /// The TopK entries compare the best value of each row group among the rows the format returns with the threshold.
+        top_k_filter_column = top_k_filter->column_name;
     }
 
     auto optimize_result = where_optimizer.optimize(filter_step->getExpression(),

@@ -517,7 +517,7 @@ Chunk ParquetV3BlockInputFormat::read()
     return std::move(res.chunk);
 }
 
-static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(const Parquet::Reader & reader, bool top_k_statistics_only)
+static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(const Parquet::Reader & reader, bool skipped_by_top_k_matches)
 {
     VectorWithMemoryTracking<size_t> matched;
     for (const auto & row_group : reader.row_groups)
@@ -525,12 +525,16 @@ static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(c
         if (!row_group.need_to_process)
             continue;
 
-        /// A row group skipped by a threshold that also filters rows holds no row of the result: its whole
-        /// range of the sort column sorts strictly beyond the threshold, which only tightens. It may have been
-        /// skipped only when delivered, after its rows were read and counted in `rows_pass` (see
-        /// `ReadManager::read`), and then it never updates `top_k_best_value`, so it must not count as matched.
-        if (!top_k_statistics_only && row_group.skipped_by_top_k.load())
+        /// A row group skipped by the threshold holds no row of the result: its whole range of the sort
+        /// column sorts strictly beyond the threshold, which only tightens. It may have been skipped only
+        /// when delivered, after its rows were read and counted in `rows_pass` (see `ReadManager::read`),
+        /// and then it never updates `top_k_best_value`, so it must not count as matched for the TopK key.
+        if (row_group.skipped_by_top_k.load())
+        {
+            if (skipped_by_top_k_matches)
+                matched.push_back(row_group.row_group_idx);
             continue;
+        }
 
         bool produced_rows = false;
         for (const auto & subgroup : row_group.subgroups)
@@ -542,7 +546,7 @@ static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(c
             }
         }
 
-        if (produced_rows || (top_k_statistics_only && row_group.skipped_by_top_k.load()))
+        if (produced_rows)
             matched.push_back(row_group.row_group_idx);
     }
     return std::make_pair(std::move(matched), reader.file_metadata().row_groups.size());
@@ -550,11 +554,21 @@ static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(c
 
 std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3BlockInputFormat::getMatchedBuckets() const
 {
+    /// A row group skipped by a statistics-only threshold was never checked against the filter, so it may match.
+    return getMatchedBucketsImpl(
+        /*skipped_by_top_k_matches=*/ format_filter_info && format_filter_info->top_k_filter && !format_filter_info->top_k_filter->filter_rows);
+}
+
+std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3BlockInputFormat::getTopKMatchedBuckets() const
+{
+    return getMatchedBucketsImpl(/*skipped_by_top_k_matches=*/ false);
+}
+
+std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3BlockInputFormat::getMatchedBucketsImpl(bool skipped_by_top_k_matches) const
+{
     if (!reader || min_max_from_statistics)
         return std::nullopt;
-    /// A row group skipped by a statistics-only threshold was never checked against the filter, so it may match.
-    const bool top_k_statistics_only = format_filter_info->top_k_filter && !format_filter_info->top_k_filter->filter_rows;
-    return getMatchedRowGroups(reader->reader, top_k_statistics_only);
+    return getMatchedRowGroups(reader->reader, skipped_by_top_k_matches);
 }
 
 VectorWithMemoryTracking<std::pair<size_t, Field>> ParquetV3BlockInputFormat::getTopKBestValuesOfBuckets() const
@@ -751,7 +765,7 @@ Chunk ParquetFullyCachedInputFormat::read()
 
 std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetFullyCachedInputFormat::getMatchedBuckets() const
 {
-    return getMatchedRowGroups(reader, /*top_k_statistics_only=*/ false);
+    return getMatchedRowGroups(reader, /*skipped_by_top_k_matches=*/ false);
 }
 
 NativeParquetSchemaReader::NativeParquetSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)
