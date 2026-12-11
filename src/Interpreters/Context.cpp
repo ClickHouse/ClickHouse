@@ -132,6 +132,7 @@
 #include <Functions/UserDefined/createUserDefinedSQLObjectsStorage.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QuerySchedulingGroup.h>
 #include <Interpreters/InterserverCredentials.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/InterserverIOHandler.h>
@@ -1017,6 +1018,9 @@ struct ContextSharedPart : boost::noncopyable
     mutable std::shared_ptr<KeeperDispatcher> keeper_dispatcher;
 #endif
 
+    mutable std::mutex distributed_query_temporary_files_storage_mutex;
+    mutable ObjectStoragePtr distributed_query_temporary_files_storage TSA_GUARDED_BY(distributed_query_temporary_files_storage_mutex);
+
     mutable std::mutex stateless_worker_provider_mutex;
     mutable StatelessWorkersProviderRegistryPtr stateless_workers_registry TSA_GUARDED_BY(stateless_worker_provider_mutex);
 
@@ -1686,99 +1690,7 @@ ContextData::ContextData()
     settings = std::make_unique<Settings>();
 }
 
-ContextData::ContextData(const ContextData &o) :
-    shared(o.shared),
-    client_info(o.client_info),
-    external_tables_initializer_callback(o.external_tables_initializer_callback),
-    input_initializer_callback(o.input_initializer_callback),
-    input_blocks_reader(o.input_blocks_reader),
-    user_id(o.user_id),
-    current_roles(o.current_roles),
-    external_roles(o.external_roles),
-    authentication_grants(o.authentication_grants),
-    authentication_valid_until(o.authentication_valid_until),
-    settings_constraints_and_current_profiles(o.settings_constraints_and_current_profiles),
-    access(o.access),
-    need_recalculate_access(o.need_recalculate_access),
-    current_database(o.current_database),
-    can_use_query_result_cache(o.can_use_query_result_cache),
-    settings(std::make_unique<Settings>(*o.settings)),
-    progress_callback(o.progress_callback),
-    file_progress_callback(o.file_progress_callback),
-    process_list_elem(o.process_list_elem),
-    has_process_list_elem(o.has_process_list_elem),
-    normalized_query_hash(o.normalized_query_hash),
-    insertion_table_info(o.insertion_table_info),
-    is_distributed(o.is_distributed),
-    default_format(o.default_format),
-    insert_format(o.insert_format),
-    http_combined_filter(o.http_combined_filter),
-    external_tables_mapping(o.external_tables_mapping),
-    scalars(o.scalars),
-    special_scalars(o.special_scalars),
-    next_task_callback(o.next_task_callback),
-    merge_tree_read_task_callback(o.merge_tree_read_task_callback),
-    merge_tree_all_ranges_callback(o.merge_tree_all_ranges_callback),
-    parallel_replicas_group_uuid(o.parallel_replicas_group_uuid),
-    block_marshalling_callback(o.block_marshalling_callback),
-    is_under_restore(o.is_under_restore),
-    client_protocol_version(o.client_protocol_version),
-    partition_id_to_max_block(o.partition_id_to_max_block),
-    query_access_info(std::make_shared<QueryAccessInfo>(*o.query_access_info)),
-    query_factories_info(o.query_factories_info),
-    distributed_plan_local_object(o.distributed_plan_local_object),
-    query_privileges_info(o.query_privileges_info),
-    async_read_counters(o.async_read_counters),
-    query_execution_counters(o.query_execution_counters),
-    view_source(o.view_source),
-    /// `table_function_results` is copied in the body under `o.table_function_results_mutex`
-    /// to avoid a data race with `Context::executeTableFunction` and other writers
-    /// that mutate the source object's map. See issue #104807.
-    query_context(o.query_context),
-    session_context(o.session_context),
-    global_context(o.global_context),
-    background_context(o.background_context),
-    buffer_context(o.buffer_context),
-    is_internal_query(o.is_internal_query),
-    parse_server_owned_query_without_limits(o.parse_server_owned_query_without_limits),
-    is_background_operation(o.is_background_operation),
-    is_ddl_or_on_cluster_internal(o.is_ddl_or_on_cluster_internal),
-    is_recovery_from_stored_metadata(o.is_recovery_from_stored_metadata),
-    is_analyzing_background_expressions(o.is_analyzing_background_expressions),
-    skip_forced_projection_check(o.skip_forced_projection_check),
-    is_view_inner_query(o.is_view_inner_query),
-    allow_compound_table_identifier_qualification(o.allow_compound_table_identifier_qualification),
-    check_aggregate_functions_against_settings(o.check_aggregate_functions_against_settings),
-    is_sql_security_overridden_body(o.is_sql_security_overridden_body),
-    join_analyze_mode(o.join_analyze_mode),
-    is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
-    totals_without_storage_access(o.totals_without_storage_access),
-    allow_expressions_in_input_data(o.allow_expressions_in_input_data),
-    temp_data_on_disk(o.temp_data_on_disk),
-    classifier(o.classifier),
-    is_metadata_query(o.is_metadata_query),
-    prepared_sets_cache(o.prepared_sets_cache),
-    offset_parallel_replicas_enabled(o.offset_parallel_replicas_enabled),
-    runtime_filter_lookup(o.runtime_filter_lookup),
-    columns_cache_write_budget(o.columns_cache_write_budget),
-    query_max_threads_snapshot(o.query_max_threads_snapshot),
-    kitchen_sink(o.kitchen_sink),
-    query_parameters(o.query_parameters),
-    host_context(o.host_context),
-    metadata_transaction(o.metadata_transaction),
-    merge_tree_transaction(o.merge_tree_transaction),
-    merge_tree_transaction_holder(o.merge_tree_transaction_holder),
-    streaming_cursor(o.streaming_cursor),
-    query_execution_started_callback(o.query_execution_started_callback),
-    remote_read_query_throttler(o.remote_read_query_throttler),
-    remote_write_query_throttler(o.remote_write_query_throttler),
-    local_read_query_throttler(o.local_read_query_throttler),
-    local_write_query_throttler(o.local_write_query_throttler),
-    backups_query_throttler(o.backups_query_throttler)
-{
-    std::lock_guard lock(o.table_function_results_mutex);
-    table_function_results = o.table_function_results;
-}
+ContextData::ContextData(const ContextData &) = default;
 
 void ContextData::resetSharedContext()
 {
@@ -1793,6 +1705,8 @@ ConfigurationPtr ContextData::tryGetConfig() const
 }
 
 Context::Context() = default;
+/// Copies only `ContextData`: the members of `Context` itself belong to each object (its lock, the stateless worker state).
+/// State that copies inherit goes to `ContextData`.
 Context::Context(const Context & rhs) : ContextData(rhs), std::enable_shared_from_this<Context>(rhs) {}
 
 SharedContextHolder::SharedContextHolder(SharedContextHolder &&) noexcept = default;
@@ -2403,6 +2317,20 @@ void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t 
     shared->temporary_volume_legacy = volume;
 }
 
+ObjectStoragePtr Context::getOrCreateDistributedQueryTemporaryFilesStorage(const std::function<ObjectStoragePtr()> & creator) const
+{
+    std::lock_guard lock(shared->distributed_query_temporary_files_storage_mutex);
+    if (!shared->distributed_query_temporary_files_storage)
+        shared->distributed_query_temporary_files_storage = creator();
+    return shared->distributed_query_temporary_files_storage;
+}
+
+void Context::resetDistributedQueryTemporaryFilesStorage() const
+{
+    std::lock_guard lock(shared->distributed_query_temporary_files_storage_mutex);
+    shared->distributed_query_temporary_files_storage.reset();
+}
+
 void Context::setFlagsPath(const String & path)
 {
     std::lock_guard lock(shared->mutex);
@@ -2687,6 +2615,31 @@ void Context::setAuthenticationGrantsWithLock(const std::shared_ptr<const Access
     need_recalculate_access = true;
 }
 
+void Context::setReplayNamedCollectionRights(AccessRightsElements rights)
+{
+    std::lock_guard lock(mutex);
+    replay_named_collection_rights = std::make_shared<const AccessRightsElements>(std::move(rights));
+    client_info.is_restricted_replay = true;
+    need_recalculate_access = true;
+}
+
+void Context::addReplayNamedCollectionRights(const AccessRightsElements & rights)
+{
+    std::lock_guard lock(mutex);
+    if (!replay_named_collection_rights || rights.empty())
+        return;
+    auto merged = std::make_shared<AccessRightsElements>(*replay_named_collection_rights);
+    merged->insert(merged->end(), rights.begin(), rights.end());
+    replay_named_collection_rights = std::move(merged);
+    need_recalculate_access = true;
+}
+
+bool Context::isReplayWithNamedCollectionRights() const
+{
+    SharedLockGuard lock(mutex);
+    return replay_named_collection_rights != nullptr;
+}
+
 void Context::setAuthenticationGrants(const std::shared_ptr<const AccessRightsElements> & authentication_grants_)
 {
     std::lock_guard lock(mutex);
@@ -2849,7 +2802,8 @@ std::shared_ptr<const ContextAccessWrapper> Context::getAccess() const
             initial_user_id = getAccessControl().find<User>(client_info.initial_user);
 
         return ContextAccessParams{
-            user_id, full_access, /* use_default_roles= */ false, current_roles, external_roles, authentication_grants, *settings, current_database, client_info, initial_user_id};
+            user_id, full_access, /* use_default_roles= */ false, current_roles, external_roles, authentication_grants, *settings, current_database, client_info, initial_user_id,
+            replay_named_collection_rights};
     };
 
     /// Check if the current access rights are still valid, otherwise get parameters for recalculating access rights.
@@ -3034,6 +2988,15 @@ namespace
 
 ClassifierPtr Context::getWorkloadClassifier() const
 {
+    return getSchedulingGroup()->getClassifier();
+}
+
+QuerySchedulingGroupPtr Context::getSchedulingGroup() const
+{
+    // A copy of a query context (e.g. the context of a subquery) is a part of that query.
+    if (auto query_context_ptr = query_context.lock(); query_context_ptr && query_context_ptr.get() != this)
+        return query_context_ptr->getSchedulingGroup();
+
     const auto & query_settings = getSettingsRef();
     // Pass the query's scheduling settings so the classifier can build this query's scheduling
     // context. `throw_on_unknown_workload` is read here (not under `mutex`) to avoid locking the
@@ -3047,19 +3010,29 @@ ClassifierPtr Context::getWorkloadClassifier() const
         .weight_lowering_io_bytes = query_settings[Setting::weight_lowering_io_bytes],
         .priority = Priority{query_settings[Setting::workload_priority]},
     };
+    const String workload = query_settings[Setting::workload];
     std::lock_guard lock(mutex);
-    // NOTE: Workload cannot be changed after query start, and getWorkloadClassifier() should not be called before proper `workload` is set
-    if (!classifier)
+    // NOTE: Workload cannot be changed after query start, and getSchedulingGroup() should not be called before proper `workload` is set
+    if (!scheduling_group)
     {
-        if (is_metadata_query)
+        if (parent_scheduling_group)
+            scheduling_group = parent_scheduling_group;
+        else if (is_metadata_query)
         {
             static const ClassifierPtr metadata_exempt_classifier = std::make_shared<ExemptClassifier>();
-            classifier = metadata_exempt_classifier;
+            scheduling_group = std::make_shared<QuerySchedulingGroup>(metadata_exempt_classifier);
         }
         else
-            classifier = getResourceManager()->acquire(query_settings[Setting::workload], settings);
+            scheduling_group = std::make_shared<QuerySchedulingGroup>(getResourceManager()->acquire(workload, settings));
     }
-    return classifier;
+    return scheduling_group;
+}
+
+void Context::setParentSchedulingGroup(QuerySchedulingGroupPtr group)
+{
+    std::lock_guard lock(mutex);
+    chassert(!scheduling_group);
+    parent_scheduling_group = std::move(group);
 }
 
 void Context::setMetadataQuery()
@@ -3755,8 +3728,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
 
     StoragePtr res;
     {
-        std::lock_guard lock(table_function_results_mutex);
-        res = table_function_results[key];
+        std::lock_guard lock(table_function_results.mutex);
+        res = table_function_results.tables[key];
     }
 
     if (!res)
@@ -3944,12 +3917,12 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
         ///
         auto new_hash = table_expression->getTreeHash(/*ignore_aliases=*/ true);
 
-        std::lock_guard lock(table_function_results_mutex);
-        table_function_results[key] = res;
+        std::lock_guard lock(table_function_results.mutex);
+        table_function_results.tables[key] = res;
         if (hash != new_hash)
         {
             key = toString(new_hash);
-            table_function_results[key] = res;
+            table_function_results.tables[key] = res;
         }
     }
     return res;
@@ -3980,23 +3953,23 @@ StoragePtr Context::executeTableFunction(
 
     StoragePtr res;
     {
-        std::lock_guard lock(table_function_results_mutex);
-        res = table_function_results[key];
+        std::lock_guard lock(table_function_results.mutex);
+        res = table_function_results.tables[key];
         /// Also check the bare key (without settings suffix) for compatibility with
         /// the other overload of executeTableFunction. That overload is used in
         /// executeQuery.cpp to pre-create StorageInput for INSERT...SELECT with
         /// inline data, and it caches the result under the bare AST hash key.
         if (!res && key != bare_key)
-            res = table_function_results[bare_key];
+            res = table_function_results.tables[bare_key];
     }
 
     if (!res)
     {
         res = table_function_ptr->execute(table_expression, execution_context, table_function_ptr->getName());
-        std::lock_guard lock(table_function_results_mutex);
+        std::lock_guard lock(table_function_results.mutex);
         /// In case of race, another thread might have inserted a result already.
         /// We just overwrite it since both should be equivalent.
-        table_function_results[key] = res;
+        table_function_results.tables[key] = res;
     }
 
     return res;
@@ -4831,14 +4804,9 @@ void Context::makeQueryContext()
     runtime_filter_lookup = createRuntimeFilterLookup();
     columns_cache_write_budget = std::make_shared<ColumnsCacheWriteBudget>();
     query_max_threads_snapshot = std::make_shared<QueryMaxThreadsSnapshot>();
-    /// A new query must classify under its own workload and scheduling settings. The ContextData
-    /// copy-ctor copies `classifier`, which now carries this query's scheduling identity (weight,
-    /// priority, and its per-query `ResourceSchedulingContext`), so a query context created from
-    /// another query context (e.g. parallel sub-queries) would otherwise reuse the parent's scheduler
-    /// state. Drop it so `getWorkloadClassifier()` lazily rebuilds one from this context's settings.
-    /// (Assumes no active query is already running on this context's classifier, which holds at query
-    /// start — the classifier is built lazily on first use, after this point.)
-    classifier.reset();
+    /// A new query gets its own scheduling group on first use; its parts join it with `setParentSchedulingGroup`.
+    scheduling_group.reset();
+    parent_scheduling_group.reset();
 
     /// A context that becomes a query context without going through a client-facing handshake -
     /// server-initiated queries such as background flushes of `Buffer` tables, streaming consumers
@@ -4852,13 +4820,13 @@ void Context::makeQueryContext()
 
 void Context::makeQueryContextForMerge(const MergeTreeSettings & merge_tree_settings)
 {
-    makeQueryContext(); // resets the classifier (see makeQueryContext); rebuilt lazily under the merge workload set below
+    makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the merge workload set below
     (*settings)[Setting::workload] = merge_tree_settings[MergeTreeSetting::merge_workload].value.empty() ? getMergeWorkload() : merge_tree_settings[MergeTreeSetting::merge_workload];
 }
 
 void Context::makeQueryContextForMutate(const MergeTreeSettings & merge_tree_settings)
 {
-    makeQueryContext(); // resets the classifier (see makeQueryContext); rebuilt lazily under the mutation workload set below
+    makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the mutation workload set below
     (*settings)[Setting::workload]
         = merge_tree_settings[MergeTreeSetting::mutation_workload].value.empty() ? getMutationWorkload() : merge_tree_settings[MergeTreeSetting::mutation_workload];
 
@@ -9609,7 +9577,9 @@ void Context::setGoogleProtosPath(const String & path)
 std::pair<Context::SampleBlockCache *, std::unique_lock<std::mutex>> Context::getSampleBlockCache() const
 {
     chassert(hasQueryContext());
-    return std::make_pair(&getQueryContext()->sample_block_cache, std::unique_lock(getQueryContext()->sample_block_cache_mutex));
+    auto query_context = getQueryContext();
+    SampleBlockCache * cache = &query_context->sample_block_cache;
+    return {cache, std::unique_lock<std::mutex>(query_context->sample_block_cache_mutex)};
 }
 
 QueryMetadataCachePtr Context::getQueryMetadataCache() const
@@ -9712,10 +9682,10 @@ void Context::setQueryPlanDeserializationCallback(QueryPlanDeserializationCallba
 
 std::shared_ptr<QueryPlanAndSets> Context::getDeserializedQueryPlan()
 {
-    if (!query_plan_deserialization_callback)
+    if (!query_plan_deserialization_callback.get())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Query plan deserialization callback is not set");
 
-    return query_plan_deserialization_callback();
+    return query_plan_deserialization_callback.get()();
 }
 
 void Context::setInputInitializer(InputInitializer && initializer)
@@ -9772,11 +9742,11 @@ void Context::resetClientRequestCallbacks()
 {
     resetInputCallbacks();
     external_tables_initializer_callback = {};
-    query_plan_deserialization_callback = {};
+    query_plan_deserialization_callback = nullptr;
     progress_callback = {};
     file_progress_callback = {};
-    interactive_cancel_callback = {};
-    client_connected_callback = {};
+    interactive_cancel_callback = nullptr;
+    client_connected_callback = nullptr;
     next_task_callback.reset();
     merge_tree_read_task_callback.reset();
     merge_tree_all_ranges_callback.reset();
@@ -9785,8 +9755,8 @@ void Context::resetClientRequestCallbacks()
 
 void Context::clearTableFunctionResults()
 {
-    std::lock_guard lock(table_function_results_mutex);
-    table_function_results.clear();
+    std::lock_guard lock(table_function_results.mutex);
+    table_function_results.tables.clear();
 }
 
 

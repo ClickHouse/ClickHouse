@@ -1231,7 +1231,7 @@ namespace
             const auto & map_type = assert_cast<const DataTypeMap &>(*data_type);
             DataTypes types = {map_type.getKeyType(), map_type.getValueType()};
             Names names = {"key", "value"};
-            auto entries_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
+            auto entries_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(types, names));
             nested_serializer = createSerializer(entries_type, column_name, field_type, settings);
             entries_slot_offset = getFieldSlotOffset(struct_schema.getFields()[0]);
         }
