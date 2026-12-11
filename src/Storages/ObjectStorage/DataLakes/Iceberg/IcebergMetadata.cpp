@@ -1424,7 +1424,10 @@ DataLakeMetadataPtr IcebergMetadata::create(
 
     IcebergMetadataFilesCachePtr cache_ptr = nullptr;
 
-    if (local_context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache])
+    /// The cache is shared by all tables, and a metadata file or a setting can name the UUID of another table.
+    if (configuration_ptr->isSourceAccessFiltered())
+        LOG_TRACE(log, "Not using in-memory cache for iceberg metadata files, because the source grant of the call has a filter.");
+    else if (local_context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache])
         cache_ptr = local_context->getIcebergMetadataFilesCache();
     else
         LOG_TRACE(

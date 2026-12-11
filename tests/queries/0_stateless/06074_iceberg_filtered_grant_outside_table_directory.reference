@@ -16,6 +16,10 @@ ACCESS_DENIED
 -- a copy with the location and UUID of the table, whose manifests are in the cache
 S3_ERROR
 S3_ERROR
+-- the UUID of the table, whose latest metadata file is in the cache
+1
+FILE_DOESNT_EXIST
+FILE_DOESNT_EXIST
 -- through a cluster
 ACCESS_DENIED
 -- an insert into a table whose metadata names a data directory elsewhere

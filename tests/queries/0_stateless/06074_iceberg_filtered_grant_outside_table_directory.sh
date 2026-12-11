@@ -3,7 +3,7 @@
 # Tag no-fasttest: needs S3 (MinIO) and Avro.
 # Tag no-replicated-database: without enable_read_write_grants, replicated access storage drops grant filters
 
-# A data lake table function allowed only by a source grant with a filter, such as READ ON S3('<dir>/.*'), must not
+# An Iceberg table function allowed only by a source grant with a filter, such as READ ON S3('<dir>/.*'), must not
 # read or write the files that the table's metadata names outside the table directory: in another bucket, or in
 # another directory of the same bucket.
 
@@ -84,6 +84,9 @@ read_object "secret/metadata/$manifest_list" | write_object "mine/reloc/metadata
 edit_metadata secret mine/reloc v1.metadata.json "
 for s in m['snapshots']:
     s['summary'] = {k: v for k, v in s['summary'].items() if not k.startswith('total-') and not k.startswith('added-')}"
+# `mine/uuid` holds only the manifest list of `secret`.
+read_object "secret/metadata/$manifest_list" | write_object "mine/uuid/metadata/$manifest_list"
+uuid=$(read_object "secret/metadata/$(latest_metadata secret)" | python3 -c "import json, sys; print(json.load(sys.stdin)['table-uuid'])")
 
 $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user"
 $CLICKHOUSE_CLIENT -q "
@@ -112,6 +115,10 @@ as_user -q "SELECT min(n), max(n) FROM $(f m) SETTINGS optimize_trivial_min_max_
 echo '-- a copy with the location and UUID of the table, whose manifests are in the cache'
 as_user -q "SELECT count() FROM $(f reloc)"
 as_user -q "SELECT min(n), max(n) FROM $(f reloc) SETTINGS optimize_trivial_min_max_query = 1"
+echo '-- the UUID of the table, whose latest metadata file is in the cache'
+run --iceberg_metadata_staleness_ms 3600000 -q "SELECT count() FROM icebergS3(s3_conn, filename = '$DIR/secret/', SETTINGS iceberg_metadata_table_uuid = '$uuid')"
+as_user --iceberg_metadata_staleness_ms 3600000 -q "DESCRIBE icebergS3('$URL/mine/uuid/', 'test', 'testtest', SETTINGS iceberg_metadata_table_uuid = '$uuid')"
+as_user --iceberg_metadata_staleness_ms 3600000 -q "SELECT count() FROM icebergS3('$URL/mine/uuid/', 'test', 'testtest', SETTINGS iceberg_metadata_table_uuid = '$uuid')"
 echo '-- through a cluster'
 as_user -q "SELECT s FROM icebergS3Cluster('test_shard_localhost', '$URL/mine/escape/', 'test', 'testtest')"
 

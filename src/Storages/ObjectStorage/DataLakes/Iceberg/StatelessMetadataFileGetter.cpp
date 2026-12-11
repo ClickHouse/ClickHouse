@@ -136,12 +136,10 @@ PartitionFieldSummaries parsePartitionFieldSummaries(const AvroForIcebergDeseria
     return summaries;
 }
 
-/// The cache is keyed by the table UUID and the metadata path, which a metadata file may copy from another table.
 bool useMetadataCacheForManifestFiles(const PersistentTableComponents & persistent_table_components, const ContextPtr & local_context)
 {
     return persistent_table_components.metadata_cache
-        && local_context->getSettingsRef()[Setting::iceberg_metadata_log_level].value < DB::IcebergMetadataLogLevel::ManifestFileMetadata
-        && !persistent_table_components.path_resolver.rejectsPathsOutsideTableRoot();
+        && local_context->getSettingsRef()[Setting::iceberg_metadata_log_level].value < DB::IcebergMetadataLogLevel::ManifestFileMetadata;
 }
 
 }
@@ -276,8 +274,7 @@ ManifestFileCacheKeys getManifestList(
     IcebergMetadataLogLevel log_level = local_context->getSettingsRef()[Setting::iceberg_metadata_log_level].value;
 
     bool use_iceberg_metadata_cache
-        = (persistent_table_components.metadata_cache && log_level < DB::IcebergMetadataLogLevel::ManifestListMetadata
-           && !persistent_table_components.path_resolver.rejectsPathsOutsideTableRoot());
+        = (persistent_table_components.metadata_cache && log_level < DB::IcebergMetadataLogLevel::ManifestListMetadata);
 
     auto create_fn = [&, use_iceberg_metadata_cache]()
     {

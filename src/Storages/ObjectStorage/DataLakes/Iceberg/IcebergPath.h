@@ -186,7 +186,6 @@ public:
 
     [[nodiscard]] const String & getTableLocation() const { return table_location; }
     [[nodiscard]] const String & getTableRoot() const { return table_root; }
-    [[nodiscard]] bool rejectsPathsOutsideTableRoot() const { return blob_storage.reject_paths_outside_table_root; }
 
     /// A path split into what names a file: the storage it is in and its components.
     struct ParsedPath
