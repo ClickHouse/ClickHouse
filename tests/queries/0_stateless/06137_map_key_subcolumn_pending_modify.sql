@@ -44,7 +44,13 @@ SELECT id FROM t_wide PREWHERE m.key_k = '' ORDER BY id;
 SELECT id, m.key_k FROM t_wide PREWHERE toString(m) != '' ORDER BY id;
 SELECT id FROM t_wide WHERE m.key_k = '' AND id > 0
 SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, enable_multiple_prewhere_read_steps = 1;
-SELECT id, m.key_k FROM t_wide ORDER BY id LIMIT 1 SETTINGS query_plan_optimize_lazy_materialization = 1;
+SELECT count() > 0 FROM (EXPLAIN SELECT id, m.key_k FROM t_wide ORDER BY id LIMIT 1)
+WHERE explain ILIKE '%LazilyReadFromMergeTree%'
+SETTINGS explain_query_plan_default = 'legacy', query_plan_optimize_lazy_materialization = 1,
+    query_plan_max_limit_for_lazy_materialization = 10, parallel_replicas_local_plan = 1, optimize_read_in_order = 0;
+SELECT id, m.key_k FROM t_wide ORDER BY id LIMIT 1
+SETTINGS explain_query_plan_default = 'legacy', query_plan_optimize_lazy_materialization = 1,
+    query_plan_max_limit_for_lazy_materialization = 10, parallel_replicas_local_plan = 1, optimize_read_in_order = 0;
 
 SELECT 'compact';
 SELECT id, m.key_k FROM t_compact ORDER BY id;

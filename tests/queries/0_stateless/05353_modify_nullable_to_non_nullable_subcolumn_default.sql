@@ -44,7 +44,13 @@ SELECT c0 FROM t_tuple_compact PREWHERE x.a = 7;
 SELECT c0 FROM t_tuple_compact WHERE x.b = 8 AND x.a = 7
 SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, enable_multiple_prewhere_read_steps = 1;
 SELECT c0, tupleElement(x, 'a') FROM t_tuple_compact ORDER BY c0 SETTINGS optimize_functions_to_subcolumns = 1;
-SELECT c0, x.a FROM t_tuple_compact ORDER BY c0 LIMIT 1 SETTINGS query_plan_optimize_lazy_materialization = 1;
+SELECT count() > 0 FROM (EXPLAIN SELECT c0, x.a FROM t_tuple_compact ORDER BY c0 LIMIT 1)
+WHERE explain ILIKE '%LazilyReadFromMergeTree%'
+SETTINGS explain_query_plan_default = 'legacy', query_plan_optimize_lazy_materialization = 1,
+    query_plan_max_limit_for_lazy_materialization = 10, parallel_replicas_local_plan = 1, optimize_read_in_order = 0;
+SELECT c0, x.a FROM t_tuple_compact ORDER BY c0 LIMIT 1
+SETTINGS explain_query_plan_default = 'legacy', query_plan_optimize_lazy_materialization = 1,
+    query_plan_max_limit_for_lazy_materialization = 10, parallel_replicas_local_plan = 1, optimize_read_in_order = 0;
 SELECT c0, x.a, x.n.d FROM t_tuple_compact PREWHERE toString(x) != '' ORDER BY c0;
 
 SELECT 'tuple, wide';
@@ -55,7 +61,13 @@ SELECT c0 FROM t_tuple_wide PREWHERE x.a = 7;
 SELECT c0 FROM t_tuple_wide WHERE x.b = 8 AND x.a = 7
 SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, enable_multiple_prewhere_read_steps = 1;
 SELECT c0, tupleElement(x, 'a') FROM t_tuple_wide ORDER BY c0 SETTINGS optimize_functions_to_subcolumns = 1;
-SELECT c0, x.a FROM t_tuple_wide ORDER BY c0 LIMIT 1 SETTINGS query_plan_optimize_lazy_materialization = 1;
+SELECT count() > 0 FROM (EXPLAIN SELECT c0, x.a FROM t_tuple_wide ORDER BY c0 LIMIT 1)
+WHERE explain ILIKE '%LazilyReadFromMergeTree%'
+SETTINGS explain_query_plan_default = 'legacy', query_plan_optimize_lazy_materialization = 1,
+    query_plan_max_limit_for_lazy_materialization = 10, parallel_replicas_local_plan = 1, optimize_read_in_order = 0;
+SELECT c0, x.a FROM t_tuple_wide ORDER BY c0 LIMIT 1
+SETTINGS explain_query_plan_default = 'legacy', query_plan_optimize_lazy_materialization = 1,
+    query_plan_max_limit_for_lazy_materialization = 10, parallel_replicas_local_plan = 1, optimize_read_in_order = 0;
 SELECT c0, x.a, x.n.d FROM t_tuple_wide PREWHERE toString(x) != '' ORDER BY c0;
 
 -- String.
