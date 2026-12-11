@@ -1,12 +1,12 @@
 #pragma once
 
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
 namespace DB
 {
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class SerializationLowCardinality final : public ISerialization
 {

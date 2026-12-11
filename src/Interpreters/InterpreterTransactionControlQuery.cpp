@@ -4,6 +4,7 @@
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
+#include <Common/CurrentThread.h>
 
 namespace DB
 {
@@ -121,11 +122,23 @@ BlockIO InterpreterTransactionControlQuery::executeCommit(ContextMutablePtr sess
         csn = txn->getCSN();
     }
 
-    /// Wait for committed changes to become actually visible, so the next transaction in this session will see the changes
-    if (mode != TransactionsWaitCSNMode::ASYNC)
-        TransactionManager::instance().waitForCSNLoaded(csn);
-
+    /// Committed, so detach it even if the wait below is cancelled.
     session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
+
+    /// Wait for committed changes to become actually visible, so the next transaction in this session will see the changes
+    if (mode != TransactionsWaitCSNMode::ASYNC && !TransactionManager::instance().waitForCSNLoaded(csn))
+    {
+        try
+        {
+            CurrentThread::checkIfNotCancelled();
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("transaction {} is committed, but its changes may not be visible yet", txn->tid);
+            throw;
+        }
+    }
+
     return {};
 }
 
