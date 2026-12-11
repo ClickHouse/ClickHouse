@@ -75,7 +75,8 @@ static const ActionsDAG::Node & addTupleOfKeys(
     ActionsDAG & dag,
     const ColumnsWithTypeAndName & keys,
     const DataTypes & common_types,
-    const FunctionOverloadResolverPtr & tuple_func)
+    const FunctionOverloadResolverPtr & tuple_func,
+    String result_name = {})
 {
     ActionsDAG::NodeRawConstPtrs key_nodes;
     for (size_t i = 0; i < keys.size(); ++i)
@@ -85,7 +86,7 @@ static const ActionsDAG::Node & addTupleOfKeys(
             key_node = &dag.addCast(*key_node, common_types[i], {}, nullptr);
         key_nodes.push_back(key_node);
     }
-    return dag.addFunction(tuple_func, key_nodes, {});
+    return dag.addFunction(tuple_func, key_nodes, std::move(result_name));
 }
 
 /// Identity of one join runtime filter. `name` is the STABLE structural id (`_runtime_filter_<hash>`),
@@ -202,6 +203,67 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     }
 
     return filter_condition;
+}
+
+/// Adds one runtime filter on the tuple of all the join keys: it is built from `tuple(key1, key2, ...)` of the build side
+/// and applied to the same tuple of the probe side, so a row passes it only by the combination of its keys.
+/// Returns the `__applyFilter` condition in `filter_dag`.
+static const ActionsDAG::Node & addJoinKeyTupleRuntimeFilter(
+    ActionsDAG & filter_dag,
+    QueryPlan::Node *& build_filter_node,
+    QueryPlan::Nodes & nodes,
+    const RuntimeFilterId & id,
+    const ColumnsWithTypeAndName & join_keys_probe_side,
+    const ColumnsWithTypeAndName & join_keys_build_side,
+    const DataTypes & common_types,
+    RuntimeFilterBuildOptions build_options)
+{
+    auto tuple_type = std::make_shared<DataTypeTuple>(common_types);
+    FunctionOverloadResolverPtr tuple_func = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
+
+    /// Build side: compute tuple(key1, key2, ...) and build a single runtime filter on the tuple column.
+    /// The tuple column is a temporary column that must be stripped before the join step sees the right-side header.
+    {
+        /// Remember the original header before adding the tuple column
+        auto original_build_header = build_filter_node->step->getOutputHeader();
+
+        /// The name is of this filter only: under the name of the expression, the tuple would replace a column that
+        /// the build side already has for the same expression of the keys, and the casts to the common types
+        /// would then change the values of that column.
+        ActionsDAG build_tuple_dag(build_filter_node->step->getOutputHeader()->getColumnsWithTypeAndName(), false);
+        const auto & tuple_node
+            = addTupleOfKeys(build_tuple_dag, join_keys_build_side, common_types, tuple_func, "__key_tuple" + id.name);
+        const String tuple_column_name = tuple_node.result_name;
+        build_tuple_dag.addOrReplaceInOutputs(tuple_node);
+
+        makeExpressionNodeOnTopOf(*build_filter_node, std::move(build_tuple_dag), nodes, makeDescription("Calculate right join key tuple"));
+
+        LOG_TRACE(getLogger("joinRuntimeFilter"), "Runtime filter '{}' will be built from tuple of right keys and applied to tuple of left keys", id.name);
+
+        QueryPlan::Node * new_build_filter_node = &nodes.emplace_back();
+        new_build_filter_node->step = std::make_unique<BuildRuntimeFilterStep>(
+            build_filter_node->step->getOutputHeader(),
+            tuple_column_name,
+            tuple_type,
+            id.name,
+            id.key,
+            std::move(build_options));
+        new_build_filter_node->step->setStepDescription("Build runtime join filter on key tuple", 200);
+        new_build_filter_node->children = {build_filter_node};
+        build_filter_node = new_build_filter_node;
+
+        /// Strip the temporary tuple column so the join step sees only the original columns
+        ActionsDAG strip_tuple_dag(build_filter_node->step->getOutputHeader()->getColumnsWithTypeAndName(), false);
+        strip_tuple_dag.removeUnusedActions(original_build_header->getNames(), /*allow_remove_inputs=*/false);
+        makeExpressionNodeOnTopOf(*build_filter_node, std::move(strip_tuple_dag), nodes, makeDescription("Remove temporary tuple column"));
+    }
+
+    /// Apply side: compute tuple(key1, key2, ...) and build the __applyFilter(label, tuple_node) condition directly,
+    /// since the tuple node is freshly created and not yet in the DAG outputs
+    const auto & tuple_node = addTupleOfKeys(filter_dag, join_keys_probe_side, common_types, tuple_func);
+    const auto & filter_label_node = addRuntimeFilterLabelColumn(filter_dag, id);
+    auto filter_function = FunctionFactory::instance().get("__applyFilter", /*context*/ nullptr);
+    return filter_dag.addFunction(filter_function, {&filter_label_node, &tuple_node}, {});
 }
 
 static bool supportsRuntimeFilter(JoinAlgorithm join_algorithm, bool can_run_grace_hash, JoinStrictness join_strictness)
@@ -575,64 +637,25 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
 
     if (use_tuple_filter)
     {
-        auto id = make_id(0);
-        const String filter_name = id.name;
-        auto tuple_type = std::make_shared<DataTypeTuple>(common_types);
-        FunctionOverloadResolverPtr tuple_func = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
+        const auto & condition = addJoinKeyTupleRuntimeFilter(
+            filter_dag,
+            build_filter_node,
+            nodes,
+            make_id(0),
+            join_keys_probe_side,
+            join_keys_build_side,
+            common_types,
+            RuntimeFilterBuildOptions{
+                .geometry = filter_geometry,
+                .polarity = RuntimeFilterPolarity::NotContains,
+                .track_key_range = optimization_settings.enable_join_runtime_filters_index_analysis,
+                .distinct_keys_hint = distinct_keys_hint,
+                .distinct_keys_hint_matches_filter_key = join_keys_build_side.size() == hash_table_keys_count});
 
-        /// Build side: compute tuple(key1, key2, ...) and build a single runtime filter on the tuple column.
-        /// The tuple column is a temporary column that must be stripped before the join step sees the right-side header.
-        {
-            /// Remember the original header before adding the tuple column
-            auto original_build_header = build_filter_node->step->getOutputHeader();
+        const auto * final_condition = addNullBypassForAntiJoin(filter_dag, &condition, join_keys_probe_side);
+        filter_dag.addOrReplaceInOutputs(*final_condition);
 
-            ActionsDAG build_tuple_dag(build_filter_node->step->getOutputHeader()->getColumnsWithTypeAndName(), false);
-            const auto & tuple_node = addTupleOfKeys(build_tuple_dag, join_keys_build_side, common_types, tuple_func);
-            const String tuple_column_name = tuple_node.result_name;
-            build_tuple_dag.addOrReplaceInOutputs(tuple_node);
-
-            makeExpressionNodeOnTopOf(*build_filter_node, std::move(build_tuple_dag), nodes, makeDescription("Calculate right join key tuple"));
-
-            LOG_TRACE(getLogger("joinRuntimeFilter"), "Runtime filter '{}' will be built from tuple of right keys and applied to tuple of left keys", filter_name);
-
-            QueryPlan::Node * new_build_filter_node = &nodes.emplace_back();
-            new_build_filter_node->step = std::make_unique<BuildRuntimeFilterStep>(
-                build_filter_node->step->getOutputHeader(),
-                tuple_column_name,
-                tuple_type,
-                filter_name,
-                id.key,
-                RuntimeFilterBuildOptions{
-                    .geometry = filter_geometry,
-                    .polarity = RuntimeFilterPolarity::NotContains,
-                    .track_key_range = optimization_settings.enable_join_runtime_filters_index_analysis,
-                    .distinct_keys_hint = distinct_keys_hint,
-                    .distinct_keys_hint_matches_filter_key = join_keys_build_side.size() == hash_table_keys_count});
-            new_build_filter_node->step->setStepDescription("Build runtime join filter on key tuple", 200);
-            new_build_filter_node->children = {build_filter_node};
-            build_filter_node = new_build_filter_node;
-
-            /// Strip the temporary tuple column so the join step sees only the original columns
-            ActionsDAG strip_tuple_dag(build_filter_node->step->getOutputHeader()->getColumnsWithTypeAndName(), false);
-            strip_tuple_dag.removeUnusedActions(original_build_header->getNames(), /*allow_remove_inputs=*/false);
-            makeExpressionNodeOnTopOf(*build_filter_node, std::move(strip_tuple_dag), nodes, makeDescription("Remove temporary tuple column"));
-        }
-
-        /// Apply side: compute tuple(key1, key2, ...) and apply the filter
-        {
-            const auto & tuple_node = addTupleOfKeys(filter_dag, join_keys_probe_side, common_types, tuple_func);
-
-            /// Build __applyFilter(label, tuple_node) condition directly,
-            /// since the tuple node is freshly created and not yet in the DAG outputs
-            const auto & filter_label_node = addRuntimeFilterLabelColumn(filter_dag, id);
-            auto filter_function = FunctionFactory::instance().get("__applyFilter", /*context*/ nullptr);
-            const auto & condition = filter_dag.addFunction(filter_function, {&filter_label_node, &tuple_node}, {});
-
-            const auto * final_condition = addNullBypassForAntiJoin(filter_dag, &condition, join_keys_probe_side);
-            filter_dag.addOrReplaceInOutputs(*final_condition);
-
-            filter_column_name = final_condition->result_name;
-        }
+        filter_column_name = final_condition->result_name;
     }
     else
     {
@@ -663,6 +686,30 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
             all_filter_conditions.push_back(
                 check_left_does_not_contain ? addNullBypassForAntiJoin(filter_dag, &filter_condition, {join_key_probe_side})
                                             : &filter_condition);
+        }
+
+        /// Each filter above tests one key, so together they pass every combination of the key values of the build side:
+        /// a row with `key1` of one build row and `key2` of another. If the keys are selective only together, e.g. each
+        /// build row has a different pair made of a few values of each key, nothing is filtered out. One more filter
+        /// on the tuple of the keys passes only the combinations that the build side has. The filters of the single keys
+        /// are kept: unlike the tuple, each of them can be moved down to the table of its key and has a key range for
+        /// the index analysis.
+        if (optimization_settings.join_runtime_filter_on_composite_key && join_keys_build_side.size() > 1)
+        {
+            all_filter_conditions.push_back(&addJoinKeyTupleRuntimeFilter(
+                filter_dag,
+                build_filter_node,
+                nodes,
+                make_id(join_keys_build_side.size()),
+                join_keys_probe_side,
+                join_keys_build_side,
+                common_types,
+                RuntimeFilterBuildOptions{
+                    .geometry = filter_geometry,
+                    .polarity = RuntimeFilterPolarity::Contains,
+                    .track_key_range = optimization_settings.enable_join_runtime_filters_index_analysis,
+                    .distinct_keys_hint = distinct_keys_hint,
+                    .distinct_keys_hint_matches_filter_key = join_keys_build_side.size() == hash_table_keys_count}));
         }
 
         if (all_filter_conditions.size() == 1)

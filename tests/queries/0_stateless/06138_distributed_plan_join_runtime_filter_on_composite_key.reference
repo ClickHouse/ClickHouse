@@ -1,0 +1,17 @@
+-- exact set
+300	13499850
+300	13499850
+300	13499850
+-- bloom filter
+300	13499850
+300	13499850
+-- LowCardinality and Nullable keys
+195	8826690
+195	8826690
+195	8826690
+-- tuple as a key
+2445	107034690
+2445	107034690
+2445	107034690
+-- the filter on the tuple is sent
+1	1

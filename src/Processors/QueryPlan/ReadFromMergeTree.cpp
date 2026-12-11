@@ -3618,6 +3618,16 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
     if (!is_primary_key_column && !has_applicable_skip_index)
         return;
 
+    /// The tuples of a filter on several keys are not given to a `bloom_filter` index: it would look up every tuple
+    /// in every granule, and whether it is used is decided by the number of values of the single key it indexes
+    /// (see `dynamic_skip_index_filter`), whose own filter prunes by it already.
+    if (descriptor.isTupleOfKeys())
+    {
+        for (const auto & index : metadata.getSecondaryIndices())
+            if (index.type == "bloom_filter" && descriptor.readsAnyOf(index.column_names))
+                return;
+    }
+
     join_runtime_filters_for_index_analysis.push_back(descriptor);
     LOG_DEBUG(log, "Registered join runtime filter {} on column {} (primary_key={}, skip_index={})",
         filter_id, key_name, is_primary_key_column, has_applicable_skip_index);

@@ -12325,6 +12325,14 @@ If, at query planning time, the probe side of a JOIN is estimated to produce no 
 )", 0, \
         {"26.9", 1000, 1000, "The JOIN runtime filters became a Production tier feature."}, \
         {"26.8", 0, 1000, "New setting to control minimum probe side size for installing JOIN runtime filters. It wasn't limited before, so previous value is 0 meaning always install."}) \
+    DECLARE(Bool, join_runtime_filter_on_composite_key, true, R"(
+For a JOIN on several keys, such as `ON a.k1 = b.k1 AND a.k2 = b.k2`, build one more runtime filter on the tuple of all the keys, in addition to the filter of every single key (see `enable_join_runtime_filters`).
+
+The filters of the single keys pass every combination of the key values of the right side: a row whose `k1` is in one row of the right side and whose `k2` is in another. The filter on the tuple passes only the combinations that the right side has. It is what filters the left side when no key is selective on its own, for example when every row of the right side has a different pair made of a few values of each key.
+
+With `enable_join_runtime_filters_index_analysis`, the exact tuples are also used to prune granules by the primary key of the left side.
+)", 0, \
+        {"26.12", false, true, "New setting. A JOIN on several keys gets one more runtime filter, on the tuple of all the keys."}) \
     DECLARE(Bool, join_runtime_filter_from_fixed_hash_table, true, R"(
 When the hash join build side was converted to a FixedHashMap (see `enable_join_fixed_hash_table_conversion`), use that hash map directly as the runtime filter.
 )", 0, \

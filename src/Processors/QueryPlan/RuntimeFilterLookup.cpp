@@ -11,9 +11,11 @@
 #include <utility>
 #include <vector>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Columns/ColumnSet.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
 #include <Core/ProtocolDefines.h>
@@ -21,6 +23,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeSet.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
@@ -437,6 +440,162 @@ void forEachColumnHashBatch(const IColumn & original_column, UInt64 seed, Proces
     }
 }
 
+/// Whether the Bloom filter can hash the keys of the type by their elements, see `toBloomFilterKeys`: a tuple of
+/// elements that have a hash of their own, possibly `Nullable`.
+bool isTupleHashedByElements(const DataTypePtr & data_type)
+{
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(data_type.get());
+    if (!tuple_type || tuple_type->getElements().empty())
+        return false;
+
+    return std::ranges::all_of(tuple_type->getElements(), [](const DataTypePtr & element_type)
+    {
+        return removeNullable(removeLowCardinality(element_type))->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
+    });
+}
+
+/// The hash of a NULL element of a tuple key. It has to be the same for every NULL: the value under a NULL is arbitrary,
+/// and the join matches a NULL inside a tuple to another NULL at the same position.
+constexpr UInt64 NULL_TUPLE_ELEMENT_HASH = 0x9E3779B97F4A7C15ULL;
+
+/// The keys of a tuple whose elements all have a fixed size, as one fixed-size value per tuple: the elements side by
+/// side. Equal tuples give equal values, and different tuples different ones. Returns nullptr if an element has no
+/// fixed size. `elements` are full columns, so what is returned depends only on the type of the tuple.
+ColumnPtr tryPackTupleKeys(const Columns & elements, size_t rows)
+{
+    size_t packed_size = 0;
+    for (const auto & element : elements)
+    {
+        if (!element->isFixedAndContiguous() || element->sizeOfValueIfFixed() == 0)
+            return nullptr;
+        packed_size += element->sizeOfValueIfFixed();
+    }
+
+    /// Up to 8 bytes make a number, which is hashed as an integer; more bytes make a fixed string.
+    const bool is_number = packed_size <= sizeof(UInt64);
+    const size_t row_size = is_number ? sizeof(UInt64) : packed_size;
+
+    MutableColumnPtr packed;
+    char * packed_data = nullptr;
+    if (is_number)
+    {
+        auto numbers = ColumnUInt64::create(rows, 0);
+        packed_data = reinterpret_cast<char *>(numbers->getData().data());
+        packed = std::move(numbers);
+    }
+    else
+    {
+        auto strings = ColumnFixedString::create(packed_size);
+        strings->getChars().resize(rows * packed_size);
+        packed_data = reinterpret_cast<char *>(strings->getChars().data());
+        packed = std::move(strings);
+    }
+
+    size_t offset = 0;
+    for (const auto & element : elements)
+    {
+        /// The join matches `-0.` and `0.` as equal keys.
+        const ColumnPtr normalized_element = replaceNegativeZeros(*element);
+        const IColumn & column = normalized_element ? *normalized_element : *element;
+
+        const size_t value_size = column.sizeOfValueIfFixed();
+        const char * values = column.getRawData().data();
+        char * destination = packed_data + offset;
+
+        const auto copy_values = [&]<typename T>()
+        {
+            for (size_t row = 0; row < rows; ++row)
+                unalignedStore<T>(destination + row * row_size, unalignedLoad<T>(values + row * sizeof(T)));
+        };
+
+        switch (value_size)
+        {
+            case 1: copy_values.template operator()<UInt8>(); break;
+            case 2: copy_values.template operator()<UInt16>(); break;
+            case 4: copy_values.template operator()<UInt32>(); break;
+            case 8: copy_values.template operator()<UInt64>(); break;
+            case 16: copy_values.template operator()<UInt128>(); break;
+            default:
+                for (size_t row = 0; row < rows; ++row)
+                    memcpy(destination + row * row_size, values + row * value_size, value_size);
+        }
+
+        offset += value_size;
+    }
+
+    return packed;
+}
+
+/// The keys of a tuple with an element of variable size or a `Nullable` one, as one 64-bit value per tuple: the hashes
+/// of the elements, combined in the order of the elements. Equal tuples give equal values.
+ColumnPtr hashTupleKeys(const Columns & elements, size_t rows)
+{
+    auto combined_hashes = ColumnUInt64::create(rows, 0);
+    auto & combined = combined_hashes->getData();
+
+    for (const auto & element : elements)
+    {
+        const auto * nullable_element = typeid_cast<const ColumnNullable *>(element.get());
+        std::optional<NullMapView> null_map;
+        if (nullable_element)
+            null_map = nullable_element->getNullMapData();
+        const IColumn & element_keys = nullable_element ? nullable_element->getNestedColumn() : *element;
+
+        forEachColumnHashBatch<SingleHashPolicy>(
+            element_keys,
+            BLOOM_FILTER_SEED,
+            [&](const UInt64 * hashes, size_t count, size_t start_row)
+            {
+                for (size_t index = 0; index < count; ++index)
+                {
+                    const size_t row = start_row + index;
+                    const UInt64 element_hash = null_map && (*null_map)[row] ? NULL_TUPLE_ELEMENT_HASH : hashes[index];
+                    combined[row] = CityHash_v1_0_2::Hash128to64(CityHash_v1_0_2::uint128(combined[row], element_hash));
+                }
+            });
+    }
+
+    return combined_hashes;
+}
+
+/// The column that the Bloom filter hashes for the keys: the keys themselves, or, as a tuple key has no contiguous
+/// representation, a column with one fixed-size value per tuple. Both sides of the join get the same values for
+/// equal tuples: the elements are converted to full columns first, so the values depend on the type of the tuple
+/// and on its elements only.
+ColumnPtr toBloomFilterKeys(const ColumnPtr & values)
+{
+    if (values->getDataType() != TypeIndex::Tuple)
+        return values;
+
+    const ColumnPtr full_values = values->convertToFullIfWrapped();
+    const auto & tuple = assert_cast<const ColumnTuple &>(*full_values);
+
+    Columns elements;
+    elements.reserve(tuple.tupleSize());
+    for (const auto & element : tuple.getColumns())
+        elements.push_back(element->convertToFullColumnIfLowCardinality());
+
+    if (ColumnPtr packed = tryPackTupleKeys(elements, tuple.size()))
+        return packed;
+    return hashTupleKeys(elements, tuple.size());
+}
+
+/// Whether the set of a filter can take the elements of a tuple key as its keys, instead of the tuple as one key.
+/// The set then packs fixed-size elements into one fixed-size key instead of hashing every tuple with `SipHash`,
+/// and has the same members: a NULL element is a value of the key either way. The types that the set handles
+/// specially as a key stay inside the tuple.
+bool canUseTupleElementsAsSetKeys(const DataTypePtr & data_type)
+{
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(data_type.get());
+    if (!tuple_type || tuple_type->getElements().empty())
+        return false;
+
+    return !anyInTypeTree(*data_type, [](const IDataType & nested)
+    {
+        return isNothing(nested) || isObject(nested) || isVariant(nested) || isDynamic(nested);
+    });
+}
+
 using DenseBitsetKeyDataTypes = TypeList<DataTypeUInt8, DataTypeUInt16, DataTypeInt8, DataTypeInt16>;
 
 /// Calls `op` with the keys of `column`, which must be a column of `type`.
@@ -483,11 +642,21 @@ ExactSetRuntimeFilter<negate>::ExactSetRuntimeFilter(
     : filter_column_target_type(filter_column_target_type_)
     , argument_can_have_nulls(hasTypeThatCanContainNulls(filter_column_target_type_))
     , drop_null_keys(canDropNullKeys(filter_column_target_type_))
+    , unpack_tuple(!negate && canUseTupleElementsAsSetKeys(filter_column_target_type_))
     , bytes_limit(bytes_limit_)
     , exact_values_limit(exact_values_limit_)
     , lookup_state(Many{std::make_shared<Set>(SizeLimits{}, -1, argument_can_have_nulls && !drop_null_keys)})
 {
-    ColumnsWithTypeAndName set_header = {ColumnWithTypeAndName(setTypeComparingBytes(filter_column_target_type_), String())};
+    ColumnsWithTypeAndName set_header;
+    if (unpack_tuple)
+    {
+        for (const auto & element_type : assert_cast<const DataTypeTuple &>(*filter_column_target_type_).getElements())
+            set_header.emplace_back(setTypeComparingBytes(element_type), String());
+    }
+    else
+    {
+        set_header.emplace_back(setTypeComparingBytes(filter_column_target_type_), String());
+    }
     getExactValues().setHeader(set_header);
     getExactValues().fillSetElements(); /// Save the values, not just hashes.
 }
@@ -511,9 +680,43 @@ const Set & ExactSetRuntimeFilter<negate>::getExactValues() const
 }
 
 template <bool negate>
-ColumnPtr ExactSetRuntimeFilter<negate>::toFilterColumnType(const ColumnPtr & set_elements) const
+ColumnPtr ExactSetRuntimeFilter<negate>::fromSetElements(const Columns & set_elements) const
 {
-    return drop_null_keys ? makeNullable(set_elements) : set_elements;
+    if (unpack_tuple)
+        return ColumnTuple::create(set_elements);
+    return drop_null_keys ? makeNullable(set_elements.front()) : set_elements.front();
+}
+
+template <bool negate>
+Columns ExactSetRuntimeFilter<negate>::toSetKeys(const ColumnPtr & values) const
+{
+    if (!unpack_tuple)
+        return {values};
+
+    const ColumnPtr full_values = values->convertToFullIfWrapped();
+    return assert_cast<const ColumnTuple &>(*full_values).getColumnsCopy();
+}
+
+template <bool negate>
+ColumnsWithTypeAndName ExactSetRuntimeFilter<negate>::toSetKeys(const ColumnWithTypeAndName & values) const
+{
+    if (!unpack_tuple)
+        return {values};
+
+    const Columns elements = toSetKeys(values.column);
+    const auto & element_types = assert_cast<const DataTypeTuple &>(*values.type).getElements();
+    if (elements.size() != element_types.size())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Runtime filter got a tuple key of {} elements with type {}",
+            elements.size(),
+            values.type->getName());
+
+    ColumnsWithTypeAndName keys;
+    keys.reserve(elements.size());
+    for (size_t i = 0; i < elements.size(); ++i)
+        keys.emplace_back(elements[i], element_types[i], String());
+    return keys;
 }
 
 template <bool negate>
@@ -528,7 +731,7 @@ size_t ExactSetRuntimeFilter<negate>::insert(ColumnPtr values)
     auto & set = getExactValues();
     size_t rows_taken = 0;
     /// A full positive set is dropped, while `NOT IN` filters by every key it took.
-    set.insertFromColumns({values}, negate ? std::numeric_limits<size_t>::max() : exact_values_limit, rows_taken);
+    set.insertFromColumns(toSetKeys(values), negate ? std::numeric_limits<size_t>::max() : exact_values_limit, rows_taken);
     const size_t set_bytes = bound_key_bytes ? set.getSetElementsBytes() : set.getTotalByteCount();
     is_full = set.getTotalRowCount() > exact_values_limit || set_bytes > bytes_limit;
     return rows_taken;
@@ -547,14 +750,15 @@ void ExactSetRuntimeFilter<negate>::finishInsert()
     /// If the set is empty just return a constant false column.
     if (set.getTotalRowCount() == 0)
     {
-        lookup_state = Empty{toFilterColumnType(set.getSetElements().front())};
+        lookup_state = Empty{fromSetElements(set.getSetElements())};
         return;
     }
 
     /// If only one element is in the set then use `equals` instead of set lookup.
     /// If the argument is `Nullable`, use `Set` because it can handle `NULL` values.
     /// If `equals` can disagree with the hash table, use `Set`: this filter must not reject a row the join matches.
-    if (set.getTotalRowCount() == 1 && !argument_can_have_nulls
+    /// If the set has one key per element of a tuple, use `Set` as well: it compares the packed elements at once.
+    if (set.getTotalRowCount() == 1 && !unpack_tuple && !argument_can_have_nulls
         && !equalsCanDisagreeWithHashTable(*filter_column_target_type))
     {
         lookup_state = Single{set.getSetElements().front()};
@@ -605,7 +809,7 @@ ColumnPtr ExactSetRuntimeFilter<negate>::find(const ColumnWithTypeAndName & valu
                 if (!many.exact_values)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter exact values are not available");
 
-                return many.exact_values->execute({values}, negate);
+                return many.exact_values->execute(toSetKeys(values), negate);
             },
         },
         lookup_state);
@@ -624,7 +828,7 @@ ColumnPtr ExactSetRuntimeFilter<negate>::getValuesColumn() const
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter exact values are not available");
 
                 many.exact_values->finishInsert();
-                return toFilterColumnType(many.exact_values->getSetElements().front());
+                return fromSetElements(many.exact_values->getSetElements());
             },
         },
         lookup_state);
@@ -698,7 +902,9 @@ bool ApproximateSetRuntimeFilter::isDataTypeSupported(const DataTypePtr & data_t
     /// dictionary column; for LowCardinality(Nullable(...)) that is ColumnNullable::getDataAt(), which throws on a NULL.
     /// Strip LowCardinality and test the inner type so LC(Nullable(...)) falls back to the exact (NULL-safe) Set path,
     /// exactly like a plain Nullable(...) key already does.
-    return removeLowCardinality(data_type)->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
+    /// A tuple, which is the key of a filter on several join keys, is hashed by its elements.
+    return removeLowCardinality(data_type)->isValueUnambiguouslyRepresentedInContiguousMemoryRegion()
+        || isTupleHashedByElements(data_type);
 }
 
 ApproximateSetRuntimeFilter::ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UInt64 bloom_filter_hash_functions_, Layout layout)
@@ -716,12 +922,13 @@ void ApproximateSetRuntimeFilter::insert(ColumnPtr values, size_t first_row)
 
 void ApproximateSetRuntimeFilter::insertIntoBloomFilter(const ColumnPtr & values, size_t first_row)
 {
+    const ColumnPtr keys = toBloomFilterKeys(values);
     std::visit(
         Overloaded{
             [&](SplitBlockBloomFilter & filter)
             {
                 forEachColumnHashBatch<SingleHashPolicy>(
-                    *values,
+                    *keys,
                     BLOOM_FILTER_SEED,
                     [&](const UInt64 * hashes, size_t count, size_t /* start_row */) { filter.insertHashes(hashes, count); },
                     first_row);
@@ -729,7 +936,7 @@ void ApproximateSetRuntimeFilter::insertIntoBloomFilter(const ColumnPtr & values
             [&](BloomFilter & filter)
             {
                 forEachColumnHashBatch<HashPairPolicy>(
-                    *values,
+                    *keys,
                     filter.getSeed(),
                     [&](const BloomFilterHashPair * hash_pairs, size_t count, size_t /* start_row */)
                     { filter.addHashPairs(hash_pairs, count); },
@@ -745,6 +952,8 @@ ColumnPtr ApproximateSetRuntimeFilter::find(const ColumnWithTypeAndName & values
     auto & dst_data = dst->getData();
     dst_data.resize(values.column->size());
 
+    const ColumnPtr keys = toBloomFilterKeys(values.column);
+
     /// The probe counts the matches while filling the mask; report that count through
     /// `rows_passed` so the caller does not rescan the mask to collect stats.
     size_t found_count = 0;
@@ -753,7 +962,7 @@ ColumnPtr ApproximateSetRuntimeFilter::find(const ColumnWithTypeAndName & values
             [&](const SplitBlockBloomFilter & filter)
             {
                 forEachColumnHashBatch<SingleHashPolicy>(
-                    *values.column,
+                    *keys,
                     BLOOM_FILTER_SEED,
                     [&](const UInt64 * hashes, size_t count, size_t start_row)
                     { found_count += filter.findHashes(hashes, count, dst_data.data() + start_row); });
@@ -761,7 +970,7 @@ ColumnPtr ApproximateSetRuntimeFilter::find(const ColumnWithTypeAndName & values
             [&](const BloomFilter & filter)
             {
                 forEachColumnHashBatch<HashPairPolicy>(
-                    *values.column,
+                    *keys,
                     filter.getSeed(),
                     [&](const BloomFilterHashPair * hash_pairs, size_t count, size_t start_row)
                     { found_count += filter.findHashPairs(hash_pairs, count, dst_data.data() + start_row); });
@@ -1668,6 +1877,12 @@ const ActionsDAG::Node * RuntimeFilterIndexAnalysisDescriptor::tryGetKeyColumn()
     return node->type == ActionsDAG::ActionType::INPUT ? node : nullptr;
 }
 
+bool RuntimeFilterIndexAnalysisDescriptor::isTupleOfKeys() const
+{
+    const auto & node = getKeyNode();
+    return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "tuple";
+}
+
 bool RuntimeFilterIndexAnalysisDescriptor::isGlobalRowIndex() const
 {
     return isRuntimeFilterGlobalRowIndex(*withoutCast(&getKeyNode()));
@@ -1720,10 +1935,27 @@ static const ActionsDAG::Node * convertRuntimeFilterToKeyConditionDAG(
 
     if (exact_values)
     {
-        ColumnWithTypeAndName set_values(
-            exact_values, setTypeComparingBytes(key_casted.result_type), "__runtime_filter_in_values_" + key_name);
+        const String set_values_name = "__runtime_filter_in_values_" + key_name;
+        ColumnsWithTypeAndName set_values;
+        /// The tuple of several key columns is checked as `(key1, key2, ...) IN (tuples)`: the set gets one column per
+        /// element, so that the primary key condition compares each key column with its element of the tuples.
+        /// A NULL element is a value of the tuple, as it is for the filter.
+        const bool is_tuple_of_keys = descriptor.isTupleOfKeys();
+        if (is_tuple_of_keys)
+        {
+            const ColumnPtr full_values = exact_values->convertToFullIfWrapped();
+            const auto & elements = assert_cast<const ColumnTuple &>(*full_values).getColumns();
+            const auto & element_types = assert_cast<const DataTypeTuple &>(*key_casted.result_type).getElements();
+            chassert(elements.size() == element_types.size());
+            for (size_t i = 0; i < elements.size(); ++i)
+                set_values.emplace_back(elements[i], setTypeComparingBytes(element_types[i]), fmt::format("{}_{}", set_values_name, i + 1));
+        }
+        else
+        {
+            set_values.emplace_back(exact_values, setTypeComparingBytes(key_casted.result_type), set_values_name);
+        }
         auto future_set = std::make_shared<FutureSetFromTuple>(
-            CityHash_v1_0_2::uint128{}, ASTPtr{}, ColumnsWithTypeAndName{set_values}, false, SizeLimits{});
+            CityHash_v1_0_2::uint128{}, ASTPtr{}, std::move(set_values), /*transform_null_in=*/is_tuple_of_keys, SizeLimits{});
         auto set_column = ColumnConst::create(ColumnSet::create(1, std::move(future_set)), 0);
         const auto & set_node
             = dag.addColumn(std::move(set_column), std::make_shared<DataTypeSet>(), "__runtime_filter_in_set_" + key_name);

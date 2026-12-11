@@ -237,12 +237,18 @@ private:
 
     Set & getExactValues();
     [[nodiscard]] const Set & getExactValues() const;
-    [[nodiscard]] ColumnPtr toFilterColumnType(const ColumnPtr & set_elements) const;
+    /// The keys of the filter from the elements of the set.
+    [[nodiscard]] ColumnPtr fromSetElements(const Columns & set_elements) const;
+    /// The keys of the set for the keys of the filter: the elements of a tuple key if `unpack_tuple`, else the key itself.
+    [[nodiscard]] Columns toSetKeys(const ColumnPtr & values) const;
+    [[nodiscard]] ColumnsWithTypeAndName toSetKeys(const ColumnWithTypeAndName & values) const;
 
     const DataTypePtr filter_column_target_type;
     const bool argument_can_have_nulls;
     /// The set holds only the non-NULL keys, as values of the nested type.
     const bool drop_null_keys;
+    /// The set has one key per element of a tuple key instead of the tuple as one key.
+    const bool unpack_tuple;
     const UInt64 bytes_limit;
     const UInt64 exact_values_limit;
 
@@ -589,6 +595,9 @@ struct RuntimeFilterIndexAnalysisDescriptor
     [[nodiscard]] bool readsAnyOf(const Names & columns) const;
     /// The column, if the key is one column of the read with at most a cast above it; otherwise nullptr.
     [[nodiscard]] const ActionsDAG::Node * tryGetKeyColumn() const;
+    /// The key is `tuple(key1, key2, ...)` of several columns of the read, each with at most a cast above it:
+    /// the key of the filter on all the keys of a multi-key JOIN.
+    [[nodiscard]] bool isTupleOfKeys() const;
     /// The key is the global row index of the read with at most a cast above it.
     [[nodiscard]] bool isGlobalRowIndex() const;
 
