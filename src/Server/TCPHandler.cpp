@@ -110,6 +110,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool report_streaming_cursor;
+    extern const SettingsBool streaming_cursor_requires_replica_independent_table;
     extern const SettingsBool async_insert;
     extern const SettingsUInt64 async_insert_max_data_size;
     extern const SettingsBool calculate_text_stack_trace;
@@ -1032,6 +1033,10 @@ void TCPHandler::runImpl()
                 query_state->query_context->setStreamingCursor(std::move(cursor));
             }
 
+            /// The initiator requires the cursor not to depend on the replica when the shard has several replicas.
+            const bool requires_replica_independent_table = query_state->report_streaming_cursor
+                && query_state->query_context->getSettingsRef()[Setting::streaming_cursor_requires_replica_independent_table];
+
             /// Processing Query
             std::tie(query_state->parsed_query, query_state->io) = executeQuery(query_state->query, query_state->query_context, QueryFlags{}, query_state->stage);
 
@@ -1041,6 +1046,14 @@ void TCPHandler::runImpl()
                 && query_state->query_context->getSettingsRef()[Setting::report_streaming_cursor] != query_state->report_streaming_cursor)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "The setting `report_streaming_cursor` is internal and cannot be changed by the `SETTINGS` of a query");
+
+            /// Neither can they lift the requirement of the initiator that the cursor of this shard does not depend on
+            /// the replica: the next refresh could apply it to the table on another replica, skipping or duplicating rows.
+            if (requires_replica_independent_table
+                && !query_state->query_context->getSettingsRef()[Setting::streaming_cursor_requires_replica_independent_table])
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The setting `streaming_cursor_requires_replica_independent_table` is internal and cannot be disabled by "
+                    "the `SETTINGS` of a query");
 
             /// The holder of the cursor starts from the cursor that the read of this shard resumes from, as the holder of
             /// the refresh does on the initiator (see `StreamingCursor::seed`). The query is not executed yet.

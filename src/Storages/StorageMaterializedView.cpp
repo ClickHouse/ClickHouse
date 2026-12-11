@@ -73,6 +73,8 @@ namespace Setting
     extern const SettingsUInt64 log_queries_cut_to_length;
     extern const SettingsDouble limit;
     extern const SettingsDouble offset;
+    extern const SettingsBool report_streaming_cursor;
+    extern const SettingsBool streaming_cursor_requires_replica_independent_table;
     extern const SettingsOverflowMode distinct_overflow_mode;
     extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsOverflowMode join_overflow_mode;
@@ -263,9 +265,19 @@ namespace
         /// to the settings of the profile, and a setting that the clause resets with `= DEFAULT` (e.g. after a profile)
         /// has its default value: the query runs with them, and not with the changes as they are written.
         auto settings_context = Context::createCopy(context);
+        /// The internal settings of the read of a `Distributed` source are set by the initiator for each shard, and the
+        /// `SETTINGS` clause is sent to the shards with the query text (and applied to the plan of a local shard), so it
+        /// must not change them: e.g. it could lift the requirement that the cursor of a shard with several replicas does
+        /// not depend on the replica. Start from the values that the initiator sets to see whether the clause changes them.
+        settings_context->setSetting("report_streaming_cursor", true);
+        settings_context->setSetting("streaming_cursor_requires_replica_independent_table", true);
         if (const auto & select_settings = select.settings())
             InterpreterSetQuery(select_settings, settings_context).executeForCurrentContext(/* ignore_setting_constraints= */ true);
         const Settings & query_settings = settings_context->getSettingsRef();
+        if (!query_settings[Setting::report_streaming_cursor] || !query_settings[Setting::streaming_cursor_requires_replica_independent_table])
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The settings `report_streaming_cursor` and `streaming_cursor_requires_replica_independent_table` are internal "
+                "and cannot be changed in the query of an incremental refresh");
 
         checkSettingsOfIncrementalRefresh(query_settings);
 
