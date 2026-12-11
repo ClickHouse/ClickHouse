@@ -2588,7 +2588,10 @@ def test_postgres_delete_decimal_literal_rejected(started_cluster):
     # wraps to a negative Int32, so ClickHouse evaluates `id > toDecimal32(0, 9)` as false (the row would
     # survive locally), while PostgreSQL compares exactly (3 > 0, true) and would delete it. A decimal
     # literal in the predicate — including inside an IN set — is therefore rejected rather than pushed
-    # down (fail-close under either overflow setting), so both rows must survive.
+    # down (fail-close under either overflow setting), so both rows must survive. A scalar decimal
+    # comparison reaches the pushdown validator ("not pushed down"); a decimal IN set is refused even
+    # earlier by ClickHouse's set type-checking ("Type mismatch in IN or VALUES section"). Either path
+    # refuses the delete.
     node1.query(
         f"CREATE TABLE test.pg_delete_dlit (id Int32) "
         f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_dlit', 'postgres', '{pg_pass}')"
@@ -2602,7 +2605,11 @@ def test_postgres_delete_decimal_literal_rejected(started_cluster):
         "ALTER TABLE test.pg_delete_dlit DELETE WHERE id > toDecimal512(0, 153)",
     ):
         error = node1.query_and_get_error(query)
-        assert "not pushed down" in error or "cannot be pushed down" in error
+        assert (
+            "not pushed down" in error
+            or "cannot be pushed down" in error
+            or "Type mismatch in IN or VALUES section" in error
+        )
     cursor.execute("SELECT count(*) FROM test_delete_dlit")
     assert cursor.fetchall() == [(2,)]
 
