@@ -1321,9 +1321,13 @@ Move PREWHERE conditions containing primary key columns to the end of AND chain.
 Only the conditions on a prefix of the primary key columns are moved, and the prefix ends with the first column that has no `=` or `IN` condition.
 )", 0) \
     DECLARE(Bool, allow_reorder_prewhere_conditions, true, R"(
-When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering
+When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering. With `adaptive_prewhere_step_order`, also allow the reader to reorder the `PREWHERE` steps it runs.
 )", 0, \
         {"24.10", true, true, "New setting"}) \
+    DECLARE(Bool, adaptive_prewhere_step_order, true, R"(
+Reorder `PREWHERE` conditions according to runtime measurements. Applies to `Parquet` only.
+)", 0, \
+        {"26.12", false, true, "New setting."}) \
     DECLARE(Bool, optimize_move_to_prewhere_respect_short_circuit, true, R"(
 When moving conditions from WHERE to PREWHERE, keep a condition that can throw behind the conditions written before it
 if short-circuit evaluation would evaluate it only on the rows that these conditions keep.

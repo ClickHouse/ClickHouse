@@ -166,6 +166,9 @@ struct FixedSizeConverter
     /// convertColumn.
     [[nodiscard]] virtual bool isTrivial() const { return false; }
 
+    /// Whether `convertColumn` may throw on a value.
+    [[nodiscard]] virtual bool canThrow() const { return !isTrivial(); }
+
     virtual void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
     {
         chassert(isTrivial());
@@ -315,6 +318,7 @@ struct IntConverter : public FixedSizeConverter
     {
         return !output_size.has_value() && date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Ignore;
     }
+    [[nodiscard]] bool canThrow() const override { return date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw; }
 
     void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const override;
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;

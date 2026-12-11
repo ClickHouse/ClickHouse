@@ -2574,6 +2574,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             }
         }
 
+        /// A per-file copy with the PREWHERE of the read measures its steps together with the other files of the read.
+        if (filter_info && format_filter_info && filter_info != format_filter_info && filter_info->prewhere_info
+            && filter_info->prewhere_info == format_filter_info->prewhere_info)
+            filter_info->sharePrewhereStepOrder(*format_filter_info);
+
         chassert(object_info->getObjectMetadata().has_value());
 
         LOG_DEBUG(

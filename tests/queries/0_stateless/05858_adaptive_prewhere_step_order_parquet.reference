@@ -1,0 +1,54 @@
+pair
+1798	80661	8002
+1798	80661	8002
+row_subgroups
+2382	107144	10720
+2382	107144	10720
+written
+1798	80661	8002
+1798	80661	8002
+same_columns
+1692	80507	7565
+1692	80507	7565
+nullable
+1799	80719	8008
+threads
+1798	80661	8002
+1798	80661	8002
+throw_last
+1398
+1398
+cast
+1799	80719	8008
+null
+1799	80719	8008
+rf
+1010	244197	455800
+rf_safe_cast
+1010	244197	455800
+rf_cast
+1010	244197	455800
+rf_missing
+0	0	0
+variant
+1781
+reordered files
+05858_off	0
+05858_pair	1
+05858_written	1
+05858_written_kept	0
+05858_same_columns	1
+05858_nullable	1
+05858_threads	1
+05858_throw_last	1
+05858_cast	0
+05858_null	0
+05858_rf	1
+05858_rf_safe_cast	1
+05858_rf_cast	0
+05858_rf_missing	0
+05858_variant	0
+reordered row subgroups of one file
+1
+fewer rows reach the conditions than in the planned order
+05858_pair	1
