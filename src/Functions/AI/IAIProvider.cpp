@@ -4,6 +4,7 @@
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/HiddenSecret.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Context.h>
 
 #include <Poco/JSON/Parser.h>
@@ -12,7 +13,6 @@
 
 #include <algorithm>
 #include <utility>
-#include <vector>
 
 namespace DB
 {
@@ -46,7 +46,7 @@ String IAIProvider::formatProviderError(int status_code, const String & response
         return value.substr(begin, value.find_last_not_of(" \t") - begin + 1);
     };
 
-    std::vector<std::string_view> secrets;
+    VectorWithMemoryTracking<std::string_view> secrets;
     const auto remember_secret = [&](std::string_view value)
     {
         if (value.find_first_not_of(" \t") != std::string_view::npos && std::find(secrets.begin(), secrets.end(), value) == secrets.end())
@@ -67,7 +67,7 @@ String IAIProvider::formatProviderError(int status_code, const String & response
     auto safe_text = [&](std::string_view text, size_t limit = std::string_view::npos)
     {
         /// Find overlaps in the original text before replacing any secret.
-        std::vector<std::pair<size_t, size_t>> matches;
+        VectorWithMemoryTracking<std::pair<size_t, size_t>> matches;
         for (const auto secret : secrets)
             for (size_t pos = text.find(secret); pos != std::string_view::npos && pos < limit; pos = text.find(secret, pos + 1))
                 matches.emplace_back(pos, pos + secret.size());
