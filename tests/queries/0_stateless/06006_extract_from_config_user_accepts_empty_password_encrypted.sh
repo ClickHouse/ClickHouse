@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-openssl-fips
 # Tag no-fasttest: the encryption of the configuration needs SSL
+# Tag no-openssl-fips: the values are encrypted with `AES-128-GCM-SIV`, which the FIPS provider of OpenSSL does not have
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
