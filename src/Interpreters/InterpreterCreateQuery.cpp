@@ -651,7 +651,7 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
     if (!col_type)
     {
         /// we're creating dummy DataTypeUInt8 in order to prevent the NullPointerException in ExpressionActions
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     DataTypePtr column_type = DataTypeFactory::instance().get(col_type);
@@ -691,7 +691,7 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         {
             const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(column_type.get());
             chassert(low_cardinality_type);
-            column_type = std::make_shared<DataTypeLowCardinality>(makeNullable(low_cardinality_type->getDictionaryType()));
+            column_type = make_intrusive<DataTypeLowCardinality>(makeNullable(low_cardinality_type->getDictionaryType()));
         }
         else
             column_type = makeNullable(column_type);
