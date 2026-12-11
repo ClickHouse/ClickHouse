@@ -4,6 +4,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
 #include <Common/PODArray_fwd.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -36,7 +37,7 @@ void castColumnToRequestedType(ColumnWithTypeAndName & column, const DataTypePtr
 
 /// Same, but only the rows that `null_map` leaves unset are converted; the others get the default of `requested_type`.
 void castColumnToRequestedType(ColumnWithTypeAndName & column, const DataTypePtr & requested_type,
-    const PaddedPODArray<UInt8> & null_map, const RequestedTypeCastSettings & settings = {});
+    PaddedSpan<const UInt8> null_map, const RequestedTypeCastSettings & settings = {});
 
 /// Defaults of `header_column`'s type for a column the data lacks, marked as missing; THERE_IS_NO_COLUMN unless `allow_missing_columns`.
 /// A subcolumn of a column that `nested` extracts from gets, as its outer arrays, the arrays of the deepest column on its path that `nested` has.

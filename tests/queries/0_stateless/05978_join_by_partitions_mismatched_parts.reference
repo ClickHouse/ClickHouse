@@ -1,0 +1,30 @@
+a function of an enum which became a number
+0
+5
+5
+0
+0
+0
+5
+5
+5
+an enum which became a number
+['__table1.e','__table2.e']
+5
+5
+a partition key which depends on the type of a column
+0
+4
+4
+0
+0
+['__table1.e','__table2.e']
+4
+parts loaded from disk
+['__table1.d','__table1.k','__table2.d','__table2.k']
+1043	2850837360209603610
+1043	2850837360209603610
+an element of the partition key computed from several columns
+0
+100
+100
