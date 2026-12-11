@@ -178,9 +178,13 @@ public:
         if (num_page_values == 1 || range % (num_page_values - 1) == 0)
         {
             const UInt64 step = num_page_values == 1 ? 0 : range / (num_page_values - 1);
+            UInt64 expected_value = first_value;
             bool is_run = true;
-            for (size_t i = 0; i < num_page_values; ++i)
-                is_run &= current_page_values[i] == first_value + i * step;
+            for (UInt64 value : current_page_values)
+            {
+                is_run &= value == expected_value;
+                expected_value += step;
+            }
 
             if (is_run)
             {
