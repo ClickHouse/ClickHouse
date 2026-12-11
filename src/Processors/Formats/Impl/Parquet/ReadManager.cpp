@@ -621,10 +621,19 @@ void ReadManager::finishRowSubgroupStage(size_t row_group_idx, size_t row_subgro
         case ReadStage::ColumnData:
         {
             if (row_subgroup.filter.rows_pass == 0)
+            {
+                /// `PREWHERE` or the row-level filter dropped all the rows at the previous step, so the row subgroup
+                /// delivers no chunk, but its rows were read. Not if there were no rows to read from the start, or the
+                /// TopN filter dropped them all: then `rows_pass_before_prewhere` is 0.
+                if (row_subgroup.rows_pass_before_prewhere > 0)
+                    countReadWithoutChunk(row_group, row_subgroup);
                 break;
+            }
             if (step_idx > 0 && step_idx <= reader.steps.size())
             {
                 reader.applyPrewhere(row_subgroup, row_group, step_idx);
+                if (reader.steps[step_idx - 1].is_top_k_filter)
+                    row_subgroup.rows_pass_before_prewhere = row_subgroup.filter.rows_pass;
 
                 size_t next_step = (step_idx < reader.steps.size()) ? step_idx + 1 : 0;
                 if (next_step > 0)
@@ -1622,7 +1631,12 @@ ReadManager::ReadResult ReadManager::read()
                     }
                     if (size_t n = column_data_read_ahead_count.load(std::memory_order_relaxed))
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "Leak in parquet reader: {} column data read-ahead slots are held", n);
-                    return {};
+
+                    /// The row subgroups read after the last chunk, which delivered no chunk.
+                    ReadResult res;
+                    res.virtual_bytes_read = bytes_read_without_chunk.exchange(0, std::memory_order_relaxed);
+                    res.virtual_rows_read = rows_read_without_chunk.exchange(0, std::memory_order_relaxed);
+                    return res;
                 }
 
                 if (parser_shared_resources->parsing_runner.isManual())
@@ -1708,9 +1722,8 @@ ReadManager::ReadResult ReadManager::read()
     /// TODO: Fix progress bar in many ways:
     ///        1. use number of rows instead of bytes;
     ///           don't lie about number of bytes read (getApproxBytesReadForChunk()),
-    ///        2. estimate total rows to read after filtering row groups;
-    ///           for rows filtered out by PREWHERE, either report them as read or reduce the
-    ///           estimate of number of rows to read (make it signed),
+    ///        2. estimate total rows to read after filtering row groups
+    ///           (the rows filtered out by `PREWHERE` are reported as read, see `virtual_rows_read`),
     ///        3. report uncompressed deserialized IColumn bytes instead of file bytes, for
     ///           consistency with MergeTree reads,
     ///        4. correctly extrapolate progress when reading many files in sequence, e.g.
@@ -1721,6 +1734,20 @@ ReadManager::ReadResult ReadManager::read()
     ///       ISource::progress()/addTotalRowsApprox instead.
     ///       For (4) and (5), either add things to struct Progress or make progress bar use
     ///       ProfileEvents instead of Progress.
+    size_t virtual_bytes_read
+        = estimateBytesRead(row_group, row_subgroup) + bytes_read_without_chunk.exchange(0, std::memory_order_relaxed);
+    size_t virtual_rows_read = row_subgroup.rows_pass_before_prewhere + rows_read_without_chunk.exchange(0, std::memory_order_relaxed);
+
+    /// This updates `memory_usage` of previous stages, which may allow more tasks to be scheduled.
+    MemoryUsageDiff diff(ReadStage::Deliver);
+    finishRowSubgroupStage(task.row_group_idx, task.row_subgroup_idx, ReadStage::Deliver, /*step_idx=*/ 0, diff);
+    flushMemoryUsageDiff(std::move(diff));
+
+    return {std::move(chunk), std::move(block_missing_values), virtual_bytes_read, virtual_rows_read};
+}
+
+size_t ReadManager::estimateBytesRead(const RowGroup & row_group, const RowSubgroup & row_subgroup) const
+{
     /// Sum compressed sizes of the column chunks that the query reads. Using
     /// `row_group.meta->total_compressed_size` here would inflate `read_bytes` by
     /// `total_columns / selected_columns`.
@@ -1728,14 +1755,13 @@ ReadManager::ReadResult ReadManager::read()
     for (const auto & primitive_column : reader.primitive_columns)
         selected_columns_compressed_bytes += size_t(
             reader.getColumnChunk(row_group.row_group_idx, primitive_column.column_idx).meta_data.total_compressed_size);
-    size_t virtual_bytes_read = selected_columns_compressed_bytes * row_subgroup.filter.rows_total / std::max(size_t(1), size_t(row_group.meta->num_rows));
+    return selected_columns_compressed_bytes * row_subgroup.filter.rows_total / std::max(size_t(1), size_t(row_group.meta->num_rows));
+}
 
-    /// This updates `memory_usage` of previous stages, which may allow more tasks to be scheduled.
-    MemoryUsageDiff diff(ReadStage::Deliver);
-    finishRowSubgroupStage(task.row_group_idx, task.row_subgroup_idx, ReadStage::Deliver, /*step_idx=*/ 0, diff);
-    flushMemoryUsageDiff(std::move(diff));
-
-    return {std::move(chunk), std::move(block_missing_values), virtual_bytes_read};
+void ReadManager::countReadWithoutChunk(const RowGroup & row_group, const RowSubgroup & row_subgroup)
+{
+    rows_read_without_chunk.fetch_add(row_subgroup.rows_pass_before_prewhere, std::memory_order_relaxed);
+    bytes_read_without_chunk.fetch_add(estimateBytesRead(row_group, row_subgroup), std::memory_order_relaxed);
 }
 
 }

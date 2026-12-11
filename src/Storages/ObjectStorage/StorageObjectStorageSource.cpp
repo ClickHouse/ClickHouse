@@ -1470,10 +1470,14 @@ Chunk StorageObjectStorageSource::generate()
             total_rows_in_file += num_rows;
 
             size_t chunk_size = 0;
+            size_t rows_read = 0;
             if (const auto * input_format = reader.getInputFormat())
+            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
+                rows_read = input_format->getApproxRowsReadForChunk();
+            }
 
-            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
+            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             const auto & object_info = reader.getObjectInfo();
             const auto & filename = object_info->getFileName();
@@ -1713,6 +1717,15 @@ Chunk StorageObjectStorageSource::generate()
             {
                 tryLogCurrentException(getLogger("StorageObjectStorageSource"), "Failed to write to query condition cache");
             }
+        }
+
+        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
+        /// a Parquet file, if `PREWHERE` filtered out all their rows.
+        if (const auto * input_format = reader.getInputFormat())
+        {
+            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
+            if (rows_read || bytes_read)
+                progress(rows_read, bytes_read);
         }
 
         /// TopN dynamic filtering: such an entry must never land under the plain predicate key (see

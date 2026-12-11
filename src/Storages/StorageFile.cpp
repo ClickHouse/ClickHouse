@@ -3096,9 +3096,13 @@ Chunk StorageFileSource::generate()
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
             size_t chunk_size = 0;
+            size_t rows_read = 0;
             if (input_format && storage->format_name != "Distributed")
+            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
-            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
+                rows_read = input_format->getApproxRowsReadForChunk();
+            }
+            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             /// The order is important, hive partition columns must be added before virtual columns
             /// because they are part of the schema
@@ -3187,6 +3191,15 @@ Chunk StorageFileSource::generate()
             }
 
             return chunk;
+        }
+
+        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
+        /// a Parquet file, if `PREWHERE` filtered out all their rows.
+        if (input_format)
+        {
+            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
+            if (rows_read || bytes_read)
+                progress(rows_read, bytes_read);
         }
 
         /// Read only once for file descriptor.

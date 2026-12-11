@@ -502,6 +502,11 @@ struct Reader
 
         /// Initially `filter` is based only on column index, then it's updated after running prewhere.
         RowSet filter;
+        /// `filter.rows_pass` before `PREWHERE` and the row-level filter: the rows that are read, reported as read even
+        /// if these filter them out (see `ReadManager::ReadResult::virtual_rows_read`). Fewer than `filter.rows_total`
+        /// with lazy materialization, which reads only the requested rows. Taken after the TopN filter step, which
+        /// runs first: the rows it drops are not reported, so that `read_rows` shows the rows TopN skipped.
+        size_t rows_pass_before_prewhere = 0;
 
         VectorWithMemoryTracking<ColumnSubchunk> columns;
         BlockMissingValues block_missing_values;
@@ -597,6 +602,8 @@ struct Reader
         /// A step of PREWHERE, as opposed to the row-level filter and the TopN filter.
         /// Not run in a row group with `filter_passes_all_rows`.
         bool is_query_filter = false;
+        /// The TopN filter, see `RowSubgroup::rows_pass_before_prewhere`.
+        bool is_top_k_filter = false;
     };
 
     ReadOptions options;

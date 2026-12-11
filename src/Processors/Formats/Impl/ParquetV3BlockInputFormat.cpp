@@ -512,6 +512,9 @@ Chunk ParquetV3BlockInputFormat::read()
     }
     previous_block_missing_values = res.block_missing_values;
     previous_approx_bytes_read_for_chunk = res.virtual_bytes_read;
+    previous_approx_rows_read_for_chunk = res.virtual_rows_read;
+    if (!res.chunk)
+        approx_rows_and_bytes_read_after_last_chunk = {res.virtual_rows_read, res.virtual_bytes_read};
     return std::move(res.chunk);
 }
 
@@ -635,6 +638,8 @@ void ParquetV3BlockInputFormat::resetParser()
         offset_indexes_cache_cell.reset();
     }
     previous_block_missing_values.clear();
+    previous_approx_rows_read_for_chunk = 0;
+    approx_rows_and_bytes_read_after_last_chunk = {};
     IInputFormat::resetParser();
 }
 

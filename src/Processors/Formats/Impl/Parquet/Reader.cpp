@@ -2425,6 +2425,7 @@ void Reader::preparePrewhere()
                 createInternalFunctionTopKFilterResolver(top_k.threshold_tracker), {dag.getInputs().front()}, {});
             dag.getOutputs().push_back(&filter_node);
             add_single_step(dag, filter_node.result_name, /*needs_filter=*/ true, /*step_idx=*/ 0);
+            steps.back().is_top_k_filter = true;
         }
     }
 
@@ -3634,6 +3635,7 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
                     }
                 }
             }
+            row_subgroup.rows_pass_before_prewhere = row_subgroup.filter.rows_pass;
 
             row_subgroup.columns.resize(primitive_columns.size());
             row_subgroup.output = VectorWithMemoryTracking<OutputColumnState>(extended_sample_block.columns());
