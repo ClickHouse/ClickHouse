@@ -61,3 +61,40 @@ SELECT 'NULL needle', countIf(has(a, n)), countIf(indexOf(a, n) != 0) FROM t_era
 SELECT 'small blocks', sum(has(a, n)), sum(indexOf(a, n)) FROM t_erased_early_exit WHERE n IS NOT NULL SETTINGS max_block_size = 7;
 
 DROP TABLE t_erased_early_exit;
+
+-- A block whose rows hold different alternatives is searched group by group, each group stopping at
+-- a row's first match too. Rows of one alternative, of another, all NULL, and empty share the block.
+DROP TABLE IF EXISTS t_erased_early_exit_mixed;
+CREATE TABLE t_erased_early_exit_mixed (id UInt64, a Array(Dynamic), n Dynamic) ENGINE = Memory;
+INSERT INTO t_erased_early_exit_mixed
+SELECT number,
+    multiIf(
+        number % 4 = 0, CAST(arrayMap(x -> (x % 50)::UInt64, range(number % 80)), 'Array(Dynamic)'),
+        number % 4 = 1, CAST(arrayMap(x -> (x % 50)::Int64, range(number % 80)), 'Array(Dynamic)'),
+        number % 4 = 2, CAST(arrayMap(x -> if(x % 3 = 0, NULL, (x % 50)::Float64), range(number % 80)), 'Array(Dynamic)'),
+        CAST(arrayMap(x -> NULL, range(number % 5)), 'Array(Dynamic)')),
+    if(number % 3 = 0, ((number * 7) % 60)::UInt8::Dynamic, ((number * 7) % 60)::Int32::Dynamic)
+FROM numbers(2000);
+
+SELECT 'mixed',
+    countIf(has(a, n) != arrayExists(x -> x = n, a)),
+    countIf(indexOf(a, n) != arrayFirstIndex(x -> x = n, a)),
+    countIf(countEqual(a, n) != arrayCount(x -> x = n, a)),
+    sum(has(a, n)),
+    sum(indexOf(a, n))
+FROM t_erased_early_exit_mixed;
+
+SELECT 'mixed, small blocks', sum(has(a, n)), sum(indexOf(a, n)) FROM t_erased_early_exit_mixed SETTINGS max_block_size = 3;
+SELECT 'mixed, constant needle', sum(has(a, 7::UInt8)), sum(indexOf(a, 7::UInt8)) FROM t_erased_early_exit_mixed;
+
+-- A row mixing alternatives keeps the previous answer, whichever rows share its block.
+SELECT 'row mixing alternatives',
+    has(a, n), indexOf(a, n)
+FROM
+(
+    SELECT CAST(if(number = 0, [1::UInt64, 2::Int64], [2::Int64, 1::Int64]), 'Array(Dynamic)') AS a, 1::UInt64::Dynamic AS n
+    FROM numbers(2)
+)
+ORDER BY indexOf(a, n);
+
+DROP TABLE t_erased_early_exit_mixed;

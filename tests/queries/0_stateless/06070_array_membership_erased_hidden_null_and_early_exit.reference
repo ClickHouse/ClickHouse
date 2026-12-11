@@ -9,3 +9,8 @@ Variant	0	0
 Dynamic needle	0	0
 NULL needle	0	0
 small blocks	1016	21893
+mixed	0	0	0	748	17063
+mixed, small blocks	748	17063
+mixed, constant needle	1350	10800
+row mixing alternatives	1	1
+row mixing alternatives	1	2
