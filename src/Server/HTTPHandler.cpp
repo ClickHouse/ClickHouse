@@ -1,5 +1,6 @@
 #include <Server/HTTPHandler.h>
 #include <Common/ErrorCodes.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Server/ConnectionRegistry.h>
 #include <Server/HTTPQueryConstructor.h>
 
@@ -1562,6 +1563,7 @@ void HTTPHandler::processQuery(
                 ExecutionStatus status = ExecutionStatus::fromCurrentException("", with_stacktrace);
                 if (used_output.structured_exception)
                 {
+                    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
                     used_output.exception_query_info.code_name = ErrorCodes::getName(status.code);
                     status.message = formatExceptionJSON(status.code, "DB::Exception", used_output.exception_query_info, status.message);
                 }
@@ -1977,7 +1979,10 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         const bool include_version = session && session->sessionContext();
         const ExecutionStatus status = ExecutionStatus::fromCurrentException("", with_stacktrace, include_version);
         if (used_output.structured_exception)
+        {
+            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
             used_output.exception_query_info.code_name = ErrorCodes::getName(status.code);
+        }
         auto error_sent = trySendExceptionToClient(status.code, status.message, request, response, used_output);
 
         used_output.cancel();

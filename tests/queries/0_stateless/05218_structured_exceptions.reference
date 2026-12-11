@@ -10,3 +10,4 @@ TCP legacy exception layout: OK
 TCP new exception fields: OK
 TCP handshake exception layout: OK
 HTTP handler query is not reported: OK
+HTTP exception under memory limit: OK

@@ -350,3 +350,13 @@ assert obj['code_name'] == 'UNKNOWN_QUERY_PARAMETER' and obj['query'] == '', obj
 print('HTTP handler query is not reported: OK')
 "
 ${CLICKHOUSE_CLIENT} -q "DROP HANDLER ${HANDLER}"
+
+# The exception is formatted while the memory tracker of the failed query may still be over its limit:
+# formatting must not fail with another memory exception and leave the client with an empty reply.
+${CLICKHOUSE_CURL} -sS -H 'X-ClickHouse-Exception-Format: JSON' --data-binary 'SELECT missing_column_05218' \
+    "${CLICKHOUSE_URL}&max_memory_usage=1000000&max_untracked_memory=1&http_wait_end_of_query=1" | python3 -c "
+import json, sys
+obj = json.loads(sys.stdin.read())
+assert obj['code_name'] in ('MEMORY_LIMIT_EXCEEDED', 'UNKNOWN_IDENTIFIER'), obj
+print('HTTP exception under memory limit: OK')
+"

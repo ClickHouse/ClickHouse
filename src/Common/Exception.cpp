@@ -105,6 +105,11 @@ size_t alignToUTF8Boundary(std::string_view s, size_t length)
 String formatExceptionJSON(
     int code, std::string_view name, const ExceptionQueryInfo & query_info, std::string_view formatted_message, size_t max_size)
 {
+    /// The exception is often reported while the memory tracker of the failed query is still attached and over its limit
+    /// (e.g. for `MEMORY_LIMIT_EXCEEDED`). Formatting must not fail with another memory exception there, otherwise the
+    /// client gets no exception at all.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
     String result = formatExceptionJSONImpl(code, name, query_info.code_name, query_info.query_id, query_info.query, formatted_message);
     if (max_size == 0 || result.size() <= max_size)
         return result;
