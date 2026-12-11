@@ -4,6 +4,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Arena.h>
+#include <Common/iota.h>
 #include <Interpreters/AggregatedData.h>
 #include <Interpreters/AggregationCommon.h>
 #include <Interpreters/AggregationMethod.h>
@@ -12,7 +13,6 @@
 #include <base/arithmeticOverflow.h>
 
 #include <algorithm>
-#include <numeric>
 #include <random>
 
 using namespace DB;
@@ -523,7 +523,7 @@ std::vector<std::pair<std::string, std::vector<size_t>>> askOrders(size_t rows)
     std::vector<std::pair<std::string, std::vector<size_t>>> orders;
 
     std::vector<size_t> ascending(rows);
-    std::iota(ascending.begin(), ascending.end(), 0);
+    iota(ascending.data(), ascending.size(), size_t{0});
     orders.emplace_back("ascending", ascending);
 
     std::vector<size_t> look_ahead;

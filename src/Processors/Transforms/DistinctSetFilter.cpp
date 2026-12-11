@@ -423,7 +423,7 @@ std::unique_ptr<SeenGroupExtractor> DistinctSetFilter::extractSeenGroups() &&
     chassert(getTotalRowCount() > 0);
 
     if (getKeyRepresentation() == SpillKeyRepresentation::Hash128)
-        key_types = {std::make_shared<DataTypeUInt128>()};
+        key_types = {make_intrusive<DataTypeUInt128>()};
 
     auto create_extractor = [this]<typename Method>(const Method & method) -> std::unique_ptr<SeenGroupExtractor>
     {

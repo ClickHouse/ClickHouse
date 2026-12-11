@@ -296,7 +296,7 @@ DB::DataTypes calculateAggregateStateTypes(const DB::Block & header, const DB::A
         argument_types.reserve(aggregate.argument_names.size());
         for (const auto & name : aggregate.argument_names)
             argument_types.push_back(header.getByName(name).type);
-        types.push_back(std::make_shared<DB::DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters));
+        types.push_back(make_intrusive<DB::DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters));
     }
     return types;
 }
@@ -596,7 +596,7 @@ Block Aggregator::Params::getHeader(
             if (final)
                 type = aggregate.function->getResultType();
             else
-                type = std::make_shared<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
+                type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
 
             res.insert({ type, aggregate.column_name });
         }

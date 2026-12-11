@@ -710,7 +710,7 @@ void SerializationMap::enumerateStreams(
         auto array_size_serialization = SerializationNamed::create(SerializationNumber<UInt64>::create(), subcolumn_name, SubstreamType::NamedOffsets);
         auto map_size_serialization = SerializationMapSize::create(array_size_serialization, serialization_version);
         settings.path.back().data = SubstreamData(map_size_serialization)
-            .withType(map_type ? std::make_shared<DataTypeUInt64>() : nullptr)
+            .withType(map_type ? make_intrusive<DataTypeUInt64>() : nullptr)
             .withColumn(map_column ? map_column->getNestedColumn().getOffsetsPtr() : nullptr);
         callback(settings.path);
         settings.path.pop_back();

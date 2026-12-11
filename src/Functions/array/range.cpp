@@ -491,7 +491,7 @@ private:
         {
             /// Convert a column with constant 1 to the result type.
             columns_holder[2] = castColumn(
-                {DataTypeUInt8().createColumnConst(input_rows_count, 1), std::make_shared<DataTypeUInt8>(), {}},
+                {DataTypeUInt8().createColumnConst(input_rows_count, 1), make_intrusive<DataTypeUInt8>(), {}},
                 elem_type);
 
             column_ptrs[2] = columns_holder[2].get();

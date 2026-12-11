@@ -33,7 +33,7 @@ public:
 protected:
     DataTypePtr getDataType() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
     ColumnPtr getResultColumn(typename ColumnVector<UInt64>::ContainerView data, size_t input_rows_count) const override
     {
