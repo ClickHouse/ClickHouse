@@ -710,7 +710,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
 
                 key_index = map_keys_index;
                 const_value = serialized_key;
-                const_source_type = std::make_shared<DataTypeString>();
+                const_source_type = make_intrusive<DataTypeString>();
             }
             else if (const auto map_values_idx = getKeyIndex(fmt::format("mapValues({})", map_column_name)))
             {

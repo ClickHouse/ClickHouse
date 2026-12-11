@@ -324,7 +324,7 @@ void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
             /// For GROUPING SETS with multiple groups we always add virtual __grouping_set column
             /// With set number, which is used as an additional key at the stage of merging aggregating data.
             if (group_by_kind != GroupByKind::ORDINARY)
-                aggregated_columns.emplace_back("__grouping_set", std::make_shared<DataTypeUInt64>());
+                aggregated_columns.emplace_back("__grouping_set", make_intrusive<DataTypeUInt64>());
 
             for (ssize_t i = 0; i < static_cast<ssize_t>(group_asts.size()); ++i)
             {
@@ -597,6 +597,9 @@ void ExpressionAnalyzer::makeAggregateDescriptions(ActionsDAG & actions, Aggrega
         aggregate.parameters = (node.parameters) ? getAggregateFunctionParametersArray(node.parameters, "", getContext()) : Array();
         aggregate.function
             = AggregateFunctionFactory::instance().get(node.name, node.getNullsAction(), types, aggregate.parameters, properties);
+        /// Not for stored definitions (TTL, projections), see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
+        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
+            aggregate.function->checkAllowedBySettings(getContext()->getSettingsRef());
 
         descriptions.push_back(aggregate);
     }
