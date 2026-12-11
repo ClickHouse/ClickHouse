@@ -991,6 +991,10 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
     /// granules. The task decides when it starts: the coordinator sets the size of the tasks from the initiator's
     /// analysis, so no size known here bounds it from below.
     index_build_context->min_marks_to_evaluate_skip_indexes_per_task = max_granularity == 1 ? 0 : 8 * max_granularity;
+    if (index_build_context->min_marks_to_evaluate_skip_indexes_per_task)
+        for (const auto & [part_index, _] : index_build_context->read_ranges)
+            index_build_context->parts_evaluated_per_task.emplace(
+                part_index, std::make_unique<MergeTreeIndexBuildContext::PartEvaluatedPerTask>());
     /// Every task evaluating the indexes over its own ranges needs no ranges of the whole part.
     if (max_granularity == 1)
         index_build_context->needs_analyzed_ranges = false;

@@ -47,8 +47,9 @@ SETTINGS use_skip_indexes_on_data_read_per_task = 2, use_indexes_refiner_in_read
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100);
 
-SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
-    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
+-- Automatic parallel replicas would run the query in other ways as well, and count their marks too.
+SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 3,
+    parallel_replicas_for_non_replicated_merge_tree = 1, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
 -- Small segments without the local plan: every replica reads pieces of every part.
 SET parallel_replicas_local_plan = 0, parallel_replicas_mark_segment_size = 16;
 
