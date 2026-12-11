@@ -1636,7 +1636,7 @@ namespace
 struct FingerprintProbeKeys
 {
     std::string_view data;
-    const NullMap * nulls;
+    std::optional<NullMapView> nulls;
     const ColumnIndex * indexes;
     JoinCommon::JoinMask mask;
     bool narrow;
@@ -1692,10 +1692,10 @@ std::optional<FingerprintProbeKeys> fingerprintProbeKeys(
         column = replicated->getNestedColumn().get();
     }
 
-    const NullMap * nulls = nullptr;
+    std::optional<NullMapView> nulls;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
     {
-        nulls = &nullable->getNullMapData();
+        nulls = nullable->getNullMapData();
         column = &nullable->getNestedColumn();
     }
 
