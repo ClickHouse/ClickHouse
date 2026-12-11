@@ -70,7 +70,7 @@ public:
     /// the rows with equal positions refer to the same row of the indexed data.
     [[nodiscard]] UsedRows getUsedRows(size_t start, size_t end, size_t indexed_data_size, PaddedPODArray<UInt32> * positions = nullptr) const;
 
-    /// Estimates whether at least about a half of the rows `[start, end)` refer to rows of the indexed data that other rows
+    /// Estimates whether at least about a third of the rows `[start, end)` refer to rows of the indexed data that other rows
     /// of the range refer to as well. Finding the used rows takes a pass over the range, which pays off only when it lets
     /// a consumer skip that many rows, so a consumer asks this first. It looks at a few hundred rows whatever the range is,
     /// so it can miss rows that repeat far from each other, and then the consumer processes every row, as it would without it.

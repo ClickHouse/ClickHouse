@@ -605,8 +605,8 @@ bool ColumnIndex::hasManyRepeatedRows(size_t start, size_t end, size_t indexed_d
     if (num_rows < 2)
         return false;
 
-    /// There are not enough rows of the indexed data for more than a half of the rows to differ.
-    if (indexed_data_size <= num_rows / 2)
+    /// The rows refer to at most `indexed_data_size` rows of the indexed data, so the rest of them repeat.
+    if (indexed_data_size < num_rows && (num_rows - indexed_data_size) * 3 >= num_rows)
         return true;
 
     /// Otherwise look at a few windows of adjacent rows, spread over the range. The rows that a join or an array join
@@ -634,7 +634,9 @@ bool ColumnIndex::hasManyRepeatedRows(size_t start, size_t end, size_t indexed_d
     };
     callForType(std::move(count), size_of_type);
 
-    return repeated * 2 >= rows_in_window * num_windows;
+    /// A third, not a half. Skipping the rows starts to pay off when every row is repeated twice,
+    /// and a window that starts between the two copies of a row has one repeated row less than a half of its rows.
+    return repeated * 3 >= rows_in_window * num_windows;
 }
 
 bool ColumnIndex::containsDefault() const
