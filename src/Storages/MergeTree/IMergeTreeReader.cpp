@@ -781,8 +781,7 @@ bool IMergeTreeReader::isColumnsCacheRunDropped(const ColumnsCache::MappedPtr & 
         && data_part_info_for_read->getIndexGranularity().getRowsCountInRange(first_mark, end_mark) <= existing->rows;
 }
 
-bool IMergeTreeReader::columnsCacheKeepsRun(
-    size_t pos, const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark, size_t bytes) const
+bool IMergeTreeReader::columnsCacheKeepsRun(const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark, size_t bytes) const
 {
     /// A run that touches or overlaps the entry is merged with it: the rows of the entry outside the run come on top, at
     /// the weight per row of the entry.
@@ -798,7 +797,9 @@ bool IMergeTreeReader::columnsCacheKeepsRun(
         weight += static_cast<size_t>(static_cast<double>(ColumnsCacheWeightFunction{}(*existing)) * static_cast<double>(rows_outside)
             / static_cast<double>(existing->rows));
     }
-    return columns_cache->keepsEntry(ColumnsCacheKey{column_identities[pos], stripes.stripeOf(first_mark)}, weight);
+    /// The estimate decides whether the reader reads a whole stripe and copies its rows for the entry, so it asks for
+    /// more than `ColumnsCache::keepsEntry` does: see `ColumnsCache::hasRoomForEntry`.
+    return columns_cache->hasRoomForEntry(weight);
 }
 
 void IMergeTreeReader::addPendingColumnsCacheEntry(size_t pos, size_t first_mark, size_t end_mark, ColumnPtr column)

@@ -411,8 +411,8 @@ private:
     /// Whether every regular column of the stripe is served from the cache.
     bool isColumnsCacheStripeServed(size_t stripe);
 
-    /// Whether the cache keeps the entry of the whole stripe of every regular column that it does not hold all of yet,
-    /// estimated from the sizes of the columns in the part, see `ColumnsCache::keepsEntry`.
+    /// Whether the cache has room for the entry of the whole stripe of every regular column that it does not hold all of
+    /// yet, estimated from the sizes of the columns in the part, see `ColumnsCache::hasRoomForEntry`.
     bool columnsCacheKeepsStripe(size_t stripe);
 
     /// The uncompressed bytes per row of each column in the part, for `columnsCacheKeepsStripe`; filled on first use.
