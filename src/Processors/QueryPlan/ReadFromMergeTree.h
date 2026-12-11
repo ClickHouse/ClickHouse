@@ -960,6 +960,10 @@ private:
         Names required_columns,
         PoolSettings pool_settings);
 
+    /// Sets `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task` for a pool without order whose tasks read at
+    /// least `min_marks_per_task` marks, if `use_skip_indexes_on_data_read_per_task` allows it for this read.
+    void setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context, size_t min_marks_per_task) const;
+
     Pipe readInOrder(
         RangesInDataParts parts_with_ranges,
         const MergeTreeIndexBuildContextPtr & index_build_context,

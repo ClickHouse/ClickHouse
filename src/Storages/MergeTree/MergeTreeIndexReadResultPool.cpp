@@ -159,7 +159,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     const SkipIndexReadInput & input,
     const StorageMetadataPtr & metadata_snapshot,
     const NameSet & all_updated_columns,
-    const NameSet & value_updated_columns)
+    const NameSet & value_updated_columns,
+    bool for_task)
 {
     CurrentMetrics::Increment metric(CurrentMetrics::FilteringMarksWithSecondaryKeys);
 
@@ -239,8 +240,13 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         for (auto & [name, granule] : filtered_hints.index_granules)
             index_granules[name] = std::move(granule);
 
-        LOG_DEBUG(log, "Index {} has dropped {}/{} granules in part {}", index_and_condition.index->index.name,
-                        (total_granules - ranges.getNumberOfMarks()), total_granules, part_info->getPartName());
+        /// One line per task would flood the log.
+        if (for_task)
+            LOG_TEST(log, "Index {} has dropped {}/{} granules of a task in part {}", index_and_condition.index->index.name,
+                (total_granules - ranges.getNumberOfMarks()), total_granules, part_info->getPartName());
+        else
+            LOG_DEBUG(log, "Index {} has dropped {}/{} granules in part {}", index_and_condition.index->index.name,
+                (total_granules - ranges.getNumberOfMarks()), total_granules, part_info->getPartName());
         total_granules = ranges.getNumberOfMarks();
     }
 
@@ -254,8 +260,12 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             for (const auto & index_name : indexes_without_own_drops)
                 add_used_index(index_name);
 
-        LOG_DEBUG(log, "Final set of granules after AND/OR processing : {} out of {} in part {}",
-                        ranges.getNumberOfMarks(), total_granules, part_info->getPartName());
+        if (for_task)
+            LOG_TEST(log, "Final set of granules of a task after AND/OR processing : {} out of {} in part {}",
+                ranges.getNumberOfMarks(), total_granules, part_info->getPartName());
+        else
+            LOG_DEBUG(log, "Final set of granules after AND/OR processing : {} out of {} in part {}",
+                ranges.getNumberOfMarks(), total_granules, part_info->getPartName());
         total_granules = ranges.getNumberOfMarks();
     }
 
@@ -378,6 +388,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
     auto res = std::make_shared<SkipIndexReadResult>();
     res->first_mark = first_mark;
+    res->for_task = for_task;
     res->granules_selected.resize(end_mark - first_mark, false);
     for (const auto & range : ranges)
     {
@@ -1006,9 +1017,17 @@ bool MergeTreeIndexReadResult::canSkipMark(size_t mark, const MergeTreeIndexGran
     if (skip_index_read_result)
     {
         const auto & skip_result = *skip_index_read_result;
-        /// A mark outside the input of the evaluation was not selected, as within it.
-        if (mark < skip_result.first_mark || mark - skip_result.first_mark >= skip_result.granules_selected.size()
-            || !skip_result.granules_selected[mark - skip_result.first_mark])
+        if (mark < skip_result.first_mark || mark - skip_result.first_mark >= skip_result.granules_selected.size())
+        {
+            /// A task asks only about its own marks: skipping another would drop its rows silently.
+            if (skip_result.for_task)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Mark {} is outside the marks [{}, {}) the skip indexes of a task were evaluated over",
+                    mark, skip_result.first_mark, skip_result.first_mark + skip_result.granules_selected.size());
+            /// A mark outside the ranges of a part was not selected, as one within them.
+            return true;
+        }
+
+        if (!skip_result.granules_selected[mark - skip_result.first_mark])
             return true;
 
         if (skip_result.threshold_tracker && skip_result.threshold_tracker->isSet() && skip_result.min_max_index_for_top_k)
@@ -1129,7 +1148,7 @@ MergeTreeIndexReadResultPtr MergeTreeIndexReadResultPool::buildSkipIndexReadResu
     const NameSet & value_updated_columns) const
 {
     chassert(skip_index_reader && !projection_index_reader);
-    auto skip_index_res = skip_index_reader->read(part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns);
+    auto skip_index_res = skip_index_reader->read(part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns, /*for_task=*/true);
     if (!skip_index_res)
         return nullptr;
     auto res = std::make_shared<MergeTreeIndexReadResult>();

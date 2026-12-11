@@ -48,7 +48,7 @@ public:
         }
 
         /// Wraps around for a mark before `first_mark`, which the callers check as out of range.
-        size_t bitIndex(size_t mark, size_t rpn_size, size_t position) const { return ((mark - first_mark) * rpn_size) + position; }
+        [[nodiscard]] size_t bitIndex(size_t mark, size_t rpn_size, size_t position) const { return ((mark - first_mark) * rpn_size) + position; }
     };
 
     explicit MergeTreeDataSelectExecutor(const MergeTreeData & data_, ProjectionDescriptionRawPtr projection_ = nullptr);

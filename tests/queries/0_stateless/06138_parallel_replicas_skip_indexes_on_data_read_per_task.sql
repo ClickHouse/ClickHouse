@@ -25,6 +25,9 @@ INSERT INTO t_skip_per_task SELECT number, if(number % 1000 = 7, 'error needle',
 
 SET enable_parallel_replicas = 0, optimize_read_in_order = 1;
 SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle');
+-- With `use_skip_indexes_on_data_read_per_task = 2` local reads evaluate per task too.
+SELECT count(), sum(id) FROM t_skip_per_task WHERE hasToken(msg, 'needle')
+SETTINGS use_skip_indexes_on_data_read_per_task = 2, use_indexes_refiner_in_read_pools = 0, log_comment = '06138_local';
 -- The limit is above the number of rows found, so the read in order reads every mark.
 SELECT arrayStringConcat(groupArray(toString(id)), ',')
 FROM (SELECT id FROM t_skip_per_task WHERE hasToken(msg, 'needle') ORDER BY id LIMIT 100);
@@ -55,7 +58,7 @@ INNER JOIN
     SELECT query_id, log_comment
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-        AND log_comment = '06138_tasks'
+        AND log_comment IN ('06138_local', '06138_tasks')
 ) AS i ON q.initial_query_id = i.query_id
 WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
 GROUP BY i.log_comment

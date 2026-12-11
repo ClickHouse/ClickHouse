@@ -412,6 +412,7 @@ namespace Setting
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
     extern const SettingsBool use_skip_indexes_if_final_exact_mode;
     extern const SettingsBool use_skip_indexes_on_data_read;
+    extern const SettingsUInt64 use_skip_indexes_on_data_read_per_task;
     extern const SettingsBool use_index_for_in_with_subqueries;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsBool use_indexes_refiner_in_read_pools;
@@ -927,6 +928,8 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
         query_condition_cache_read_ranges,
         createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
 
+    setEvaluateSkipIndexesPerTask(index_build_context, pool->getMinMarksPerRequest());
+
     /// Default mode needs the announcement response only for the analyzed ranges, so it is requested only by a follower
     /// whose read-time skip-index reader would otherwise evaluate over whole parts.
     const bool wants_analyzed_ranges = index_build_context && index_build_context->needs_analyzed_ranges;
@@ -969,6 +972,26 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
 }
 
 
+void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(
+    const MergeTreeIndexBuildContextPtr & index_build_context, size_t min_marks_per_task) const
+{
+    const auto & settings = context->getSettingsRef();
+    /// The refiner cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per
+    /// part. A read with `FINAL` reads some parts by the pool, but merges others in order.
+    if (!index_build_context || !settings[Setting::use_skip_indexes_on_data_read_per_task]
+        || settings[Setting::use_indexes_refiner_in_read_pools] || isQueryWithFinal() || output_each_partition_through_separate_port)
+        return;
+
+    /// A granule of an index this much smaller than a task is rarely read by two tasks.
+    const size_t max_index_granularity = std::max<size_t>(1, min_marks_per_task / 8);
+    if (!index_build_context->index_reader_pool->hasOnlyFineGrainedSkipIndexes(max_index_granularity))
+        return;
+
+    index_build_context->evaluate_skip_indexes_per_task = true;
+    /// A task that evaluates the indexes over its own ranges needs no ranges of the whole part.
+    index_build_context->needs_analyzed_ranges = false;
+}
+
 Pipe ReadFromMergeTree::readFromPool(
     RangesInDataParts parts_with_range,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -1004,6 +1027,9 @@ Pipe ReadFromMergeTree::readFromPool(
         all_parts_are_local &= !is_remote;
         all_parts_are_remote &= is_remote;
     }
+
+    if (settings[Setting::use_skip_indexes_on_data_read_per_task] >= 2)
+        setEvaluateSkipIndexesPerTask(index_build_context, pool_settings.min_marks_for_concurrent_read);
 
     MergeTreeReadPoolPtr pool;
 
@@ -7004,18 +7030,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             std::move(index_read_result_pool),
             std::move(part_remaining_marks));
 
-        /// A task reads a few dozen marks at least, so an index granule this small is rarely read by two tasks. A read in
-        /// order hands out tasks of a few marks, and the refiner cuts ranges of one mark after a cut it rejects: opening the
-        /// index streams for each costs more than the evaluation per part, so they keep it.
-        static constexpr size_t max_granularity_to_evaluate_per_task = 4;
-        index_build_context->evaluate_skip_indexes_per_task = is_parallel_reading_from_replicas
-            && !query_info.input_order_info && !isQueryWithFinal() && !output_each_partition_through_separate_port
-            && !context->getSettingsRef()[Setting::use_indexes_refiner_in_read_pools]
-            && index_build_context->index_reader_pool->hasOnlyFineGrainedSkipIndexes(max_granularity_to_evaluate_per_task);
-
-        /// A task that evaluates the indexes over its own ranges needs no ranges of the whole part.
+        /// Unset by `setEvaluateSkipIndexesPerTask` for a pool whose tasks evaluate the indexes over their own ranges.
         index_build_context->needs_analyzed_ranges = result.index_analysis_was_already_done_on_initiator
-            && index_build_context->index_reader_pool->hasSkipIndexReader() && !index_build_context->evaluate_skip_indexes_per_task;
+            && index_build_context->index_reader_pool->hasSkipIndexReader();
     }
 
     const size_t parts_to_read = result.parts_with_ranges.size();

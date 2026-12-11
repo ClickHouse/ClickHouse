@@ -2419,6 +2419,16 @@ Possible values:
 )", 0, \
         {"26.1", false, true, "Default enable"}, \
         {"25.9", false, false, "New setting"}) \
+    DECLARE(UInt64, use_skip_indexes_on_data_read_per_task, 1, R"(
+Lets each read task evaluate the skip indexes at data reading time (`use_skip_indexes_on_data_read`) over its own ranges, instead of one thread evaluating them over the whole part while the other threads reading the part wait. Applies to reads without order, without `FINAL` and without `use_indexes_refiner_in_read_pools`, when every skip index evaluated at read time has granules much smaller than a task and there is no top-K pruning, runtime filter or projection index.
+
+Possible values:
+
+- 0 — Never: the skip indexes are evaluated once per part.
+- 1 — In reads with parallel replicas.
+- 2 — In reads with parallel replicas and in local reads.
+)", 0, \
+        {"26.12", 0, 1, "New setting"}) \
     DECLARE(Bool, use_skip_indexes_for_disjunctions, true, R"(
 Evaluate WHERE filters with mixed AND and OR conditions using skip indexes. Example: WHERE A = 5 AND (B = 5 OR C = 5).
 If disabled, skip indexes are still used to evaluate WHERE conditions but they must only contain AND-ed clauses.

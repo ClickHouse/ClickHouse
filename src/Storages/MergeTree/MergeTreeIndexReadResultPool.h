@@ -29,6 +29,8 @@ struct SkipIndexReadResult
     /// read task that evaluates the indexes itself.
     std::vector<bool> granules_selected;
     size_t first_mark = 0;
+    /// Evaluated over the ranges of one read task, which reads no mark outside them.
+    bool for_task = false;
     std::shared_ptr<MergeTreeIndexBulkGranulesMinMax> min_max_index_for_top_k;
     TopKThresholdTrackerPtr threshold_tracker;
 
@@ -75,12 +77,14 @@ public:
         ContextPtr context_,
         LoggerPtr log_);
 
+    /// `for_task`: the input is the ranges of one read task, not those of the part.
     SkipIndexReadResultPtr read(
         const MergeTreeDataPartInfoForReaderPtr & part_info,
         const SkipIndexReadInput & input,
         const StorageMetadataPtr & metadata_snapshot,
         const NameSet & all_updated_columns,
-        const NameSet & value_updated_columns);
+        const NameSet & value_updated_columns,
+        bool for_task = false);
 
     /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open,
     /// so its result must not be built before the build side has published the filters.
