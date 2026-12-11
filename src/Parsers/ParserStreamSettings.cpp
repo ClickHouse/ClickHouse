@@ -128,7 +128,7 @@ std::optional<WatermarkSettings> parseWatermarkClause(IParser::Pos & pos, Expect
             return std::nullopt;
 
         const auto num_intervals = num_intervals_ast->as<ASTLiteral &>().value.safeGet<UInt64>();
-        Int64 idle_timeout_ms;
+        Int64 idle_timeout_ms = 0;
         if (num_intervals > static_cast<UInt64>(std::numeric_limits<Int64>::max())
             || common::mulOverflow(static_cast<Int64>(num_intervals), interval_kind.toAvgMilliseconds(), idle_timeout_ms))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Watermark idle timeout {} {} is out of `Int64` milliseconds range", num_intervals, interval_kind.toKeyword());
