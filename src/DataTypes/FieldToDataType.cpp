@@ -258,6 +258,19 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Object &) const
 }
 
 template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const ObjectWithSource &) const
+{
+    return make_intrusive<DataTypeObject>(
+        DataTypeObject::SchemaFormat::JSON,
+        DataTypeObject::TypedPathsMap{},
+        nullptr,
+        DataTypeObject::DEFAULT_MAX_DYNAMIC_PATHS,
+        DataTypeDynamic::DEFAULT_MAX_DYNAMIC_TYPES,
+        std::unordered_set<String>{},
+        /*with_source_=*/true);
+}
+
+template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const AggregateFunctionStateData & x) const
 {
     return DataTypeFactory::instance().get(x.name);

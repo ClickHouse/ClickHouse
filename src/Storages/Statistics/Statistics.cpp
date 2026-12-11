@@ -305,6 +305,8 @@ size_t IStatistics::fieldAllocatedBytes(const Field & field)
             return vector_allocated_bytes(field.safeGet<Tuple>());
         case Field::Types::Map:
             return vector_allocated_bytes(field.safeGet<Map>());
+        case Field::Types::ObjectWithSource:
+            return vector_allocated_bytes(field.safeGet<ObjectWithSource>());
         case Field::Types::Object:
         {
             size_t res = 0;

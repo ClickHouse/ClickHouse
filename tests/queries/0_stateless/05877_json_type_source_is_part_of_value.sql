@@ -55,3 +55,9 @@ SELECT count() FROM (SELECT ['{"a":1}'::JSON(with_source=1)] AS j UNION DISTINCT
 SELECT count() FROM (SELECT CAST('{"a":1}'::JSON(with_source=1) AS Dynamic(max_types=0)) AS d UNION DISTINCT SELECT CAST('{ "a" : 1 }'::JSON(with_source=1) AS Dynamic(max_types=0)) AS d);
 SELECT count() FROM (SELECT CAST('{"a":1}'::JSON(with_source=1) AS Dynamic) AS d UNION DISTINCT SELECT CAST('{ "a" : 1 }'::JSON(with_source=1) AS Dynamic) AS d);
 SELECT d.`JSON(with_source=1)`.__source FROM (SELECT CAST('{"a":1}'::JSON(with_source=1) AS Dynamic(max_types=0)) AS d UNION ALL SELECT CAST('{ "a" : 1 }'::JSON(with_source=1) AS Dynamic(max_types=0)) AS d) ORDER BY 1;
+
+SELECT 'a value with the source and a tuple of an object and a string keep their types in a Field';
+SELECT dynamicType(d), d.`JSON(with_source=1)`.__source FROM values('d Dynamic', '{ "a" : 1 }'::JSON(with_source=1));
+SELECT variantType(v), toTypeName(v.`Tuple(JSON, String)`) FROM values('v Variant(JSON(with_source=1), Tuple(JSON, String))', tuple('{"a":1}'::JSON, 'hello'));
+SELECT variantType(v), v.`JSON(with_source=1)`.__source FROM values('v Variant(JSON(with_source=1), Tuple(JSON, String))', '{ "a" : 1 }'::JSON(with_source=1));
+SELECT dynamicType(d) FROM values('d Dynamic', tuple('{"a":1}'::JSON, 'hello'));

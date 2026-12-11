@@ -1327,31 +1327,33 @@ MutableColumnPtr SerializationObject::createColumnWithoutSource() const
 void SerializationObject::serializeBinary(const Field & field, WriteBuffer & ostr, const DB::FormatSettings & settings) const
 {
     /// The same encoding as `serializeBinary` of a column: a value with the source is its source followed by the
-    /// object, and as a string only the text. A value with the source is `Tuple(object, text)`, an object alone gets
-    /// the text created from it, as `ColumnObject::insert` does.
-    const Field * object_field = &field;
-    if (source_serialization && field.getType() == Field::Types::Tuple)
+    /// object, and as a string only the text. An object alone gets the text created from it, as `ColumnObject::insert`
+    /// does.
+    const Object * object_ptr = nullptr;
+    if (source_serialization && field.getType() == Field::Types::ObjectWithSource)
     {
-        const auto & tuple = field.safeGet<Tuple>();
-        if (tuple.size() != 2)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a tuple of an object and its source, got {} elements", tuple.size());
-        writeStringBinary(tuple[1].safeGet<String>(), ostr);
+        const auto & value = field.safeGet<ObjectWithSource>();
+        writeStringBinary(value.getSource(), ostr);
         if (settings.binary.write_json_as_string)
             return;
-        object_field = &tuple[0];
+        object_ptr = &value.getObject();
     }
-    else if (source_serialization || settings.binary.write_json_as_string)
+    else
     {
-        auto column = createColumnWithoutSource();
-        column->insert(field);
-        WriteBufferFromOwnString buf;
-        serializeText(*column, 0, buf, source_serialization ? getJSONRoundTripFormatSettings(settings) : settings);
-        writeStringBinary(buf.str(), ostr);
-        if (settings.binary.write_json_as_string)
-            return;
+        if (source_serialization || settings.binary.write_json_as_string)
+        {
+            auto column = createColumnWithoutSource();
+            column->insert(field);
+            WriteBufferFromOwnString buf;
+            serializeText(*column, 0, buf, source_serialization ? getJSONRoundTripFormatSettings(settings) : settings);
+            writeStringBinary(buf.str(), ostr);
+            if (settings.binary.write_json_as_string)
+                return;
+        }
+        object_ptr = &field.safeGet<Object>();
     }
 
-    const auto & object = object_field->safeGet<Object>();
+    const auto & object = *object_ptr;
     /// Serialize number of paths and then pairs (path, value).
     writeVarUInt(object.size(), ostr);
     for (const auto & [path, value] : object)
@@ -1424,14 +1426,17 @@ void SerializationObject::serializeBinary(const IColumn & col, size_t row_num, W
 
 void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings & settings) const
 {
-    /// A value with the source is `Tuple(object, text)`, see `serializeBinary`.
     String source;
     if (settings.binary.read_json_as_string)
     {
         readStringBinaryGrowing(source, istr);
         auto column = createColumnWithoutSource();
         deserializeObject(*column, source, settings);
-        field = source_serialization ? Field(Tuple{(*column)[0], std::move(source)}) : (*column)[0];
+        Field object = (*column)[0];
+        if (source_serialization)
+            field = ObjectWithSource(std::move(object.safeGet<Object>()), std::move(source));
+        else
+            field = std::move(object);
         return;
     }
 
@@ -1478,7 +1483,7 @@ void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, co
         object.try_emplace(path, type->getDefault());
 
     if (source_serialization)
-        field = Tuple{std::move(object), std::move(source)};
+        field = ObjectWithSource(std::move(object), std::move(source));
     else
         field = std::move(object);
 }

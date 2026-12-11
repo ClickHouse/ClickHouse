@@ -55,6 +55,19 @@ DEFINE_FIELD_MAP(Object);
 
 #undef DEFINE_FIELD_MAP
 
+/// A value of a `JSON` type with the source: `[Object, String]`, the object and its JSON text. A type of its own, so
+/// that it is not taken for a `Tuple` or an `Object`.
+/// NOLINTBEGIN(modernize-type-traits)
+struct ObjectWithSource : public FieldVector
+{
+    using FieldVector::FieldVector;
+    ObjectWithSource(Object object, String source);
+
+    const Object & getObject() const;
+    const String & getSource() const;
+};
+/// NOLINTEND(modernize-type-traits)
+
 struct AggregateFunctionStateData
 {
     String name; /// Name with arguments.
@@ -253,6 +266,7 @@ template <> struct NearestFieldTypeImpl<Array> { using Type = Array; };
 template <> struct NearestFieldTypeImpl<Tuple> { using Type = Tuple; };
 template <> struct NearestFieldTypeImpl<Map> { using Type = Map; };
 template <> struct NearestFieldTypeImpl<Object> { using Type = Object; };
+template <> struct NearestFieldTypeImpl<ObjectWithSource> { using Type = ObjectWithSource; };
 template <> struct NearestFieldTypeImpl<bool> { using Type = UInt64; };
 template <> struct NearestFieldTypeImpl<Null> { using Type = Null; };
 
@@ -336,6 +350,7 @@ public:
             Decimal512 = 34,
             UInt512 = 35,
             Int512  = 36,
+            ObjectWithSource = 37,
         };
     };
 
@@ -386,6 +401,7 @@ public:
             case Types::Tuple:
             case Types::Map:
             case Types::Object:
+            case Types::ObjectWithSource:
             case Types::CustomType:
             case Types::AggregateFunctionState:
             /// A NumberLiteral holds unparsed literal text and throws on comparison.
@@ -586,6 +602,7 @@ public:
                 return f(value);
             }
             case Types::Object:     return f(field.template get<Object>());
+            case Types::ObjectWithSource: return f(field.template get<ObjectWithSource>());
             case Types::Decimal32:  return f(field.template get<DecimalField<Decimal32>>());
             case Types::Decimal64:  return f(field.template get<DecimalField<Decimal64>>());
             case Types::Decimal128: return f(field.template get<DecimalField<Decimal128>>());
@@ -703,12 +720,12 @@ private:
         ptr->assign(std::move(str));
     }
 
-    /// Array/Tuple/Map/Object nest Fields inside Fields, so a straightforward
+    /// Array/Tuple/Map/Object/ObjectWithSource nest Fields inside Fields, so a straightforward
     /// (recursive) copy/destroy overflows the native stack for a deeply nested value.
     /// These containers are handled by explicit-worklist iterative helpers instead.
     static bool isContainer(Types::Which w)
     {
-        return w == Types::Array || w == Types::Tuple || w == Types::Map || w == Types::Object;
+        return w == Types::Array || w == Types::Tuple || w == Types::Map || w == Types::Object || w == Types::ObjectWithSource;
     }
 
     void create(const Field & x)
@@ -804,6 +821,7 @@ private:
             case Types::Tuple:
             case Types::Map:
             case Types::Object:
+            case Types::ObjectWithSource:
             /// The values stored out of line share the call with the containers: this function is inlined into every
             /// place that destroys a Field, and a call of their own would make all these places larger.
             case Types::UInt512:
@@ -872,6 +890,7 @@ template <> struct Field::TypeToEnum<Array>   { static constexpr Types::Which va
 template <> struct Field::TypeToEnum<Tuple>   { static constexpr Types::Which value = Types::Tuple; };
 template <> struct Field::TypeToEnum<Map>     { static constexpr Types::Which value = Types::Map; };
 template <> struct Field::TypeToEnum<Object>  { static constexpr Types::Which value = Types::Object; };
+template <> struct Field::TypeToEnum<ObjectWithSource> { static constexpr Types::Which value = Types::ObjectWithSource; };
 template <> struct Field::TypeToEnum<DecimalField<Decimal32>>{ static constexpr Types::Which value = Types::Decimal32; };
 template <> struct Field::TypeToEnum<DecimalField<Decimal64>>{ static constexpr Types::Which value = Types::Decimal64; };
 template <> struct Field::TypeToEnum<DecimalField<Decimal128>>{ static constexpr Types::Which value = Types::Decimal128; };
@@ -902,6 +921,7 @@ template <> struct Field::EnumToType<Field::Types::Array>   { using Type = Array
 template <> struct Field::EnumToType<Field::Types::Tuple>   { using Type = Tuple; };
 template <> struct Field::EnumToType<Field::Types::Map>     { using Type = Map; };
 template <> struct Field::EnumToType<Field::Types::Object>  { using Type = Object; };
+template <> struct Field::EnumToType<Field::Types::ObjectWithSource> { using Type = ObjectWithSource; };
 template <> struct Field::EnumToType<Field::Types::Decimal32> { using Type = DecimalField<Decimal32>; };
 template <> struct Field::EnumToType<Field::Types::Decimal64> { using Type = DecimalField<Decimal64>; };
 template <> struct Field::EnumToType<Field::Types::Decimal128> { using Type = DecimalField<Decimal128>; };
@@ -1014,6 +1034,7 @@ void readBinary(Object & x, ReadBuffer & buf);
 
 void writeBinary(const Object & x, WriteBuffer & buf);
 void writeText(const Object & x, WriteBuffer & buf);
+void writeText(const ObjectWithSource & x, WriteBuffer & buf);
 
 void writeBinary(const CustomType & x, WriteBuffer & buf);
 void writeText(const CustomType & x, WriteBuffer & buf);

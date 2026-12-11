@@ -394,9 +394,9 @@ Field ColumnObject::operator[](size_t n) const
         object[path] = value;
     }
 
-    /// The text is a part of the value, so a value with the source is the object together with its text.
+    /// The text is a part of the value.
     if (hasSource())
-        return Tuple{std::move(object), String(getSourceColumn().getDataAt(n))};
+        return ObjectWithSource(std::move(object), String(getSourceColumn().getDataAt(n)));
 
     return object;
 }
@@ -757,18 +757,17 @@ void ColumnObject::setDynamicPaths(const VectorWithMemoryTracking<std::pair<Stri
 namespace
 {
 
-/// A value with the source is `Tuple(object, text)`, see `ColumnObject::operator[]`. An object alone has no text, it
-/// is created when the object is inserted into a column with the source. Returns nullptr if the field is neither.
+/// An object alone has no text, it is created when the object is inserted into a column with the source.
+/// Returns nullptr if the field is neither an object nor a value with the source for a column with the source.
 std::pair<const Object *, const String *> tryGetObjectAndSource(const Field & x, bool has_source)
 {
     if (x.getType() == Field::Types::Object)
         return {&x.safeGet<Object>(), nullptr};
 
-    if (has_source && x.getType() == Field::Types::Tuple)
+    if (has_source && x.getType() == Field::Types::ObjectWithSource)
     {
-        const auto & tuple = x.safeGet<Tuple>();
-        if (tuple.size() == 2 && tuple[0].getType() == Field::Types::Object && tuple[1].getType() == Field::Types::String)
-            return {&tuple[0].safeGet<Object>(), &tuple[1].safeGet<String>()};
+        const auto & value = x.safeGet<ObjectWithSource>();
+        return {&value.getObject(), &value.getSource()};
     }
 
     return {nullptr, nullptr};

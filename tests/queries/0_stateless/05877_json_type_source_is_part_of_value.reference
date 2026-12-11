@@ -45,3 +45,8 @@ constants of UNION branches that differ only in the source are different values
 2
 { "a" : 1 }
 {"a":1}
+a value with the source and a tuple of an object and a string keep their types in a Field
+JSON(with_source=1)	{ "a" : 1 }
+Tuple(JSON, String)	Nullable(Tuple(JSON, String))
+JSON(with_source=1)	{ "a" : 1 }
+Tuple(JSON, String)

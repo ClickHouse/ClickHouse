@@ -644,6 +644,7 @@ bool fieldContainsObject(const Field & field)
     switch (field.getType())
     {
         case Field::Types::Object:
+        case Field::Types::ObjectWithSource:
             return true;
         case Field::Types::Array:
             return std::ranges::any_of(field.safeGet<Array>(), fieldContainsObject);
@@ -1642,40 +1643,40 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     }
     else if (const auto * type_object = typeid_cast<const DataTypeObject *>(&type))
     {
-        /// A value with the source is `Tuple(object, text)` (see `ColumnObject::operator[]`). Its object is converted, and
-        /// the text is kept if the type has the source. An object alone gets the text when it's inserted into a column.
-        /// There is no other conversion from `Tuple` to a JSON type, so such a `Tuple` is always a value with the source.
-        const Field * object_field = &src;
-        const Field * source_field = nullptr;
-        if (src.getType() == Field::Types::Tuple)
+        /// The object of a value with the source is converted, and the text is kept if the type has the source. An object
+        /// alone gets the text when it's inserted into a column.
+        const Object * src_object = nullptr;
+        const String * src_source = nullptr;
+        if (src.getType() == Field::Types::Object)
         {
-            const auto & tuple = src.safeGet<Tuple>();
-            if (tuple.size() == 2 && tuple[0].getType() == Field::Types::Object && tuple[1].getType() == Field::Types::String)
-            {
-                object_field = &tuple[0];
-                source_field = &tuple[1];
-            }
+            src_object = &src.safeGet<Object>();
+        }
+        else if (src.getType() == Field::Types::ObjectWithSource)
+        {
+            const auto & value = src.safeGet<ObjectWithSource>();
+            src_object = &value.getObject();
+            src_source = &value.getSource();
         }
 
-        if (object_field->getType() == Field::Types::Object)
+        if (src_object)
         {
             const auto & paths_to_skip = *type_object->getPathsToSkip();
             Field object;
             if (type_object->getTypedPaths().empty() && paths_to_skip.getPaths().empty() && paths_to_skip.getRegexps().empty()
                 && !type_object->hasSource())
-                object = *object_field;
+                object = *src_object;
             else
                 object = convertObjectToType(
-                    object_field->safeGet<Object>(),
+                    *src_object,
                     *type_object,
                     getCompositeTypeHint<DataTypeObject>(from_type_hint),
                     format_settings,
                     strict,
                     convert_inexact_floats);
 
-            if (object.isNull() || !source_field || !type_object->hasSource())
+            if (object.isNull() || !src_source || !type_object->hasSource())
                 return object;
-            return Tuple{std::move(object), *source_field};
+            return ObjectWithSource(std::move(object.safeGet<Object>()), *src_source);
         }
 
         /// TODO: add conversion from Map/Tuple to Object.
