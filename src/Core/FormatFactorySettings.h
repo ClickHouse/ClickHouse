@@ -1328,7 +1328,7 @@ Output the pending block in pretty formats if more than the specified number of 
 )", 0, \
         {"25.1", 0, 1000, "Add new setting"}) \
     DECLARE(UInt64Auto, output_format_pretty_color, "auto", R"(
-Use ANSI escape sequences in Pretty formats. 0 - disabled, 1 - enabled, 'auto' - enabled if a terminal.
+Use ANSI escape sequences in Pretty formats and in the `unicode` output of the `Chart` format. 0 - disabled, 1 - enabled, 'auto' - enabled if a terminal. The heatmaps of the `Chart` format need a terminal with 24-bit colors.
 )", 0, \
         {"24.1", true, "auto", "Setting is changed to allow also for auto value, disabling ANSI escapes if output is not a tty"}) \
     DECLARE(UInt64Auto, output_format_pretty_glue_chunks, "auto", R"(
@@ -1338,7 +1338,7 @@ If the data rendered in Pretty formats arrived in multiple chunks, even after a 
 )", 0, \
         {"25.5", "0", "auto", "A new setting to make Pretty formats prettier."}) \
     DECLARE(String, output_format_pretty_grid_charset, "UTF-8", R"(
-Charset for printing grid borders. Available charsets: ASCII, UTF-8 (default).
+Charset for printing grid borders. Available charsets: ASCII, UTF-8 (default). It is also the charset of the `unicode` output of the [`Chart`](/reference/formats/Chart) format: with `ASCII`, a chart is drawn with ASCII characters only.
 
 In interactive mode, `clickhouse-client` automatically switches to `ASCII` when the terminal does not support UTF-8 (as determined by the `LC_ALL`, `LC_CTYPE` and `LANG` environment variables), unless this setting is specified explicitly.
 )", 0) \
@@ -2079,6 +2079,78 @@ Only one frame is kept in memory, and the frames reach the output while the quer
 Default value: `false`.
 )", 0, \
         {"26.8", false, false, "New setting controlling whether image output formats such as `PNG` write each frame of an animation as soon as the next value of `t` is seen, instead of buffering all the frames in memory."}) \
+    DECLARE(ChartType, chart_type, "auto", R"(
+The kind of the chart drawn by the [`Chart`](/reference/formats/Chart) output format.
+
+Possible values:
+- `auto` — chosen by the column of the X axis: `line` for dates and times, `bar` for strings and other types that are neither numbers nor dates, and for numbers `line` if the values go in ascending order and `scatter` otherwise.
+- `line` — a line per series.
+- `bar` — bars. They are horizontal if the X column is neither a number nor a date or time, and vertical otherwise.
+- `scatter` — a point per row.
+- `heatmap` — a grid of tiles whose colors show the number of rows, or the sum of the values, in every tile. It is never chosen automatically. The first column that is a number, a date or a time is the X axis. The next column is the Y axis: the second coordinate if it is numeric, and a row for each of its values otherwise; without it, the heatmap is a horizontal stripe. The rest of the numeric columns are the values (see `chart_value`), and the other column is the series (see `chart_series`).
+
+The `chart_*` settings describe a chart independently of the way it is drawn. An application that draws charts by itself can request the data in another format and read the same settings.
+)", 0, \
+        {"26.12", "auto", "auto", "New setting: the kind of the chart for the `Chart` output format."}) \
+    DECLARE(ChartOutput, chart_output, "auto", R"(
+The representation of the chart written by the [`Chart`](/reference/formats/Chart) output format.
+
+Possible values:
+- `auto` — `unicode` if the output is a terminal, `svg` otherwise.
+- `unicode` — text made of Unicode block and Braille characters. It is colored with ANSI escape sequences according to the setting [`output_format_pretty_color`](#output_format_pretty_color), and it is made of ASCII characters only if the setting [`output_format_pretty_grid_charset`](#output_format_pretty_grid_charset) is `ASCII`.
+- `svg` — a standalone SVG document.
+)", 0, \
+        {"26.12", "auto", "auto", "New setting: the representation of the chart written by the `Chart` output format."}) \
+    DECLARE(String, chart_x, "", R"(
+The name of the column for the X axis of the [`Chart`](/reference/formats/Chart) output format. If empty, the first column of the result is used, and if the result has a single column, the row number is. For a heatmap, the first column that is a number, a date or a time is used.
+)", 0, \
+        {"26.12", "", "", "New setting: the column for the X axis of the `Chart` output format."}) \
+    DECLARE(String, chart_y, "", R"(
+A comma-separated list of the names of the columns to draw along the Y axis by the [`Chart`](/reference/formats/Chart) output format, each as a separate series. The names are written as identifiers, so a name with special characters is quoted with backticks. If empty, all numeric columns that have no other role are used.
+
+For a heatmap, it is the name of a single column: a numeric one is the second coordinate, and every distinct value of a column of another type is a row. If empty, the first column of the result that has no other role is used.
+)", 0, \
+        {"26.12", "", "", "New setting: the columns for the Y axis of the `Chart` output format."}) \
+    DECLARE(String, chart_series, "", R"(
+The name of the column whose values split the rows into separate series in the [`Chart`](/reference/formats/Chart) output format. If empty, the only column that is neither the X column nor a numeric one is used, if there is one.
+
+In a heatmap, every series has a color, and the colors are mixed in the tiles. If empty, the column that is not numeric and is neither the X column nor the Y column is used: the first column after the X column is the Y column, so `x, y, category` is a heatmap with a color for every category, and `x, category` is a heatmap with a row for every category.
+)", 0, \
+        {"26.12", "", "", "New setting: the column that splits the rows into series in the `Chart` output format."}) \
+    DECLARE(String, chart_value, "", R"(
+A comma-separated list of the names of the numeric columns whose values are added up in the tiles of a heatmap drawn by the [`Chart`](/reference/formats/Chart) output format (`chart_type = 'heatmap'`). If empty, the numeric columns after the X column and the Y column are used, and if there are none, the tiles show the number of rows. With several columns, every column has a color, and the colors are mixed in the tiles. The values cannot be negative.
+
+Name the column explicitly to draw a heatmap with a single coordinate and a value, such as `SELECT hour, count()`: by default, the column after the X column is the Y column.
+)", 0, \
+        {"26.12", "", "", "New setting: the columns of the values of a heatmap drawn by the `Chart` output format."}) \
+    DECLARE(String, chart_title, "", R"(
+The title of the chart drawn by the [`Chart`](/reference/formats/Chart) output format.
+)", 0, \
+        {"26.12", "", "", "New setting: the title of the chart drawn by the `Chart` output format."}) \
+    DECLARE(UInt64, chart_text_width, 0, R"(
+The width in characters of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as text (the `unicode` output). 0 means the width of the terminal, or 80 characters if the output is not a terminal. Otherwise, the value is from 20 to 1000. The size of an image is set separately, by [`chart_image_width`](#chart_image_width) and [`chart_image_height`](#chart_image_height), so both sizes can be set at once, and each representation takes its own.
+)", 0, \
+        {"26.12", 0, 0, "New setting: the width in characters of the chart drawn by the `Chart` output format as text."}) \
+    DECLARE(UInt64, chart_text_height, 0, R"(
+The height in lines of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as text (the `unicode` output). 0 means a height chosen by the width and limited by the height of the terminal. Otherwise, the value is from 5 to 1000. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column.
+)", 0, \
+        {"26.12", 0, 0, "New setting: the height in lines of the chart drawn by the `Chart` output format as text."}) \
+    DECLARE(UInt64, chart_image_width, 0, R"(
+The width in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). 0 means 800 pixels. Otherwise, the value is from 100 to 16384. The size of the text is set separately, by [`chart_text_width`](#chart_text_width) and [`chart_text_height`](#chart_text_height).
+)", 0, \
+        {"26.12", 0, 0, "New setting: the width in pixels of the chart drawn by the `Chart` output format as an image."}) \
+    DECLARE(UInt64, chart_image_height, 0, R"(
+The height in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). 0 means 400 pixels. Otherwise, the value is from 60 to 16384. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column.
+)", 0, \
+        {"26.12", 0, 0, "New setting: the height in pixels of the chart drawn by the `Chart` output format as an image."}) \
+    DECLARE(UInt64, chart_grid_size, 0, R"(
+The largest number of tiles along the horizontal axis of a heatmap drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). The actual number can be less, so that the boundaries of the tiles are at round numbers. The tiles are about squares, so the number of tiles along the vertical axis follows from it. 0 means tiles of about 10 pixels. If the values of a coordinate are fewer than that and at equal distances from each other, every value has a tile of its own, and the tiles are larger. The maximum is 1000. In the `unicode` output, a tile is a character, and this setting is not used.
+)", 0, \
+        {"26.12", 0, 0, "New setting: the number of tiles along the horizontal axis of a heatmap drawn by the `Chart` output format as an image."}) \
+    DECLARE(UInt64, chart_max_rows, 1000000, R"(
+The maximum number of rows in the result that the [`Chart`](/reference/formats/Chart) output format accepts. The format keeps the whole result in memory until the end of the query. If the result has more rows, an exception is thrown: a chart of a part of the data would be misleading. Aggregate the data in the query instead. 0 means no limit.
+)", 0, \
+        {"26.12", 1000000, 1000000, "New setting: the maximum number of rows that the `Chart` output format accepts."}) \
     DECLARE(UInt64, input_format_max_block_size_bytes, 0, R"(
 Limits the size of the blocks formed during data parsing in input formats in bytes. Used in row based input formats when block is formed on ClickHouse side.
 0 means no limit in bytes.
