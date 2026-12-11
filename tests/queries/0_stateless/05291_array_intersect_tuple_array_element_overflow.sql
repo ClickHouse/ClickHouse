@@ -40,3 +40,5 @@ SELECT arraySort(arrayUnion([(300, 1)], [(toUInt8(44), 1)])), arraySort(arraySym
 WITH [nullIf(materialize(tuple([toUInt8(3)])), tuple([toUInt8(3)])), tuple([toUInt8(7)])] AS b SELECT arraySort(arrayUnion([tuple([toUInt16(300)])], b)), arraySort(arraySymmetricDifference([tuple([toUInt16(300)])], b));
 SELECT arraySort(arrayUnion([(1, NULL)], [('a'::Dynamic, 1)])), arraySort(arraySymmetricDifference([(toNullable(1), 2)], [('a'::Dynamic, 2)]));
 SELECT n, arraySort(arrayUnion(n, [('a'::Dynamic, 1)])) FROM values('n Array(Tuple(Nullable(UInt8), UInt8))', [], [(1, 1), (NULL, 1)], [(NULL, 1)]) ORDER BY n;
+-- unchanged: the widening cast saturates this DateTime64, and union and symmetric difference keep the saturated element
+SELECT arrayUnion([tuple(toDateTime64('2299-01-01 00:00:00', 0, 'UTC'))], CAST([] AS Array(Tuple(DateTime64(9, 'UTC'))))), arraySymmetricDifference([[toDateTime64('2299-01-01 00:00:00', 0, 'UTC')]], CAST([] AS Array(Array(DateTime64(9, 'UTC')))));

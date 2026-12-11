@@ -543,6 +543,11 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
                 const auto init_element_type = typeid_cast<const DataTypeArray &>(*removeNullable(initial_columns[i].type)).getNestedType();
                 const auto cast_element_type = typeid_cast<const DataTypeArray &>(*removeNullable(columns[i].type)).getNestedType();
 
+                /// `arrayUnion` and `arraySymmetricDifference` keep a `Tuple` or `Array` element as it was cast.
+                const auto init_element_nested_type = removeNullable(init_element_type);
+                if (mode != ArraySetMode::Intersect && (isTuple(init_element_nested_type) || isArray(init_element_nested_type)))
+                    continue;
+
                 if (auto overflow_mask = getOverflowMask(
                         argument_column_array->getData(), cast_element_type, initial_elements, init_element_type, not_equals_func))
                 {
