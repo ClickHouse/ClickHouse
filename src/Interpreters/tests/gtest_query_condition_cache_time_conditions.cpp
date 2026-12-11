@@ -269,9 +269,9 @@ TEST(QueryConditionCacheTimeConditions, DateTime64NearInt64MinDoesNotOverflowFra
     time_t now = noon + 10 * day;
     for (UInt32 scale : {4u, 6u, 9u})
     {
-        auto type = std::make_shared<DataTypeDateTime64>(scale, "UTC");
+        auto type = DB::make_intrusive<DataTypeDateTime64>(scale, "UTC");
         Field constant = DecimalField<DateTime64>(DateTime64(std::numeric_limits<Int64>::min() + 1), scale);
-        ComparisonCase test("greaterOrEquals", std::static_pointer_cast<const IDataType>(type), constant);
+        ComparisonCase test("greaterOrEquals", boost::static_pointer_cast<const IDataType>(type), constant);
 
         /// Floor-rounded ticks for INT64_MIN + 1 overflow Int64 multiplication (Weaken returns nullopt),
         /// while ceil-rounded ticks (Strengthen) remain representable and succeed without signed overflow.
