@@ -615,7 +615,7 @@ static Field exactNumericSum(const Field & value, const Field & step)
     return Field(DecimalField<Decimal256>(Decimal256(lhs->units + rhs->units), *lhs->scale));
 }
 
-void FillingRow::updateConstraintsWithStalenessRow(const Columns& base_row, size_t row_ind)
+void FillingRow::updateConstraintsWithStalenessRow(const Columns& base_row, size_t row_ind, bool null_row_ends_filling)
 {
     for (size_t i = 0; i < size(); ++i)
     {
@@ -630,10 +630,11 @@ void FillingRow::updateConstraintsWithStalenessRow(const Columns& base_row, size
             /// column cannot hold - which `checkGeneratedValueFitsColumnType` rejects per generated value.
             const Field base_value = (*base_row[i])[row_ind];
 
-            /// A `NULL` row has no staleness window: the filling after it stops at the next row, not at `TO`.
+            /// A `NULL` row has no staleness window. The filling after it stops at the next row where the caller
+            /// places generated rows around `NULL`s, and at `TO` otherwise.
             if (base_value.isNull())
             {
-                constraints[i] = Field{};
+                constraints[i] = null_row_ends_filling ? Field{} : descr.fill_to;
                 continue;
             }
 

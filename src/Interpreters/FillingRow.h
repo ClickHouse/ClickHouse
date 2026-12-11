@@ -53,7 +53,7 @@ public:
 
     void initUsingFrom(size_t from_pos = 0);
     void initUsingTo(size_t from_pos = 0);
-    void updateConstraintsWithStalenessRow(const Columns& base_row, size_t row_ind);
+    void updateConstraintsWithStalenessRow(const Columns& base_row, size_t row_ind, bool null_row_ends_filling);
 
     /// Throws when filling from the current row towards a constraint past the range of a column type would
     /// generate a value the column cannot hold. The per-value check in `next` rejects such a value too, but only

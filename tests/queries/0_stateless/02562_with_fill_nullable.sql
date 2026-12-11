@@ -78,3 +78,8 @@ SELECT '---';
 -- The interval step of a `NULL` key is not computed either.
 SELECT * FROM values('t Nullable(DateTime(\'UTC\'))', ('2020-01-01 00:00:00'), (NULL), ('2020-01-01 00:00:05'))
 ORDER BY t WITH FILL STALENESS INTERVAL 2 SECOND;
+SELECT '---';
+-- Where a key before the fill key decides the place of a `NULL` row, `TO` still bounds the filling after it.
+SELECT p, x FROM values('p Int32, x Nullable(Int32)', (0, 0), (1, NULL), (2, 10))
+ORDER BY p, x WITH FILL TO 3 STALENESS 2
+SETTINGS use_with_fill_by_sorting_prefix = 0;

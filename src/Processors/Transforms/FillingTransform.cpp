@@ -1351,7 +1351,7 @@ void FillingTransform::transformRange(
     /// When continuing from a previous chunk, the constraint from the last original row must be preserved
     /// to correctly limit filling between the last row of the previous chunk and the first row of the new one.
     if (new_sorting_prefix)
-        filling_row.updateConstraintsWithStalenessRow(input_fill_columns, range_begin);
+        filling_row.updateConstraintsWithStalenessRow(input_fill_columns, range_begin, null_placement_decidable || null_prefix_skippable);
 
     for (size_t row_ind = range_begin; row_ind < range_end; ++row_ind)
     {
@@ -1423,7 +1423,7 @@ void FillingTransform::transformRange(
         if (running_with_staleness)
         {
             /// Initialize staleness border for current row to generate it's prefix
-            filling_row.updateConstraintsWithStalenessRow(input_fill_columns, row_ind);
+            filling_row.updateConstraintsWithStalenessRow(input_fill_columns, row_ind, null_placement_decidable || null_prefix_skippable);
 
             rows_since_last_cancel_check = 0;
             while (filling_row.shift(next_row, filling_row_changed))
