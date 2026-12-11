@@ -40,6 +40,14 @@ Keys: k
 1
 1
 1
+-- with parallel replicas, a subquery that reads from a local table is calculated by other servers as well: the keys stay
+0	1	100
+1	2	100
+2	3	100
+0	1	100
+1	2	100
+2	3	100
+1
 -- not a function of the keys: the expression reads a column that is not a key
 0	0	100
 1	2	100

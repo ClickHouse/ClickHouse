@@ -24,6 +24,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool optimize_group_by_function_keys;
 }
@@ -163,9 +164,6 @@ bool hasFill(const QueryNode & query)
     return false;
 }
 
-/// Whether two values of the type can be one group although a function tells them apart.
-/// The keys `0.` and `-0.` are one group, and so are the NaN values with different bits, but `reinterpretAsUInt64`
-/// or `1 / x` of them differ. A value of `Dynamic`, `Variant` or `JSON` can be a floating point number.
 /// A query that reads from such a table is processed by other servers in part, see `IStorage::isRemote`.
 bool readsFromRemoteTable(const QueryNode & query)
 {
@@ -188,6 +186,9 @@ bool readsFromRemoteTable(const QueryNode & query)
     return false;
 }
 
+/// Whether two values of the type can be one group although a function tells them apart.
+/// The keys `0.` and `-0.` are one group, and so are the NaN values with different bits, but `reinterpretAsUInt64`
+/// or `1 / x` of them differ. A value of `Dynamic`, `Variant` or `JSON` can be a floating point number.
 bool equalKeysCanDiffer(const DataTypePtr & type)
 {
     return hasTypeThatCanContainFloat(type) || hasRuntimeTypedType(type);
@@ -205,7 +206,7 @@ bool equalKeysCanDiffer(const DataTypePtr & type)
   * Queries of this shape come from the query languages that are translated to SQL one operator
   * at a time, where a calculated key is a column of the previous operator (see the Kusto and LogsQL dialects).
   */
-void replaceKeysCalculatedInSubquery(QueryNode & query)
+void replaceKeysCalculatedInSubquery(QueryNode & query, const Settings & settings)
 {
     const auto subquery_node = query.getJoinTreeNode();
     const auto * subquery = subquery_node->as<QueryNode>();
@@ -226,6 +227,12 @@ void replaceKeysCalculatedInSubquery(QueryNode & query)
     /// And so can another server: a subquery that reads from a `Distributed` table or from the table function `remote`
     /// is calculated there, with the time zone and the default settings of that server, and the query is calculated here.
     if (readsFromRemoteTable(*subquery))
+        return;
+
+    /// With parallel replicas, a subquery that reads from a local table is calculated by other servers as well.
+    /// A replica gets the setting along with the query and makes the same choice, so the keys that it sends
+    /// are the keys that are expected here.
+    if (settings[Setting::allow_experimental_parallel_reading_from_replicas] > 0)
         return;
 
     const auto & projection_columns = subquery->getProjectionColumns();
@@ -399,7 +406,7 @@ public:
             || query->isGroupByWithGroupingSets() || query->isGroupByWithTotals())
             return;
 
-        replaceKeysCalculatedInSubquery(*query);
+        replaceKeysCalculatedInSubquery(*query, getSettings());
 
         auto & group_by = query->getGroupBy().getNodes();
         removeKeysThatAreFunctionsOfOtherKeys(group_by);

@@ -39,6 +39,11 @@ SELECT explain LIKE '%Keys: %, %' AS two_keys FROM (EXPLAIN SELECT k, x, count()
 SELECT explain LIKE '%Keys: %, %' AS two_keys FROM (EXPLAIN SELECT k, x, count() FROM (SELECT k, k + 1 AS x FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_keys_in_subquery))) GROUP BY k, x) WHERE explain LIKE '%Keys:%';
 SELECT explain LIKE '%Keys: %, %' AS two_keys FROM (EXPLAIN SELECT k, x, count() FROM (SELECT k, toString(toDateTime(k)) AS x FROM remote('127.0.0.2', currentDatabase(), t_keys_in_subquery)) WHERE x = '1970-01-01 00:00:01' GROUP BY k, x) WHERE explain LIKE '%Keys:%';
 
+SELECT '-- with parallel replicas, a subquery that reads from a local table is calculated by other servers as well: the keys stay';
+SELECT k, x, count() FROM (SELECT k, k + 1 AS x FROM t_keys_in_subquery) GROUP BY k, x ORDER BY k LIMIT 3 SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', parallel_replicas_for_non_replicated_merge_tree = 1;
+SELECT k, x, count() FROM (SELECT k, k + 1 AS x FROM t_keys_in_subquery) GROUP BY k, x ORDER BY k LIMIT 3 SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 0;
+SELECT min(explain LIKE '%Keys: %, %') AS two_keys FROM (EXPLAIN SELECT k, x, count() FROM (SELECT k, k + 1 AS x FROM t_keys_in_subquery) GROUP BY k, x SETTINGS enable_parallel_replicas = 1) WHERE explain LIKE '%Keys:%';
+
 SELECT '-- not a function of the keys: the expression reads a column that is not a key';
 SELECT k, x, count() FROM (SELECT k, k + v % 2 AS x FROM t_keys_in_subquery) GROUP BY k, x ORDER BY k, x LIMIT 3;
 SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN SELECT k, x, count() FROM (SELECT k, k + v % 2 AS x FROM t_keys_in_subquery) GROUP BY k, x) WHERE explain LIKE '%Keys:%';
