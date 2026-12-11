@@ -40,7 +40,7 @@ struct PartitionerFixture
         spec_field->set("source-id", 1);
         spec->add(spec_field);
 
-        header = std::make_shared<const Block>(Block{{ColumnString::create(), std::make_shared<DataTypeString>(), "c0"}});
+        header = std::make_shared<const Block>(Block{{ColumnString::create(), DB::make_intrusive<DataTypeString>(), "c0"}});
     }
 
     /// A chunk with columns but zero rows - what a block whose rows were all position-deleted

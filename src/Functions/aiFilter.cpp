@@ -28,11 +28,10 @@ class FunctionAiFilter final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiFilter";
 
-    explicit FunctionAiFilter(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiFilter(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiFilter) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiFilter);
         return std::make_shared<FunctionAiFilter>(context_);
     }
 
@@ -51,7 +50,7 @@ public:
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return wrapReturnTypeForNullablePrompt(arguments, 0, std::make_shared<DataTypeUInt8>());
+        return wrapReturnTypeForNullablePrompt(arguments, 0, make_intrusive<DataTypeUInt8>());
     }
 
 private:
