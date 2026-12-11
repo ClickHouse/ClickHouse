@@ -5,15 +5,11 @@
 1	1
 0
 1	1
--- setting, shapes, pairs, mismatches, less, equal
-0 materialize materialize	29	0	6	4
-0 identity materialize	29	0	6	4
-0 materialize identity	29	0	6	4
-0 identity identity	29	0	6	4
-1 materialize materialize	29	0	6	4
-1 identity materialize	29	0	6	4
-1 materialize identity	29	0	6	4
-1 identity identity	29	0	6	4
+-- pairs, wrong signs, less, equal
+29	0	6	4
+-- setting, pairs, mismatches: vector and vector, constant and vector, vector and constant, constants
+0	29	0	0	0	0
+1	29	0	0	0	0
 -- the primary key and the filter agree
 10	45
 10	45

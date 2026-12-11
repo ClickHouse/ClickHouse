@@ -12,62 +12,80 @@ SELECT
     reinterpret(toInt64(9223372036854775807), 'DateTime64(0)') = toUInt64(9223372036854775807),
     reinterpret(toInt64(9223372036854775807), 'DateTime64(0)') < toUInt64(9223372036854775808);
 
-{% macro compare_all(i, d) -%}
-({{ i }} < {{ d }}, {{ i }} <= {{ d }}, {{ i }} = {{ d }}, {{ i }} != {{ d }}, {{ i }} > {{ d }}, {{ i }} >= {{ d }},
-    {{ d }} < {{ i }}, {{ d }} <= {{ i }}, {{ d }} = {{ i }}, {{ d }} != {{ i }}, {{ d }} > {{ i }}, {{ d }} >= {{ i }})
+{% macro compare_all(a, b) -%}
+[{{ a }} < {{ b }}, {{ a }} <= {{ b }}, {{ a }} = {{ b }}, {{ a }} != {{ b }}, {{ a }} > {{ b }}, {{ a }} >= {{ b }},
+    {{ b }} < {{ a }}, {{ b }} <= {{ a }}, {{ b }} = {{ a }}, {{ b }} != {{ a }}, {{ b }} > {{ a }}, {{ b }} >= {{ a }}]
 {%- endmacro %}
 
+{#- `compare_all` of an integer that is less than (-1), equal to (0) or greater than (1) the decimal. #}
+{% macro expected(s) -%}
+[{{ (s < 0)|int }}, {{ (s <= 0)|int }}, {{ (s == 0)|int }}, {{ (s != 0)|int }}, {{ (s > 0)|int }}, {{ (s >= 0)|int }},
+    {{ (s > 0)|int }}, {{ (s >= 0)|int }}, {{ (s == 0)|int }}, {{ (s != 0)|int }}, {{ (s < 0)|int }}, {{ (s <= 0)|int }}]
+{%- endmacro %}
+
+{#- An integer, a decimal and the sign of their difference. #}
 {% set pairs = [
-    ["toUInt64(18446744073709551615)", "toDateTime64(1, 6, 'UTC')"],
-    ["toUInt64(9223372036854775808)", "toDateTime64('2020-01-01 00:00:00', 3, 'UTC')"],
-    ["toUInt64(9223372036854775807)", "reinterpret(toInt64(9223372036854775807), 'DateTime64(0)')"],
-    ["bitNot(toUInt256(0))", "toDateTime64(1, 6, 'UTC')"],
-    ["bitShiftLeft(toUInt256(1), 255)", "toTime64(-1.5, 3)"],
-    ["toUInt64(18446744073709551615)", "toTime64(1.5, 3)"],
-    ["toUInt32(3000000000)", "toDecimal32('1.5', 2)"],
-    ["toUInt32(999999999)", "toDecimal32('999999999', 0)"],
-    ["toInt64(9223372036854775807)", "toDecimal32('-1.5', 2)"],
-    ["toInt64(-9223372036854775808)", "toDecimal32('1.5', 2)"],
-    ["toInt64(9223372036854775807)", "toDateTime64(1, 6, 'UTC')"],
-    ["toInt64(-9223372036854775808)", "toDateTime64(-1.5, 1, 'UTC')"],
-    ["toUInt64(18446744073709551615)", "toDecimal64('1.5', 4)"],
-    ["bitShiftLeft(toUInt64(1), 63)", "toDecimal64('-999999999999999999', 0)"],
-    ["bitNot(toUInt128(0))", "toDecimal128('0.5', 30)"],
-    ["bitShiftLeft(toInt128(1), 127)", "toDecimal32('1.5', 2)"],
-    ["toInt128('1000000000000000000000000000000')", "toDecimal128('1', 30)"],
-    ["bitNot(toUInt128(0))", "toDecimal64('-1.5', 4)"],
-    ["bitShiftLeft(toInt256(1), 255)", "toDecimal64('1.5', 4)"],
-    ["bitNot(toUInt256(0))", "toDecimal256('-0.5', 70)"],
-    ["bitShiftLeft(toUInt256(1), 255)", "toDecimal256('1', 0)"],
-    ["bitNot(bitShiftLeft(toInt256(1), 255))", "toDecimal512('1.5', 150)"],
-    ["bitNot(toUInt256(0))", "toDecimal512('-1.5', 150)"],
-    ["toInt8(-1)", "toDecimal32('-1.5', 2)"],
-    ["toUInt8(1)", "toDecimal64('1.5', 4)"],
-    ["toInt64(1)", "toDateTime64(1, 6, 'UTC')"],
-    ["toInt64(-2)", "toDateTime64(-1.5, 1, 'UTC')"],
-    ["toInt64(-1)", "toDateTime64(-1.5, 1, 'UTC')"],
-    ["toUInt64(0)", "toTime64(0, 3)"],
+    ["toUInt64(18446744073709551615)", "toDateTime64(1, 6, 'UTC')", 1],
+    ["toUInt64(9223372036854775808)", "toDateTime64('2020-01-01 00:00:00', 3, 'UTC')", 1],
+    ["toUInt64(9223372036854775807)", "reinterpret(toInt64(9223372036854775807), 'DateTime64(0)')", 0],
+    ["bitNot(toUInt256(0))", "toDateTime64(1, 6, 'UTC')", 1],
+    ["bitShiftLeft(toUInt256(1), 255)", "toTime64(-1.5, 3)", 1],
+    ["toUInt64(18446744073709551615)", "toTime64(1.5, 3)", 1],
+    ["toUInt32(3000000000)", "toDecimal32('1.5', 2)", 1],
+    ["toUInt32(999999999)", "toDecimal32('999999999', 0)", 0],
+    ["toInt64(9223372036854775807)", "toDecimal32('-1.5', 2)", 1],
+    ["toInt64(-9223372036854775808)", "toDecimal32('1.5', 2)", -1],
+    ["toInt64(9223372036854775807)", "toDateTime64(1, 6, 'UTC')", 1],
+    ["toInt64(-9223372036854775808)", "toDateTime64(-1.5, 1, 'UTC')", -1],
+    ["toUInt64(18446744073709551615)", "toDecimal64('1.5', 4)", 1],
+    ["bitShiftLeft(toUInt64(1), 63)", "toDecimal64('-999999999999999999', 0)", 1],
+    ["bitNot(toUInt128(0))", "toDecimal128('0.5', 30)", 1],
+    ["bitShiftLeft(toInt128(1), 127)", "toDecimal32('1.5', 2)", -1],
+    ["toInt128('1000000000000000000000000000000')", "toDecimal128('1', 30)", 1],
+    ["bitNot(toUInt128(0))", "toDecimal64('-1.5', 4)", 1],
+    ["bitShiftLeft(toInt256(1), 255)", "toDecimal64('1.5', 4)", -1],
+    ["bitNot(toUInt256(0))", "toDecimal256('-0.5', 70)", 1],
+    ["bitShiftLeft(toUInt256(1), 255)", "toDecimal256('1', 0)", 1],
+    ["bitNot(bitShiftLeft(toInt256(1), 255))", "toDecimal512('1.5', 150)", 1],
+    ["bitNot(toUInt256(0))", "toDecimal512('-1.5', 150)", 1],
+    ["toInt8(-1)", "toDecimal32('-1.5', 2)", 1],
+    ["toUInt8(1)", "toDecimal64('1.5', 4)", -1],
+    ["toInt64(1)", "toDateTime64(1, 6, 'UTC')", 0],
+    ["toInt64(-2)", "toDateTime64(-1.5, 1, 'UTC')", -1],
+    ["toInt64(-1)", "toDateTime64(-1.5, 1, 'UTC')", 1],
+    ["toUInt64(0)", "toTime64(0, 3)", 0],
 ] %}
 
--- Every comparison of every pair, in each constness shape (`identity` keeps a constant), must give the same result as with
--- the integer converted to `Int512`, which is compared by another, exact, code path.
-SELECT '-- setting, shapes, pairs, mismatches, less, equal';
-{% for setting in [0, 1] -%}
-{% for w1, w2 in [["materialize", "materialize"], ["identity", "materialize"], ["materialize", "identity"], ["identity", "identity"]] -%}
-SELECT '{{ setting }} {{ w1 }} {{ w2 }}', count(), sum(mismatch), sum(less), sum(equal) FROM
+-- The sign of each pair is the one given by the integer converted to `Int512`, which is compared by another, exact, code path.
+SELECT '-- pairs, wrong signs, less, equal';
+SELECT count(), sum(sign_512 != s), countIf(s < 0), countIf(s = 0) FROM
 (
-{%- for i, d in pairs %}
+{%- for i, d, s in pairs %}
+    SELECT (toInt512({{ i }}) > {{ d }}) - (toInt512({{ i }}) < {{ d }}) AS sign_512, {{ s }} AS s
+{%- if not loop.last %}
+    UNION ALL
+{%- endif %}
+{%- endfor %}
+);
+
+-- Every comparison of every pair gives the result of its sign, in each constness shape (`identity` keeps a constant).
+SELECT '-- setting, pairs, mismatches: vector and vector, constant and vector, vector and constant, constants';
+{% for setting in [0, 1] -%}
+SELECT {{ setting }}, count(), sum(vv), sum(cv), sum(vc), sum(cc) FROM
+(
+{%- for i, d, s in pairs %}
+    WITH {{ i }} AS i, {{ d }} AS d, materialize(i) AS vi, materialize(d) AS vd, identity(i) AS ci, identity(d) AS cd, {{ expected(s) }} AS e
     SELECT
-        {{ compare_all(w1 ~ '(' ~ i ~ ')', w2 ~ '(' ~ d ~ ')') }} != {{ compare_all('toInt512(' ~ i ~ ')', w2 ~ '(' ~ d ~ ')') }} AS mismatch,
-        {{ w1 }}({{ i }}) < {{ w2 }}({{ d }}) AS less,
-        {{ w1 }}({{ i }}) = {{ w2 }}({{ d }}) AS equal
+        {{ compare_all('vi', 'vd') }} != e AS vv,
+        {{ compare_all('ci', 'vd') }} != e AS cv,
+        {{ compare_all('vi', 'cd') }} != e AS vc,
+        {{ compare_all('ci', 'cd') }} != e AS cc
 {%- if not loop.last %}
     UNION ALL
 {%- endif %}
 {%- endfor %}
 )
 SETTINGS decimal_check_overflow = {{ setting }};
-{% endfor -%}
 {% endfor %}
 
 SELECT '-- the primary key and the filter agree';
