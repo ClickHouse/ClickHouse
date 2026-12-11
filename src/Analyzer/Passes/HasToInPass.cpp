@@ -2,7 +2,6 @@
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 
