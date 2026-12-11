@@ -278,9 +278,9 @@ void PartLogElement::appendToBlock(MutableColumns & columns) const
     }
 }
 
-void PartLogElement::fillDataSkippingIndicesStats(const IMergeTreeDataPart & part)
+void PartLogElement::fillDataSkippingIndicesStats(const IMergeTreeDataPart & part, const DataSkippingIndexWriteStatsByName & stats_of_part)
 {
-    data_skipping_indices_stats = part.extractSkipIndexWriteStats();
+    data_skipping_indices_stats = stats_of_part;
     for (auto & [index_name, stats] : data_skipping_indices_stats)
     {
         auto size = part.getSecondaryIndexSize(index_name);
@@ -310,6 +310,7 @@ bool PartLog::addNewPartsImpl(
         {
             const auto & part_log_entry = parts[i];
             const auto & part = part_log_entry.part;
+            const auto data_skipping_indices_stats = part->extractSkipIndexWriteStats();
 
             part_log->add([&](PartLogElement & element)
             {
@@ -346,7 +347,7 @@ bool PartLog::addNewPartsImpl(
                 if (part_log_entry.profile_counters)
                     element.profile_counters = *part_log_entry.profile_counters;
 
-                element.fillDataSkippingIndicesStats(*part);
+                element.fillDataSkippingIndicesStats(*part, data_skipping_indices_stats);
             });
         }
     }

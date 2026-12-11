@@ -100,8 +100,10 @@ struct PartLogElement
 
     DataSkippingIndexWriteStatsByName data_skipping_indices_stats;
 
-    /// Takes the stats of the data skipping indexes that the operation wrote into `part` and adds the sizes of the indexes.
-    void fillDataSkippingIndicesStats(const IMergeTreeDataPart & part);
+    /// Copies `stats_of_part`, the stats of the data skipping indexes that the operation wrote into `part`, and adds the sizes of the indexes.
+    /// The caller takes `stats_of_part` with `IMergeTreeDataPart::extractSkipIndexWriteStats` before `SystemLog::add`
+    /// and destroys them itself, so that the query or the merge that allocated them gets their memory back.
+    void fillDataSkippingIndicesStats(const IMergeTreeDataPart & part, const DataSkippingIndexWriteStatsByName & stats_of_part);
 
     static std::string name() { return "PartLog"; }
 
