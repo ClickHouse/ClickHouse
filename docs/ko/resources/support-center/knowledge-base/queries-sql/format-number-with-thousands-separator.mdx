@@ -1,0 +1,132 @@
+---
+title: '숫자에 천 단위 구분자를 넣어 서식을 지정하는 방법'
+sidebarTitle: '숫자에 천 단위 구분자 넣기'
+slug: /resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator
+description: 'ClickHouse에는 숫자에 천 단위 구분자를 추가하는 내장 함수(built-in function)가 없습니다. 문자열 함수를 사용하여 원하는 구분자와 고정된 소수 자릿수로 자릿수를 묶는 방법을 알아봅니다.'
+doc_type: 'guide'
+date: 2026-12-10
+tags: ['Functions']
+keywords: ['thousands separator', 'digit grouping', 'number formatting', 'decimal places', 'locale', 'toDecimalString', 'printf', 'formatReadableQuantity']
+---
+
+ClickHouse에는 숫자에 천 단위 구분자를 추가하는 내장 함수(built-in function)가 없습니다. 대신 아래와 같이 문자열 함수로 문자열을 직접 만들거나, 애플리케이션에서 숫자의 서식을 지정하십시오.
+
+이름이 비슷한 함수들도 자릿수를 묶어 주지는 않습니다.
+
+* [`printf`](/ko/reference/functions/regular-functions/string-replace-functions#printf)에는 자릿수 그룹화 플래그가 없습니다. `printf('%\'d', 1234567)`는 `BAD_ARGUMENTS` 오류와 함께 실패합니다.
+* [`format`](/ko/reference/functions/regular-functions/string-replace-functions#format)은 `{}` 자리표시자에 값을 대입할 뿐이며, 포맷 지정자를 지원하지 않습니다.
+* [`formatReadableQuantity`](/ko/reference/functions/regular-functions/other-functions#formatReadableQuantity)는 숫자를 반올림하고 단위 단어를 덧붙입니다. `formatReadableQuantity(1234567)`는 `1.23 million`을 반환합니다.
+
+## 정수(integer)의 자릿수 그룹화 {#group-the-digits-of-an-integer}
+
+```sql
+SELECT
+    n,
+    concat(
+        if(n < 0, '-', ''),
+        reverse(arrayStringConcat(extractAll(reverse(toString(n)), '\\d{1,3}'), ','))
+    ) AS formatted
+FROM values('n Int64', 7, 1234, -1234567, 9876543210);
+```
+
+```text
+   ┌──────────n─┬─formatted─────┐
+1. │          7 │ 7             │
+2. │       1234 │ 1,234         │
+3. │   -1234567 │ -1,234,567    │
+4. │ 9876543210 │ 9,876,543,210 │
+   └────────────┴───────────────┘
+```
+
+이 표현식은 다음 4단계로 동작합니다.
+
+1. `reverse(toString(n))`는 숫자를 거꾸로 뒤집어, 세 자리 그룹이 마지막 숫자부터 시작되도록 합니다.
+2. 패턴 `\d{1,3}`를 사용한 [`extractAll`](/ko/reference/functions/regular-functions/string-search-functions#extractAll)은 숫자를 최대 세 자리씩 묶어 잘라냅니다. 마이너스 부호는 패턴과 일치하지 않으므로 제거됩니다.
+3. [`arrayStringConcat`](/ko/reference/functions/regular-functions/splitting-merging-functions#arrayStringConcat)은 각 그룹을 `,`로 연결하고, 바깥쪽 `reverse`가 원래 순서를 복원합니다.
+4. `if(n < 0, '-', '')`는 마이너스 부호를 다시 붙입니다.
+
+흔히 사용되는 정규식 `\B(?=(\d{3})+(?!\d))`는 `replaceRegexpAll`에서 동작하지 않습니다. ClickHouse 정규 표현식은 RE2 구문을 사용하며, RE2는 전방 탐색(lookahead)을 지원하지 않습니다.
+
+## 소수 자릿수 추가 및 다른 구분자 사용 {#add-decimal-places-and-use-another-separator}
+
+아래 예시에서는 계정 잔액 테이블을 사용합니다.
+
+```sql
+CREATE TABLE accounts
+(
+    id UInt32,
+    balance Decimal(18, 2)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO accounts VALUES (1, 1234567.89), (2, -98765.4), (3, 1000), (4, 0.5);
+```
+
+[`round`](/ko/reference/functions/regular-functions/rounding-functions#round)는 숫자를 지정한 소수 자릿수로 반올림하고, [`toDecimalString`](/ko/reference/functions/regular-functions/type-conversion-functions#toDecimalString)은 정확히 그 자릿수만큼 숫자를 표시하여 값을 출력합니다. 결과를 소수점 기준으로 분할한 다음 정수(integer) 부분의 숫자를 자릿수 단위로 묶습니다. 그런 다음 원하는 소수 구분자로 두 부분을 이어 붙이십시오.
+
+```sql
+WITH
+    splitByChar('.', toDecimalString(round(balance, 2), 2)) AS parts,
+    concat(if(balance < 0, '-', ''), reverse(arrayStringConcat(extractAll(reverse(parts[1]), '\\d{1,3}'), ','))) AS integer_part
+SELECT
+    balance,
+    concat(integer_part, '.', parts[2]) AS en,
+    concat(replaceAll(integer_part, ',', ' '), ',', parts[2]) AS ru,
+    concat(replaceAll(integer_part, ',', '.'), ',', parts[2]) AS de
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─en───────────┬─ru───────────┬─de───────────┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1 234 567,89 │ 1.234.567,89 │
+2. │   -98765.4 │ -98,765.40   │ -98 765,40   │ -98.765,40   │
+3. │       1000 │ 1,000.00     │ 1 000,00     │ 1.000,00     │
+4. │        0.5 │ 0.50         │ 0,50         │ 0,50         │
+   └────────────┴──────────────┴──────────────┴──────────────┘
+```
+
+`en`, `ru`, `de` 컬럼은 각각 영어, 러시아어, 독일어 표기 규칙을 따릅니다.
+
+`toDecimalString`보다 먼저 `round`를 호출하십시오. 26.3에서는 `toDecimalString`만 사용하면 `Decimal`의 올림 자리가 사라집니다. 예를 들어 소수 자릿수를 2자리로 지정하면 `9.995`는 `10.00`이 아니라 `9.00`이 됩니다.
+
+[`replaceAll`](/ko/reference/functions/regular-functions/string-replace-functions#replaceAll)은 숫자를 그룹화한 후에 그룹 구분자를 바꿉니다. 이 방법은 줄바꿈 없는 공백 `'\xC2\xA0'`과 같은 멀티바이트 구분자에도 사용할 수 있습니다. 이러한 구분자를 `arrayStringConcat`에 직접 전달하면 `reverse`가 바이트 단위로 동작하므로 구분자가 깨집니다.
+
+## 함수로 재사용하기 {#reuse-it-as-a-function}
+
+표현식을 재사용하려면 [SQL 사용자 정의 함수(user-defined function)](/ko/reference/statements/create/function)로 감싸십시오.
+
+```sql
+CREATE FUNCTION formatThousands AS (x, scale, group_separator, decimal_separator) ->
+    concat(
+        if(x < 0, '-', ''),
+        replaceAll(reverse(arrayStringConcat(extractAll(reverse(splitByChar('.', toDecimalString(round(x, scale), scale))[1]), '\\d{1,3}'), ',')), ',', group_separator),
+        if(scale = 0, '', concat(decimal_separator, splitByChar('.', toDecimalString(round(x, scale), scale))[2])));
+```
+
+```sql
+SELECT
+    balance,
+    formatThousands(balance, 2, ',', '.') AS two_decimals,
+    formatThousands(balance, 0, '\'', '') AS no_decimals
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─two_decimals─┬─no_decimals─┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1'234'568   │
+2. │   -98765.4 │ -98,765.40   │ -98'765     │
+3. │       1000 │ 1,000.00     │ 1'000       │
+4. │        0.5 │ 0.50         │ 1           │
+   └────────────┴──────────────┴─────────────┘
+```
+
+`scale`을 `0`으로 설정하면 이 함수는 정수(integer)로 반올림하며 `decimal_separator`는 무시합니다. 이 함수에는 유한한 수를 전달해야 하므로, 먼저 `isFinite`로 `nan` 및 `inf` 값을 확인하십시오. 절댓값이 `1e60` 이상인 `Float64` 값을 전달하면 `toDecimalString`은 예외를 발생시킵니다.
+
+## 클라이언트에서 숫자 포맷 지정하기 {#format-the-number-in-the-client}
+
+숫자를 표시하기만 한다면 애플리케이션에서 포맷을 지정해도 됩니다. 대부분의 언어는 숫자의 자릿수를 그룹으로 묶는 기능을 제공합니다. 예를 들어 Python에서는 `format(x, ',.2f')`, JavaScript에서는 `Intl.NumberFormat`을 사용할 수 있습니다.
+
+터미널에서 `clickhouse-client`는 `Pretty` 포맷으로 출력되는 숫자의 자릿수 그룹에 밑줄을 표시합니다. 이 동작은 [`output_format_pretty_highlight_digit_groups`](/ko/reference/settings/formats/output-format#output_format_pretty_highlight_digit_groups) 설정으로 제어하며, 기본적으로 활성화되어 있습니다. 이 설정은 숫자가 표시되는 방식만 바꿀 뿐 값 자체는 바꾸지 않습니다.

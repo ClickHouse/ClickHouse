@@ -1998,20 +1998,21 @@ La configuración predeterminada es:
 
 ## zookeeper {#zookeeper}
 
-Contiene ajustes que permiten a ClickHouse interactuar con un clúster de [ZooKeeper](http://zookeeper.apache.org/). ClickHouse usa ZooKeeper para almacenar los metadatos de las réplicas cuando se utilizan tablas replicadas. Si no se utilizan tablas replicadas, esta sección de parámetros puede omitirse.
+Contiene ajustes que permiten a ClickHouse interactuar con un cluster de [ZooKeeper](http://zookeeper.apache.org/). ClickHouse usa ZooKeeper para almacenar los metadatos de las réplicas cuando se utilizan tablas replicadas. Si no se utilizan tablas replicadas, esta sección de parámetros puede omitirse.
 
 Los siguientes ajustes se pueden configurar mediante subetiquetas:
 
 | Setting                                         | Description                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `node`                                          | Endpoint de ZooKeeper. Puede configurar varios endpoints. P. ej., `<node index="1"><host>example_host</host><port>2181</port></node>`. El atributo `index` especifica el orden de los nodos al intentar conectarse al clúster de ZooKeeper.                                                                                                                                                                                                          |
+| `node`                                          | Endpoint de ZooKeeper. Puede configurar varios endpoints. P. ej., `<node index="1"><host>example_host</host><port>2181</port></node>`. El atributo `index` especifica el orden de los nodos al intentar conectarse al cluster de ZooKeeper.                                                                                                                                                                                                          |
 | `operation_timeout_ms`                          | Tiempo de espera máximo para una operación, en milisegundos.                                                                                                                                                                                                                                                                                                                                                                                         |
 | `session_timeout_ms`                            | Tiempo de espera máximo para la sesión del cliente, en milisegundos.                                                                                                                                                                                                                                                                                                                                                                                 |
-| `root` (optional)                               | El znode que se usa como raíz para los znodes utilizados por el servidor ClickHouse.                                                                                                                                                                                                                                                                                                                                                                 |
+| `root` (optional)                               | El znode que se usa como raíz para los znodes utilizados por el servidor de ClickHouse.                                                                                                                                                                                                                                                                                                                                                                 |
 | `fallback_session_lifetime.min` (optional)      | Límite mínimo de duración de una sesión de zookeeper en el nodo de fallback cuando el primario no está disponible (balanceo de carga). Se establece en segundos. Valor predeterminado: 3 horas.                                                                                                                                                                                                                                                      |
 | `fallback_session_lifetime.max` (optional)      | Límite máximo de duración de una sesión de zookeeper en el nodo de fallback cuando el primario no está disponible (balanceo de carga). Se establece en segundos. Valor predeterminado: 6 horas.                                                                                                                                                                                                                                                      |
 | `identity` (optional)                           | Usuario y contraseña que ZooKeeper requiere para acceder a los znodes solicitados.                                                                                                                                                                                                                                                                                                                                                                   |
 | `use_compression` (optional)                    | Habilita la compresión en el protocolo Keeper si se establece en `true`.                                                                                                                                                                                                                                                                                                                                                                             |
+| `pipelined_requests` (optional)                 | Habilita el envío de solicitudes en canalización en el protocolo Keeper, de modo que el cliente envía varias solicitudes en cola con una sola escritura en el socket. Solo se utiliza cuando Keeper tiene activado el feature flag `pipelined_requests`. Valor predeterminado: `true`.                                                                                                                                                               |
 | `use_xid_64` (optional)                         | Habilita los ID de transacción de 64 bits. Establézcalo en `true` para habilitar el formato extendido de ID de transacción. Valor predeterminado: `false`.                                                                                                                                                                                                                                                                                           |
 | `pass_opentelemetry_tracing_context` (optional) | Habilita la propagación del contexto de tracing de OpenTelemetry a las solicitudes de Keeper. Cuando está habilitado, se crearán spans para las operaciones de Keeper, lo que permite la trazabilidad distribuida entre ClickHouse y Keeper. Consulte [Tracing ClickHouse Keeper Requests](/es/guides/oss/deployment-and-scaling/monitoring/opentelemetry#tracing-clickhouse-keeper-requests) para obtener más detalles. Valor predeterminado: `false`. |
 
@@ -2040,15 +2041,15 @@ También existe el ajuste `zookeeper_load_balancing` (opcional), que le permite 
     </node>
     <session_timeout_ms>30000</session_timeout_ms>
     <operation_timeout_ms>10000</operation_timeout_ms>
-    <!-- Opcional. Sufijo chroot. Debe existir. -->
+    <!-- Optional. Chroot suffix. Should exist. -->
     <root>/path/to/zookeeper/node</root>
-    <!-- Opcional. Cadena ACL digest de ZooKeeper. -->
+    <!-- Optional. Zookeeper digest ACL string. -->
     <identity>user:password</identity>
     <!--<zookeeper_load_balancing>random / in_order / nearest_hostname / hostname_levenshtein_distance / first_or_random / round_robin</zookeeper_load_balancing>-->
     <zookeeper_load_balancing>random</zookeeper_load_balancing>
-    <!-- Opcional. Habilitar IDs de transacción de 64 bits. -->
+    <!-- Optional. Enable 64-bit transaction IDs. -->
     <use_xid_64>false</use_xid_64>
-    <!-- Opcional. Habilitar la propagación del contexto de tracing de OpenTelemetry. -->
+    <!-- Optional. Enable OpenTelemetry tracing context propagation. -->
     <pass_opentelemetry_tracing_context>false</pass_opentelemetry_tracing_context>
 </zookeeper>
 ```
@@ -2057,7 +2058,7 @@ También existe el ajuste `zookeeper_load_balancing` (opcional), que le permite 
 
 * [Replicación](/es/reference/engines/table-engines/mergetree-family/replication)
 * [Guía del programador de ZooKeeper](http://zookeeper.apache.org/doc/current/zookeeperProgrammers.html)
-* [Comunicación segura opcional entre ClickHouse y ZooKeeper](/es/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
+* [Comunicación segura opcional entre ClickHouse y Zookeeper](/es/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
 
 ## use_minimalistic_part_header_in_zookeeper {#use_minimalistic_part_header_in_zookeeper}
 

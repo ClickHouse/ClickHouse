@@ -497,8 +497,8 @@ Exemplo de configuração que habilita o endpoint `/ready`:
 ### Feature flags {#feature-flags}
 
 O Keeper é compatível com o ZooKeeper e seus clientes, exceto pelos [recursos sem suporte](#unsupported-features), mas também introduz alguns recursos e tipos de requisição exclusivos que podem ser usados pelo ClickHouse client.
-Como esses recursos podem introduzir alterações incompatíveis com versões anteriores, a maioria deles vem desativada por padrão e pode ser ativada usando a configuração `keeper_server.feature_flags`.
-Todos os recursos podem ser desativados explicitamente.
+Como esses recursos podem introduzir alterações incompatíveis com versões anteriores, a maioria deles vem Disabled por padrão e pode ser ativada usando a configuração `keeper_server.feature_flags`.
+Todos os recursos podem ser Disabled explicitamente.
 Se você quiser ativar um novo recurso no seu cluster do Keeper, recomendamos primeiro atualizar todas as instâncias do Keeper no cluster para uma versão que ofereça suporte ao recurso e só então ativar o próprio recurso.
 
 Exemplo de configuração de feature flag que desativa `multi_read` e ativa `check_not_exists`:
@@ -526,6 +526,7 @@ Os seguintes recursos estão disponíveis:
 | `persistent_watches`   | Suporte para `addWatch` do ZooKeeper com watches `PERSISTENT`, bem como para `removeWatches` e `removeAllWatches`                                                     | `1`    |
 | `create_with_stats`    | Suporte para `create` do ZooKeeper que retorna o `Stat` do nó criado (a requisição `Create2`)                                                                         | `0`    |
 | `create_ttl`           | Suporte para `create` do ZooKeeper com nós `PERSISTENT_WITH_TTL`. Nós com TTL não podem ter filhos.                                                                   | `0`    |
+| `pipelined_requests`   | Suporte para a requisição `EnablePipelinedRequests`, que permite ao cliente enviar várias requisições enfileiradas em uma única gravação no socket                    | `1`    |
 
 <Note>
   Alguns dos feature flags vêm habilitados por padrão a partir da versão 25.7.

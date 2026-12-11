@@ -97,7 +97,7 @@ O cache de consultas existe uma vez por processo do servidor ClickHouse. No enta
 alterado (veja [Entradas compartilhadas](#shared-entries)), mas não é recomendado por motivos de segurança.
 
 Os resultados de consulta são referenciados no cache de consultas pela [Abstract Syntax Tree (AST)](https://en.wikipedia.org/wiki/Abstract_syntax_tree) de
-sua consulta. Isso significa que o caching não diferencia maiúsculas de minúsculas; por exemplo, `SELECT 1` e `select 1` são tratadas como a mesma consulta. Para
+sua consulta. Isso significa que o armazenamento em cache não diferencia maiúsculas de minúsculas; por exemplo, `SELECT 1` e `select 1` são tratadas como a mesma consulta. Para
 tornar a correspondência mais natural, todas as configurações em nível de consulta relacionadas ao cache de consultas e à [formatação de saída](/pt-BR/reference/settings/formats))
 são removidas da AST.
 
@@ -115,7 +115,7 @@ registros) podem ser configurados por meio de diferentes [opções de configura�
 </query_cache>
 ```
 
-Também é possível limitar o uso do cache por usuários individuais usando [settings profiles](/pt-BR/concepts/features/configuration/settings/settings-profiles) e [restrições de
+Também é possível limitar o uso do cache por usuários individuais usando [perfis de configurações](/pt-BR/concepts/features/configuration/settings/settings-profiles) e [restrições de
 configurações](/pt-BR/concepts/features/configuration/settings/constraints-on-settings). Mais especificamente, você pode restringir a quantidade máxima de memória (em bytes) que um usuário pode
 alocar no cache de consultas em memória e o número máximo de resultados de consulta armazenados (esses limites não se aplicam ao [cache de consultas em
 disco](#query-cache-on-disk)). Para isso, primeiro defina as configurações
@@ -155,17 +155,29 @@ SETTINGS use_query_cache = true, query_cache_min_query_duration = 5000;
 é armazenado em cache apenas se a consulta levar mais de 5 segundos para ser executada. Também é possível especificar quantas vezes uma consulta precisa ser executada até que seu resultado seja
 armazenado em cache — para isso, use a configuração [query&#95;cache&#95;min&#95;query&#95;runs](/pt-BR/reference/settings/session-settings/query-cache#query_cache_min_query_runs).
 
-As entradas no cache de consultas ficam desatualizadas após um determinado período (time-to-live). Por padrão, esse período é de 60 segundos, mas um valor diferente
+As entradas no cache de consultas ficam inativas após um determinado período (time-to-live). Por padrão, esse período é de 60 segundos, mas um valor diferente
 pode ser especificado no nível da sessão, do perfil ou da consulta usando a configuração [query&#95;cache&#95;ttl](/pt-BR/reference/settings/session-settings/query-cache#query_cache_ttl). O cache de
-consultas remove entradas de forma &quot;preguiçosa&quot;, ou seja, quando uma entrada fica desatualizada, ela não é removida imediatamente do cache. Em vez disso, quando uma nova entrada
+consultas remove entradas de forma &quot;preguiçosa&quot;, ou seja, quando uma entrada fica inativa, ela não é removida imediatamente do cache. Em vez disso, quando uma nova entrada
 precisa ser inserida no cache de consultas, o banco de dados verifica se o cache tem espaço livre suficiente para a nova entrada. Se esse não for o
-caso, o banco de dados tenta remover todas as entradas desatualizadas. Se o cache ainda não tiver espaço livre suficiente, a nova entrada não será inserida.
+caso, o banco de dados remove todas as entradas inativas. Se o cache ainda não tiver espaço livre suficiente, o banco de dados remove entradas que ainda não estão
+inativas, começando pela usada há mais tempo (a entrada que ficou mais tempo sem ser gravada nem lida), até que a nova
+entrada caiba. Em outras palavras, o time-to-live define quando uma entrada se torna inválida, e o quão recentemente cada entrada foi usada define quais entradas válidas
+são removidas quando o cache está cheio. Dessa forma, um cache com um time-to-live longo mantém os resultados das consultas que são de fato
+repetidas, enquanto os resultados de consultas que não são executadas novamente acabam sendo removidos.
 
-Se a consulta for executada via HTTP, o ClickHouse definirá os cabeçalhos `Age` e `Expires` com a idade (em segundos) e o timestamp de expiração da
-entrada em cache.
+Os limites por usuário [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/pt-BR/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) e
+[query&#95;cache&#95;max&#95;entries](/pt-BR/reference/settings/session-settings/query-cache#query_cache_max_entries) funcionam da mesma forma: se uma nova entrada
+exceder o limite do usuário, o banco de dados remove todas as entradas inativas e, em seguida, remove as entradas usadas menos recentemente desse usuário.
+As entradas de outros usuários só são removidas quando o cache de consultas como um todo está cheio.
 
-As entradas no cache de consultas são comprimidas por padrão. Isso reduz o consumo geral de memória, ao custo de gravações mais lentas no cache e leituras mais lentas
-a partir do cache de consultas. Para desabilitar a compressão, use a configuração [query&#95;cache&#95;compress&#95;entries](/pt-BR/reference/settings/session-settings/query-cache#query_cache_compress_entries).
+Um resultado de consulta que nunca caberia, ou seja, que é maior que o cache de consultas (`max_size_in_bytes`) ou maior que o limite do usuário
+(`query_cache_max_size_in_bytes`), não é armazenado em cache, e nenhuma outra entrada é removida por causa dele.
+
+Se a consulta for executada via HTTP, o ClickHouse define os cabeçalhos `Age` e `Expires` com a idade (em segundos) e o timestamp de expiração da
+entrada armazenada em cache.
+
+As entradas no cache de consultas são comprimidas por padrão. Isso reduz o consumo geral de memória, ao custo de gravações e leituras mais lentas
+no cache de consultas. Para desativar a compressão, use a configuração [query&#95;cache&#95;compress&#95;entries](/pt-BR/reference/settings/session-settings/query-cache#query_cache_compress_entries).
 
 Às vezes, é útil manter em cache vários resultados da mesma consulta. Isso pode ser obtido usando a configuração
 [query&#95;cache&#95;tag](/pt-BR/reference/settings/session-settings/query-cache#query_cache_tag), que atua como um rótulo (ou espaço de nomes) para entradas do cache de consultas. O cache de consultas

@@ -85,6 +85,38 @@ Il est important de noter que si aucune clé primaire ni aucune identité de ré
 
 Oui, les tables partitionnées sont prises en charge nativement, à condition qu’une PRIMARY KEY ou une REPLICA IDENTITY soit définie. La PRIMARY KEY et la REPLICA IDENTITY doivent être présentes à la fois sur la table parente et sur ses partitions. Vous pouvez en savoir plus à ce sujet [ici](https://blog.peerdb.io/real-time-change-data-capture-for-postgres-partitioned-tables).
 
+### ClickPipes peut-il actualiser les données d’une vue Postgres de manière planifiée ? {#refresh-from-postgres-view}
+
+Non. Un ClickPipe Postgres diffuse en continu les modifications (CDC), copie une seule fois les tables sélectionnées (`Initial Load Only`), ou fait les deux. Il ne relit pas une source de manière planifiée.
+
+La CDC ne peut pas non plus capturer une vue. La réplication logique de Postgres ne publie que les modifications apportées aux tables, et une [publication](https://www.postgresql.org/docs/current/sql-createpublication.html) ne peut contenir ni vues ni vues matérialisées.
+
+Vous pouvez plutôt :
+
+* Répliquer les tables sur lesquelles s’appuie la vue, puis reconstruire la vue dans ClickHouse à partir des tables de destination.
+* Relire la vue de manière planifiée à l’aide d’une [vue matérialisée actualisable](/fr/concepts/features/materialized-views/refreshable-materialized-view) qui l’interroge via la [fonction de table `postgresql`](/fr/reference/functions/table-functions/postgresql). Votre service ClickHouse se connecte alors directement à Postgres, qui doit donc accepter ses connexions.
+
+Par exemple, pour recharger la vue `public.orders_summary` toutes les heures :
+
+```sql
+CREATE MATERIALIZED VIEW orders_summary
+REFRESH EVERY 1 HOUR
+ENGINE = MergeTree ORDER BY tuple()
+AS SELECT *
+FROM postgresql('postgres-host:5432', 'mydb', 'orders_summary', 'clickhouse_user', 'password', 'public');
+```
+
+### Un ClickPipe peut-il répliquer des tables provenant de plusieurs schémas ? {#multiple-schemas}
+
+Oui. Un ClickPipe peut inclure des tables de n&#39;importe quel schéma de la base de données source. Avec l&#39;[OpenAPI](/fr/integrations/clickpipes/programmatic-access/openapi), chaque correspondance de table définit son propre `sourceSchemaName`.
+
+Points à retenir :
+
+* L&#39;utilisateur ClickPipes a besoin du privilège `USAGE` sur chaque schéma répliqué, ainsi que du privilège `SELECT` sur ses tables. Répétez pour chaque schéma les étapes d&#39;attribution des permissions décrites dans votre [guide de configuration de la source](/fr/integrations/clickpipes/postgres#prerequisites).
+* Si vous créez vous-même la publication, ajoutez-y les tables de chaque schéma, par exemple `CREATE PUBLICATION clickpipes_publication FOR TABLE sales.orders, billing.invoices;`.
+* Toutes les tables d&#39;un ClickPipe sont écrites dans sa base de données de destination. Si des tables portent le même nom dans des schémas différents, attribuez-leur des noms de tables de destination distincts.
+* Un ClickPipe lit les données d&#39;une seule base de données Postgres. Pour répliquer plusieurs bases de données, créez un ClickPipe par base de données.
+
 <div id="can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks">
   ### Puis-je connecter des bases de données Postgres qui n&#39;ont pas d&#39;adresse IP publique ou qui se trouvent sur des réseaux privés ? {#can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks}
 </div>
@@ -370,6 +402,14 @@ Si votre base de données génère 100 Go de WAL par jour, définissez :
 ```sql
 max_slot_wal_keep_size = 200GB
 ```
+
+### Dois-je définir `wal_sender_timeout` sur `0` ? {#wal-sender-timeout}
+
+Non. ClickPipes définit [`wal_sender_timeout`](https://www.postgresql.org/docs/current/runtime-config-replication.html#GUC-WAL-SENDER-TIMEOUT) à 120 secondes sur sa propre connexion de réplication. Cette valeur remplace celle configurée sur votre serveur Postgres ; vous pouvez donc laisser le paramètre du serveur tel quel.
+
+Un ClickPipe en cours d’exécution envoie des mises à jour de statut à Postgres à des intervalles inférieurs à 120 secondes ; ce délai n’a donc aucun effet sur un pipeline d’ingestion en bon état.
+
+Ce délai prend toute son importance après une interruption réseau. Postgres met alors fin à la connexion rompue qui détient encore le slot de réplication, ce qui permet au ClickPipe de se reconnecter. Si le délai était fixé à `0`, la connexion rompue pourrait monopoliser le slot pendant plusieurs minutes, et le ClickPipe ne pourrait pas reprendre tant que Postgres ne l’aurait pas libéré.
 
 <div id="im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean">
   ### Je vois une erreur ReceiveMessage EOF dans les logs. Qu&#39;est-ce que cela signifie ? {#im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean}

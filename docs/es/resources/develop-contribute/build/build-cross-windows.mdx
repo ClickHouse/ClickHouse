@@ -136,8 +136,8 @@ Lo que se compila hoy para Windows:
 
 * el tiempo de ejecución de C++: libc++, libc++abi, LLVM libunwind (que gestiona SEH en `x86_64`) y los
   builtins de compiler-rt;
-* 117 bibliotecas de terceros, entre ellas OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
-  cctz, c-ares, replxx y Snappy;
+* 116 bibliotecas de terceros, entre ellas OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
+  cctz, c-ares y Snappy;
 * todo Poco: Foundation, Net, XML, JSON, Util y NetSSL;
 * todas las bibliotecas de `src` y `programs`, que se enlazan en un `clickhouse.exe` PE nativo.
 
@@ -158,7 +158,7 @@ Lo que no se compila para Windows, y por qué:
 | `libuv`                                                                    | Requiere seleccionar sus fuentes de `src/win/`. Solo se utiliza a través de nats-io, Cassandra y AMQP-CPP.                                                                                |
 | `libxml2`                                                                  | Requiere `iconv.h`, y su uso de `off_t` asume LP64. Solo se utiliza a través de libhdfs3 y el SDK de Azure.                                                                               |
 | `libarchive`                                                               | Su `config.h` en `contrib/libarchive-cmake` describe un host POSIX. Hasta que exista uno para Windows, `clickhouse-local` no puede leer archivos comprimidos en esa plataforma.           |
-| `jemalloc`                                                                 | Se compila, pero su `pages_map` no puede respetar nuestra purga basada en `MADV_DONTNEED`. Un Client no necesita un asignador de memoria personalizado.                                  |
+| `jemalloc`                                                                 | Se compila, pero su `pages_map` no puede respetar nuestra purga basada en `MADV_DONTNEED`. Un Client no necesita un asignador de memoria personalizado.                                   |
 | Keeper, el JIT, el analizador DWARF, `libfiu`, `liburing`, `numactl`, Rust | Son del lado del servidor, específicos de Linux o carecen de target para Windows en la imagen de CI. Consulte `cmake/target.cmake`.                                                       |
 | `Poco::Net::NetworkInterface`, `MulticastSocket`                           | La implementación upstream para Windows necesita miembros que nuestra bifurcación de Poco eliminó junto con el resto de su soporte para Windows. Ninguno de los dos se usa en ClickHouse. |
 

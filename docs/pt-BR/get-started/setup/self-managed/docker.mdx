@@ -49,9 +49,7 @@ docker pull clickhouse/clickhouse-server
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
 ```
 
-Por padrão, o ClickHouse ficará acessível apenas pela rede do Docker. Consulte a seção de rede abaixo.
-
-Por padrão, a instância do servidor acima será executada como o usuário `default`, sem senha.
+Por padrão, a instância do servidor acima será executada como o usuário `default`, sem senha. Sem senha, o servidor escuta apenas na interface de loopback dentro do contêiner, ficando acessível somente a partir do próprio contêiner. Consulte a seção de rede abaixo.
 
 ### Conecte-se usando um cliente nativo {#connect-to-it-from-native-client}
 
@@ -81,8 +79,8 @@ docker rm some-clickhouse-server
 ### Rede {#networking}
 
 <Note>
-  o usuário predefinido `default` não tem acesso à rede, a menos que uma senha seja definida.
-  Veja &quot;Como criar o banco de dados padrão e o usuário na inicialização&quot; e &quot;Gerenciando o usuário `default`&quot; abaixo.
+  a menos que uma senha seja definida, o servidor escuta apenas na interface loopback dentro do contêiner, e o usuário predefinido `default` não tem acesso à rede.
+  Veja &quot;Como criar o banco de dados padrão e o usuário na inicialização&quot;, &quot;Gerenciando o usuário `default`&quot; e &quot;Escutando conexões de outros hosts&quot; abaixo.
 </Note>
 
 Você pode expor sua instância do ClickHouse em execução no Docker [mapeando uma porta específica](https://docs.docker.com/config/containers/container-networking/)
@@ -102,7 +100,7 @@ echo 'SELECT version()' | curl 'http://localhost:8123/' --data-binary @-
 ```
 
 <Note>
-  O usuário default no exemplo acima está disponível apenas para requisições feitas a partir de localhost
+  Nenhuma senha é definida no exemplo acima, portanto o servidor escuta apenas na interface de loopback do host, e o usuário `default` está disponível apenas para requisições feitas a partir de localhost
 </Note>
 
 ### Volumes {#volumes}
@@ -208,11 +206,26 @@ docker run --rm -e CLICKHOUSE_DB=my_database -e CLICKHOUSE_USER=username -e CLIC
 
 Com a configuração padrão, se você usar o usuário `default` sem senha e deixar `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` sem definir ou defini-la como `0`, o usuário mantém o gerenciamento de acesso via SQL e só poderá se conectar a partir do localhost.
 
-`CLICKHOUSE_SKIP_USER_SETUP=1` ignora a configuração de usuários mesmo que você defina um nome de usuário, uma senha ou a opção de gerenciamento de acesso. Com a configuração padrão, isso permite conexões de rede com o usuário `default` sem senha.
+Nos demais casos, um usuário sem senha também só pode se conectar a partir do localhost: um usuário criado com `CLICKHOUSE_USER` sem `CLICKHOUSE_PASSWORD` e o usuário `default` com `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` sem `CLICKHOUSE_PASSWORD`.
+
+`CLICKHOUSE_SKIP_USER_SETUP=1` ignora a configuração de usuários mesmo que você defina um nome de usuário, uma senha ou a opção de gerenciamento de acesso. Com a configuração padrão, isso permite conexões de rede com o usuário `default` sem senha; portanto, use essa opção somente quando o contêiner não for acessível a partir de redes não confiáveis ou quando sua própria configuração proteger os usuários.
 
 ```bash
 docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
+
+#### Escutando conexões de outros hosts {#listening-for-connections-from-other-hosts}
+
+O servidor aceita conexões de outros hosts somente se o acesso estiver protegido:
+
+* Se uma senha for definida com `CLICKHOUSE_PASSWORD` ou `CLICKHOUSE_PASSWORD_FILE`, o servidor escuta em todas as interfaces (`::` e `0.0.0.0`), e o usuário pode se conectar a partir de qualquer host.
+* Se nenhuma senha for definida, o servidor escuta apenas na interface de loopback dentro do contêiner (`::1` e `127.0.0.1`), e o usuário (`default`, ou aquele definido em `CLICKHOUSE_USER`) só pode se conectar a partir de localhost. O servidor fica acessível via `docker exec`, para os contêineres que compartilham seu namespace de rede (`--network=container:...`, os contêineres do mesmo pod do Kubernetes) e, com `--network=host`, na interface de loopback do host. Portas publicadas e outros contêineres, incluindo os demais servidores de um cluster, não conseguem alcançá-lo.
+* Se um arquivo de configuração montado definir a senha do usuário `default` ou remover esse usuário, o servidor escuta em todas as interfaces. Se o usuário `default` ficar sem senha após a mesclagem dos seus arquivos de configuração, ou seja, se o servidor permitir o acesso dele com uma senha vazia (`no_password`, um `password` vazio ou o hash de uma senha vazia, inclusive como um dos vários `auth_methods`: qualquer um deles permite o acesso do usuário), o servidor escuta apenas na interface de loopback, mesmo que `CLICKHOUSE_PASSWORD` esteja definida: um arquivo montado pode redefinir `default` depois que o usuário é criado a partir das variáveis de ambiente. O mesmo vale para o usuário de `CLICKHOUSE_USER`. Um usuário que também exige uma senha de uso único (`time_based_one_time_password`) é considerado protegido.
+* Com `CLICKHOUSE_SKIP_USER_SETUP=1`, você mesmo gerencia os usuários: o servidor escuta em todas as interfaces, e cabe a você garantir que nenhum usuário possa se conectar a partir de outros hosts sem senha.
+
+Os endereços wildcard estão em `/etc/clickhouse-server/config.d/docker_related_config.xml`, e o entrypoint da imagem os habilita. Um `listen_host` definido nos seus próprios arquivos de configuração é usado como está, com ou sem senha. Se o servidor for iniciado sem a configuração feita pelo entrypoint, ele escuta apenas na interface de loopback, a menos que sua configuração especifique `listen_host`. É o que acontece com outro entrypoint (por exemplo, um `command` personalizado no Kubernetes) e com um comando que executa o próprio `clickhouse-server` em vez de passar os argumentos do servidor que começam com `--`.
+
+O entrypoint verifica os usuários na configuração que o servidor carrega. Nas imagens com os sufixos `-ubuntu` e `-alpine`, ele não lê os argumentos do servidor: se eles selecionarem outro arquivo de configuração ou outros arquivos de usuários (`-- --config-file=...`, `-- --users_config=...`, `-- --user_directories...`), ou se a configuração tiver vários arquivos de usuários, não é possível verificar os usuários, e o servidor escuta apenas na interface de loopback. Nesse caso, selecione outro arquivo de configuração com a variável de ambiente `CLICKHOUSE_CONFIG` ou defina `CLICKHOUSE_SKIP_USER_SETUP=1` se sua configuração já proteger os usuários. Apenas o usuário `default` e o usuário de `CLICKHOUSE_USER` são verificados nos arquivos de configuração: a proteção dos demais usuários, e dos usuários definidos em outros lugares (usuários criados com SQL), fica sob sua responsabilidade. O entrypoint lê os arquivos de configuração da mesma forma que o servidor, com os elementos criptografados (`encrypted_by`) descriptografados, mas sem o ZooKeeper. Se ele não conseguir ler a autenticação de um usuário que verifica, por exemplo, um hash de senha ou uma chave de criptografia incluída a partir do ZooKeeper com `from_zk`, o servidor escuta apenas na interface de loopback: nesse caso, defina `CLICKHOUSE_SKIP_USER_SETUP=1`.
 
 ## Como estender esta imagem {#how-to-extend-image}
 

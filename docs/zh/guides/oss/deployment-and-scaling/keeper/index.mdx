@@ -504,16 +504,17 @@ ClickHouse Keeper 提供了 HTTP 接口，用于检查副本是否已准备好�
 
 以下功能可用：
 
-| 功能                     | 描述                                                                                  | 默认值 |
-| ---------------------- | ----------------------------------------------------------------------------------- | --- |
-| `multi_read`           | 支持 read multi 请求                                                                    | `1` |
-| `filtered_list`        | 支持 list 请求，可按节点类型 (临时 或 persistent) 过滤结果                                     | `1` |
-| `check_not_exists`     | 支持 `CheckNotExists` 请求，用于断言节点不存在                                                    | `1` |
-| `create_if_not_exists` | 支持 `CreateIfNotExists` 请求；如果节点不存在，则尝试创建该节点。如果节点已存在，则不会进行任何更改，并返回 `ZOK`              | `1` |
-| `remove_recursive`     | 支持 `RemoveRecursive` 请求，用于删除节点及其整个子树                                                | `1` |
+| 功能                     | 描述                                                                                    | 默认值 |
+| ---------------------- | ------------------------------------------------------------------------------------- | --- |
+| `multi_read`           | 支持 read multi 请求                                                                      | `1` |
+| `filtered_list`        | 支持 list 请求，可按节点类型 (临时 或 persistent) 过滤结果                                              | `1` |
+| `check_not_exists`     | 支持 `CheckNotExists` 请求，用于断言节点不存在                                                      | `1` |
+| `create_if_not_exists` | 支持 `CreateIfNotExists` 请求；如果节点不存在，则尝试创建该节点。如果节点已存在，则不会进行任何更改，并返回 `ZOK`                | `1` |
+| `remove_recursive`     | 支持 `RemoveRecursive` 请求，用于删除节点及其整个子树                                                  | `1` |
 | `persistent_watches`   | 支持 ZooKeeper 中带 `PERSISTENT` 监听注册的 `addWatch`，以及 `removeWatches` 和 `removeAllWatches` | `1` |
-| `create_with_stats`    | 支持返回所创建节点 `Stat` 的 ZooKeeper `create` (即 `Create2` 请求)                              | `0` |
-| `create_ttl`           | 支持创建 `PERSISTENT_WITH_TTL` 节点的 ZooKeeper `create`。生存时间 (TTL) 节点不能有子节点。              | `0` |
+| `create_with_stats`    | 支持返回所创建节点 `Stat` 的 ZooKeeper `create` (即 `Create2` 请求)                                | `0` |
+| `create_ttl`           | 支持创建 `PERSISTENT_WITH_TTL` 节点的 ZooKeeper `create`。生存时间 (TTL) 节点不能有子节点。                | `0` |
+| `pipelined_requests`   | 支持 `EnablePipelinedRequests` 请求，允许客户端通过一次套接字写入发送多个已排队的请求                              | `1` |
 
 <Note>
   从 25.7 版本开始，部分功能开关默认启用。

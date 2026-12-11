@@ -1,18 +1,20 @@
 ---
-description: '帧信息格式可在基于 HTTP 的单个响应流中多路复用数据、汇总、极值、进度、profile events 和服务器日志'
-sidebarTitle: '帧信息格式'
+description: '帧格式可在基于 HTTP 的单个响应流中多路复用数据、汇总、极值、进度、profile events 和服务器日志'
+sidebarTitle: '帧格式'
 slug: /concepts/features/connect-to-clickhouse/protocols/http/framing-formats
-title: '帧信息格式'
+title: '帧格式'
 doc_type: 'reference'
 ---
 
-帧信息格式将查询响应的各个部分多路复用到单个流中：数据块、汇总和极值、进度数据包、profile events (指标) 以及服务器日志——即原生协议所支持的全部内容。这样一来，HTTP 协议也能支持丰富的数据交换。
+帧格式将查询响应的各个部分多路复用到单个流中：数据块、汇总和极值、进度数据包、profile events (指标) 以及服务器日志——即原生协议所支持的全部内容。这样一来，HTTP 协议也能支持丰富的数据交换。
 
-帧信息格式独立于[输出格式](/zh/reference/formats)：它对任意输出格式产生的字节进行封装，将这些字节块分隔开，并可能对其进行编码。将所有 `data`、`totals` 和 `extremes` 数据包的载荷拼接起来，结果与该输出格式在不使用帧信息时的输出完全一致。辅助数据包 (进度、日志、profile events、异常) 以 JSON 表示。
+帧格式独立于[输出格式](/zh/reference/formats)：它对任意输出格式产生的字节进行封装，将这些字节块分隔开，并可能对其进行编码。将所有 `data`、`totals` 和 `extremes` 数据包的载荷拼接起来，结果与该输出格式在不使用帧信息时的输出完全一致。辅助数据包 (进度、日志、profile events、异常) 以 JSON 表示。
 
-帧信息还能增强输出格式的表达能力——这是上述规则唯一一个有意为之的例外。`JSONCompactEachRow` 系列格式在普通输出中会丢弃汇总和极值，因为这些行与普通数据行无法区分。而在帧信息格式下，可以通过数据包类型加以区分，因此这些格式会将汇总行和极值行 (使用其常规的行语法) 输出到 `totals` 和 `extremes` 数据包中。对于这些格式，仅将 `data` 数据包的载荷拼接起来，结果就与该输出格式在不使用帧信息时的输出完全一致；`totals` 和 `extremes` 数据包携带的则是未分帧输出中所没有的额外行。因此，客户端若要从此类流中重建未分帧输出，应只拼接 `data` 载荷。
+帧信息还能增强输出格式的表达能力——这是上述规则唯一一个有意为之的例外。`JSONCompactEachRow` 系列格式在普通输出中会丢弃汇总和极值，因为这些行与普通数据行无法区分。而在帧格式下，可以通过数据包类型加以区分，因此这些格式会将汇总行和极值行 (使用其常规的行语法) 输出到 `totals` 和 `extremes` 数据包中。对于这些格式，仅将 `data` 数据包的载荷拼接起来，结果就与该输出格式在不使用帧信息时的输出完全一致；`totals` 和 `extremes` 数据包携带的则是未分帧输出中所没有的额外行。因此，客户端若要从此类流中重建未分帧输出，应只拼接 `data` 载荷。
 
-帧信息格式由查询级设置 `framing_output_format` 指定。目前它仅适用于 HTTP 协议，在其他接口中会被忽略。
+帧格式由查询级设置 `framing_output_format` 指定。目前它仅适用于 HTTP 协议，在其他接口中会被忽略。
+
+分帧响应的 `Content-Type` 是帧格式的内容类型，因此无法从中得知输出格式的内容类型。服务器会通过 `X-ClickHouse-Format-Content-Type` 响应头发送该内容类型，并在 `X-ClickHouse-Format` 响应头中给出输出格式的名称。仅凭名称并不总能确定内容类型：`Chart` 格式会根据 `chart_output` 设置输出图像 (`image/svg+xml`) 或文本 (`text/plain; charset=UTF-8`) 。如果响应不包含任何输出格式的载荷，则不会返回该响应头，例如没有结果的查询，以及在创建输出格式之前就失败的查询。
 
 如果设置了 `send_logs_level`，服务器日志将以数据包形式包含在流中。如果启用了 `send_profile_events` 设置 (默认启用) ，则会包含 profile events。进度和 profile events 数据包每 `interactive_delay` 微秒最多发送一次。
 
@@ -20,7 +22,7 @@ doc_type: 'reference'
 
 由于流的这段尾部是在 `system.query_log` 记录 `QueryFinish` 条目之后才写入的，查询的网络发送 profile events (`NetworkSendBytes`、`NetworkSendElapsedMicroseconds`) 并不包含发送尾随数据包和关闭响应的开销；当响应被缓冲时 (`http_response_buffer_size` 或 `wait_end_of_query`) ，也不包含发送已缓冲响应体的开销，因为该响应体要到查询完成后才会传输。这与原生协议的行为一致：原生协议同样在查询日志条目之后才发送尾随的日志和 profile events。
 
-凡是查询仅通过自身 `SETTINGS` 子句启用的内容——帧信息格式、`send_logs_level` 或 `send_profile_events`——都要等查询解析完成后才能得知，因此相应的日志和 profile events 只能从查询执行阶段开始捕获。只有当设置来自会话或 URL 时，才会捕获解析、执行计划和分析阶段的日志和 profile events。具体而言，如果某个查询在分析期间 (管道执行之前) 失败 (例如引用了不存在的表) ，且仅在其 `SETTINGS` 子句中启用了 `send_logs_level`，则只会返回 `exception` 数据包，而不会返回分析阶段的日志。如需捕获这些日志，请在会话或 URL 中设置 `send_logs_level`。
+凡是查询仅通过其自身的 `SETTINGS` 子句启用的内容——帧格式、`send_logs_level` 或 `send_profile_events`——都要等到查询解析完成后才能获知，因此相应的日志和 profile events 只会从查询执行阶段开始捕获。只有当该设置来自会话或 URL 时，才会捕获解析、执行计划和分析阶段的日志和 profile events。尤其需要注意的是，如果某个查询在分析期间 (即管道执行之前) 失败 (例如引用了不存在的表) ，且仅在其 `SETTINGS` 子句中启用了 `send_logs_level`，则只会发送 `exception` 数据包，而不会发送分析阶段的日志。若要捕获这些日志，请在会话或 URL 上设置 `send_logs_level`。
 
 同样的“延迟发现”注意事项也适用于 `send_logs_source_regexp`：日志队列会在捕获每个条目时按来源过滤条目，因此仅在查询自身的 `SETTINGS` 子句中设置的正则表达式，要到查询执行阶段才会生效。解析、执行计划和分析阶段的 `log` 数据包按该设置在会话或 URL 中的值进行过滤 (若未在会话或 URL 中设置，则不做过滤) ，因此其中可能包含与查询级别正则表达式不匹配的来源。反之，被范围更窄的会话或 URL 正则表达式丢弃的条目将彻底丢失，无法通过范围更宽的查询级别正则表达式找回。若要过滤整个查询生命周期，请在会话或 URL 上设置 `send_logs_source_regexp`。
 
@@ -28,7 +30,7 @@ doc_type: 'reference'
 
 此规则有一个例外：如果某个数据包在写入过程中失败 (例如，某个数据包的部分字节已到达客户端后连接中断) ，帧信息处理将采取失败即关闭 (fail-closed) 策略，直接终止流，而不发送最终的 `exception` 数据包。系统绝不会重试写入了一半的数据包，因为重新发送会在已截断的字节之后追加一份重复内容，从而破坏流。此时，客户端看到的是一个已截断的响应和一个中止的 HTTP 连接，而不是格式正确的终止数据包。同样的规则也适用于关闭响应流本身时发生的失败 (刷新缓冲的结果、完成 HTTP 压缩、关闭套接字) ：此时部分或全部成功流已发送到网络上，因此不会再向其追加任何内容——既不追加 `exception` 数据包，也不追加通用的 HTTP 错误块——客户端看到的是一个已截断的响应和一个中止的连接。该规则同样适用于异常投递本身失败的情况：如果在数据包流的任何部分已经产生之后 (无论这些部分已经传输，还是仍停留在服务器端响应缓冲区 (`http_response_buffer_size`) 中) ，写入终止 `exception` 数据包失败 (例如在排空尾部日志时) ，流同样会直接终止而不追加任何内容，因此纯 HTTP 错误正文绝不会混入不完整的数据包流。写入辅助 `log`、`profile_events` 和 `exception` 数据包的字符串字段时发生的失败 (包括写入此类字符串最后几个字节时的失败) 也视为数据包写入了一半：此时流以该已截断的数据包结束，且完全不带终止符——既没有 `exception` 数据包，也没有携带最终计数器的 `progress` 数据包——因此即使查询本身成功，要求终止符的客户端也能检测到该失败。
 
-帧信息格式同样适用于不产生结果流的查询——成功的 `INSERT`、DDL 查询或任何其他没有输出的查询。此类响应不包含 `data` 数据包，但仍会将响应的 `Content-Type` 切换为帧信息格式，并以流式方式发送 `progress`、`log` 和 `profile_events` 数据包，与原生协议保持一致。流以一个携带最终计数器的 `progress` 数据包结束 (例如，对于 `INSERT`，`result_rows` 和 `result_bytes` 中为已写入的行数) 。由于不会格式化任何载荷，输出格式对此类查询并无作用，也不会影响帧化后的流。
+帧格式同样适用于不产生结果流的查询——成功的 `INSERT`、DDL 查询或任何其他没有输出的查询。此类响应不包含 `data` 数据包，但仍会将响应的 `Content-Type` 切换为帧格式，并以流式方式发送 `progress`、`log` 和 `profile_events` 数据包，与原生协议保持一致。流以一个携带最终计数器的 `progress` 数据包结束 (例如，对于 `INSERT`，`result_rows` 和 `result_bytes` 中为已写入的行数) 。由于不会格式化任何载荷，输出格式对此类查询并无作用，也不会影响帧化后的流。
 
 ## 可用的帧格式 {#available-framing-formats}
 

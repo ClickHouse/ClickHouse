@@ -48,9 +48,7 @@ docker pull clickhouse/clickhouse-server
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
 ```
 
-De forma predeterminada, ClickHouse solo será accesible a través de la red de Docker. Consulta la sección de redes más abajo.
-
-De forma predeterminada, la instancia del servidor iniciada anteriormente se ejecutará como el usuario `default` sin contraseña.
+De forma predeterminada, la instancia del servidor iniciada anteriormente se ejecutará como el usuario `default` sin contraseña. Sin contraseña, el servidor solo escucha en la interfaz de bucle de retorno dentro del contenedor, por lo que solo es accesible desde el propio contenedor. Consulta la sección de redes más abajo.
 
 ### Conectarse desde un cliente nativo {#connect-to-it-from-native-client}
 
@@ -80,8 +78,8 @@ docker rm some-clickhouse-server
 ### Red {#networking}
 
 <Note>
-  el usuario predefinido `default` no tiene acceso de red a menos que se establezca una contraseña;
-  consulta &quot;Cómo crear la base de datos predeterminada y el usuario al iniciar&quot; y &quot;Administrar el usuario `default`&quot; más abajo
+  a menos que se establezca una contraseña, el servidor solo escucha en la interfaz de bucle de retorno dentro del contenedor y el usuario predefinido `default` no tiene acceso de red;
+  consulta &quot;Cómo crear la base de datos predeterminada y el usuario al iniciar&quot;, &quot;Administrar el usuario `default`&quot; y &quot;Escuchar conexiones desde otros hosts&quot; más abajo
 </Note>
 
 Puedes exponer tu ClickHouse en ejecución en Docker [asignando un puerto específico](https://docs.docker.com/config/containers/container-networking/)
@@ -101,7 +99,7 @@ echo 'SELECT version()' | curl 'http://localhost:8123/' --data-binary @-
 ```
 
 <Note>
-  El usuario default del ejemplo anterior solo está disponible para las solicitudes desde localhost
+  En el ejemplo anterior no se establece ninguna contraseña, por lo que el servidor solo escucha en la interfaz de bucle de retorno del host, y el usuario `default` solo está disponible para las solicitudes desde localhost
 </Note>
 
 ### Volúmenes {#volumes}
@@ -207,11 +205,26 @@ docker run --rm -e CLICKHOUSE_DB=my_database -e CLICKHOUSE_USER=username -e CLIC
 
 Con la configuración estándar, si utiliza el usuario `default` sin contraseña y deja `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` sin definir o con el valor `0`, el usuario conserva la gestión de accesos mediante SQL y solo puede conectarse desde localhost.
 
-`CLICKHOUSE_SKIP_USER_SETUP=1` omite la configuración de usuarios aunque haya definido un nombre de usuario, una contraseña o un indicador de gestión de accesos. Con la configuración estándar, esto permite conexiones de red con el usuario `default` sin contraseña.
+En los demás casos, un usuario sin contraseña también puede conectarse únicamente desde localhost: un usuario creado con `CLICKHOUSE_USER` sin `CLICKHOUSE_PASSWORD` y el usuario `default` con `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` sin `CLICKHOUSE_PASSWORD`.
+
+`CLICKHOUSE_SKIP_USER_SETUP=1` omite la configuración de usuarios aunque haya definido un nombre de usuario, una contraseña o un indicador de gestión de accesos. Con la configuración estándar, esto permite conexiones de red con el usuario `default` sin contraseña, por lo que solo debe utilizarlo cuando el contenedor no sea accesible desde redes que no sean de confianza o cuando su propia configuración proteja a los usuarios.
 
 ```bash
 docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
+
+#### Escucha de conexiones desde otros hosts {#listening-for-connections-from-other-hosts}
+
+El servidor acepta conexiones desde otros hosts solo si el acceso está protegido:
+
+* Si se establece una contraseña con `CLICKHOUSE_PASSWORD` o `CLICKHOUSE_PASSWORD_FILE`, el servidor escucha en todas las interfaces (`::` y `0.0.0.0`) y el usuario puede conectarse desde cualquier host.
+* Si no se establece ninguna contraseña, el servidor escucha solo en la interfaz de bucle de retorno dentro del contenedor (`::1` y `127.0.0.1`), y el usuario (`default`, o el definido en `CLICKHOUSE_USER`) solo puede conectarse desde localhost. El servidor es accesible mediante `docker exec`, desde los contenedores que comparten su espacio de nombres de red (`--network=container:...`, los contenedores del mismo pod de Kubernetes) y, con `--network=host`, en la interfaz de bucle de retorno del host. No es accesible desde los puertos publicados ni desde otros contenedores, incluidos los demás servidores de un cluster.
+* Si un archivo de configuración montado establece la contraseña del usuario `default` o elimina dicho usuario, el servidor escucha en todas las interfaces. Si el usuario `default` no tiene contraseña una vez fusionados sus archivos de configuración, es decir, si el servidor le permitiría el acceso con una contraseña vacía (`no_password`, un `password` vacío o el hash de una contraseña vacía, también como uno de varios `auth_methods`: basta con cualquiera de ellos para que el usuario acceda), el servidor escucha solo en la interfaz de bucle de retorno, aunque se haya establecido `CLICKHOUSE_PASSWORD`: un archivo montado puede volver a definir `default` después de que se cree el usuario a partir de las variables de entorno. Lo mismo se aplica al usuario de `CLICKHOUSE_USER`. Un usuario que además requiere una contraseña de un solo uso (`time_based_one_time_password`) se considera protegido.
+* Con `CLICKHOUSE_SKIP_USER_SETUP=1`, usted mismo administra los usuarios: el servidor escucha en todas las interfaces y es su responsabilidad asegurarse de que ningún usuario pueda conectarse desde otros hosts sin contraseña.
+
+Las direcciones comodín se encuentran en `/etc/clickhouse-server/config.d/docker_related_config.xml` y el punto de entrada de la imagen las habilita. Un `listen_host` definido en sus propios archivos de configuración se utiliza tal cual, haya o no contraseña. Si el servidor se inicia sin la configuración que realiza el punto de entrada, escucha solo en la interfaz de bucle de retorno, a menos que su configuración especifique `listen_host`. Esto ocurre con otro punto de entrada (por ejemplo, un `command` personalizado en Kubernetes) y con un comando que ejecuta directamente `clickhouse-server` en lugar de pasar los argumentos del servidor que comienzan con `--`.
+
+El punto de entrada comprueba los usuarios de la configuración que carga el servidor. En las imágenes con los sufijos `-ubuntu` y `-alpine`, no lee los argumentos del servidor: si estos seleccionan otro archivo de configuración u otros archivos de usuarios (`-- --config-file=...`, `-- --users_config=...`, `-- --user_directories...`), o si la configuración tiene varios archivos de usuarios, no es posible comprobar los usuarios y el servidor escucha solo en la interfaz de bucle de retorno. En su lugar, seleccione otro archivo de configuración con la variable de entorno `CLICKHOUSE_CONFIG`, o establezca `CLICKHOUSE_SKIP_USER_SETUP=1` si su configuración protege a los usuarios. En los archivos de configuración solo se comprueban el usuario `default` y el usuario de `CLICKHOUSE_USER`: la protección de los demás usuarios, y de los usuarios definidos en otros lugares (usuarios creados con SQL), queda a su cargo. El punto de entrada lee los archivos de configuración igual que el servidor, con los elementos cifrados (`encrypted_by`) ya descifrados, pero sin ZooKeeper. Si no puede leer la autenticación de un usuario que comprueba (por ejemplo, un hash de contraseña o una clave de cifrado incluidos desde ZooKeeper con `from_zk`), el servidor escucha solo en la interfaz de bucle de retorno: en este caso, establezca `CLICKHOUSE_SKIP_USER_SETUP=1`.
 
 ## Cómo extender esta imagen {#how-to-extend-image}
 

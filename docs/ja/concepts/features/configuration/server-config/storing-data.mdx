@@ -274,11 +274,14 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
   ローカルディスクでは、path 引数を
   サーバー設定 `custom_local_disks_base_directory` の配下にする必要があります。この設定にはデフォルト値はありません。
 
-  動的なキャッシュディスクを使用する場合は、サーバー側で `filesystem_caches_path` または `custom_cached_disks_base_directory` を設定してください。相対キャッシュパスはそのディレクトリ配下で解決され、絶対パスもそのディレクトリ内に置く必要があります。
+  動的なcacheディスクを使用する場合は、サーバー側で `filesystem_caches_path` または `custom_cached_disks_base_directory` を設定してください。相対cacheパスはそのディレクトリ配下で解決され、絶対パスもそのディレクトリ内に置く必要があります。
 </Note>
 
 `disk` の各引数は 1 回だけ指定できます。ただし、ディスクがリストとして読み取る引数は例外で、
 `s3` ディスクの `header` と `access_header`、および `encrypted` ディスクの `key` と `key_hex` が該当します。
+
+引数の値は、記述されたとおりにそのまま使用されます。サーバー設定ファイルの置換機能
+(`include`、`from_env`、`from_zk`) は `disk` の引数ではサポートされていません。これらを使用した定義は拒否されます。
 
 config ベースの構成と sql で定義した構成を組み合わせることも
 可能です:
@@ -603,7 +606,7 @@ SETTINGS disk = disk(
 
 #### パラメータ
 
-以下は、サーバー構成で定義するディスクのパラメータです。ユーザーの SQL から作成される動的な `disk(...)` 定義でも同じパラメータを使用できますが、サーバーにローカルファイルを読み取らせたり、サーバー自身の権限で動作させたりする認証情報パラメータは使用できません。`service_account_key_file` は常に拒否されます (秘密鍵をインラインで渡すには `service_account_key` を使用してください)。`from_env` または `from_zk` 経由で指定された認証情報パラメータも同様に拒否されます。リテラルで指定した `service_account_key`、リテラルで指定した `google_adc_client_id`、`google_adc_client_secret`、`google_adc_refresh_token`、および `no_sign_request` と `use_environment_credentials = 0` は使用できます。これらをいずれも含まない定義は Application Default Credentials にフォールバックし、サーバーのアイデンティティが解決される可能性があるため、[`s3_allow_server_credentials_in_user_queries`](/ja/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) による制限を受けます。
+以下は、サーバー構成で定義するディスクのパラメータです。ユーザーの SQL から作成される動的な `disk(...)` 定義でも同じパラメータを使用できますが、サーバーにローカルファイルを読み取らせたり、サーバー自身の権限で動作させたりする認証情報パラメータは使用できません。`service_account_key_file` は常に拒否されます (秘密鍵をインラインで渡すには `service_account_key` を使用してください)。`service_account_key`、`google_adc_client_id`・`google_adc_client_secret`・`google_adc_refresh_token` の 3 つの組み合わせ、および `no_sign_request` と `use_environment_credentials = 0` は使用できます。これらをいずれも含まない定義は Application Default Credentials にフォールバックし、サーバーのアイデンティティが解決される可能性があるため、[`s3_allow_server_credentials_in_user_queries`](/ja/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) による制限を受けます。
 
 | パラメーター                                                                         | 説明                                                                                                                                                                              | デフォルト値                                |
 | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |

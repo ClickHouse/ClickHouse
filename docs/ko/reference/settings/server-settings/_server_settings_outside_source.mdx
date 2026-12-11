@@ -2012,6 +2012,7 @@ ClickHouse가 [ZooKeeper](http://zookeeper.apache.org/) 클러스터와 상호 �
 | `fallback_session_lifetime.max` (optional)      | 프라이머리를 사용할 수 없을 때(로드 밸런싱) 폴백 노드에 대한 ZooKeeper 세션 수명의 최대 한도입니다. 초 단위로 설정합니다. 기본값: 6시간입니다.                                                                                                                                                                                                       |
 | `identity` (optional)                           | 요청한 znode에 접근하기 위해 ZooKeeper가 요구하는 사용자 이름과 비밀번호입니다.                                                                                                                                                                                                                                            |
 | `use_compression` (optional)                    | `true`로 설정하면 Keeper 프로토콜에서 압축을 활성화합니다.                                                                                                                                                                                                                                                         |
+| `pipelined_requests` (optional)                 | Keeper 프로토콜에서 파이프라인 요청을 활성화하여, 클라이언트가 대기열에 있는 여러 요청을 한 번의 소켓 쓰기로 전송하도록 합니다. Keeper에 `pipelined_requests` 기능 플래그가 있는 경우에만 사용됩니다. 기본값: `true`입니다.                                                                                                                                                |
 | `use_xid_64` (optional)                         | 64비트 트랜잭션 ID를 활성화합니다. 확장 트랜잭션 ID 포맷을 사용하려면 `true`로 설정합니다. 기본값: `false`입니다.                                                                                                                                                                                                                     |
 | `pass_opentelemetry_tracing_context` (optional) | Keeper 요청으로 OpenTelemetry 추적 컨텍스트를 전파하도록 활성화합니다. 활성화하면 Keeper 작업에 대한 추적 스팬이 생성되어 ClickHouse와 Keeper 전반에서 분산 추적이 가능해집니다. 자세한 내용은 [Tracing ClickHouse Keeper Requests](/ko/guides/oss/deployment-and-scaling/monitoring/opentelemetry#tracing-clickhouse-keeper-requests)를 참조하십시오. 기본값: `false`입니다. |
 
@@ -2040,15 +2041,15 @@ ClickHouse가 [ZooKeeper](http://zookeeper.apache.org/) 클러스터와 상호 �
     </node>
     <session_timeout_ms>30000</session_timeout_ms>
     <operation_timeout_ms>10000</operation_timeout_ms>
-    <!-- 선택 사항. Chroot 접미사. 해당 경로가 존재해야 합니다. -->
+    <!-- Optional. Chroot suffix. Should exist. -->
     <root>/path/to/zookeeper/node</root>
-    <!-- 선택 사항. Zookeeper digest ACL 문자열. -->
+    <!-- Optional. Zookeeper digest ACL string. -->
     <identity>user:password</identity>
     <!--<zookeeper_load_balancing>random / in_order / nearest_hostname / hostname_levenshtein_distance / first_or_random / round_robin</zookeeper_load_balancing>-->
     <zookeeper_load_balancing>random</zookeeper_load_balancing>
-    <!-- 선택 사항. 64비트 트랜잭션 ID 활성화. -->
+    <!-- Optional. Enable 64-bit transaction IDs. -->
     <use_xid_64>false</use_xid_64>
-    <!-- 선택 사항. OpenTelemetry 트레이싱 컨텍스트 전파 활성화. -->
+    <!-- Optional. Enable OpenTelemetry tracing context propagation. -->
     <pass_opentelemetry_tracing_context>false</pass_opentelemetry_tracing_context>
 </zookeeper>
 ```
@@ -2057,7 +2058,7 @@ ClickHouse가 [ZooKeeper](http://zookeeper.apache.org/) 클러스터와 상호 �
 
 * [복제](/ko/reference/engines/table-engines/mergetree-family/replication)
 * [ZooKeeper 프로그래머 가이드](http://zookeeper.apache.org/doc/current/zookeeperProgrammers.html)
-* [ClickHouse와 ZooKeeper 간의 보안 통신(선택 사항)](/ko/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
+* [ClickHouse와 ZooKeeper 간 보안 통신 설정(선택 사항)](/ko/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
 
 ## use_minimalistic_part_header_in_zookeeper {#use_minimalistic_part_header_in_zookeeper}
 

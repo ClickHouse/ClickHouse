@@ -12,27 +12,66 @@ import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
 
 <BetaBadge label="Offre en version bêta" />
 
-ClickHouse Observability intègre un contrôle d’accès basé sur les rôles (RBAC) qui vous permet de définir des rôles personnalisés dotés d’autorisations à granularité fine sur les [tableaux de bord](/fr/clickstack/observability/features/dashboards/overview), les [recherches enregistrées](/fr/clickstack/observability/features/search), les sources, les [alertes](/fr/clickstack/observability/features/alerts), les webhooks et les notebooks. Les autorisations s’appliquent à deux niveaux : l’accès au niveau de la ressource (aucun accès, lecture ou gestion, par type de ressource) et, de manière facultative, des règles à granularité fine qui restreignent l’accès à des ressources individuelles par nom, étiquette ou ID. Le service est fourni avec trois rôles prédéfinis, et vous pouvez créer des rôles personnalisés adaptés aux besoins de votre équipe.
+ClickHouse Observability intègre un contrôle d’accès basé sur les rôles (RBAC) qui vous permet de définir des rôles personnalisés dotés d’autorisations à granularité fine sur les [tableaux de bord](/fr/clickstack/observability/features/dashboards/overview), les [recherches enregistrées](/fr/clickstack/observability/features/search), les sources, les [alertes](/fr/clickstack/observability/features/alerts), les webhooks et les Carnets. Les autorisations s’appliquent à deux niveaux : l’accès au niveau de la ressource (aucun accès, lecture ou gestion, par type de ressource) et, de manière facultative, des règles à granularité fine qui restreignent l’accès à des ressources individuelles par nom, étiquette ou ID. Le service est fourni avec trois rôles prédéfinis, et vous pouvez créer des rôles personnalisés adaptés aux besoins de votre équipe.
 
-## Prérequis d’accès des utilisateurs {#user-access-prerequisites}
+<Info>
+  Cette page traite à la fois des offres [ClickHouse Observability entièrement gérée et autogérée](/fr/clickstack/observability/overview#compare-the-offerings), dans lesquelles ClickHouse Cloud héberge l’interface utilisateur de ClickStack. Avec l’offre Observability autogérée, vous gérez l’ingestion et la configuration de la base de données ; elle se distingue de l’hébergement de ClickStack Open Source par vous-même.
+</Info>
 
-L’authentification au service s’effectue via ClickHouse Cloud. Les utilisateurs doivent appartenir à votre organisation ClickHouse Cloud et disposer d’un accès au service Observability. Pour la gestion des membres de l’organisation, consultez [Gérer les utilisateurs du cloud](/fr/products/cloud/guides/security/cloud-access-management/manage-cloud-users).
+## Accès Cloud et rôles Observability {#cloud-users-and-clickstack-users}
 
-Les niveaux d’accès à la Console SQL Cloud correspondent aux accès Observability de la manière suivante :
+Les utilisateurs se connectent avec leur compte ClickHouse Cloud. L’accès Cloud et les autorisations au sein d’Observability ont des finalités distinctes :
 
-| Accès à la Console SQL Cloud                         | Accès Observability                                                                                          |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| **Administrateur de la Console SQL** (accès complet) | Accès complet au service. Obligatoire pour activer les [alertes](/fr/clickstack/observability/features/alerts). |
-| **Console SQL en lecture seule** (lecture seule)     | Peut consulter les données d’observability et créer des tableaux de bord.                                    |
-| **Aucun accès**                                      | Aucun accès au service.                                                                                      |
+|                        | Console ClickHouse Cloud                                                                                   | ClickHouse Observability                                                                                                                                                                 |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Périmètre contrôlé** | Appartenance à l’organisation, accès aux services et accès aux bases de données.                           | Autorisations sur les tableaux de bord, les recherches enregistrées, les sources, les alertes, les webhooks, les Carnets et les paramètres de l’équipe.                                |
+| **Où les gérer**       | **Utilisateurs et rôles** dans la Console Cloud. C’est ici que vous invitez et supprimez des utilisateurs. | **Paramètres de l’équipe → Membres et rôles**. C’est ici que vous affectez les rôles Observability et configurez leurs autorisations.                                                    |
+| **Portée**             | Organisation et service.                                                                                   | Une seule équipe Observability. Une instance Observability entièrement gérée partage une même équipe entre ses services ; un service Observability autogéré dispose de sa propre équipe. |
 
-Ouvrez **Paramètres de l’équipe → Membres et rôles** pour afficher les membres de l’équipe et leurs rôles Observability actuels. Sélectionnez **Gérer dans la console** pour gérer les membres de l’organisation dans ClickHouse Cloud.
+### Prérequis d’accès des utilisateurs {#user-access-prerequisites}
+
+Les utilisateurs doivent appartenir à votre organisation ClickHouse Cloud et avoir accès au service ou à l’instance Observability concerné. Pour la gestion des membres de l’organisation, consultez [Gérer les utilisateurs du cloud](/fr/products/cloud/guides/security/cloud-access-management/manage-cloud-users).
+
+L’accès à la base de données est distinct de la permission d’ouvrir l’UI. Un utilisateur qui a accès au service, mais pas à la base de données, peut voir les métadonnées Observability, sans toutefois pouvoir interroger les données sous-jacentes. Un rôle Observability n’accorde pas d’accès à la base de données.
+
+Ouvrez **Paramètres de l’équipe → Membres et rôles** pour afficher les membres de l’équipe et leurs rôles Observability. Sélectionnez **Gérer dans la console** pour gérer les membres de l’organisation dans ClickHouse Cloud.
+
+### Quand les utilisateurs apparaissent {#when-users-appear}
+
+Lors de la création d&#39;une équipe, les utilisateurs de l&#39;organisation Cloud qui ont accès à son service ou à son instance Observability y sont automatiquement ajoutés. Les nouveaux membres de l&#39;organisation sont également ajoutés aux équipes concernées dès lors qu&#39;ils disposent d&#39;un accès. Ces utilisateurs n&#39;ont pas besoin d&#39;ouvrir Observability pour qu&#39;un Administrateur puisse leur affecter des rôles.
+
+Tant que le déploiement de la réconciliation de la composition des équipes n&#39;est pas terminé, des membres peuvent encore être manquants ou obsolètes dans les équipes existantes. Si un utilisateur éligible n&#39;apparaît pas, demandez-lui d&#39;ouvrir Observability, puis consultez à nouveau l&#39;onglet **Membres et rôles**. Si la liste des membres n&#39;est toujours pas à jour, contactez le [ClickHouse Support](https://clickhouse.com/support/program).
+
+### Rôles initiaux et administrateurs Cloud {#roles-are-separate}
+
+Pour les équipes qui utilisent les rôles Observability intégrés et le [rôle par défaut des nouveaux utilisateurs](#default-new-user-role) :
+
+* **Le premier utilisateur à ouvrir Observability pour une équipe en devient l’Administrateur.** Pour une instance entièrement gérée, l’ouverture d’Observability depuis n’importe lequel de ses services est prise en compte.
+* **Les utilisateurs suivants reçoivent le rôle par défaut des nouveaux utilisateurs de l’équipe**, à savoir **Membre**, sauf si un Administrateur le modifie.
+* **Un Administrateur de l’organisation Cloud n’est pas automatiquement Administrateur Observability.** Son rôle Observability peut rester Membre jusqu’à ce qu’un Administrateur Observability le modifie.
+* **La modification d’un rôle Cloud ne met pas à jour un rôle Observability existant**, et la modification d’un rôle Observability ne modifie pas les autorisations Cloud.
+
+Les rôles s’appliquent à une seule équipe : être Administrateur d’une équipe ne fait pas d’un utilisateur l’Administrateur d’une autre.
+
+Si vos administrateurs Cloud apparaissent comme Membres, un Administrateur Observability existant doit ouvrir **Paramètres de l’équipe → Membres et rôles**, cliquer sur **Modifier** à côté de chaque utilisateur et lui affecter le rôle **Administrateur**. S’il ne reste aucun Administrateur accessible, contactez [ClickHouse Support](https://clickhouse.com/support/program).
+
+### Supprimer des utilisateurs {#removing-users}
+
+[Supprimez des utilisateurs de l’organisation Cloud](/fr/products/cloud/guides/security/cloud-access-management/manage-cloud-users#remove-user) depuis la Console Cloud. Les utilisateurs supprimés ne peuvent plus se connecter à Observability. Toute modification de l’appartenance à l’organisation se répercute également sur l’appartenance aux équipes Observability.
+
+Une entrée obsolète dans **Membres et rôles** ne donne aucun accès à un utilisateur supprimé de l’organisation Cloud. Si un utilisateur supprimé figure toujours dans la liste, contactez l’assistance.
+
+<Warning>
+  **Conservez un autre Administrateur Observability**
+
+  Avant de supprimer un Administrateur Observability de l’organisation Cloud, assurez-vous qu’un autre utilisateur accessible dispose du rôle **Administrateur** dans cette équipe. Les privilèges d’administrateur Cloud ne suffisent pas, à eux seuls, à remplacer un Administrateur Observability pour les équipes dont les rôles sont assignés localement.
+</Warning>
 
 ## Rôles prédéfinis {#built-in-roles}
 
-Le service comprend trois rôles système, qui ne peuvent être ni modifiés ni supprimés. Le rôle administrateur est assigné par défaut au créateur de l’équipe.
+Le service comprend trois rôles système, qui ne peuvent être ni modifiés ni supprimés. Consultez [Rôles initiaux et administrateurs Cloud](#roles-are-separate) pour savoir comment les rôles sont attribués aux utilisateurs.
 
-| Permission                                | Administrateur | Membre | Lecture seule |
+| Permission                                | Administrateur | Membre | readonly |
 | ----------------------------------------- | :------------: | :----: | :-----------: |
 | Lire toutes les ressources                |        ✓       |    ✓   |       ✓       |
 | Gérer les tableaux de bord                |        ✓       |    ✓   |               |
@@ -40,7 +79,7 @@ Le service comprend trois rôles système, qui ne peuvent être ni modifiés ni 
 | Gérer les sources                         |        ✓       |    ✓   |               |
 | Gérer les alertes                         |        ✓       |    ✓   |               |
 | Gérer les webhooks                        |        ✓       |    ✓   |               |
-| Gérer les notebooks                       |        ✓       |    ✓   |               |
+| Gérer les Carnets                       |        ✓       |    ✓   |               |
 | Modifier les paramètres de l’équipe       |        ✓       |    ✓   |               |
 | Créer/supprimer des équipes               |        ✓       |        |               |
 | Gérer les utilisateurs et les invitations |        ✓       |        |               |
@@ -51,7 +90,13 @@ L’onglet **Membres et rôles** des **Paramètres de l’équipe** répertorie 
 
 ### Rôle par défaut des nouveaux utilisateurs {#default-new-user-role}
 
-Dans **Paramètres de l’équipe** → **Membres et rôles**, utilisez le paramètre **Rôle par défaut des nouveaux utilisateurs**, situé sous la liste des rôles, pour choisir le rôle assigné aux utilisateurs qui rejoignent automatiquement l’équipe. Si aucun rôle par défaut n’est défini, les nouveaux utilisateurs se voient attribuer le rôle **Membre**.
+Dans **Paramètres de l’équipe** → **Membres et rôles**, utilisez le paramètre **Rôle par défaut des nouveaux utilisateurs**, situé sous la liste des rôles, pour choisir le rôle assigné aux utilisateurs qui rejoignent automatiquement l’équipe. Si aucun rôle par défaut n’est défini, les nouveaux utilisateurs se voient attribuer le rôle **Membre**. Le premier utilisateur, celui qui crée l’équipe, reçoit le rôle **Administrateur**, comme décrit dans [Rôles initiaux et administrateurs Cloud](#roles-are-separate).
+
+Le rôle par défaut s’applique lorsqu’un utilisateur rejoint l’équipe, y compris lors du provisionnement automatique. Sa modification n’affecte pas les rôles des membres existants : modifiez ces derniers individuellement dans **Membres et rôles**.
+
+<Tip>
+  Si les nouveaux utilisateurs doivent disposer au départ d’un accès en lecture seule, définissez le rôle par défaut sur **readonly** avant d’en ajouter d’autres. Un administrateur pourra ensuite promouvoir individuellement certains utilisateurs.
+</Tip>
 
 ## Créer un rôle personnalisé {#creating-a-role}
 

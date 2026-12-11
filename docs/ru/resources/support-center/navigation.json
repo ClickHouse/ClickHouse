@@ -1,15 +1,15 @@
 {
   "groups": [
     {
-      "group": "Explore articles",
+      "group": "Обзор статей",
       "root": "ru/resources/support-center/home",
       "pages": []
     },
     {
-      "group": "Knowledgebase",
+      "group": "База знаний",
       "pages": [
         {
-          "group": "Performance & optimization",
+          "group": "Производительность и оптимизация",
           "pages": [
             "ru/resources/support-center/knowledge-base/performance-optimization/insert-select-settings-tuning",
             "ru/resources/support-center/knowledge-base/performance-optimization/async-vs-optimize-read-in-order",
@@ -51,7 +51,7 @@
           ]
         },
         {
-          "group": "Data import & export",
+          "group": "Импорт и экспорт данных",
           "pages": [
             "ru/resources/support-center/knowledge-base/data-import-export/achieving-atomic-inserts",
             "ru/resources/support-center/knowledge-base/data-import-export/cannot-append-data-to-parquet-format",
@@ -76,7 +76,7 @@
           ]
         },
         {
-          "group": "Configuration & settings",
+          "group": "Конфигурация и настройки",
           "pages": [
             "ru/resources/support-center/knowledge-base/configuration-settings/about-quotas-and-query-complexity",
             "ru/resources/support-center/knowledge-base/configuration-settings/alter-user-settings-exception",
@@ -91,7 +91,7 @@
           ]
         },
         {
-          "group": "Integrations & client libraries",
+          "group": "Интеграции и клиентские библиотеки",
           "pages": [
             "ru/resources/support-center/knowledge-base/integrations/node-js-example",
             "ru/resources/support-center/knowledge-base/integrations/ODBC-authentication-failed-error-using-PowerBI-CH-connector",
@@ -107,7 +107,7 @@
           ]
         },
         {
-          "group": "Troubleshooting & errors",
+          "group": "Устранение неполадок и ошибки",
           "pages": [
             "ru/resources/support-center/troubleshooting/index",
             "ru/resources/support-center/troubleshooting/troubleshooting",
@@ -150,7 +150,7 @@
           ]
         },
         {
-          "group": "Tables & schema",
+          "group": "Таблицы и схема",
           "pages": [
             "ru/resources/support-center/knowledge-base/tables-schema/add-column",
             "ru/resources/support-center/knowledge-base/tables-schema/delete-old-data",
@@ -167,7 +167,7 @@
           ]
         },
         {
-          "group": "Queries & SQL",
+          "group": "Запросы и SQL",
           "pages": [
             "ru/resources/support-center/knowledge-base/queries-sql/calculate-pi-using-sql",
             "ru/resources/support-center/knowledge-base/queries-sql/compare-resultsets",
@@ -185,11 +185,12 @@
             "ru/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
             "ru/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
             "ru/resources/support-center/knowledge-base/queries-sql/softmax-udf",
-            "ru/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column"
+            "ru/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+            "ru/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator"
           ]
         },
         {
-          "group": "Materialized views & projections",
+          "group": "Materialized view и проекции",
           "pages": [
             "ru/resources/support-center/knowledge-base/materialized-views/are-materialized-views-inserted-asynchronously",
             "ru/resources/support-center/knowledge-base/materialized-views/how-to-display-queries-using-mv",
@@ -204,7 +205,7 @@
           ]
         },
         {
-          "group": "Monitoring & debugging",
+          "group": "Мониторинг и отладка",
           "pages": [
             "ru/resources/support-center/knowledge-base/monitoring-debugging/check-query-cache-in-use",
             "ru/resources/support-center/knowledge-base/monitoring-debugging/collect-and-draw-traces",
@@ -224,7 +225,7 @@
           ]
         },
         {
-          "group": "Security & access control",
+          "group": "Безопасность и управление доступом",
           "pages": [
             "ru/resources/support-center/knowledge-base/security/check-users-roles",
             "ru/resources/support-center/knowledge-base/security/common-rbac-queries",
@@ -242,7 +243,7 @@
           ]
         },
         {
-          "group": "Data management",
+          "group": "Управление данными",
           "pages": [
             "ru/resources/support-center/knowledge-base/data-management/backing-up-a-specific-partition",
             "ru/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
@@ -258,7 +259,7 @@
           ]
         },
         {
-          "group": "Setup & installation",
+          "group": "Настройка и установка",
           "pages": [
             "ru/resources/support-center/knowledge-base/setup-installation/difference-between-official-builds-and-3rd-party",
             "ru/resources/support-center/knowledge-base/setup-installation/enabling-ssl-with-lets-encrypt",
@@ -271,11 +272,11 @@
           ]
         },
         {
-          "group": "General & FAQs",
+          "group": "Общие сведения & ЧАСТО ЗАДАВАЕМЫЕ ВОПРОСЫ",
           "pages": [
             "ru/resources/support-center/knowledge-base/general-faqs/faq-index",
             {
-              "group": "General",
+              "group": "Общие сведения",
               "pages": [
                 "ru/resources/support-center/knowledge-base/general-faqs/index",
                 "ru/resources/support-center/knowledge-base/general-faqs/columnar-database",
@@ -302,7 +303,7 @@
               ]
             },
             {
-              "group": "Use cases",
+              "group": "Сценарии использования",
               "pages": [
                 "ru/resources/support-center/knowledge-base/general-faqs/use-cases-index",
                 "ru/resources/support-center/knowledge-base/general-faqs/key-value",
@@ -312,7 +313,7 @@
               ]
             },
             {
-              "group": "Integration",
+              "group": "Интеграция",
               "pages": [
                 "ru/resources/support-center/knowledge-base/integrations/index",
                 "ru/resources/support-center/knowledge-base/data-import-export/json-import",
@@ -320,7 +321,7 @@
               ]
             },
             {
-              "group": "Operations",
+              "group": "Эксплуатация",
               "pages": [
                 "ru/resources/support-center/knowledge-base/general-faqs/operations-index",
                 "ru/resources/support-center/knowledge-base/tables-schema/delete-old-data",
@@ -332,7 +333,7 @@
           ]
         },
         {
-          "group": "Tips & tricks",
+          "group": "Советы и приёмы",
           "pages": [
             "ru/resources/support-center/tips-and-tricks/community-wisdom",
             "ru/resources/support-center/tips-and-tricks/cost-optimization",
@@ -346,5 +347,5 @@
       ]
     }
   ],
-  "item": "Knowledge base & FAQ"
+  "item": "База знаний и ЧАСТО ЗАДАВАЕМЫЕ ВОПРОСЫ"
 }

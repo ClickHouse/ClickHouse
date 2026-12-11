@@ -332,6 +332,8 @@ PrivateLink 服务已提供私有 DNS 名称，则无需使用自定义名称。
    DNS name 不是完整的网络地址。
    请根据数据源添加端口。
 
+   如果 Postgres、MySQL 或 MongoDB 数据源的证书中不包含此 DNS name，请在该 ClickPipe 的 TLS 设置中配置 `TLS Host` ([Postgres](/zh/integrations/clickpipes/postgres#optional-changing-tls-settings)、[MySQL](/zh/integrations/clickpipes/mysql#optional-changing-tls-settings)、[MongoDB](/zh/integrations/clickpipes/mongodb#optional-changing-tls-settings)) 。
+
    可在 AWS 控制台中获取 MSK connection string。
 
    要查看完整的 DNS name 列表，请前往 Cloud 服务设置。

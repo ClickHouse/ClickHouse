@@ -1072,6 +1072,22 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 
 التحقق من قيم التحقق للصفحات عند قراءة ملفات Parquet.
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "إعداد جديد: الحد الأقصى لعدد الحزم في الكتلة الواحدة التي ينتجها تنسيق الإدخال `PCAP`."}]}]} />
+
+الحد الأقصى لعدد الحزم (الصفوف) في الكتلة الواحدة التي ينتجها تنسيق الإدخال `PCAP`.
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "إعداد جديد: يتوقف تنسيق الإدخال `PCAP` عن ملء الكتلة بمجرد أن تبلغ بايتات الحزم التي يخزنها (`raw` و`payload` المنسوخ) هذا المقدار."}]}]} />
+
+يتوقف تنسيق الإدخال `PCAP` عن ملء الكتلة بمجرد أن تبلغ بايتات الحزم التي يخزنها هذا المقدار، حتى لو كان عدد الصفوف في الكتلة أقل من `input_format_pcap_max_block_size`. ويشمل هذا العدد البايتات الملتقطة لكل حزمة عند قراءة العمود `raw`، وبايتات الحمولة المنسوخة إلى العمود `payload` عند قراءته، ومن ثَمّ فهو يحدّ من حجم بيانات string في الكتلة الواحدة عند التعامل مع ملفات التقاط تحتوي على حزم كبيرة. أما عمليات القراءة التي تقتصر على أعمدة أخرى فلا تخضع لحدّ البايتات. وتعني القيمة 0 عدم وجود حدّ للبايتات.
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

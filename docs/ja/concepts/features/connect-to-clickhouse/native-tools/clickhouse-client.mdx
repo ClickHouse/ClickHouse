@@ -149,7 +149,7 @@ Vertical形式を使用するには、`--vertical` を指定するか、クエ�
 `Enter` を押すと、クエリの次の行の入力を求められます。
 クエリを実行するには、末尾をセミコロンで終えてから `Enter` を押します。
 
-ClickHouse クライアントは `replxx` (`readline` に類似) をベースにしているため、使い慣れたキーボードショートカットを利用でき、履歴も保持されます。
+ClickHouse クライアントは独自のラインエディタ (`readline` に類似) を備えているため、使い慣れたキーボードショートカットを利用でき、履歴も保持されます。
 履歴はデフォルトで `~/.clickhouse-client-history` に書き込まれます。
 
 クライアントを終了するには、`Ctrl+D` を押すか、クエリの代わりに次のいずれかを入力します。
@@ -250,13 +250,38 @@ REPL 内では、次の別名を使用できます。
 ### キーボードショートカット {#keyboard_shortcuts}
 
 * `Alt (Option) + Shift + e` - 現在のクエリをエディタで開きます。使用するエディタは環境変数 `EDITOR` で指定できます。デフォルトでは `vim` が使用されます。
+* `Alt (Option) + Shift + f` - 上記と同様ですが、クエリを整形した状態で開きます。
 * `Alt (Option) + #` - 行をコメントアウトします。
 * `Ctrl + r` - 履歴をあいまい検索します。
 
-利用可能なキーボードショートカットの一覧は [replxx](https://github.com/AmokHuginnsson/replxx/blob/1f149bf/src/replxx_impl.cxx#L262) で確認できます。
+その他のショートカットは `readline` のものです。
+
+| キー                                                   | 操作                                                                                                  |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `Ctrl + a`, `Home` / `Ctrl + e`, `End`               | 行頭 / 行末に移動します。                                                                                      |
+| `Ctrl + b`, `Left` / `Ctrl + f`, `Right`             | 1 文字移動します。                                                                                          |
+| `Alt + b`, `Ctrl + Left` / `Alt + f`, `Ctrl + Right` | 1 単語移動します。`Alt + Shift + b` は、`event_time_microseconds` の `time` のように、アンダースコアで区切られた単語の一部単位で左に移動します。 |
+| `Up` / `Down`                                        | 複数行クエリの前 / 次の行に移動します。最初 / 最後の行では、履歴内の前 / 次のクエリに移動します。                                               |
+| `Ctrl + p`, `Alt + Up` / `Ctrl + n`, `Alt + Down`    | 履歴内の前 / 次のクエリに移動します。                                                                                |
+| `Alt + <`, `Page Up` / `Alt + >`, `Page Down`        | 履歴内の最初 / 最後のクエリに移動します。                                                                              |
+| `Alt + p` / `Alt + n`                                | カーソルより前のテキストで始まる、履歴内の前 / 次のクエリに移動します。                                                               |
+| `Ctrl + t`                                           | 履歴をインクリメンタル検索します。クエリの一部を入力し、`Ctrl + r` でより古い一致を、`Ctrl + s` でより新しい一致を検索します。                          |
+| `Backspace` / `Delete`, `Ctrl + d`                   | カーソルの前 / 位置にある文字を削除します。空の行で `Ctrl + d` を押すと終了します。                                                   |
+| `Ctrl + w` / `Alt + Backspace`                       | 直前の空白文字まで / 単語の先頭まで削除します。                                                                           |
+| `Alt + d`                                            | 単語の末尾まで削除します。                                                                                       |
+| `Ctrl + u` / `Ctrl + k`                              | 行頭まで / 行末まで削除します。                                                                                   |
+| `Ctrl + y`                                           | 最後に削除したテキストを挿入します。直後に `Alt + y` を押すと、挿入したテキストがその前に削除したテキストに置き換わります。                                 |
+| `Alt + .`                                            | 直前のクエリの最後の単語を挿入します。                                                                                 |
+| `Alt + u` / `Alt + l` / `Alt + c`                    | 単語を大文字 / 小文字 / 先頭のみ大文字にします。                                                                         |
+| `Tab`                                                | 単語を補完します。`Alt + Shift + n` / `Alt + Shift + p` で候補をその場で切り替えます。                                      |
+| `Alt + Enter`                                        | 改行を挿入します。                                                                                           |
+| `Ctrl + v`                                           | 次に押したキーをそのまま挿入します (タブ文字など)。                                                                         |
+| `Insert`                                             | 挿入モードと上書きモードを切り替えます。                                                                                |
+| `Ctrl + l`                                           | 画面をクリアします。                                                                                          |
+| `Ctrl + c`                                           | 入力中の行をキャンセルします。                                                                                     |
 
 <Tip>
-  MacOS でメタキー (Option) が正しく動作するように設定するには、次の手順を実行します。
+  MacOS でメタキー (Option) が正しく動作するように設定するには、次のようにします。
 
   iTerm2: Preferences -&gt; Profile -&gt; Keys -&gt; Left Option key に移動し、Esc+ をクリックします。
 </Tip>
@@ -448,14 +473,14 @@ Type ? login to set up the AI agent, and ? fix to have it fix the error.
 
 `? fix` は、最後に入力したクエリが失敗した場合に、そのクエリを対象とします。クエリが失敗していない場合、またはその後クライアントがサーバーに再接続した場合は、`fix` は通常の質問として Assistant に渡されます。
 
-### アシスタントでできること {#ai-sql-generation-usage}
+### Assistantでできること {#ai-sql-generation-usage}
 
-質問に回答するために、アシスタントは次のツールを使用します。
+質問に回答するために、Assistantは次のツールを使用します。
 
-* **最近のクエリ** — このsessionで直近に実行したクエリが、先頭と末尾の行に切り詰めた結果およびエラーメッセージとともにアシスタントに渡されます。さらに過去のクエリは [`system.user_query_log`](/ja/reference/system-tables/user_query_log) テーブルから読み取ることができます。そのため、「私のクエリ」や「そのエラー」と言うだけで、何を指しているかをアシスタントは理解できます。
-* **スキーマの探索** — カラム名を推測するのではなく、データベースとテーブルを一覧表示し、`CREATE TABLE` ステートメントを読み取ります。外部エンジンのテーブルの認証情報は、アシスタントが参照する内容では常にマスクされます。アシスタントが実行するすべてのクエリ(確認の有無を問わず)では、sessionで有効化されている場合でも [`format_display_secrets_in_show_and_select = 0`](/ja/reference/settings/formats/format#format_display_secrets_in_show_and_select) が強制されます。この設定をクエリとともに渡せない場合(シークレットを表示する `readonly = 1` session、またはこの設定をサポートしていないサーバー)は、定義をマスクせずに表示するのではなく、ツールが実行を拒否します。`format_display_secrets_in_show_and_select` 自体を変更するアシスタントのクエリ(`SETTINGS` 句によるもの、または適用対象のステートメントと並べた `SET` によるもの)も、アシスタントに表示される結果のマスクが解除されてしまうため、同様に拒否されます。認証情報を確認するには、そのようなクエリをご自身で実行してください。確認なしで実行される操作のうち、このサーバーの外部に到達しうるのはこのステップだけであり、対象もメタデータに限られます。外部システム(`MySQL`、`PostgreSQL`、データレイクのカタログ)をバックエンドとするデータベースの `CREATE TABLE` ステートメントを読み取ると、通常のクエリと同様にテーブルが解決されるため、定義はそのシステムから取得されます。一方、一覧表示ではこのようなことは起きません。そのようなデータベースのテーブルは [`show_remote_databases_in_system_tables = 0`](/ja/reference/settings/session-settings/show#show_remote_databases_in_system_tables) および [`show_data_lake_catalogs_in_system_tables = 0`](/ja/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables) を指定して `system.tables` から読み取られるため、空として表示され、外部への接続も発生しません。ただし、これらの設定をクエリとともに渡せない場合(設定の変更を一切受け付けない `readonly = 1` session、またはこれらの設定をサポートしていないサーバー)は例外で、sessionの可視性設定がそのまま適用されます。両方のツールを無効にするには、`enable_schema_access` を `false` に設定してください。
+* **最近のクエリ** — このsessionで直近に実行したクエリが、先頭と末尾の行に切り詰めた結果およびエラーメッセージとともにAssistantに渡されます。さらに過去のクエリは [`system.user_query_log`](/ja/reference/system-tables/user_query_log) テーブルから読み取ることができます。そのため、「私のクエリ」や「そのエラー」と言うだけで、何を指しているかをAssistantは理解できます。
+* **スキーマの探索** — カラム名を推測するのではなく、データベースとテーブルを一覧表示し、`CREATE TABLE` ステートメントを読み取ります。外部エンジンのテーブルの認証情報は、Assistantが参照する内容では常にマスクされます。Assistantが実行するすべてのクエリ(確認の有無を問わず)では、sessionで有効化されている場合でも [`format_display_secrets_in_show_and_select = 0`](/ja/reference/settings/formats/format#format_display_secrets_in_show_and_select) が強制されます。この設定をクエリとともに渡せない場合(シークレットを表示する `readonly = 1` session、またはこの設定をサポートしていないサーバー)は、定義をマスクせずに表示するのではなく、ツールが実行を拒否します。`format_display_secrets_in_show_and_select` 自体を変更するAssistantのクエリ(`SETTINGS` 句によるもの、または適用対象のステートメントと並べた `SET` によるもの)も、Assistantに表示される結果のマスクが解除されてしまうため、同様に拒否されます。認証情報を確認するには、そのようなクエリをご自身で実行してください。確認なしで実行される操作のうち、このサーバーの外部に到達しうるのはこのステップだけであり、対象もメタデータに限られます。外部システム(`MySQL`、`PostgreSQL`、データレイクのカタログ)をバックエンドとするデータベースの `CREATE TABLE` ステートメントを読み取ると、通常のクエリと同様にテーブルが解決されるため、定義はそのシステムから取得されます。一方、一覧表示ではこのようなことは起きません。そのようなデータベースのテーブルは [`show_remote_databases_in_system_tables = 0`](/ja/reference/settings/session-settings/show#show_remote_databases_in_system_tables) および [`show_data_lake_catalogs_in_system_tables = 0`](/ja/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables) を指定して `system.tables` から読み取られるため、空として表示され、外部への接続も発生しません。ただし、これらの設定をクエリとともに渡せない場合(設定の変更を一切受け付けない `readonly = 1` session、またはこれらの設定をサポートしていないサーバー)は例外で、sessionの可視性設定がそのまま適用されます。両方のツールを無効にするには、`enable_schema_access` を `false` に設定してください。
 * **ドキュメント** — 組み込まれたドキュメント([`system.documentation`](/ja/operations/system-tables/documentation) テーブル)でエンティティを検索します。情報源は `help` コマンドと同じです。
-* **確認なしの読み取り専用クエリ** — `SELECT`、`SHOW`、`DESCRIBE`、`EXPLAIN`、`EXISTS` ステートメントを、`readonly = 1`、30 秒の時間制限、10 GiB のメモリ制限が課されたサンドボックス内で実行します。修飾の有無にかかわらず、通常のテーブルは読み取り可能です。まずクエリ内で指定されたすべてのテーブルのエンジンが `system.tables` と照合され、いずれもこのサーバーのデータを保持するだけのテーブルである場合に限り、確認なしでクエリが実行されます。一方、それ以上の範囲に到達しうるものには確認が必要です。具体的には、保存された定義を実行するか別の場所へリダイレクトするエンジンのテーブル(`View`、`MaterializedView`、`Dictionary`、`Merge`、`Buffer`、`Distributed`)や外部システム上のテーブル(`S3`、`URL`、`MySQL`、`Kafka` など)、外部カタログをバックエンドとするデータベース、`file`、`url`、`s3`、`remote`、`executable` などのテーブル関数、外部プロバイダーを呼び出す AI 関数、辞書ルックアップ、辞書に関するステートメント(`EXISTS DICTIONARY`、`SHOW CREATE DICTIONARY`)、読み取りが Keeper またはオブジェクトストレージに及ぶ一部の `system` テーブル(`system.zookeeper`、`system.replicas`、`system.iceberg_history` など)、さらに式を伴うカラム(`DEFAULT`、`MATERIALIZED`、`ALIAS`、`EPHEMERAL`、`TTL`)を宣言する構造を `values`、`generateRandom`、`format` に渡す場合が該当します。確認不要なクエリは、確認を求めずに表示され、ユーザーの接続上で実行されます。その結果は、ユーザーが入力したクエリの結果と同様に、`Pretty` フォーマットおよび `Vertical` の色とハイライト付きで表示されます。ただし、データに含まれるすべての制御文字は、値とカラム名のいずれにおいても可視化される(例: `ESC` を `␛` として表示)ため、データによって端末に制御シーケンスが送られることはありません。色を持たないその他のフォーマットの出力も、同様にすべての制御文字を可視化した状態で出力されます。
+* **確認なしの読み取り専用クエリ** — `SELECT`、`SHOW`、`DESCRIBE`、`EXPLAIN`、`EXISTS` ステートメントを、`readonly = 1`、30 秒の時間制限、10 GiB のメモリ制限が課されたサンドボックス内で実行します。修飾の有無にかかわらず、通常のテーブルは読み取り可能です。まずクエリ内で指定されたすべてのテーブルのエンジンが `system.tables` と照合され、いずれもこのサーバーのデータを保持するだけのテーブルである場合に限り、確認なしでクエリが実行されます。一方、それ以上の範囲に到達しうるものには確認が必要です。具体的には、保存された定義を実行するか別の場所へリダイレクトするエンジンのテーブル(`View`、`MaterializedView`、`Dictionary`、`Merge`、`Buffer`、`Distributed`)や外部システム上のテーブル(`S3`、`URL`、`MySQL`、`Kafka` など)、外部カタログをバックエンドとするデータベース、`file`、`url`、`s3`、`remote`、`executable` などのテーブル関数、外部プロバイダーを呼び出す AI 関数、辞書ルックアップ、辞書に関するステートメント(`EXISTS DICTIONARY`、`SHOW CREATE DICTIONARY`)、読み取りが Keeper またはオブジェクトストレージに及ぶ一部の `system` テーブル(`system.zookeeper`、`system.replicas`、`system.iceberg_history` など)、さらに式を伴うカラム(`DEFAULT`、`MATERIALIZED`、`ALIAS`、`EPHEMERAL`、`TTL`)を宣言する構造を `values`、`generateRandom`、`format` に渡す場合が該当します。確認不要なクエリは、確認を求めずに表示され、ユーザーの接続上で実行されます。その結果は、どのフォーマットでも、ユーザーが同じクエリを入力した場合の結果とまったく同じように端末に出力されます。
 * **確認付きの任意のクエリ** — 書き込み、DDL、`SET`、または負荷の高い読み取りクエリは、実行前に確認を求めます。クエリはプロンプトに表示されるので、内容を確認したうえで判断できます。
 
 sessionでクライアントが `log_comment` を設定できる場合、アシスタントが自ら実行するクエリ (スキーマの探索、ドキュメントのルックアップ、読み取り専用クエリ) には、クエリログ上で `log_comment = 'clickhouse-ai-agent'` というタグが付与されます。これにより、ユーザー自身が入力したクエリと区別できます。また、アシスタントがクエリログを読み取る際にも、これらのクエリは除外されます。このマーカーを設定できないsessionでは、クエリログツールは使用不可になります。ユーザーが確認したクエリは、ユーザー自身が入力した場合とまったく同じく、タグなしで実行されます。

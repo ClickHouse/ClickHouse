@@ -313,7 +313,7 @@ Para configurar nomes DNS privados personalizados:
 * Para o recurso da VPC, forneça o ARN de compartilhamento da configuração e o ID da configuração.
 * Para MSK multi-VPC, forneça o ARN do cluster e o método de autenticação usado com um endpoint criado.
 * Para o serviço de endpoint da VPC, forneça o nome do serviço.
-* Opcionalmente, forneça um DNS name [privado personalizado](#custom-private-dns).
+* Opcionalmente, forneça um nome DNS [privado personalizado](#custom-private-dns).
 
 7. Clique em `Create` e aguarde até que o endpoint privado reverso esteja pronto.
 
@@ -330,10 +330,12 @@ Para configurar nomes DNS privados personalizados:
 8. Quando o endpoint estiver pronto, você poderá usar um DNS name para se conectar à fonte de dados.
 
    Na lista de endpoints, você pode ver o DNS name do endpoint disponível.
-   Ele pode ser um DNS name provisionado internamente pelo ClickPipes, um DNS name privado fornecido por um serviço PrivateLink
-   ou um [DNS name privado personalizado](#custom-private-dns).
+   Ele pode ser um DNS name provisionado internamente pelo ClickPipes, um nome DNS privado fornecido por um serviço PrivateLink
+   ou um [nome DNS privado personalizado](#custom-private-dns).
    O DNS name não é um endereço de rede completo.
    Adicione a porta de acordo com a fonte de dados.
+
+   Se o certificado de uma fonte de dados Postgres, MySQL ou MongoDB não incluir esse DNS name, defina `TLS Host` nas configurações de TLS do ClickPipe ([Postgres](/pt-BR/integrations/clickpipes/postgres#optional-changing-tls-settings), [MySQL](/pt-BR/integrations/clickpipes/mysql#optional-changing-tls-settings), [MongoDB](/pt-BR/integrations/clickpipes/mongodb#optional-changing-tls-settings)).
 
    A string de conexão do MSK pode ser acessada no console da AWS.
 

@@ -2001,17 +2001,18 @@ PostgreSQL プロトコルでクライアントと通信するためのポート
 
 以下の設定はサブタグで構成できます。
 
-| Setting                                         | Description                                                                                                                                                                                                                                                                                  |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `node`                                          | ZooKeeper のエンドポイント。複数のエンドポイントを設定できます。例: `<node index="1"><host>example_host</host><port>2181</port></node>`。`index` 属性は、ZooKeeper クラスターへの接続を試みる際のノードの順序を指定します。                                                                                                                               |
-| `operation_timeout_ms`                          | 1 回の操作に対する最大タイムアウト (ミリ秒単位) 。                                                                                                                                                                                                                                                                 |
-| `session_timeout_ms`                            | クライアントセッションの最大タイムアウト (ミリ秒単位) 。                                                                                                                                                                                                                                                               |
-| `root` (optional)                               | ClickHouse サーバーが使用する znode のルートとなる znode。                                                                                                                                                                                                                                                    |
-| `fallback_session_lifetime.min` (optional)      | プライマリが利用できない場合に fallback ノードへ接続する ZooKeeper セッションの存続期間の最小値 (ロードバランシング) 。秒単位で設定します。デフォルト: 3 時間。                                                                                                                                                                                               |
-| `fallback_session_lifetime.max` (optional)      | プライマリが利用できない場合に fallback ノードへ接続する ZooKeeper セッションの存続期間の最大値 (ロードバランシング) 。秒単位で設定します。デフォルト: 6 時間。                                                                                                                                                                                               |
-| `identity` (optional)                           | 要求された znode にアクセスするために ZooKeeper が要求するユーザー名とパスワード。                                                                                                                                                                                                                                           |
-| `use_compression` (optional)                    | `true` に設定すると、Keeper プロトコルで圧縮を有効にします。                                                                                                                                                                                                                                                        |
-| `use_xid_64` (optional)                         | 64 ビットのトランザクション ID を有効にします。拡張トランザクション ID フォーマットを有効にするには `true` を設定します。デフォルト: `false`。                                                                                                                                                                                                        |
+| Setting                                         | Description                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node`                                          | ZooKeeper のエンドポイント。複数のエンドポイントを設定できます。例: `<node index="1"><host>example_host</host><port>2181</port></node>`。`index` 属性は、ZooKeeper クラスターへの接続を試みる際のノードの順序を指定します。                                                                                                                                  |
+| `operation_timeout_ms`                          | 1 回の操作に対する最大タイムアウト (ミリ秒単位) 。                                                                                                                                                                                                                                                                    |
+| `session_timeout_ms`                            | クライアントセッションの最大タイムアウト (ミリ秒単位) 。                                                                                                                                                                                                                                                                  |
+| `root` (optional)                               | ClickHouse サーバーが使用する znode のルートとなる znode。                                                                                                                                                                                                                                                       |
+| `fallback_session_lifetime.min` (optional)      | プライマリが利用できない場合に fallback ノードへ接続する ZooKeeper セッションの存続期間の最小値 (ロードバランシング) 。秒単位で設定します。デフォルト: 3 時間。                                                                                                                                                                                                  |
+| `fallback_session_lifetime.max` (optional)      | プライマリが利用できない場合に fallback ノードへ接続する ZooKeeper セッションの存続期間の最大値 (ロードバランシング) 。秒単位で設定します。デフォルト: 6 時間。                                                                                                                                                                                                  |
+| `identity` (optional)                           | 要求された znode にアクセスするために ZooKeeper が要求するユーザー名とパスワード。                                                                                                                                                                                                                                              |
+| `use_compression` (optional)                    | `true` に設定すると、Keeper プロトコルで圧縮を有効にします。                                                                                                                                                                                                                                                           |
+| `pipelined_requests` (optional)                 | Keeper プロトコルでパイプライン化されたリクエストを有効にし、クライアントがキュー内の複数のリクエストを 1 回のソケット書き込みでまとめて送信できるようにします。Keeper が `pipelined_requests` 機能フラグをサポートしている場合にのみ使用されます。デフォルト: `true`。                                                                                                                                     |
+| `use_xid_64` (optional)                         | 64 ビットのトランザクション ID を有効にします。拡張トランザクション ID フォーマットを有効にするには `true` を設定します。デフォルト: `false`。                                                                                                                                                                                                           |
 | `pass_opentelemetry_tracing_context` (optional) | Keeper リクエストへの OpenTelemetry トレーシングコンテキストの伝播を有効にします。有効にすると、Keeper 操作の span が作成され、ClickHouse と Keeper をまたぐ分散トレーシングが可能になります。詳細は [Tracing ClickHouse Keeper Requests](/ja/guides/oss/deployment-and-scaling/monitoring/opentelemetry#tracing-clickhouse-keeper-requests) を参照してください。デフォルト: `false`。 |
 
 さらに、ZooKeeper ノードの選択アルゴリズムを指定できる `zookeeper_load_balancing` 設定 (任意) もあります。
@@ -2039,15 +2040,15 @@ PostgreSQL プロトコルでクライアントと通信するためのポート
     </node>
     <session_timeout_ms>30000</session_timeout_ms>
     <operation_timeout_ms>10000</operation_timeout_ms>
-    <!-- オプション。Chrootの接尾辞。事前に存在している必要があります。 -->
+    <!-- Optional. Chroot suffix. Should exist. -->
     <root>/path/to/zookeeper/node</root>
-    <!-- オプション。ZooKeeperのダイジェストACL文字列。 -->
+    <!-- Optional. Zookeeper digest ACL string. -->
     <identity>user:password</identity>
     <!--<zookeeper_load_balancing>random / in_order / nearest_hostname / hostname_levenshtein_distance / first_or_random / round_robin</zookeeper_load_balancing>-->
     <zookeeper_load_balancing>random</zookeeper_load_balancing>
-    <!-- オプション。64ビットトランザクションIDを有効にします。 -->
+    <!-- Optional. Enable 64-bit transaction IDs. -->
     <use_xid_64>false</use_xid_64>
-    <!-- オプション。OpenTelemetryトレーシングコンテキストの伝播を有効にします。 -->
+    <!-- Optional. Enable OpenTelemetry tracing context propagation. -->
     <pass_opentelemetry_tracing_context>false</pass_opentelemetry_tracing_context>
 </zookeeper>
 ```
@@ -2056,7 +2057,7 @@ PostgreSQL プロトコルでクライアントと通信するためのポート
 
 * [レプリケーション](/ja/reference/engines/table-engines/mergetree-family/replication)
 * [ZooKeeper プログラマーズガイド](http://zookeeper.apache.org/doc/current/zookeeperProgrammers.html)
-* [ClickHouse と ZooKeeper 間のオプションのセキュアな通信](/ja/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
+* [ClickHouse と Zookeeper 間の通信の保護 (任意)](/ja/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
 
 ## use_minimalistic_part_header_in_zookeeper {#use_minimalistic_part_header_in_zookeeper}
 

@@ -42,14 +42,14 @@ ClickHouse CLI(`clickhousectl`, 별칭 `chctl`)는 로컬 ClickHouse 버전을 �
     ```
 
     <Accordion title="기타 설치 방법">
-      | 도구                               | 명령                              |
-      | -------------------------------- | ------------------------------- |
-      | npm                              | `npm install -g clickhousectl`  |
-      | uv                               | `uv tool install clickhousectl` |
-      | pipx                             | `pipx install clickhousectl`    |
-      | pip                              | `pip install clickhousectl`     |
-      | cargo-binstall                   | `cargo binstall clickhousectl`  |
-      | Cargo, 소스 코드로부터 빌드(Rust 1.94.1+) | `cargo install clickhousectl`   |
+      | 도구                               | 명령                                                    |
+      | -------------------------------- | ----------------------------------------------------- |
+      | npm                              | `npm install -g clickhousectl` 또는 `npx clickhousectl` |
+      | uv                               | `uv tool install clickhousectl`                       |
+      | pipx                             | `pipx install clickhousectl`                          |
+      | pip                              | `pip install clickhousectl`                           |
+      | cargo-binstall                   | `cargo binstall clickhousectl`                        |
+      | Cargo, 소스 코드로부터 빌드(Rust 1.94.1+) | `cargo install clickhousectl`                         |
 
       `chctl` 별칭은 설치 스크립트 또는 npm으로 설치한 경우에만 생성됩니다.
     </Accordion>
@@ -61,8 +61,9 @@ ClickHouse CLI(`clickhousectl`, 별칭 `chctl`)는 로컬 ClickHouse 버전을 �
     clickhousectl update
     ```
 
-    `update`는 스크립트, 직접 다운로드 또는 Cargo로 설치한 경우 기존 설치를 새 버전으로 대체합니다. npm, uv,
-    pipx, pip로 설치한 경우에는 직접 업데이트하는 대신 실행해야 할 패키지 매니저 명령을 출력합니다.
+    `update`는 스크립트, 직접 다운로드 또는 Cargo로 설치한 경우 다운로드한 아카이브를 릴리스의 `SHA256SUMS`와 대조하여 검증한 후
+    기존 설치를 새 버전으로 대체합니다. npm, uv, pipx, pip로
+    설치한 경우에는 직접 업데이트하는 대신 실행해야 할 패키지 매니저 명령을 출력합니다.
   </Step>
 
   <Step title="ClickHouse 설치" id="cli-install-clickhouse">
@@ -207,12 +208,17 @@ ClickHouse CLI(`clickhousectl`, 별칭 `chctl`)는 로컬 ClickHouse 버전을 �
   ```
 
 * **ClickHouse Cloud에 연결하기.** 계정을 새로 만들거나 기존 계정으로
-  로그인하십시오. 브라우저 로그인은 읽기 전용이므로 Cloud 리소스를 생성하거나 변경하려면
-  API Key가 필요합니다. `clickhousectl cloud auth login --interactive`를 실행하면 API Key를 입력하라는 메시지가 표시됩니다.
+  로그인한 후 조직을 선택하십시오(모든 Cloud 명령에는 `--org` 또는 고정된
+  조직이 필요합니다). 브라우저 로그인은 읽기 전용이므로 쓰기 작업이나 API Key 전용
+  명령(예: `cloud clickstack`)을 사용하려면 `clickhousectl cloud access request --purpose "..."`로
+  유효 기간이 짧고 범위가 제한된 키를 요청하거나, `clickhousectl cloud auth login --interactive`로 기존 API
+  Key를 저장하십시오.
 
   ```bash
   clickhousectl cloud auth signup
   clickhousectl cloud auth login
+  clickhousectl cloud org list
+  clickhousectl cloud use --org <ID_OR_NAME>
   ```
 
 * **CLI의 다른 기능 알아보기.** [clickhousectl 참고 문서](/ko/concepts/features/interfaces/cli)를 확인하거나

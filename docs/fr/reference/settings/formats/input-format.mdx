@@ -1072,6 +1072,22 @@ Ajustement mineur de la lecture des pages d’un fichier Parquet lorsqu’aucun 
 
 Vérifie les sommes de contrôle des pages à la lecture des fichiers Parquet.
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Nouveau paramètre : nombre maximal de paquets par bloc produit par le format d’entrée `PCAP`."}]}]} />
+
+Nombre maximal de paquets (lignes) par bloc produit par le format d’entrée `PCAP`.
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "Nouveau paramètre : le format d’entrée `PCAP` cesse de remplir un bloc dès que les octets de paquets qu’il stocke (`raw` et le `payload` copié) atteignent cette valeur."}]}]} />
+
+Le format d’entrée `PCAP` cesse de remplir un bloc dès que les octets de paquets qu’il stocke atteignent cette valeur, même si le bloc contient moins de `input_format_pcap_max_block_size` lignes. Le décompte inclut les octets capturés de chaque paquet lorsque la colonne `raw` est lue, ainsi que les octets de charge utile copiés dans la colonne `payload` lorsque celle-ci est lue ; il borne ainsi le volume de données de type string d’un bloc pour les captures comportant des paquets volumineux. Les lectures portant uniquement sur d’autres colonnes ne sont pas limitées en octets. La valeur 0 désactive la limite en octets.
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

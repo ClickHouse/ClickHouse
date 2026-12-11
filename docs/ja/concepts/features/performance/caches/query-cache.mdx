@@ -88,14 +88,14 @@ query cacheから読み取られたかを示します。システムテーブル
 query cacheは ClickHouseサーバープロセスごとに 1 つ存在します。ただし、キャッシュ結果はデフォルトではユーザー間で共有されません。これは
 変更できます ([共有エントリ](#shared-entries)を参照) が、セキュリティ上の理由から推奨されません。
 
-クエリ結果は、クエリキャッシュ内でそのクエリの [Abstract Syntax Tree (AST)](https://en.wikipedia.org/wiki/Abstract_syntax_tree) によって参照されます。
+クエリ結果は、query cache内でそのクエリの [Abstract Syntax Tree (AST)](https://en.wikipedia.org/wiki/Abstract_syntax_tree) によって参照されます。
 つまり、キャッシュでは大文字・小文字は区別されず、たとえば `SELECT 1` と `select 1` は同じクエリとして扱われます。
-マッチングをより自然にするため、クエリキャッシュおよび[出力フォーマット](/ja/reference/settings/formats))に関連するクエリレベルの設定はすべて
+マッチングをより自然にするため、query cacheおよび[出力フォーマット](/ja/reference/settings/formats))に関連するクエリレベルの設定はすべて
 AST から除去されます。
 
-例外またはユーザーによるキャンセルによってクエリが中断された場合、クエリキャッシュにエントリは書き込まれません。
+例外またはユーザーによるキャンセルによってクエリが中断された場合、query cacheにエントリは書き込まれません。
 
-クエリキャッシュのサイズ (バイト単位)、cache エントリの最大数、および個々の cache エントリの最大サイズ (バイト単位および
+query cacheのサイズ (バイト単位)、cache エントリの最大数、および個々の cache エントリの最大サイズ (バイト単位および
 レコード数) は、各種[サーバー設定オプション](/ja/reference/settings/server-settings/settings/query#query_cache)で設定できます。
 
 ```xml
@@ -109,8 +109,8 @@ AST から除去されます。
 
 [設定プロファイル](/ja/concepts/features/configuration/settings/settings-profiles) と [設定の
 制約](/ja/concepts/features/configuration/settings/constraints-on-settings) を使用して、個々のユーザーによる cache の使用量を制限することもできます。具体的には、ユーザーが
-インメモリのクエリキャッシュ内で割り当て可能なメモリの最大量 (バイト単位) と、保存できるクエリ結果の最大数を制限できます (これらの制限は [ディスク上の
-クエリキャッシュ](#query-cache-on-disk) には適用されません)。そのためには、まず
+インメモリのquery cache内で割り当て可能なメモリの最大量 (バイト単位) と、保存できるクエリ結果の最大数を制限できます (これらの制限は [ディスク上の
+query cache](#query-cache-on-disk) には適用されません)。そのためには、まず
 `users.xml` のユーザープロファイルに
 [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/ja/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) と
 [query&#95;cache&#95;max&#95;entries](/ja/reference/settings/session-settings/query-cache#query_cache_max_entries) の設定を追加し、その後、両方の設定を
@@ -148,22 +148,34 @@ SETTINGS use_query_cache = true, query_cache_min_query_duration = 5000;
 クエリの実行時間が 5 秒を超えた場合にのみキャッシュされます。また、結果が
 キャッシュされるまでにクエリを何回実行する必要があるかを指定することもできます。その場合は設定 [query&#95;cache&#95;min&#95;query&#95;runs](/ja/reference/settings/session-settings/query-cache#query_cache_min_query_runs) を使用します。
 
-クエリキャッシュ内のエントリは、一定時間 (time-to-live) が経過すると古くなります。デフォルトでは、この期間は 60 秒ですが、設定 [query&#95;cache&#95;ttl](/ja/reference/settings/session-settings/query-cache#query_cache_ttl) を使用して、セッション、プロファイル、またはクエリのレベルで別の
-値を指定できます。クエリ
-キャッシュではエントリは「遅延的に」削除されます。つまり、エントリが古くなっても、すぐにキャッシュから削除されるわけではありません。代わりに、新しいエントリを
-クエリキャッシュに挿入しようとすると、データベースは新しいエントリのためにキャッシュに十分な空き領域があるかどうかを確認します。そうでない
-場合、データベースは古くなったすべてのエントリの削除を試みます。それでもキャッシュに十分な空き領域がない場合は、新しいエントリは挿入されません。
+query cache内のエントリは、一定時間 (time-to-live) が経過すると古くなります。デフォルトでは、この期間は 60 秒ですが、設定 [query&#95;cache&#95;ttl](/ja/reference/settings/session-settings/query-cache#query_cache_ttl) を使用して、セッション、プロファイル、またはクエリのレベルで別の
+値を指定できます。query
+cacheではエントリは「遅延的に」削除されます。つまり、エントリが古くなっても、すぐにキャッシュから削除されるわけではありません。代わりに、新しいエントリを
+query cacheに挿入しようとすると、データベースは新しいエントリのためにキャッシュに十分な空き領域があるかどうかを確認します。そうでない
+場合、データベースは古くなったすべてのエントリを削除します。それでもキャッシュに十分な空き領域がない場合、データベースは新しいエントリが収まるまで、まだ古くなっていない
+エントリを、最も長い間使用されていないもの (書き込みも読み取りも最も長い間行われていないエントリ) から順に追い出します。つまり、time-to-live はエントリがいつ無効になるかを決め、使用の新しさはキャッシュが満杯になったときにどの有効なエントリを
+削除するかを決めます。その結果、time-to-live の長いキャッシュでは、実際に繰り返し実行されるクエリの結果が保持され、
+再実行されないクエリの結果はいずれ追い出されます。
 
-クエリが HTTP 経由で実行される場合、ClickHouse は `Age` および `Expires` ヘッダーに、キャッシュされたエントリの経過時間 (秒単位) と有効期限のタイムスタンプを設定します。
+ユーザーごとの制限である [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/ja/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) と
+[query&#95;cache&#95;max&#95;entries](/ja/reference/settings/session-settings/query-cache#query_cache_max_entries) も同様に機能します。新しいエントリが
+ユーザーの制限を超える場合、データベースはまず古くなったエントリをすべて削除し、その後、そのユーザーのエントリのうち最も長く使われていないものから追い出します。
+他のユーザーのエントリが追い出されるのは、query cache全体が満杯になった場合のみです。
 
-クエリキャッシュ内のエントリは、デフォルトで圧縮されています。これにより、クエリキャッシュへの書き込み / 読み取りは遅くなるものの、全体的なメモリ消費量は削減されます
-。圧縮を無効にするには、設定 [query&#95;cache&#95;compress&#95;entries](/ja/reference/settings/session-settings/query-cache#query_cache_compress_entries) を使用します。
+決して収まらないクエリ結果、すなわちquery cacheのサイズ (`max_size_in_bytes`) またはユーザーの制限
+(`query_cache_max_size_in_bytes`) より大きいクエリ結果はキャッシュされず、そのために他のエントリが追い出されることもありません。
+
+クエリが HTTP 経由で実行された場合、ClickHouse はキャッシュされたエントリの経過時間 (秒単位) と有効期限のタイムスタンプを
+`Age` ヘッダーと `Expires` ヘッダーに設定します。
+
+query cache内のエントリはデフォルトで圧縮されます。これにより、query cacheへの書き込みおよびquery cacheからの読み取りが遅くなる代わりに、
+全体的なメモリ消費量が削減されます。圧縮を無効化するには、設定 [query&#95;cache&#95;compress&#95;entries](/ja/reference/settings/session-settings/query-cache#query_cache_compress_entries) を使用します。
 
 同じクエリに対して複数の結果をキャッシュしておくことが有用な場合があります。これは、
-クエリキャッシュの cache エントリに対するラベル (またはネームスペース) として機能する設定 [query&#95;cache&#95;tag](/ja/reference/settings/session-settings/query-cache#query_cache_tag) を使うことで実現できます。クエリキャッシュは、
+query cacheの cache エントリに対するラベル (またはネームスペース) として機能する設定 [query&#95;cache&#95;tag](/ja/reference/settings/session-settings/query-cache#query_cache_tag) を使うことで実現できます。query cacheは、
 同じクエリであってもタグが異なる結果は別のものとして扱います。
 
-同じクエリに対して 3 つの異なるクエリキャッシュの cache エントリを作成する例:
+同じクエリに対して 3 つの異なるquery cacheの cache エントリを作成する例:
 
 ```sql
 SELECT 1 SETTINGS use_query_cache = true; -- query_cache_tag is implicitly '' (empty string)
@@ -171,7 +183,7 @@ SELECT 1 SETTINGS use_query_cache = true, query_cache_tag = 'tag 1';
 SELECT 1 SETTINGS use_query_cache = true, query_cache_tag = 'tag 2';
 ```
 
-クエリキャッシュからタグ `tag` の付いたエントリのみを削除するには、ステートメント `SYSTEM CLEAR QUERY CACHE TAG 'tag'` を使用します。
+query cacheからタグ `tag` の付いたエントリのみを削除するには、ステートメント `SYSTEM CLEAR QUERY CACHE TAG 'tag'` を使用します。
 
 ## サブクエリのキャッシュ {#subquery-caching}
 

@@ -16,9 +16,9 @@ Con `clickhousectl` puede:
 * Crear, configurar, escalar, respaldar y consultar servicios de ClickHouse Cloud
 * Crear, supervisar, configurar y restaurar servicios de [ClickHouse Managed Postgres](/es/products/managed-postgres/overview)
 * Crear y operar ClickPipes desde almacenamiento de objetos, Kafka, Kinesis, Pub/Sub, Postgres, MySQL, MongoDB y BigQuery
-* Administrar fuentes, dashboards, alertas, webhooks, búsquedas guardadas y roles en un servicio de [Self-managed ClickHouse Observability](/es/clickstack/self-configured/deployment/managed)
+* Administrar fuentes, dashboards, alertas, webhooks, búsquedas guardadas, roles y aplicaciones (Beta) en un servicio de [Self-managed ClickHouse Observability](/es/clickstack/self-configured/deployment/managed)
 * Desarrollar UDF ejecutables localmente y desplegarlas en ClickHouse Cloud
-* Administrar los miembros de la organización, las invitaciones, las claves de API y los roles
+* Solicitar API keys con alcance específico, de corta duración y aprobadas desde el navegador (`cloud access`), y administrar los miembros de la organización, las invitaciones, las claves de API y los roles
 * Instalar las ClickHouse agent skills oficiales en agentes de programación
 
 Esta página muestra ejemplos representativos. `clickhousectl <command> --help` es la referencia de autoridad para todos los comandos y parámetros. La ayuda de la mayoría de los comandos termina con un bloque `CONTEXT FOR AGENTS`; en los comandos de Cloud, también enumera los permisos de clave de API que requieren. Para ver tutoriales paso a paso, siga los enlaces a las guías de cada sección. Para obtener una descripción general centrada en Cloud, consulte [CLI de ClickHouse](/es/products/cloud/features/cli).
@@ -35,16 +35,16 @@ El script instala `~/.local/bin/clickhousectl` y crea el alias `chctl`. Asegúre
 
 También puede instalarlo con un gestor de paquetes:
 
-| Herramienta                                      | Comando                         |
-| ------------------------------------------------ | ------------------------------- |
-| npm                                              | `npm install -g clickhousectl`  |
-| uv                                               | `uv tool install clickhousectl` |
-| pipx                                             | `pipx install clickhousectl`    |
-| pip                                              | `pip install clickhousectl`     |
-| cargo-binstall                                   | `cargo binstall clickhousectl`  |
-| Cargo, a partir del código fuente (Rust 1.94.1+) | `cargo install clickhousectl`   |
+| Herramienta                                      | Comando                                              |
+| ------------------------------------------------ | ---------------------------------------------------- |
+| npm                                              | `npm install -g clickhousectl` o `npx clickhousectl` |
+| uv                                               | `uv tool install clickhousectl`                      |
+| pipx                                             | `pipx install clickhousectl`                         |
+| pip                                              | `pip install clickhousectl`                          |
+| cargo-binstall                                   | `cargo binstall clickhousectl`                       |
+| Cargo, a partir del código fuente (Rust 1.94.1+) | `cargo install clickhousectl`                        |
 
-Solo el script de instalación y npm crean el alias `chctl`. Para actualizar una instalación existente, ejecute `clickhousectl update` (consulte [Autoactualización](#self-update)); en las instalaciones realizadas con npm, uv, pipx y pip, el comando muestra en su lugar el comando de actualización correspondiente del gestor de paquetes.
+Solo el script de instalación y npm crean el alias `chctl`. Para actualizar una instalación existente, ejecute `clickhousectl update` (consulte [Autoactualización](#self-update)); en las instalaciones realizadas con npm, uv, pipx y pip, el comando muestra en su lugar el comando de actualización correspondiente del gestor de paquetes. Tanto el script de instalación como `update` verifican cada archivo descargado comparándolo con el `SHA256SUMS` de la versión de GitHub; consulte [verificación de versiones](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/install-verification.md) para verificar manualmente un archivo o la atestación de procedencia del build de GitHub.
 
 ### Autocompletado en el shell {#shell-completions}
 
@@ -56,16 +56,16 @@ eval "$(clickhousectl completions zsh)"    # ~/.zshrc, after compinit
 clickhousectl completions fish | source    # ~/.config/fish/config.fish
 ```
 
-El autocompletado ejecuta la CLI instalada cada vez que se pulsa Tab, por lo que sigue actualizado tras ejecutar `update`.
+El autocompletado ejecuta la CLI instalada sin conexión cada vez que se pulsa Tab, sigue actualizado tras ejecutar `update` y no registra telemetría.
 
 ## Requisitos {#requirements}
 
 * Docker, solo para Postgres local
-* Para los comandos de Cloud, una cuenta de [ClickHouse Cloud](https://clickhouse.com/cloud). Los comandos de lectura funcionan con OAuth basado en navegador (`cloud auth login`). Para crear o modificar recursos, se necesita una [clave de API](/es/products/cloud/features/admin-features/api/openapi). Consulte [Autenticación](#authentication).
+* Para los comandos de Cloud, una cuenta de [ClickHouse Cloud](https://clickhouse.com/cloud). El OAuth basado en navegador (`cloud auth login`) funciona para la mayoría de los comandos de lectura (excepto las [rutas que solo admiten clave de API](#credential-precedence)). Para crear o modificar recursos, así como para llamar a rutas que solo admiten clave de API, se necesita una clave de corta duración y alcance limitado (`cloud access request`) o una [clave de API](/es/products/cloud/features/admin-features/api/openapi) estática. Consulte [Autenticación](#authentication).
 
 ## Local {#local}
 
-Un directorio que contiene `.clickhouse/` es la raíz de un proyecto, del mismo modo que un directorio que contiene `.git/` lo es para Git. Los comandos locales usan la raíz más cercana, ya sea en el directorio actual o en uno superior, por lo que funcionan desde cualquier subdirectorio del proyecto; fuera de un proyecto, usan el directorio actual. Establezca `CLICKHOUSECTL_PROJECT_DIR` para indicar explícitamente la raíz del proyecto, por ejemplo, en un script o en una tarea de CI. Cada proyecto guarda los datos de su servidor en `.clickhouse/`, mientras que los binarios de ClickHouse se comparten globalmente en `~/.clickhouse/`. Consulte la [guía de desarrollo local](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/local-development.md) para ver el flujo de trabajo completo.
+Un directorio que contiene `.clickhouse/` es la raíz de un proyecto, del mismo modo que un directorio que contiene `.git/` lo es para Git. Los comandos locales usan el directorio `.clickhouse/` válido más cercano, ya sea en el directorio actual o en uno superior (ignorando `$HOME`), por lo que funcionan desde cualquier subdirectorio del proyecto; fuera de un proyecto, usan el directorio actual. Establezca `CLICKHOUSECTL_PROJECT_DIR` para indicar explícitamente la raíz del proyecto, por ejemplo, en un script o en una tarea de CI. Cada proyecto guarda los datos de su servidor en `.clickhouse/`, mientras que los binarios de ClickHouse se comparten globalmente en `~/.clickhouse/`. Consulte la [guía de desarrollo local](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/local-development.md) para ver el flujo de trabajo completo.
 
 ### Instalación y selección de versiones {#installing-versions}
 
@@ -117,7 +117,7 @@ clickhousectl local clickhouse stop-all                     # Stop every ClickHo
 clickhousectl local clickhouse remove dev                   # Permanently delete a stopped server's data
 ```
 
-`local ch` es la abreviatura de `local clickhouse`, y el nombre anterior `local server` sigue funcionando como alias. Cada servidor con nombre tiene sus propios datos en `.clickhouse/servers/<name>/data/`, que se conservan al detenerlo para el siguiente inicio. Al iniciar un servidor sin indicar un nombre, se utiliza `default`; si `default` ya está en ejecución, se genera un nombre nuevo. Los puertos predeterminados son HTTP 8123 y TCP 9000; si están ocupados, se asignan puertos libres.
+`local ch` es la abreviatura de `local clickhouse`. Cada servidor con nombre tiene sus propios datos en `.clickhouse/servers/<name>/data/`, que se conservan al detenerlo para el siguiente inicio. Al iniciar un servidor sin indicar un nombre, se utiliza `default`; si `default` ya está en ejecución, se genera un nombre nuevo. Los puertos predeterminados son HTTP 8123 y TCP 9000; si están ocupados, se asignan puertos libres.
 
 Los comandos que actúan sobre un servidor existente (`stop`, `client`, `dotenv`, `local client` y `local udf --server`) seleccionan `default` cuando se omite el nombre o, en su defecto, el único servidor del proyecto que utiliza ese motor. Si hay varios servidores y ninguno se llama `default`, fallan con `server_selection_required` y muestran los nombres. `remove` nunca elige por su cuenta: sin un nombre, solo elimina `default`. Los scripts deben pasar los nombres explícitamente.
 
@@ -210,14 +210,15 @@ Todos los comandos, salvo `init`, aceptan `--server <name>`; si no se indica, la
 
 ## Autenticación {#authentication}
 
-Los comandos de Cloud usan uno de estos dos tipos de credencial:
+Los comandos de Cloud usan uno de tres modos de credencial:
 
-| Credencial                | Capacidades                                                                                                                          | Almacenamiento                                                                                                    |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| OAuth basado en navegador | Tu identidad de usuario: operaciones de Cloud de solo lectura y SQL de solo lectura en todas las organizaciones a las que perteneces | `~/.clickhouse/tokens.json`, global y compartido entre proyectos                                                  |
-| Clave de API              | Limitada a una sola organización; las lecturas y escrituras dependen de los roles de la clave                                        | `.clickhouse/credentials.json` en la raíz del proyecto cuando se guarda; se detecta desde cualquier subdirectorio |
+| Credencial                                              | Capacidades                                                                                                                                                                                                 | Almacenamiento                                                             |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| OAuth basado en navegador                               | Su identity de usuario: operaciones de Cloud de solo lectura (excepto las [rutas exclusivas de clave de API](#credential-precedence)) y SQL de solo lectura en todas las organizaciones a las que pertenece | `~/.clickhouse/tokens.json`, global y compartido entre proyectos           |
+| API key con alcance específico (`cloud access request`) | Lecturas y escrituras de corta duración, aprobadas desde el navegador y limitadas a la organización                                                                                                         | `.clickhouse/credentials.json` en la raíz del proyecto                     |
+| Clave de API estática                                   | Limitada a la organización; las lecturas y escrituras dependen de los roles de la clave                                                                                                                     | `.clickhouse/credentials.json`, variables de entorno, `.env` o parámetros |
 
-Si aún no tienes una cuenta de ClickHouse Cloud, `clickhousectl cloud auth signup` abre la página de registro en tu navegador.
+Si aún no tiene una cuenta de ClickHouse Cloud, `clickhousectl cloud auth signup` abre la página de registro en su navegador.
 
 ### Inicio de sesión con OAuth {#oauth-login}
 
@@ -228,8 +229,24 @@ clickhousectl cloud auth login
 Esto abre el navegador para iniciar el flujo de autorización de dispositivo de OAuth. Los tokens se guardan de forma global en `~/.clickhouse/tokens.json` y se renuevan automáticamente.
 
 <Note>
-  OAuth es de **solo lectura**. Para crear o modificar recursos, inicie sesión con una [clave de API](#api-key).
+  OAuth es de **solo lectura**, y las rutas que solo admiten clave de API (`cloud clickstack`, `cloud org notifications`, `cloud org byoc` y `cloud member notification-settings`) rechazan OAuth antes de enviar ninguna solicitud (código de salida 4). Para crear o modificar recursos, o para invocar esas rutas, [solicite acceso de escritura con alcance limitado](#access-request) o configure una [clave de API estática](#api-key).
 </Note>
+
+### Solicitar acceso de escritura con alcance limitado {#access-request}
+
+`cloud access` permite que una persona o un agente de programación obtenga, mediante OAuth, una clave de API de corta duración aprobada desde el navegador, sin tener que gestionar secretos de larga duración:
+
+```bash
+clickhousectl cloud access roles
+clickhousectl cloud access roles --policies --json
+clickhousectl cloud access request --purpose "Create analytics service"
+clickhousectl cloud access request \
+  --perms role:<role-uuid> --key-name agent-key --purpose "CI deploy" --json
+```
+
+`cloud access roles` lista los roles de organización asignables, ordenados de menor a mayor cantidad de permisos de escritura (`--policies` añade las políticas ALLOW/DENY completas y las etiquetas SQL). `cloud access request` inicia un servidor local de bucle de retorno PKCE, abre la URL de aprobación en el navegador y la imprime en stderr (incluso con `--json`), y guarda la clave y el secreto aprobados en `.clickhouse/credentials.json` sin mostrar el secreto.
+
+`cloud access` siempre usa OAuth (e ignora las claves de API guardadas) y determina la organización a partir de `--org` o de la organización fijada en el proyecto con `cloud use`. De forma predeterminada, la aprobación espera hasta `120` segundos (`--timeout-seconds` o `CLICKHOUSE_CLOUD_ACCESS_TIMEOUT_SECONDS`; en el servidor, el plazo límite de una solicitud pendiente es de 10 minutos). Cuando una clave concedida caduca, los comandos de Cloud terminan con el código 4 (`auth_required`) antes de enviar ninguna solicitud e imprimen los comandos de recuperación; una respuesta `FORBIDDEN` sin más detalles obtenida con una clave concedida incluye diagnósticos basados en los permisos que indican los roles activos.
 
 ### Clave de API {#api-key}
 
@@ -255,13 +272,13 @@ Durante el desarrollo, la CLI también lee estas variables de un archivo `.env` 
 
 ```bash
 clickhousectl cloud auth whoami          # Verify the active credentials and show the orgs they reach
-clickhousectl cloud auth status          # Show configured sources and which one is active
+clickhousectl cloud auth status          # Show configured sources, active source and write_access
 clickhousectl cloud auth logout --oauth  # Clear OAuth tokens only
 clickhousectl cloud auth logout --api-keys
 clickhousectl cloud auth logout          # Clear both
 ```
 
-`whoami` funciona con cualquiera de los dos tipos de credencial y finaliza con el código 4 si se rechazan las credenciales. `status` puede finalizar con el código 0 aunque ninguna credencial funcione, así que use `whoami` para comprobar el acceso. Cerrar sesión no elimina las variables de entorno ni modifica `.env`.
+`whoami` funciona con cualquier modo de credencial y finaliza con el código 4 si se rechazan las credenciales. `status` informa de cada fuente, de la fuente activa y de `write_access` (si el OAuth activo es de solo lectura, los roles y la caducidad de una clave con alcance, o los roles de una clave estática), y puede finalizar con el código 0 aunque ninguna credencial funcione; use `whoami` para comprobar el acceso. Cerrar sesión no elimina las variables de entorno ni modifica `.env`.
 
 ### Orden de precedencia de las credenciales {#credential-precedence}
 
@@ -273,75 +290,103 @@ Se utiliza la primera fuente disponible:
 4. Variables de `.env` en el directorio actual o, en su defecto, en la raíz del proyecto
 5. Tokens OAuth globales
 
+* **Sin alternativa de respaldo silenciosa:** Pasar solo uno de los parámetros de clave de API o tener un `.clickhouse/credentials.json` ilegible o corrupto impide recurrir a una alternativa. Si se rechaza una clave de API guardada (HTTP 401), el comando termina con el código 4 (`auth_required`) sin recurrir a OAuth.
+* **Fijación de la URL de la API (`--url`):** Las claves guardadas con una `--url` que no sea de producción almacenan `api_url`; los comandos posteriores sin `--url` usan esa API, y si se pasa una `--url` distinta, el comando termina con el código 4 sin alternativa de respaldo.
+* **Rutas especiales:** `cloud access` siempre usa OAuth. `cloud postgres query` solo acepta OAuth (elimine primero las fuentes de clave de API de mayor prioridad). `cloud clickstack`, `cloud org notifications`, `cloud org byoc` y `cloud member notification-settings` solo aceptan claves de API, incluso para las lecturas, y con OAuth terminan con el código 4 antes de enviar ninguna solicitud.
+
 Añada `--debug` a cualquier comando `cloud` para mostrar en stderr la fuente de credenciales seleccionada y la URL de la API:
 
 ```bash
 clickhousectl cloud clickhouse list --debug
 ```
 
-### Seleccionar una organización {#organizations}
+### Seleccionar una organización y servicios {#organizations}
 
-Los comandos que operan a nivel de organización la seleccionan automáticamente solo cuando sus credenciales dan acceso a exactamente una. En caso contrario, indique `--org-id` o `--org-name` con el nombre exacto; si no indica ninguno de los dos, el comando finaliza con el código 2 y muestra el ID y el nombre de cada organización:
+Los comandos con alcance de organización resuelven la organización en este orden: `--org <ID_OR_NAME>` y, después, el anclaje `cloud use` del proyecto. Si no existe ninguno de los dos, finalizan con código 2 antes de enviar ninguna solicitud e indican `--org`, `cloud use --org` y `cloud org list`. La organización nunca se detecta automáticamente, aunque sus credenciales solo tengan acceso a una.
+
+Los comandos que aceptan `--clickhouse <ID_OR_NAME>` o `--postgres <ID_OR_NAME>` resuelven el servicio a partir del parámetro y, después, del anclaje `cloud use` del proyecto; si no existe ninguno de los dos, finalizan con código 2 (el servicio nunca se detecta automáticamente). Un parámetro explícito prevalece sobre el anclaje para ese comando.
+
+Los comandos destructivos y disruptivos ignoran el anclaje del servicio y requieren el parámetro explícito del servicio (el anclaje de la organización se sigue aplicando):
+
+* **ClickHouse:** `clickhouse delete`, `clickhouse stop`, `clickhouse reset-password`, `clickhouse query-endpoint delete`, `clickhouse scaling-schedule delete`, `clickhouse upgrade-window delete`, `backup bucket delete`
+* **Postgres:** `postgres delete`, `postgres reset-password`, `postgres restart`, `postgres switchover`, `postgres promote`, `postgres private-endpoint delete`
+
+Las eliminaciones de un recurso hijo con nombre (como `clickpipe delete --clickpipe <ID_OR_NAME>`) pueden usar el servicio padre anclado.
 
 ```bash
 clickhousectl cloud org list
-clickhousectl cloud clickhouse list --org-id <org-id>
-clickhousectl cloud clickhouse list --org-name "My Org"
+clickhousectl cloud use --org <ID_OR_NAME>                   # Pin the organization
+clickhousectl cloud use --clickhouse <ID_OR_NAME>            # Pin a ClickHouse service (needs an org pin)
+clickhousectl cloud use --org acme --postgres <ID_OR_NAME>   # Pin both in one command
+clickhousectl cloud use                                      # Show active pins
+clickhousectl cloud use --clear [org|clickhouse|postgres]    # Unpin one slot, or everything
 ```
 
-La mayoría de los comandos de recursos aceptan un ID posicional o un `--name` exacto. Consulte [autenticación y acceso](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/authentication.md) para obtener información sobre permisos, claves restringidas y la limpieza al cerrar sesión.
+`cloud use` verifica cada destino y guarda los ID resueltos en `.clickhouse/context.json` en la raíz del proyecto (no se permite en `$HOME`). El descubrimiento del proyecto asciende hasta el directorio `.clickhouse/` válido más cercano, ya sea el directorio actual o uno superior, atravesando directorios anidados y checkouts de Git anidados, de modo que un checkout anidado sin su propio `.clickhouse/` hereda y actualiza el anclaje del proyecto que lo contiene. Ejecute `clickhousectl local init` dentro de un checkout o establezca `CLICKHOUSECTL_PROJECT_DIR` para aislar los anclajes. Los anclajes solo se aplican a la URL de la API con la que se establecieron; los comandos que usan un anclaje imprimen una nota en stderr sin modificar stdout ni el JSON, y para mostrar o borrar anclajes no se necesitan credenciales.
+
+Los comandos de Cloud no aceptan argumentos posicionales (salvo los argumentos passthrough después de `--` en `cloud clickhouse client`): cada recurso existente se selecciona mediante un parámetro:
+
+* **ID o nombre exacto:** `--org`, `--clickhouse`, `--postgres`, `--clickpipe`, `--endpoint`, `--saved-query`, `--key`, `--role` (roles de organización), `--byoc` y, de ClickStack, `--source`, `--role`, `--dashboard`, `--alert`, `--webhook`, `--saved-search`, `--app`
+* **ID o correo electrónico almacenado exacto (sensible a mayúsculas y minúsculas):** `--user-id` / `--email` (miembros), `--invitation-id` / `--email` (invitaciones)
+* **Solo ID:** `--backup-id`, `--snapshot-id`, `--activity-id`, `--endpoint-id`, `--preview-id`, `--query-id`
+* **Clave natural:** `--setting`, `--jwt-provider`, `--quota`, `--udf` (más `--version` para las versiones de UDF)
+
+`--name` solo asigna nombre a recursos nuevos (`create`, `restore`, `read-replica create`), y `--new-name` cambia el nombre de uno existente. Consulte [autenticación y acceso](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/authentication.md) para obtener información sobre permisos, claves restringidas y limpieza al cerrar sesión.
 
 ## Cloud {#cloud}
 
-Los comandos de Cloud llaman a la [API de ClickHouse Cloud](/es/products/cloud/features/admin-features/api/api-overview). Las solicitudes de creación y actualización devuelven una respuesta en cuanto la API las acepta, por lo que debe sondear `get` hasta que el recurso alcance el estado que necesite.
+Los comandos de Cloud llaman a la [API de ClickHouse Cloud](/es/products/cloud/features/admin-features/api/api-overview). En los ejemplos siguientes se asume que hay una organización fijada con `cloud use --org <ID_OR_NAME>` (o bien pase `--org <ID_OR_NAME>` en cada comando). Los comandos asíncronos devuelven una respuesta en cuanto la API los acepta. Para bloquear la ejecución hasta alcanzar el estado objetivo, pase `--wait` (limitado por `--wait-timeout <SECONDS>`, con un valor predeterminado de `600` s); también puede sondear el comando `next` que se devuelve en la salida de `--json` (consulte [Salida JSON](#json-output)).
 
 ### Servicios {#services}
 
-`cloud clickhouse` administra los servicios de ClickHouse Cloud. `cloud ch` es su forma abreviada, y el nombre anterior, `cloud service`, sigue funcionando como alias.
+`cloud clickhouse` (`cloud ch`) gestiona los servicios de ClickHouse Cloud.
 
 ```bash
 clickhousectl cloud clickhouse create --name analytics \
-  --provider aws --region us-east-1 --ip-allow '203.0.113.10/32=Office'
+  --provider aws --region us-east-1 --ip-allow '203.0.113.10/32=Office' --wait
 clickhousectl cloud clickhouse create --name app-dev \
   --ip-allow 203.0.113.10/32 --dotenv .env.local          # Password goes only to the file
 clickhousectl cloud clickhouse list
-clickhousectl cloud clickhouse get <service-id>
-clickhousectl cloud clickhouse start <service-id>
-clickhousectl cloud clickhouse stop <service-id>
-clickhousectl cloud clickhouse wake <service-id>             # Wake an idle service
-clickhousectl cloud clickhouse reset-password <service-id>
-clickhousectl cloud clickhouse delete <service-id>           # Must be stopped; --force stops it first
+clickhousectl cloud clickhouse get --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse start --clickhouse <ID_OR_NAME> --wait
+clickhousectl cloud clickhouse stop --clickhouse <ID_OR_NAME> --wait
+clickhousectl cloud clickhouse wake --clickhouse <ID_OR_NAME> --wait
+clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse delete --clickhouse <ID_OR_NAME> --force --wait
 ```
 
-Guarde la contraseña inicial que se muestra al crear el servicio; solo se devuelve una vez. Con `--dotenv [file]` (por defecto, `.env`), se escribe únicamente en ese archivo, no en el terminal ni en la salida JSON. La operación de creación devuelve el control antes de que finalice el aprovisionamiento, por lo que debe repetir `get` hasta que el estado sea `running`. **Si omite `--ip-allow`, se permiten todas las IP (`0.0.0.0/0`).** Las entradas aceptan el formato `IP_OR_CIDR=DESCRIPTION`. `--region` acepta cualquier ID de región, incluidas las regiones privadas, y Cloud lo valida. Restaure una copia de seguridad en un servicio nuevo con `--backup-id`, o despliegue un servicio en infraestructura BYOC con `--byoc-id`.
+Guarde la contraseña inicial que se muestra al crear el servicio, ya que solo se devuelve una vez. Con `--dotenv [file]` (`.env` de forma predeterminada), se escribe únicamente en ese archivo, no en la terminal ni en la salida JSON. Sin `--wait`, el comando de creación finaliza antes de que termine el aprovisionamiento, por lo que debe ejecutar `get` repetidamente hasta que el estado sea `running`. **Si se omite `--ip-allow`, se permiten todas las IP (`0.0.0.0/0`).** Las entradas tienen el formato `IP_OR_CIDR=DESCRIPTION`. `--region` acepta cualquier ID de región, incluidas las regiones privadas, y Cloud se encarga de validarlo. Restaure una copia de seguridad en un nuevo servicio con `--backup-id`, o despliegue un servicio en infraestructura BYOC con `--byoc-id`.
+
+`delete` requiere que el servicio esté detenido, a menos que se pase `--force` (que primero detiene el servicio y espera dentro del plazo de `--wait-timeout`). `delete`, `stop`, `reset-password`, `query-endpoint delete`, `scaling-schedule delete` y `upgrade-window delete` requieren `--clickhouse` e ignoran el servicio fijado con `cloud use`.
 
 Conéctese a un servicio en ejecución:
 
 ```bash
-clickhousectl cloud clickhouse client <service-id>                     # Interactive clickhouse client
-clickhousectl cloud clickhouse client --name analytics -q "SELECT version()"
-clickhousectl cloud clickhouse dotenv <service-id> --local             # Write .env.local, without a password
+clickhousectl cloud clickhouse client --clickhouse <ID_OR_NAME>          # Interactive clickhouse client
+clickhousectl cloud clickhouse client --clickhouse analytics -q "SELECT version()"
+clickhousectl cloud clickhouse dotenv --clickhouse <ID_OR_NAME> --local  # Write .env.local, without a password
 ```
 
-`client` abre `clickhouse client` mediante el protocolo TLS nativo e inicia sesión a través del navegador con su usuario de Cloud, por lo que no se necesita la contraseña del servicio. Requiere tener instalado ClickHouse 25.12 o posterior (`clickhousectl local install latest`) y que haya una persona frente al navegador, así que utilice [`query`](#query-api) en CI y en agentes. `dotenv` escribe `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_HTTP_PORT`, `CLICKHOUSE_USER` y `CLICKHOUSE_SECURE` y reemplaza únicamente esas claves, de modo que se conserva cualquier contraseña escrita por `create --dotenv`.
+`client` abre `clickhouse client` mediante el protocolo TLS nativo e inicia sesión a través del navegador con su usuario de Cloud, por lo que no se necesita la contraseña del servicio. Requiere tener instalado ClickHouse 25.12 o posterior (`clickhousectl local install latest`) y que haya una persona frente al navegador, así que use [`query`](#query-api) en CI y en agentes. `dotenv` escribe `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_HTTP_PORT`, `CLICKHOUSE_USER` y `CLICKHOUSE_SECURE` y reemplaza únicamente esas claves, de modo que se conserva la contraseña escrita por `create --dotenv`.
 
 Actualice, escale y configure un servicio:
 
 ```bash
-clickhousectl cloud clickhouse update <service-id> --new-name analytics-prod \
+clickhousectl cloud clickhouse update --clickhouse <ID_OR_NAME> --new-name analytics-prod \
   --add-ip-allow '198.51.100.0/24=VPN' --remove-ip-allow 0.0.0.0/0 --add-tag env=prod
-clickhousectl cloud clickhouse update <service-id> --deletion-protection true
+clickhousectl cloud clickhouse update --clickhouse <ID_OR_NAME> --deletion-protection true
 clickhousectl cloud clickhouse profile list --region us-east-1
-clickhousectl cloud clickhouse scale <service-id> \
+clickhousectl cloud clickhouse scale --clickhouse <ID_OR_NAME> \
   --min-replica-memory-gb 8 --max-replica-memory-gb 32 --num-replicas 2
-clickhousectl cloud clickhouse scale <service-id> --autoscaling-mode horizontal \
+clickhousectl cloud clickhouse scale --clickhouse <ID_OR_NAME> --autoscaling-mode horizontal \
   --min-replica-memory-gb 16 --max-replica-memory-gb 16 --min-replicas 2 --max-replicas 6
-clickhousectl cloud clickhouse scale <service-id> --profile v1-highmem-s
-clickhousectl cloud clickhouse settings set <service-id> --setting 'enable_analyzer=1'
-clickhousectl cloud clickhouse upgrade-window set <service-id> --weekday 0 --start-hour 6
+clickhousectl cloud clickhouse scale --clickhouse <ID_OR_NAME> --profile v1-highmem-s
+clickhousectl cloud clickhouse settings set --clickhouse <ID_OR_NAME> \
+  --setting 'enable_analyzer=1' --reset max_threads
+clickhousectl cloud clickhouse upgrade-window set --clickhouse <ID_OR_NAME> --weekday 0 --start-hour 6
 ```
 
-La memoria por réplica debe ser un múltiplo de 4 GB, con un máximo de 120 GB en los servicios gratuitos y de 356 GB en los de pago, y hasta 50 réplicas. Los límites de la organización y del almacén pueden reducir estos valores. El escalado automático horizontal requiere que la funcionalidad correspondiente esté habilitada en la organización. `scale --profile` cambia el perfil de instancia en las organizaciones Enterprise y BYOC. `update` modifica únicamente los indicadores que se le pasan.
+La memoria por réplica es un múltiplo de 4 GB, con un máximo de 120 GB en servicios gratuitos y de 356 GB en servicios de pago, y se admiten hasta 50 réplicas. Los límites de la organización y del almacén pueden reducir estos valores. El escalado automático horizontal requiere que la organización tenga habilitada la funcionalidad correspondiente. `scale --profile` cambia el perfil de instancia en organizaciones Enterprise y BYOC. `update` modifica únicamente los indicadores que se especifiquen. `settings set` admite `--reset <NAME>`, que puede repetirse (solo o junto con `--setting`/`--file`), para restablecer los valores predeterminados de la plataforma, además de `settings unset`.
 
 La protección contra la eliminación (`create --deletion-protection` o `update --deletion-protection true|false`) hace que `delete` se niegue a eliminar el servicio y devuelva el código de error `deletion_protected`, incluso con `--force`; desactívela antes de eliminarlo.
 
@@ -352,28 +397,30 @@ Los demás grupos de comandos de servicio son `settings` (list, get, schema, set
 `cloud clickhouse query` ejecuta una sola sentencia SQL a través de HTTP, sin necesidad de un binario `clickhouse` local ni de la contraseña del servicio:
 
 ```bash
-clickhousectl cloud clickhouse query <service-id> --query "SELECT version()"
-clickhousectl cloud clickhouse query <service-id> --queries-file query.sql --format TabSeparated
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> --query "SELECT version()"
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> --queries-file query.sql --format TabSeparated
 printf 'INSERT INTO trips FORMAT CSV\n' | cat - data.csv | \
-  clickhousectl cloud clickhouse query <service-id>
+  clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME>
 ```
 
-* **OAuth** ejecuta la consulta con tu identity, con acceso SQL de solo lectura. No se vincula nada al servicio.
+* **OAuth** ejecuta la consulta con tu identity, con acceso SQL de solo lectura. No se vincula nada al servicio. Una sentencia de escritura rechazada con `READONLY` de ClickHouse (código 164) muestra una pista que remite a `cloud access request`.
 * **Clave de API:** la consulta siempre usa la clave de API activa. Si es necesario, clickhousectl añade esa clave al endpoint de la API de consultas del servicio y, si no existe ninguno, crea el endpoint con los roles `sql_console_admin`. Se conservan los roles, orígenes y demás vinculaciones de claves existentes, y no se crea ninguna clave nueva. Pasa `--no-auto-enable` para que, en cambio, el comando falle.
 
-La vinculación es una operación de escritura, por lo que una clave de API de solo lectura no puede vincularse a sí misma: la consulta termina con código 1 y `query_key_bind_forbidden`, y no se modifica nada. Vincúlala una sola vez con una clave que tenga acceso de escritura mediante `query-endpoint create <service-id> --role <role> --open-api-key <key-id>` (añadiendo `--allowed-origins '*'` si el servicio aún no tiene endpoint).
+La vinculación es una operación de escritura, por lo que una clave de API de solo lectura no puede vincularse a sí misma: la consulta termina con código 1 y `query_key_bind_forbidden`, y no se modifica nada. Vincúlala una sola vez con una clave que tenga acceso de escritura mediante `query-endpoint create --clickhouse <ID_OR_NAME> --role <role> --open-api-key <key-id>` (añadiendo `--allowed-origins '*'` si el servicio aún no tiene endpoint).
 
 La API de consultas acepta una sola sentencia por solicitud. Puede agotarse el tiempo de espera tras unos 30 segundos mientras el SQL sigue ejecutándose, así que comprueba el resultado antes de reintentar una escritura. Usa [`cloud clickhouse client`](#services) para scripts con varias sentencias, cargas masivas y consultas largas. La lista de permitidos de IP del servicio restringe las conexiones directas, pero no la ruta de la API de consultas que pasa por el proxy. Consultar un servicio inactivo lo reactiva; un servicio detenido debe iniciarse con `cloud clickhouse start`.
 
 Administra el endpoint de la API de consultas del servicio, los puntos de conexión SQL con nombre y las consultas guardadas:
 
 ```bash
-clickhousectl cloud clickhouse query-endpoint get <service-id>
-clickhousectl cloud clickhouse query-endpoint create <service-id> \
+clickhousectl cloud clickhouse query-endpoint get --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse query-endpoint create --clickhouse <ID_OR_NAME> \
   --role sql_console_read_only --allowed-origins '*'
-clickhousectl cloud query-api-endpoint create <service-id> --file endpoint.json
-clickhousectl cloud saved-query create <service-id> --name "Order count" \
+clickhousectl cloud query-api-endpoint create --clickhouse <ID_OR_NAME> --file endpoint.json
+clickhousectl cloud query-api-endpoint get --clickhouse <ID_OR_NAME> --endpoint <ID_OR_NAME>
+clickhousectl cloud saved-query create --clickhouse <ID_OR_NAME> --name "Order count" \
   --sql 'SELECT count() FROM orders' --database default
+clickhousectl cloud saved-query get --clickhouse <ID_OR_NAME> --saved-query <ID_OR_NAME>
 ```
 
 `query-endpoint create` reemplaza los roles de cada clave vinculada al endpoint. Consulte [Comportamiento de SQL y de la API de consultas](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/query-api.md).
@@ -385,17 +432,17 @@ clickhousectl cloud saved-query create <service-id> --name "Order count" \
 ```bash
 clickhousectl cloud postgres create --name app-db \
   --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18 \
-  --ip-allow '203.0.113.0/24:5432..6432=office'
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
-clickhousectl cloud postgres update <postgres-id> --size c6gd.2xlarge
-clickhousectl cloud postgres update <postgres-id> --ha-type sync --standby-count 2
-clickhousectl cloud postgres update <postgres-id> \
+  --ip-allow '203.0.113.0/24:5432..6432=office' --wait
+clickhousectl cloud postgres get --postgres <ID_OR_NAME>
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output ca.pem
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> --size c6gd.2xlarge --wait
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> --ha-type sync --standby-count 2
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> \
   --remove-ip-allow <rule-id> --add-ip-allow '198.51.100.7:5432'
-clickhousectl cloud postgres update <postgres-id> --deletion-protection true
-clickhousectl cloud postgres config patch <postgres-id> --set log_min_duration_statement=1000
-clickhousectl cloud postgres reset-password <postgres-id> --generate
-clickhousectl cloud postgres delete <postgres-id>       # Deletes a running service too
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> --deletion-protection true
+clickhousectl cloud postgres config patch --postgres <ID_OR_NAME> --set log_min_duration_statement=1000
+clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate
+clickhousectl cloud postgres delete --postgres <ID_OR_NAME> --wait   # Deletes a running service too
 ```
 
 Los tamaños de AWS incluyen `m6gd.large`, `c6gd.xlarge` y `r6gd.xlarge`. En GCP, pase `--provider gcp` con una región de GCP y un tamaño como `c4-standard-lssd-4`.
@@ -404,61 +451,65 @@ Guarde la contraseña y la cadena de conexión que devuelve `create`. Las respue
 
 **Si omite los indicadores de acceso al ejecutar create, se permiten todas las direcciones IPv4 e IPv6 en Postgres (5432) y PgBouncer (6432).** Pase un `--ip-allow IP_OR_CIDR:PORTS[=DESCRIPTION]` por cada regla, o `--block-public-access` para no definir ninguna regla. En cuanto pase una regla, solo se aplican las reglas indicadas.
 
-`--standby-count` establece el número de réplicas en espera en caliente en `create` o `update`: `--ha-type none` admite 0, `async` admite 1 y `sync` admite 1 o 2. Con la protección contra eliminación activada, la API rechaza `delete` hasta que establezca `--deletion-protection false`, en las organizaciones que disponen de esta funcionalidad. Para la conectividad privada en AWS, `private-endpoint` (create, get, update, delete) administra un servicio de punto de conexión de PrivateLink (Beta); apruebe cada punto de conexión de VPC con `private-endpoint update --add-vpc-endpoint` para que pueda conectarse.
+`--standby-count` establece el número de réplicas en espera en caliente en `create` o `update`: `--ha-type none` admite 0, `async` admite 1 y `sync` admite 1 o 2. Con la protección contra eliminación activada, la API rechaza `delete` hasta que establezca `--deletion-protection false`, en las organizaciones que disponen de esta funcionalidad. Para la conectividad privada en AWS, `private-endpoint` (`create --wait`, `get`, `update`, `delete`) administra un servicio de punto de conexión de PrivateLink (Beta); apruebe cada punto de conexión de VPC con `private-endpoint update --add-vpc-endpoint` para que pueda conectarse. `delete`, `reset-password`, `restart`, `switchover`, `promote` y `private-endpoint delete` requieren `--postgres` e ignoran el servicio fijado con `cloud use`.
 
 Supervisar y recuperar:
 
 ```bash
-clickhousectl cloud postgres query <postgres-id> --query "SELECT version()"   # OAuth only, read-only
-clickhousectl cloud postgres logs <postgres-id> \
+clickhousectl cloud postgres query --postgres <ID_OR_NAME> --query "SELECT version()"   # OAuth only, read-only
+clickhousectl cloud postgres logs --postgres <ID_OR_NAME> \
   --from-date 2026-10-01T00:00:00Z --to-date 2026-10-02T00:00:00Z
-clickhousectl cloud postgres backup list <postgres-id>
-clickhousectl cloud postgres restore <postgres-id> \
-  --name restored-app --restore-target 2026-10-01T12:00:00Z
-clickhousectl cloud postgres read-replica create <postgres-id> --name app-db-replica
-clickhousectl cloud postgres promote <replica-id>
+clickhousectl cloud postgres blocking-queries list --postgres <ID_OR_NAME> \
+  --from-date 2026-10-01T00:00:00Z --to-date 2026-10-02T00:00:00Z
+clickhousectl cloud postgres backup list --postgres <ID_OR_NAME>
+clickhousectl cloud postgres restore --postgres <ID_OR_NAME> \
+  --name restored-app --restore-target 2026-10-01T12:00:00Z --wait
+clickhousectl cloud postgres read-replica create --postgres <ID_OR_NAME> --name app-db-replica --wait
+clickhousectl cloud postgres promote --postgres <ID_OR_NAME> --wait
 ```
 
-`cloud postgres query` solo acepta OAuth, por lo que falla mientras haya activa una fuente de clave de API con mayor prioridad. `metrics`, `slow-queries` y `prometheus` cubren la monitorización; `logs`, `metrics`, `slow-queries` y `backup list` también aceptan `--name` en lugar del ID. `restore` copia las reglas de acceso IPv4 actuales del servicio de origen en el servicio restaurado, a menos que se indique `--ip-allow` o `--block-public-access`. Las restauraciones y las réplicas se devuelven sin contraseña. `promote` y `switchover` finalizan en cuanto se aceptan; tras un promote, sondee `postgres get --json` hasta que la réplica indique `isPrimary: true`. Consulte la [Guía de Managed Postgres](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/managed-postgres.md).
+`cloud postgres query` solo acepta OAuth, por lo que falla mientras haya activa una fuente de clave de API de mayor prioridad. `metrics`, `slow-queries`, `blocking-queries list` (Beta) y `prometheus` cubren la monitorización. `blocking-queries list` admite `--from-date` y `--to-date` con una separación máxima de 31 días, y acepta los filtros `--db-name`, `--db-user` y `--app`. Solo devuelve resultados de los períodos en los que la [recopilación de consultas bloqueantes](/es/products/managed-postgres/monitoring/query-insights#blocking-queries) estaba habilitada. La recopilación está desactivada de forma predeterminada.
+
+`restore` copia las reglas de acceso IPv4 actuales del origen al servicio restaurado, salvo que se indique `--ip-allow` o `--block-public-access`. Las restauraciones y las réplicas se devuelven sin contraseña. `--wait` es compatible con `create`, `restore`, `read-replica create`, `update --size` (sin indicadores de HA), `promote`, `delete` y `private-endpoint create`. `switchover` no admite `--wait` y `get` no ofrece ningún campo que confirme su finalización. Consulte la [guía de Managed Postgres](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/managed-postgres.md).
 
 ### ClickPipes {#clickpipes}
 
-`cloud clickpipe` ingesta datos desde almacenamiento de objetos, Kafka, Kinesis, Pub/Sub, Postgres, MySQL, MongoDB y BigQuery. Para la creación y el descubrimiento del esquema se necesitan una clave de API y un servicio de destino en ejecución. Cada fuente tiene su propio subcomando `clickpipe create <source>`; ejecútelo con `--help` para consultar sus indicadores.
+`cloud clickpipe` ingesta datos desde almacenamiento de objetos, Kafka, Kinesis, Pub/Sub, Postgres, MySQL, MongoDB y BigQuery. Para crear canalizaciones y descubrir el esquema se necesitan una clave de API y un servicio de destino en ejecución. Cada fuente tiene su propio subcomando `clickpipe create <source>`; ejecútelo con `--help` para ver sus indicadores.
 
-Cargue archivos desde S3 con un rol de IAM. Primero descubra el esquema y revíselo; después, cree la canalización a partir de la salida guardada del descubrimiento:
+Cargue archivos desde S3 con un rol de IAM. Primero descubra el esquema, revíselo y, a continuación, cree la canalización a partir de la salida guardada del descubrimiento:
 
 ```bash
-clickhousectl cloud clickpipe schema-discover object-storage <service-id> \
+clickhousectl cloud clickpipe schema-discover object-storage --clickhouse <ID_OR_NAME> \
   --storage-type s3 --source-url 'https://example-bucket.s3.amazonaws.com/events/**' \
   --format JSONEachRow --iam-role "$S3_IAM_ROLE_ARN" --json > discovery.json
-clickhousectl cloud clickpipe create object-storage <service-id> \
+clickhousectl cloud clickpipe create object-storage --clickhouse <ID_OR_NAME> \
   --name s3-events --storage-type s3 \
   --source-url 'https://example-bucket.s3.amazonaws.com/events/**' \
   --format JSONEachRow --iam-role "$S3_IAM_ROLE_ARN" \
   --database default --table s3_events \
-  --columns-from discovery.json
+  --columns-from discovery.json --wait
 ```
 
-`--columns-from` convierte los campos descubiertos en columnas de destino, así que edite primero el archivo para quitar los campos que no necesite. Para crear ClickPipes de almacenamiento de objetos, Kafka, Kinesis y Pub/Sub se requiere `--columns-from`, al menos un `--column name:type`, o ambos; `--column` añade columnas a las que se obtienen del archivo.
+`--columns-from` convierte los campos descubiertos en columnas de destino, así que edite primero el archivo para eliminar los campos que no desee. Para crear ClickPipes de almacenamiento de objetos, Kafka, Kinesis y Pub/Sub se requiere `--columns-from`, al menos un `--column name:type`, o ambos; `--column` añade columnas a las definidas en el archivo. Para buckets públicos de almacenamiento de objetos en S3, GCS, Cloudflare R2 u OVH, pase `--auth PUBLIC` sin credenciales.
 
-Replique Postgres con CDC. La verificación TLS está habilitada de forma predeterminada; para una fuente de Managed Postgres, exporte su CA y pásela como parámetro:
+Replique Postgres con CDC. TLS se verifica de forma predeterminada; para una fuente de Managed Postgres, exporte su CA y pásela como argumento:
 
 ```bash
-clickhousectl cloud postgres certs get <postgres-id> --output pg-ca.pem
-clickhousectl cloud clickpipe create postgres <service-id> \
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output pg-ca.pem
+clickhousectl cloud clickpipe create postgres --clickhouse <ID_OR_NAME> \
   --name orders-cdc --host "$POSTGRES_HOST" --pg-database postgres \
   --username "$POSTGRES_USERNAME" --password "$POSTGRES_PASSWORD" \
   --ca-certificate pg-ca.pem \
   --replication-mode cdc --destination-database default \
   --table-mapping public.orders:orders
-clickhousectl cloud clickhouse query <service-id> \
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> \
   --query "SELECT id, status FROM default.orders FINAL WHERE _peerdb_is_deleted = 0"
 ```
 
-`--table-mapping` crea tablas `ReplacingMergeTree`, por lo que debe consultar el estado actual con `FINAL WHERE _peerdb_is_deleted = 0`. Las operaciones de creación para Postgres y MySQL aceptan `--use-json-native-format true` para almacenar las columnas JSON con el tipo nativo `JSON` de ClickHouse en lugar de `String` (ClickHouse 25.3+, con la funcionalidad habilitada para la organización). Una canalización de Kafka sigue el mismo procedimiento que el almacenamiento de objetos: ejecute `clickpipe schema-discover kafka` con los mismos indicadores de origen y, a continuación, pase las columnas con `--column` o `--columns-from`:
+`--table-mapping` crea tablas `ReplacingMergeTree`, por lo que debe leer el estado actual con `FINAL WHERE _peerdb_is_deleted = 0`. Al crear canalizaciones de Postgres, MySQL y MongoDB, puede usar `--use-json-native-format true` para almacenar las columnas JSON como `JSON` nativo de ClickHouse en lugar de `String` (ClickHouse 25.3+, con la funcionalidad habilitada para la organización). Una canalización de Kafka sigue el mismo patrón que el almacenamiento de objetos: ejecute `clickpipe schema-discover kafka` con los mismos indicadores de origen y, a continuación, pase las columnas con `--column` o `--columns-from`:
 
 ```bash
-clickhousectl cloud clickpipe create kafka <service-id> \
+clickhousectl cloud clickpipe create kafka --clickhouse <ID_OR_NAME> \
   --name kafka-events --brokers 'broker-1.example.com:9092' --topics events \
   --format JSONEachRow --auth SCRAM-SHA-256 \
   --username "$KAFKA_USERNAME" --password "$KAFKA_PASSWORD" \
@@ -466,89 +517,98 @@ clickhousectl cloud clickpipe create kafka <service-id> \
   --column 'event_id:Int64' --column 'event_type:String' --start-paused
 ```
 
-Las canalizaciones de BigQuery realizan una instantánea de forma predeterminada. Para CDC, indique `--replication-mode cdc`, un `--replication-method` y, para cada tabla, una columna de marca de agua o una función de eventos en `--table-mapping-json`; programe las sincronizaciones con `--sync-cron` o `--sync-interval-seconds`. Para gestionar las canalizaciones existentes:
+Para Avro con un registro de esquemas de Confluent, `clickpipe create kafka` y `clickpipe schema-discover kafka` requieren `--schema-registry-url` junto con `--schema-registry-username` y `--schema-registry-password`, o bien credenciales de cliente OAuth (`--schema-registry-client-id`, `--schema-registry-client-secret` y `--schema-registry-token-url`, además de los parámetros opcionales `--schema-registry-scope` y `--schema-registry-audience`).
+
+De forma predeterminada, las canalizaciones de BigQuery ejecutan una instantánea. Para CDC, especifique `--replication-mode cdc`, un `--replication-method` y, para cada tabla, una columna de marca de agua o una función de eventos en `--table-mapping-json`; programe las sincronizaciones con `--sync-cron` o `--sync-interval-seconds`. Para gestionar las canalizaciones existentes:
 
 ```bash
-clickhousectl cloud clickpipe list <service-id>
-clickhousectl cloud clickpipe get <service-id> <clickpipe-id>
-clickhousectl cloud clickpipe stop <service-id> <clickpipe-id>
-clickhousectl cloud clickpipe update <service-id> <clickpipe-id> --file patch.json
-clickhousectl cloud clickpipe start <service-id> <clickpipe-id>
-clickhousectl cloud clickpipe scale <service-id> <clickpipe-id> --replicas 2
-clickhousectl cloud clickpipe settings update <service-id> <clickpipe-id> \
+clickhousectl cloud clickpipe list --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickpipe get --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME>
+clickhousectl cloud clickpipe stop --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> --wait
+clickhousectl cloud clickpipe update --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> --file patch.json
+clickhousectl cloud clickpipe start --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> --wait
+clickhousectl cloud clickpipe scale --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> --replicas 2
+clickhousectl cloud clickpipe settings update --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> \
   --streaming-max-insert-wait-ms 5000
-clickhousectl cloud clickpipe resync <service-id> <clickpipe-id>   # Postgres and MySQL pipes; re-ingests data
+clickhousectl cloud clickpipe resync --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> --wait
 ```
 
-Las canalizaciones CDC deben estar en estado `Paused` antes de ejecutar `update`: detenga la canalización, sondee `get` hasta que esté en `Paused` y, a continuación, actualícela. El servicio puede reanudar la canalización durante la actualización, así que ejecute `start` solo si `get` sigue mostrando `Paused`. `--start-paused` está disponible para almacenamiento de objetos, Kafka, Kinesis y Pub/Sub. Otros grupos de comandos son `cdc-scaling`, `context get` (disponibilidad de la workload identity de GCP y entidad de seguridad) y `reverse-private-endpoint`. Consulte la [guía de ClickPipes](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/clickpipes.md) y la [referencia de configuración de ClickPipe](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/clickpipe-configuration.md).
+Las canalizaciones CDC deben estar en estado `Paused` antes de ejecutar `update`: detenga la canalización con `--wait` (o sondee `get` hasta que esté en `Paused`) y, a continuación, actualícela. El servicio puede reanudar la canalización durante la actualización, así que ejecute `start` solo si `get` sigue mostrando `Paused`. `--start-paused` está disponible para almacenamiento de objetos, Kafka, Kinesis y Pub/Sub. `--wait` es compatible con `create` (pero no en combinación con `--start-paused`), `start`, `stop`, `resync`, `cdc-scaling update` y `reverse-private-endpoint create`. Otros grupos de comandos son `cdc-scaling`, `context get` (disponibilidad de la workload identity de GCP y entidad de seguridad) y `reverse-private-endpoint`. Consulte la [guía de ClickPipes](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/clickpipes.md) y la [referencia de configuración de ClickPipe](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/clickpipe-configuration.md).
 
 ### ClickStack {#clickstack}
 
-`cloud clickstack` administra fuentes, dashboards, alertas, webhooks, búsquedas guardadas y roles en un servicio existente de [Self-managed ClickHouse Observability](/es/clickstack/self-configured/deployment/managed). Los recursos se definen como archivos JSON (`--file`, o `-` para stdin). Las operaciones de lectura admiten OAuth; las de escritura requieren una clave de API.
+`cloud clickstack` gestiona fuentes, dashboards, alertas, webhooks, búsquedas guardadas, roles y aplicaciones (Beta) en un servicio existente de [Self-managed ClickHouse Observability](/es/clickstack/self-configured/deployment/managed). Los recursos son archivos JSON (`--file`, o `-` para stdin). **Todos los comandos de ClickStack, incluidos `list` y `get`, requieren una clave de API**: la API rechaza OAuth, por lo que, si se usa OAuth, la CLI termina con el código de salida 4 antes de enviar ninguna solicitud.
 
 ```bash
-clickhousectl cloud clickstack source list <service-id>
-clickhousectl cloud clickstack dashboard validate <service-id> --file dashboard.json
-clickhousectl cloud clickstack dashboard create <service-id> --file dashboard.json
-clickhousectl cloud clickstack webhook validate <service-id> --file webhook.json
-clickhousectl cloud clickstack alert create <service-id> --file alert.json
-clickhousectl cloud clickstack dashboard get <service-id> <dashboard-id> --json > dashboard-before.json
+clickhousectl cloud clickstack source list --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickstack dashboard validate --clickhouse <ID_OR_NAME> --file dashboard.json
+clickhousectl cloud clickstack dashboard create --clickhouse <ID_OR_NAME> --file dashboard.json
+clickhousectl cloud clickstack webhook validate --clickhouse <ID_OR_NAME> --file webhook.json
+clickhousectl cloud clickstack alert create --clickhouse <ID_OR_NAME> --file alert.json
+clickhousectl cloud clickstack alert silence --clickhouse <ID_OR_NAME> --alert <ID_OR_NAME> --for 2h
+clickhousectl cloud clickstack alert unsilence --clickhouse <ID_OR_NAME> --alert <ID_OR_NAME>
+clickhousectl cloud clickstack app list --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickstack dashboard get --clickhouse <ID_OR_NAME> --dashboard <ID_OR_NAME> --json > dashboard-before.json
 ```
 
-**Cada actualización de ClickStack reemplaza el recurso completo.** Guarde el estado actual con `get --json` y envíe la definición completa, no solo los campos modificados. Consulte la [guía de ClickStack](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/clickstack.md).
+`alert silence` (Beta) pausa las notificaciones de alerta y acepta `--for` (`30m`, `2h`, `1d`) o una marca de tiempo RFC 3339 futura en `--until`; `alert unsilence` (Beta) finaliza un silenciamiento de forma anticipada y solo acepta el servicio y los selectores `--alert`. **Cada actualización de ClickStack reemplaza el recurso completo.** Guarde el estado actual con `get --json` y envíe la definición completa, no solo los campos modificados. Consulte la [guía de ClickStack](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/clickstack.md).
 
 ### UDFs en Cloud {#cloud-udfs}
 
-`cloud udf` gestiona las UDF ejecutables de ámbito organizativo, sus versiones y sus vinculaciones a servicios. `deploy` carga el directorio que probó con `local udf`, espera a que finalice la build, vincula esa versión y espera a que se complete su despliegue:
+`cloud udf` administra las UDF ejecutables con alcance de organización, sus versiones y sus vinculaciones de servicio. `deploy` carga el directorio que probó con `local udf`, espera a que finalice el build, activa un servicio inactivo salvo que se indique `--no-wake`, vincula esa versión y espera hasta que quede desplegada, todo ello dentro de un único plazo límite `--wait-timeout` (valor predeterminado: `600` segundos):
 
 ```bash
-clickhousectl cloud udf deploy my_udf --service <service-id>
-clickhousectl cloud clickhouse query <service-id> --query "SELECT my_udf(1)"
+clickhousectl cloud udf deploy --udf my_udf --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> --query "SELECT my_udf(1)"
 ```
 
-Para ejecutar cada paso por su cuenta, utilice `udf create`, `udf version create`, `udf attach` (con `--wake` para un servicio inactivo), `udf detach` y `udf delete`. Estos comandos devuelven el control en cuanto se acepta la solicitud; sondee el estado con `udf get` y `udf attachment get`. Las operaciones de lectura admiten OAuth; las de escritura requieren una clave de API. Consulte la [guía de funciones definidas por el usuario](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/user-defined-functions.md).
+Para ejecutar cada paso manualmente, utilice `udf create`, `udf version create`, `udf attach` (con `--wake` si el servicio está inactivo), `udf detach` y `udf delete`. Añada `--wait` a `udf create`, `udf version create` o `udf attach` para esperar hasta que el build esté en estado `ready` o la vinculación esté en `deployed`/`standby`, o bien sondee `udf get --udf <name> --version <n>` y `udf attachment get --udf <name> --clickhouse <ID_OR_NAME>`. Las lecturas admiten OAuth; las escrituras requieren una clave de API. Consulte la [guía de funciones definidas por el usuario](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/user-defined-functions.md).
 
 ### Organizaciones y acceso {#org-and-access}
 
 ```bash
-clickhousectl cloud org get --org-id <org-id>
-clickhousectl cloud org update --org-id <org-id> --new-name "Renamed Org"
-clickhousectl cloud org usage --org-id <org-id> --from-date 2026-09-01 --to-date 2026-09-30
-clickhousectl cloud org prometheus discovery --org-id <org-id>
-clickhousectl cloud org notifications --org-id <org-id> --severity warning
+clickhousectl cloud org list
+clickhousectl cloud org get --org <ID_OR_NAME>
+clickhousectl cloud org update --org <ID_OR_NAME> --new-name "Renamed Org" --is-pci-enabled true
+clickhousectl cloud org usage --from-date 2026-09-01 --to-date 2026-09-30
+clickhousectl cloud org inference-usage --from-date 2026-09-01 --to-date 2026-09-30
+clickhousectl cloud org observability-usage --from-date 2026-09-01 --to-date 2026-09-30
+clickhousectl cloud org prometheus discovery
+clickhousectl cloud org notifications --severity warning
 clickhousectl cloud activity list --from-date 2026-09-01 --to-date 2026-09-30
+clickhousectl cloud activity get --activity-id <activity-id>
 ```
 
-Los subcomandos de `cloud org` aceptan `--org-id`, nunca un ID posicional. `org usage` abarca como máximo 31 días. `org` también incluye `quota`, `balance`, `notification-types`, `role` (roles personalizados de la organización), `preview` (para listar y activar o desactivar funciones en versión preliminar, Beta) y `byoc` (infraestructura BYOC, incluido `byoc access` para controlar cuándo puede acceder a ella el personal de ClickHouse, Beta). Las notificaciones están en Beta.
+Los subcomandos de `cloud org` con alcance de organización (todos salvo `cloud org list`, que lista todas las organizaciones accesibles) seleccionan la organización con `--org <ID_OR_NAME>` o mediante una organización fijada con `cloud use`, nunca con un ID posicional. `org get` devuelve campos de cumplimiento normativo (`isPciEnabled` y `hipaaContractStatus`, este último de solo lectura) y ajustes de IA de solo lectura (`aiDataUseForProductImprovementEnabled`, `knowledgeBasedAiSupportEnabled`). `org usage`, `org inference-usage` (Beta) y `org observability-usage` (Beta) abarcan, cada uno, un máximo de 31 días. `org` también incluye `quota` (`get --quota <code>`), `balance`, `notification-types`, `role` (`--role <ID_OR_NAME>`), `preview` (`--preview-id <id>`, Beta) y `byoc` (`--byoc <ID_OR_NAME>`, Beta), que a su vez incluye `byoc access` (acceso de soporte), el aprovisionamiento restringido de EKS (`byoc validate|create --access-model restricted --restricted-facts <file>`, Beta) y `byoc enrollment-token --byoc <ID_OR_NAME>` (Beta). `org notifications` (Beta), `org byoc` y `member notification-settings` (Beta) requieren una clave de API incluso para las operaciones de lectura.
 
-Gestione miembros, invitaciones y claves de API:
+Administración de miembros, invitaciones y claves de API:
 
 ```bash
 clickhousectl cloud member list
-clickhousectl cloud member update <user-id> --role-id <role-id>
+clickhousectl cloud member update --email dev@example.com --role-id <role-id>
 clickhousectl cloud invitation create --email dev@example.com --role-id <role-id>
-clickhousectl cloud org role list --org-id <org-id>
+clickhousectl cloud org role list
 clickhousectl cloud key create --name ci-key --role-id <role-id> \
   --expires-at 2027-12-31T00:00:00Z --ip-allow '203.0.113.10/32=CI runner'
 clickhousectl cloud key list --all
-clickhousectl cloud key update <key-id> --new-name ci-key-old --state disabled
+clickhousectl cloud key update --key ci-key --new-name ci-key-old --state disabled
 ```
 
-`member notification-settings` (Beta) muestra y actualiza las sobrescrituras de notificaciones del propio miembro. **Si se omite `--ip-allow` en `key create`, se deniega todo acceso a la red**, a diferencia de lo que ocurre al crear un servicio. El secreto se muestra una sola vez. `key list` devuelve una sola página, salvo que se especifique `--all`. En `key update`, los ajustes de los indicadores omitidos se mantienen, mientras que `--clear-expiry`, `--clear-roles` y `--clear-ip-allow` los eliminan.
+Seleccione un miembro con `--user-id` o `--email`, una invitación con `--invitation-id` o `--email`, y una clave de API existente con `--key` (ID o nombre exacto). `member notification-settings` (Beta) lista y actualiza las sobrescrituras de notificaciones propias de un miembro. **Si se omite `--ip-allow` en `key create`, se deniega todo acceso a la red**, a diferencia de lo que ocurre al crear un servicio. El secreto se muestra una sola vez. `key list` devuelve una única página, salvo que se indique `--all`. En `key update`, los indicadores omitidos conservan sus valores, mientras que `--clear-expiry`, `--clear-roles` y `--clear-ip-allow` los eliminan.
 
 ### Copias de seguridad {#backups}
 
 ```bash
-clickhousectl cloud backup list <service-id>
-clickhousectl cloud backup get <service-id> <backup-id>
+clickhousectl cloud backup list --clickhouse <ID_OR_NAME>
+clickhousectl cloud backup get --clickhouse <ID_OR_NAME> --backup-id <backup-id>
 clickhousectl cloud clickhouse create --name restored-analytics \
   --provider aws --region us-east-1 --ip-allow 203.0.113.10/32 --backup-id <backup-id>
-clickhousectl cloud clickhouse backup-config update <service-id> \
+clickhousectl cloud clickhouse backup-config update --clickhouse <ID_OR_NAME> \
   --backup-period-hours 24 --backup-retention-period-hours 720
-clickhousectl cloud backup bucket get <service-id>
+clickhousectl cloud backup bucket get --clickhouse <ID_OR_NAME>
 ```
 
-La restauración siempre crea un nuevo servicio. `cloud backup bucket` (get, create, update, delete) configura un bucket propio para copias de seguridad a partir de un archivo JSON específico del proveedor. Consulte la sección sobre copias de seguridad de la [Guía del servicio de Cloud](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/cloud-service.md#back-up-and-restore).
+La restauración siempre crea un nuevo servicio. `cloud backup bucket` (get, create, update, delete) configura un bucket propio para copias de seguridad a partir de un archivo JSON específico del proveedor; `backup bucket delete` requiere `--clickhouse` e ignora el servicio fijado con `cloud use`. Consulte la sección sobre copias de seguridad de la [Guía del servicio de Cloud](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/cloud-service.md#back-up-and-restore).
 
 ## Salida JSON {#json-output}
 
@@ -562,9 +622,9 @@ clickhousectl local clickhouse list --json
 
 Cuando la CLI detecta un agente de programación (como Claude Code, Cursor, Codex, Gemini CLI, Goose o Devin, o cualquier herramienta que establezca `AI_AGENT`), selecciona JSON automáticamente. Los clientes SQL y nativos conservan sus propios formatos: `cloud clickhouse query` devuelve `JSONEachRow` en modo JSON, y la salida de `local client` es siempre nativa. Los scripts que analicen la salida de las consultas deben especificar `--format` explícitamente. Para mantener la salida legible para personas cuando se detecta un agente, establezca `CLICKHOUSECTL_AUTO_JSON=0`; si se especifica `--json` explícitamente, se sigue seleccionando JSON.
 
-Los comandos asíncronos de Cloud, como `clickhouse create`, `postgres create` y `clickpipe start`, añaden a su salida JSON un objeto `next` que indica cómo realizar el sondeo: `command` (con los ID resueltos y `--org-id`), el campo `field` que se debe supervisar, los valores de `until` que indican que la operación ha finalizado, los valores de `fail_on` y un valor sugerido para `interval_seconds`. El comando devuelve el control en cuanto la API acepta la solicitud, sin esperar a que finalice la operación.
+Los comandos asíncronos de Cloud, como `clickhouse create`, `postgres create` y `clickpipe start`, añaden a su salida JSON un objeto `next` que indica cómo realizar el sondeo: `command` (con los ID resueltos y `--org`), el campo `field` que se debe supervisar, los valores de `until` que indican que la operación ha finalizado, los valores de `fail_on` y un valor sugerido para `interval_seconds`. Especifique `--wait` (con `--wait-timeout <SECONDS>` opcional; de forma predeterminada, `600` s) para que la CLI realice ese sondeo por usted: en modo JSON, el progreso se escribe en stderr como eventos NDJSON (`wait_start`, `wait_state`) y, si la operación se completa correctamente, stdout contiene el recurso final obtenido mediante el sondeo, sin `next`. Si se agota el tiempo de espera (`timeout`) o se alcanza un estado de `fail_on` (`operation_failed`), el comando igualmente imprime en stdout el objeto aceptado con `next` y finaliza con código 1. Las comprobaciones de estado limitadas por tasa (HTTP 429) respetan `Retry-After` y, ante errores de red transitorios o errores 5xx, se aplica un retroceso hasta que se producen cinco fallos consecutivos.
 
-En modo JSON, los errores en tiempo de ejecución se envían a stderr como un objeto con un `code` estable y un `message`:
+En modo JSON, los errores en tiempo de ejecución se envían a stderr como un objeto con un `code` estable y un `message` (precedido de las líneas de progreso o de depuración que haya, por lo que debe analizar el objeto JSON final):
 
 ```json
 {"error":{"code":"server_not_found","message":"The selected server was not found"}}
@@ -574,13 +634,13 @@ Base la lógica condicional en `error.code`, no en el mensaje. Los errores de us
 
 ## Códigos de salida {#exit-codes}
 
-| Código | Significado                                                                                                                                                                   |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`    | Éxito. En las operaciones asíncronas de Cloud, la solicitud se ha aceptado, pero aún no se ha completado                                                                      |
-| `1`    | Error, incluida una respuesta HTTP 403 que rechaza una solicitud (código `http_4xx`)                                                                                          |
-| `2`    | Error de uso, incluidos valores no válidos de los indicadores y entradas que se comprueban tras el análisis, pero que nunca pueden procesarse correctamente; no se envía nada |
-| `3`    | Se canceló una solicitud interactiva, como el selector de `skills`                                                                                                            |
-| `4`    | Autenticación requerida o rechazada, incluidos los intentos de escritura con OAuth                                                                                            |
+| Código | Significado                                                                                                                                                                                     |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`    | Éxito. En las operaciones asíncronas de Cloud sin `--wait`, la solicitud se ha aceptado, pero aún no se ha completado                                                                           |
+| `1`    | Error, incluida una respuesta HTTP 403 que rechaza una solicitud (código `http_4xx`)                                                                                                            |
+| `2`    | Error de uso, incluidos valores no válidos de los indicadores, la falta de selección de organización o servicio y entradas que se comprueban antes del envío; no se envía nada                  |
+| `3`    | Se canceló una solicitud interactiva, como el selector de `skills`                                                                                                                              |
+| `4`    | Autenticación requerida o rechazada, incluidas credenciales ausentes, expiradas o rechazadas, así como los intentos de escritura o de ejecutar comandos que solo admiten clave de API con OAuth |
 
 `local client`, `local postgres client` y otras operaciones que delegan la ejecución en clientes nativos devuelven el código de salida del propio cliente.
 
@@ -602,7 +662,7 @@ Las habilidades se instalan de forma predeterminada en el proyecto actual, o en 
 ```bash
 clickhousectl search ip allow                   # Find commands and flags by keyword
 clickhousectl search idle timeout --limit 10
-clickhousectl feedback "cloud clickhouse create should accept a --wait flag"
+clickhousectl feedback "postgres client should accept a database name"
 ```
 
 `search <words>` busca coincidencias en los nombres de comandos, las descripciones, los indicadores y el contexto del agente, y enumera los comandos que mejor coinciden (5 de forma predeterminada). Una búsqueda sin coincidencias finaliza con el código de salida 0 y sin resultados.
@@ -616,7 +676,7 @@ clickhousectl update --check     # Check without installing
 clickhousectl update             # Install the latest release
 ```
 
-`update` reemplaza las instalaciones realizadas mediante el script de instalación, una descarga o Cargo. En el caso de las instalaciones con npm, uv, pipx y pip, termina con el código de salida 1 y muestra el comando de actualización del gestor de paquetes que debe ejecutar en su lugar.
+`update` verifica cada archivo descargado con el `SHA256SUMS` de la versión de GitHub antes de extraerlo y deja intacto el binary instalado si falta una entrada o si el digest no coincide (código de error `verification_failed` en modo JSON); consulte [verificación de versiones](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/install-verification.md). Reemplaza las instalaciones realizadas mediante el script de instalación, una descarga o Cargo. En el caso de las instalaciones con npm, uv, pipx y pip, termina con el código de salida 1 y muestra el comando de actualización del gestor de paquetes que debe ejecutar en su lugar.
 
 La CLI también busca actualizaciones en segundo plano, como máximo una vez cada 24 horas (si la comprobación falla, se reintenta al cabo de una hora), y muestra un aviso cuando hay una versión más reciente disponible. Establezca `CLICKHOUSECTL_NO_UPDATE_CHECK=1` para desactivar la comprobación y el aviso.
 
@@ -643,3 +703,13 @@ export DO_NOT_TRACK=1               # Disable for an environment, overriding the
 ```
 
 Establezca `CHCTL_TELEMETRY_DEBUG=1` para mostrar la carga útil en stderr sin enviar nada. Desactivar la telemetría no bloquea [`feedback`](#search-and-feedback), que solo envía datos cuando lo ejecuta. Consulte los [detalles sobre la telemetría](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/telemetry.md).
+
+## Cambios incompatibles con versiones anteriores en 1.0 {#breaking-changes}
+
+Si está actualizando desde una versión `0.x`, adapte sus scripts y flujos de trabajo a estos cambios:
+
+* **Se requiere una organización explícita o fijada:** Se ha eliminado la detección automática de organización única, y `--org-id` y `--org-name` se han sustituido por `--org <ID_OR_NAME>`. Pase `--org <ID_OR_NAME>` o fije una organización para el proyecto con `clickhousectl cloud use --org <ID_OR_NAME>`.
+* **Los selectores mediante indicadores sustituyen a los argumentos posicionales en todo `cloud`:** Todos los recursos existentes de Cloud se seleccionan ahora mediante indicadores (`--clickhouse`, `--postgres`, `--clickpipe`, `--backup-id`, `--key`, `--role`, `--byoc`, `--user-id`/`--email`, `--invitation-id`/`--email`, `--udf`, `--endpoint`, `--saved-query`, `--source`/`--dashboard`/`--alert`/`--webhook`/`--saved-search`/`--app`, e indicadores basados solo en ID o en claves naturales) en lugar de argumentos posicionales. `--name` ahora solo sirve para asignar nombre a recursos nuevos. Puede fijar servicios con `cloud use`, pero los comandos destructivos y disruptivos requieren el indicador de servicio explícito e ignoran los servicios fijados. Se han eliminado `cloud clickhouse create --custom-region` y `cloud clickhouse query --id`.
+* **Indicadores y tiempo de espera de `cloud udf deploy`:** `--service` se ha sustituido por `--clickhouse` (se puede fijar), el nombre de la UDF se pasa con `--udf <NAME>` y `--timeout` se ha renombrado a `--wait-timeout`, con un único plazo límite compartido entre el build, la reactivación y la implementación (`600` segundos de forma predeterminada en lugar de `1800` segundos por fase).
+* **Las rutas exclusivas de claves de API fallan de inmediato con OAuth:** `cloud clickstack`, `cloud org notifications`, `cloud org byoc` y `cloud member notification-settings` ahora finalizan con el código `4` (`auth_required`) al usar OAuth, antes de enviar ninguna solicitud.
+* **Progreso en JSON de `cloud clickhouse delete --force`:** En modo JSON, el progreso de la espera de detención se emite ahora como eventos NDJSON en stderr.

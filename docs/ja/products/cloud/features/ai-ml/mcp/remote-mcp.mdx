@@ -56,19 +56,19 @@ MCP クライアントがリモートホストやヘッドレスホスト上で�
 1. ClickHouse Cloud コンソールで対象の組織を開き、**API Keys** を選択します。
 2. MCP クライアントがアクセスする組織およびサービスに必要な、最小限のロールとアクセス許可を付与したキーを作成し、キー ID とシークレットをダウンロードします。
 
-   代わりに [`clickhousectl`](/ja/concepts/features/interfaces/cli) でキーを作成する場合は、ロール ID を確認したうえで、MCP ホスト用の IP 許可リストを指定してキーを作成します。`clickhousectl` を使用するには、キーの作成権限を持つ既存の API キーが必要です。
+   代わりに [`clickhousectl`](/ja/concepts/features/interfaces/cli) でキーを作成する場合は、ロール ID を確認したうえで、MCP ホスト用の IP 許可リストを指定してキーを作成します。`clickhousectl` を使用するには、キーの作成権限を持つ API キー (既存のキー、または `clickhousectl cloud access request --purpose "Create MCP API key"` で取得したスコープ付きキー) が必要です。
 
    ```bash
-   clickhousectl cloud org role list
-   clickhousectl cloud key create --name mcp-headless --role-id <role_id> --ip-allow <host_ip>/32
+   clickhousectl cloud org role list --org <org_id_or_name>
+   clickhousectl cloud key create --org <org_id_or_name> --name mcp-headless --role-id <role_id> --ip-allow <host_ip>/32
    ```
 
-   新しいキー ID とシークレットはこのコマンドの実行時に一度だけ表示されるため、シークレットマネージャーに保存してください。`--ip-allow` を指定しない場合、キーの IP 許可リストは空になり、すべてのアクセスが拒否されます。
+   `clickhousectl cloud use --org <org_id_or_name>` でプロジェクトの組織をすでに固定している場合は、`--org` を省略できます。新しいキー ID とシークレットはこのコマンドの実行時に一度だけ表示されるため、シークレットマネージャーに保存してください。`--ip-allow` を指定しない場合、キーの IP 許可リストは空になり、すべてのアクセスが拒否されます。
 3. MCP クライアントからクエリを実行する各 ClickHouse サービスについて、汎用のクエリ API エンドポイントを設定します。
 
-   * サービスが起動していることを確認してから、**Settings** &gt; **クエリ API Endpoints** を開きます。
-   * **Allow use of クエリ API Endpoints** をオンにします。
-   * 汎用エンドポイントが存在しない場合は、**Enable generic クエリ API Endpoint** を選択します。MCP で使用するものと同じ API キーを選び、必要なデータへの読み取りアクセス権を持つデータベースロールを選択して、エンドポイントを作成します。
+   * サービスが起動していることを確認してから、**Settings** &gt; **クエリ API エンドポイント** を開きます。
+   * **Allow use of クエリ API エンドポイント** をオンにします。
+   * 汎用エンドポイントが存在しない場合は、**Enable generic クエリ API エンドポイント** を選択します。MCP で使用するものと同じ API キーを選び、必要なデータへの読み取りアクセス権を持つデータベースロールを選択して、エンドポイントを作成します。
    * 汎用エンドポイントがすでに存在する場合は、そのエンドポイントを編集し、許可するキーに MCP 用の API キーを追加します。エンドポイントに紐付けられたすべてのキーのクエリアクセス権は、そのエンドポイントのデータベースロールによって決まります。
 
    API キーを使用して `list_databases`、`list_tables`、`run_select_query` を呼び出すには、このサービスレベルの設定が必要です。組織およびサービスのアクセス許可だけでは、エンドポイントへの API キーの紐付けとデータベースロールの代わりにはなりません。この設定はサービスごとに 1 回行えばよく、MCP ツールごとに保存クエリや個別のエンドポイントを用意する必要はありません。

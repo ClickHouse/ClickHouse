@@ -333,6 +333,8 @@ AWS PrivateLink は、検証済みドメインを持つ VPC エンドポイン�
    DNS 名は完全なネットワークアドレスではありません。
    データソースに応じてポートを追加してください。
 
+   Postgres、MySQL、MongoDB のソースの証明書にこの DNS 名が含まれていない場合は、ClickPipe の TLS 設定で `TLS Host` を設定してください ([Postgres](/ja/integrations/clickpipes/postgres#optional-changing-tls-settings)、[MySQL](/ja/integrations/clickpipes/mysql#optional-changing-tls-settings)、[MongoDB](/ja/integrations/clickpipes/mongodb#optional-changing-tls-settings)) 。
+
    MSK の接続文字列は AWS コンソールで確認できます。
 
    DNS 名の一覧全体を確認するには、Cloud サービスの設定にアクセスしてください。

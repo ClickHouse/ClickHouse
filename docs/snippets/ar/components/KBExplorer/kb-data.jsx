@@ -952,6 +952,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/format-number-with-thousands-separator",
+      "title": "كيفية تنسيق عدد باستخدام فاصل الآلاف",
+      "description": "لا تتوفر في ClickHouse دالة مدمجة تضيف فاصل الآلاف إلى عدد. تعرّف على كيفية تجميع الأرقام باستخدام دوال string، مع اختيار أي فاصل وتحديد عدد ثابت من المنازل العشرية.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "كيفية إنشاء ملف HAR للدعم الفني",
       "description": "يلتقط ملف HAR (أرشيف HTTP) نشاط الشبكة في متصفحك. يمكنه مساعدة فريق الدعم لدينا في تشخيص بطء تحميل الصفحات أو الطلبات الفاشلة أو مشكلات الشبكة الأخرى.",

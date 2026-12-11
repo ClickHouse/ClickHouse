@@ -27,12 +27,20 @@ import { AgentPrompt } from '/snippets/ja/components/AgentPrompt/AgentPrompt.jsx
 npx skills add clickhouse/agent-skills
 ```
 
+すでに [`clickhousectl`](/ja/concepts/features/interfaces/cli) をお使いの場合は、代わりに、`clickhousectl` が検出したコーディングエージェントに同じスキルをインストールすることもできます。
+
+```bash
+clickhousectl skills --detected-only
+```
+
+特定のエージェントのみを対象にするには、`--agent` を指定します (例: `--agent claude`) 。現在のプロジェクトではなくホームディレクトリにインストールするには、`--global` を追加してください。
+
 <AgentPrompt
   prompt="clickstack-otel-collector スキルを使用して、OpenTelemetry collector を私の Self-managed ClickHouse Observability サービスに接続してください。"
   description="エージェントが ClickStack OpenTelemetryコレクターをセットアップします。Claude Code、Cursor、Codex などのコーディングエージェントで利用できます。"
   repositoryUrl="https://github.com/ClickHouse/agent-skills"
   outline={[
-  "clickhousectl が未インストールの場合はインストールし、認証を行います（ClickHouse Cloud APIキーの入力を求められます。チャットに貼り付けるか、ログインコマンドをご自身で実行してください）。",
+  "clickhousectl が未インストールの場合はインストールし、APIキーで認証済みであることを確認します（ブラウザーでのログインは読み取り専用のため、インジェスト用ユーザーを作成できません）。認証されていない場合は、clickhousectl cloud access request で発行される短期間有効なスコープ付きキーを承認するか、同じプロジェクトディレクトリから別のターミナルで clickhousectl cloud auth login --interactive をご自身で実行するよう求めます（認証情報は .clickhouse/credentials.json に保存されます）。APIキーのシークレットは絶対にチャットに貼り付けないでください。",
   "対象の ClickHouse Cloud サービス ID または名前を確認し、その HTTPSエンドポイントを取得します。",
   "サービス上に hyperdx_ingest SQL ユーザーを作成します（強力なパスワードを生成するか、指定されたパスワードを使用します）。",
   "ClickStack OpenTelemetryコレクターを Docker 上でローカルに実行し、対象のサービスに接続します。",

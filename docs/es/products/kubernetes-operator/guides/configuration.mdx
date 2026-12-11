@@ -1056,7 +1056,7 @@ spec:
 
 Cuando está activado, el operador sincroniza las tablas Replicated y de integración en las nuevas réplicas.
 
-Cada pod de Kubernetes de réplica incluye la puerta de readiness `clickhouse.com/ReplicaInitialized`, por lo que una nueva réplica se publica mediante el Service headless público solo después de que el operador complete su inicialización: la base de datos `default` se convierte al engine Replicated y se sincroniza el esquema. Hasta entonces, el operador y las demás réplicas acceden a ella mediante su Service interno. Con `enableDatabaseSync: false`, el operador marca las réplicas como inicializadas de inmediato, por lo que la readiness depende únicamente de las sondas del contenedor.
+Cada pod de Kubernetes de réplica incluye la puerta de readiness `clickhouse.com/ReplicaInitialized`, por lo que una nueva réplica se publica mediante el Service headless público solo después de que el operador complete su inicialización: la base de datos `default` se convierte al engine Replicated, una réplica que se reincorpora con su volumen anterior se vuelve a registrar en Keeper y se sincroniza el esquema. Hasta entonces, el operador y las demás réplicas acceden a ella mediante su Service interno. Con `enableDatabaseSync: false`, el operador marca las réplicas como inicializadas de inmediato, por lo que la readiness depende únicamente de las sondas del contenedor.
 
 El operador nunca elimina una base de datos `default` no Replicated poblada. Dicha réplica sigue atendiendo tráfico de clientes después de la preparación del esquema, pero el clúster informa `SchemaInSync=False` con el motivo `DefaultDatabaseNotReplicated` hasta que resuelva esa base de datos por su cuenta.
 

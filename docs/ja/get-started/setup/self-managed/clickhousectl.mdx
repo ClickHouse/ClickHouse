@@ -42,14 +42,14 @@ ClickHouse Cloud の管理を行えます。このページでは、CLI のイ�
     ```
 
     <Accordion title="その他のインストール方法">
-      | ツール                           | コマンド                            |
-      | ----------------------------- | ------------------------------- |
-      | npm                           | `npm install -g clickhousectl`  |
-      | uv                            | `uv tool install clickhousectl` |
-      | pipx                          | `pipx install clickhousectl`    |
-      | pip                           | `pip install clickhousectl`     |
-      | cargo-binstall                | `cargo binstall clickhousectl`  |
-      | Cargo (ソースコードから、Rust 1.94.1+) | `cargo install clickhousectl`   |
+      | ツール                           | コマンド                                                   |
+      | ----------------------------- | ------------------------------------------------------ |
+      | npm                           | `npm install -g clickhousectl` または `npx clickhousectl` |
+      | uv                            | `uv tool install clickhousectl`                        |
+      | pipx                          | `pipx install clickhousectl`                           |
+      | pip                           | `pip install clickhousectl`                            |
+      | cargo-binstall                | `cargo binstall clickhousectl`                         |
+      | Cargo (ソースコードから、Rust 1.94.1+) | `cargo install clickhousectl`                          |
 
       `chctl` という別名が作成されるのは、インストールスクリプトまたは npm を使用した場合のみです。
     </Accordion>
@@ -61,8 +61,8 @@ ClickHouse Cloud の管理を行えます。このページでは、CLI のイ�
     clickhousectl update
     ```
 
-    `update` は、インストールスクリプト、ダウンロード、または Cargo でインストールしたものを置き換えます。npm、uv、
-    pipx、pip でインストールした場合は、代わりに実行すべきパッケージマネージャーのコマンドを表示します。
+    `update` は、インストールスクリプト、ダウンロード、または Cargo でインストールしたものを置き換え、その際にダウンロードしたアーカイブをリリースの `SHA256SUMS` と照合して検証します。npm、uv、pipx、pip
+    でインストールした場合は、代わりに実行すべきパッケージマネージャーのコマンドを表示します。
   </Step>
 
   <Step title="ClickHouse をインストール" id="cli-install-clickhouse">
@@ -201,13 +201,17 @@ ClickHouse Cloud の管理を行えます。このページでは、CLI のイ�
   clickhousectl local postgres client
   ```
 
-* **ClickHouse Cloud に接続する。** アカウントを作成するか、既存のアカウントにログインします。
-  ブラウザログインは読み取り専用です。Cloud リソースを作成・変更するには
-  APIキーが必要です。`clickhousectl cloud auth login --interactive` を実行すると、APIキーの入力を求められます。
+* **ClickHouse Cloud に接続する。** アカウントを作成するか、既存のアカウントにログインしたうえで、
+  組織を選択します (Cloud コマンドを実行するには、毎回 `--org` を指定するか、組織を固定しておく必要があります)。
+  ブラウザログインは読み取り専用です。書き込みや、APIキーでのみ実行できるコマンド (`cloud clickstack` など) を使用するには、
+  `clickhousectl cloud access request --purpose "..."` で有効期間の短いスコープ付きキーをリクエストするか、
+  `clickhousectl cloud auth login --interactive` で既存の APIキーを保存します。
 
   ```bash
   clickhousectl cloud auth signup
   clickhousectl cloud auth login
+  clickhousectl cloud org list
+  clickhousectl cloud use --org <ID_OR_NAME>
   ```
 
 * **CLI のその他の機能を確認する。** [clickhousectl リファレンス](/ja/concepts/features/interfaces/cli)を参照するか、

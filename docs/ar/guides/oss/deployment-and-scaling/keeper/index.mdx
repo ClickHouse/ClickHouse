@@ -520,10 +520,11 @@ AIOWriteBytes   0       Number of bytes written with Linux or FreeBSD AIO interf
 | `filtered_list`        | دعم طلب سرد يرشّح النتائج حسب نوع العقدة (مؤقتة أو دائمة)                                                                    | `1`     |
 | `check_not_exists`     | دعم طلب `CheckNotExists`، الذي يتحقق من أن العقدة غير موجودة                                                                 | `1`     |
 | `create_if_not_exists` | دعم طلب `CreateIfNotExists`، الذي يحاول إنشاء عقدة إذا لم تكن موجودة. وإذا كانت موجودة، فلن تُطبَّق أي تغييرات وسيُعاد `ZOK` | `1`     |
-| `remove_recursive`     | دعم طلب `RemoveRecursive`، الذي يزيل العقدة مع الجزء الفرعي التابع لها                                                    | `1`     |
-| `persistent_watches`   | دعم `addWatch` في ZooKeeper مع المراقبة من نوع `PERSISTENT`، ودعم `removeWatches` و`removeAllWatches`                 | `1`     |
+| `remove_recursive`     | دعم طلب `RemoveRecursive`، الذي يزيل العقدة مع الجزء الفرعي التابع لها                                                       | `1`     |
+| `persistent_watches`   | دعم `addWatch` في ZooKeeper مع المراقبة من نوع `PERSISTENT`، ودعم `removeWatches` و`removeAllWatches`                        | `1`     |
 | `create_with_stats`    | دعم `create` في ZooKeeper بحيث يُعيد `Stat` الخاص بالعقدة المُنشأة (طلب `Create2`)                                           | `0`     |
 | `create_ttl`           | دعم `create` في ZooKeeper مع عقد من نوع `PERSISTENT_WITH_TTL`. لا يمكن أن تحتوي عقد TTL على عقد فرعية.                       | `0`     |
+| `pipelined_requests`   | دعم طلب `EnablePipelinedRequests`، الذي يتيح للعميل إرسال عدة طلبات من قائمة الانتظار بعملية كتابة واحدة على المقبس          | `1`     |
 
 <Note>
   بعض علامات تفعيل الميزات تكون مفعّلة افتراضيًا بدءًا من الإصدار 25.7.

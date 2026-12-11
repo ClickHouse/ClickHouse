@@ -7,62 +7,124 @@ doc_type: 'guide'
 keywords: ['журналирование аудита', 'журналы базы данных', 'соответствие требованиям', 'безопасность', 'мониторинг']
 ---
 
-ClickHouse по умолчанию предоставляет журналы аудита базы данных. Эта страница посвящена журналам, связанным с безопасностью. Дополнительные сведения о данных, записываемых системой, см. в документации по [системным таблицам](/ru/reference/system-tables/overview).
+ClickHouse по умолчанию предоставляет журналы аудита базы данных. Эта страница посвящена журналам событий безопасности. Дополнительные сведения о данных, записываемых системой, см. в документации по [системным таблицам](/ru/reference/system-tables/overview).
 
 <Tip>
   **Хранение журналов**
 
-  Информация записывается непосредственно в системные таблицы и по умолчанию хранится до 30 дней. Этот срок может быть как больше, так и меньше и зависит от частоты слияний в системе. При необходимости клиенты могут принять дополнительные меры для более длительного хранения журналов или экспортировать их в систему управления информацией и событиями безопасности (SIEM) для долгосрочного хранения. Подробности ниже.
+  Информация записывается непосредственно в системные таблицы и по умолчанию хранится до 30 дней. Данные, срок хранения которых истёк, в сервисе больше недоступны, поэтому при расследовании инцидента как можно скорее [экспортируйте журналы за нужное временное окно](#exporting-logs). При необходимости клиенты могут принять дополнительные меры для более длительного хранения журналов или экспортировать их в систему управления информацией и событиями безопасности (SIEM) для долгосрочного хранения. Подробности ниже.
 </Tip>
 
-<div id="security-relevant-logs">
-  ## Журналы событий безопасности
-</div>
+## Выполнение запросов ко всей истории журналов {#querying-full-log-history}
 
-ClickHouse записывает связанные с безопасностью события базы данных в основном в журналы сеансов и запросов.
+Системные таблицы журналов, такие как `system.query_log` и `system.session_log`, у каждой реплики свои. Кроме того, при обновлениях и изменениях схемы текущая таблица переименовывается с добавлением числового суффикса, например `query_log_1`, и вместо неё создаётся новая. Запрос только к `system.query_log` возвращает лишь данные той реплики, к которой вы подключены, причём записанные после последнего переименования. Это может быть всего лишь один день данных.
 
-[system.session&#95;log](/ru/reference/system-tables/session_log) регистрирует успешные и неудачные попытки входа, а также место, откуда была предпринята попытка аутентификации. Эти сведения можно использовать для выявления атак с массовым подбором учетных данных или brute force-атак на экземпляр ClickHouse.
-
-Пример запроса, показывающего неудачные попытки входа
+Чтобы выполнить поиск по всей сохранённой истории, используйте [`clusterAllReplicas`](/ru/reference/functions/table-functions/cluster) вместе с табличной функцией [`merge`](/ru/reference/functions/table-functions/merge). Например, чтобы проверить, за какой период хранятся данные в журнале запросов:
 
 ```sql
-select event_time
-    ,type
-    ,user
-    ,auth_type
-    ,client_address 
-FROM clusterAllReplicas('default',system.session_log) 
-WHERE type='LoginFailure' 
+SELECT min(event_time) AS oldest, max(event_time) AS newest
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+```
+
+При поиске в пределах определённого временного окна задавайте фильтр по `event_date` в дополнение к остальным условиям. Такой фильтр позволяет ClickHouse пропускать данные за пределами окна, поэтому запросы выполняются быстро даже при большом количестве версий таблицы.
+
+Кластер `default` содержит реплики сервиса, к которому вы подключены. Если сервис входит в [хранилище](/ru/products/cloud/features/infrastructure/warehouses#changes-in-behavior), используйте вместо него `all_groups.default`, чтобы охватить все сервисы хранилища. Подробнее см. в разделе [Выполнение запросов по узлам и версиям](/ru/reference/system-tables/overview#querying-across-nodes-and-versions).
+
+## Журналы событий безопасности {#security-relevant-logs}
+
+ClickHouse записывает события базы данных, связанные с безопасностью, преимущественно в журналы сеансов и журналы запросов. В приведённых ниже примерах запросов вместо реальных значений используются условные даты, условный IP-адрес `203.0.113.10` и условный пользователь `compromised_account`. Замените их значениями, полученными в ходе вашего расследования.
+
+Таблица [system.session&#95;log](/ru/reference/system-tables/session_log) фиксирует успешные и неудачные попытки входа, а также местоположение, откуда выполнялась попытка аутентификации. По этим данным можно выявлять атаки на экземпляр ClickHouse методом подстановки учётных данных (credential stuffing) или перебора паролей (brute force).
+
+Пример запроса, выводящего неудачные попытки входа
+
+```sql
+SELECT event_time, type, user, auth_type, client_address AS ip, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND type = 'LoginFailure'
+ORDER BY event_time DESC
 LIMIT 100
 ```
 
-[system.query&#95;log](/ru/reference/system-tables/query_log) фиксирует активность запросов, выполняемых в экземпляре ClickHouse. Эта информация может быть полезна, чтобы определить, какие запросы выполнял злоумышленник.
-
-Пример запроса для поиска действий пользователя &quot;compromised&#95;account&quot;
+Пример запроса, который выводит входы, выходы из системы и неудачные попытки входа с определённого IP-адреса
 
 ```sql
-SELECT event_time
-    ,address
-    ,initial_user
-    ,initial_address
-    ,forwarded_for
-    ,query 
-FROM clusterAllReplicas('default', system.query_log) 
-WHERE user=’compromised_account’
+SELECT event_time, type, user, interface, client_address AS ip,
+       client_port, client_name, auth_type, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND client_address = toIPv6('203.0.113.10')
+ORDER BY event_time
 ```
 
-<div id="reatining-log-data-within-services">
-  ## Хранение данных журнала в сервисах
-</div>
+Таблица [system.query&#95;log](/ru/reference/system-tables/query_log) фиксирует запросы, выполняемые в экземпляре ClickHouse. С помощью этой информации можно определить, какие запросы выполнил злоумышленник, к каким базам данных и таблицам он обращался и какой объём данных прочитал.
+
+Пример запроса для поиска действий пользователя `compromised_account`
+
+```sql
+SELECT event_time, type, address AS ip, client_name, query_kind,
+       databases, tables, read_rows, result_rows, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+ORDER BY event_time
+```
+
+Пример запроса со сводкой активности по каждому IP-адресу и пользователю
+
+```sql
+SELECT address AS ip, user,
+       min(event_time) AS first_seen, max(event_time) AS last_seen,
+       count() AS queries,
+       sum(ProfileEvents['NetworkSendBytes']) AS bytes_sent,
+       sum(ProfileEvents['NetworkReceiveBytes']) AS bytes_received,
+       groupUniqArray(http_user_agent) AS user_agents,
+       groupUniqArray(client_name) AS clients
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND is_initial_query
+  AND type != 'QueryStart'
+GROUP BY ip, user
+ORDER BY bytes_sent DESC
+```
+
+Результаты могут включать активность внутренних пользователей, которых ClickHouse Cloud использует для обеспечения работы сервиса, например для мониторинга, сбора метрик и работы консоли Cloud. Эти пользователи подключаются через внутреннюю сеть ClickHouse Cloud, поэтому у них внутренний адрес, а не публичный IP-адрес.
+
+Пример запроса, выводящего список операций записи, изменений схемы и изменений прав доступа, выполненных пользователем `compromised_account`
+
+```sql
+SELECT event_time, type, address AS ip, query_kind, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+  AND query_kind IN ('Insert', 'Create', 'Alter', 'Drop', 'Rename', 'Delete', 'Update', 'Grant', 'Revoke', 'Backup')
+ORDER BY event_time
+```
+
+## Хранение данных журнала в сервисах {#reatining-log-data-within-services}
 
 Клиенты, которым требуется более длительное хранение или повышенная надежность журнала, могут использовать materialized views для достижения этих целей. Подробнее о materialized views, их назначении, преимуществах и способах реализации см. в наших видео и документации по [materialized views](/ru/concepts/features/materialized-views/index).
 
-<div id="exporting-logs">
-  ## Экспорт журналов
-</div>
+## Экспорт журналов {#exporting-logs}
 
 Системные журналы можно записывать или экспортировать в хранилище в различных форматах, совместимых с системами SIEM. Подробнее см. в нашей документации по [табличным функциям](/ru/reference/functions/table-functions/index). Наиболее распространённые способы:
 
 * [Запись в S3](/ru/reference/functions/table-functions/s3)
 * [Запись в GCS](/ru/reference/functions/table-functions/gcs)
 * [Запись в Azure Blob Storage](/ru/reference/functions/table-functions/azureBlobStorage)
+
+Например, чтобы экспортировать данные журнала запросов за неделю со всех реплик и всех версий таблицы в S3-бакет в формате Parquet:
+
+```sql
+INSERT INTO FUNCTION s3(
+    'https://<bucket>.s3.amazonaws.com/audit/query_log_2025-11-01_2025-11-07.parquet',
+    '<aws_access_key_id>', '<aws_secret_access_key>', 'Parquet')
+SELECT *
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+```

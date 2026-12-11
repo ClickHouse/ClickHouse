@@ -952,6 +952,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/format-number-with-thousands-separator",
+      "title": "Comment formater un nombre avec un séparateur de milliers",
+      "description": "ClickHouse ne dispose d’aucune fonction intégrée permettant d’ajouter un séparateur de milliers à un nombre. Découvrez comment regrouper les chiffres à l’aide de fonctions de manipulation de strings, avec le séparateur de votre choix et un nombre fixe de décimales.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "Comment générer un fichier HAR pour le support",
       "description": "Un fichier HAR (HTTP Archive) capture l'activité réseau dans votre navigateur. Il peut aider notre équipe de support à diagnostiquer les chargements de page lents, les requêtes échouées ou d'autres problèmes réseau.",

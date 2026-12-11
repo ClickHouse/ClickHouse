@@ -1,0 +1,132 @@
+---
+title: '如何使用千位分隔符格式化数字'
+sidebarTitle: '使用千位分隔符格式化数字'
+slug: /resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator
+description: 'ClickHouse 没有为数字添加千位分隔符的内置函数。了解如何借助字符串函数对数字位进行分组，并可使用任意分隔符和固定的小数位数。'
+doc_type: 'guide'
+date: 2026-12-10
+tags: ['Functions']
+keywords: ['thousands separator', 'digit grouping', 'number formatting', 'decimal places', 'locale', 'toDecimalString', 'printf', 'formatReadableQuantity']
+---
+
+ClickHouse 没有为数字添加千位分隔符的内置函数。可以按下文所示，改用字符串函数拼接出结果字符串，或者在应用程序中格式化数字。
+
+以下名称看似相关的函数都不会对数字位进行分组：
+
+* [`printf`](/zh/reference/functions/regular-functions/string-replace-functions#printf) 不支持分组标志：`printf('%\'d', 1234567)` 会报错 `BAD_ARGUMENTS`。
+* [`format`](/zh/reference/functions/regular-functions/string-replace-functions#format) 只是将值代入 `{}` 占位符，不支持格式说明符。
+* [`formatReadableQuantity`](/zh/reference/functions/regular-functions/other-functions#formatReadableQuantity) 会对数字进行舍入并附加单位词：`formatReadableQuantity(1234567)` 返回 `1.23 million`。
+
+## 对整数的数字位进行分组 {#group-the-digits-of-an-integer}
+
+```sql
+SELECT
+    n,
+    concat(
+        if(n < 0, '-', ''),
+        reverse(arrayStringConcat(extractAll(reverse(toString(n)), '\\d{1,3}'), ','))
+    ) AS formatted
+FROM values('n Int64', 7, 1234, -1234567, 9876543210);
+```
+
+```text
+   ┌──────────n─┬─formatted─────┐
+1. │          7 │ 7             │
+2. │       1234 │ 1,234         │
+3. │   -1234567 │ -1,234,567    │
+4. │ 9876543210 │ 9,876,543,210 │
+   └────────────┴───────────────┘
+```
+
+该表达式分四步执行：
+
+1. `reverse(toString(n))` 将数字位倒序排列，使三位一组的分组从最后一位数字开始。
+2. [`extractAll`](/zh/reference/functions/regular-functions/string-search-functions#extractAll) 使用模式 `\d{1,3}` 将数字位切分为最多三位一组的分组。负号不匹配该模式，因此会被丢弃。
+3. [`arrayStringConcat`](/zh/reference/functions/regular-functions/splitting-merging-functions#arrayStringConcat) 使用 `,` 连接各分组，外层的 `reverse` 再将顺序恢复。
+4. `if(n < 0, '-', '')` 将负号重新加回。
+
+常见的正则表达式 `\B(?=(\d{3})+(?!\d))` 无法用于 `replaceRegexpAll`。ClickHouse 正则表达式采用 RE2 语法，该语法不支持先行断言 (lookahead) 。
+
+## 增加小数位数并使用其他分隔符 {#add-decimal-places-and-use-another-separator}
+
+以下示例使用一张账户余额表：
+
+```sql
+CREATE TABLE accounts
+(
+    id UInt32,
+    balance Decimal(18, 2)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO accounts VALUES (1, 1234567.89), (2, -98765.4), (3, 1000), (4, 0.5);
+```
+
+[`round`](/zh/reference/functions/regular-functions/rounding-functions#round) 将数字舍入到固定的小数位数，[`toDecimalString`](/zh/reference/functions/regular-functions/type-conversion-functions#toDecimalString) 则按恰好相同的小数位数输出该数字。先在小数点处拆分结果，再对整数部分的数字位进行分组，然后使用所需的小数分隔符将这两部分连接起来：
+
+```sql
+WITH
+    splitByChar('.', toDecimalString(round(balance, 2), 2)) AS parts,
+    concat(if(balance < 0, '-', ''), reverse(arrayStringConcat(extractAll(reverse(parts[1]), '\\d{1,3}'), ','))) AS integer_part
+SELECT
+    balance,
+    concat(integer_part, '.', parts[2]) AS en,
+    concat(replaceAll(integer_part, ',', ' '), ',', parts[2]) AS ru,
+    concat(replaceAll(integer_part, ',', '.'), ',', parts[2]) AS de
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─en───────────┬─ru───────────┬─de───────────┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1 234 567,89 │ 1.234.567,89 │
+2. │   -98765.4 │ -98,765.40   │ -98 765,40   │ -98.765,40   │
+3. │       1000 │ 1,000.00     │ 1 000,00     │ 1.000,00     │
+4. │        0.5 │ 0.50         │ 0,50         │ 0,50         │
+   └────────────┴──────────────┴──────────────┴──────────────┘
+```
+
+`en`、`ru` 和 `de` 列分别遵循英语、俄语和德语的书写习惯。
+
+请先调用 `round`，再调用 `toDecimalString`。在 26.3 版本中，单独使用 `toDecimalString` 会丢失 `Decimal` 的进位：`9.995` 保留两位小数时会变为 `9.00`，而不是 `10.00`。
+
+[`replaceAll`](/zh/reference/functions/regular-functions/string-replace-functions#replaceAll) 会在数字位完成分组后再替换分组分隔符。这一方法同样适用于多字节分隔符，例如不间断空格 `'\xC2\xA0'`。如果直接将此类分隔符传给 `arrayStringConcat`，分隔符会被破坏，因为 `reverse` 是按字节操作的。
+
+## 封装为函数以便复用 {#reuse-it-as-a-function}
+
+将该表达式封装为 [SQL 用户自定义函数](/zh/reference/statements/create/function)，即可复用：
+
+```sql
+CREATE FUNCTION formatThousands AS (x, scale, group_separator, decimal_separator) ->
+    concat(
+        if(x < 0, '-', ''),
+        replaceAll(reverse(arrayStringConcat(extractAll(reverse(splitByChar('.', toDecimalString(round(x, scale), scale))[1]), '\\d{1,3}'), ',')), ',', group_separator),
+        if(scale = 0, '', concat(decimal_separator, splitByChar('.', toDecimalString(round(x, scale), scale))[2])));
+```
+
+```sql
+SELECT
+    balance,
+    formatThousands(balance, 2, ',', '.') AS two_decimals,
+    formatThousands(balance, 0, '\'', '') AS no_decimals
+FROM accounts
+ORDER BY id;
+```
+
+```text
+   ┌────balance─┬─two_decimals─┬─no_decimals─┐
+1. │ 1234567.89 │ 1,234,567.89 │ 1'234'568   │
+2. │   -98765.4 │ -98,765.40   │ -98'765     │
+3. │       1000 │ 1,000.00     │ 1'000       │
+4. │        0.5 │ 0.50         │ 1           │
+   └────────────┴──────────────┴─────────────┘
+```
+
+当 `scale` 设为 `0` 时，该函数会舍入到整数，并忽略 `decimal_separator`。该函数要求输入为有限值，因此请先用 `isFinite` 检查 `nan` 和 `inf` 值。若 `Float64` 的绝对值大于或等于 `1e60`，`toDecimalString` 会抛出异常。
+
+## 在客户端中格式化数字 {#format-the-number-in-the-client}
+
+如果只是显示数字，也可以改为在应用程序中进行格式化。大多数语言都支持数字位分组，例如 Python 中的 `format(x, ',.2f')` 或 JavaScript 中的 `Intl.NumberFormat`。
+
+在终端中，`clickhouse-client` 会在 `Pretty` 格式中为数字的各个位组添加下划线。此行为由 [`output_format_pretty_highlight_digit_groups`](/zh/reference/settings/formats/output-format#output_format_pretty_highlight_digit_groups) 设置控制，默认已启用。该设置只改变数字的显示方式，不会改变数值本身。

@@ -85,6 +85,38 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 はい。パーティション化テーブルは、PRIMARY KEY または REPLICA IDENTITY が定義されていれば、追加設定なしでサポートされます。PRIMARY KEY と REPLICA IDENTITY は、親テーブルとそのパーティションの両方に設定されている必要があります。詳細については、[こちら](https://blog.peerdb.io/real-time-change-data-capture-for-postgres-partitioned-tables)をご覧ください。
 
+### ClickPipes で Postgres のビューのデータをスケジュールに従ってリフレッシュできますか？ {#refresh-from-postgres-view}
+
+いいえ。Postgres ClickPipe が行うのは、変更のストリーミング (CDC (変更データキャプチャ) ) 、選択したテーブルの 1 回限りのコピー (`Initial Load Only`) 、またはその両方です。スケジュールに従ってソースを再読み取りすることはありません。
+
+また、CDC でビューを取得することもできません。Postgres の論理レプリケーションがパブリッシュするのはテーブルへの変更のみであり、[パブリケーション](https://www.postgresql.org/docs/current/sql-createpublication.html)にはビューや materialized view を含めることができません。
+
+代わりに、次の方法を利用できます。
+
+* ビューが参照しているテーブルを複製し、ClickHouse 上で転送先テーブルを基にビューを再構築する。
+* [`postgresql` テーブル関数](/ja/reference/functions/table-functions/postgresql)経由でビューをクエリする[リフレッシャブルmaterialized view](/ja/concepts/features/materialized-views/refreshable-materialized-view)を使用して、スケジュールに従ってビューを再読み取りする。この場合は ClickHouse サービスが Postgres に直接接続するため、Postgres 側でそのサービスからの接続を許可しておく必要があります。
+
+例えば、ビュー `public.orders_summary` を 1 時間ごとに再読み込みするには、次のようにします。
+
+```sql
+CREATE MATERIALIZED VIEW orders_summary
+REFRESH EVERY 1 HOUR
+ENGINE = MergeTree ORDER BY tuple()
+AS SELECT *
+FROM postgresql('postgres-host:5432', 'mydb', 'orders_summary', 'clickhouse_user', 'password', 'public');
+```
+
+### ClickPipe は複数のスキーマからテーブルを複製できますか? {#multiple-schemas}
+
+はい。ClickPipe には、ソースデータベース内の任意のスキーマのテーブルを含めることができます。[OpenAPI](/ja/integrations/clickpipes/programmatic-access/openapi) を使用する場合は、テーブルのマッピングごとに個別の `sourceSchemaName` を設定します。
+
+以下の点に注意してください。
+
+* ClickPipes ユーザーには、複製元となるすべてのスキーマに対する `USAGE` 権限と、そのスキーマ内のテーブルに対する `SELECT` 権限が必要です。[ソース設定ガイド](/ja/integrations/clickpipes/postgres#prerequisites)にあるアクセス許可の手順を、スキーマごとに実施してください。
+* パブリケーションを自分で作成する場合は、すべてのスキーマのテーブルを追加してください。例: `CREATE PUBLICATION clickpipes_publication FOR TABLE sales.orders, billing.invoices;`
+* ClickPipe のすべてのテーブルは、その ClickPipe の移行先データベースに書き込まれます。異なるスキーマに同名のテーブルがある場合は、それぞれに別の書き込み先テーブル名を指定してください。
+* 1 つの ClickPipe が読み取る Postgres データベースは 1 つだけです。複数のデータベースを複製するには、データベースごとに ClickPipe を作成してください。
+
 <div id="can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks">
   ### パブリック IP を持たない、またはプライベートネットワーク内にある Postgres データベースに接続できますか？ {#can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks}
 </div>
@@ -368,6 +400,14 @@ SELECT pg_xlog_location_diff(pg_current_xlog_insert_location(), '0/0') / 1024 / 
 ```sql
 max_slot_wal_keep_size = 200GB
 ```
+
+### `wal_sender_timeout` を `0` に設定する必要はありますか？ {#wal-sender-timeout}
+
+いいえ。ClickPipes は、自身のレプリケーション接続で [`wal_sender_timeout`](https://www.postgresql.org/docs/current/runtime-config-replication.html#GUC-WAL-SENDER-TIMEOUT) を 120 秒に設定します。この値は Postgres サーバー側の値をオーバーライドするため、サーバー設定は変更せずにそのままで構いません。
+
+実行中の ClickPipe は 120 秒より短い間隔で Postgres にステータス更新を送信するため、正常に動作しているパイプがこのタイムアウトの影響を受けることはありません。
+
+このタイムアウトが意味を持つのは、ネットワークが中断した後です。このとき Postgres は、レプリケーションスロットを保持したままになっている破損した接続を終了し、ClickPipe が再接続できるようにします。タイムアウトが `0` の場合、破損した接続が数分間にわたってスロットをビジー状態のまま保持する可能性があり、Postgres がスロットを解放するまで ClickPipe は再開できません。
 
 <div id="im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean">
   ### ログに ReceiveMessage EOF エラーが表示されています。これは何を意味しますか？ {#im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean}

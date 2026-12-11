@@ -44,12 +44,12 @@ Pour cibler un seul agent, passez `--agent` (par exemple, `--agent claude`). Ajo
   description="Votre agent configurera l’OpenTelemetry Collector ClickStack pour vous. Fonctionne avec Claude Code, Cursor, Codex et d'autres agents de code."
   repositoryUrl="https://github.com/ClickHouse/agent-skills"
   outline={[
-  "Installez clickhousectl s'il n'est pas déjà présent et vérifiez qu'il est authentifié avec une API key (la connexion via le navigateur est en lecture seule et ne permet pas de créer l'utilisateur d'ingestion). Si ce n'est pas le cas, il vous demandera d'exécuter vous-même clickhousectl cloud auth login --interactive dans un terminal distinct, depuis le même répertoire de projet (la clé y est enregistrée dans .clickhouse/credentials.json). Ne collez jamais le secret de l'API key dans le chat.",
-  "Demandez l'ID ou le nom du service ClickHouse Cloud cible, puis récupérez son endpoint HTTPS.",
-  "Créez un utilisateur SQL hyperdx_ingest sur le service (génère un mot de passe robuste, ou utilise celui que vous fournissez).",
-  "Exécutez localement l’OpenTelemetry Collector ClickStack dans Docker, pointé vers votre service.",
-  "Envoyez une courte salve de logs, de traces et de métriques synthétiques via le collector pour prouver que le pipeline fonctionne.",
-  "Vérifiez que les données sont bien arrivées dans la base de données otel, puis récupérez l'URL de la ClickStack UI où vous pourrez les consulter."
+  "Install clickhousectl if missing and check that it's authenticated with an API key (browser login is read-only and can't create the ingestion user). If it isn't, ask you to approve a short-lived scoped key with clickhousectl cloud access request or run clickhousectl cloud auth login --interactive yourself in a separate terminal, from the same project directory (saved to .clickhouse/credentials.json). Never paste the API key secret into the chat.",
+  "Ask you for the target ClickHouse Cloud service ID or name, then fetch its HTTPS endpoint.",
+  "Create a hyperdx_ingest SQL user on the service (generates a strong password, or uses one you provide).",
+  "Run the ClickStack OpenTelemetry collector locally in Docker, pointed at your service.",
+  "Send a short burst of synthetic logs, traces, and metrics through the collector to prove the pipeline works.",
+  "Verify the data has landed in the otel database, and hand you the ClickStack UI URL where you can view it."
   ]}
 />
 

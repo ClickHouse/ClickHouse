@@ -335,6 +335,8 @@ AWS PrivateLink предоставляет [управляемый частны�
    DNS-имя не является полным сетевым адресом.
    Добавьте порт в соответствии с источником данных.
 
+   Если сертификат источника Postgres, MySQL или MongoDB не содержит это DNS-имя, укажите `TLS Host` в настройках TLS для ClickPipe ([Postgres](/ru/integrations/clickpipes/postgres#optional-changing-tls-settings), [MySQL](/ru/integrations/clickpipes/mysql#optional-changing-tls-settings), [MongoDB](/ru/integrations/clickpipes/mongodb#optional-changing-tls-settings)).
+
    Строку соединения MSK можно получить в консоли AWS.
 
    Полный список DNS-имён доступен в настройках сервиса Cloud.

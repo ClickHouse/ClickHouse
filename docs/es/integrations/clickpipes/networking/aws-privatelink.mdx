@@ -253,7 +253,7 @@ Para configurar nombres de DNS privado personalizados:
   [`clickhouse_clickpipes_reverse_private_endpoint_custom_private_dns`](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/clickpipes_reverse_private_endpoint_custom_private_dns)
   para administrar asignaciones en un endpoint privado inverso existente.
 
-## Crear un ClickPipe con un endpoint privado inverso {#creating-clickpipe}
+## Crear un ClickPipe con un punto de conexión privado inverso {#creating-clickpipe}
 
 1. Acceda a SQL Console de su servicio de ClickHouse Cloud.
 
@@ -283,7 +283,7 @@ Para configurar nombres de DNS privado personalizados:
 
 <div className="ch-image-lg">
   <Frame>
-    ![Seleccionar endpoint privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step0.webp)
+    ![Seleccionar punto de conexión privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step0.webp)
   </Frame>
 </div>
 
@@ -298,7 +298,7 @@ Para configurar nombres de DNS privado personalizados:
 
 <div className="ch-image-lg">
   <Frame>
-    ![Seleccionar endpoint privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step1.webp)
+    ![Seleccionar punto de conexión privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step1.webp)
   </Frame>
 </div>
 
@@ -306,7 +306,7 @@ Para configurar nombres de DNS privado personalizados:
 
 <div className="ch-image-lg">
   <Frame>
-    ![Seleccionar endpoint privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step2.webp)
+    ![Seleccionar punto de conexión privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step2.webp)
   </Frame>
 </div>
 
@@ -315,7 +315,7 @@ Para configurar nombres de DNS privado personalizados:
 * Para un servicio de endpoint de VPC, proporcione el nombre del servicio.
 * De forma opcional, proporcione un [nombre DNS privado personalizado](#custom-private-dns).
 
-7. Haga clic en `Create` y espere a que el endpoint privado inverso esté listo.
+7. Haga clic en `Create` y espere a que el punto de conexión privado inverso esté listo.
 
    Si está creando un endpoint nuevo, la configuración tardará un tiempo.
    La página se actualizará automáticamente cuando el endpoint esté listo.
@@ -323,7 +323,7 @@ Para configurar nombres de DNS privado personalizados:
 
 <div className="ch-image-lg">
   <Frame>
-    ![Seleccionar endpoint privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step3.webp)
+    ![Seleccionar punto de conexión privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step3.webp)
   </Frame>
 </div>
 
@@ -334,6 +334,8 @@ Para configurar nombres de DNS privado personalizados:
    o un [nombre DNS privado personalizado](#custom-private-dns).
    El nombre DNS no es una dirección de red completa.
    Añada el puerto correspondiente según la fuente de datos.
+
+   Si el certificado de una fuente de Postgres, MySQL o MongoDB no incluye este nombre DNS, establezca `TLS Host` en la configuración de TLS del ClickPipe ([Postgres](/es/integrations/clickpipes/postgres#optional-changing-tls-settings), [MySQL](/es/integrations/clickpipes/mysql#optional-changing-tls-settings), [MongoDB](/es/integrations/clickpipes/mongodb#optional-changing-tls-settings)).
 
    Puede consultar la cadena de conexión de MSK en la consola de AWS.
 

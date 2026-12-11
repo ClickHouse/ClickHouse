@@ -1071,6 +1071,22 @@ GeoParquetファイルの読み取り時に、WHERE句内の空間プレディ�
 
 Parquetファイルの読み取り時にページのチェックサムを検証します。
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "新しい設定: `PCAP` 入力形式が生成する 1 つのブロックあたりのパケット数の最大値。"}]}]} />
+
+`PCAP` 入力形式が生成する 1 つのブロックあたりのパケット数 (行数) の最大値です。
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "新しい設定: `PCAP` 入力形式は、格納したパケットのバイト数（`raw` およびコピーされた `payload`）がこの値に達した時点で、そのブロックへの行の追加を停止します。"}]}]} />
+
+`PCAP` 入力形式は、格納したパケットのバイト数がこの値に達した時点で、ブロック内の行数が `input_format_pcap_max_block_size` 未満であっても、そのブロックへの行の追加を停止します。このカウントには、`raw` カラムを読み取る場合は各パケットのキャプチャされたバイト数が、`payload` カラムを読み取る場合はそのカラムにコピーされたペイロードのバイト数が含まれます。これにより、サイズの大きいパケットを含むキャプチャでも、1 つのブロックに含まれる文字列データの量が制限されます。それ以外のカラムのみを読み取る場合は、バイト数による制限は適用されません。0 を指定するとバイト数の制限はありません。
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

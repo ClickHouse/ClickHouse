@@ -308,9 +308,9 @@ AWS PrivateLink는 검증된 도메인이 있는 VPC 엔드포인트 서비스�
 </div>
 
 * VPC 리소스에는 구성 공유 ARN과 구성 ID를 입력합니다.
-* MSK multi-VPC에는 클러스터 ARN과 생성된 엔드포인트에 사용할 인증 메서드를 입력합니다.
+* MSK 다중 VPC에는 클러스터 ARN과 생성된 엔드포인트에 사용할 인증 메서드를 입력합니다.
 * VPC 엔드포인트 서비스에는 서비스 이름을 입력합니다.
-* 필요에 따라 [custom private DNS](#custom-private-dns) 이름을 입력합니다.
+* 필요에 따라 [사용자 지정 프라이빗 DNS](#custom-private-dns) 이름을 입력합니다.
 
 7. `Create`를 클릭하고 역방향 프라이빗 엔드포인트가 Ready 상태가 될 때까지 기다립니다.
 
@@ -328,9 +328,11 @@ AWS PrivateLink는 검증된 도메인이 있는 VPC 엔드포인트 서비스�
 
    엔드포인트 목록에서 사용 가능한 엔드포인트의 DNS 이름을 확인할 수 있습니다.
    이 이름은 ClickPipes에서 내부적으로 프로비저닝한 DNS 이름, PrivateLink 서비스에서 제공하는 Private DNS 이름
-   또는 [custom private DNS name](#custom-private-dns)일 수 있습니다.
+   또는 [사용자 지정 프라이빗 DNS 이름](#custom-private-dns)일 수 있습니다.
    DNS 이름만으로는 완전한 네트워크 주소가 되지 않습니다.
    데이터 소스에 맞는 포트를 추가하십시오.
+
+   Postgres, MySQL 또는 MongoDB 소스의 인증서에 이 DNS 이름이 포함되어 있지 않으면 ClickPipe의 TLS 설정([Postgres](/ko/integrations/clickpipes/postgres#optional-changing-tls-settings), [MySQL](/ko/integrations/clickpipes/mysql#optional-changing-tls-settings), [MongoDB](/ko/integrations/clickpipes/mongodb#optional-changing-tls-settings))에서 `TLS Host`를 설정하십시오.
 
    MSK connection string은 AWS 콘솔에서 확인할 수 있습니다.
 

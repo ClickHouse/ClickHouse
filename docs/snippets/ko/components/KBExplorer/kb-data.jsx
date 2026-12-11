@@ -952,6 +952,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/format-number-with-thousands-separator",
+      "title": "숫자에 천 단위 구분자를 추가하는 방법",
+      "description": "ClickHouse에는 숫자에 천 단위 구분자를 추가하는 내장 함수(built-in function)가 없습니다. 문자열 함수를 사용하여 원하는 구분자로 숫자를 구분하고 소수 자릿수를 고정하여 표시하는 방법을 알아보세요.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "지원을 위한 HAR 파일 생성 방법",
       "description": "HAR(HTTP Archive) 파일은 브라우저의 네트워크 활동을 캡처합니다. 지원 팀이 느린 페이지 로드, 실패한 요청 또는 기타 네트워크 문제를 진단하는 데 도움이 될 수 있습니다.",

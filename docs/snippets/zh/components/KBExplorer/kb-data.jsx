@@ -952,6 +952,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/format-number-with-thousands-separator",
+      "title": "如何使用千位分隔符格式化数字",
+      "description": "ClickHouse 没有为数字添加千位分隔符的内置函数。本文介绍如何使用字符串函数对数字位进行分组，使用任意分隔符并保留固定的小数位数。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "如何生成 HAR 文件以供支持使用",
       "description": "HAR（HTTP 存档）文件记录浏览器中的网络活动，可帮助我们的支持团队诊断页面加载缓慢、请求失败或其他网络问题。",

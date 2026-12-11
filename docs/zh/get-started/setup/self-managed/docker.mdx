@@ -48,9 +48,7 @@ docker pull clickhouse/clickhouse-server
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
 ```
 
-默认情况下，ClickHouse 只能通过 Docker 网络访问。请参阅下方的网络部分。
-
-默认情况下，上述服务器实例将以无密码的 `default` 用户身份运行。
+默认情况下，上述服务器实例将以无密码的 `default` 用户身份运行。未设置密码时，服务器仅监听容器内的环回接口，因此只能从容器内部访问。请参阅下方的网络部分。
 
 ### 使用原生客户端连接 {#connect-to-it-from-native-client}
 
@@ -80,8 +78,8 @@ docker rm some-clickhouse-server
 ### 网络 {#networking}
 
 <Note>
-  预定义用户 `default` 默认不具备网络访问权限，除非为其设置了密码，
-  请参见下方的“如何在启动时创建默认数据库和用户”和“管理 `default` 用户”
+  除非设置了密码，否则服务器只会在容器内的环回接口上监听，且预定义用户 `default` 不具备网络访问权限，
+  请参见下方的“如何在启动时创建默认数据库和用户”、“管理 `default` 用户”和“监听来自其他主机的连接”
 </Note>
 
 你可以通过[映射特定端口](https://docs.docker.com/config/containers/container-networking/)，
@@ -101,7 +99,7 @@ echo 'SELECT version()' | curl 'http://localhost:8123/' --data-binary @-
 ```
 
 <Note>
-  上述示例中的 default 用户仅可用于来自 localhost 的请求
+  上述示例中未设置密码，因此服务器仅在主机的环回接口上监听，`default` 用户仅可用于来自 localhost 的请求
 </Note>
 
 ### 存储卷 {#volumes}
@@ -207,11 +205,26 @@ docker run --rm -e CLICKHOUSE_DB=my_database -e CLICKHOUSE_USER=username -e CLIC
 
 在默认配置下，如果使用未设置密码的 `default` 用户，且未设置 `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` 或将其设为 `0`，则该用户仍保留 SQL 访问管理权限，但只能从 localhost 连接。
 
-设置 `CLICKHOUSE_SKIP_USER_SETUP=1` 后，即使已设置用户名、密码或访问管理标志，也会跳过用户配置。在默认配置下，这将允许以未设置密码的 `default` 用户身份通过网络连接。
+在以下其他情况下，未设置密码的用户同样只能从 localhost 连接：通过 `CLICKHOUSE_USER` 创建但未设置 `CLICKHOUSE_PASSWORD` 的用户，以及设置了 `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` 但未设置 `CLICKHOUSE_PASSWORD` 的 `default` 用户。
+
+设置 `CLICKHOUSE_SKIP_USER_SETUP=1` 后，即使已设置用户名、密码或访问管理标志，也会跳过用户配置。在默认配置下，这将允许以未设置密码的 `default` 用户身份通过网络连接，因此仅应在容器无法从不受信任的网络访问，或您自己的配置已对用户提供保护时使用此选项。
 
 ```bash
 docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
+
+#### 监听来自其他主机的连接 {#listening-for-connections-from-other-hosts}
+
+只有在访问受到保护时，服务器才会接受来自其他主机的连接：
+
+* 如果通过 `CLICKHOUSE_PASSWORD` 或 `CLICKHOUSE_PASSWORD_FILE` 设置了密码，服务器会监听所有接口 (`::` 和 `0.0.0.0`) ，用户可以从任意主机连接。
+* 如果未设置密码，服务器仅监听容器内的环回接口 (`::1` 和 `127.0.0.1`) ，用户 (`default`，或 `CLICKHOUSE_USER` 指定的用户) 只能从 localhost 连接。此时可以通过 `docker exec` 访问服务器，共享其网络命名空间的容器 (`--network=container:...`，即同一 Kubernetes pod 中的容器) 也可以访问；如果使用 `--network=host`，则可以通过宿主机的环回接口访问。已发布的端口以及其他容器 (包括集群中的其他服务器) 均无法访问该服务器。
+* 如果某个已挂载的配置文件为 `default` 用户设置了密码或删除了该用户，服务器会监听所有接口。如果合并你的配置文件后 `default` 用户仍没有密码，即服务器允许其使用空密码登录 (`no_password`、空的 `password` 或空密码的哈希，也包括作为多个 `auth_methods` 之一的情况：只要其中任何一种允许该用户登录即可) ，那么即使设置了 `CLICKHOUSE_PASSWORD`，服务器也仅监听环回接口：因为已挂载的文件可以在通过环境变量创建该用户之后重新定义 `default`。此规则同样适用于 `CLICKHOUSE_USER` 指定的用户。同时还要求一次性密码 (`time_based_one_time_password`) 的用户被视为受保护。
+* 设置 `CLICKHOUSE_SKIP_USER_SETUP=1` 时，由你自行管理用户：服务器会监听所有接口，你需要自行确保没有任何用户能够不使用密码从其他主机连接。
+
+通配符地址位于 `/etc/clickhouse-server/config.d/docker_related_config.xml` 中，由镜像的入口点启用。你自己的配置文件中的 `listen_host` 会按原样生效，无论是否设置了密码。如果服务器启动时未经过入口点的设置流程，那么除非你的配置指定了 `listen_host`，否则它仅监听环回接口。使用其他入口点 (例如 Kubernetes 中的自定义 `command`) ，或者使用直接运行 `clickhouse-server` 的命令、而非传递以 `--` 开头的服务器参数时，都属于这种情况。
+
+入口点会检查服务器所加载配置中的用户。在带有 `-ubuntu` 和 `-alpine` 后缀的镜像中，入口点不会读取服务器参数：如果这些参数指定了其他配置文件或其他用户文件 (`-- --config-file=...`、`-- --users_config=...`、`-- --user_directories...`) ，或者配置中包含多个用户文件，则无法检查用户，服务器仅监听环回接口。此时请改用 `CLICKHOUSE_CONFIG` 环境变量来指定其他配置文件；如果你的配置已对用户加以保护，也可以设置 `CLICKHOUSE_SKIP_USER_SETUP=1`。入口点只会在配置文件中检查 `default` 用户和 `CLICKHOUSE_USER` 指定的用户：其他用户以及在别处定义的用户 (例如通过 SQL 创建的用户) 需由你自行保护。入口点读取配置文件的方式与服务器相同，会解密加密元素 (`encrypted_by`) ，但不会访问 ZooKeeper。如果入口点无法读取所检查用户的身份验证信息 (例如通过 `from_zk` 从 ZooKeeper 引入的密码哈希或加密密钥) ，服务器仅监听环回接口：这种情况下请设置 `CLICKHOUSE_SKIP_USER_SETUP=1`。
 
 ## 如何扩展此镜像 {#how-to-extend-image}
 

@@ -2,7 +2,7 @@
 title: Краткое руководство по CLI
 ---
 
-На этой странице описаны подготовка ClickHouse Managed Postgres, загрузка данных, их репликация в ClickHouse и выполнение запросов к ним — всё из командной строки с помощью [clickhousectl](/ru/concepts/features/interfaces/cli) и `psql`. Все команды, кроме необязательного входа с `--interactive`, выполняются в неинтерактивном режиме. `clickhousectl` выводит JSON при указании `--json`, а также автоматически, если обнаруживает ИИ-агента для написания кода; чтобы получить значения в виде обычного текста, передайте `--format` команде `cloud clickhouse query`.
+На этой странице описаны подготовка ClickHouse Managed Postgres, загрузка данных, их репликация в ClickHouse и выполнение запросов к ним — всё из командной строки с помощью [clickhousectl](/ru/concepts/features/interfaces/cli) и `psql`. Все команды, кроме подтверждения в браузере (`cloud auth login` / `cloud access request`) и необязательного входа с `--interactive`, выполняются в неинтерактивном режиме. `clickhousectl` выводит JSON при указании `--json`, а также автоматически, если обнаруживает ИИ-агента для написания кода; чтобы получить значения в виде обычного текста, передайте `--format` команде `cloud clickhouse query`.
 
 ## Предварительные требования {#prerequisites}
 
@@ -16,19 +16,32 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 Также потребуются `psql` (клиентские инструменты PostgreSQL; на macOS — `brew install libpq`) и `jq`.
 
-Для операций записи (создание, удаление) необходим [ключ API](/ru/products/cloud/features/admin-features/api/openapi); вход через OAuth (`clickhousectl cloud auth login` без флагов) даёт доступ только для чтения. Войдите с помощью своего ключа: с флагом `--interactive` ключ и секрет запрашиваются интерактивно, поэтому секрет не попадает в историю командной оболочки:
+Для операций записи (создание, удаление) необходим [ключ API](/ru/products/cloud/features/admin-features/api/openapi); вход через OAuth (`clickhousectl cloud auth login` без флагов) даёт доступ только для чтения. Войдите с помощью ключа API, используя флаг `--interactive` (ключ и секрет запрашиваются интерактивно, поэтому секрет не попадает в историю командной оболочки):
 
 ```bash
 clickhousectl cloud auth login --interactive
 ```
 
-Либо передайте ключ и секрет команде `clickhousectl cloud auth login` через параметры `--api-key` и `--api-secret`, либо задайте переменные окружения `CLICKHOUSE_CLOUD_API_KEY` и `CLICKHOUSE_CLOUD_API_SECRET`. При входе команда проверяет учётные данные и выводит идентичность; позже её можно проверить повторно командой `clickhousectl cloud auth whoami`. Если вы состоите в нескольких организациях, добавляйте `--org-id <id>` (или `--org-name <name>`) к каждой команде.
+Либо передайте ключ и секрет команде `clickhousectl cloud auth login` через параметры `--api-key` и `--api-secret`, либо задайте переменные окружения `CLICKHOUSE_CLOUD_API_KEY` и `CLICKHOUSE_CLOUD_API_SECRET`. При входе команда проверяет учётные данные и выводит идентичность; позже её можно проверить повторно командой `clickhousectl cloud auth whoami`.
+
+Команды Cloud никогда не определяют организацию автоматически, даже если ваши учётные данные дают доступ только к одной из них. Выведите список своих организаций и закрепите одну из них за текущим проектом (или передавайте `--org <org-id-or-name>` в каждой команде):
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
+```
+
+Либо после входа через OAuth (`clickhousectl cloud auth login`) и выбора организации командой `cloud use --org` можно запросить краткосрочный ключ API с ограниченными правами, подтверждаемый в браузере, — без необходимости управлять долгосрочным секретом:
+
+```bash
+clickhousectl cloud access request --purpose "Managed Postgres quickstart"
+```
 
 ## Часть 1: Создайте Postgres и загрузите данные {#part-1-create-and-load}
 
 ### Создайте сервис Postgres {#create-postgres-service}
 
-Создайте сервис и сохраните ответ — пароль отображается только один раз:
+Создайте сервис, дождитесь завершения его подготовки и сохраните ответ — пароль отображается только один раз:
 
 ```bash
 clickhousectl cloud postgres create \
@@ -36,12 +49,15 @@ clickhousectl cloud postgres create \
   --region us-east-1 \
   --size m6gd.large \
   --pg-version 18 \
+  --wait \
   --json > pg.json
 ```
 
+`--wait` блокирует выполнение, пока `state` не примет значение `running` (в режиме JSON ход выполнения передаётся в stderr в формате NDJSON; ожидание длится не дольше `--wait-timeout`, по умолчанию 600 секунд), и сохраняет однократно отображаемые `password` и `connectionString` в итоговом выводе JSON.
+
 AWS используется в качестве провайдера по умолчанию. GCP доступен в закрытой предварительной версии (Private Preview); чтобы использовать его, укажите `--provider gcp`, а также регион и размер GCP, например `--region us-central1 --size c4-standard-lssd-4`.
 
-Если флаги доступа не указаны, сервис принимает соединения с любого IPv4- или IPv6-адреса на портах Postgres (5432) и PgBouncer (6432). Чтобы ограничить доступ, укажите по одному правилу `--ip-allow` для каждого CIDR и диапазона портов, например `--ip-allow '203.0.113.0/24:5432..6432=office'`. Если задано хотя бы одно правило, действуют только явно перечисленные правила. Чтобы впоследствии изменить правила, выполните `clickhousectl cloud postgres update <postgres-id>` с параметром `--add-ip-allow <rule>` или `--remove-ip-allow <rule-id>`; идентификаторы правил можно получить с помощью команды `cloud postgres get`.
+Если флаги доступа не указаны, сервис принимает соединения с любого IPv4- или IPv6-адреса на портах Postgres (5432) и PgBouncer (6432). Чтобы ограничить доступ, укажите по одному правилу `--ip-allow` для каждого CIDR и диапазона портов, например `--ip-allow '203.0.113.0/24:5432..6432=office'`. Если задано хотя бы одно правило, действуют только явно перечисленные правила. Чтобы впоследствии изменить правила, выполните `clickhousectl cloud postgres update --postgres <postgres-id-or-name>` с параметром `--add-ip-allow <rule>` или `--remove-ip-allow <rule-id>`; идентификаторы правил можно получить с помощью команды `cloud postgres get --postgres <postgres-id-or-name>`.
 
 Ответ содержит идентификатор сервиса, имя хоста и готовую к использованию строку подключения (в сокращённом виде):
 
@@ -63,7 +79,7 @@ AWS используется в качестве провайдера по ум�
   "provider": "aws",
   "region": "us-east-1",
   "size": "m6gd.large",
-  "state": "creating",
+  "state": "running",
   "storageSize": 118,
   "tags": [],
   "username": "postgres"
@@ -79,14 +95,14 @@ PG_URL="$(jq -r .connectionString pg.json | sed 's/sslmode=require/sslmode=verif
 
 Если переключить `sslmode` на `verify-full` и добавить `sslrootcert`, `psql` будет проверять сертификат сервера с помощью CA, который вы скачаете ниже. При значении по умолчанию `sslmode=require` `psql` шифрует соединение, но не проверяет идентичность сервера.
 
-Если пароль утерян, сгенерируйте новый командой `clickhousectl cloud postgres reset-password "$PG_ID" --generate`.
+Если пароль утерян, сгенерируйте новый командой `clickhousectl cloud postgres reset-password --postgres "$PG_ID" --generate`.
 
 ### Дождитесь, пока сервис будет создан {#wait-for-provisioning}
 
-Подготовка занимает несколько минут. Проверяйте состояние, пока оно не станет `running`:
+Подготовка занимает несколько минут. Если передать `--wait` в команде `cloud postgres create` выше, она автоматически дождётся состояния `running`. Если вы не указали `--wait` или истёк тайм-аут `--wait-timeout`, проверяйте состояние, пока оно не станет `running`:
 
 ```bash
-while [ "$(clickhousectl cloud postgres get "$PG_ID" --json | jq -r .state)" != "running" ]; do
+while [ "$(clickhousectl cloud postgres get --postgres "$PG_ID" --json | jq -r .state)" != "running" ]; do
   sleep 15
 done
 ```
@@ -96,7 +112,7 @@ done
 У каждого инстанса ClickHouse Managed Postgres есть собственный CA, который не входит в число общедоверенных. Сохраните его в файл: и `psql`, и ClickPipe из части 2 используют его для проверки TLS:
 
 ```bash
-clickhousectl cloud postgres certs get "$PG_ID" --output pg-ca.pem
+clickhousectl cloud postgres certs get --postgres "$PG_ID" --output pg-ca.pem
 ```
 
 ### Загрузите пример данных {#load-sample-data}
@@ -195,25 +211,20 @@ psql "$PG_URL" -c "SELECT event_type, COUNT(*) FROM events GROUP BY event_type O
 
 ### Создайте сервис ClickHouse {#create-clickhouse-service}
 
-Создайте сервис в том же регионе и сохраните ответ; пароль отображается только в ответе на создание:
+Создайте сервис в том же регионе, дождитесь, пока он не заработает (для ClickPipe требуется работающий пункт назначения), и сохраните ответ; пароль отображается только в ответе на создание:
 
 ```bash
 clickhousectl cloud clickhouse create \
   --name quickstart-ch \
   --region us-east-1 \
+  --wait \
   --json > ch.json
 
 CH_ID=$(jq -r .service.id ch.json)
 CH_PASSWORD=$(jq -r .password ch.json)
 ```
 
-Подождите, пока он не заработает; для ClickPipe требуется работающий пункт назначения:
-
-```bash
-while [ "$(clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state)" != "running" ]; do
-  sleep 15
-done
-```
+`--wait` блокирует выполнение до тех пор, пока `state` не станет `running`, при этом однократно выдаваемый `password` сохраняется вместе с `service` в `ch.json`. Если вы не указали `--wait` или время ожидания истекло, проверьте состояние с помощью `clickhousectl cloud clickhouse get --clickhouse "$CH_ID" --json`.
 
 Чтобы использовать существующий сервис, задайте `CH_ID`, взяв его из вывода `clickhousectl cloud clickhouse list`, а в `CH_PASSWORD` укажите пароль пользователя `default`, который потребуется на этапе `pg_clickhouse`.
 
@@ -225,7 +236,8 @@ done
 PG_HOST=$(jq -r .hostname pg.json)
 PG_PASSWORD=$(jq -r .password pg.json)
 
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name quickstart-sync \
   --host "$PG_HOST" \
   --pg-database postgres \
@@ -248,11 +260,11 @@ PIPE_ID=$(jq -r .id pipe.json)
 
 ### Дождитесь, пока пайп не перейдёт в состояние `Running` {#wait-for-pipe}
 
-Пайп проходит состояния `Provisioning`, `Setup` и (для больших таблиц) `Snapshot`, прежде чем перейти в `Running`; для первого пайпа в сервисе это занимает около 4 минут. `Failed` и `InternalError` — конечные состояния:
+Пайп проходит состояния `Provisioning`, `Setup` и (для больших таблиц) `Snapshot`, прежде чем перейти в `Running`; для первого пайпа в сервисе это занимает около 4 минут. `Failed` и `InternalError` — конечные состояния. (С флагом `--wait` команда `create` завершается, как только пайп переходит в `Snapshot`, `Running` или `Completed`, поэтому опрашивайте `clickpipe get`, пока не получите `Running`: так вы дождётесь завершения начального снимка, прежде чем запрашивать строки.)
 
 ```bash
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in
     Running) break ;;
     Failed|InternalError) echo "ClickPipe entered terminal state: $STATE" >&2; break ;;
@@ -266,7 +278,7 @@ done
 Выполняйте SQL-запросы к сервису ClickHouse напрямую из CLI. При первом вызове clickhousectl добавляет ваш ключ API к конечной точке API запросов сервиса и при необходимости создаёт эту конечную точку; новый ключ при этом не создаётся. Чтобы вместо этого команда завершалась с ошибкой, передайте флаг `--no-auto-enable`. С `--format TabSeparated` выводится только само значение — на этом основано приведённое ниже сравнение:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --format TabSeparated \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format TabSeparated \
   --query "SELECT count() FROM public_events FINAL WHERE _peerdb_is_deleted = 0"
 ```
 
@@ -282,7 +294,7 @@ Binding the authenticated API key to the Query API endpoint for service 'quickst
 ```bash
 psql "$PG_URL" -c "INSERT INTO events (event_name, event_type, user_id, user_ip) VALUES ('cdc-test', 'click', 42, '10.0.0.1');"
 
-while [ "$(clickhousectl cloud clickhouse query "$CH_ID" --format TabSeparated \
+while [ "$(clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format TabSeparated \
   --query "SELECT count() FROM public_events FINAL WHERE _peerdb_is_deleted = 0")" != "1000001" ]; do
   sleep 10
 done
@@ -293,7 +305,7 @@ done
 Расширение [`pg_clickhouse`](/ru/products/managed-postgres/extensions/pg_clickhouse/introduction) позволяет Postgres выступать в качестве единого слоя для запросов как к транзакционным, так и к аналитическим данным. Получите HTTPS-имя хоста ClickHouse, затем настройте расширение через `psql`:
 
 ```bash
-CH_HOST=$(clickhousectl cloud clickhouse get "$CH_ID" --json \
+CH_HOST=$(clickhousectl cloud clickhouse get --clickhouse "$CH_ID" --json \
   | jq -r '.endpoints[] | select(.protocol=="https") | .host')
 
 psql "$PG_URL" <<SQL
@@ -307,21 +319,21 @@ IMPORT FOREIGN SCHEMA "default" FROM SERVER ch INTO organization;
 SQL
 ```
 
-Heredoc намеренно оставлен без кавычек, чтобы командная оболочка подставила `$CH_HOST` и `$CH_PASSWORD` до того, как SQL попадёт в Postgres. Реплицированные таблицы теперь видны как внешние таблицы в схеме `organization`; запросы к ним выполняются в ClickHouse.
+Heredoc намеренно оставлен без кавычек, чтобы командная оболочка подставила `$CH_HOST` и `$CH_PASSWORD` до того, как SQL попадёт в Postgres. Реплицируемые таблицы теперь видны как внешние таблицы в схеме `organization`; запросы к ним выполняются в ClickHouse.
 
 По результатам измерений на `m6gd.large` с этим набором данных аналитические запросы через внешние таблицы выполняются в 6–9 раз быстрее (например, `GROUP BY` с 5 агрегациями: 176 мс через ClickHouse против 1 133 мс локально; JOIN с агрегациями: 298 мс против 2 764 мс).
 
 ## Очистка {#cleanup-resources}
 
-Сначала удалите ClickPipe, затем сервис Postgres. При удалении сервиса все его данные удаляются без возможности восстановления. Сервис Postgres можно удалить, не останавливая его:
+Сначала удалите ClickPipe, затем сервис Postgres. При удалении сервиса все его данные удаляются без возможности восстановления. Сервис Postgres можно удалить, не останавливая его (добавьте флаг `--wait` к команде `postgres delete`, чтобы она дождалась завершения удаления сервиса):
 
 ```bash
-clickhousectl cloud clickpipe delete "$CH_ID" "$PIPE_ID"
-clickhousectl cloud postgres delete "$PG_ID"
+clickhousectl cloud clickpipe delete --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
+clickhousectl cloud postgres delete --postgres "$PG_ID"
 ```
 
-Нельзя удалить работающий сервис ClickHouse напрямую. Флаг `--force` останавливает его, дожидается завершения остановки, а затем удаляет:
+Нельзя удалить работающий сервис ClickHouse напрямую. Флаг `--force` останавливает его, дожидается завершения остановки, а затем удаляет (добавьте `--wait`, чтобы также дождаться завершения удаления):
 
 ```bash
-clickhousectl cloud clickhouse delete "$CH_ID" --force
+clickhousectl cloud clickhouse delete --clickhouse "$CH_ID" --force
 ```

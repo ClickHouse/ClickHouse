@@ -1072,6 +1072,22 @@ Pequeno ajuste na forma de ler páginas de arquivo Parquet quando não há filtr
 
 Verifica os checksums das páginas ao ler arquivos Parquet.
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Nova configuração: o número máximo de pacotes em um bloco gerado pelo formato de entrada `PCAP`."}]}]} />
+
+O número máximo de pacotes (linhas) em um bloco gerado pelo formato de entrada `PCAP`.
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "Nova configuração: o formato de entrada `PCAP` para de preencher um bloco assim que os bytes de pacote armazenados nele (`raw` e o `payload` copiado) atingem esse valor."}]}]} />
+
+O formato de entrada `PCAP` para de preencher um bloco assim que os bytes de pacote armazenados nele atingem esse valor, mesmo que o bloco tenha menos de `input_format_pcap_max_block_size` linhas. A contagem inclui os bytes capturados de cada pacote, quando a coluna `raw` é lida, e os bytes de carga útil copiados para a coluna `payload`, quando ela é lida. Assim, a configuração limita os dados de string de um bloco em capturas com pacotes grandes. Leituras que envolvem apenas outras colunas não têm limite de bytes. 0 significa sem limite de bytes.
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

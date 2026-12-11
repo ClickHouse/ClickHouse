@@ -952,6 +952,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/format-number-with-thousands-separator",
+      "title": "Cómo dar formato a un número con un separador de miles",
+      "description": "ClickHouse no dispone de una función integrada que añada un separador de miles a un número. Aprenda a agrupar los dígitos mediante funciones de cadena, con cualquier separador y un número fijo de decimales.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "Cómo generar un archivo HAR para soporte",
       "description": "Un archivo HAR (HTTP Archive) captura la actividad de red en su navegador. Puede ayudar a nuestro equipo de soporte a diagnosticar cargas de página lentas, solicitudes fallidas u otros problemas de red.",

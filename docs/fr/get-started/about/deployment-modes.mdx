@@ -65,7 +65,7 @@ L’[interface en ligne de commande de ClickHouse](/fr/concepts/features/interfa
 
 Pour le développement local, `clickhousectl` installe n’importe quelle version de ClickHouse et exécute des serveurs nommés dans un répertoire de projet initialisé avec `clickhousectl local init`. Connectez-vous avec `clickhousectl local client`, qui lance le `clickhouse-client` de la version correspondante. Chaque serveur conserve ses données dans le répertoire `.clickhouse/` du projet, ce qui vous permet de faire tourner plusieurs environnements isolés en parallèle. Lorsque Docker est en cours d’exécution, `clickhousectl local postgres` démarre des serveurs Postgres locaux de la même manière.
 
-`clickhousectl` gère également les ressources cloud de ClickHouse Cloud : services, mise à l’échelle, sauvegardes, Managed Postgres, ClickPipes, Managed ClickStack, clés API et organisations. La connexion via le navigateur (`clickhousectl cloud auth login`) n’offre qu’un accès en lecture seule ; la création ou la modification de ressources nécessite une API key.
+`clickhousectl` gère également les ressources cloud de ClickHouse Cloud : services, mise à l’échelle, sauvegardes, Managed Postgres, ClickPipes, Managed ClickStack, clés API et organisations. La connexion via le navigateur (`clickhousectl cloud auth login`) n’offre qu’un accès en lecture seule ; la création ou la modification de ressources, ainsi que l’exécution des commandes réservées aux API keys (comme `cloud clickstack`), nécessitent soit une clé temporaire à portée restreinte obtenue via `clickhousectl cloud access request`, soit une API key.
 
 ```bash
 # Install the CLI to ~/.local/bin/clickhousectl, with a chctl alias

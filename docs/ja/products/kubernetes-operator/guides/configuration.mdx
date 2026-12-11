@@ -1051,7 +1051,7 @@ spec:
 
 有効にすると、オペレーターは Replicated テーブルとインテグレーション テーブルを新しいレプリカに同期します。
 
-各レプリカ ポッドには `clickhouse.com/ReplicaInitialized` readiness gate が設定されているため、新しいレプリカは、オペレーターによる初期化が完了した後にのみ パブリック ヘッドレス Service を介して公開されます。初期化時に、`default` データベースは Replicated engine に変換され、スキーマが同期されます。それまでは、オペレーターと他のレプリカは内部 Service を介してそのレプリカにアクセスします。`enableDatabaseSync: false` の場合、オペレーターはレプリカを直ちに初期化済みとしてマークするため、readiness はコンテナー プローブ のみに従います。
+各レプリカ ポッドには `clickhouse.com/ReplicaInitialized` readiness gate が設定されているため、新しいレプリカは、オペレーターによる初期化が完了した後にのみ パブリック ヘッドレス Service を介して公開されます。初期化時に、`default` データベースは Replicated engine に変換され、以前のボリュームを使って再参加するレプリカは Keeper に再登録され、スキーマが同期されます。それまでは、オペレーターと他のレプリカは内部 Service を介してそのレプリカにアクセスします。`enableDatabaseSync: false` の場合、オペレーターはレプリカを直ちに初期化済みとしてマークするため、readiness はコンテナー プローブ のみに従います。
 
 オペレーターがデータを含む非 Replicated の `default` データベースを 削除 することはありません。このようなレプリカもスキーマの準備後にクライアントトラフィックの処理を開始しますが、そのデータベースを自分で解決するまで、クラスターは reason `DefaultDatabaseNotReplicated` を伴う `SchemaInSync=False` を報告します。
 

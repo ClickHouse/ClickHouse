@@ -952,6 +952,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/format-number-with-thousands-separator",
+      "title": "Как отформатировать число с разделителем тысяч",
+      "description": "В ClickHouse нет встроенной функции для добавления разделителя тысяч. Узнайте, как с помощью строковых функций группировать цифры, используя любой разделитель и фиксированное количество десятичных знаков.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "Как создать HAR-файл для службы поддержки",
       "description": "Файл HAR (HTTP Archive) фиксирует сетевую активность в вашем браузере. Он может помочь нашей службе поддержки диагностировать медленную загрузку страниц, неудачные запросы или другие сетевые проблемы.",

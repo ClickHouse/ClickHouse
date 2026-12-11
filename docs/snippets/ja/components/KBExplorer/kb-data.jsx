@@ -952,6 +952,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/format-number-with-thousands-separator",
+      "title": "数値を3桁区切りで表示する方法",
+      "description": "ClickHouseには、数値に3桁ごとの区切り文字を追加する組み込み関数はありません。文字列関数を使って、任意の区切り文字で数値を3桁ごとに区切り、小数点以下の桁数を固定する方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "サポート用HARファイルの生成方法",
       "description": "HAR（HTTPアーカイブ）ファイルはブラウザのネットワークアクティビティをキャプチャします。ページの読み込みが遅い、リクエストが失敗する、その他のネットワーク問題の診断にサポートチームが役立てることができます。",

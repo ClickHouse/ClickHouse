@@ -76,8 +76,7 @@ ClickHouse Cloud は、バックアップについて以下の機能をサポー
 所要時間はデータ、スキーマ、バックアップ設定に大きく依存するため、目標復旧時間を設定する前に、ご自身のデータで復元をテストすることを強く推奨します。
 
 <Note>
-  現在、同一リージョン内か異なるリージョン間かを問わず、2 つの ClickHouse Cloud インスタンス間での自動フェイルオーバーはサポートされていません。
-  現在、同一リージョン内か異なるリージョン間かを問わず、異なる ClickHouse Cloud サービス間でのデータの自動同期はありません。つまり、Active-Active レプリケーションはサポートされていません。
+  標準の ClickHouse Cloud サービスでは、同一リージョン内か異なるリージョン間かを問わず、2 つのサービス間での自動フェイルオーバーや、Active-Active のデータ同期はサポートされていません。[cross-region レプリケーション](/ja/products/cloud/features/infrastructure/cross-region-replication) は AWS で提供されているプライベートプレビュー機能で、対象となるサービスを別のリージョンへ同期的に複製し、手動フェイルオーバーに対応しています。
 </Note>
 
 <div id="recovery-process">
@@ -117,6 +116,8 @@ ClickHouse Cloud は、バックアップについて以下の機能をサポー
 
 プライマリリージョンがダウンした場合、別のリージョンにあるバックアップを、そのリージョンの新しいサービスに復元できます。
 
+バックアップと復元では復旧目標を満たせない、対象となる AWS サービスについては、[cross-region レプリケーション](/ja/products/cloud/features/infrastructure/cross-region-replication)を利用できます。これにより、2 つ目のリージョンへの同期型アクティブ・パッシブレプリケーションが提供され、手動フェイルオーバーもサポートされます。
+
 バックアップを別のサービスに復元したら、DNS、ロードバランサー、接続文字列の設定が新しいサービスを参照するよう更新する必要があります。
 これには、次の作業が含まれる場合があります。
 
@@ -142,3 +143,4 @@ ClickHouse Cloud は、バックアップについて以下の機能をサポー
 
 このオプションでは、クラウドサービスプロバイダーのネイティブのオブジェクトストレージ レプリケーション機能を利用してデータを複製します。
 たとえば BYOB では、プライマリリージョンで自分が所有するバケットにバックアップをエクスポートし、[AWS cross region replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html) を使ってそれを別のリージョンに複製できます。
+この方法で保護されるのはエクスポートされたバックアップオブジェクトのみであり、稼働中の ClickHouse Cloud サービス自体は複製されません。対象となる AWS 上のサービスについては、サービスデータを同期レプリケーションする [cross-region レプリケーション](/ja/products/cloud/features/infrastructure/cross-region-replication) を参照してください。

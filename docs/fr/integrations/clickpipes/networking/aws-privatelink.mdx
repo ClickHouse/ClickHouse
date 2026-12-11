@@ -302,7 +302,7 @@ Pour configurer des noms DNS privés personnalisés :
   </Frame>
 </div>
 
-6. Renseignez les paramètres requis pour le type d’endpoint sélectionné.
+6. Renseignez les paramètres requis pour le type de point de terminaison sélectionné.
 
 <div className="ch-image-lg">
   <Frame>
@@ -334,6 +334,8 @@ Pour configurer des noms DNS privés personnalisés :
    ou d’un [nom DNS privé personnalisé](#custom-private-dns).
    Un nom DNS ne constitue pas une adresse réseau complète.
    Ajoutez le port correspondant à la source de données.
+
+   Si le certificat d’une source Postgres, MySQL ou MongoDB n’inclut pas ce nom DNS, définissez `TLS Host` dans les paramètres TLS du ClickPipe ([Postgres](/fr/integrations/clickpipes/postgres#optional-changing-tls-settings), [MySQL](/fr/integrations/clickpipes/mysql#optional-changing-tls-settings), [MongoDB](/fr/integrations/clickpipes/mongodb#optional-changing-tls-settings)).
 
    La chaîne de connexion MSK est accessible dans la console AWS.
 

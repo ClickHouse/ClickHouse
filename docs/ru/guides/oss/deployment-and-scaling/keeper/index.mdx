@@ -514,6 +514,7 @@ Keeper совместим с ZooKeeper и его клиентами, за иск
 | `persistent_watches`   | Поддержка вызова ZooKeeper `addWatch` с подписками на изменения типа `PERSISTENT`, а также вызовов `removeWatches` и `removeAllWatches`                            | `1`          |
 | `create_with_stats`    | Поддержка вызова ZooKeeper `create`, возвращающего `Stat` созданного узла (запрос `Create2`)                                                                       | `0`          |
 | `create_ttl`           | Поддержка вызова ZooKeeper `create` для узлов типа `PERSISTENT_WITH_TTL`. Узлы с TTL не могут иметь дочерних узлов.                                                | `0`          |
+| `pipelined_requests`   | Поддержка запроса `EnablePipelinedRequests`, который позволяет клиенту отправлять несколько запросов из очереди за одну запись в сокет                             | `1`          |
 
 <Note>
   Некоторые флаги возможностей включены по умолчанию начиная с версии 25.7.

@@ -179,11 +179,11 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="¿Cómo podemos supervisar nosotros mismos el estado de las copias de seguridad?">
-  Hay dos opciones: los endpoints de copias de seguridad de la ClickHouse Cloud API y las métricas de copias de seguridad (contadores de inicio, finalización y errores) expuestas por la pila de monitorización del clúster. Recomendamos configurar alertas para los errores en su propia monitorización. Consulte [observabilidad](/es/products/bring-your-own-cloud/reference/observability-aws).
+  Hay dos opciones: los endpoints de copias de seguridad de la ClickHouse Cloud API y las métricas de copias de seguridad (contadores de inicio, finalización y errores) expuestas por la pila de monitorización in-cluster. Recomendamos configurar alertas para los errores en su propia monitorización. Consulte [observabilidad](/es/products/bring-your-own-cloud/reference/observability-aws).
 </Accordion>
 
 <Accordion title="¿Cómo cumplimos los requisitos de recuperación ante desastres (RPO/RTO)?">
-  BYOC se despliega en tres zonas de disponibilidad, y las escrituras solo se confirman cuando el almacenamiento de objetos las confirma. La replicación entre regiones no está disponible actualmente, por lo que la recuperación ante desastres regional se basa en copias de seguridad y el RPO alcanzable está limitado por la frecuencia de las copias de seguridad. La frecuencia y el destino de las copias de seguridad se pueden configurar para ajustarse a sus objetivos, incluido realizar copias de seguridad en un bucket de otra región; póngase en contacto con el soporte técnico para configurarlo.
+  BYOC se despliega en tres zonas de disponibilidad, y las escrituras solo se confirman cuando el almacenamiento de objetos las confirma. La replicación entre regiones no está disponible actualmente para BYOC, por lo que la recuperación ante desastres regional se basa en copias de seguridad y el RPO alcanzable está limitado por la frecuencia de las copias de seguridad. La frecuencia y el destino de las copias de seguridad se pueden configurar para ajustarse a sus objetivos, incluido realizar copias de seguridad en un bucket de otra región; póngase en contacto con el soporte técnico para configurarlo.
 </Accordion>
 
 ### Observabilidad {#observability}

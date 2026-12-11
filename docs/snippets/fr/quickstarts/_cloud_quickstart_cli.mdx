@@ -2,7 +2,7 @@
 title: Guide de démarrage rapide de Cloud CLI
 ---
 
-Cette page explique comment provisionner un service ClickHouse Cloud, s’y connecter et charger des données, le tout depuis la ligne de commande à l’aide de [Interface en ligne de commande de ClickHouse](/fr/concepts/features/interfaces/cli) (`clickhousectl`). À l’exception de la connexion facultative via `--interactive` et de l’authentification dans le navigateur pour `clickhouse client`, les commandes sont non interactives. `clickhousectl` génère du JSON avec `--json`, et le fait automatiquement lorsqu’il est exécuté par un agent de code.
+Cette page explique comment provisionner un service ClickHouse Cloud, s’y connecter et charger des données, le tout depuis la ligne de commande à l’aide de [Interface en ligne de commande de ClickHouse](/fr/concepts/features/interfaces/cli) (`clickhousectl`). À l’exception de la connexion facultative via `--interactive`, de l’approbation dans le navigateur pour un accès à portée restreinte et de l’authentification dans le navigateur pour `clickhouse client`, les commandes sont non interactives. `clickhousectl` génère du JSON avec `--json`, et le fait automatiquement lorsqu’il est exécuté par un agent de code.
 
 ## Prérequis {#prerequisites}
 
@@ -18,23 +18,43 @@ Vous aurez également besoin de `jq`.
 
 Vous devez disposer d&#39;un compte ClickHouse Cloud. Si vous n&#39;en avez pas encore, la commande `clickhousectl cloud auth signup` ouvre la page d&#39;inscription dans votre navigateur.
 
-La connexion via le navigateur (`clickhousectl cloud auth login`) ne donne qu&#39;un accès en lecture seule. Pour créer et supprimer un service, ou pour exécuter du SQL avec l&#39;API de requête, vous avez besoin d&#39;une [API key](/fr/products/cloud/features/admin-features/api/openapi) dont le rôle permet de créer des services et de gérer les points de terminaison de l’API de requêtes ; l&#39;option `--help` de chaque commande indique les autorisations requises. Connectez-vous avec la clé ; l&#39;option `--interactive` vous invite à saisir la clé et le secret, ce qui évite que le secret ne soit enregistré dans l&#39;historique de votre interpréteur de commandes :
+La connexion via le navigateur (`clickhousectl cloud auth login`) ne donne qu&#39;un accès en lecture seule. Pour créer et supprimer un service, ou pour exécuter du SQL en écriture avec l&#39;API de requête, vous avez besoin d&#39;une [API key](/fr/products/cloud/features/admin-features/api/openapi) dont le rôle permet de créer des services et de gérer les points de terminaison de l’API de requêtes ; l&#39;option `--help` de chaque commande indique les autorisations requises. Vous pouvez obtenir des identifiants de deux manières :
+
+* **Clé API à portée limitée et de courte durée (via OAuth) :** connectez-vous avec `clickhousectl cloud auth login`, épinglez votre organisation comme indiqué ci-dessous, puis demandez un accès en écriture, à approuver dans le navigateur, avec :
+
+  ```bash
+  clickhousectl cloud access request --purpose "Run Cloud quickstart"
+  ```
+
+* **API key existante :** connectez-vous avec `clickhousectl cloud auth login --interactive`, qui vous invite à saisir la clé et le secret, ce qui évite que le secret ne soit enregistré dans l&#39;historique de votre interpréteur de commandes :
+
+  ```bash
+  clickhousectl cloud auth login --interactive
+  ```
+
+  Vous pouvez également passer `--api-key` et `--api-secret`, ou définir les variables d’environnement `CLICKHOUSE_CLOUD_API_KEY` et `CLICKHOUSE_CLOUD_API_SECRET` (méthode recommandée pour les agents de code et les scripts).
+
+La connexion vérifie les identifiants et affiche l’identité associée ; vous pouvez vérifier à tout moment les identifiants actifs avec `clickhousectl cloud auth whoami`.
+
+Chaque commande Cloud nécessite une organisation — `clickhousectl` ne la détecte jamais automatiquement, même lorsque vos identifiants ne donnent accès qu&#39;à une seule organisation. Listez vos organisations et épinglez-en une pour ce projet :
 
 ```bash
-clickhousectl cloud auth login --interactive
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
 ```
 
-Vous pouvez également passer `--api-key` et `--api-secret`, ou définir les variables d’environnement `CLICKHOUSE_CLOUD_API_KEY` et `CLICKHOUSE_CLOUD_API_SECRET`. Un agent de code ou un script doit utiliser les variables d’environnement. La connexion vérifie la clé et affiche l’identité associée ; vous pouvez vérifier à tout moment les identifiants actifs avec `clickhousectl cloud auth whoami`. Si vous appartenez à plusieurs organisations, ajoutez `--org-id <org-id>` (ou `--org-name <name>`) à chaque commande `cloud` de ce guide.
+Les commandes exécutées ensuite dans ce répertoire utilisent l&#39;organisation épinglée (en affichant une brève remarque sur stderr, sans modifier stdout ni la sortie JSON). Vous pouvez également passer `--org <org-id-or-name>` à chaque commande au lieu d&#39;épingler l&#39;organisation.
 
 ## Créer un service ClickHouse {#create-service}
 
-Créez le service et enregistrez la réponse. Le mot de passe de l’utilisateur `default` n’est renvoyé qu’une seule fois ; c’est pourquoi `--dotenv` l’écrit, avec les paramètres de connexion, dans le fichier `.env` du répertoire courant au lieu de l’afficher :
+Créez le service et enregistrez la réponse. Le mot de passe de l’utilisateur `default` n’est renvoyé qu’une seule fois ; c’est pourquoi `--dotenv` l’écrit, avec les paramètres de connexion, dans le fichier `.env` du répertoire courant au lieu de l’afficher (avant le début de l’attente). `--wait` reste bloquant jusqu’à la fin du provisionnement (lorsque `state` vaut `running`), en envoyant la progression vers stderr et le JSON final du service vers stdout :
 
 ```bash
 clickhousectl cloud clickhouse create \
   --name quickstart-ch \
   --region us-east-1 \
   --dotenv \
+  --wait \
   --json > ch.json
 ```
 
@@ -51,7 +71,7 @@ La réponse inclut l’ID du service, les endpoints et ce qui a été écrit dan
     "name": "quickstart-ch",
     "provider": "aws",
     "region": "us-east-1",
-    "state": "provisioning",
+    "state": "running",
     "endpoints": [
       {
         "host": "quickstart-abc123.us-east-1.aws.clickhouse.cloud",
@@ -71,35 +91,37 @@ La réponse inclut l’ID du service, les endpoints et ce qui a été écrit dan
 }
 ```
 
-Extrayez l’ID du service, requis par toutes les commandes suivantes :
+Extrayez l’ID du service, requis par toutes les commandes suivantes via `--clickhouse` :
 
 ```bash
 CH_ID=$(jq -r .service.id ch.json)
 ```
 
-Le mot de passe n’est plus nécessaire pour la suite de ce guide ; votre application le lit dans `.env` via la variable `CLICKHOUSE_PASSWORD`. Ce fichier contient une information d’authentification : excluez-le donc du contrôle de version. Si le mot de passe est perdu, générez-en un nouveau avec `clickhousectl cloud clickhouse reset-password "$CH_ID"`.
+`--clickhouse` accepte soit un ID de service, soit un nom exact. L’option `--clickhouse "$CH_ID"` fonctionne systématiquement avec toutes les commandes ci-dessous, y compris les commandes destructrices (`stop`, `reset-password`, `delete`) qui ignorent l’épinglage de service défini via `cloud use`.
+
+Le mot de passe n’est plus nécessaire pour la suite de ce guide ; votre application le lit dans `.env` via la variable `CLICKHOUSE_PASSWORD`. Ce fichier contient une information d’authentification : excluez-le donc du contrôle de version. Si le mot de passe est perdu, générez-en un nouveau avec `clickhousectl cloud clickhouse reset-password --clickhouse "$CH_ID"`.
 
 Les services créés avec `clickhousectl` utilisent par défaut une liste d’accès IP autorisant toutes les adresses (`0.0.0.0/0`). Pour restreindre l’accès, transmettez `--ip-allow` lors de la création du service ; consultez [&quot;Définir des filtres IP&quot;](/fr/products/cloud/guides/security/connectivity/setting-ip-filters).
 
-## Attendez que le service soit provisionné {#wait-for-provisioning}
+## Attendre le provisionnement du service {#wait-for-provisioning}
 
-Le provisionnement prend environ une minute. Interrogez le service jusqu’à ce que son état soit `running` :
+Le provisionnement prend environ une minute. Avec l’option `--wait`, la commande `cloud clickhouse create` ci-dessus attend déjà que `state` passe à `running` (dans la limite de `--wait-timeout <seconds>`, `600` par défaut).
+
+Si vous omettez `--wait` pour que `create` rende la main immédiatement, la réponse JSON inclut un objet `next` contenant la commande exacte à utiliser pour interroger l’état du service jusqu’à ce qu’il indique `running` :
 
 ```bash
-while [ "$(clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state)" != "running" ]; do
-  sleep 15
-done
+clickhousectl cloud clickhouse get --clickhouse "$CH_ID" --json | jq -r .state
 ```
 
 ## Exécuter du SQL avec l’API de requête {#run-sql}
 
-`clickhousectl cloud clickhouse query` exécute du SQL via HTTP, sans binaire `clickhouse` local ni mot de passe du service. Lors du premier appel, clickhousectl ajoute votre API key à l’endpoint de l’API de requêtes du service, en créant cet endpoint si nécessaire ; aucune nouvelle clé n’est créée. Passez l’option `--no-auto-enable` pour que la commande échoue plutôt :
+`clickhousectl cloud clickhouse query` exécute du SQL via HTTP, sans binaire `clickhouse` local ni mot de passe du service. Lors du premier appel, clickhousectl ajoute votre API key au point de terminaison de l’API de requêtes du service, en créant ce point de terminaison si nécessaire ; aucune nouvelle clé n’est créée. Passez l’option `--no-auto-enable` pour que la commande échoue plutôt :
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json --query "SHOW databases"
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json --query "SHOW databases"
 ```
 
-La première ligne de la sortie ci-dessous est écrite sur stderr et n&#39;apparaît que lorsque la CLI change d&#39;endpoint :
+La première ligne de la sortie ci-dessous est écrite sur stderr et n&#39;apparaît que lorsque la CLI change de point de terminaison :
 
 ```text
 Binding the authenticated API key to the Query API endpoint for service 'quickstart-ch'...
@@ -114,10 +136,10 @@ Par défaut, la sortie est au format `PrettyCompact` dans un terminal, `TabSepar
 ## Créer une base de données et une table {#create-database-and-table}
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "CREATE DATABASE IF NOT EXISTS helloworld"
 
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "CREATE TABLE helloworld.my_first_table (
     user_id UInt32,
     message String,
@@ -130,7 +152,7 @@ clickhousectl cloud clickhouse query "$CH_ID" \
 Chaque commande affiche `OK` sur stderr. Insérez quelques lignes :
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" <<'SQL'
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" <<'SQL'
 INSERT INTO helloworld.my_first_table (user_id, message, timestamp, metric) VALUES
   (101, 'Hello, ClickHouse!', now(), -1.0),
   (102, 'Insert a lot of rows per batch', yesterday(), 1.41421),
@@ -142,7 +164,7 @@ SQL
 Vérifiez que l’opération a réussi :
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT * FROM helloworld.my_first_table ORDER BY timestamp"
 ```
 
@@ -169,7 +191,7 @@ Supposons que le texte suivant se trouve dans un fichier CSV nommé `data.csv` :
 
 ```bash
 printf 'INSERT INTO helloworld.my_first_table FORMAT CSV\n' | cat - data.csv \
-  | clickhousectl cloud clickhouse query "$CH_ID"
+  | clickhousectl cloud clickhouse query --clickhouse "$CH_ID"
 ```
 
 L&#39;API de requête cesse d&#39;attendre au bout d&#39;environ 30 secondes, et un `INSERT` ayant expiré peut tout de même avoir été exécuté ; vérifiez donc le nombre de lignes avant toute nouvelle tentative. Pour les fichiers volumineux, utilisez plutôt [`clickhouse client`](#native-client).
@@ -177,7 +199,7 @@ L&#39;API de requête cesse d&#39;attendre au bout d&#39;environ 30 secondes, et
 Vérifiez que les nouvelles lignes ont bien été insérées :
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT count() FROM helloworld.my_first_table"
 ```
 
@@ -196,7 +218,7 @@ clickhousectl local use latest
 `cloud clickhouse client` récupère l’hôte et le port du service, puis ouvre `clickhouse client` via TLS natif. Le client vous authentifie dans un navigateur avec votre utilisateur Cloud : aucun mot de passe n’est donc nécessaire, mais une personne doit finaliser la connexion. Les scripts et les agents de code doivent plutôt utiliser `cloud clickhouse query`. Avec `--query`, le résultat s’affiche, puis le client se ferme ; sans cette option, vous accédez à l’invite interactive (`:)`), que vous quittez avec `exit` :
 
 ```bash
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "SELECT * FROM helloworld.my_first_table ORDER BY timestamp FORMAT TabSeparated"
 ```
 
@@ -213,7 +235,7 @@ clickhousectl cloud clickhouse client "$CH_ID" \
 La même commande permet de téléverser des fichiers, que le client lit depuis votre machine avec `FROM INFILE`. Elle n’est pas soumise au délai d’attente de l’API de requête ; utilisez-la donc pour les fichiers volumineux :
 
 ```bash
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "INSERT INTO helloworld.my_first_table FROM INFILE 'data.csv' FORMAT CSV"
 ```
 
@@ -221,10 +243,10 @@ ClickHouse Cloud déduplique les blocs insérés identiques : charger une second
 
 ## Nettoyage {#cleanup}
 
-La suppression d’un service efface définitivement toutes ses données. `--force` arrête d’abord un service en cours d’exécution et attend que l’arrêt soit terminé, ce qui peut prendre plusieurs minutes :
+La suppression d’un service efface définitivement toutes ses données. `--force` arrête d’abord un service en cours d’exécution et attend que l’arrêt soit terminé avant de procéder à la suppression ; avec `--wait`, la commande attend en outre que la suppression soit terminée (les deux phases partagent `--wait-timeout`, `600` secondes par défaut) :
 
 ```bash
-clickhousectl cloud clickhouse delete "$CH_ID" --force
+clickhousectl cloud clickhouse delete --clickhouse "$CH_ID" --force --wait
 ```
 
-Pour conserver les données sans payer le compute, arrêtez plutôt le service avec `clickhousectl cloud clickhouse stop "$CH_ID"`.
+Pour conserver les données sans payer le compute, arrêtez plutôt le service avec `clickhousectl cloud clickhouse stop --clickhouse "$CH_ID"` (ajoutez `--wait` pour attendre son arrêt).
