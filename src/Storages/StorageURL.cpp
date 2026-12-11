@@ -311,9 +311,9 @@ IStorageURLBase::IStorageURLBase(
     {
         virtual_columns_desc.addEphemeral(
             "_headers",
-            std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())),
+            make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())),
             "",
             VirtualsMaterializationPlace::Reader);
     }
@@ -2703,15 +2703,7 @@ size_t StorageURL::evalArgsAndCollectHeaders(
 
 void StorageURL::processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection)
 {
-    /// Headers in config file will have structure "headers.header.name" and "headers.header.value".
-    /// But Poco::AbstractConfiguration converts them into "header", "header[1]", "header[2]".
-    static const std::vector<std::shared_ptr<re2::RE2>> optional_regex_keys
-    {
-        std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].name)"),
-        std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].value)"),
-    };
-
-    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, optional_regex_keys);
+    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, isNamedCollectionHeaderKey);
 
     configuration.url = collection.get<String>("url");
     configuration.headers = getHeadersFromNamedCollection(collection);
@@ -3624,6 +3616,10 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
                 {
                     finder.markSecretArgument(i, /* argument_is_named= */ true);
                 }
+                else if (isNamedCollectionHeaderValueKey(key))
+                {
+                    finder.markSecretArgument(i, /* argument_is_named= */ true);
+                }
                 else if (key == "url")
                 {
                     String url;
@@ -3767,6 +3763,7 @@ void registerStorageURL(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::URL,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = Settings::hasBuiltin,
             .supports_temporary = true,
         },
