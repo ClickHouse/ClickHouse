@@ -25,6 +25,9 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+#include <Storages/ObjectStorage/GCS/Configuration.h>
+#endif
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageCluster.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
@@ -42,6 +45,7 @@ namespace Setting
     extern const SettingsInt64 delta_lake_snapshot_end_version;
     extern const SettingsInt64 delta_lake_snapshot_start_version;
     extern const SettingsParallelReplicasMode parallel_replicas_mode;
+    extern const SettingsBool use_native_gcs;
 }
 
 namespace ErrorCodes
@@ -49,6 +53,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace DataLakeStorageSetting
@@ -89,7 +94,7 @@ StorageObjectStorageConfigurationPtr TableFunctionObjectStorage<Definition, Conf
                 if (!is_iceberg && !is_delta_lake)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `disk` is not supported by table function {}", function_name);
 
-                auto disk = context->getDisk(disk_name);
+                auto disk = getDiskForDataLake(disk_name, context, arguments_from_stored_definition);
                 switch (disk->getObjectStorage()->getType())
                 {
 #if USE_AWS_S3 && USE_AVRO
@@ -103,6 +108,19 @@ StorageObjectStorageConfigurationPtr TableFunctionObjectStorage<Definition, Conf
                     else if (is_delta_lake)
                         configuration = std::make_shared<StorageS3DeltaLakeConfiguration>(settings);
 #endif
+                    break;
+#endif
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD && USE_AVRO
+                case ObjectStorageType::GCS:
+                    /// A native GCS disk is only reachable for the backend-agnostic `iceberg` function, not for
+                    /// a backend-named one: `icebergS3` names the S3-compatibility API, which is a different
+                    /// path to the same bucket, and there is no `icebergGCS`. Delta Lake is not wired to the
+                    /// native backend at all, so a `deltaLake` over a `gcs` disk falls through to the error
+                    /// below rather than silently reading through the wrong configuration.
+                    if (Definition::name != "iceberg" && Definition::name != "icebergCluster")
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Disk type doesn't match with table engine type storage");
+
+                    configuration = std::make_shared<StorageGCSIcebergConfiguration>(settings);
                     break;
 #endif
 #if USE_AZURE_BLOB_STORAGE && USE_AVRO
@@ -264,8 +282,8 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     /// Only use parallel replicas if the Cluster variant of this table function exists
     /// (e.g. `s3Cluster` for `s3`). Table functions without a Cluster variant (e.g. `paimonLocal`)
     /// cannot distribute work via task iterators, so distributing would just read all data on every replica.
-    /// The change data feed of a Delta Lake table (`delta_lake_snapshot_start_version`) is read by
-    /// `ReadFromDeltaLakeTableChangesStep`, which does not distribute work either, so every replica would return all changes.
+    /// The data files of the change data feed of a Delta Lake table (`delta_lake_snapshot_start_version`) are not
+    /// distributed between replicas, because their selected rows and additional columns are not sent to replicas.
     const bool is_delta_lake_change_data_feed = configuration->isDataLakeConfiguration()
         && (query_settings[Setting::delta_lake_snapshot_start_version] != -1
             || query_settings[Setting::delta_lake_snapshot_end_version] != -1);
@@ -322,6 +340,56 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     storage->startup();
     return storage;
 }
+
+#if USE_AWS_S3
+/// `gcs()` table function. Picks the backend per query: the native GCS configuration when
+/// `use_native_gcs` is set, otherwise the S3-compatibility configuration (the default, unchanged).
+/// The argument grammar is identical to `s3()` in both cases.
+/// On builds without the Google Cloud SDK the setting must fail closed rather than silently
+/// falling through to the S3-compatibility path.
+class TableFunctionGCS : public TableFunctionObjectStorage<GCSDefinition, StorageS3Configuration>
+{
+public:
+    void parseArgumentsImpl(ASTs & args, const ContextPtr & context) override
+    {
+        /// A replayed stored definition (`CREATE TABLE ... AS gcs(...)`) always uses the S3-compatibility backend: a new
+        /// one cannot be created with `use_native_gcs` (see `checkCanBeUsedToCreateTable`), so it was created on that
+        /// backend, and the setting of the session that attaches it must not change the backend.
+        if (context->getSettingsRef()[Setting::use_native_gcs] && !arguments_from_stored_definition)
+        {
+#if USE_GOOGLE_CLOUD
+            configuration = std::make_shared<StorageGCSConfiguration>();
+#else
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "The setting `use_native_gcs` is enabled, but ClickHouse was built without Google Cloud support. "
+                "Unset `use_native_gcs` to use the S3-compatibility path");
+#endif
+        }
+        else
+            configuration = std::make_shared<StorageS3Configuration>();
+
+        configuration->arguments_from_stored_definition = arguments_from_stored_definition;
+        StorageObjectStorageConfiguration::initialize(*configuration, args, context, /* with_structure */ true);
+    }
+
+    /// A table created with `CREATE TABLE ... AS gcs(...)` is stored as that definition, which does not record the backend:
+    /// it is chosen again by `use_native_gcs` of the session that attaches it, or of the server on startup, so a native
+    /// table would turn into an S3-compatibility one (another API and other credentials). Refuse to create one, as
+    /// `ENGINE = GCS` stays on the S3-compatibility backend for the same reason. A stored definition is not refused: it
+    /// was created without the setting, and it is attached on the S3-compatibility backend whatever the setting is.
+    void checkCanBeUsedToCreateTable(const ContextPtr & context) const override
+    {
+        if (!arguments_from_stored_definition && context->getSettingsRef()[Setting::use_native_gcs])
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "A table cannot be created from the `gcs` table function with `use_native_gcs`: the table definition does not "
+                "record the backend, so the table would use the S3-compatibility backend after it is attached again. Use "
+                "a native GCS disk (`disk = disk(type = object_storage, object_storage_type = gcs, ...)`), or create the "
+                "table without `use_native_gcs`");
+    }
+};
+#endif
 
 void registerTableFunctionObjectStorage(TableFunctionFactory & factory)
 {
@@ -777,11 +845,14 @@ SETTINGS schema_inference_mode='union';
 - [Integrating S3 with ClickHouse](/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 
-    factory.registerFunction<TableFunctionObjectStorage<GCSDefinition, StorageS3Configuration>>(
-        {.description = R"DOCS_MD(
+    /// The `gcs` reference page (docs/reference/functions/table-functions/gcs.mdx) is regenerated from this
+    /// description, so both registration branches carry the full page body, including the "Native GCS
+    /// integration" section: the page documents the feature (experimental, off by default) regardless of
+    /// whether this particular build has the native backend compiled in.
+    const String gcs_description = R"DOCS_MD(
 Provides a table-like interface to `SELECT` and `INSERT` data from [Google Cloud Storage](https://cloud.google.com/storage/). Requires the [`Storage Object User` IAM role](https://cloud.google.com/storage/docs/access-control/iam-roles).
 
 This is an alias of the [s3 table function](/reference/functions/table-functions/s3).
@@ -801,6 +872,34 @@ gcs(named_collection[, option=value [,..]])
 The GCS Table Function integrates with Google Cloud Storage by using the GCS XML API and HMAC keys.
 See the [Google interoperability docs](https://cloud.google.com/storage/docs/interoperability) for more details about the endpoint and HMAC.
 </Tip>
+
+## Native GCS integration {#native-gcs}
+
+<Note>
+**Experimental feature**
+
+Native GCS integration is an experimental feature (the `use_native_gcs` setting is in the experimental tier and off by default). Its behavior may change in future releases.
+</Note>
+
+By default `gcs` talks to Google Cloud Storage through its S3-compatible XML API (using the AWS SDK and HMAC keys). Enable the [`use_native_gcs`](/reference/settings/session-settings/use#use_native_gcs) setting to instead use the native Google Cloud SDK (`google-cloud-cpp`, the GCS JSON API):
+
+```sql
+SELECT * FROM gcs('https://storage.googleapis.com/my-bucket/data.parquet')
+SETTINGS use_native_gcs = 1;
+```
+
+In native mode credentials are resolved via the Google-native mechanisms rather than S3 HMAC keys:
+
+- **Application Default Credentials** (the default when no credentials are given): `GOOGLE_APPLICATION_CREDENTIALS`, the GCE/GKE metadata server, or the `gcloud` SDK configuration.
+- **`NOSIGN`**, and **`use_environment_credentials = 0`** — anonymous access (public buckets and the GCS emulator). A named collection that only specifies a `url` is anonymous, because that is what `use_environment_credentials = 0` means and named collections default it to `0`.
+- **`google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token`** — a Google "authorized user" refresh-token triple. The access token minted from it is renewed as it nears expiry, so it is also usable by a long-lived disk.
+- Those are the authentication modes supported by the SQL surface. Service-account keys are supported by server-configured GCS disks.
+
+Positional HMAC `access_key_id`/`secret_access_key` arguments only apply to the default S3-compatibility path; leave `use_native_gcs` unset (the default) to keep using them.
+
+The native backend uploads objects in the bucket's default storage class, so `storage_class_name` is rejected when `use_native_gcs` is enabled.
+
+Native GCS is also available as a MergeTree storage disk via `object_storage_type: gcs` (or `type: gcs`). `use_native_gcs` gates the `gcs` table function and a dynamic `disk(...)` definition, while a disk defined in the server configuration is selected by that configuration alone and needs no session setting. The `GCS` table engine always stays on the S3-compatible backend, because table metadata must describe a stable backend across `ATTACH` and server restart and the backend choice is not persisted there yet. For the same reason a table cannot be created with `CREATE TABLE ... AS gcs(...)` while `use_native_gcs` is enabled. Such a disk can back an [`Iceberg`](/reference/engines/table-engines/integrations/iceberg) table through the `disk` setting.
 
 ## Arguments {#arguments}
 
@@ -833,7 +932,7 @@ Arguments can also be passed using [named collections](/concepts/features/config
 | `access_key_id`               | `hmac_key`, optional.                                                                                                                                                                                                             |
 | `secret_access_key`           | `hmac_secret`, optional.                                                                                                                                                                                                          |
 | `filename`                    | Appended to the url if specified.                                                                                                                                                                                                 |
-| `use_environment_credentials` | Enabled by default, allows passing extra parameters using environment variables `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_EC2_METADATA_DISABLED`. |
+| `use_environment_credentials` | Whether a request that carries no credentials of its own may resolve the ones of the server: the environment variables `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_EC2_METADATA_DISABLED` on the S3-compatibility path, and Application Default Credentials with `use_native_gcs`. **Named collections default it to `0`**, which is why a collection that only specifies a `url` reads anonymously; the built-in default of `1` applies to the other shapes. Whether `1` is honoured at all for a user query is decided by [`s3_allow_server_credentials_in_user_queries`](/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries). |
 | `no_sign_request`             | Disabled by default.                                                                                                                                                                                                              |
 | `expiration_window_seconds`   | Default value is 120.                                                                                                                                                                                                             |
 
@@ -994,9 +1093,11 @@ As a result, the data is written into three files in different buckets: `my_buck
 ## Related {#related}
 - [S3 table function](/reference/functions/table-functions/s3)
 - [S3 engine](/reference/engines/table-engines/integrations/s3)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
+)DOCS_MD";
+    factory.registerFunction<TableFunctionGCS>(
+        {.description = gcs_description, .category = FunctionDocumentation::Category::TableFunction},
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 
     factory.registerFunction<TableFunctionObjectStorage<COSNDefinition, StorageS3Configuration>>(
@@ -1006,7 +1107,7 @@ As a result, the data is written into three files in different buckets: `my_buck
             .category = FunctionDocumentation::Category::TableFunction
         },
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 
     factory.registerFunction<TableFunctionObjectStorage<OSSDefinition, StorageS3Configuration>>(
@@ -1016,7 +1117,7 @@ As a result, the data is written into three files in different buckets: `my_buck
             .category = FunctionDocumentation::Category::TableFunction
         },
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
 
@@ -1301,7 +1402,7 @@ FROM azureBlobStorage('https://clickhousedocstest.blob.core.windows.net/?sp=r&st
 - [AzureBlobStorage Table Engine](/reference/engines/table-engines/integrations/azureBlobStorage)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         azureTableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
 #if USE_HDFS
@@ -1428,7 +1529,7 @@ SELECT * FROM HDFS('hdfs://hdfs1:9000/data/path/date=*/country=*/code=*/*.parque
 - [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         SecretArgumentsSpec{},
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
 }
@@ -1537,7 +1638,7 @@ SELECT * FROM icebergS3('http://test.s3.amazonaws.com/clickhouse-bucket/test_tab
 ```
 
 <Warning>
-ClickHouse supports reading v1 and v2 of the Iceberg format via the `icebergS3`, `icebergAzure`, `icebergHDFS` and `icebergLocal` table functions and `IcebergS3`, `IcebergAzure`, `IcebergHDFS` and `IcebergLocal` table engines. Support for v3 is partial: deletion vector reads are supported; manifest compaction isn't supported.
+ClickHouse supports reading v1 and v2 of the Iceberg format via the `icebergS3`, `icebergAzure`, `icebergHDFS` and `icebergLocal` table functions and `IcebergS3`, `IcebergAzure`, `IcebergHDFS` and `IcebergLocal` table engines. Support for v3 is partial: deletion vectors are supported; manifest compaction isn't supported.
 </Warning>
 
 ## Defining a named collection {#defining-a-named-collection}
@@ -1615,7 +1716,7 @@ ClickHouse supports time travel for Iceberg tables, allowing you to query histor
 
 ClickHouse supports Iceberg tables with [position deletes](https://iceberg.apache.org/spec/#position-delete-files) and [equality deletes](https://iceberg.apache.org/spec/#equality-delete-files). Equality deletes are supported from v25.8.
 
-ClickHouse also supports reading [deletion vectors](https://iceberg.apache.org/spec/#deletion-vectors) (introduced in v3). This support is read-only: ClickHouse does not write, update, or compact deletion vectors, and `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` are not supported for Iceberg format-version 3 tables.
+ClickHouse also supports [deletion vectors](https://iceberg.apache.org/spec/#deletion-vectors) (introduced in v3): it reads them. `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` require a `Parquet` write format and `Parquet` data files in the current snapshot. For format-version 2 tables, they write position delete files. For format-version 3 tables, they write deletion vectors. ClickHouse does not compact deletion vectors.
 
 ### Basic usage {#basic-usage}
 
@@ -1798,6 +1899,7 @@ After identifying candidate files using the above rules, the system determines w
 * Otherwise:
 * The file with the highest version number is selected
 * (Version appears as `V` in filenames formatted as `V.metadata.json` or `V-uuid.metadata.json`)
+* When reading, a file whose name has no version number (a name other than `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`) is skipped
 
 **Note**: All mentioned settings except `iceberg_list_only_v_prefixed_metadata_files` are table function settings (not global or query-level settings) and must be specified as shown below:
 
@@ -2246,13 +2348,13 @@ The command returns a table with `metric_name` and `metric_value` columns showin
 * [Iceberg cluster table function](/reference/functions/table-functions/icebergCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-        {.allow_readonly = false});
+        {.allow_readonly = false, .named_collection_argument = 0});
     factory.registerFunction<TableFunctionIcebergS3>(
          {.description = R"(The table function can be used to read from and insert into an existing Iceberg table stored on S3 object storage.)",
             .syntax = "icebergS3(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-        {.allow_readonly = false});
+        {.allow_readonly = false, .named_collection_argument = 0});
 
 #endif
 #if USE_AZURE_BLOB_STORAGE
@@ -2261,7 +2363,7 @@ The command returns a table with `metric_name` and `metric_value` columns showin
             .syntax = "icebergAzure(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(azureTableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
 #if USE_HDFS
     factory.registerFunction<TableFunctionIcebergHDFS>(
@@ -2269,14 +2371,14 @@ The command returns a table with `metric_name` and `metric_value` columns showin
             .syntax = "icebergHDFS(url)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
     factory.registerFunction<TableFunctionIcebergLocal>(
          {.description = R"(The table function can be used to read from and insert into an existing Iceberg table stored locally.)",
             .syntax = "icebergLocal(filename)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 
@@ -2389,10 +2491,10 @@ Table function `paimon` is an alias to `paimonS3` now.
 |DOUBLE     |Float64      |
 |STRING,VARCHAR,BYTES,VARBINARY     |String      |
 |DATE     |Date32      |
-|TIME(p),TIME     |Time('UTC')      |
-|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64      |
-|TIMESTAMP(p)     |DateTime64('UTC')      |
-|CHAR     |FixedString(1)      |
+|TIME(p),TIME     |Int64      |
+|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
+|TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
+|CHAR(n)     |FixedString(n)      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |
@@ -2421,13 +2523,13 @@ Data types supported in Paimon partition keys:
 * [Paimon cluster table function](/reference/functions/table-functions/paimonCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
     factory.registerFunction<TableFunctionPaimonS3>(
          {.description = R"(The table function can be used to read the Paimon table stored on S3 object store.)",
             .syntax = "paimonS3(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 
 #endif
 #if USE_AZURE_BLOB_STORAGE
@@ -2436,7 +2538,7 @@ Data types supported in Paimon partition keys:
             .syntax = "paimonAzure(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(azureTableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
 #if USE_HDFS
     factory.registerFunction<TableFunctionPaimonHDFS>(
@@ -2444,14 +2546,14 @@ Data types supported in Paimon partition keys:
             .syntax = "paimonHDFS(url)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
     factory.registerFunction<TableFunctionPaimonLocal>(
          {.description = R"(The table function can be used to read the Paimon table stored locally.)",
             .syntax = "paimonLocal(filename)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 
@@ -2481,7 +2583,7 @@ deltaLakeLocal(path, [,format])
 
 ## Arguments {#arguments}
 
-The arguments for this table function are the same as for the `s3`, `azureBlobStorage`, `HDFS` and `file` table functions respectively.
+The arguments for this table function are the same as for the `s3`, `azureBlobStorage`, and `file` table functions respectively.
 The `format` argument stands for the format of data files in the Delta lake table.
 
 An optional `extra_credentials` parameter can be used to pass a `role_arn` for role-based access in ClickHouse Cloud. See [Secure S3](/products/cloud/guides/data-sources/accessing-s3-data-securely) for configuration steps.
@@ -2568,14 +2670,14 @@ Query id: 65032944-bed6-4d45-86b3-a71205a2b659
 - [DeltaLake cluster table function](/reference/functions/table-functions/deltalakeCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 
     factory.registerFunction<TableFunctionDeltaLakeS3>(
          {.description = R"(The table function can be used to read and write the DeltaLake table stored on S3.)",
             .syntax = "deltaLakeS3(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
 
 #if USE_AZURE_BLOB_STORAGE
@@ -2585,7 +2687,7 @@ Query id: 65032944-bed6-4d45-86b3-a71205a2b659
                       "deltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [,format] [,compression] [,structure])",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(azureTableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
     // Register the new local Delta Lake table function
     factory.registerFunction<TableFunctionDeltaLakeLocal>(
@@ -2593,7 +2695,7 @@ Query id: 65032944-bed6-4d45-86b3-a71205a2b659
             .syntax = "deltaLakeLocal(path)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 
@@ -2644,7 +2746,7 @@ Merge-on-Read is not implemented: the log files of a Merge-on-Read table are not
 - [Hudi cluster table function](/reference/functions/table-functions/hudiCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 

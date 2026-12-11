@@ -12,7 +12,6 @@
 #include <Common/UTF8Helpers.h>
 #include <Common/SipHash.h>
 #include <Columns/ColumnSparse.h>
-#include <Poco/UTF8Encoding.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 
@@ -123,7 +122,7 @@ void DataTypeEnum<Type>::insertDefaultInto(IColumn & column) const
 template <typename Type>
 bool DataTypeEnum<Type>::equals(const IDataType & rhs) const
 {
-    return typeid(rhs) == typeid(*this) && type_name == static_cast<const DataTypeEnum<Type> &>(rhs).type_name;
+    return typeidEquals(typeid(rhs), typeid(*this)) && type_name == static_cast<const DataTypeEnum<Type> &>(rhs).type_name;
 }
 
 template <typename Type>
@@ -145,7 +144,7 @@ bool DataTypeEnum<Type>::textCanContainOnlyValidUTF8() const
             if (pos + length > end)
                 return false;
 
-            if (Poco::UTF8Encoding::isLegal(reinterpret_cast<const unsigned char *>(pos), static_cast<int>(length)))
+            if (UTF8::isLegalSequence(reinterpret_cast<const UInt8 *>(pos), length))
                 pos += length;
             else
                 return false;
@@ -210,7 +209,7 @@ bool DataTypeEnum<Type>::contains(const IDataType & rhs) const
 template <typename Type>
 SerializationPtr DataTypeEnum<Type>::doGetSerialization(const SerializationInfoSettings &) const
 {
-    return SerializationEnum<Type>::create(std::static_pointer_cast<const DataTypeEnum<Type>>(shared_from_this()));
+    return SerializationEnum<Type>::create(boost::static_pointer_cast<const DataTypeEnum<Type>>(getPtr()));
 }
 
 
@@ -376,7 +375,7 @@ static DataTypePtr createExact(const ASTPtr & arguments, bool is_add = false, bo
         values.emplace_back(field_name, value);
     }
 
-    return std::make_shared<DataTypeEnum>(values, is_add, std::move(relative_flags));
+    return make_intrusive<DataTypeEnum>(values, is_add, std::move(relative_flags));
 }
 
 static DataTypePtr create(const ASTPtr & arguments, bool is_add = false)
@@ -465,7 +464,7 @@ DataTypePtr mergeEnumTypes(const DataTypeEnum<TypeBase> & base, const DataTypeEn
         }
     }
 
-    return std::make_shared<DataTypeEnum<TypeBase>>(merged_values);
+    return make_intrusive<DataTypeEnum<TypeBase>>(merged_values);
 }
 
 template DataTypePtr mergeEnumTypes(const DataTypeEnum8 & base, const DataTypeEnum8 & add);

@@ -9,7 +9,7 @@
 
 #include <functional>
 
-#include <list>
+#include <Processors/IProcessor_fwd.h>
 #include <memory>
 
 namespace DB
@@ -17,10 +17,6 @@ namespace DB
 
 class InputPort;
 class OutputPort;
-
-class IProcessor;
-using ProcessorPtr = std::shared_ptr<IProcessor>;
-using Processors = std::list<ProcessorPtr>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
 class QueryStatus;
 class StepProfiler;
@@ -141,6 +137,7 @@ public:
 
     /// Existing resources are not released here, see move ctor for QueryPlanResourceHolder.
     void addResources(QueryPlanResourceHolder holder) { resources = std::move(holder); }
+    const QueryPlanResourceHolder & getResources() const { return resources; }
 
     /// Skip updating profile events.
     /// For merges in mutations it may need special logic, it's done inside ProgressCallback.

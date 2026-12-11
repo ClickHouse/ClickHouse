@@ -98,9 +98,8 @@ class Job:
 
         enable_gh_auth: bool = False
 
-        # Pass the GitHub Actions job token to the command as `GITHUB_TOKEN`,
-        # with read-only permissions. Unlike `enable_gh_auth`, this uses no App token.
-        enable_gh_read_token: bool = False
+        # Job-level `concurrency.group` with `queue: max`: jobs of any workflow with the same group run one at a time, none is cancelled.
+        concurrency_group: str = ""
 
         # If False, `actions/checkout` is generated with
         # `persist-credentials: false`, so the workflow token is not written

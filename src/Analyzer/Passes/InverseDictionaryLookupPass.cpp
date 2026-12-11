@@ -51,7 +51,6 @@ extern const SettingsOverflowMode set_overflow_mode;
 extern const SettingsBool make_distributed_plan;
 extern const SettingsBool enable_cascades_optimizer;
 extern const SettingsBool optimize_inverse_dictionary_lookup;
-extern const SettingsBool rewrite_in_to_join;
 extern const SettingsBool validate_enum_literals_in_operators;
 }
 
@@ -171,12 +170,14 @@ bool hasNullableComponentInComplexKey(const QueryTreeNodePtr & key_expr_node)
 /// equal-typed probe, yet the key constant the rewrite folds in does not compare equal to that value read
 /// from a column; a convertible probe is cast for `dictGet` while the emitted comparison keeps it uncast.
 /// `Dynamic` and `JSON` always report a dynamic structure, a `Variant` over fixed alternatives does not.
+/// A floating point key diverges as well: a dictionary lookup tells `-0.0` from `0.0` by the representation,
+/// while `IN` matches them as equal (see `replaceNegativeZeros`).
 bool keyTypeBreaksInverseLookupEquivalence(const IDataType & key_type)
 {
     if (key_type.hasDynamicStructure())
         return true;
 
-    return anyInTypeTree(key_type, [](const IDataType & nested) { return isVariant(nested); });
+    return anyInTypeTree(key_type, [](const IDataType & nested) { return isVariant(nested) || isFloat(nested); });
 }
 
 /// Check whether `dictGet` accepts this key expression shape for the dictionary's key columns.
@@ -315,11 +316,11 @@ bool convertSimpleKeyProbe(QueryTreeNodePtr & key_expr_node, const ContextPtr & 
     if (!WhichDataType(removeLowCardinalityAndNullable(probe_type)).isNativeInt())
         return false;
 
-    DataTypePtr lookup_type = std::make_shared<DataTypeUInt64>();
+    DataTypePtr lookup_type = make_intrusive<DataTypeUInt64>();
     if (isNullableOrLowCardinalityNullable(probe_type))
         lookup_type = makeNullable(lookup_type);
 
-    auto lookup_type_node = std::make_shared<ConstantNode>(lookup_type->getName(), std::make_shared<DataTypeString>());
+    auto lookup_type_node = std::make_shared<ConstantNode>(lookup_type->getName(), make_intrusive<DataTypeString>());
     key_expr_node = createResolvedFunction(context, "accurateCast", {key_expr_node, std::move(lookup_type_node)});
     return true;
 }
@@ -492,9 +493,24 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (!getSettings()[Setting::optimize_inverse_dictionary_lookup])
+        if (!getSettings()[Setting::optimize_inverse_dictionary_lookup] || !node->as<FunctionNode>())
             return;
 
+        /// A node referenced from several places (an alias shared by `GROUP BY` and `ORDER BY`) is visited once per
+        /// reference: rewrite it on the first visit only, and give every later reference the same result.
+        if (auto it = rewritten_nodes.find(node); it != rewritten_nodes.end())
+        {
+            node = it->second;
+            return;
+        }
+
+        QueryTreeNodePtr original_node = node;
+        rewrite(node);
+        rewritten_nodes.emplace(std::move(original_node), node);
+    }
+
+    void rewrite(QueryTreeNodePtr & node)
+    {
         auto * node_function = node->as<FunctionNode>();
 
         if (!node_function)
@@ -627,7 +643,7 @@ public:
                 if (keys_size == 0 && original_result_type && !isNullableOrLowCardinalityNullable(original_result_type)
                     && !hasAggregateFunctionNodes(node) && !hasFunctionNode(node, "arrayJoin"))
                 {
-                    auto zero_type = std::make_shared<DataTypeUInt8>();
+                    auto zero_type = make_intrusive<DataTypeUInt8>();
                     auto zero_node = std::make_shared<ConstantNode>(Field(UInt8(0)), zero_type);
                     node = preserveResultType(zero_node, original_result_type);
                     return;
@@ -650,6 +666,8 @@ public:
                     equals_node->getArguments().getNodes() = {dictget_function_info.key_expr_node, single_key_const};
                     resolveOrdinaryFunctionNodeByName(*equals_node, "equals", getContext());
 
+                    /// Final, also when the key is a `dictGet`: the node is visited again inside the cast or via a shared parent.
+                    rewritten_nodes.emplace(equals_node, equals_node);
                     node = preserveResultType(equals_node, original_result_type);
                     return;
                 }
@@ -669,6 +687,8 @@ public:
                 in_function_node->getArguments().getNodes() = {dictget_function_info.key_expr_node, keys_const_node};
                 resolveOrdinaryFunctionNodeByName(*in_function_node, *in_function_name, getContext());
 
+                /// Final for the same reason as `equals` above: `rewriteIn` would rewrite it again.
+                rewritten_nodes.emplace(in_function_node, in_function_node);
                 node = preserveResultType(in_function_node, original_result_type);
                 return;
             }
@@ -908,11 +928,9 @@ private:
     /// Whether the `IN (SELECT ... FROM dictionary(...))` rewrite is allowed.
     bool canBuildDictionarySubquery()
     {
-        /// The `IN (SELECT ... FROM dictionary(...))` rewrite conflicts with a forced IN->JOIN
-        /// rewrite and with the Cascades distributed planner's own IN handling, so skip it in those
-        /// cases. The constant-fold rewrites stay enabled.
-        if (getSettings()[Setting::rewrite_in_to_join]
-            || (getSettings()[Setting::make_distributed_plan] && getSettings()[Setting::enable_cascades_optimizer]))
+        /// The `IN (SELECT ... FROM dictionary(...))` rewrite conflicts with the Cascades distributed
+        /// planner's own IN handling, so skip it in that case. The constant-fold rewrites stay enabled.
+        if (getSettings()[Setting::make_distributed_plan] && getSettings()[Setting::enable_cascades_optimizer])
             return false;
 
         /// We build an `IN` set from the dictionary subquery, which respects `max_rows_in_set`,
@@ -1041,6 +1059,7 @@ private:
     }
 
     std::optional<bool> create_temporary_table_granted;
+    std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> rewritten_nodes;
 };
 
 }
