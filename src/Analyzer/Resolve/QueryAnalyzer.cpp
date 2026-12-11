@@ -3363,26 +3363,32 @@ ProjectionNames QueryAnalyzer::resolveColumnTransformer(
 namespace
 {
 
-/// Collects the aliases of the expression and of everything inside of it.
-void collectAliases(const QueryTreeNodePtr & expression, std::unordered_set<std::string> & aliases)
+/// Collects the nodes with aliases in the expression that are visible in its scope, the same as `QueryExpressionsAliasVisitor`:
+/// an alias inside of a lambda or a subquery belongs to its own scope.
+void collectAliasDefinitions(const QueryTreeNodePtr & expression, std::unordered_map<std::string, QueryTreeNodePtr> & definitions)
 {
-    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{expression.get()};
+    VectorWithMemoryTracking<QueryTreeNodePtr> nodes_to_visit{expression};
     while (!nodes_to_visit.empty())
     {
-        const auto * node = nodes_to_visit.back();
+        auto node = std::move(nodes_to_visit.back());
         nodes_to_visit.pop_back();
 
         if (node->hasAlias())
-            aliases.insert(node->getAlias());
+            definitions.emplace(node->getAlias(), node);
+
+        auto node_type = node->getNodeType();
+        if (node_type == QueryTreeNodeType::LAMBDA || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
+            continue;
 
         for (const auto & child : node->getChildren())
             if (child)
-                nodes_to_visit.push_back(child.get());
+                nodes_to_visit.push_back(child);
     }
 }
 
-/// Collects the names that the expression can refer to: the first parts of the identifiers and the names of the functions,
-/// which can be aliases of lambdas.
+/// Collects the names that the expression can refer to: the first parts of the identifiers (also of the qualified matchers
+/// and of the identifiers in `COLUMNS`) and the names of the functions, which can be aliases of lambdas. The names inside of
+/// the lambdas and the subqueries are collected too, even if they are hidden there by their own aliases or arguments.
 void collectReferencedNames(const IQueryTreeNode * expression, std::unordered_set<std::string> & names)
 {
     VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{expression};
@@ -3392,9 +3398,21 @@ void collectReferencedNames(const IQueryTreeNode * expression, std::unordered_se
         nodes_to_visit.pop_back();
 
         if (const auto * identifier_node = node->as<IdentifierNode>())
+        {
             names.insert(identifier_node->getIdentifier().getParts().front());
+        }
         else if (const auto * function_node = node->as<FunctionNode>())
+        {
             names.insert(function_node->getFunctionName());
+        }
+        else if (const auto * matcher_node = node->as<MatcherNode>())
+        {
+            if (matcher_node->isQualified())
+                names.insert(matcher_node->getQualifiedIdentifier().getParts().front());
+            if (matcher_node->getMatcherType() == MatcherNodeType::COLUMNS_LIST)
+                for (const auto & column_identifier : matcher_node->getColumnsIdentifiers())
+                    names.insert(column_identifier.getParts().front());
+        }
 
         for (const auto & child : node->getChildren())
             if (child)
@@ -3402,28 +3420,45 @@ void collectReferencedNames(const IQueryTreeNode * expression, std::unordered_se
     }
 }
 
-/// Whether the element refers to an alias that is defined inside of one of its siblings and not inside of the element itself.
-/// The names inside of the expressions of the aliases of the element are its names too.
-bool usesAliasOfSibling(const QueryTreeNodePtr & element, const QueryTreeNodes & siblings)
+/// The nodes with aliases in the siblings of the element that the element can refer to, and the ones that they can refer to
+/// in turn. The other aliases of the siblings do not matter for the element.
+QueryTreeNodes collectAliasDefinitionsOfSiblingsUsedBy(const QueryTreeNodePtr & element, const QueryTreeNodes & siblings)
 {
-    std::unordered_set<std::string> aliases_of_siblings;
+    std::unordered_map<std::string, QueryTreeNodePtr> definitions_of_siblings;
     for (const auto & sibling : siblings)
-        collectAliases(sibling, aliases_of_siblings);
+        collectAliasDefinitions(sibling, definitions_of_siblings);
 
-    if (aliases_of_siblings.empty())
-        return false;
+    QueryTreeNodes used_definitions;
+    if (definitions_of_siblings.empty())
+        return used_definitions;
 
     std::unordered_set<std::string> names;
     collectReferencedNames(element.get(), names);
 
-    std::unordered_set<std::string> aliases_of_element;
-    collectAliases(element, aliases_of_element);
+    std::unordered_set<std::string> visited_names;
+    VectorWithMemoryTracking<std::string> names_to_visit(names.begin(), names.end());
+    while (!names_to_visit.empty())
+    {
+        auto name = std::move(names_to_visit.back());
+        names_to_visit.pop_back();
 
-    for (const auto & name : names)
-        if (!aliases_of_element.contains(name) && aliases_of_siblings.contains(name))
-            return true;
+        if (!visited_names.insert(name).second)
+            continue;
 
-    return false;
+        auto it = definitions_of_siblings.find(name);
+        if (it == definitions_of_siblings.end())
+            continue;
+
+        used_definitions.push_back(it->second);
+
+        std::unordered_set<std::string> names_of_definition;
+        collectReferencedNames(it->second.get(), names_of_definition);
+        for (const auto & name_of_definition : names_of_definition)
+            if (!visited_names.contains(name_of_definition))
+                names_to_visit.push_back(name_of_definition);
+    }
+
+    return used_definitions;
 }
 
 }
@@ -3468,18 +3503,19 @@ QueryTreeNodePtr QueryAnalyzer::tryGetTransformerOfNeededNode(
 
     /// The argument of the lambda hides the functions with its name.
     for (const auto & argument_name : lambda.getArguments().getNames())
-        if (argument_name == "untuple" || argument_name == "tuple")
+        if (argument_name == "untuple" || argument_name == "tuple" || argument_name == "tupleElement")
             return transformer;
 
     auto element = tryGetUntupledElementAsWritten(lambda.getExpression(), node_to_resolve->node, node_to_resolve->nodes_count, scope);
     if (!element)
         return transformer;
 
-    /** The aliases of the lambda are collected from its body, so the element must not use an alias of another element,
-      * which is not in the body that is left. The aliases of the siblings that the element does not refer to do not matter:
+    /** The aliases of the lambda are collected from its body, so the aliases of the other elements that the element refers to
+      * are kept in the body, but not the rest of these elements, which can be valid only after the aggregation:
+      * `tupleElement(tuple(e_k, d_1, ..., d_m), 1)`, where `d_i` are the expressions with these aliases.
       *
-      * WITH 1000 AS a, ((x, y) -> sum(y)) AS f SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10)), 'p_'))
-      * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      * WITH 1000 AS a, ((x, y, z) -> sum(y) + z) AS f SELECT f(* APPLY (n -> untuple((n + 1 AS a, a + 10,
+      * toUInt64(if(isNullable(n), '1', 'invalid')))), 'p_')) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
       */
     const auto & elements = lambda.getExpression()->as<FunctionNode &>().getArguments().getNodes().front()->as<FunctionNode &>().getArguments().getNodes();
     QueryTreeNodes siblings;
@@ -3487,8 +3523,25 @@ QueryTreeNodePtr QueryAnalyzer::tryGetTransformerOfNeededNode(
         if (element_index != node_to_resolve->node)
             siblings.push_back(elements[element_index]);
 
-    if (usesAliasOfSibling(element, siblings))
-        return transformer;
+    auto alias_definitions = collectAliasDefinitionsOfSiblingsUsedBy(element, siblings);
+    if (!alias_definitions.empty())
+    {
+        auto tuple_function = std::make_shared<FunctionNode>("tuple");
+        auto & tuple_arguments = tuple_function->getArguments().getNodes();
+        tuple_arguments.push_back(std::move(element));
+        for (const auto & alias_definition : alias_definitions)
+            tuple_arguments.push_back(alias_definition->clone());
+
+        auto tuple_element_function = std::make_shared<FunctionNode>("tupleElement");
+        tuple_element_function->getArguments().getNodes().push_back(std::move(tuple_function));
+        tuple_element_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(static_cast<UInt64>(1)));
+
+        /// The functions must be the builtin ones, not lambdas with their names.
+        if (isLambdaCall(*tuple_element_function, scope) || isLambdaCall(tuple_element_function->getArguments().getNodes().front()->as<FunctionNode &>(), scope))
+            return transformer;
+
+        element = std::move(tuple_element_function);
+    }
 
     auto lambda_of_element = apply_transformer->getExpressionNode()->clone();
     lambda_of_element->as<LambdaNode &>().getExpression() = std::move(element);
